@@ -1,10 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { FixedLengthStreamStub } from '../../test/stubs/fixed-length-stream.js';
 import {
   declaredLength,
   mediaType,
   readBoundedBytes,
   streamToBucket,
 } from './sandbox-transfer-http.js';
+
+beforeAll(() => {
+  vi.stubGlobal('FixedLengthStream', FixedLengthStreamStub);
+});
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('sandbox transfer HTTP helpers', () => {
   it('parses declared lengths and media types strictly', () => {
@@ -29,6 +37,26 @@ describe('sandbox transfer HTTP helpers', () => {
       body: new Uint8Array([1, 2, 3, 4]),
     });
     expect(await readBoundedBytes(tooLarge, 3)).toBeUndefined();
+  });
+
+  it('copies one-byte chunks into the result without retaining them', async () => {
+    const total = 40_000;
+    // The sender reuses one backing buffer, so a retained chunk would read back its last value.
+    const shared = new Uint8Array(1);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (sent === total) return controller.close();
+          shared[0] = sent % 251;
+          sent += 1;
+          controller.enqueue(shared);
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const read = await readBoundedBytes({ body } as unknown as Request, total);
+    expect(read).toEqual(Uint8Array.from({ length: total }, (_, index) => index % 251));
   });
 
   it('requires a Content-Length before streaming to R2', async () => {
@@ -92,7 +120,7 @@ describe('sandbox transfer HTTP helpers', () => {
       contentType: 'application/octet-stream',
     });
     expect(result).toEqual({ status: 'stored', object });
-    expect(put).toHaveBeenCalledWith('objects/key', request.body, {
+    expect(put).toHaveBeenCalledWith('objects/key', expect.any(ReadableStream), {
       sha256: 'b'.repeat(64),
       httpMetadata: { contentType: 'application/octet-stream' },
       onlyIf: { etagDoesNotMatch: '*' },
@@ -121,14 +149,15 @@ describe('sandbox transfer HTTP helpers', () => {
     { declared: 1, actual: 4, maxBytes: 3, status: 'too_large' },
     { declared: 4, actual: 1, maxBytes: 10, status: 'invalid_length' },
   ])(
-    'deletes an object with $actual bytes instead of $declared',
+    'fails the upload of $actual bytes declared as $declared before R2 stores it',
     async ({ declared, actual, maxBytes, status }) => {
-      const remove = vi.fn().mockResolvedValue(undefined);
+      const stored = vi.fn();
       const bucket = {
-        put: vi.fn(async (_key, body: ReadableStream<Uint8Array>) => ({
-          size: (await new Response(body).arrayBuffer()).byteLength,
-        })),
-        delete: remove,
+        put: vi.fn(async (_key, body: ReadableStream<Uint8Array>) => {
+          const size = (await new Response(body).arrayBuffer()).byteLength;
+          stored(size);
+          return { size };
+        }),
       } as unknown as R2Bucket;
       const result = await streamToBucket(
         bucket,
@@ -141,7 +170,7 @@ describe('sandbox transfer HTTP helpers', () => {
         { maxBytes, sha256: 'a'.repeat(64), contentType: 'application/octet-stream' }
       );
       expect(result).toEqual({ status });
-      expect(remove).toHaveBeenCalledWith('objects/key');
+      expect(stored).not.toHaveBeenCalled();
     }
   );
 

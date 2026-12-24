@@ -114,6 +114,25 @@ async function readOutput(response: Response): Promise<string> {
   return out;
 }
 
+describe('rewriteSseStream memory bound', () => {
+  test('ends the stream with an error for an event that never ends', async () => {
+    const chunk = new TextEncoder().encode('a'.repeat(4 * 1024 * 1024));
+    let cancelled = false;
+    const upstream = new ReadableStream<Uint8Array>({
+      start: controller => controller.enqueue(new TextEncoder().encode('data: ')),
+      pull: controller => controller.enqueue(chunk),
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    const output = await readOutput(rewriteTestSse(sseResponse(upstream)));
+
+    expect(output).toContain('"error_type":"upstream_error"');
+    expect(cancelled).toBe(true);
+  }, 20_000);
+});
+
 describe('rewriteJsonResponse', () => {
   test('rewrites the full JSON body even when its UTF-8 log prefix ends mid-character', async () => {
     const prefix = '{"padding":"';
@@ -131,6 +150,32 @@ describe('rewriteJsonResponse', () => {
     expect(logged.length).toBe(MAX_CAPTURED_RESPONSE_BYTES - 1);
     expect(logged.endsWith('a')).toBe(true);
   }, 20_000);
+
+  test('answers 502 for a JSON body that never ends', async () => {
+    const chunk = new TextEncoder().encode('a'.repeat(4 * 1024 * 1024));
+    let cancelled = false;
+    const mutate = jest.fn();
+    const { args, capture } = params(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull: controller => controller.enqueue(chunk),
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { headers: { 'content-type': 'application/json' } }
+      ),
+      mutate
+    );
+
+    const result = await rewriteJsonResponse(args);
+
+    expect(result.status).toBe(502);
+    expect(await result.json()).toMatchObject({ error_type: 'upstream_error' });
+    expect(cancelled).toBe(true);
+    expect(mutate).not.toHaveBeenCalled();
+    expect(capture.setReadError).toHaveBeenCalledTimes(1);
+  });
 
   test('returns the mutated body with the upstream status and the given headers', async () => {
     const { args, capture } = params(jsonResponse('{"value":1}'), body => {

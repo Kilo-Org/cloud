@@ -58,6 +58,32 @@ describe('the tools a server offers with a view', () => {
   });
 });
 
+const nested = (depth: number): Readonly<Record<string, unknown>> =>
+  Array.from({ length: depth }).reduce<Readonly<Record<string, unknown>>>(
+    inner => ({ type: 'object', properties: { inner } }),
+    { type: 'string' }
+  );
+
+describe('the size of a tool’s schema', () => {
+  it('skips a tool whose schema is too deep, too wide or too long, and keeps the rest', async () => {
+    const wide = Object.fromEntries(
+      Array.from({ length: 10_001 }, (_unused, index) => [`p${String(index)}`, {}])
+    );
+    const long = { path: { type: 'string', description: 'x'.repeat(256 * 1024) } };
+    const served = await serve({
+      list: [
+        { name: 'deep', inputSchema: { type: 'object', properties: { inner: nested(40) } } },
+        { name: 'wide', inputSchema: { type: 'object', properties: wide } },
+        { name: 'long', inputSchema: { type: 'object', properties: long } },
+        { name: 'nested', inputSchema: { type: 'object', properties: { inner: nested(10) } } },
+      ],
+      call: () => ({ content: [] }),
+    });
+    const offered = await run(remoteMcpTools(serverFor('work', served.url, token), deps()));
+    expect(offered.map(tool => tool.serverToolName)).toEqual(['nested']);
+  });
+});
+
 const toolName = (id: string, tool: string): string => mcpToolName(serverFor(id, 'u', token), tool);
 
 describe('naming tools across servers', () => {

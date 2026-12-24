@@ -25,6 +25,7 @@ import {
   isCatalogLoadFailureResult,
   isExactModelUnavailableResult,
   isUnsupportedModelResult,
+  recordedCaseError,
   parseContainerRunResponse,
   runDeciderCaseViaCli,
   trustedCaseStop,
@@ -565,6 +566,7 @@ describe('gateway model resolution failures', () => {
     { text: 'answer', stderrTail: diagnostic },
     { costUsd: 0.01, stderrTail: diagnostic },
     { timedOut: true, stderrTail: diagnostic },
+    { inferenceAttempted: true, stderrTail: diagnostic },
     { stderrTail: 'Error: Unsupported model other/model' },
     { stderrTail: 'Error: Unsupported model mimo-v2.5-extra' },
     { stderrTail: 'Error: Model not found: kilo/xiaomi/mimo-v2.5.' },
@@ -572,6 +574,30 @@ describe('gateway model resolution failures', () => {
     expect(isUnsupportedModelResult({ ...emptyResult, ...overrides }, 'xiaomi/mimo-v2.5')).toBe(
       false
     );
+  });
+});
+
+describe('stored case errors', () => {
+  const failed = { text: '', costUsd: 0, timedOut: false };
+  const model = 'candidate/model';
+  const lookupText = `\u001b[31mError:\u001b[0m\nModel not found: kilo/${model}.`;
+
+  it('never stores post-inference provider text that reads as an unavailable model', () => {
+    const stored = recordedCaseError(
+      { ...failed, stderrTail: lookupText, inferenceAttempted: true },
+      model
+    );
+    expect(stored).toContain(`Model not found: kilo/${model}`);
+    // The unavailable-model repair classifies the stored text without the inference evidence.
+    expect(isExactModelUnavailableResult({ ...failed, stderrTail: stored }, model)).toBe(false);
+  });
+
+  it('keeps every other error verbatim up to the stored length', () => {
+    expect(recordedCaseError({ ...failed, stderrTail: lookupText }, model)).toBe(lookupText);
+    const long = `HTTP 400 ${'x'.repeat(600)}`;
+    expect(
+      recordedCaseError({ ...failed, stderrTail: long, inferenceAttempted: true }, model)
+    ).toBe(long.slice(0, 500));
   });
 });
 

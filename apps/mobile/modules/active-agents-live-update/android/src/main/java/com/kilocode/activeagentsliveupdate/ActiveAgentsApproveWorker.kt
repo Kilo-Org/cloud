@@ -237,6 +237,9 @@ class ActiveAgentsApproveWorker(context: Context, params: WorkerParameters) :
     /** Input key carrying the approval key of the request the card showed. */
     const val KEY_APPROVAL_KEY = "approval_key"
 
+    /** Input key carrying the permission id an aggregate Approve names. */
+    const val KEY_PERMISSION_ID = "permission_id"
+
     /**
      * Headless task key the JS entrypoint registers with `AppRegistry` (the
      * constant s5 owns; keep the two names in step).

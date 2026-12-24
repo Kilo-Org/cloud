@@ -2213,6 +2213,67 @@ describe('Organizations', () => {
       expect(uuidRegex.test(invitation.token)).toBe(true);
     });
 
+    test.each([
+      { change: 'demoted', isAdmin: false },
+      { change: 'removed', isAdmin: false },
+      { change: 'demoted', isAdmin: true },
+    ])(
+      'refuses an owner invitation whose inviter was $change after sending it (staff: $isAdmin)',
+      async ({ change, isAdmin }) => {
+        const owner = await insertTestUser();
+        const inviter = await insertTestUser({ is_admin: isAdmin });
+        const invitee = await insertTestUser();
+        const organization = await createOrganization('Stale Inviter Org', owner.id);
+        await addUserToOrganization(organization.id, inviter.id, 'owner');
+        const invitation = await inviteUserToOrganization(
+          organization.id,
+          inviter.id,
+          invitee.google_user_email,
+          'owner'
+        );
+        // Written directly, so an earlier cleanup of pending invitations cannot hide the check.
+        const membership = and(
+          eq(organization_memberships.organization_id, organization.id),
+          eq(organization_memberships.kilo_user_id, inviter.id)
+        );
+        if (change === 'demoted') {
+          await db.update(organization_memberships).set({ role: 'member' }).where(membership);
+        } else {
+          await db.delete(organization_memberships).where(membership);
+        }
+
+        expect(await acceptOrganizationInvite(invitee.id, invitation.token)).toMatchObject({
+          success: false,
+          error: 'Invitation is no longer valid',
+        });
+        expect(
+          await db.query.organization_memberships.findFirst({
+            where: and(
+              eq(organization_memberships.organization_id, organization.id),
+              eq(organization_memberships.kilo_user_id, invitee.id)
+            ),
+          })
+        ).toBeUndefined();
+      }
+    );
+
+    test('accepts an owner invitation a Kilo admin sent without a membership', async () => {
+      const owner = await insertTestUser();
+      const kiloAdmin = await insertTestUser({ is_admin: true });
+      const invitee = await insertTestUser();
+      const organization = await createOrganization('Staff Invite Org', owner.id);
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        kiloAdmin.id,
+        invitee.google_user_email,
+        'owner'
+      );
+
+      expect(await acceptOrganizationInvite(invitee.id, invitation.token)).toMatchObject({
+        success: true,
+      });
+    });
+
     test('persists the raw token with its digest for the rolling release', async () => {
       const owner = await insertTestUser();
       const organization = await createOrganization('Digest Only Org', owner.id);

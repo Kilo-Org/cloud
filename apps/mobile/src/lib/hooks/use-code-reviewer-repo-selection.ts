@@ -45,6 +45,9 @@ function useSaveReviewConfigDelta(scope: string, platform: ReviewerPlatform) {
         // The personal schema only accepts numeric repository IDs (bitbucket,
         // the only string-ID platform, is org-only). Same narrowing as
         // useSaveReviewConfig's full-array path.
+        if (!isRepoSelectionEpochCurrent(vars.authEpoch)) {
+          throw new Error('Repository selection save belongs to an inactive account');
+        }
         const gitlabAutoConfigure =
           platform === 'gitlab' ? ({ autoConfigureWebhooks: true } as const) : ({} as const);
         const result = isPersonal(scope)
@@ -62,6 +65,9 @@ function useSaveReviewConfigDelta(scope: string, platform: ReviewerPlatform) {
               selectedRepositoryDelta: { add: vars.add, remove: vars.remove },
               ...gitlabAutoConfigure,
             });
+        if (!isRepoSelectionEpochCurrent(vars.authEpoch)) {
+          throw new Error('Repository selection save belongs to an inactive account');
+        }
         if (!result.success) {
           throw new Error(i18n.t('codeReviewer.configSaveFailed'));
         }

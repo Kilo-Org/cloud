@@ -21,6 +21,12 @@ export function mediaType(header: string | null | undefined): string | undefined
   return header?.split(';')[0].trim();
 }
 
+const INITIAL_BODY_BYTES = 16 * 1024;
+
+/**
+ * Reads a body up to `maxBytes` into one growing buffer. The sender picks the chunk sizes, so no
+ * chunk is retained: a body of one-byte chunks costs its byte length, not an object per byte.
+ */
 export async function readBoundedBytes(
   request: Request,
   maxBytes: number
@@ -28,26 +34,26 @@ export async function readBoundedBytes(
   const stream: ReadableStream<Uint8Array> | null = request.body;
   if (!stream) return new Uint8Array();
   const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
+  let bytes = new Uint8Array(Math.min(INITIAL_BODY_BYTES, maxBytes));
   let length = 0;
   try {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-      length += value.byteLength;
-      if (length > maxBytes) return undefined;
-      chunks.push(value);
+      const required = length + value.byteLength;
+      if (required > maxBytes) return undefined;
+      if (required > bytes.byteLength) {
+        const grown = new Uint8Array(Math.min(maxBytes, Math.max(required, bytes.byteLength * 2)));
+        grown.set(bytes.subarray(0, length));
+        bytes = grown;
+      }
+      bytes.set(value, length);
+      length = required;
     }
   } finally {
     void reader.cancel().catch(() => undefined);
   }
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
+  return length === bytes.byteLength ? bytes : bytes.slice(0, length);
 }
 
 export function declaredLength(header: string | null | undefined): number | undefined | 'invalid' {
@@ -121,7 +127,8 @@ export type StreamToBucketResult =
   | { status: 'storage_unavailable'; error?: unknown };
 
 /**
- * Streams a request body into R2 without buffering. R2 verifies the declared
+ * Streams a request body into R2 without buffering. The fixed-length stream fails the upload at
+ * the first byte past the declared length, which `maxBytes` bounds. R2 verifies the declared
  * SHA-256, so a body that does not match the header is rejected by storage.
  */
 export async function streamToBucket(
@@ -136,21 +143,22 @@ export async function streamToBucket(
   if (length > options.maxBytes) return { status: 'too_large' };
   if (request.body === null) return { status: 'missing_body' };
   try {
-    const object = await bucket.put(key, request.body, {
+    const body = request.body.pipeThrough(new FixedLengthStream(length));
+    const object = await bucket.put(key, body, {
       sha256: options.sha256,
       httpMetadata: { contentType: options.contentType },
       onlyIf: { etagDoesNotMatch: '*' },
       ...(options.customMetadata === undefined ? {} : { customMetadata: options.customMetadata }),
     });
     if (object === null) return { status: 'storage_unavailable' };
-    if (object.size !== length) {
-      await bucket.delete(key);
-      return { status: object.size > length ? 'too_large' : 'invalid_length' };
-    }
     return { status: 'stored', object };
   } catch (error) {
-    if (error instanceof Error && /sha-?256|checksum/i.test(error.message)) {
-      return { status: 'hash_mismatch' };
+    if (error instanceof Error) {
+      if (/sha-?256|checksum/i.test(error.message)) return { status: 'hash_mismatch' };
+      if (/too many bytes/i.test(error.message)) return { status: 'too_large' };
+      if (/did not see all expected bytes/i.test(error.message)) {
+        return { status: 'invalid_length' };
+      }
     }
     return { status: 'storage_unavailable', error };
   }

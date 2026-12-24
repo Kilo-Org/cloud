@@ -603,6 +603,7 @@ export async function runtimeDelegationBinding(db: UtsDb, id: string): Promise<O
     .select({
       accountId: runtimeDelegations.accountId,
       orgId: runtimeDelegations.orgId,
+      scopes: refreshGrants.allowedScopes,
       ssoConnectionId: refreshGrants.selectedSsoConnection,
       primaryEmail: accounts.primaryEmail,
     })
@@ -610,7 +611,15 @@ export async function runtimeDelegationBinding(db: UtsDb, id: string): Promise<O
     .leftJoin(refreshGrants, eq(refreshGrants.id, runtimeDelegations.grantId))
     .leftJoin(accounts, eq(accounts.id, runtimeDelegations.accountId))
     .where(eq(runtimeDelegations.id, id));
-  return row ?? null;
+  return row === undefined
+    ? null
+    : {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        requireSsoAuthority: requiresSelectedOrgProof(row.scopes ?? []),
+        ssoConnectionId: row.ssoConnectionId,
+        primaryEmail: row.primaryEmail,
+      };
 }
 
 /**

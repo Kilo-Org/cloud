@@ -51,6 +51,18 @@ describe('withDirectByokProviders', () => {
     expect(slugs).toContain('synthetic');
     expect(slugs).not.toContain('zai-coding');
   });
+
+  test('lists direct BYOK providers with the public data policy names', () => {
+    const policies = new Map(
+      withDirectByokProviders([]).map(entry => [entry.slug, entry.dataPolicy])
+    );
+
+    expect(policies.get('synthetic')).toMatchObject({ training: false, retainsPrompts: false });
+    expect(policies.get('neuralwatt')).toMatchObject({ training: false, retainsPrompts: true });
+    expect(policies.get('edenai')).toMatchObject({ training: true, retainsPrompts: true });
+    expect(policies.get('synthetic')).not.toHaveProperty('noTraining');
+    expect(policies.get('synthetic')).not.toHaveProperty('zdr');
+  });
 });
 
 describe('handleProvidersRequest', () => {

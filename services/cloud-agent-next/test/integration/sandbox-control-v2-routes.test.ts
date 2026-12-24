@@ -39,6 +39,7 @@ import {
 } from '../../src/shared/control-plane-protocol.js';
 import { SANDBOX_NOTIFICATION_LIMITS } from '../../src/control-plane/sandbox/notifications.js';
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
+import { doCapabilityArgs } from '../../src/do-capability.js';
 import { logger } from '../../src/logger.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
@@ -743,7 +744,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
             return;
           }
           for (const event of notification.events) {
-            const text = String(event.properties.text ?? '');
+            const text = typeof event.properties.text === 'string' ? event.properties.text : '';
             if (text === 'held') continue;
             delivered.push(Number(text.slice(0, text.indexOf(':'))));
             deliveredText += text.length;
@@ -4073,6 +4074,33 @@ describe('SandboxControlV2 routes and forwarding', () => {
       sessionId: SESSION,
       reply,
     });
+  });
+
+  it('refuses session operations that carry another sandbox capability', async () => {
+    const keyed = { CLOUD_AGENT_DO_CAPABILITY_KEY: 'k'.repeat(32) };
+    const refused = 'Durable Object capability refused';
+    const provider = createFakeProvider();
+    const { stub } = await setup(provider, createFakeCredentialBroker(), keyed);
+    await stub.prepare(prepareInput(SESSION));
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    await runInDurableObject(stub, async instance => {
+      const foreign = doCapabilityArgs(keyed, 'SandboxControl', 'abort', 'another-sandbox');
+      const reply = { action: 'reject' as const, questionId: 'q1' };
+
+      await expect(instance.abort({ sessionId: SESSION }, ...foreign)).rejects.toThrow(refused);
+      await expect(instance.answer({ sessionId: SESSION, reply }, ...foreign)).rejects.toThrow(
+        refused
+      );
+      await expect(
+        instance.deliver({ sessionId: SESSION, messages: [] }, ...foreign)
+      ).rejects.toThrow(refused);
+      await expect(instance.release({ sessionId: SESSION }, ...foreign)).rejects.toThrow(refused);
+
+      const own = doCapabilityArgs(keyed, 'SandboxControl', 'abort', SANDBOX_ID);
+      expect(await instance.abort({ sessionId: SESSION }, ...own)).toBe('sent');
+    });
+    expect(await wrapper.next()).toMatchObject({ type: 'session.abort', sessionId: SESSION });
   });
 
   it('returns not_ready when the prompt write fails', async () => {

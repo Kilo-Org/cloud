@@ -503,8 +503,15 @@ enum HomeWidgetRefreshStore {
   }
 
   static func refresh() async {
-    // The revocation queue is drained off the snapshot path, one bounded batch per wake.
-    Task { await revokeRetired(limit: 2) }
+    // Drain one bounded revocation batch off the snapshot path and await it before
+    // finishing, so WidgetKit cannot suspend the extension mid-revocation.
+    async let revocations: Void = revokeRetired(limit: 2)
+    await refreshSnapshot()
+    await revocations
+  }
+
+  /// Fetches and stores one snapshot for the active configuration, if any.
+  private static func refreshSnapshot() async {
     var retiredStagingKey: String? = nil
     let captured = locked { defaults -> ([String: Any], String)? in
       guard !defaults.bool(forKey: "homeWidgetFixture"), let config = context(),

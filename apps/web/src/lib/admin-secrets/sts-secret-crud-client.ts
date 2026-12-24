@@ -9,7 +9,11 @@ import {
   type SecretCrudPath,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
-import { UTS_ENDPOINTS, UTS_SECRET_CRUD_CONFIRM_PATH } from '@kilocode/uts-contracts';
+import {
+  UTS_ENDPOINTS,
+  UTS_SECRET_CRUD_CONFIRM_PATH,
+  type BrowserSecretCrudWriteTarget,
+} from '@kilocode/uts-contracts';
 import {
   localStsIssuer,
   stsServiceToken,
@@ -92,13 +96,20 @@ export type SecretCrudOkResult = Extract<SecretCrudResult, { status: 'ok' }>;
 
 export function resolveSecretCrudCredentials(
   ctx: StaffBrowserContext | undefined,
-  options: { approval?: boolean; confirmationCode?: string } = {}
+  options: {
+    approval?: boolean;
+    confirmationCode?: string;
+    secretCrudWrite?: BrowserSecretCrudWriteTarget;
+  } = {}
 ): Promise<StaffCredentials> {
   return mintStaffCredentials(
     ctx,
     {
       scope: options.approval ? STS_SECRET_CRUD_APPROVE.scope : STS_SECRET_CRUD.scope,
       confirmationCode: options.confirmationCode,
+      ...(options.secretCrudWrite === undefined
+        ? {}
+        : { secretCrudWrite: options.secretCrudWrite }),
     },
     {
       mintWorkload: async () => {
@@ -169,6 +180,8 @@ export async function callStsSecretCrud(
     credentials?: StaffCredentials;
     approval?: boolean;
     confirmationCode?: string;
+    /** Binds the minted staff token to one blind write: its request and value digest. */
+    secretCrudWrite?: BrowserSecretCrudWriteTarget;
     timeoutMs?: number;
   } = {}
 ): Promise<SecretCrudOkResult> {
@@ -177,6 +190,9 @@ export async function callStsSecretCrud(
     (await resolveSecretCrudCredentials(options.ctx, {
       approval: options.approval,
       confirmationCode: options.confirmationCode,
+      ...(options.secretCrudWrite === undefined
+        ? {}
+        : { secretCrudWrite: options.secretCrudWrite }),
     }));
   const issuer = localStsIssuer() ?? STS_ISSUERS.production;
 

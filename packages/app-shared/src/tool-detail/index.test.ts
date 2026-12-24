@@ -411,6 +411,11 @@ describe('buildToolDetail output and error', () => {
     expect(result.output).toBeUndefined();
   });
 
+  it('caps an oversized error', () => {
+    const result = detail('custom', errored({ a: 1 }, 'e'.repeat(1_000_000)));
+    expect(result.error).toBe(`${'e'.repeat(4000)}…`);
+  });
+
   it('surfaces the error state', () => {
     const result = detail('custom', errored({ a: 1 }, 'boom'));
 

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { isDeclaredCrossOriginSubmission } from '@/lib/auth/same-origin';
 import { issueAdmissionChallenge, ChallengeRateLimitError } from '@/lib/auth/native-admission';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
@@ -20,6 +21,7 @@ import {
  * Response:
  *   200 { challenge: string, expiresIn: number }
  *   400 invalid request
+ *   403 a browser submitted it from another origin
  *   413 body exceeds the byte limit
  *   429 rate limited
  *   503 a server secret could not be read; Retry-After
@@ -27,6 +29,11 @@ import {
 export const POST = withRestTiming(
   '/api/auth/native/admission-challenge',
   async (request: Request) => {
+    // The challenge quota is per address, so another site must not spend a visitor's allowance.
+    if (isDeclaredCrossOriginSubmission(request)) {
+      return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
+    }
+
     let body: unknown;
     try {
       body = await readBoundedJson(request, 1024);

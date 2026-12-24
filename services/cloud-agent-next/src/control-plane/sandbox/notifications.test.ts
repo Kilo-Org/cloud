@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCallScope } from '@kilocode/worker-utils';
+import { CONTROL_PLANE_MAX_BATCH_EVENTS } from '../../shared/control-plane-protocol.js';
 import {
   createSandboxNotificationDispatcher,
   SANDBOX_NOTIFICATION_GRACE_MS,
@@ -232,6 +233,20 @@ describe('Sandbox notification buffering', () => {
       event('c'),
     ]);
     expect(dispatcher.snapshot()).toMatchObject({ retained: 0, bytes: 0, active: 0, lanes: 0 });
+  });
+
+  it('starts a new batch once the adjacent one holds the most events', async () => {
+    const { dispatcher, calls } = harness(false);
+    const total = CONTROL_PLANE_MAX_BATCH_EVENTS + 5;
+    for (let index = 0; index < total; index++) dispatcher.enqueue(SESSION, event(String(index)));
+    await pump();
+    const batches = calls.map(call =>
+      call.notification.kind === 'events' ? call.notification.payload.events : []
+    );
+    expect(batches.map(batch => batch.length)).toEqual([CONTROL_PLANE_MAX_BATCH_EVENTS, 5]);
+    expect(batches.flat().map(item => item.properties.text)).toEqual(
+      Array.from({ length: total }, (_, index) => String(index))
+    );
   });
 
   it('accounts coalesced UTF-8 bytes exactly without changing incoming batches', async () => {

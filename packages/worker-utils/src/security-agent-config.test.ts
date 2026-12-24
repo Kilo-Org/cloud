@@ -13,7 +13,6 @@ import {
   REPOSITORY_SELECTION_MODES,
   RepositorySelectionModeSchema,
   SECURITY_AGENT_CONFIG_DEFAULTS,
-  SECURITY_AGENT_MODELS,
   SECURITY_ANALYSIS_OWNER_CAP,
   SecurityAgentConfigSchema,
   getSlaForSeverity,
@@ -24,9 +23,8 @@ import {
 } from './security-agent-config.js';
 
 describe('canonical security agent defaults', () => {
-  it('resolves every model role to the first configured model', () => {
-    const defaultModel = SECURITY_AGENT_MODELS[0].id;
-    expect(defaultModel).toBe('kilo-auto/efficient');
+  it('resolves every model role to Kilo Efficient', () => {
+    const defaultModel = 'kilo-auto/efficient';
     expect(DEFAULT_SECURITY_AGENT_TRIAGE_MODEL).toBe(defaultModel);
     expect(DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL).toBe(defaultModel);
     expect(DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL).toBe(defaultModel);

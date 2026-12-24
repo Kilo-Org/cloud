@@ -2,6 +2,15 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { cronAuthorizationRefusal, isCronAuthorizationValid } from '@/lib/cron-auth';
+import type * as CounterRedisModule from '@/tests/helpers/counter-redis.helper';
+import { counterRedis } from '@/tests/helpers/counter-redis.helper';
+
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: () =>
+    jest
+      .requireActual<typeof CounterRedisModule>('@/tests/helpers/counter-redis.helper')
+      .counterRedis.getClient(),
+}));
 
 describe('cron authorization', () => {
   it('accepts only the exact bearer secret', () => {
@@ -46,6 +55,73 @@ describe('cron authorization refusal', () => {
     const refusal = await cronAuthorizationRefusal(request('Bearer cron-secret'));
     expect(refusal?.status).toBe(503);
     expect(refusal?.headers.get('Retry-After')).toBe('30');
+  });
+});
+
+describe('cron authorization attempt limit', () => {
+  const attempt = (secret: string, address: string | null) =>
+    cronAuthorizationRefusal(
+      new Request('http://localhost/api/cron/fixture', {
+        headers: {
+          authorization: `Bearer ${secret}`,
+          ...(address === null ? {} : { 'x-vercel-forwarded-for': address }),
+        },
+      })
+    );
+
+  beforeEach(() => {
+    counterRedis.reset();
+    installServerSecretRead(async () => 'cron-secret');
+  });
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  });
+
+  it('stops answering guesses from an address after ten, even the right one', async () => {
+    for (let guess = 0; guess < 10; guess++) {
+      expect((await attempt(`wrong-secret-${guess}`, '203.0.113.7'))?.status).toBe(401);
+    }
+
+    const limited = await attempt('cron-secret', '203.0.113.7');
+    expect(limited?.status).toBe(429);
+    expect(limited?.headers.get('Retry-After')).toBe('60');
+    expect(limited?.headers.get('Cache-Control')).toBe('no-store');
+
+    expect(await attempt('cron-secret', '198.51.100.4')).toBeNull();
+  });
+
+  it('answers only ten guesses of a parallel burst and stores one more at most', async () => {
+    const refusals = await Promise.all(
+      Array.from({ length: 30 }, (_, guess) => attempt(`wrong-secret-${guess}`, '203.0.113.7'))
+    );
+
+    const statuses = refusals.map(refusal => refusal?.status);
+    expect(statuses.filter(status => status === 401)).toHaveLength(10);
+    expect(statuses.filter(status => status === 429)).toHaveLength(20);
+    expect(counterRedis.setSizes()).toEqual([11]);
+  });
+
+  it('admits every scheduled job that starts at the same moment from one address', async () => {
+    const refusals = await Promise.all(
+      Array.from({ length: 40 }, () => attempt('cron-secret', '203.0.113.7'))
+    );
+
+    expect(refusals.every(refusal => refusal === null)).toBe(true);
+  });
+
+  it('never locks out a caller the platform did not name', async () => {
+    for (let guess = 0; guess < 20; guess++) {
+      expect((await attempt(`wrong-secret-${guess}`, null))?.status).toBe(401);
+    }
+    expect(await attempt('cron-secret', null)).toBeNull();
+  });
+
+  it('keeps scheduled jobs running while the limiter is down', async () => {
+    counterRedis.takeDown();
+
+    expect(await attempt('cron-secret', '203.0.113.7')).toBeNull();
+    expect((await attempt('wrong-secret', '203.0.113.7'))?.status).toBe(401);
   });
 });
 

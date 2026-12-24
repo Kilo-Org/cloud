@@ -31,6 +31,7 @@ import {
   getEffectiveProviderPrivacy,
 } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import {
   invalidTokenResponse,
@@ -422,10 +423,14 @@ export function organizationProviderPreferences(params: {
   return { kind: 'allowed', provider: composed.provider };
 }
 
-/** Rejects a model the effective provider privacy policy rules out; see `isDeniedByProviderPrivacy`. */
+/**
+ * Rejects a model the effective provider privacy policy rules out; see `isDeniedByProviderPrivacy`.
+ * `providerType` is the route that will serve the request, not one the model id suggests.
+ */
 export async function dataCollectionPolicyRejection(
   model: string,
-  effectiveProviderPolicy: OpenRouterProviderConfig | undefined
+  effectiveProviderPolicy: OpenRouterProviderConfig | undefined,
+  providerType: ProviderType
 ): Promise<NextResponse | null> {
   const customLlm = await isCustomLlm(model);
   // Kilo does not vouch for zero data retention on any custom LLM.
@@ -433,8 +438,11 @@ export async function dataCollectionPolicyRejection(
     return zeroDataRetentionUnavailableResponse();
   }
   // An organization's own upstream is not a free model whatever its id ends with, and Kilo has no
-  // data-collection knowledge of it.
-  if (!customLlm && (await isOwnerByokModelId(model))) return null;
+  // data-collection knowledge of it. Without that key an id of the same shape is served by Kilo's
+  // gateways, so the id alone never exempts a request.
+  if (!customLlm && providerType === 'direct-byok' && (await isOwnerByokModelId(model))) {
+    return null;
+  }
   if (await isDeniedByProviderPrivacy(model, effectiveProviderPolicy)) {
     return dataCollectionRequiredResponse();
   }

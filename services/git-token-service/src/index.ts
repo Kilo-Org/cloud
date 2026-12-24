@@ -280,6 +280,7 @@ export type GitCommitSigningFailureReason =
   | 'task_capability_not_signable'
   | 'not_a_personal_capability'
   | 'signing_not_granted'
+  | 'quota_exceeded'
   | 'signing_unavailable'
   | GitHubCommitSigningFailureReason;
 export type GitCommitSigningResult =
@@ -2332,6 +2333,9 @@ export class GitCommitSigningRPCEntrypoint extends WorkerEntrypoint<CloudflareEn
 
     let result: UserCommitSigningResult;
     try {
+      // The sandbox quota resets with every new sandbox; this one follows the account across them.
+      const quota = await this.env.COMMIT_SIGNING_RATE_LIMITER.limit({ key: claims.userId });
+      if (!quota.success) return deny('quota_exceeded');
       result = await this.githubUserAuthorizationService.signCommitForUser({
         kiloUserId: claims.userId,
         githubUserId: signing.githubUserId,

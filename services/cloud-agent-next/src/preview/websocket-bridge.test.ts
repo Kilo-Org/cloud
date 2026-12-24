@@ -3,6 +3,7 @@ import {
   bridgeSockets,
   gateResponseBody,
   previewSocketGate,
+  RELAY_MAX_QUEUED_BYTES,
   relaySockets,
 } from './websocket-bridge.js';
 import {
@@ -569,6 +570,35 @@ describe('relaySockets', () => {
     client.emit('message', { data: 'ok' });
     await settle();
     expect(upstream.sent).toEqual([]);
+  });
+
+  it.each([
+    { name: 'large frames', data: 'x'.repeat(1024 * 1024), frames: 32 },
+    // 3 MiB each in UTF-8, so the sixth frame passes the 16 MiB bound.
+    { name: 'multibyte frames', data: '\u20ac'.repeat(1024 * 1024), frames: 6 },
+    { name: 'empty frames', data: '', frames: 100_000 },
+  ])('closes both sockets when $name queue behind a slow gate', ({ data, frames }) => {
+    const client = new FakeSocket();
+    const upstream = new FakeSocket();
+    relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+      gate: { check: () => new Promise(() => undefined), intervalMs: 60_000 },
+    });
+    for (let index = 0; index < frames; index += 1) upstream.emit('message', { data });
+    const closed = [{ code: 1013, reason: 'Connection is too slow' }];
+    expect(client.closes).toEqual(closed);
+    expect(upstream.closes).toEqual(closed);
+    expect(client.sent).toEqual([]);
+  });
+
+  it('relays one frame larger than the queue bound', async () => {
+    const client = new FakeSocket();
+    const upstream = new FakeSocket();
+    relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket);
+    const frame = new ArrayBuffer(RELAY_MAX_QUEUED_BYTES + 1);
+    upstream.emit('message', { data: frame });
+    await settle();
+    expect(client.sent).toEqual([frame]);
+    expect(client.closes).toEqual([]);
   });
 
   it('bounds a deferred upstream close when a queued frame gate never settles', async () => {

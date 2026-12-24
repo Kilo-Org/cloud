@@ -879,6 +879,7 @@ export function ChatComposer({
   useAndroidPendingPickerRecovery({
     surface: 'agent-chat',
     sessionId: sessionId ?? null,
+    organizationId: organizationId ?? null,
     addCandidates,
   });
 

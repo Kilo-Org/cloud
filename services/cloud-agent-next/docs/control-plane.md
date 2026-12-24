@@ -1174,8 +1174,8 @@ bytes alone returns `quota_exceeded` (route `413`), which the wrapper treats as 
 until the file changes. Exceeding it only because of queued orphan or in-flight upload bytes, or
 having at least `WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS` (8) unexpired uploads in flight, returns
 `busy` (route `429`), which the wrapper treats as a backoff until the sweep frees the orphans. The
-Worker streams the request body to R2 with the declared SHA-256 and
-`onlyIf: { etagDoesNotMatch: '*' }`, verifies the stored size equals `Content-Length`, then calls
+Worker streams exactly `Content-Length` bytes to R2 with the declared SHA-256 and
+`onlyIf: { etagDoesNotMatch: '*' }`; a longer or shorter body fails the upload. It then calls
 `commitWorkspaceArtifact`. A failed stream calls `releaseWorkspaceArtifactReservation`, which frees
 the in-flight slot and leaves the orphan row for the sweep.
 

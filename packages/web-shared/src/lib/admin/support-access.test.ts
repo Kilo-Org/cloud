@@ -30,6 +30,16 @@ describe('support access allowlists', () => {
     }
   });
 
+  test('organization expiring credits reuse the member stand-in beside credit blocks', () => {
+    const entry = findSupportAllowEntry({
+      surface: 'trpc',
+      key: 'organizations.getExpiringCredits',
+      actionClass: 'support_read',
+    });
+    expect(entry?.key).toBe('organizations.getExpiringCredits');
+    expect(entry && supportEntrySatisfiesRoles(entry, undefined)).toBe(true);
+  });
+
   test('lookup is exact and action-class aware', () => {
     expect(
       findSupportAllowEntry({

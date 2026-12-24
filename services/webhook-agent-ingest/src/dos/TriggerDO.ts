@@ -40,7 +40,7 @@ import {
 } from '../util/constants';
 import { enqueueWebhookDelivery, type WebhookDeliveryMessage } from '../util/queue';
 import {
-  assertCreatorWebhookSecretStrength,
+  assertWebhookSecretStrength,
   compareWebhookSecret,
   hashWebhookSecret,
   normalizeAuthHeader,
@@ -218,9 +218,11 @@ export class TriggerDO extends DurableObject<Env> {
   /* oxlint-enable typescript/unbound-method */
 
   /**
-   * True between `deleteTrigger()` wiping storage and the next request: `deleteAll()` drops the
-   * SQLite tables and Drizzle's migration table, so the schema must be rebuilt lazily rather than
-   * from `deleteTrigger()` itself, which would recreate an empty database and keep it forever.
+   * True while this object holds no schema: before its trigger is first configured, and after
+   * `deleteTrigger()` wipes storage. `deleteAll()` drops the SQLite tables and Drizzle's migration
+   * table, so the schema is rebuilt lazily rather than from the constructor or `deleteTrigger()`,
+   * which would create an empty database and keep it forever. `/inbound` is public, so a request
+   * for a trigger that does not exist must store nothing.
    */
   private schemaDropped = false;
 
@@ -235,6 +237,13 @@ export class TriggerDO extends DurableObject<Env> {
     super(ctx, env);
     this.db = drizzle(ctx.storage, { logger: false });
     void ctx.blockConcurrencyWhile(async () => {
+      const migrated = ctx.storage.sql
+        .exec("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '__drizzle_migrations'")
+        .toArray();
+      if (migrated.length === 0) {
+        this.schemaDropped = true;
+        return;
+      }
       await migrate(this.db, migrations);
     });
   }
@@ -319,9 +328,6 @@ export class TriggerDO extends DurableObject<Env> {
       !webhookAuth
     ) {
       throw new Error('Webhook auth is required for creator execution');
-    }
-    if (executionUserId !== null) {
-      assertCreatorWebhookSecretStrength(configOverrides.webhookAuth?.secret);
     }
     const existing = this.db.select().from(triggerConfigTable).limit(1).get();
     const workGrantId = TriggerConfig.shape.utsWorkGrantId.parse(configOverrides.utsWorkGrantId);
@@ -440,7 +446,8 @@ export class TriggerDO extends DurableObject<Env> {
   }
 
   async getConfig(): Promise<TriggerConfig | null> {
-    await this.ensureSchema();
+    // No schema means no trigger. Reading must not create one.
+    if (this.schemaDropped) return null;
     const rows = this.db.select().from(triggerConfigTable).limit(1).all();
 
     if (rows.length === 0) {
@@ -556,7 +563,6 @@ export class TriggerDO extends DurableObject<Env> {
       if (existingConfig.activationMode !== 'scheduled' && !webhookAuth) {
         throw new Error('Webhook auth is required for creator execution');
       }
-      assertCreatorWebhookSecretStrength(updates.webhookAuth?.secret);
     }
 
     const updatedConfig: TriggerConfig = {
@@ -673,6 +679,7 @@ export class TriggerDO extends DurableObject<Env> {
       throw new Error('Webhook auth secret cannot be empty');
     }
 
+    assertWebhookSecretStrength(secret);
     const secretHash = await hashWebhookSecret(secret);
     return { header, secretHash };
   }
@@ -706,6 +713,8 @@ export class TriggerDO extends DurableObject<Env> {
       if (!trimmedSecret) {
         throw new Error('Webhook auth secret cannot be empty');
       }
+      // Only a new secret is measured: a stored one is a hash, so it keeps working unchanged.
+      assertWebhookSecretStrength(trimmedSecret);
       secretHash = await hashWebhookSecret(trimmedSecret);
     }
 
@@ -1261,7 +1270,7 @@ export class TriggerDO extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const generation = this.generation;
-    // A wiped object has no trigger left; getConfig() would rebuild the schema just to read null.
+    // A wiped object has no trigger left.
     if (this.schemaDropped) {
       return;
     }

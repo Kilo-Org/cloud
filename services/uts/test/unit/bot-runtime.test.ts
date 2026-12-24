@@ -321,6 +321,11 @@ describe('botRuntimeDelegations.register', () => {
       },
     ]);
 
+    // Admission refuses an id any earlier revocation names, whose own entry would be lost.
+    const admission = state.queries.find(query => query.sql.toLowerCase().includes(' as active'));
+    expect(admission?.sql).toContain(`"kind" = 'workflow_grant'`);
+    expect(admission?.sql).toContain('"uts"."revocations"."subject_id"');
+
     const existing = state.queries.find(
       query => query.kind === 'select' && query.table === 'bot_runtime_delegations'
     );

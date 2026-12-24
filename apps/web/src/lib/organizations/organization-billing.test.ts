@@ -18,7 +18,7 @@ import {
   organization_audit_logs,
   transactional_email_log,
 } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { and, count, eq } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 import type { OrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 import type Stripe from 'stripe';
@@ -944,7 +944,7 @@ describe('processTopupForOrganization', () => {
           type: 'stripe',
           stripe_payment_id: stripePaymentId,
         })
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(true);
     } finally {
       selectMock.mockRestore();
     }
@@ -978,7 +978,7 @@ describe('processTopupForOrganization', () => {
         type: 'stripe',
         stripe_payment_id: stripePaymentId,
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(true);
 
     const updatedOrg = await db.query.organizations.findFirst({
       where: eq(organizations.id, testOrganization.id),
@@ -1272,6 +1272,80 @@ describe('processTopupForOrganization', () => {
 
     expect(creditTransaction).toBeTruthy();
     expect(creditTransaction?.amount_microdollars).toBe(0);
+  });
+
+  test('returns whether a new ledger row was inserted, locks before dedup, and runs onCreditTransactionInserted only then', async () => {
+    const stripePaymentId = `pi_org_callback_once_${crypto.randomUUID()}`;
+    const config = { type: 'stripe' as const, stripe_payment_id: stripePaymentId };
+    const onCreditTransactionInserted = jest.fn(async () => {});
+    const order: string[] = [];
+
+    await expect(
+      processTopupForOrganization(testUser.id, testOrganization.id, 1200, config, {
+        beforeCreditTransaction: async () => {
+          order.push('before-first');
+        },
+        onCreditTransactionInserted: async () => {
+          order.push('inserted-first');
+          await onCreditTransactionInserted();
+        },
+      })
+    ).resolves.toBe(true);
+    await expect(
+      processTopupForOrganization(testUser.id, testOrganization.id, 1200, config, {
+        beforeCreditTransaction: async () => {
+          order.push('before-replay');
+        },
+        onCreditTransactionInserted: async () => {
+          order.push('inserted-replay');
+          await onCreditTransactionInserted();
+        },
+      })
+    ).resolves.toBe(false);
+
+    expect(order).toEqual(['before-first', 'inserted-first', 'before-replay']);
+    expect(onCreditTransactionInserted).toHaveBeenCalledTimes(1);
+    const transactions = await db
+      .select({ count: count() })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.stripe_payment_id, stripePaymentId));
+    expect(transactions[0]?.count).toBe(1);
+  });
+
+  test('rolls back credit, balance, and audit log when onCreditTransactionInserted throws', async () => {
+    const stripePaymentId = `pi_org_callback_rollback_${crypto.randomUUID()}`;
+    const config = { type: 'stripe' as const, stripe_payment_id: stripePaymentId };
+
+    await expect(
+      processTopupForOrganization(testUser.id, testOrganization.id, 1200, config, {
+        onCreditTransactionInserted: async () => {
+          throw new Error('organization setup persistence failed');
+        },
+      })
+    ).rejects.toThrow('organization setup persistence failed');
+
+    const updatedOrganization = await db.query.organizations.findFirst({
+      where: eq(organizations.id, testOrganization.id),
+    });
+    expect(updatedOrganization?.total_microdollars_acquired).toBe(
+      testOrganization.total_microdollars_acquired
+    );
+    expect(updatedOrganization?.microdollars_balance).toBe(testOrganization.microdollars_balance);
+    const transactions = await db
+      .select({ count: count() })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.stripe_payment_id, stripePaymentId));
+    expect(transactions[0]?.count).toBe(0);
+    const auditLogs = await db
+      .select({ count: count() })
+      .from(organization_audit_logs)
+      .where(
+        and(
+          eq(organization_audit_logs.organization_id, testOrganization.id),
+          eq(organization_audit_logs.action, 'organization.purchase_credits')
+        )
+      );
+    expect(auditLogs[0]?.count).toBe(0);
   });
 
   test('should preserve other organization fields when updating balance', async () => {

@@ -154,7 +154,7 @@ vi.mock('react-native', () => ({
     addEventListener: vi.fn(() => ({ remove: vi.fn() })),
   },
 }));
-vi.mock('../known-hosts', () => ({ findKnownHost: vi.fn(), trustHostKey: vi.fn() }));
+vi.mock('../known-hosts', () => ({ findKnownHosts: vi.fn(), trustHostKey: vi.fn() }));
 vi.mock('./idle-notify', () => ({ forgetIdleNotify: () => undefined }));
 
 beforeEach(() => {
@@ -505,5 +505,47 @@ describe('SSH rehydration ownership teardown invariants', () => {
     expect(result.adopted).toBe(0);
     expect(store.sessionsRehydrated()).toBe(false);
     expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+  });
+
+  it('fails closed when a disconnected foreign session remains in listSessions', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [
+      nativeSession({ sessionId: 'surviving-session', appSessionId: 'foreign-app' }),
+    ];
+    state.disconnect.mockResolvedValue(undefined);
+    const { recordSshSessionOwner } = await import('./owner');
+    const store = await import('./session-store');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+    await recordSshSessionOwner('user-b');
+
+    const result = await rehydrateSshSessions({ ownerUserId: 'user-b' });
+
+    expect(result).toEqual({ adopted: 0, closed: 0, orphans: 0, unmatched: 0 });
+    expect(store.sessionsRehydrated()).toBe(false);
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+    expect(state.disconnect).toHaveBeenCalledWith('surviving-session');
+  });
+
+  it('fails closed when listSessions rejects after disconnecting a foreign session', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [nativeSession({ sessionId: 'foreign-session', appSessionId: 'foreign-app' })];
+    let listCalls = 0;
+    state.onListSessions = () => {
+      listCalls += 1;
+      if (listCalls > 1) {
+        state.listSessionsError = true;
+      }
+    };
+    const { recordSshSessionOwner } = await import('./owner');
+    const store = await import('./session-store');
+    const { rehydrateSshSessions } = await import('./rehydrate');
+    await recordSshSessionOwner('user-b');
+
+    const result = await rehydrateSshSessions({ ownerUserId: 'user-b' });
+
+    expect(result).toEqual({ adopted: 0, closed: 0, orphans: 0, unmatched: 0 });
+    expect(store.sessionsRehydrated()).toBe(false);
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+    expect(state.disconnect).toHaveBeenCalledWith('foreign-session');
   });
 });

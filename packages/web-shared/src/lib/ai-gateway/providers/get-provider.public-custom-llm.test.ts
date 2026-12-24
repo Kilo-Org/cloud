@@ -147,9 +147,18 @@ describe('getProvider with public custom LLMs', () => {
   });
 
   test.each([
-    ['another country', 'US'],
-    ['an unknown country', null],
-  ])('serves a country-restricted custom LLM to %s', async (_name, countryCode) => {
+    ['acme/country-denied-public-model-free', createAnonymousContext('127.0.0.1'), undefined],
+    ['acme/country-denied-private-model', user, ORG_ID],
+  ])('refuses %s when the country is unknown', async (model, caller, organizationId) => {
+    await expect(
+      getProvider(
+        getProviderInput({ ...providerInput(model, caller, organizationId), countryCode: null })
+      )
+    ).resolves.toEqual({ kind: 'custom-llm-unavailable' });
+  });
+
+  test('serves a country-restricted custom LLM to another country', async () => {
+    const countryCode = 'US';
     for (const [model, caller, organizationId, providerId] of [
       [
         'acme/country-denied-public-model-free',

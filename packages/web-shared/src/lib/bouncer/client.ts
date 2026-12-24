@@ -271,13 +271,16 @@ const bouncerFlagSchema = z.object({
  * Bouncer's decide verdict. `enforced: true` is the only answer that rejects a request; `code` says
  * how. `flags` are internal: log them server-side and never return them to a client. `spendWatch`
  * asks the gateway to send this request's usage event through the durable usage-event outbox.
+ *
+ * As on a charge verdict, `enforced` decides alone and is the only required field, so a code or a
+ * flag shape from a newer bouncer never turns an enforced verdict into a fail-open.
  */
 const decideResponseSchema = z.object({
   enforced: z.boolean(),
-  code: z.enum(['rate_limited', 'spend_limited', 'restricted']).optional(),
-  retryAfterMs: z.number().nonnegative().optional(),
-  spendWatch: z.boolean(),
-  flags: z.array(bouncerFlagSchema),
+  code: z.enum(['rate_limited', 'spend_limited', 'restricted']).optional().catch(undefined),
+  retryAfterMs: z.number().nonnegative().optional().catch(undefined),
+  spendWatch: z.boolean().catch(false),
+  flags: z.array(bouncerFlagSchema).catch([]),
 });
 
 export type DecideResponse = z.infer<typeof decideResponseSchema>;
@@ -988,8 +991,7 @@ export async function releaseDecideLease(request: {
 
 /**
  * Asks bouncer for a verdict. Resolves to `null` on a timeout, transport error, non-2xx, or a body
- * that is not a `DecideResponse` (for example a pre-enforcement bouncer), so the gateway then sends
- * the request. Never rejects.
+ * without a boolean `enforced`, so the gateway then sends the request. Never rejects.
  */
 export async function decide(
   request: DecideRequest,

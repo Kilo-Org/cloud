@@ -46,7 +46,7 @@ export type ServiceContract = {
   localWorkloads?: readonly string[];
 };
 
-const WEBHOOK_WORKLOAD = 'cloudflare-webhook-agent-ingest';
+export const WEBHOOK_WORKLOAD = 'cloudflare-webhook-agent-ingest';
 
 /** The tRPC procedures behind `internalApiProtectedProcedure`, one action scope each. */
 export const INTERNAL_PROCEDURES = {

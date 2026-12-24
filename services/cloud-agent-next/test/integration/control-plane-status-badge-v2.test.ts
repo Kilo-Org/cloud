@@ -216,6 +216,33 @@ describe('sandbox status badge projection (B10)', () => {
     }
   });
 
+  it('closes a viewer socket without a UTS session at its end', async () => {
+    const { sandbox } = await startOwnedSandbox(createFakeProvider());
+    const now = Date.now();
+    const viewerExpiresAt = now + UTS_SOCKET_RECHECK_INTERVAL_MS;
+    const response = await sandbox.fetch(
+      new Request(
+        `https://sandbox.internal/status-stream?ownerId=${USER_ID}&sessionId=workspace_status&viewerExpiresAt=${viewerExpiresAt}`,
+        { headers: { Upgrade: 'websocket' } }
+      )
+    );
+    const socket = response.webSocket;
+    if (!socket) throw new Error('Missing sandbox status socket');
+    let closeCode: number | undefined;
+    socket.addEventListener('close', event => {
+      closeCode = event.code;
+    });
+    socket.accept();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(viewerExpiresAt);
+    try {
+      expect(await runDurableObjectAlarm(sandbox)).toBe(true);
+      // A retry close: the viewer reconnects with a ticket its current access still earns.
+      await waitFor(() => expect(closeCode).toBe(1013));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('resends the current status snapshot once a due UTS recheck finds the session live', async () => {
     const fixture = await createUtsFixture();
     const provider = createFakeProvider();

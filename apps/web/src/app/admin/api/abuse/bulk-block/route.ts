@@ -18,9 +18,12 @@ import {
   bulkBlockUsers,
   type BulkBlockResponse,
 } from '@/lib/abuse/bulkBlock';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { BULK_BLOCK_MAX_IDENTIFIERS } from '@/lib/abuse/bulk-block-limit';
 
 export const maxDuration = 120;
+
+const MAX_BULK_BLOCK_BODY_BYTES = 1024 * 1024;
 
 const schema = z.object({
   kilo_user_emails_or_ids: z
@@ -30,30 +33,48 @@ const schema = z.object({
   block_reason: z.string().trim().min(1),
 });
 
+type BulkBlockBody = z.infer<typeof schema>;
+type BulkBlockBodyRead = z.ZodSafeParseResult<BulkBlockBody> | 'too_large';
+
+async function readBulkBlockBody(request: NextRequest): Promise<BulkBlockBodyRead> {
+  try {
+    return schema.safeParse(await readBoundedJson(request, MAX_BULK_BLOCK_BODY_BYTES));
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return 'too_large';
+  }
+}
+
 export const POST = auditedAdminRoute(
   { kind: 'handler', actions: ['user.bulk_block'] },
   async (request: NextRequest): Promise<NextResponse<BulkBlockResponse | { error: string }>> => {
     // One body read per request, shared by the proof binding and the handler,
     // so the operation proof names the exact sorted recipient set this request blocks.
-    let bodyRead: Promise<unknown> | null = null;
-    const readBody = () => (bodyRead ??= request.json().catch(() => undefined));
+    let bodyRead: Promise<BulkBlockBodyRead> | null = null;
+    const readBody = () => (bodyRead ??= readBulkBlockBody(request));
     const { user, authFailedResponse } = await getUserFromAuth({
       adminOnly: true,
       requestTarget: async () => {
-        const parsed = schema.safeParse(await readBody());
+        const body = await readBody();
         return {
           kind: 'user',
-          id: parsed.success
-            ? bulkBlockRecipientSetDigest(parsed.data.kilo_user_emails_or_ids)
-            : null,
+          id:
+            body !== 'too_large' && body.success
+              ? bulkBlockRecipientSetDigest(body.data.kilo_user_emails_or_ids)
+              : null,
         };
       },
     });
     if (authFailedResponse) return authFailedResponse;
     setAdminAuditActor(user);
 
-    const body: unknown = await readBody();
-    const parsed = schema.safeParse(body);
+    const parsed = await readBody();
+    if (parsed === 'too_large') {
+      return NextResponse.json(
+        { success: false, error: 'Request body too large', foundIds: [] },
+        { status: 413 }
+      );
+    }
     if (!parsed.success)
       return NextResponse.json(
         {

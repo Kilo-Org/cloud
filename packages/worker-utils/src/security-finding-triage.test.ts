@@ -20,7 +20,7 @@ const decision = (overrides: Partial<Parameters<typeof enforceTriageGuardrails>[
 
 describe('security finding triage contract', () => {
   it('exposes one tool schema and service version', () => {
-    expect(TRIAGE_SERVICE_VERSION).toBe('5.0.0');
+    expect(TRIAGE_SERVICE_VERSION).toBe('5.1.0');
     expect(SUBMIT_TRIAGE_TOOL.function.name).toBe(TRIAGE_TOOL_NAME);
     expect(SUBMIT_TRIAGE_TOOL.function.parameters.required).toEqual([
       'needsSandboxAnalysis',

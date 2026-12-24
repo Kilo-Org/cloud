@@ -575,7 +575,7 @@ function UsageBreakdownScreenContent({
       return;
     }
     try {
-      await exportUsageTableCsv({
+      const outcome = await exportUsageTableCsv({
         rows,
         groupBy: effectiveDimension === 'none' ? [] : [effectiveDimension],
         granularity: 'day',
@@ -598,6 +598,9 @@ function UsageBreakdownScreenContent({
         return;
       }
       attempt.abandon();
+      if (outcome === 'cancelled') {
+        return;
+      }
       toast.success(t('usage.breakdown.exportSuccess'));
     } catch (error) {
       if (!attempt.owns()) {

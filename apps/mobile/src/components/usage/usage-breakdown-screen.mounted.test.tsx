@@ -146,7 +146,9 @@ vi.mock('@/lib/share-remote-file', () => ({
 }));
 
 const exportState = vi.hoisted(() => ({
-  exportUsageTableCsv: vi.fn((_args: unknown): Promise<void> => Promise.resolve()),
+  exportUsageTableCsv: vi.fn((_args: unknown): Promise<'cancelled' | undefined> =>
+    Promise.resolve(undefined)
+  ),
 }));
 vi.mock('@/components/usage/usage-csv-export', () => ({
   exportUsageTableCsv: exportState.exportUsageTableCsv,
@@ -581,9 +583,9 @@ describe('UsageBreakdownScreen connected export and scope', () => {
     let resolveExport: () => void = () => undefined;
     exportState.exportUsageTableCsv.mockImplementationOnce(
       () =>
-        new Promise<void>(resolve => {
+        new Promise<undefined>(resolve => {
           resolveExport = () => {
-            resolve();
+            resolve(undefined);
           };
         })
     );
@@ -617,6 +619,23 @@ describe('UsageBreakdownScreen connected export and scope', () => {
     });
     await waitFor(() => toastState.success.mock.calls.length === 1);
     expect(toastState.success).toHaveBeenCalledWith(i18n.t('usage.breakdown.exportSuccess'));
+    ui.unmount();
+  });
+
+  it('settles without a toast when an account change cancels the export', async () => {
+    tableState.rows = ROWS;
+    exportState.exportUsageTableCsv.mockResolvedValueOnce('cancelled');
+    const ui = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial: INITIAL })
+    );
+    await act(async () => {
+      (exportButton(ui.renderer).onPress as () => void)();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(exportState.exportUsageTableCsv).toHaveBeenCalledTimes(1);
+    expect(toastState.success).not.toHaveBeenCalled();
+    expect(toastState.error).not.toHaveBeenCalled();
     ui.unmount();
   });
 

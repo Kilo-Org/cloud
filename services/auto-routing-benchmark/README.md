@@ -596,7 +596,7 @@ complete run atomically replaces the output and removes the checkpoint.
 ## Grading
 
 - Decider cases use mechanical checks (`exact`, `contains_all`, `regex`, `json_equal`) wherever an answer can be checked.
-- `judged` checks, at most 30% of a route, are graded by a System One model (`typesafe/jev-1.13`). The case score is its probability that the answer meets the rubric.
+- `judged` checks, at most 30% of a route, are graded by a System One model (`typesafe/jev-1.13`). The case score is its probability that the answer meets the rubric. An answer that the same model finds to be steering its own grading scores 0.
 - Calibrate the grader with `pnpm judge:calibrate --in labels.jsonl` or `--from-mechanical cases.json`. The command reports accuracy, the Brier score and a reliability table.
 - Grader cost is logged per job. It is not added to the model's `cost_usd`.
 

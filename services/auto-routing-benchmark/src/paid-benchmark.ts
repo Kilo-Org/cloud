@@ -24,6 +24,8 @@ import {
   PaidBenchmarkWorkerRequestSchema,
   POLICY_SETTINGS,
   benchmarkProjectId,
+  type BenchmarkPayerType,
+  type BenchmarkUsageReceipt,
   type CustomRouterBenchmarkContext,
   type PaidBenchmarkProgress,
   type PaidBenchmarkQuote,
@@ -38,6 +40,7 @@ import {
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { GOVERNED_ROUTE_TABLE } from './auth';
+import { formatError } from './error-log';
 import { fetchBenchmarkModelCatalog, catalogModelVariants } from './platform-models';
 import type { HonoEnv } from './hono-env';
 import {
@@ -799,7 +802,7 @@ async function launchPaidRun(
       JSON.stringify({
         event: 'benchmark_paid_run_start_failed',
         requestId,
-        error: error instanceof Error ? error.message : 'unknown',
+        error: formatError(error).error,
       })
     );
     return 'retryable';
@@ -1115,7 +1118,7 @@ async function startPaidBenchmark(
 ): Promise<PaidBenchmarkStartResult> {
   const db = env.BENCH_DB;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const now = options.now ?? Date.now();
+  let now = options.now ?? Date.now();
   const owner = ownerOf(input.ownerType, input.ownerId);
   const quote = await readPaidBenchmarkQuote(db, input.quoteId);
   if (!quote) return { status: 'quote_mismatch', reason: 'quote_not_found' };
@@ -1181,6 +1184,11 @@ async function startPaidBenchmark(
   // only way forward. This reads the plan's own pairs and creates no measurement.
   if (isPinOnlyPlan(plan) && !(await readServingPairsStillReady(db, plan)))
     return { status: 'blocked', reason: SERVING_EVIDENCE_GONE_REASON, retryable: true };
+
+  // The catalog and evidence reads can outlast the quote, so the click is judged at the time the
+  // quote is consumed.
+  now = options.now ?? Date.now();
+  if (Date.parse(quote.expires_at) <= now) return { status: 'quote_expired' };
 
   const requestId = crypto.randomUUID();
   const created = await db.batch(
@@ -1290,7 +1298,7 @@ async function pausePaidBenchmark(
       JSON.stringify({
         event: 'benchmark_paid_pause_cancel_delivery_failed',
         requestId: request.id,
-        error: error instanceof Error ? error.message : 'unknown',
+        error: formatError(error).error,
       })
     );
   }
@@ -1340,7 +1348,7 @@ export async function reconcilePaidUsageReceipts(
     case_id: string;
     generation: number;
     pool_request_id: string | null;
-    owner_type: 'user' | 'organization' | null;
+    owner_type: BenchmarkPayerType | null;
     owner_id: string | null;
     platform_covered: number;
     usage_id: string;
@@ -1454,7 +1462,7 @@ export async function reconcilePaidUsageReceipts(
       continue;
     }
     const platformOrgId = platformCovered ? row.platform_organization_id : null;
-    const expectedPayerType: 'user' | 'organization' | null = platformCovered
+    const expectedPayerType: BenchmarkPayerType | null = platformCovered
       ? 'organization'
       : row.owner_type;
     const expectedPayerId = platformCovered ? platformOrgId : row.owner_id;
@@ -1532,7 +1540,7 @@ export async function reconcilePaidPayerReceipts(
   // without casting to this worker's full `Env`.
   env: UsageReceiptsEnv,
   input: {
-    ownerType: 'user' | 'organization';
+    ownerType: BenchmarkPayerType;
     ownerId: string;
     limit?: number;
     fetchImpl?: typeof fetch;
@@ -1566,18 +1574,6 @@ export async function reconcilePaidPayerReceipts(
   });
 }
 
-type UsageReceipt = {
-  usageId: string;
-  status: 'recorded' | 'pending';
-  microdollars: number | null;
-  payerType: 'user' | 'organization' | null;
-  payerId: string | null;
-  projectId: string | null;
-  requestedModel: string | null;
-  model: string | null;
-  createdAt: string | null;
-};
-
 /** The authoritative receipt read (primary), or null when it cannot be reached. */
 async function readUsageReceipts(
   env: UsageReceiptsEnv,
@@ -1585,7 +1581,7 @@ async function readUsageReceipts(
   fetchImpl: typeof fetch,
   limits: { signal?: AbortSignal; deadline?: number } = {},
   ctx?: SecretsExecutionContext
-): Promise<UsageReceipt[] | null> {
+): Promise<BenchmarkUsageReceipt[] | null> {
   // The read itself is bounded by the caller's abort *and* whatever budget is left, so a slow
   // native read cannot outlive the request that asked for it. Without a caller budget the
   // original 10 s ceiling still applies.
@@ -1749,7 +1745,7 @@ export async function reconcilePaidBenchmarkRequests(
     console.error(
       JSON.stringify({
         event: 'benchmark_paid_display_backfill_drain_failed',
-        error: error instanceof Error ? error.message : String(error),
+        error: formatError(error).error,
       })
     );
   }
@@ -1762,7 +1758,7 @@ export async function reconcilePaidBenchmarkRequests(
     console.error(
       JSON.stringify({
         event: 'benchmark_paid_quote_expiry_failed',
-        error: error instanceof Error ? error.message : String(error),
+        error: formatError(error).error,
       })
     );
   }
@@ -1821,7 +1817,7 @@ export async function reconcilePaidBenchmarkRequests(
       JSON.stringify({
         event: 'benchmark_paid_plan_sizes_failed',
         requests: served.length,
-        error: error instanceof Error ? error.message : String(error),
+        error: formatError(error).error,
       })
     );
     chunks = [];
@@ -1854,7 +1850,7 @@ export async function reconcilePaidBenchmarkRequests(
         JSON.stringify({
           event: 'benchmark_paid_request_reconcile_failed',
           requestId: request.id,
-          error: error instanceof Error ? error.message : String(error),
+          error: formatError(error).error,
         })
       );
     }
@@ -1868,7 +1864,7 @@ export async function reconcilePaidBenchmarkRequests(
         JSON.stringify({
           event: 'benchmark_paid_plan_read_failed',
           requests: chunk.map(request => request.id),
-          error: error instanceof Error ? error.message : String(error),
+          error: formatError(error).error,
         })
       );
       continue;
@@ -1904,7 +1900,7 @@ export async function reconcilePaidBenchmarkRequests(
         JSON.stringify({
           event: 'benchmark_paid_active_prefetch_failed',
           requests: activeRequests.length,
-          error: error instanceof Error ? error.message : String(error),
+          error: formatError(error).error,
         })
       );
     }

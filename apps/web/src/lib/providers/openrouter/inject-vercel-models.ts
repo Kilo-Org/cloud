@@ -97,8 +97,9 @@ function createVercelOnlyProvider(providerId: string, logoUrl?: string): OpenRou
     displayName,
     slug: providerId,
     dataPolicy: {
-      training: false,
-      retainsPrompts: false,
+      // `addToVercelOnlyProvider` withdraws a guarantee that an endpoint lacks.
+      noTraining: true,
+      zdr: true,
       canPublish: false,
       ...(metadata && {
         termsOfServiceURL: metadata.termsOfServiceURL,
@@ -140,13 +141,13 @@ type VercelOffering = {
   endpoints: readonly Endpoint[];
 } & ({ isVercelOnly: false } | { isVercelOnly: true; isFree: boolean });
 
-type EndpointDataPolicy = { training: boolean; retainsPrompts: boolean };
+type EndpointDataPolicy = { noTraining: boolean; zdr: boolean };
 
-/** Vercel reports per-endpoint guarantees; a missing guarantee means training on and retaining prompts. */
+/** Vercel reports per-endpoint guarantees; a missing one is not a guarantee. */
 function getVercelEndpointDataPolicy(endpoint: Endpoint): EndpointDataPolicy {
   return {
-    training: endpoint.has_no_training !== true,
-    retainsPrompts: endpoint.has_zdr !== true,
+    noTraining: endpoint.has_no_training === true,
+    zdr: endpoint.has_zdr === true,
   };
 }
 
@@ -162,9 +163,8 @@ function addVercelEndpointModel(
   if (existing) {
     if (existing.endpoint) {
       existing.endpoint.data_policy = {
-        training: existing.endpoint.data_policy?.training === true || dataPolicy.training,
-        retainsPrompts:
-          existing.endpoint.data_policy?.retainsPrompts === true || dataPolicy.retainsPrompts,
+        noTraining: existing.endpoint.data_policy?.noTraining !== false && dataPolicy.noTraining,
+        zdr: existing.endpoint.data_policy?.zdr !== false && dataPolicy.zdr,
       };
     }
     return;
@@ -231,8 +231,8 @@ function mergeVercelEndpointDataPolicy(model: OpenRouterModel, dataPolicy: Endpo
   if (listed.variant && listed.variant !== 'standard') return;
   listed.data_policy = {
     ...listed.data_policy,
-    training: listed.data_policy?.training === true || dataPolicy.training,
-    retainsPrompts: listed.data_policy?.retainsPrompts === true || dataPolicy.retainsPrompts,
+    noTraining: listed.data_policy?.noTraining !== false && dataPolicy.noTraining,
+    zdr: listed.data_policy?.zdr !== false && dataPolicy.zdr,
   };
 }
 
@@ -253,8 +253,8 @@ function addToOpenRouterProvider(
   const endpointPolicy = getVercelEndpointDataPolicy(endpoint);
   const isFree = offering.isVercelOnly && offering.isFree;
   const mergedPolicy: EndpointDataPolicy = {
-    training: isFree || providerPolicy.training || endpointPolicy.training,
-    retainsPrompts: isFree || endpointPolicy.retainsPrompts,
+    noTraining: !isFree && providerPolicy.noTraining && endpointPolicy.noTraining,
+    zdr: !isFree && endpointPolicy.zdr,
   };
 
   if (!offering.isVercelOnly) {
@@ -262,7 +262,7 @@ function addToOpenRouterProvider(
     if (listed && listed.length > 0) {
       for (const model of listed) {
         raiseToVercelPricing(model, endpoint);
-        // Where OpenRouter is restricted, only Vercel's own risk can add training back.
+        // Where OpenRouter is restricted, only Vercel's own policy can withdraw no training.
         const restricted = providerData.mixedTrainingModelIds?.has(
           getSnapshotModelVariantId(model)
         );
@@ -288,12 +288,12 @@ function addToVercelOnlyProvider(
 ) {
   const endpointPolicy = getVercelEndpointDataPolicy(endpoint);
   const { dataPolicy } = providerData.provider;
-  dataPolicy.training ||= endpointPolicy.training;
-  dataPolicy.retainsPrompts ||= endpointPolicy.retainsPrompts;
+  dataPolicy.noTraining &&= endpointPolicy.noTraining;
+  dataPolicy.zdr &&= endpointPolicy.zdr;
   const isFree = offering.isVercelOnly && offering.isFree;
   addVercelEndpointModel(providerData, modelIndex, offering, endpoint, {
-    training: isFree || endpointPolicy.training,
-    retainsPrompts: isFree || endpointPolicy.retainsPrompts,
+    noTraining: !isFree && endpointPolicy.noTraining,
+    zdr: !isFree && endpointPolicy.zdr,
   });
 }
 

@@ -1,22 +1,10 @@
 import { gitLabReviewProjectSelected } from '@/lib/agent-config/db/agent-configs';
-import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import {
   activeCanonicalGitHubInstallation,
   reviewWorkflowGitHubConnection,
 } from '@/lib/integrations/db/predicates';
-import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
-import { verifyGitHubInstallationRepository } from '@/lib/integrations/platforms/github/adapter';
 import { githubForgeGrantRetirementPending } from '@/lib/integrations/platforms/github/forge-grant';
-import {
-  fetchGitLabProjectAccessLevel,
-  GITLAB_ACCESS_LEVELS,
-  GitLabAuthenticationError,
-} from '@/lib/integrations/platforms/gitlab/adapter';
-import {
-  buildGitLabPlatformRepositoryId,
-  GitLabInstanceUrlError,
-} from '@/lib/integrations/platforms/gitlab/instance-url';
 import {
   verifyServiceToken,
   webStsDeployment,
@@ -44,7 +32,6 @@ import {
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { TRPCError } from '@trpc/server';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   and,
@@ -59,6 +46,7 @@ import {
   type SQLWrapper,
 } from 'drizzle-orm';
 import { z } from 'zod';
+import { hasLiveGitHubRepository, hasLiveGitLabProject } from '../live-repository-access';
 
 const GRANTS = [{ scope: UTS_WORK_GRANT_LINK_SCOPE, workload: 'uts', caller: 'uts' }];
 const NO_STORE = { 'Cache-Control': 'no-store' };
@@ -221,19 +209,8 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
       )
     )
     .limit(1);
-  if (!match?.installationId || !parseSecurityAgentConfig(match.config).auto_analysis_enabled)
-    return false;
-  const id = z.number().int().positive().safeParse(match.repositoryId);
-  return (
-    id.success &&
-    (await verifyGitHubInstallationRepository({
-      installationId: match.installationId,
-      integrationId: match.integrationId,
-      appType: match.appType,
-      repositoryId: id.data,
-      repositoryFullName: match.repositoryFullName,
-    }))
-  );
+  if (!match || !parseSecurityAgentConfig(match.config).auto_analysis_enabled) return false;
+  return hasLiveGitHubRepository(match);
 }
 
 function reviewRepositoryAccess() {
@@ -356,52 +333,23 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
     .limit(1);
   if (!match) return false;
   if (match.platform === 'github') {
-    const repositoryId = z.number().int().positive().safeParse(Number(match.providerRepositoryId));
-    if (!repositoryId.success || !match.githubInstallationId || !match.githubAppType) return false;
-    return verifyGitHubInstallationRepository({
+    return hasLiveGitHubRepository({
       integrationId,
       installationId: match.githubInstallationId,
       appType: match.githubAppType,
-      repositoryId: repositoryId.data,
+      repositoryId: Number(match.providerRepositoryId),
       repositoryFullName: match.repositoryFullName,
     });
   }
   if (match.gitLabProjectId === null) return true;
-  try {
-    const instanceUrl = match.gitLabInstance ?? undefined;
-    if (
-      buildGitLabPlatformRepositoryId({ instanceUrl, projectId: match.gitLabProjectId }) !==
-      match.providerRepositoryId
-    )
-      return false;
-    const userId =
-      input.org === null ? match.gitLabUserId : await getBotUserId(input.org, 'code-review');
-    if (!userId) return false;
-    const token = await getValidGitLabToken(
-      {
-        id: integrationId,
-        metadata: instanceUrl === undefined ? {} : { gitlab_instance_url: instanceUrl },
-      },
-      {
-        userId,
-        ...(input.org === null ? {} : { organizationId: input.org }),
-      }
-    );
-    const access = await fetchGitLabProjectAccessLevel(
-      token,
-      String(match.gitLabProjectId),
-      instanceUrl
-    );
-    return access !== null && access >= GITLAB_ACCESS_LEVELS.REPORTER;
-  } catch (error) {
-    if (
-      error instanceof GitLabInstanceUrlError ||
-      error instanceof GitLabAuthenticationError ||
-      (error instanceof TRPCError && (error.code === 'NOT_FOUND' || error.code === 'UNAUTHORIZED'))
-    )
-      return false;
-    throw error;
-  }
+  return hasLiveGitLabProject({
+    integrationId,
+    organizationId: input.org,
+    ownerUserId: match.gitLabUserId,
+    instanceUrl: match.gitLabInstance,
+    projectId: match.gitLabProjectId,
+    providerRepositoryId: match.providerRepositoryId,
+  });
 }
 
 export async function POST(request: Request): Promise<Response> {

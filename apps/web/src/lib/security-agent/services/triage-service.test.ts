@@ -110,8 +110,8 @@ describe('triageSecurityFinding', () => {
 
     expect(mockSendProxiedChatCompletion).toHaveBeenCalledWith(
       expect.objectContaining({
-        version: '5.0.0',
-        userAgent: 'Kilo-Security-Triage/5.0.0',
+        version: '5.1.0',
+        userAgent: 'Kilo-Security-Triage/5.1.0',
         body: expect.objectContaining({
           messages: expect.arrayContaining([
             expect.objectContaining({

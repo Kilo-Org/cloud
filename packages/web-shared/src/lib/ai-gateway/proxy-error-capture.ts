@@ -2,7 +2,6 @@ import { after } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
-import { redactSecretValues } from '@kilocode/web-shared/lib/observability/sentry-secret-patterns';
 import { parseJson } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 
 /**
@@ -153,9 +152,8 @@ export async function captureProxyError(params: {
         ...describeRequestFields(request),
       };
 
-      // Only the length of the body and allowlisted error fields go to Sentry.
-      // The server log also gets a redacted prefix of the body.
-      let logOnlyFields: Record<string, string> = {};
+      // Only the length of the body and allowlisted error fields are logged or sent to
+      // Sentry. An upstream body can echo the prompt or a credential.
       try {
         const responseText = await readTextPrefix(response.clone(), ERROR_BODY_DIAGNOSTIC_LIMIT);
         extraErrorData.responseBodyReadLength = responseText.length;
@@ -163,12 +161,11 @@ export async function captureProxyError(params: {
           extraErrorData,
           describeUpstreamError(responseText.slice(0, ERROR_BODY_DIAGNOSTIC_LIMIT))
         );
-        logOnlyFields = { first4kOfResponse: redactSecretValues(responseText, 4096) };
       } catch {
         // ignore errors when already handling errors...
       }
 
-      errorExceptInTest(errorMessage, { ...extraErrorData, ...logOnlyFields });
+      errorExceptInTest(errorMessage, extraErrorData);
       if (trackInSentry) {
         captureMessage(errorMessage, {
           level: 'error',

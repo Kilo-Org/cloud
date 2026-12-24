@@ -21,6 +21,7 @@ vi.mock('@/lib/config', () => ({
 vi.mock('@/lib/storage-keys', () => ({
   ACTIVE_USER_ID_KEY: 'active-user-id',
   AUTH_TOKEN_KEY: 'mock-token',
+  LIVE_ACTIVITY_KEY: 'live-activity-enabled',
   ORGANIZATION_STORAGE_KEY: 'organization',
 }));
 vi.mock('@/lib/auth/uts-api', () => ({

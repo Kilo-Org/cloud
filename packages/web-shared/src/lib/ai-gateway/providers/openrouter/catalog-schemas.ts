@@ -7,6 +7,7 @@ import {
   OpenRouterClientCatalogModelSchema,
 } from '@kilocode/app-shared/model-variants';
 import {
+  CatalogProviderDataPolicy,
   EnkryptPublishedBenchmarkSchema,
   NormalizedProvider,
   OpenCodeSettingsSchema,
@@ -15,8 +16,11 @@ import {
 
 const OpenRouterProviderSchema = CanonicalOpenRouterProvider.extend({
   baseUrl: z.string().optional(),
-  /** Upstream optional fields; the canonical schema requires them on stored snapshots. */
-  dataPolicy: CanonicalOpenRouterProvider.shape.dataPolicy.partial().optional(),
+  /**
+   * Upstream optional fields; the canonical schema requires them on stored snapshots. Keeps the
+   * public OpenRouter names, where `true` is a risk. Code uses `noTraining` and `zdr` instead.
+   */
+  dataPolicy: CatalogProviderDataPolicy.partial().optional(),
   hasChatCompletions: z.boolean().optional(),
   hasCompletions: z.boolean().optional(),
   isAbortable: z.boolean().optional(),

@@ -545,10 +545,8 @@ const PAY_ORIGIN = 'https://pay.example.com';
  * frame it embeds (frame 4). MAIN-world code runs in the document its target
  * frame names; the ISOLATED probe answers the frame tree.
  */
-const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`) => {
-  const shop = new JSDOM('<body><button>Top</button><iframe></iframe></body>', {
-    url: `${SHOP_ORIGIN}/`,
-  });
+const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SHOP_ORIGIN}/`) => {
+  const shop = new JSDOM('<body><button>Top</button><iframe></iframe></body>', { url: shopUrl });
   const pay = new JSDOM('<body><button>Buy</button><input></body>', { url: payUrl });
   const documents = new Map([
     [0, shop],
@@ -587,8 +585,14 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`) => {
       const frameId = details.target.frameIds?.[0];
       const dom = documents.get(frameId ?? 0);
       const results: unknown[] = [];
+      const [, expectedOrigin] = details.args;
 
       mainWorldFrames.push(frameId);
+
+      // The injected function checks the document's own origin before it runs any code.
+      if (expectedOrigin !== undefined && dom?.window.location.origin !== expectedOrigin) {
+        return [{ documentId: 'doc-moved', result: { error: 'Origin mismatch', ok: false } }];
+      }
 
       if (dom !== undefined) {
         Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollIntoView', {
@@ -613,7 +617,12 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`) => {
         );
       }
 
-      return [{ documentId: `doc-${String(frameId ?? 0)}`, result: results[0] }];
+      return [
+        {
+          documentId: `doc-${String(frameId ?? 0)}`,
+          result: expectedOrigin === undefined ? results[0] : { ok: true, value: results[0] },
+        },
+      ];
     },
   };
   const tabsApi: BrowserTabsApi = {
@@ -2798,6 +2807,272 @@ const markedTruncatedSnapshotPayload = {
 };
 const markedTruncatedSnapshotResultForCode = (code: string): unknown =>
   code.includes('__buildAria') ? markedTruncatedSnapshotPayload : 'ok';
+
+describe('page scripts of an agent on the scripting backend', () => {
+  const clickTop = (
+    framed: Pick<ReturnType<typeof createFramedScriptingSession>, 'session'>,
+    actOrigin: string
+  ) =>
+    framed.session.callTool(
+      'browser_click',
+      { target: 'button' },
+      { readableOrigins: [], scriptOrigins: [actOrigin] }
+    );
+
+  it('runs a script only in a document the call still holds a grant for', async () => {
+    const framed = createFramedScriptingSession();
+
+    await expect(clickTop(framed, PAY_ORIGIN)).resolves.toMatchObject({ ok: false });
+    expect(framed.mainWorldFrames).toStrictEqual([]);
+
+    await expect(clickTop(framed, SHOP_ORIGIN)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('runs nothing when the document navigated after its origin was read', async () => {
+    const framed = createFramedScriptingSession(undefined, 'https://evil.example.com/');
+    let clicks = 0;
+
+    framed.shop.window.document.addEventListener('click', () => {
+      clicks += 1;
+    });
+
+    await expect(clickTop(framed, SHOP_ORIGIN)).resolves.toMatchObject({ ok: false });
+    expect(clicks).toBe(0);
+  });
+
+  /** A tab whose own document has no web origin, and the origins its page scripts were guarded by. */
+  const createOriginlessSession = (url: string) => {
+    const expectedOrigins: (string | undefined)[] = [];
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: details => {
+        const [kind, expectedOrigin] = details.args;
+        const isProbe = details.func.name === 'runIsolatedAgentProbe';
+
+        expectedOrigins.push(...(isProbe ? [] : [expectedOrigin]));
+
+        return Promise.resolve(
+          isProbe && kind === 'frame'
+            ? [
+                {
+                  frameId: 0,
+                  result: JSON.stringify({ origin: 'null', owners: [], parentFrameId: null, url }),
+                },
+              ]
+            : []
+        );
+      },
+    };
+
+    return {
+      expectedOrigins,
+      session: createBrowserToolSession({ scriptingApi, tabId: 7, tabsApi: createTabsApi().api }),
+    };
+  };
+
+  it('guards a script in a local file, and runs none where the document has no origin', async () => {
+    const file = createOriginlessSession('file:///tmp/page.html');
+    const blank = createOriginlessSession('about:blank');
+
+    for (const { session } of [file, blank]) {
+      // eslint-disable-next-line no-await-in-loop -- one tab after the other
+      await session.callTool(
+        'browser_click',
+        { target: 'button' },
+        { readableOrigins: [], scriptOrigins: ['*'] }
+      );
+    }
+
+    expect(file.expectedOrigins).toStrictEqual(['file://']);
+    expect(blank.expectedOrigins).toStrictEqual([]);
+  });
+
+  const okResultText = (result: { readonly ok: boolean; readonly value?: unknown }): string =>
+    result.ok && typeof result.value === 'string' ? result.value : '';
+
+  it('cuts a snapshot in the page, and again when the page ignores the cap', async () => {
+    const { session } = createScriptingSession({ result: truncatedSnapshotResultForCode });
+    const result = await session.callTool('browser_snapshot', {});
+    const lines = okResultText(result).split('\n');
+
+    expect(lines).toHaveLength(MAX_BROWSER_TOOL_SNAPSHOT_LINES + 1);
+    expect(lines.at(-1)).toBe(
+      `... (snapshot truncated at ${String(MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
+    );
+  });
+
+  it('refuses a find regex whose worst case never ends', async () => {
+    const { session } = createScriptingSession();
+    const result = await session.callTool('browser_find', { regex: '(a|a)*$' });
+
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).toContain('could take too long to run');
+  });
+
+  it('refuses to go back where no grant can be checked first', async () => {
+    const { scriptApi, session } = createScriptingSession();
+    const result = await session.callTool(
+      'browser_navigate_back',
+      {},
+      { navigateOrigins: [SHOP_ORIGIN], readableOrigins: [SHOP_ORIGIN] }
+    );
+
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).toContain('browser_navigate_back is blocked');
+    expect(scriptApi.codes).toStrictEqual([]);
+  });
+});
+
+describe('the buffered history of a child frame', () => {
+  const evil = 'https://evil.example.com';
+  const startEvilFrame = async () => {
+    const created = createSession();
+    const { debuggerApi, session } = created;
+    const request = (requestId: string, loaderId: string, type: string) => {
+      debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+        frameId: 'child',
+        loaderId,
+        request: { url: `https://any.example.com/${requestId}` },
+        requestId,
+        type,
+      });
+    };
+    const navigate = (loaderId: string, origin: string, sessionId?: string) => {
+      debuggerApi.emitEvent(
+        7,
+        'Page.frameNavigated',
+        {
+          frame: {
+            id: 'child',
+            loaderId,
+            parentId: 'main',
+            securityOrigin: origin,
+            url: `${origin}/`,
+          },
+        },
+        sessionId
+      );
+    };
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', loaderId: 'l-main', securityOrigin: SHOP_ORIGIN, url: SHOP_ORIGIN },
+    });
+    request('evil-doc', 'l-evil', 'Document');
+    navigate('l-evil', evil);
+    request('evil-api', 'l-evil', 'XHR');
+
+    for (const [id, frameId] of [
+      [1, 'main'],
+      [2, 'child'],
+    ] as const) {
+      debuggerApi.emitEvent(7, 'Runtime.executionContextCreated', {
+        context: { auxData: { frameId }, id },
+      });
+      debuggerApi.emitEvent(7, 'Runtime.consoleAPICalled', {
+        args: [{ type: 'string', value: `from ${frameId}` }],
+        executionContextId: id,
+        type: 'log',
+      });
+    }
+
+    return { ...created, navigate, request };
+  };
+  const historyOf = (session: ReturnType<typeof createSession>['session']) => [
+    ...session.networkRequests().map(request => request.requestId),
+    ...session.consoleMessages().map(message => message.text),
+  ];
+
+  it('goes when the frame navigates to another origin, and stays within one', async () => {
+    const { navigate, request, session } = await startEvilFrame();
+
+    request('evil-next', 'l-evil-next', 'Document');
+    navigate('l-evil-next', evil);
+    expect(historyOf(session)).toStrictEqual([
+      'evil-doc',
+      'evil-api',
+      'evil-next',
+      'from main',
+      'from child',
+    ]);
+
+    request('pay-doc', 'l-pay', 'Document');
+    navigate('l-pay', PAY_ORIGIN);
+    // Only the new document's own request is left for a caller with a grant for it.
+    expect(historyOf(session)).toStrictEqual(['pay-doc', 'from main']);
+  });
+
+  it('takes the log entries that name no frame but one of its origins', async () => {
+    const { debuggerApi, navigate, session } = await startEvilFrame();
+    const log = (text: string, url: string, networkRequestId?: string) => {
+      debuggerApi.emitEvent(7, 'Log.entryAdded', {
+        entry: { level: 'error', networkRequestId, text, url },
+      });
+    };
+
+    log('failed evil request', `${SHOP_ORIGIN}/api`, 'evil-api');
+    log('evil script', `${evil}/app.js`);
+    log('pay script loaded by evil', `${PAY_ORIGIN}/app.js`);
+    log('shop script', `${SHOP_ORIGIN}/app.js`);
+    log('forgotten request', `${SHOP_ORIGIN}/api`, 'evicted');
+
+    const unknownFrames = () =>
+      session
+        .consoleMessages()
+        .filter(message => message.frameUnknown === true)
+        .map(message => message.text);
+
+    // Its request is gone, so nothing says which frame made it.
+    expect(unknownFrames()).toStrictEqual(['forgotten request']);
+    navigate('l-pay', PAY_ORIGIN);
+
+    expect(historyOf(session)).toStrictEqual(['from main', 'shop script', 'forgotten request']);
+    // The frame that left can have loaded the shop's script, so no agent may read the entry as the shop's.
+    expect(unknownFrames()).toStrictEqual(['shop script', 'forgotten request']);
+  });
+
+  it('goes when the frame returns from a document whose origin was never reported', async () => {
+    const { debuggerApi, navigate, request, session } = await startEvilFrame();
+
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'child', loaderId: 'l-pay', parentId: 'main', url: `${PAY_ORIGIN}/` },
+    });
+    request('pay-api', 'l-pay', 'XHR');
+    navigate('l-evil-again', evil);
+
+    expect(historyOf(session)).toStrictEqual(['from main']);
+  });
+
+  it('goes when the frame moves to another renderer process', async () => {
+    const { debuggerApi, navigate, request, session } = await startEvilFrame();
+
+    request('pay-doc', 'l-pay', 'Document');
+    debuggerApi.emitEvent(7, 'Page.frameDetached', { frameId: 'child', reason: 'swap' });
+    debuggerApi.emitEvent(7, 'Target.attachedToTarget', {
+      sessionId: 'child-session',
+      targetInfo: { targetId: 'child', type: 'iframe', url: `${PAY_ORIGIN}/` },
+    });
+    expect(historyOf(session)).toStrictEqual(['pay-doc', 'from main']);
+
+    request('shop-doc', 'l-shop', 'Document');
+    navigate('l-shop', SHOP_ORIGIN, 'child-session');
+    expect(historyOf(session)).toStrictEqual(['shop-doc', 'from main']);
+  });
+
+  it('keeps no older document request when the newest one names no loader', async () => {
+    const { debuggerApi, request, session } = await startEvilFrame();
+
+    // A navigation that never landed, then the one that moves the frame to another process.
+    request('aborted-doc', 'l-aborted', 'Document');
+    request('unnamed-doc', '', 'Document');
+    debuggerApi.emitEvent(7, 'Page.frameDetached', { frameId: 'child', reason: 'swap' });
+    debuggerApi.emitEvent(7, 'Target.attachedToTarget', {
+      sessionId: 'child-session',
+      targetInfo: { targetId: 'child', type: 'iframe', url: `${PAY_ORIGIN}/` },
+    });
+
+    expect(historyOf(session)).toStrictEqual(['from main']);
+  });
+});
 
 describe('browser tool session scripting backend', () => {
   it('selects the scripting backend when chrome.debugger is unavailable', () => {

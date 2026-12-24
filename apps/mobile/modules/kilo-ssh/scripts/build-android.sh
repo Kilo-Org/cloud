@@ -25,6 +25,7 @@ JNI_DIR="$ROOT/android/src/main/jniLibs"
 KOTLIN_SRC_DIR="$ROOT/android/src/main/java"
 KOTLIN_PACKAGE_DIR="$KOTLIN_SRC_DIR/ai/kilo/reactnativessh/uniffi"
 ANDROID_API=24
+CARGO_NDK_VERSION=3.5.4
 
 rust_target() {
   case "$1" in
@@ -81,8 +82,8 @@ echo "==> Installing Rust targets for Android: ${TARGETS[*]}"
 rustup target add "${TARGETS[@]}"
 
 if ! command -v cargo-ndk >/dev/null 2>&1; then
-  echo "==> Installing cargo-ndk"
-  cargo install cargo-ndk --locked
+  echo "==> Installing cargo-ndk $CARGO_NDK_VERSION"
+  cargo install cargo-ndk --version "=$CARGO_NDK_VERSION" --locked
 fi
 
 export ANDROID_NDK_HOME="$(resolve_ndk)"

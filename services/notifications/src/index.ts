@@ -13,6 +13,7 @@ import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
+import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
   INTERNAL_CALLER_HEADER,
   callerLabel,
@@ -142,6 +143,26 @@ app.use(
 );
 app.use('/v1/*', authMiddleware);
 
+/**
+ * Bytes one JSON request may carry. The largest is an internal dispatch that names every recipient
+ * of an organization alert, and tens of thousands of user IDs fit.
+ */
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
+
+/** The JSON of a request, or null when it holds none. */
+async function readJsonBody(request: Request): Promise<{ body: unknown } | 'too_large' | null> {
+  if (Number(request.headers.get('content-length')) > MAX_JSON_BODY_BYTES) return 'too_large';
+  if (request.body === null) return null;
+  const read = await readBoundedBody(request.body, MAX_JSON_BODY_BYTES);
+  if (!read.ok) return read.reason === 'too_large' ? 'too_large' : null;
+  try {
+    const body: unknown = JSON.parse(new TextDecoder().decode(read.bytes));
+    return body === null ? null : { body };
+  } catch {
+    return null;
+  }
+}
+
 app.on([...badgeRoutes.badgesRead.methods], badgeRoutes.badgesRead.path, async c => {
   const userId = c.get('callerId');
   const stub = getNotificationChannelStub(c.env, userId);
@@ -152,8 +173,9 @@ app.on([...badgeRoutes.badgesRead.methods], badgeRoutes.badgesRead.path, async c
 
 app.on([...badgeRoutes.badgesWrite.methods], badgeRoutes.badgesWrite.path, async c => {
   const userId = c.get('callerId');
-  const body: unknown = await c.req.json().catch(() => null);
-  const parsedBody = markBadgeReadInputSchema.safeParse(body);
+  const read = await readJsonBody(c.req.raw);
+  if (read === 'too_large') return c.json({ error: 'Body too large' }, 413);
+  const parsedBody = markBadgeReadInputSchema.safeParse(read?.body);
   if (!parsedBody.success) {
     return c.json({ error: 'badgeBucket required' }, 400);
   }
@@ -317,10 +339,12 @@ app.post('/internal/v1/dispatch', async c => {
       : await internalAdmission(c, WEB_ROUTES.dispatch, inspection ?? undefined);
   if (refusal !== null) return refusal;
 
-  const body: unknown = await c.req.json().catch(() => null);
-  if (body === null) {
+  const read = await readJsonBody(c.req.raw);
+  if (read === 'too_large') return c.json({ error: 'Body too large' }, 413);
+  if (read === null) {
     return c.json({ error: 'Invalid body' }, 400);
   }
+  const { body } = read;
 
   const parsed = internalDispatchRequestSchema.safeParse(body);
   if (!parsed.success) {
@@ -397,8 +421,9 @@ app.post('/internal/v1/glanceable-refresh', async c => {
   const refusal = await internalAdmission(c, WEB_ROUTES.glanceableRefresh);
   if (refusal !== null) return refusal;
 
-  const body: unknown = await c.req.json().catch(() => null);
-  const parsed = glanceableScopeRefreshRequestSchema.safeParse(body);
+  const read = await readJsonBody(c.req.raw);
+  if (read === 'too_large') return c.json({ error: 'Body too large' }, 413);
+  const parsed = glanceableScopeRefreshRequestSchema.safeParse(read?.body);
   if (!parsed.success) {
     return c.json({ error: 'Invalid body' }, 400);
   }

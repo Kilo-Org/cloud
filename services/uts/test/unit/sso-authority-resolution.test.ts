@@ -490,7 +490,7 @@ describe('authority version propagation', () => {
       kind: 'not_member',
       authorityVersion: 4242,
     });
-    // An old Web omits the field: the answer carries no version and dual-accepts downstream.
+    // A port that answers without the field carries no version downstream.
     await expect(resolveOrgAuthority(ports(true, 'off'), 'dev:subject', ORG)).resolves.toEqual({
       kind: 'member',
       organization: listed('off'),
@@ -532,6 +532,9 @@ describe('authority version propagation', () => {
       expect(new Headers(fetchSpy.mock.calls[0]?.[1]?.headers).get('x-uts-authority-version')).toBe(
         '1'
       );
+      // A membership answer no fence can compare is no answer.
+      fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'ok', organizations: [] }));
+      await expect(orgs({ appUserId: 'user-1' })).resolves.toEqual({ outcome: 'retry' });
 
       const sso = stsSsoAuthority(
         binding as unknown as Parameters<typeof stsSsoAuthority>[0],
@@ -546,7 +549,7 @@ describe('authority version propagation', () => {
         outcome: 'ok',
         organization_authority_version: 9,
       });
-      expect(new Headers(fetchSpy.mock.calls[1]?.[1]?.headers).get('x-uts-authority-version')).toBe(
+      expect(new Headers(fetchSpy.mock.calls[2]?.[1]?.headers).get('x-uts-authority-version')).toBe(
         '1'
       );
     } finally {

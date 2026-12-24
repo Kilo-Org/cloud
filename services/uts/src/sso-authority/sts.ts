@@ -201,7 +201,13 @@ export function stsOrgsDirectory(
       brokerProof
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
-    return parsed.success ? parsed.data : { outcome: 'retry' };
+    if (!parsed.success) return { outcome: 'retry' };
+    // The version header asks Web for `authority_version`, and every fence downstream compares it.
+    // A membership answer without one cannot be fenced against a newer change, so it is no answer.
+    if (parsed.data.outcome === 'ok' && parsed.data.authority_version === undefined) {
+      return { outcome: 'retry' };
+    }
+    return parsed.data;
   };
 }
 

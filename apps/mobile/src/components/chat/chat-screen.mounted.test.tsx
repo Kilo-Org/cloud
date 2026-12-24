@@ -1027,6 +1027,7 @@ type BubbleProps = {
   addCredits?: AddCreditsDestination;
   onCopyToComposer?: (text: string) => void;
   composerText?: string;
+  resolveRemoteMcpView?: (toolName: string) => unknown;
 };
 
 type RenderItem = (info: { item: unknown; index: number }) => { props: BubbleProps };
@@ -1060,6 +1061,18 @@ function pressInAppCredits(bubble: BubbleProps): void {
 }
 
 describe('message actions', () => {
+  it('passes the Quick Chat remote MCP view resolver to each bubble', async () => {
+    const { remoteServerView } = await import('@/lib/chat/remote-mcp-surface');
+    state.status = 'idle';
+    state.messages = [
+      { info: { id: 't1', role: 'user' } },
+      { info: { id: 't2', role: 'assistant' } },
+    ];
+    const tree = await mount();
+    expect(bubbleFor(tree, 't1').resolveRemoteMcpView).toBe(remoteServerView);
+    expect(bubbleFor(tree, 't2').resolveRemoteMcpView).toBe(remoteServerView);
+  });
+
   it('opens the details of a question and of an answer on long-press', async () => {
     state.status = 'idle';
     state.messages = [

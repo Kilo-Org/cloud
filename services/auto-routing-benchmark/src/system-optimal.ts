@@ -23,6 +23,7 @@ import {
   listReadyCurrentProfilesForEntries,
   savePolicyComputed,
 } from './db';
+import { formatError } from './error-log';
 import { catalogCandidatePrices, fetchBenchmarkModelCatalog } from './platform-models';
 import { hasMeasuringRun } from './profile-readiness';
 import { variantFromStorage } from './reasoning-effort';
@@ -323,7 +324,7 @@ export async function fetchProductionAutoMetrics(
     console.warn(
       JSON.stringify({
         event: 'production_auto_metrics_failed',
-        error: error instanceof Error ? error.message : String(error),
+        error: formatError(error).error,
       })
     );
     return null;
@@ -378,7 +379,7 @@ export async function reevaluateSystemOptimalSettings(
         JSON.stringify({
           event: 'system_optimal_thresholds_skipped',
           router,
-          error: error instanceof Error ? error.message : String(error),
+          error: formatError(error).error,
         })
       );
       return null;

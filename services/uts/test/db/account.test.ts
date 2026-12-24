@@ -1683,6 +1683,42 @@ describe('org bot keys', () => {
     expect(feed.rows).toEqual([{ kind: 'bot_key' }]);
   });
 
+  it('looks up a service account key only while the service account may act', async () => {
+    const { orgId, admin } = await organization();
+    const pats = new IdentityStore(patLogin);
+    const keyFor = async (bot: string) => {
+      authorityFixture.member(bot, orgId, 'member');
+      const { token, input } = botKeyInput(admin, orgId);
+      expect((await account.createBotKey({ ...input, botUserId: bot })).outcome).toBe('created');
+      return () => lookupBotKey(pats, sha256(token));
+    };
+    const tombstone = (bot: string, operation: string, reason: string | null, version: number) =>
+      owner.query(
+        `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [bot, operation, reason, version, randomUUID()]
+      );
+
+    const blocked = `bot-sa-${randomUUID()}`;
+    const blockedKey = await keyFor(blocked);
+    expect(await blockedKey()).toMatchObject({ bot_user_id: blocked });
+    await tombstone(blocked, 'revoke', 'access_block', 5);
+    expect(await blockedKey()).toBeNull();
+    await tombstone(blocked, 'unblock', null, 6);
+    expect(await blockedKey()).toMatchObject({ bot_user_id: blocked });
+    await owner.query(
+      `INSERT INTO uts.accounts (id, primary_email, status, blocked_at) VALUES ($1, $2, 'blocked', now())`,
+      [blocked, `${blocked}@example.test`]
+    );
+    expect(await blockedKey()).toBeNull();
+
+    const deleted = `bot-sa-${randomUUID()}`;
+    const deletedKey = await keyFor(deleted);
+    await tombstone(deleted, 'revoke', 'account_deleted', 5);
+    await tombstone(deleted, 'unblock', null, 6);
+    expect(await deletedKey()).toBeNull();
+  });
+
   it('refuses a revoked, an expired or a blocked session when it lists', async () => {
     const { orgId, admin } = await organization();
     const key = await createdBotKey(admin, orgId);

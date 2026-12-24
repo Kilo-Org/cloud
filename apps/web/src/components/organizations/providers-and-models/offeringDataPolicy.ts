@@ -1,7 +1,7 @@
 import type { NormalizedProvider } from '@kilocode/db/schema-types';
 import {
-  modelRetainsPrompts,
-  modelTrains,
+  modelHasNoTraining,
+  modelHasZdr,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import { VIRTUAL_PROVIDER } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 
@@ -12,11 +12,11 @@ export function getOfferingDataPolicy(
 ) {
   // Routers pick a provider per request, so the virtual provider's policy is only a placeholder.
   if (provider.slug === VIRTUAL_PROVIDER.slug) {
-    return { trains: true, retainsPrompts: true, safetyRetention: false };
+    return { noTraining: false, zdr: false, safetyRetention: false };
   }
   return {
-    trains: modelTrains(model, provider.dataPolicy.training),
-    retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
+    noTraining: modelHasNoTraining(model, provider.dataPolicy.noTraining),
+    zdr: modelHasZdr(model, provider.dataPolicy.zdr),
     safetyRetention: model.endpoint?.data_policy?.safetyRetention === true,
   };
 }

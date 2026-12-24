@@ -44,6 +44,7 @@ class ReactNativeSshTerminalModule : Module() {
         "onTitleChange",
         "onSelectionChange",
         "onFontSizeChange",
+        "onPasteRequest",
         "onClosed",
       )
 

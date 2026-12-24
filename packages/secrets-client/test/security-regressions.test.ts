@@ -200,6 +200,75 @@ describe('identity rejection suspension', () => {
     }
   );
 
+  it.each(['ok', 'not_modified'] as const)(
+    'fences a higher-id overlapping %s answer when a hookless transport reports identity rejection',
+    async overlapKind => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+      const attempt2Answer = Promise.withResolvers<BundleResult>();
+      const attempt3Started = Promise.withResolvers<void>();
+      const attempt3Answer = Promise.withResolvers<BundleResult>();
+      let calls = 0;
+      const transport: BundleTransport = async () => {
+        calls += 1;
+        if (calls === 1) return okBundle('"0123456789abcdef"', 'one');
+        if (calls === 2) return await attempt2Answer.promise;
+        if (calls === 3) {
+          attempt3Started.resolve();
+          return await attempt3Answer.promise;
+        }
+        return okBundle('"0011223344556677"', 'fresh');
+      };
+      const secrets = createSecrets(transport);
+      const attempt3Settled: Promise<unknown>[] = [];
+
+      try {
+        await expect(secrets.get('FOO')).resolves.toBe('one');
+        // Attempt 2 (id=2) starts under generation 0 and hangs.
+        vi.setSystemTime(Date.now() + 241_000);
+        await expect(secrets.get('FOO')).resolves.toBe('one');
+        // Time out attempt 2, then start overlapping attempt 3 (id=3) under the same generation.
+        vi.setSystemTime(Date.now() + 5_000);
+        await expect(secrets.get('FOO')).resolves.toBe('one');
+        vi.setSystemTime(Date.now() + 6_000);
+        await expect(
+          secrets.get('FOO', { waitUntil: promise => void attempt3Settled.push(promise) })
+        ).resolves.toBe('one');
+        await attempt3Started.promise;
+        expect(calls).toBe(3);
+
+        // A hookless transport returns a bare identity_rejected result: no hooks callback fires.
+        attempt2Answer.resolve({ status: 'denied', reason: 'identity_rejected' });
+        await vi.waitFor(async () => {
+          await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'denied' });
+        });
+
+        // Attempt 3 started before the rejection and answers without a generation; it must be dropped.
+        attempt3Answer.resolve(
+          overlapKind === 'ok'
+            ? okBundle('"fedcba9876543210"', 'stale-higher-id')
+            : ({
+                status: 'not_modified',
+                etag: '"0123456789abcdef"',
+                stale: false,
+                fetchedAt: '2026-12-13T00:05:00.000Z',
+              } as BundleResult)
+        );
+        await attempt3Settled[0];
+        await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'denied' });
+
+        // After the bounded retry window, a new attempt under the incremented generation recovers.
+        vi.setSystemTime(Date.now() + 6_000);
+        await expect(secrets.get('FOO')).resolves.toBe('fresh');
+        expect(calls).toBe(4);
+      } finally {
+        attempt2Answer.resolve({ status: 'denied', reason: 'identity_rejected' });
+        attempt3Answer.resolve(okBundle('"fedcba9876543210"', 'stale-higher-id'));
+        await Promise.allSettled(attempt3Settled);
+      }
+    }
+  );
+
   it('keeps onIdentityRejected idempotent so repeated calls for one try do not fence a fresh-generation attempt', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));

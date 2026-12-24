@@ -3890,7 +3890,9 @@ describe('api_request_log_2 storage', () => {
   test('leaves the uploaded blob to R2 lifecycle cleanup when the row insert fails', async () => {
     const send = jest.spyOn(fakeR2, 'send');
     jest.spyOn(db, 'insert').mockImplementationOnce(() => {
-      throw new Error('database unavailable');
+      throw new Error('Failed query: insert into api_request_log_2 params: private session', {
+        cause: Object.assign(new Error('private cause'), { code: '57P01' }),
+      });
     });
 
     await logUpstreamResponse(jsonResponse({ error: 'upstream error' }, 400), 'all', null);
@@ -3900,8 +3902,10 @@ describe('api_request_log_2 storage', () => {
     expect(fakeR2.objects.size).toBe(1);
     expect(await selectLoggedRows()).toEqual([]);
     expect(mockedLog).toHaveBeenCalledWith(
-      expect.stringContaining('failed to insert api_request_log_2')
+      expect.stringContaining('failed to insert api_request_log_2'),
+      { errorType: 'Error', errorCode: '57P01' }
     );
+    expect(JSON.stringify(mockedLog.mock.calls)).not.toContain('private');
   });
 
   test('skips the row when the R2 upload fails', async () => {

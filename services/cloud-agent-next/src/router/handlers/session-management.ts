@@ -234,7 +234,9 @@ async function deleteSessionResources(
   sessionId: SessionId,
   userId: string,
   env: TRPCContext['env'],
-  authorizeExistingSession?: () => Promise<void>
+  authorizeExistingSession: () => Promise<void>,
+  /** Refuses to delete the last root chat of a hosted workspace. */
+  keepLastHostedRoot = true
 ): Promise<{ success: true; message?: string }> {
   logger.setTags({ userId, sessionId });
   logger.info('Starting session deletion');
@@ -248,9 +250,9 @@ async function deleteSessionResources(
       return { success: true, message: 'Session not found or already deleted' };
     }
 
-    await authorizeExistingSession?.();
+    await authorizeExistingSession();
 
-    if (authorizeExistingSession && metadata?.workspace?.worktreeId) {
+    if (keepLastHostedRoot && metadata?.workspace?.worktreeId) {
       await assertHostedRootSessionDeletable(env, userId, sessionId, metadata.auth.kiloSessionId);
     }
 
@@ -343,16 +345,17 @@ export function createSessionManagementHandlers() {
             sessionId,
             ctx.userId,
             ctx.env,
-            expectedOrganizationId === undefined
-              ? undefined
-              : async () => {
-                  await requireCurrentSessionAccess({
-                    env: ctx.env,
-                    kiloUserId: ctx.userId,
-                    cloudAgentSessionId: sessionId,
-                    expectedOrganizationId,
-                  });
-                }
+            async () => {
+              await requireCurrentSessionAccess({
+                env: ctx.env,
+                kiloUserId: ctx.userId,
+                cloudAgentSessionId: sessionId,
+                expectedOrganizationId,
+              });
+            },
+            // An unbound caller cleans up the session it just created, which is
+            // the only root chat of its workspace.
+            expectedOrganizationId !== undefined
           )
         );
       }),

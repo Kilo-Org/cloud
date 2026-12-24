@@ -576,10 +576,13 @@ ORDER BY r.rolname;
     IF v_count <> 0 THEN
       RAISE EXCEPTION 'reporting role % holds % role membership(s); revoke them first', v_readonly, v_count;
     END IF;
-    SELECT (SELECT count(*) FROM pg_catalog.pg_class WHERE relowner = v_oid)
-         + (SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspowner = v_oid)
-         + (SELECT count(*) FROM pg_catalog.pg_proc WHERE proowner = v_oid)
-      INTO v_count;
+    -- `pg_shdepend` (`deptype = 'o'`) covers every owned object: types and domains, extensions and
+    -- large objects as well as relations, schemas and routines.
+    SELECT count(*) INTO v_count
+    FROM pg_catalog.pg_shdepend s
+    WHERE s.refclassid = 'pg_catalog.pg_authid'::regclass
+      AND s.refobjid = v_oid
+      AND s.deptype = 'o';
     IF v_count <> 0 THEN
       RAISE EXCEPTION 'reporting role % owns % object(s); reassign them first', v_readonly, v_count;
     END IF;
@@ -1055,10 +1058,14 @@ ORDER BY r.rolname;
           IF pg_catalog.has_database_privilege(v_runtime_oid, current_database(), 'CREATE') THEN
             RAISE EXCEPTION 'role % still holds CREATE on the database', v_runtime;
           END IF;
-          IF EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relowner = v_runtime_oid)
-            OR EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspowner = v_runtime_oid)
-            OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE proowner = v_runtime_oid) THEN
-            RAISE EXCEPTION 'role % still owns database objects', v_runtime;
+          SELECT count(*) INTO v_missing
+          FROM pg_catalog.pg_shdepend s
+          WHERE s.refclassid = 'pg_catalog.pg_authid'::regclass
+            AND s.refobjid = v_runtime_oid
+            AND s.deptype = 'o';
+          IF v_missing <> 0 THEN
+            RAISE EXCEPTION 'role % still owns % database object(s) recorded in pg_shdepend; reassign them first',
+              v_runtime, v_missing;
           END IF;
         END LOOP;
       END $$;

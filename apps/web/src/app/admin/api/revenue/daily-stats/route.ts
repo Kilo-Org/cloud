@@ -6,6 +6,13 @@ import { getCachedRevenueKpiData } from '@/lib/revenueKpi';
 import { format, subDays } from 'date-fns';
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+/** One leap year: the query scans every ledger row in the range. */
+const MAX_RANGE_DAYS = 366;
+
+/** Days in an inclusive range of two valid `YYYY-MM-DD` dates. */
+function inclusiveDays(startDate: string, endDate: string): number {
+  return (Date.parse(endDate) - Date.parse(startDate)) / 86_400_000 + 1;
+}
 
 function isValidCalendarDate(value: string): boolean {
   if (!DATE_PATTERN.test(value)) return false;
@@ -43,6 +50,12 @@ export async function GET(
   if (startDate > endDate) {
     return NextResponse.json(
       { error: 'Start date must be on or before end date.' },
+      { status: 400 }
+    );
+  }
+  if (inclusiveDays(startDate, endDate) > MAX_RANGE_DAYS) {
+    return NextResponse.json(
+      { error: `Date range must not exceed ${MAX_RANGE_DAYS} days.` },
       { status: 400 }
     );
   }

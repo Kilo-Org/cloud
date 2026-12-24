@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { TRPCError } from '@trpc/server';
@@ -34,6 +35,7 @@ import {
   secretCrudResultHttpStatus,
   type SecretCrudPath,
 } from '@kilocode/sts-contracts';
+import type { BrowserSecretCrudWriteTarget } from '@kilocode/uts-contracts';
 import {
   recordAdminAction,
   recordAdminActions,
@@ -107,6 +109,7 @@ async function call(
   options?: {
     approval?: boolean;
     confirmationCode?: string;
+    secretCrudWrite?: BrowserSecretCrudWriteTarget;
     timeoutMs?: number;
     credentials?: StaffCredentials;
   }
@@ -324,6 +327,11 @@ export const adminSecretsRouter = createTRPCRouter({
       // STS bounds the whole execute-write route (including settlement) inside this allowance.
       const result = await call(ctx, STS_SECRET_CRUD_EXECUTE_WRITE_PATH, input, {
         timeoutMs: 25_000,
+        // The staff token is bound to this request and value; the digest is never logged.
+        secretCrudWrite: {
+          request_id: input.requestId,
+          value_sha256: createHash('sha256').update(input.value, 'utf8').digest('hex'),
+        },
       });
       const request = required(result.request);
       await recordAdminAction(ctx, {

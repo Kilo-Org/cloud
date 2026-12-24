@@ -110,7 +110,9 @@ Distinguish model price from who pays for server features:
 Bound diagnostic capture separately from response delivery and accounting.
 Mark shortened logs with `response_truncated`. Do not stop reading a response
 or SSE event at a logging limit: final usage can arrive at the end, leaving
-Kilo liable for an upstream charge the ledger never sees.
+Kilo liable for an upstream charge the ledger never sees. The one bound on
+response reads, `MAX_BUFFERED_UPSTREAM_BYTES`, protects function memory: it caps
+a non-streamed body or a single SSE event, never the length of a stream.
 
 ## Usage transport
 
@@ -139,7 +141,7 @@ and [consumer operations](../../services/usage-ingest/README.md).
 
 Keep requested IDs, resolved targets and served models distinct. Only the
 requested ID grants free access; `resolveAdmissionModel` rejects a free alias
-with a known paid target.
+with a known paid target or with no known target. Unresolved paid aliases pass.
 
 **Deliberate decision: unavailable model entries match exact IDs.** A bare ID does
 not block its variants (`:free`, `:online`, etc.), and a suffixed entry blocks only
@@ -234,8 +236,12 @@ for feedback or training. `zdr: true` (Vercel: `zeroDataRetention`) also
 excludes routine retention, but neither gateway's ZDR rules out retention for
 abuse prevention or legal obligations. Never call ZDR "no retention at all",
 and keep user-facing retention text free of gateway names. The organization
-Data Collection Policy maps to `data_collection`, never `zdr`. Provider
-`training` and `retainsPrompts` follow the same split. See
+Data Collection Policy maps to `data_collection`, never `zdr`. Provider and model
+data policies follow the same split: `noTraining` and `zdr` are what the provider
+guarantees, not the `provider.zdr` request preference, and an absent flag is not a
+guarantee. `safetyRetention` qualifies `zdr: true`. OpenRouter, the stored
+`models_by_provider` snapshot and the public catalog endpoints use the opposite flags,
+`training` and `retainsPrompts`; convert with `providers/openrouter/stored-catalog.ts`. See
 [OpenRouter](https://openrouter.ai/docs/guides/features/zdr) and
 [Vercel](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr).
 

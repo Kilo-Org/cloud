@@ -6,6 +6,7 @@ import {
   KILO_KMS_KEY_NAMES,
   parseGcpKmsEnvelope,
   type GcpKmsDecrypter,
+  type GcpKmsDekCache,
   type GcpKmsEncrypter,
   type GcpKmsEnvelope,
   type PreparedGcpKmsSeal,
@@ -24,12 +25,21 @@ export function createGitTokenKmsEncrypter(env: KmsEnv): GcpKmsEncrypter | null 
   });
 }
 
+export type GitTokenKmsDecryptOptions = {
+  /** Shared per-isolate DEK cache; omitted means every read unwraps via Cloud KMS. */
+  dekCacheStore?: GcpKmsDekCache;
+};
+
 /** Returns null where the production-only `KMS_GCP` binding is absent (dev, local). */
-export function createGitTokenKmsDecrypter(env: KmsEnv): GcpKmsDecrypter | null {
+export function createGitTokenKmsDecrypter(
+  env: KmsEnv,
+  options: GitTokenKmsDecryptOptions = {}
+): GcpKmsDecrypter | null {
   if (!env.KMS_GCP) return null;
   return createGcpKmsDecrypter({
     keyName: GIT_TOKEN_KMS_SCM_OAUTH_KEY_NAME,
     federatedBinding: env.KMS_GCP,
+    ...(options.dekCacheStore === undefined ? {} : { dekCacheStore: options.dekCacheStore }),
   });
 }
 
@@ -63,7 +73,8 @@ type GitTokenKmsDecryptFailure = Exclude<GitTokenKmsDecryptResult, { status: 'av
 export async function decryptGitTokenKmsEnvelope(
   env: KmsEnv,
   ciphertext: string,
-  aad: string
+  aad: string,
+  options: GitTokenKmsDecryptOptions = {}
 ): Promise<GitTokenKmsDecryptResult> {
   let envelope: GcpKmsEnvelope;
   try {
@@ -78,7 +89,7 @@ export async function decryptGitTokenKmsEnvelope(
 
   try {
     // Construction validates the binding; a malformed one is a configuration error.
-    const decrypter = createGitTokenKmsDecrypter(env);
+    const decrypter = createGitTokenKmsDecrypter(env, options);
     if (!decrypter) return kmsDecryptFailure({ status: 'configuration_error' }, 'binding_missing');
     return { status: 'available', plaintext: await decrypter.decrypt(envelope, aad) };
   } catch (error) {

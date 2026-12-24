@@ -291,7 +291,7 @@ describe('runtime delegation store connection release', () => {
         text.includes('from "uts"."runtime_delegations"') &&
         text.includes('left join "uts"."refresh_grants"')
       ) {
-        return arrayRows(query, [ACCOUNT, ORG, null, null]);
+        return arrayRows(query, [ACCOUNT, ORG, [SUBJECT_SCOPE], null, null]);
       }
       if (text.includes('from "uts"."runtime_delegations"') && text.includes('for share')) {
         return arrayRows(query, [
@@ -898,6 +898,8 @@ describe('account access connection release', () => {
       if (text.includes('"oidc_trust_policies"')) {
         return { rows: [] };
       }
+      if (text.includes('pg_try_advisory_xact_lock_shared')) return { rows: [{ locked: true }] };
+      if (text.includes('as fenced')) return { rows: [{ fenced: false }] };
       return undefined;
     };
   }

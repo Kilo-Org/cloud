@@ -93,7 +93,9 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       config,
       'getBundle',
       props.data.caller,
-      proof
+      proof,
+      Date.now(),
+      [request]
     );
     if (callerVerdict.mode === 'refused') {
       recordDenial(this.env, config, promise => this.ctx.waitUntil(promise), {
@@ -134,7 +136,9 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       config,
       'mintTokens',
       props.data.caller,
-      proof
+      proof,
+      Date.now(),
+      [request]
     );
     if (callerVerdict.mode === 'refused') {
       recordDenial(this.env, config, promise => this.ctx.waitUntil(promise), {
@@ -176,7 +180,9 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       config,
       'secretCrudChallenge',
       props.data.caller,
-      proof
+      proof,
+      Date.now(),
+      [request, options]
     );
     if (callerVerdict.mode === 'refused') return null;
     const parsed = SecretCrudChallengeLookupRequestSchema.safeParse(request);

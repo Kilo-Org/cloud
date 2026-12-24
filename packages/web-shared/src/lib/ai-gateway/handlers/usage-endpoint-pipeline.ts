@@ -600,7 +600,12 @@ export async function accountAndRewriteUsageResponse(
       userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
       responseIds,
     });
-    if (readableError) return readableError;
+    if (readableError) {
+      // The replacement can come from a bounded prefix, so release the rest of this copy. Do not
+      // wait: cancelling a teed branch stays pending until accounting finishes with its own.
+      void errorResponse.body?.cancel().catch(() => undefined);
+      return readableError;
+    }
   }
 
   if (accounted.mode === 'single-read') {

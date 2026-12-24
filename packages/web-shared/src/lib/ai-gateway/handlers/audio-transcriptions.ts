@@ -3,10 +3,18 @@ import { type NextRequest } from 'next/server';
 import { getTranscriptionProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { debugSaveLog, debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { invalidRequestResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
+  invalidRequestResponse,
+  requestTooLargeResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
+  INFERENCE_BODY_LIMIT,
+  readRequestBytes,
+} from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
 import { countAndStoreTranscriptionUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { providerPreferencesSchema } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isWellFormedModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   buildUpstreamBody,
   TranscriptionRequestSchema,
@@ -35,11 +43,12 @@ type ParsedTranscriptionRequest =
   | { kind: 'multipart'; file: File; model: string; language: string | null };
 
 async function parseMultipartTranscriptionRequest(
-  request: NextRequest
+  body: Uint8Array<ArrayBuffer>,
+  contentType: string
 ): Promise<Extract<ParsedTranscriptionRequest, { kind: 'multipart' }> | null> {
   let formData: FormData;
   try {
-    formData = await request.formData();
+    formData = await new Response(body, { headers: { 'content-type': contentType } }).formData();
   } catch (error) {
     // A malformed body or a missing boundary rejects instead of returning form
     // data. This is client input, so answer the controlled 400 without
@@ -81,14 +90,22 @@ function parseJsonTranscriptionRequest(
 
 async function parseTranscriptionRequest(
   request: NextRequest
-): Promise<ParsedUsageRequest<ParsedTranscriptionRequest> | null> {
-  const isMultipartRequest = (request.headers.get('content-type') ?? '')
-    .toLowerCase()
-    .startsWith('multipart/form-data');
+): Promise<
+  | ParsedUsageRequest<ParsedTranscriptionRequest>
+  | { kind: 'rejected'; response: NextResponseType }
+  | null
+> {
+  const read = await readRequestBytes(request, INFERENCE_BODY_LIMIT);
+  if (!read.ok) {
+    return read.reason === 'too_large'
+      ? { kind: 'rejected', response: requestTooLargeResponse() }
+      : null;
+  }
+  const contentType = request.headers.get('content-type') ?? '';
 
-  if (isMultipartRequest) {
-    const parsedRequest = await parseMultipartTranscriptionRequest(request);
-    if (!parsedRequest) return null;
+  if (contentType.toLowerCase().startsWith('multipart/form-data')) {
+    const parsedRequest = await parseMultipartTranscriptionRequest(read.value, contentType);
+    if (!parsedRequest || !isWellFormedModelId(parsedRequest.model)) return null;
     debugSaveLog(
       `multipart file="${parsedRequest.file.name}" bytes=${parsedRequest.file.size} model="${parsedRequest.model}"`,
       'log.req.txt'
@@ -101,10 +118,10 @@ async function parseTranscriptionRequest(
     };
   }
 
-  const requestBodyText = await request.text();
+  const requestBodyText = new TextDecoder().decode(read.value);
   debugSaveProxyRequest(requestBodyText);
   const parsedRequest = parseJsonTranscriptionRequest(requestBodyText);
-  if (!parsedRequest) return null;
+  if (!parsedRequest || !isWellFormedModelId(parsedRequest.body.model.trim())) return null;
   // OpenRouter's transcription endpoint accepts the same provider preferences
   // as chat, so the organization data-collection policy and provider routes are
   // forwarded with the request instead of rejecting it.

@@ -5,6 +5,7 @@ import {
   ensurableInternalBotAccount,
   FixedInternalBotInputSchema,
   GATEWAY_CI_BOT_ACCOUNT_IDS,
+  PRODUCT_BOTS,
   SERVICE_ACCOUNT_USER_ID_PREFIX,
   UTS_MEMBERSHIP_NOTIFY_MAX,
 } from '@kilocode/uts-contracts';
@@ -59,9 +60,16 @@ const directLifecycleRevokeBotSubject = sql`(
     AND starts_with(coalesce(u.blocked_reason, ''), ${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX})
 ) OR ${provisionedInternalBotSubject}`;
 const managedServiceAccountSubject = sql`u.is_bot AND starts_with(u.id, ${SERVICE_ACCOUNT_USER_ID_PREFIX})`;
+// Product bots are never mirrored either, but UTS mints tokens that name them: removing one from
+// its organization must end those grants and advance the version UTS fences its membership read by.
+const productBotSubject = sql`u.is_bot AND (${sql.join(
+  Object.values(PRODUCT_BOTS).map(({ idPrefix }) => sql`starts_with(u.id, ${`${idPrefix}-`})`),
+  sql` OR `
+)})`;
 const directLifecycleOperation = sql`(
   ((${directLifecycleRevokeBotSubject}) AND batch.lifecycle_revoke_allowed)
   OR ((${managedServiceAccountSubject}) AND batch.service_account_lifecycle_allowed)
+  OR ((${productBotSubject}) AND batch.membership_removal_only)
   OR (batch.terminal AND NOT coalesce((${managedServiceAccountSubject}), false) AND (
     EXISTS (
       SELECT 1 FROM ${uts_web_authority_versions} v
@@ -672,6 +680,7 @@ async function enqueue(
         bool_and(
           (kind = 'revoke' AND NOT terminal) OR kind IN ('unblock', 'membership-removed')
         ) AS service_account_lifecycle_allowed,
+        bool_and(kind = 'membership-removed') AS membership_removal_only,
         -- A batch that unblocks reserves one further version for the mirror snapshot the copy
         -- mark below queues: the snapshot carries versions.source_version, so the explicit
         -- unblock subject operation always lands strictly before the blocked-to-active

@@ -85,6 +85,31 @@ describe('detectContextOverflow', () => {
     expect(json.message).toBeUndefined();
   });
 
+  it('reads only a bounded prefix of a large upstream error body', async () => {
+    const chunk = new TextEncoder().encode('a'.repeat(64 * 1024));
+    let sentChunks = 0;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sentChunks += 1;
+          if (sentChunks > 1024) controller.close();
+          else controller.enqueue(chunk);
+        },
+      }),
+      { status: 400 }
+    );
+
+    const result = await detectContextOverflow({
+      requestedModel: 'some-unknown-model',
+      request: emptyRequest,
+      response,
+    });
+    await response.body?.cancel();
+
+    expect(result).toBeNull();
+    expect(sentChunks).toBeLessThan(8);
+  });
+
   it('preserves unrelated top-level fields from the upstream body', async () => {
     const upstreamMessage = "maximum context length is 128000 tokens. That's too many.";
     const response = new Response(

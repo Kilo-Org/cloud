@@ -7,8 +7,13 @@ import {
 import { CREDIT_CAMPAIGN_CATEGORY_PREFIX } from '@/lib/credit-campaigns-shared';
 import { parseStoreCreditRefundCategory } from '@/lib/credits/store-credit-contract';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
-import { computeExpiration, computeCreditLotAllocations } from '@kilocode/db/credit-expiration';
+import {
+  computeExpiration,
+  computeCreditLotAllocations,
+  type ExpiringTransaction,
+} from '@kilocode/db/credit-expiration';
 import { toNonNullish } from '@/lib/utils';
+import { getExpiringCreditGroups } from '@/lib/getExpiringCreditGroups';
 
 type EntityForCreditBlocks = {
   id: string;
@@ -261,6 +266,35 @@ export async function getCreditBlocks(
     totalBalance_mUsd,
     isFirstPurchase,
   };
+}
+
+/**
+ * Computes the expiring credit groups a full credit-block read would report,
+ * from only the open positive expiring grant rows. The expiration computation
+ * runs at the latest expiry so every open expiring lot is classified just as
+ * `getCreditBlocks` classifies it, and the groups are normalized and sorted
+ * exactly like `getExpiringCreditGroups` normalizes and sorts its input.
+ */
+export function computeExpiringCreditGroups(
+  transactions: readonly ExpiringTransaction[],
+  entity: EntityForCreditBlocks,
+  now: Date
+) {
+  if (transactions.length === 0) return [];
+  const openLots = [...transactions];
+  const max_expiration_date = openLots.reduce(
+    (max, t) => (t.expiry_date && new Date(t.expiry_date) > max ? new Date(t.expiry_date) : max),
+    now
+  );
+  const expirationResult = computeExpiration(openLots, entity, max_expiration_date, entity.id);
+  const expiringById = new Map(openLots.map(t => [t.id, t]));
+  const blocks = expirationResult.newTransactions
+    .map(t => {
+      const block = toNonNullish(expiringById.get(t.original_transaction_id || ''));
+      return { expiry_date: block.expiry_date, balance_mUsd: -t.amount_microdollars };
+    })
+    .filter(t => t.balance_mUsd > 0);
+  return getExpiringCreditGroups(blocks);
 }
 
 export const CreditGrantReasonSchema = z.enum([

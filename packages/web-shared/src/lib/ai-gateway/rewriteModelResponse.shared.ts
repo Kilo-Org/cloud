@@ -5,7 +5,9 @@ import {
   computeUsageQuote,
   vercelUsageQuote,
   getUpstreamBodyTermination,
+  MAX_BUFFERED_UPSTREAM_BYTES,
   parseJson,
+  UpstreamResponseTooLargeError,
   type ReadResponseBody,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type {
@@ -24,6 +26,7 @@ import {
   wrapInSafeNextResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import { createUpstreamIdArchive } from '@kilocode/web-shared/lib/r2/upstream-id';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { createParser, type EventSourceMessage } from 'eventsource-parser';
 import { NextResponse } from 'next/server';
 
@@ -199,7 +202,7 @@ const SSE_CR_BYTES = new Uint8Array([SSE_CR]);
 const SSE_CRLF_BYTES = new Uint8Array([SSE_CR, SSE_LF]);
 
 type ResponseReadError = {
-  errorType: 'timeout' | 'upstream_disconnect';
+  errorType: 'timeout' | 'upstream_disconnect' | 'upstream_error';
   /** Already carries the request id suffix when one is available. */
   message: string;
 };
@@ -211,6 +214,16 @@ function getResponseReadError(
 ): ResponseReadError | null {
   if (typeof error !== 'object' || error === null || !('name' in error)) {
     return null;
+  }
+
+  if (error instanceof UpstreamResponseTooLargeError) {
+    return {
+      errorType: 'upstream_error',
+      message: withRequestId(
+        'The upstream response was too large and was stopped before it finished.',
+        vercelRequestId
+      ),
+    };
   }
 
   const upstreamBodyTermination = getUpstreamBodyTermination(error);
@@ -261,9 +274,13 @@ export async function readResponseText(
   reasoningEffort: string | null
 ): Promise<{ text: string } | { error: unknown; errorResponse: NextResponse }> {
   try {
-    if (!capture) return { text: await response.text() };
-    const bytes = new Uint8Array(await response.arrayBuffer());
+    const read = response.body
+      ? await readBoundedStream(response.body, MAX_BUFFERED_UPSTREAM_BYTES)
+      : { ok: true as const, bytes: new Uint8Array(0) };
+    if (!read.ok) throw new UpstreamResponseTooLargeError();
+    const { bytes } = read;
     const text = new TextDecoder().decode(bytes);
+    if (!capture) return { text };
     invokeCaptureHook(() => capture.onJsonResponse?.(text));
     if (bytes.byteLength > MAX_CAPTURED_RESPONSE_BYTES) {
       invokeCaptureHook(() => capture.onTruncated?.());
@@ -291,8 +308,8 @@ export async function readResponseText(
 }
 
 /**
- * The response for a body read that failed because the upstream disconnected or timed out, or
- * null for any other read error.
+ * The response for a body read that failed because the upstream disconnected, timed out or sent
+ * too much, or null for any other read error.
  */
 export function responseReadErrorResponse(
   error: unknown,
@@ -308,7 +325,7 @@ export function responseReadErrorResponse(
       error_type: responseReadError.errorType,
       message: responseReadError.message,
     },
-    { status: 503, headers }
+    { status: responseReadError.errorType === 'upstream_error' ? 502 : 503, headers }
   );
 }
 
@@ -524,6 +541,7 @@ export function rewriteSseStream({
   let terminalEvent: string | undefined;
   let generationId: string | undefined;
   let eventCount = 0;
+  let bytesSinceEvent = 0;
   let pendingChunk: { value: Uint8Array; offset: number } | null = null;
   let pendingCR = false;
   let lineEmpty = true;
@@ -594,6 +612,8 @@ export function rewriteSseStream({
   };
   const feedUpstream = (raw: Uint8Array) => {
     if (raw.byteLength === 0) return;
+    bytesSinceEvent += raw.byteLength;
+    if (bytesSinceEvent > MAX_BUFFERED_UPSTREAM_BYTES) throw new UpstreamResponseTooLargeError();
     parser?.feed(decoder.decode(raw, { stream: true }));
   };
   const cancelReader = (
@@ -678,6 +698,7 @@ export function rewriteSseStream({
       writer = streamWriter;
       parser = createParser({
         onEvent(event) {
+          bytesSinceEvent = 0;
           if (terminalEvent !== undefined) return;
           eventCount += 1;
           if (acceptsDone && event.data === '[DONE]') {
@@ -894,6 +915,10 @@ export function rewriteSseStream({
     },
   });
 
+  // The rewrite writes server-sent events whatever type the upstream declared.
+  if (!/^text\/event-stream\s*(?:;|$)/i.test(headers.get('content-type') ?? '')) {
+    headers.set('content-type', 'text/event-stream; charset=utf-8');
+  }
   return new NextResponse(stream, {
     status: response.status,
     statusText: response.statusText,

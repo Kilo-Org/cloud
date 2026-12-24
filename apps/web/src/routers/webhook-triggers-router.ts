@@ -67,10 +67,10 @@ import {
   triggerIdSchema,
   triggerIdCreateSchema,
   webhookTriggerModeSchema,
-  CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
+  WEBHOOK_SECRET_LENGTH_MESSAGE,
   type WebhookTriggerEditRestriction,
 } from '@/lib/webhook-trigger-validation';
-import { meetsCreatorWebhookSecretStrength } from '@kilocode/app-shared/utils';
+import { meetsWebhookSecretStrength } from '@kilocode/app-shared/utils';
 import {
   validateCronExpression,
   enforcesMinimumInterval,
@@ -159,13 +159,13 @@ export const WebhookTriggerCreateInput = z
           path: ['webhookAuth'],
         });
       }
-      if (data.webhookAuth && !meetsCreatorWebhookSecretStrength(data.webhookAuth.secret)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
-          path: ['webhookAuth', 'secret'],
-        });
-      }
+    }
+    if (data.webhookAuth && !meetsWebhookSecretStrength(data.webhookAuth.secret)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: WEBHOOK_SECRET_LENGTH_MESSAGE,
+        path: ['webhookAuth', 'secret'],
+      });
     }
     if (data.activationMode === 'scheduled') {
       if (!data.cronExpression) {
@@ -577,9 +577,9 @@ function assertCanDeleteExecutionUserTrigger(
   });
 }
 
-function assertCreatorWebhookSecretStrength(secret: string): void {
-  if (!meetsCreatorWebhookSecretStrength(secret)) {
-    throw new TRPCError({ code: 'BAD_REQUEST', message: CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE });
+function assertWebhookSecretStrength(secret: string): void {
+  if (!meetsWebhookSecretStrength(secret)) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: WEBHOOK_SECRET_LENGTH_MESSAGE });
   }
 }
 
@@ -684,6 +684,47 @@ function sandboxSelectionInput(organizationId: string, githubRepo?: string) {
   return {
     kilocodeOrganizationId: organizationId,
     ...(githubRepo ? { repositoryType: 'github' as const, repositoryFullName: githubRepo } : {}),
+  };
+}
+
+async function resolveTriggerSandboxCapabilities(
+  ctx: TRPCContext,
+  organizationId: string,
+  githubRepo?: string
+): Promise<{
+  canSetSandboxAllocation: boolean;
+  sandboxSelection: SandboxSelectionCapabilities | undefined;
+}> {
+  if (ctx.scopedUtsBrowserSession === true) {
+    const org = (await assertOrganizationExists(organizationId)).toLowerCase();
+    const unavailable = () =>
+      new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Sandbox selection unavailable' });
+    const query = await createScopedOrganizationQuery(
+      ctx,
+      {
+        scope: 'cloud-agent-next:allocation-offers.read',
+        org,
+      },
+      unavailable
+    );
+    try {
+      const capabilities = sandboxSelectionCapabilitiesSchema.safeParse(
+        await query('getSandboxSelectionOptions', sandboxSelectionInput(org, githubRepo))
+      );
+      if (!capabilities.success) throw unavailable();
+      return {
+        canSetSandboxAllocation: capabilities.data.enabled,
+        sandboxSelection: capabilities.data,
+      };
+    } catch (error) {
+      if (error instanceof TRPCError) throw error;
+      throw unavailable();
+    }
+  }
+  const sandboxSelection = await getSandboxSelection(ctx.user, organizationId, githubRepo);
+  return {
+    canSetSandboxAllocation: sandboxSelection?.enabled ?? false,
+    sandboxSelection,
   };
 }
 
@@ -817,41 +858,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         return { canSetSandboxAllocation: false, sandboxSelection: undefined };
       }
       await ensureOrganizationAccess(ctx, input.organizationId);
-      if (ctx.scopedUtsBrowserSession === true) {
-        const org = (await assertOrganizationExists(input.organizationId)).toLowerCase();
-        const unavailable = () =>
-          new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Sandbox selection unavailable' });
-        const query = await createScopedOrganizationQuery(
-          ctx,
-          {
-            scope: 'cloud-agent-next:allocation-offers.read',
-            org,
-          },
-          unavailable
-        );
-        try {
-          const capabilities = sandboxSelectionCapabilitiesSchema.safeParse(
-            await query('getSandboxSelectionOptions', sandboxSelectionInput(org, input.githubRepo))
-          );
-          if (!capabilities.success) throw unavailable();
-          return {
-            canSetSandboxAllocation: capabilities.data.enabled,
-            sandboxSelection: capabilities.data,
-          };
-        } catch (error) {
-          if (error instanceof TRPCError) throw error;
-          throw unavailable();
-        }
-      }
-      const sandboxSelection = await getSandboxSelection(
-        ctx.user,
-        input.organizationId,
-        input.githubRepo
-      );
-      return {
-        canSetSandboxAllocation: sandboxSelection?.enabled ?? false,
-        sandboxSelection,
-      };
+      return resolveTriggerSandboxCapabilities(ctx, input.organizationId, input.githubRepo);
     }),
 
   /**
@@ -986,6 +993,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       z.object({
         triggerId: triggerIdSchema,
         organizationId: z.string().uuid().optional(),
+        includeCapabilities: z.boolean().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -998,13 +1006,42 @@ export const webhookTriggersRouter = createTRPCRouter({
       }
 
       // Verify ownership via PostgreSQL
-      await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+      const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
 
-      const workerResult = await getWorkerTrigger(
+      const readsCapabilities =
+        input.includeCapabilities === true &&
+        input.organizationId !== undefined &&
+        dbTrigger.target_type === 'cloud_agent' &&
+        actorRole !== undefined &&
+        TRIGGER_WRITE_ROLES.includes(actorRole);
+
+      const workerRequest = getWorkerTrigger(
         input.organizationId ? undefined : userId,
         input.organizationId,
         input.triggerId
       );
+      const capabilitiesRequest =
+        readsCapabilities && input.organizationId
+          ? resolveTriggerSandboxCapabilities(
+              ctx,
+              input.organizationId,
+              dbTrigger.github_repo ?? undefined
+            ).then(
+              capabilities => ({ ok: true as const, capabilities }),
+              error => {
+                console.error('Failed to resolve trigger sandbox capabilities', {
+                  triggerId: input.triggerId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+                return { ok: false as const };
+              }
+            )
+          : Promise.resolve(undefined);
+
+      const [workerResult, capabilitiesResult] = await Promise.all([
+        workerRequest,
+        capabilitiesRequest,
+      ]);
 
       if (workerResult.found === false) {
         // Worker confirmed 404 - keep DB record for investigation
@@ -1044,12 +1081,41 @@ export const webhookTriggersRouter = createTRPCRouter({
           TRIGGER_WRITE_ROLES.includes(actorRole) &&
           (!executionUserId || executionUserId === userId);
 
-      return {
+      const result: typeof workerResult.config & {
+        inboundUrl: string;
+        canEdit: boolean;
+        canEditReason: WebhookTriggerEditRestriction | null;
+        canRun: boolean;
+        canSetSandboxAllocation?: boolean;
+        sandboxSelection?: SandboxSelectionCapabilities;
+        capabilitiesError?: boolean;
+      } = {
         ...workerResult.config,
         inboundUrl,
         canEdit,
         canEditReason,
         canRun,
+      };
+      if (input.includeCapabilities !== true) return result;
+      if (!canEdit) {
+        return {
+          ...result,
+          canSetSandboxAllocation: false,
+          sandboxSelection: undefined,
+          capabilitiesError: false,
+        };
+      }
+      return {
+        ...result,
+        canSetSandboxAllocation:
+          capabilitiesResult?.ok === true
+            ? capabilitiesResult.capabilities.canSetSandboxAllocation
+            : false,
+        sandboxSelection:
+          capabilitiesResult?.ok === true
+            ? capabilitiesResult.capabilities.sandboxSelection
+            : undefined,
+        capabilitiesError: capabilitiesResult !== undefined && !capabilitiesResult.ok,
       };
     }),
 
@@ -1316,6 +1382,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       const liveGithubRepo = liveConfig.githubRepo;
       const liveCloudAgentSessionId = liveConfig.cloudAgentSessionId ?? null;
       assertSkipIfRunningTarget(liveTargetType, input.skipIfRunning);
+      if (input.webhookAuth?.secret) assertWebhookSecretStrength(input.webhookAuth.secret);
 
       // Fail closed over every update field: anything other than the identity
       // and activation flag changes the trigger's configuration.
@@ -1331,9 +1398,6 @@ export const webhookTriggersRouter = createTRPCRouter({
       const executionUserId = liveConfig.executionUserId ?? null;
       if (input.organizationId) {
         assertCanEditExecutionUserTrigger(executionUserId, userId, actorRole, isDeactivationOnly);
-        if (executionUserId && input.webhookAuth?.secret) {
-          assertCreatorWebhookSecretStrength(input.webhookAuth.secret);
-        }
       }
 
       if (liveTargetType === 'cloud_agent_chat' && !isDeactivationOnly) {

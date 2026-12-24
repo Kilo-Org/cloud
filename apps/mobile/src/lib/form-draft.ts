@@ -47,6 +47,12 @@ export function clearFormDraft(scope: string): void {
   }
 }
 
+/** Read one field's stored draft, falling back when the scope has none. */
+export function readFormDraft<T>(scope: string, name: string, fallback: T): T {
+  const stored = drafts.get(draftKey(scope, name)) as T | undefined;
+  return stored ?? fallback;
+}
+
 /**
  * Drop every draft in the app. The account boundary calls this with the other
  * session-scoped stores, so a form typed under one account cannot reopen under
@@ -70,20 +76,31 @@ export function useFormDraftState<T>(
   name: string,
   initial: T
 ): readonly [T, Dispatch<SetStateAction<T>>] {
-  const [value, setValue] = useState<T>(() => {
+  const readDraft = (): T => {
     if (scope === undefined) {
       return initial;
     }
     // The store holds `unknown` because it keeps every scope's shape at once.
     const stored = drafts.get(draftKey(scope, name)) as T | undefined;
     return stored ?? initial;
-  });
+  };
+  const currentKey = scope === undefined ? undefined : draftKey(scope, name);
+  const [boundKey, setBoundKey] = useState(currentKey);
+  const [value, setValue] = useState<T>(readDraft);
+  let nextValue = value;
+  if (boundKey !== currentKey) {
+    // The store is keyed by scope and name, so state bound to the previous key
+    // must not be returned or mirrored into the new key during this render.
+    setBoundKey(currentKey);
+    nextValue = readDraft();
+    setValue(nextValue);
+  }
   useEffect(() => {
     if (scope !== undefined) {
-      writeDraft(scope, name, value);
+      writeDraft(scope, name, nextValue);
     }
-  }, [scope, name, value]);
-  return [value, setValue] as const;
+  }, [scope, name, nextValue]);
+  return [nextValue, setValue] as const;
 }
 
 /**

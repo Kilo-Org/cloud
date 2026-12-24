@@ -20,6 +20,7 @@ import {
   isUsableModelsDevModel,
   normalizeRawModel,
   shortenDisplayName,
+  supportedReasoningOptions,
   toRawModel,
   type ModelsDevCatalog,
   type ModelsDevProvider,
@@ -171,7 +172,9 @@ export function mapModelsDevModelsToCatalogIds(
 async function getModelsDevMetadata(
   providerId: DirectUserByokInferenceProviderId,
   ctx: SyncContext
-): Promise<ReadonlyMap<string, Pick<DirectByokModel, 'catalog_model_id' | 'pricing'>>> {
+): Promise<
+  ReadonlyMap<string, Pick<DirectByokModel, 'catalog_model_id' | 'pricing' | 'reasoning_options'>>
+> {
   const modelsDevId = getModelsDevId(providerId);
   if (!modelsDevId) return new Map();
   const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
@@ -179,12 +182,16 @@ async function getModelsDevMetadata(
   const provider = ModelsDevProviderSchema.parse(entry);
   applyModelsDevPricing(provider, modelsDevId, await ctx.pricingCatalog);
   const ids = mapModelsDevModelsToCatalogIds(provider, await ctx.getCatalogModelIdsByCanonicalId());
-  // Some providers list available models via their own API. Match their prices by upstream id,
-  // even when the model has no corresponding OpenRouter catalog entry.
+  // Some providers list available models via their own API. Match their prices and reasoning
+  // options by upstream id, even when the model has no corresponding OpenRouter catalog entry.
   return new Map(
     Object.values(provider.models).map(model => [
       model.id,
-      { catalog_model_id: ids.get(model.id), pricing: model.cost },
+      {
+        catalog_model_id: ids.get(model.id),
+        pricing: model.cost,
+        reasoning_options: supportedReasoningOptions(model.reasoning_options),
+      },
     ])
   );
 }

@@ -67,6 +67,8 @@ interface ProbePage {
   readonly texts: readonly string[];
   /** Runs one probe expression in the page; returns its hidden texts and the work it did. */
   readonly run: (expression: string) => {
+    /** The probe's own answer, as the string the debugger returns. */
+    readonly answer: string;
     readonly ariaHiddenAttributeReads: number;
     readonly closestCalls: number;
     readonly getComputedStyleCalls: number;
@@ -79,6 +81,8 @@ interface ProbePage {
 }
 
 interface ProbePageOptions {
+  /** Builds what markup cannot, such as a shadow root. */
+  readonly setup?: (document: Document) => void;
   readonly htmlAttributes?: Readonly<Record<string, string>>;
   readonly scroll?: { readonly scrollX: number; readonly scrollY: number };
 }
@@ -104,6 +108,8 @@ const probePage = (
   for (const [name, value] of Object.entries(bodyAttributes)) {
     document.body.setAttribute(name, value);
   }
+
+  options.setup?.(document);
 
   const { scroll } = options;
 
@@ -259,17 +265,18 @@ const probePage = (
       viewportReads = 0;
       viewportReadsByKey.clear();
 
-      let payload: { hidden: string[] } = { hidden: [] };
+      let answer = '';
 
       try {
-        payload = JSON.parse(
-          String(evaluate(document, window, countingGetComputedStyle, window.NodeFilter))
-        ) as { hidden: string[] };
+        answer = String(evaluate(document, window, countingGetComputedStyle, window.NodeFilter));
       } finally {
         replaceSpy.mockRestore();
       }
 
+      const payload = JSON.parse(answer) as { hidden: string[] };
+
       return {
+        answer,
         ariaHiddenAttributeReads,
         closestCalls,
         getComputedStyleCalls,
@@ -327,6 +334,96 @@ const rowsPage = (cells: string): ProbePage =>
       )
       .join('')
   );
+
+/** Gives each named element of the page an open shadow root with this markup. */
+const attachShadows = (document: Document, shadows: Readonly<Record<string, string>>): void => {
+  for (const [name, html] of Object.entries(shadows)) {
+    for (const host of document.querySelectorAll(name)) {
+      host.attachShadow({ mode: 'open' }).innerHTML = html;
+    }
+  }
+};
+
+describe('hidden text outside the light text nodes', () => {
+  it('finds text a component hides in its open shadow root, or whose host is hidden', () => {
+    const page = probePage(
+      '<x-card></x-card><x-gone style="opacity: 0"></x-gone><x-slot><i>Slotted text</i></x-slot>',
+      {},
+      {
+        setup: document => {
+          attachShadows(document, {
+            'x-card':
+              '<p style="display: none">Shadow secret</p><p>Shadow shown</p><x-inner></x-inner>',
+            'x-gone': '<p>Hidden host text</p>',
+            'x-slot': '<div aria-hidden="true"><slot></slot></div>',
+          });
+        },
+      }
+    );
+
+    expect(
+      page.run(
+        hiddenTextProbeExpression([
+          'Shadow secret',
+          'Shadow shown',
+          'Hidden host text',
+          'Slotted text',
+        ])
+      ).hidden
+    ).toStrictEqual(new Set(['Shadow secret', 'Hidden host text', 'Slotted text']));
+  });
+
+  it('reads the closed shadow roots the debugger handed to its world', () => {
+    const roots = new WeakMap<Element, ShadowRoot>();
+    const page = probePage(
+      '<x-card>Slotted text</x-card>',
+      {},
+      {
+        setup: document => {
+          for (const host of document.querySelectorAll('x-card')) {
+            const root = host.attachShadow({ mode: 'closed' });
+
+            root.innerHTML =
+              '<p style="display: none">Closed secret</p><p>Closed shown</p><div aria-hidden="true"><slot></slot></div>';
+            roots.set(host, root);
+          }
+        },
+      }
+    );
+
+    vi.stubGlobal('__kiloClosedRoots', roots);
+    const { hidden } = page.run(
+      hiddenTextProbeExpression(['Closed secret', 'Closed shown', 'Slotted text'])
+    );
+    vi.unstubAllGlobals();
+
+    expect(hidden).toStrictEqual(new Set(['Closed secret', 'Slotted text']));
+  });
+
+  it('finds the names of hidden elements, and keeps a name a visible element shares', () => {
+    const page = probePage(
+      '<button style="opacity: 0" aria-label="Ghost  label"></button>' +
+        '<img style="visibility: hidden" alt="Ghost image">' +
+        '<input data-rect="none" placeholder="Ghost field">' +
+        '<a aria-hidden="true" title="Ghost title"></a>' +
+        '<button style="display: none" aria-label="Close"></button>' +
+        '<button aria-label="Close"></button><button aria-label="Shown label"></button>'
+    );
+
+    expect(
+      page.run(
+        hiddenTextProbeExpression([
+          'Ghost label',
+          'Ghost image',
+          'Ghost field',
+          'Ghost title',
+          'Close',
+          'Shown label',
+        ])
+      ).hidden
+    ).toStrictEqual(new Set(['Ghost label', 'Ghost image', 'Ghost field', 'Ghost title']));
+  });
+});
 
 describe('candidate-scoped hidden text probe', () => {
   it('agrees with the unscoped probe on every text of a page with each kind of hidden text', () => {
@@ -479,14 +576,16 @@ describe('candidate-scoped hidden text probe', () => {
     const result = page.run(hiddenTextProbeExpression(['Late hidden', 'Absent name']));
 
     expect([...result.hidden].toSorted()).toStrictEqual(['Absent name', 'Late hidden']);
+    expect(JSON.parse(result.answer)).toMatchObject({ truncated: true });
 
     const early = probePage(
       `<p style="display: none">Early hidden</p>${'<i>xxxxxxxxxxx</i>'.repeat(MAX_HIDDEN_TEXT_NODES)}`
     );
+    const found = early.run(hiddenTextProbeExpression(['Early hidden']));
 
-    expect([...early.run(hiddenTextProbeExpression(['Early hidden'])).hidden]).toStrictEqual([
-      'Early hidden',
-    ]);
+    expect([...found.hidden]).toStrictEqual(['Early hidden']);
+    // The scan had its answer before the cap, so nothing was left out unchecked.
+    expect(JSON.parse(found.answer)).toMatchObject({ truncated: false });
   });
 
   it('does not count short or whitespace-only text nodes toward the scan cap', () => {
@@ -560,7 +659,75 @@ describe('candidate-scoped hidden text probe', () => {
   });
 });
 
+/** The debugger's answers for a page whose document holds one closed shadow root; `keepRoot` runs when the probe's world gets it. */
+const closedRootSend =
+  (page: ProbePage, keepRoot: () => void) =>
+  (method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
+    switch (method) {
+      case 'DOM.describeNode': {
+        const shadowRoots =
+          params['objectId'] === 'document-1'
+            ? [{ backendNodeId: 4, shadowRootType: 'closed' }]
+            : [];
+
+        return Promise.resolve({ node: { shadowRoots } });
+      }
+      case 'DOM.resolveNode': {
+        return Promise.resolve({ object: { objectId: 'root-4' } });
+      }
+      case 'Page.createIsolatedWorld': {
+        return Promise.resolve({ executionContextId: 9 });
+      }
+      case 'Runtime.callFunctionOn': {
+        keepRoot();
+
+        return Promise.resolve({});
+      }
+      case 'Runtime.evaluate': {
+        const result =
+          params['objectGroup'] === undefined
+            ? { value: page.run(String(params['expression'])).answer }
+            : { objectId: 'document-1' };
+
+        return Promise.resolve({ result });
+      }
+      default: {
+        return Promise.resolve({});
+      }
+    }
+  };
+
 describe('reading a frame’s hidden text', () => {
+  it('hides light text that a closed shadow root shows inside a hidden wrapper', async () => {
+    const roots = new WeakMap<Element, ShadowRoot>();
+    const page = probePage(
+      '<x-card>Slotted text</x-card><p>Shown text</p>',
+      {},
+      {
+        setup: document => {
+          for (const host of document.querySelectorAll('x-card')) {
+            const root = host.attachShadow({ mode: 'closed' });
+
+            root.innerHTML = '<div aria-hidden="true"><slot></slot></div>';
+            roots.set(host, root);
+          }
+        },
+      }
+    );
+    const send = closedRootSend(page, () => {
+      vi.stubGlobal('__kiloClosedRoots', roots);
+    });
+
+    try {
+      // The page's own tree shows the slotted text under a visible host, so the first answer calls it visible.
+      await expect(
+        readFrameHiddenText({ send }, 'main', ['Slotted text', 'Shown text'])
+      ).resolves.toStrictEqual(new Set(['Slotted text']));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('sends nothing when the snapshot prints no name', async () => {
     const send = vi.fn();
 

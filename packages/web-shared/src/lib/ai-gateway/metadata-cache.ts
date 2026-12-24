@@ -1,11 +1,14 @@
 import { ai_gateway_metadata_cache } from '@kilocode/db';
 import { eq } from 'drizzle-orm';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
+/** Far above every published catalog; it only stops a broken upstream from exhausting memory. */
+const MAX_METADATA_BYTES = 64 * 1024 * 1024;
 
 export type MetadataSource<T> = {
   url: string;
@@ -49,7 +52,12 @@ export async function fetchMetadata<T>(
   if (!response.ok) {
     throw new Error(`Fetching ${source.url} failed: ${response.status} ${response.statusText}`);
   }
-  const raw: unknown = await response.json();
+  if (!response.body) throw new Error(`Fetching ${source.url} failed: empty response`);
+  const body = await readBoundedStream(response.body, MAX_METADATA_BYTES);
+  if (!body.ok) {
+    throw new Error(`Fetching ${source.url} failed: response exceeds ${MAX_METADATA_BYTES} bytes`);
+  }
+  const raw: unknown = JSON.parse(new TextDecoder().decode(body.bytes));
   return { raw, data: source.parse(raw) };
 }
 

@@ -29,7 +29,9 @@ import {
   readServingPairsStillReady,
   sharedShareMicrodollars,
   stableStringify,
+  summariseCostHistory,
   terminalPairReason,
+  usdToMicrodollars,
 } from './paid-benchmark-plan';
 
 const CATALOG = {
@@ -299,6 +301,24 @@ function storePending(
       input.promptRevision ?? 3
     );
 }
+
+describe('measured costs', () => {
+  it('refuses an impossible cost instead of pricing it at zero', () => {
+    expect(usdToMicrodollars(0.0000001)).toBe(1);
+    for (const cost of [-0.01, Number.NaN, Number.POSITIVE_INFINITY])
+      expect(() => usdToMicrodollars(cost)).toThrow(RangeError);
+  });
+
+  it('leaves impossible stored costs out of the history', () => {
+    const history = summariseCostHistory([
+      { case_id: 'case-a', cost_usd: 0.01 },
+      { case_id: 'case-a', cost_usd: -5 },
+      { case_id: 'case-b', cost_usd: Number.POSITIVE_INFINITY },
+    ]);
+    expect(history.byCase).toEqual(new Map([['case-a', 10_000]]));
+    expect(history.mean).toBe(10_000);
+  });
+});
 
 describe('paid benchmark plan', () => {
   it('accepts every canonical auto router in a stored plan schema', () => {

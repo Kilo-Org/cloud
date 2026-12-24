@@ -162,6 +162,29 @@ describe('event-service WebSocket connection tickets', () => {
     else Object.defineProperty(env, 'STS', stubSts);
   });
 
+  it('answers 429 without a ticket once the account spent its mint budget', async () => {
+    const limiter = Object.getOwnPropertyDescriptor(env, 'TICKET_MINT_RATE_LIMITER');
+    const limit = vi.fn(async () => ({ success: false }));
+    Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', {
+      configurable: true,
+      enumerable: true,
+      value: { limit },
+    });
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await chatToken('user-rate-limited')}` },
+      });
+      expect(res.status).toBe(429);
+      expect(res.headers.get('retry-after')).toBe('60');
+      expect(await res.json()).toEqual({ error: 'Too many connection tickets' });
+      expect(limit).toHaveBeenCalledExactlyOnceWith({ key: 'user-rate-limited' });
+    } finally {
+      if (limiter === undefined) Reflect.deleteProperty(env, 'TICKET_MINT_RATE_LIMITER');
+      else Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', limiter);
+    }
+  });
+
   it('allows local web origin preflight for connect-ticket authorization', async () => {
     const res = await SELF.fetch('https://events.test/connect-ticket', {
       method: 'OPTIONS',

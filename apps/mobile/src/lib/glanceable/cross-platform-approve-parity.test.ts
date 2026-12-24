@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- one parity table covering both platform entry points end to end */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as SessionCardScope from '@/glanceable-ios/session-card-scope';
 import { i18n } from '@/i18n';
 import { type SupportedLanguage } from '@/i18n/languages';
 import { type GlanceableApproveResult } from '@/lib/glanceable/approve-ask';
@@ -49,6 +50,9 @@ const mocks = vi.hoisted(() => ({
     whenLanguagePreferenceLoaded: vi.fn<() => Promise<void>>(),
     getResolvedLanguage: vi.fn<() => SupportedLanguage>(),
   },
+  liveActivity: {
+    whenLoaded: vi.fn<() => Promise<boolean>>(),
+  },
   getInstances: vi.fn(),
   toastError: vi.fn(),
   setPendingDeepLink: vi.fn(),
@@ -82,6 +86,10 @@ vi.mock('@/lib/hooks/use-language-preference', () => ({
   whenLanguagePreferenceLoaded: mocks.language.whenLanguagePreferenceLoaded,
   getResolvedLanguage: mocks.language.getResolvedLanguage,
 }));
+vi.mock('@/lib/hooks/use-live-activity-preference', () => ({
+  getLiveActivityEnabled: () => true,
+  whenLiveActivityPreferenceLoaded: mocks.liveActivity.whenLoaded,
+}));
 
 vi.mock('@/glanceable-ios/ios-sink', () => ({
   setGlanceableActionNotice: mocks.iosNotice,
@@ -102,6 +110,10 @@ vi.mock('@/glanceable-ios/session-card-press', () => ({
 vi.mock('@/lib/auth/secure-store-value', () => ({
   readStoredValue: vi.fn().mockResolvedValue(null),
 }));
+vi.mock('@/glanceable-ios/session-card-scope', async importOriginal => {
+  const actual = await importOriginal<typeof SessionCardScope>();
+  return { ...actual, readSessionCardScopes: vi.fn().mockResolvedValue(new Map()) };
+});
 
 vi.mock('@/glanceable-android/android-sink', () => ({
   androidSink: { publish: vi.fn(), endImmediate: vi.fn(), startOrUpdate: vi.fn() },
@@ -155,7 +167,11 @@ const PLATFORMS: readonly PlatformHarness[] = [
   {
     platform: 'android',
     press: async () => {
-      await handleApproveTask();
+      await handleApproveTask({
+        action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
+        session_id: 'ses_1',
+        permission_id: 'perm_1',
+      });
     },
     notice: mocks.androidNotice,
     render: mocks.androidRender,
@@ -166,6 +182,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mocks.language.whenLanguagePreferenceLoaded.mockResolvedValue(undefined);
   mocks.language.getResolvedLanguage.mockReturnValue('en');
+  mocks.liveActivity.whenLoaded.mockResolvedValue(true);
   mocks.getInstances.mockReturnValue([{ getId: () => ACTIVITY_ID }]);
   mocks.readWaitingAsk.mockResolvedValue(ASK);
   mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
@@ -240,6 +257,19 @@ describe('activity Approve parity across platforms', () => {
       await harness.press();
 
       expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+      expect(harness.notice).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(PLATFORMS)(
+    'clears the in-flight indicator silently when Biometric App Lock holds $platform',
+    async harness => {
+      mocks.runGlanceableApprove.mockResolvedValue({ kind: 'locked' });
+
+      await harness.press();
+
+      expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+      expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
       expect(harness.notice).not.toHaveBeenCalled();
     }
   );

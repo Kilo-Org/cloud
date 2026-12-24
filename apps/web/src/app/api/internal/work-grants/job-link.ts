@@ -1,6 +1,5 @@
 import { gitLabReviewProjectSelected } from '@/lib/agent-config/db/agent-configs';
 import {
-  buildGitLabPlatformRepositoryId,
   buildGitLabUrl,
   GitLabInstanceUrlError,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
@@ -42,6 +41,7 @@ import {
   type SQLWrapper,
 } from 'drizzle-orm';
 import type { z } from 'zod';
+import { hasLiveGitHubRepository, hasLiveGitLabProject } from './live-repository-access';
 
 const laterAttempt = alias(attempts, 'later_attempt');
 type WorkGrantJobLink = {
@@ -94,8 +94,15 @@ export async function activeFinding(
       ? sql`'security-config:' || ${agent_configs.id}::text`
       : sql`${input.root}`;
   const phase = runtime?.phase;
-  const [config] = await db
-    .select({ config: agent_configs.config })
+  const [match] = await db
+    .select({
+      config: agent_configs.config,
+      integrationId: integrations.id,
+      installationId: installations.installation_id,
+      appType: installations.github_app_type,
+      repositoryId: sql<unknown>`${repositoryId}`,
+      repositoryFullName: findings.repo_full_name,
+    })
     .from(findings)
     .leftJoin(organizations, eq(organizations.id, findings.owned_by_organization_id))
     .innerJoin(queue, eq(queue.finding_id, findings.id))
@@ -191,7 +198,8 @@ export async function activeFinding(
       )
     )
     .limit(1);
-  return config !== undefined && parseSecurityAgentConfig(config.config).auto_analysis_enabled;
+  if (!match || !parseSecurityAgentConfig(match.config).auto_analysis_enabled) return false;
+  return hasLiveGitHubRepository(match);
 }
 
 function reviewRepositoryAccess() {
@@ -242,14 +250,17 @@ export async function activeReview(
   const [match] = await db
     .select({
       platform: reviews.platform,
+      integrationId: integrations.id,
       repositoryName: reviews.repo_full_name,
       repositoryId: reviews.provider_repository_id,
+      gitHubInstallationId: installations.installation_id,
+      gitHubAppType: installations.github_app_type,
       gitLabInstance: sql<string | null>`CASE WHEN ${integrations.platform} = 'gitlab'
         THEN ${integrations.metadata} ->> 'gitlab_instance_url' END`,
       gitLabProjectId: sql<number | null>`CASE WHEN ${integrations.platform} = 'gitlab'
         THEN ${reviews.platform_project_id} END`,
-      gitLabRepositoryId: sql<string | null>`CASE WHEN ${integrations.platform} = 'gitlab'
-        THEN ${reviews.provider_repository_id} END`,
+      gitLabUserId: sql<string | null>`CASE WHEN ${integrations.platform} = 'gitlab'
+        THEN ${integrations.owned_by_user_id} END`,
     })
     .from(attempts)
     .innerJoin(reviews, eq(reviews.id, attempts.code_review_id))
@@ -362,35 +373,42 @@ export async function activeReview(
   if (!match) return false;
   const submitted = runtime?.repository;
   if (submitted && submitted.platform !== match.platform) return false;
+  if (match.platform === 'github') {
+    if (submitted && submitted.identity !== match.repositoryName) return false;
+    return hasLiveGitHubRepository({
+      integrationId: match.integrationId,
+      installationId: match.gitHubInstallationId,
+      appType: match.gitHubAppType,
+      repositoryId: Number(match.repositoryId),
+      repositoryFullName: match.repositoryName,
+    });
+  }
   if (match.gitLabProjectId === null) {
     if (!submitted) return true;
-    if (submitted.platform === 'github') return submitted.identity === match.repositoryName;
-    if (submitted.platform === 'bitbucket') {
-      return (
-        submitted.identity === match.repositoryId &&
-        submitted.cloneUrl === `https://bitbucket.org/${match.repositoryName}.git`
-      );
-    }
-    return false;
-  }
-  try {
-    if (
-      buildGitLabPlatformRepositoryId({
-        instanceUrl: match.gitLabInstance ?? undefined,
-        projectId: match.gitLabProjectId,
-      }) !== match.gitLabRepositoryId
-    )
-      return false;
     return (
-      !submitted ||
-      submitted.identity ===
-        buildGitLabUrl(
-          match.gitLabInstance ?? undefined,
-          `/${match.repositoryName.split('/').map(encodeURIComponent).join('/')}.git`
-        )
+      submitted.platform === 'bitbucket' &&
+      submitted.identity === match.repositoryId &&
+      submitted.cloneUrl === `https://bitbucket.org/${match.repositoryName}.git`
     );
-  } catch (error) {
-    if (error instanceof GitLabInstanceUrlError) return false;
-    throw error;
   }
+  if (submitted) {
+    try {
+      const cloneUrl = buildGitLabUrl(
+        match.gitLabInstance ?? undefined,
+        `/${match.repositoryName.split('/').map(encodeURIComponent).join('/')}.git`
+      );
+      if (submitted.identity !== cloneUrl) return false;
+    } catch (error) {
+      if (error instanceof GitLabInstanceUrlError) return false;
+      throw error;
+    }
+  }
+  return hasLiveGitLabProject({
+    integrationId: match.integrationId,
+    organizationId: input.org,
+    ownerUserId: match.gitLabUserId,
+    instanceUrl: match.gitLabInstance,
+    projectId: match.gitLabProjectId,
+    providerRepositoryId: match.repositoryId,
+  });
 }

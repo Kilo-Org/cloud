@@ -1044,6 +1044,35 @@ describe('GET /api/integrations/github/callback database-backed install flow', (
     expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
   });
 
+  test.each([
+    ['an absent', ''],
+    ['an unknown', '&setup_action=reinstall'],
+  ])('refuses %s setup action before any App-authenticated call', async (_label, query) => {
+    mockConsumedInstallState({
+      token: DB_TOKEN,
+      kilo_user_id: USER_ID,
+      owner_type: 'user',
+      owner_id: USER_ID,
+      github_app_type: 'standard',
+      return_to: '/cloud/sessions',
+      expires_at: new Date(Date.now() + 300_000).toISOString(),
+      consumed_at: null,
+      created_at: new Date().toISOString(),
+    });
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(
+        `/api/integrations/github/callback?installation_id=${INSTALLATION_ID}${query}&state=${DB_TOKEN}`
+      ) as never
+    );
+
+    expect(response.status).toBe(307);
+    expectRedirectLocation(response, '/github-app?fromApp=1&error=installation_failed');
+    expect(mockedOctokit).not.toHaveBeenCalled();
+    expect(mockedConnectVerifiedGitHubInstallation).not.toHaveBeenCalled();
+  });
+
   test('rejects non-/cloud/ returnTo as non-app (no fallback redirect)', async () => {
     // A non-app returnTo must not trigger the /github-app fallback.
     mockConsumedInstallState({

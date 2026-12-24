@@ -97,6 +97,21 @@ describe('POST /api/integrations/google/disconnect', () => {
     expectRedirectLocation(response, '/users/sign_in');
   });
 
+  test('logs the disconnect without the connected Google identity', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const { POST } = await import('./route');
+      await POST(makeRequest('/api/integrations/google/disconnect') as never);
+
+      const logged = JSON.stringify(log.mock.calls);
+      expect(logged).toContain(INSTANCE_ID);
+      expect(logged).not.toContain('user@example.com');
+      expect(logged).not.toContain('sub-1');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   test('disconnects personal flow and redirects to claw settings', async () => {
     const { POST } = await import('./route');
     const response = await POST(makeRequest('/api/integrations/google/disconnect') as never);

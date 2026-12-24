@@ -1568,12 +1568,16 @@ async function seedPendingWorkosRestoration() {
     previous_role: 'member',
     removed_at: daysAgo(2),
   });
+  // Acceptance needs an inviter who may still invite an admin.
+  const inviterId = randomUUID();
+  users.push(inviterId);
+  await db.insert(kilocode_users).values(defineTestUserInsert({ id: inviterId, is_admin: true }));
   const token = `tok-${randomUUID()}`;
   await db.insert(organization_invitations).values({
     organization_id: input.appOrganizationId,
     email: input.email,
     role: 'admin',
-    invited_by: id,
+    invited_by: inviterId,
     token,
     expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
     created_at: daysAgo(1),

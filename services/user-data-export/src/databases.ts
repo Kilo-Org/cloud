@@ -8,7 +8,7 @@ import {
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   type UserDataExportStatus,
 } from '@kilocode/worker-uts-auth';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { logExportEvent, safeError, setSpanFields, withSpan } from './observability';
 import type { ReplicaQuery } from './source-adapters';
 
@@ -30,6 +30,25 @@ const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
 function liveOutboxClaim(claim: OutboxClaim) {
   return sql`outbox.id = ${claim.id} AND outbox.updated_at = ${claim.version}
     AND outbox.sent_at IS NULL AND outbox.available_at > clock_timestamp()`;
+}
+
+/**
+ * Fails exports and queues their archive keys for deletion in one statement.
+ *
+ * A worker that dies between completing the R2 upload and recording it leaves an archive that no
+ * row names, so the export that fails must queue the key itself. Failure is terminal: a retry
+ * gets a new row and key. Deleting a key that holds no object is a no-op.
+ */
+function failAndScheduleObjectDeletion(failExports: SQL): SQL {
+  return sql`
+    WITH failed AS (${failExports} RETURNING id)
+    INSERT INTO user_data_export_object_deletions (object_key, available_at)
+    SELECT 'exports/' || failed.id::text || '/kilo-data-export.jsonl.gz', now()
+    FROM failed
+    ON CONFLICT (object_key) DO UPDATE
+    SET available_at = LEAST(user_data_export_object_deletions.available_at, now()),
+      updated_at = now()
+  `;
 }
 
 export type ExportJob = {
@@ -226,13 +245,15 @@ export function createStateDb(binding: HyperdriveBinding) {
       failureCode = 'queue_delivery_exhausted',
       redactedMessage = 'The export could not be completed after multiple attempts.'
     ): Promise<void> {
-      await db.execute(sql`
-        UPDATE user_data_exports SET status = 'failed', failure_code = ${failureCode},
-          last_error_redacted = ${redactedMessage},
-          lease_token = NULL, lease_expires_at = NULL, updated_at = now()
-        WHERE id = ${exportId} AND dispatch_generation = ${generation}
-          AND status IN (${activeStatusesSql})
-      `);
+      await db.execute(
+        failAndScheduleObjectDeletion(sql`
+          UPDATE user_data_exports SET status = 'failed', failure_code = ${failureCode},
+            last_error_redacted = ${redactedMessage},
+            lease_token = NULL, lease_expires_at = NULL, updated_at = now()
+          WHERE id = ${exportId} AND dispatch_generation = ${generation}
+            AND status IN (${activeStatusesSql})
+        `)
+      );
     },
     async markLeasedExportFailed(input: {
       exportId: string;
@@ -241,13 +262,15 @@ export function createStateDb(binding: HyperdriveBinding) {
       failureCode: string;
       redactedMessage: string;
     }): Promise<void> {
-      await db.execute(sql`
-        UPDATE user_data_exports SET status = 'failed', failure_code = ${input.failureCode},
-          last_error_redacted = ${input.redactedMessage}, lease_token = NULL,
-          lease_expires_at = NULL, updated_at = now()
-        WHERE id = ${input.exportId} AND dispatch_generation = ${input.generation}
-          AND status IN ('processing', 'finalizing') AND lease_token = ${input.leaseToken}
-      `);
+      await db.execute(
+        failAndScheduleObjectDeletion(sql`
+          UPDATE user_data_exports SET status = 'failed', failure_code = ${input.failureCode},
+            last_error_redacted = ${input.redactedMessage}, lease_token = NULL,
+            lease_expires_at = NULL, updated_at = now()
+          WHERE id = ${input.exportId} AND dispatch_generation = ${input.generation}
+            AND status IN ('processing', 'finalizing') AND lease_token = ${input.leaseToken}
+        `)
+      );
     },
     async pendingOutbox(): Promise<ExportQueueRow[]> {
       const rows = await db.execute<ExportQueueRow>(sql`
@@ -387,14 +410,16 @@ export function createStateDb(binding: HyperdriveBinding) {
       `);
     },
     async reconcile(): Promise<void> {
-      await db.execute(sql`
-        UPDATE user_data_exports
-        SET status = 'failed', failure_code = 'processing_attempts_exhausted',
-          last_error_redacted = 'The export could not be completed after multiple attempts.',
-          lease_token = NULL, lease_expires_at = NULL, updated_at = now()
-        WHERE status IN ('processing', 'finalizing') AND attempt_count >= 5
-          AND lease_expires_at < now()
-      `);
+      await db.execute(
+        failAndScheduleObjectDeletion(sql`
+          UPDATE user_data_exports
+          SET status = 'failed', failure_code = 'processing_attempts_exhausted',
+            last_error_redacted = 'The export could not be completed after multiple attempts.',
+            lease_token = NULL, lease_expires_at = NULL, updated_at = now()
+          WHERE status IN ('processing', 'finalizing') AND attempt_count >= 5
+            AND lease_expires_at < now()
+        `)
+      );
       await db.execute(sql`
         WITH stale AS (
           UPDATE user_data_exports

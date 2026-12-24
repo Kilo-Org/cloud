@@ -93,6 +93,8 @@ import {
 
 export type CoordinatorEnvironment = {
   reference(environmentId: string): Promise<EnvironmentReference | null>;
+  /** Whether PostgreSQL still has the row; unlike `reference`, an unpublished draft counts. */
+  exists(environmentId: string): Promise<boolean>;
   buildInput(environmentId: string): Promise<ProfileBuildInput | null>;
   actorAccess(
     owner: EnvironmentReference['owner'],
@@ -126,12 +128,14 @@ export type CoordinatorDeps = {
   provider: BuilderProvider;
   preparation: BuilderPreparation;
   /**
-   * Recheck the live `/v1` entitlement of a `sandbox_v1` build before it launches and at each
-   * lease renewal. Legacy builds are never passed here. `recordedAdmission` is true when the
-   * build already has an admitted billing generation and this is a running-builder recheck.
+   * Check the live `/v1` entitlement of a `sandbox_v1` build when a session admits it, before it
+   * launches and at each lease renewal. Legacy builds are never passed here. `recordedAdmission`
+   * is true when the build already has an admitted billing generation and this is a
+   * running-builder recheck.
    */
   sandboxV1Admission?(input: {
-    build: BuildRow;
+    owner: EnvironmentReference['owner'];
+    actorUserId: string;
     target: EnvironmentBuildTarget;
     recordedAdmission: boolean;
   }): Promise<LiveBuildAdmission>;
@@ -385,7 +389,8 @@ export class EnvironmentBuildCoordinator {
     if (build.admission !== 'sandbox_v1' || this.deps.sandboxV1Admission === undefined) {
       return { kind: 'allowed', freshAdmission: false };
     }
-    const target = this.targetOf(build, parseBuildInput(build));
+    const input = parseBuildInput(build);
+    const target = this.targetOf(build, input);
     const recorded = parseBuildBillingAdmission(build.billing_admission);
     let recordedAdmission =
       options?.fresh !== true &&
@@ -402,7 +407,12 @@ export class EnvironmentBuildCoordinator {
         recordedAdmission = false;
       }
     }
-    const result = await this.deps.sandboxV1Admission({ build, target, recordedAdmission });
+    const result = await this.deps.sandboxV1Admission({
+      owner: input.reference.owner,
+      actorUserId: build.actor_user_id,
+      target,
+      recordedAdmission,
+    });
     if (result.ok) {
       return {
         kind: 'allowed',
@@ -529,12 +539,14 @@ export class EnvironmentBuildCoordinator {
    * may admit one background build; it never waits for build execution.
    * `provider` is the session's pinned provider. Builds always use the
    * environment's saved target, so a session on another provider can never be
-   * served by a rebuild and gets `provider_mismatch` instead.
+   * served by a rebuild and gets `provider_mismatch` instead. `admission` is
+   * `sandbox_v1` for a `/v1` workspace, whose build needs a live entitlement.
    */
   async resolveSnapshot(request: {
     reference: EnvironmentScope;
     actorUserId: string;
     provider: PublishedSnapshot['provider'];
+    admission?: BuildAdmission;
   }): Promise<SnapshotResolution> {
     if (this.deps.unsupportedReason(request.reference.owner) !== null) {
       return {
@@ -605,7 +617,7 @@ export class EnvironmentBuildCoordinator {
       now,
       current
     )
-      ? await this.admitAutomatic(request.reference, request.actorUserId)
+      ? await this.admitAutomatic(request.reference, request.actorUserId, request.admission)
       : ({ status: 'not_needed' } as const);
     const buildRow = store.activeBuild() ?? store.latestTerminal();
     return {
@@ -627,7 +639,8 @@ export class EnvironmentBuildCoordinator {
 
   private async admitAutomatic(
     reference: EnvironmentScope,
-    actorUserId: string
+    actorUserId: string,
+    admission: BuildAdmission | undefined
   ): Promise<SnapshotAdmission> {
     const { store } = this.deps;
     if (this.deps.unsupportedReason(reference.owner) !== null) {
@@ -674,6 +687,22 @@ export class EnvironmentBuildCoordinator {
     if (!target.ok) return { status: 'skipped', reason: 'unsupported' };
     if (networkSecretBuildRejection(input.networkSecrets, target.target))
       return { status: 'skipped', reason: 'unsupported' };
+    if (admission === 'sandbox_v1' && this.deps.sandboxV1Admission !== undefined) {
+      const entitled = await this.deps.sandboxV1Admission({
+        owner: input.reference.owner,
+        actorUserId,
+        target: target.target,
+        recordedAdmission: false,
+      });
+      if (!entitled.ok) {
+        this.deps.log('Automatic environment build is not entitled', {
+          environmentId: this.environmentId,
+          reason: entitled.reason,
+          retryable: entitled.retryable,
+        });
+        return { status: 'skipped', reason: entitled.retryable ? 'unavailable' : 'unsupported' };
+      }
+    }
     let buildId: string | null;
     try {
       buildId = await this.admit(
@@ -681,7 +710,8 @@ export class EnvironmentBuildCoordinator {
         target.target,
         `session:${reference.configurationRevision}:${this.deps.uuid()}`,
         'session',
-        actorUserId
+        actorUserId,
+        admission
       );
     } catch (error) {
       if (error instanceof NetworkSecretConfigurationError)
@@ -835,12 +865,12 @@ export class EnvironmentBuildCoordinator {
   /**
    * Environment deletion: stop admission at once and stop an active build. Only
    * PostgreSQL decides that the environment is gone; a notice for an existing
-   * environment changes nothing.
+   * environment, a draft included, changes nothing.
    */
   async environmentDeleted(): Promise<void> {
     const { store } = this.deps;
+    if (await this.deps.environment.exists(this.environmentId)) return;
     store.bindEnvironment(this.environmentId);
-    if ((await this.currentReference()) !== null) return;
     store.markDeleted(this.deps.now());
     if (store.published()) await this.deps.armAlarm(this.deps.now());
     const active = store.activeBuild();

@@ -530,7 +530,7 @@ export function ReasoningOptionsField({
           </label>
         </div>
       ) : (
-        <FieldHint>Otherwise clients guess the levels from the model ID.</FieldHint>
+        <FieldHint>Otherwise clients offer no effort choice.</FieldHint>
       )}
     </div>
   );

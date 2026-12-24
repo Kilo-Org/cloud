@@ -7,7 +7,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 
 export default function ProfileCreditsCounter() {
   const trpc = useTRPC();
-  const { isPending, error, data } = useQuery(trpc.user.getCreditBlocks.queryOptions({}));
+  const { isPending, error, data } = useQuery(trpc.user.getCreditSummary.queryOptions({}));
 
   if (isPending || error) {
     // To prevent layout shift, we render a placeholder

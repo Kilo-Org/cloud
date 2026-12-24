@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { AI_ATTRIBUTION_AUDIENCE, type BrowserInheritedMembership } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { orgResourceScopes, isOrgResourceScope } from '@/lib/auth/resource-delegation';
@@ -11,6 +12,8 @@ import {
   resourceTokenRefusal as refusal,
   withResourceTokenRetryAfter,
 } from '@/lib/auth/browser-resource-token-response';
+
+const MAX_TOKEN_BODY_BYTES = 4 * 1024;
 
 const UtsOrgResourceTokenBodySchema = z.strictObject({
   scope: z.string().min(1).max(128),
@@ -23,7 +26,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 }
 
 async function issueUtsOrganizationResourceToken(request: NextRequest, organizationId: string) {
-  const body: unknown = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_TOKEN_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return refusal('payload_too_large', 413);
+  }
   const parsed = UtsOrgResourceTokenBodySchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(

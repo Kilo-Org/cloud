@@ -10113,6 +10113,18 @@ export const security_findings = pgTable(
     index('idx_security_findings_status').on(table.status),
     index('idx_security_findings_package').on(table.package_name),
     index('idx_security_findings_sla_due_at').on(table.sla_due_at),
+    index('idx_security_findings_org_fixed_at')
+      .on(table.owned_by_organization_id, table.fixed_at.desc())
+      .concurrently()
+      .where(
+        sql`${table.status} = 'fixed' AND ${table.fixed_at} IS NOT NULL AND ${table.owned_by_organization_id} IS NOT NULL`
+      ),
+    index('idx_security_findings_user_fixed_at')
+      .on(table.owned_by_user_id, table.fixed_at.desc())
+      .concurrently()
+      .where(
+        sql`${table.status} = 'fixed' AND ${table.fixed_at} IS NOT NULL AND ${table.owned_by_user_id} IS NOT NULL`
+      ),
     // Agent session indexes
     index('idx_security_findings_session_id').on(table.session_id),
     index('idx_security_findings_cli_session_id').on(table.cli_session_id),

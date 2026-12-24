@@ -25,6 +25,7 @@ const mockUpdateWebhookEvent = jest.fn();
 const STORED_WEBHOOK_EVENT = { id: 'we_1', createdAt: '2026-11-19T10:00:00.000Z' };
 const mockHandlePullRequest = jest.fn();
 const mockUpsertCliSessionPullRequestsFromWebhook = jest.fn();
+const mockUpsertCliSessionPullRequestReviewFromWebhook = jest.fn();
 const mockLinkStackedPullRequestsFromWebhook = jest.fn();
 const mockHandleGitHubReviewCommentReply = jest.fn();
 const mockHandleInstallationTargetRenamed = jest.fn();
@@ -137,7 +138,8 @@ jest.mock('@/lib/integrations/platforms/github/webhook-handlers', () => ({
     mockHandlePullRequest(payload, platformIntegration),
   upsertCliSessionPullRequestsFromWebhook: (payload: unknown, owner: unknown) =>
     mockUpsertCliSessionPullRequestsFromWebhook(payload, owner),
-  upsertCliSessionPullRequestReviewFromWebhook: jest.fn(),
+  upsertCliSessionPullRequestReviewFromWebhook: (payload: unknown, owner: unknown) =>
+    mockUpsertCliSessionPullRequestReviewFromWebhook(payload, owner),
   linkStackedPullRequestsFromWebhook: (input: unknown) =>
     mockLinkStackedPullRequestsFromWebhook(input),
 }));
@@ -171,6 +173,10 @@ import { handleGitHubWebhook, handleGitHubWebhookWithContext } from './webhook-h
 import { PULL_REQUEST_UPSERT_ACTIONS } from './webhook-handlers/upsert-cli-session-pull-requests';
 import { PULL_REQUEST_CODE_REVIEW_ACTIONS } from './webhook-handlers/pull-request-handler';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
+import {
+  getGitHubRuntimeAuthorizationScope,
+  type GitHubRuntimeAuthorizationScope,
+} from '@/lib/integrations/github/runtime-authorization-scope';
 import { normalizeWatchPrEvent } from '@/lib/cloud-agent/watch-pr-events';
 
 const integration = {
@@ -322,6 +328,10 @@ describe('handleGitHubWebhook', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(after).mockImplementation(task => {
+      if (typeof task === 'function') void task();
+    });
+    mockAssertGitHubInstallationRuntimeAuthorized.mockReset();
     // Each test starts a fresh alarm window for the missing-secret report.
     now += 60_000;
     jest.spyOn(Date, 'now').mockImplementation(() => now);
@@ -340,6 +350,7 @@ describe('handleGitHubWebhook', () => {
     mockUpdateWebhookEvent.mockResolvedValue(undefined);
     mockHandlePullRequest.mockResolvedValue(Response.json({ message: 'review queued' }));
     mockUpsertCliSessionPullRequestsFromWebhook.mockResolvedValue(1);
+    mockUpsertCliSessionPullRequestReviewFromWebhook.mockResolvedValue(undefined);
     mockLinkStackedPullRequestsFromWebhook.mockResolvedValue(undefined);
     mockHandleGitHubReviewCommentReply.mockResolvedValue({
       recorded: false,
@@ -364,48 +375,16 @@ describe('handleGitHubWebhook', () => {
     mockResolveReviewRoutingIntegration.mockResolvedValue({ status: 'workflow' });
   });
 
-  it('awaits watch projection to completion before secondary installation suppression and deduplication', async () => {
+  it('defers passive observations off the response path for secondary-installation suppression', async () => {
     const payload = pullRequestReviewPayload();
     const watchStarted = Promise.withResolvers<void>();
     const watchDone = Promise.withResolvers<void>();
+    const prStarted = Promise.withResolvers<void>();
+    const prDone = Promise.withResolvers<void>();
     mockObserveWatchPrWebhook.mockImplementationOnce(() => {
       watchStarted.resolve();
       return watchDone.promise;
     });
-    mockGetIntegrationForOrganization.mockResolvedValue({ ...integration, id: 'primary' });
-    let settled = false;
-    const pending = handleGitHubWebhook(
-      signedGitHubRequest('pull_request_review', payload),
-      'standard'
-    ).then(response => {
-      settled = true;
-      return response;
-    });
-    await watchStarted.promise;
-    await Promise.resolve();
-    expect(settled).toBe(false);
-    expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith('github', '98765', 'standard');
-    expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
-    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
-    watchDone.resolve();
-    const response = await pending;
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ message: 'Event received' });
-    expect(mockGetIntegrationForOrganization).toHaveBeenCalledWith('org_1', 'github');
-    expect(mockObserveWatchPrWebhook).toHaveBeenCalledWith({
-      eventType: 'pull_request_review',
-      payload,
-      deliveryId: 'delivery-pull_request_review',
-      appType: 'standard',
-    });
-    expect(mockLogWebhookEvent).not.toHaveBeenCalled();
-    expect(after).not.toHaveBeenCalled();
-  });
-
-  it('persists passive observations to completion before secondary-installation suppression', async () => {
-    const payload = pullRequestReviewPayload();
-    const prStarted = Promise.withResolvers<void>();
-    const prDone = Promise.withResolvers<void>();
     mockObservePrWebhook.mockImplementationOnce(() => {
       prStarted.resolve();
       return prDone.promise;
@@ -419,21 +398,28 @@ describe('handleGitHubWebhook', () => {
       settled = true;
       return response;
     });
-    await prStarted.promise;
-    await Promise.resolve();
-    expect(settled).toBe(false);
-    expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
-    prDone.resolve();
-    const response = await pending;
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ message: 'Event received' });
-    expect(mockGetIntegrationForOrganization).toHaveBeenCalledTimes(1);
+    await Promise.all([watchStarted.promise, prStarted.promise]);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toBe(true);
+    expect(mockGetIntegrationForOrganization).toHaveBeenCalledWith('org_1', 'github');
+    expect(mockObserveWatchPrWebhook).toHaveBeenCalledWith({
+      eventType: 'pull_request_review',
+      payload,
+      deliveryId: 'delivery-pull_request_review',
+      appType: 'standard',
+    });
     expect(mockObservePrWebhook).toHaveBeenCalledWith({
       eventType: 'pull_request_review',
       payload,
       appType: 'standard',
     });
     expect(mockLogWebhookEvent).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledTimes(1);
+    watchDone.resolve();
+    prDone.resolve();
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: 'Event received' });
   });
 
   it('runs both observers and the integration lookup concurrently', async () => {
@@ -467,7 +453,7 @@ describe('handleGitHubWebhook', () => {
     expect(response.status).toBe(200);
   });
 
-  it('finishes in-flight observers and captures their failures before returning 500 for a rejected integration lookup', async () => {
+  it('keeps observers running after a rejected integration lookup without blocking the 500 response', async () => {
     const observerError = new Error('pr observation failed');
     const observerStarted = Promise.withResolvers<void>();
     const observerDone = Promise.withResolvers<void>();
@@ -478,31 +464,25 @@ describe('handleGitHubWebhook', () => {
     mockFindIntegrationByInstallationId.mockRejectedValueOnce(
       new Error('integration lookup failed')
     );
-    let settled = false;
-    const pending = handleGitHubWebhook(
+    const response = await handleGitHubWebhook(
       signedGitHubRequest('pull_request_review', pullRequestReviewPayload()),
       'standard'
-    ).then(response => {
-      settled = true;
-      return response;
-    });
-    await observerStarted.promise;
-    await Promise.resolve();
-    expect(settled).toBe(false);
-    expect(captureException).not.toHaveBeenCalled();
-    observerDone.reject(observerError);
-    const response = await pending;
-    expect(response.status).toBe(500);
-    expect(captureException).toHaveBeenCalledWith(
-      observerError,
-      expect.objectContaining({
-        tags: expect.objectContaining({ source: 'github_pr_observation' }),
-      })
     );
+    await observerStarted.promise;
+    expect(response.status).toBe(500);
     expect(captureException).toHaveBeenCalledWith(
       expect.objectContaining({ message: 'integration lookup failed' }),
       expect.objectContaining({
         tags: expect.objectContaining({ source: 'github_webhook_handler' }),
+      })
+    );
+    expect(captureException).not.toHaveBeenCalledWith(observerError, expect.anything());
+    observerDone.reject(observerError);
+    await waitForAfterTask();
+    expect(captureException).toHaveBeenCalledWith(
+      observerError,
+      expect.objectContaining({
+        tags: expect.objectContaining({ source: 'github_pr_observation' }),
       })
     );
   });
@@ -672,6 +652,7 @@ describe('handleGitHubWebhook', () => {
 
     expect(response.status).toBe(200);
     await waitForAfterTask();
+    expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledTimes(1);
     expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
       '98765',
       'standard',
@@ -680,6 +661,128 @@ describe('handleGitHubWebhook', () => {
       undefined
     );
   });
+
+  it.each([
+    {
+      name: 'code-review pull_request',
+      request: () => signedGitHubRequest('pull_request', pullRequestPayload()),
+      expectedAfterCallbacks: 2,
+      deferredProbes: [
+        'observeWatchPrWebhook',
+        'observePrWebhook',
+        'upsertPullRequests',
+        'linkStackedPullRequests',
+      ],
+      syncProbes: ['assertRuntimeAuthorized', 'handlePullRequest'],
+    },
+    {
+      name: 'upsert-only pull_request',
+      request: () => signedGitHubRequest('pull_request', pullRequestPayload({ action: 'edited' })),
+      expectedAfterCallbacks: 2,
+      deferredProbes: [
+        'observeWatchPrWebhook',
+        'observePrWebhook',
+        'upsertPullRequests',
+        'linkStackedPullRequests',
+      ],
+      syncProbes: ['assertRuntimeAuthorized'],
+    },
+    {
+      name: 'pull_request_review',
+      request: () => signedGitHubRequest('pull_request_review', pullRequestReviewPayload()),
+      expectedAfterCallbacks: 2,
+      deferredProbes: ['observeWatchPrWebhook', 'observePrWebhook', 'upsertPullRequestReview'],
+      syncProbes: ['assertRuntimeAuthorized'],
+    },
+    {
+      name: 'pull_request_review_comment reply',
+      request: () => signedGitHubRequest('pull_request_review_comment', reviewCommentPayload()),
+      expectedAfterCallbacks: 2,
+      deferredProbes: [
+        'observeWatchPrWebhook',
+        'observePrWebhook',
+        'handleReviewCommentReply',
+        'assertRuntimeAuthorized',
+      ],
+      syncProbes: ['assertRuntimeAuthorized'],
+    },
+    {
+      name: 'push',
+      request: () =>
+        signedGitHubRequest('push', {
+          installation: { id: 98765 },
+          ref: 'refs/heads/main',
+          deleted: false,
+          repository: { full_name: 'acme/widgets' },
+        }),
+      expectedAfterCallbacks: 1,
+      deferredProbes: ['observeWatchPrWebhook', 'observePrWebhook'],
+      syncProbes: ['assertRuntimeAuthorized'],
+    },
+  ])(
+    'executes deferred $name callbacks inside the request authorization scope after the response settles',
+    async ({ request, expectedAfterCallbacks, deferredProbes, syncProbes }) => {
+      mockAssertGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
+      const requestScopeRef: { current?: GitHubRuntimeAuthorizationScope } = {};
+      const probes: Record<string, jest.Mock> = {
+        observeWatchPrWebhook: mockObserveWatchPrWebhook,
+        observePrWebhook: mockObservePrWebhook,
+        handlePullRequest: mockHandlePullRequest,
+        upsertPullRequests: mockUpsertCliSessionPullRequestsFromWebhook,
+        linkStackedPullRequests: mockLinkStackedPullRequestsFromWebhook,
+        upsertPullRequestReview: mockUpsertCliSessionPullRequestReviewFromWebhook,
+        handleReviewCommentReply: mockHandleGitHubReviewCommentReply,
+        assertRuntimeAuthorized: mockAssertGitHubInstallationRuntimeAuthorized,
+      };
+
+      const originalFindIntegration = mockFindIntegrationByInstallationId.getMockImplementation();
+      mockFindIntegrationByInstallationId.mockImplementation((...args: unknown[]) => {
+        requestScopeRef.current = getGitHubRuntimeAuthorizationScope();
+        return originalFindIntegration?.(...args);
+      });
+      const scopeCalls: Record<string, Array<GitHubRuntimeAuthorizationScope | undefined>> = {};
+      for (const [name, mock] of Object.entries(probes)) {
+        const original = mock.getMockImplementation();
+        mock.mockImplementation((...args: unknown[]) => {
+          (scopeCalls[name] ??= []).push(getGitHubRuntimeAuthorizationScope());
+          return original?.(...args);
+        });
+      }
+
+      const afterCallbacks: Array<() => unknown> = [];
+      jest.mocked(after).mockImplementation(task => {
+        afterCallbacks.push(typeof task === 'function' ? task : () => task);
+      });
+
+      const response = await handleGitHubWebhook(request(), 'standard');
+      expect(response.status).toBe(200);
+      expect(requestScopeRef.current).toBeDefined();
+      expect(getGitHubRuntimeAuthorizationScope()).toBeUndefined();
+      expect(afterCallbacks).toHaveLength(expectedAfterCallbacks);
+
+      for (const probe of syncProbes) {
+        expect(scopeCalls[probe]?.length ?? 0).toBeGreaterThan(0);
+      }
+      for (const scope of Object.values(scopeCalls).flat()) {
+        expect(scope).toBe(requestScopeRef.current);
+      }
+
+      const callsBeforeCallbacks = Object.fromEntries(
+        Object.entries(probes).map(([name, mock]) => [name, mock.mock.calls.length])
+      );
+      for (const callback of afterCallbacks) {
+        await callback();
+      }
+
+      for (const scope of Object.values(scopeCalls).flat()) {
+        expect(scope).toBe(requestScopeRef.current);
+      }
+      for (const probe of deferredProbes) {
+        expect(probes[probe].mock.calls.length).toBeGreaterThan(callsBeforeCallbacks[probe]);
+      }
+      expect(getGitHubRuntimeAuthorizationScope()).toBeUndefined();
+    }
+  );
 
   it('runs the PR cache upsert and stack linking after a stacked delivery', async () => {
     const payload = pullRequestPayload({
@@ -881,7 +984,8 @@ describe('handleGitHubWebhook', () => {
         appType: 'standard',
       });
       expect(mockLogWebhookEvent).not.toHaveBeenCalled();
-      expect(after).not.toHaveBeenCalled();
+      expect(after).toHaveBeenCalledTimes(1);
+      expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
       expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
       expect(mockHandlePullRequest).not.toHaveBeenCalled();
       expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
@@ -899,7 +1003,8 @@ describe('handleGitHubWebhook', () => {
     expect(mockObserveWatchPrWebhook).toHaveBeenCalledTimes(1);
     expect(mockObservePrWebhook).toHaveBeenCalledTimes(1);
     expect(mockLogWebhookEvent).not.toHaveBeenCalled();
-    expect(after).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(mockGetIntegrationForOrganization).not.toHaveBeenCalled();
     expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
     expect(mockHandlePullRequest).not.toHaveBeenCalled();
     expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
@@ -975,7 +1080,7 @@ describe('handleGitHubWebhook', () => {
       expect(await response.json()).toEqual({ message: 'Event received' });
       await waitForAfterTask();
       expect(mockLogWebhookEvent).not.toHaveBeenCalled();
-      expect(after).not.toHaveBeenCalled();
+      expect(after).toHaveBeenCalledTimes(1);
       expect(mockUpsertCliSessionPullRequestsFromWebhook).not.toHaveBeenCalled();
       expect(mockLinkStackedPullRequestsFromWebhook).not.toHaveBeenCalled();
       expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
@@ -1019,7 +1124,7 @@ describe('handleGitHubWebhook', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ message: 'Event received' });
-    expect(after).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledTimes(1);
     expect(mockHandlePullRequest).not.toHaveBeenCalled();
   });
 
@@ -1031,7 +1136,7 @@ describe('handleGitHubWebhook', () => {
 
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'Invalid push event payload' });
-    expect(after).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledTimes(1);
   });
 
   it('still rejects unauthenticated pushes without scheduling work', async () => {
@@ -1317,7 +1422,7 @@ describe('handleGitHubWebhook', () => {
       expect(await result.response.json()).toEqual({ message: 'Event received' });
       expect(result.runtimeAuthorization).toBe('authorized');
       expect(mockLogWebhookEvent).not.toHaveBeenCalled();
-      expect(after).not.toHaveBeenCalled();
+      expect(after).toHaveBeenCalledTimes(1);
       expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
       expect(mockHandleGitHubReviewCommentReply).not.toHaveBeenCalled();
       expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
@@ -1340,7 +1445,7 @@ describe('handleGitHubWebhook', () => {
     expect(await result.response.json()).toEqual({ message: 'Event received' });
     expect(result.runtimeAuthorization).toBe('authorized');
     expect(mockLogWebhookEvent).not.toHaveBeenCalled();
-    expect(after).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledTimes(1);
     expect(mockResolveReviewRoutingIntegration).not.toHaveBeenCalled();
     expect(mockHandleGitHubReviewCommentReply).not.toHaveBeenCalled();
     expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();

@@ -44,6 +44,10 @@ import { maxDuration, POST } from './route';
 import { maxDuration as liteMaxDuration } from '../github-lite/route';
 import { GITHUB_INSTALLATION_DELIVERY_STALE_CLAIM_MS } from '@/lib/integrations/db/github-installations';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
+import {
+  getGitHubRuntimeAuthorizationScope,
+  type GitHubRuntimeAuthorizationScope,
+} from '@/lib/integrations/github/runtime-authorization-scope';
 
 function githubRequest(
   eventType: string,
@@ -228,6 +232,34 @@ describe('GitHub webhook route', () => {
     expect(mockAssertRuntimeAuthorized).toHaveBeenCalledWith('98765', 'standard');
     expect(mockNextRequestCalls).toHaveLength(1);
     expect(mockGithubWebhook).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs route authorization and the chat adapter after() callback in the handler request scope', async () => {
+    const scope: GitHubRuntimeAuthorizationScope = new Map();
+    const observedScopes: Array<GitHubRuntimeAuthorizationScope | undefined> = [];
+    mockHandleGitHubWebhookWithContext.mockResolvedValue(
+      webhookContext({ runtimeAuthorization: 'unchecked', runtimeAuthorizationScope: scope })
+    );
+    mockAssertRuntimeAuthorized.mockImplementation(async () => {
+      observedScopes.push(getGitHubRuntimeAuthorizationScope());
+    });
+    mockGithubWebhook.mockImplementation(async () => {
+      observedScopes.push(getGitHubRuntimeAuthorizationScope());
+      return new Response('bot ok');
+    });
+
+    const response = await POST(
+      githubRequest('issue_comment', { action: 'created', installation: { id: 98765 } }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(observedScopes).toEqual([scope]);
+    expect(getGitHubRuntimeAuthorizationScope()).toBeUndefined();
+
+    await flushAfterCallbacks();
+
+    expect(observedScopes).toEqual([scope, scope]);
+    expect(getGitHubRuntimeAuthorizationScope()).toBeUndefined();
   });
 
   it('suppresses only expected local disconnect denial', async () => {

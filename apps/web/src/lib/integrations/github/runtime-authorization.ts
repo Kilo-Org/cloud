@@ -14,6 +14,7 @@ import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import { hasGitHubReviewRepositoryAssignmentForOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { and, eq, inArray, isNull, notExists, or } from 'drizzle-orm';
+import { getGitHubRuntimeAuthorizationScope } from './runtime-authorization-scope';
 
 export type GitHubRuntimeAuthorizationRejectionReason =
   | 'missing_association'
@@ -300,13 +301,11 @@ function queryRuntimeAssociations(params: {
     );
 }
 
-export async function filterAuthorizedGitHubInstallationIntegrationIds(
+async function filterAuthorizedGitHubInstallationIntegrationIdsUncached(
   installationId: string,
   appType: GitHubAppType,
-  integrationIds: readonly string[]
+  ids: readonly string[]
 ): Promise<string[]> {
-  const ids = [...new Set(integrationIds)];
-  if (ids.length === 0) return [];
   const associations = await queryRuntimeAssociations({
     installationId,
     appType,
@@ -325,15 +324,44 @@ export async function filterAuthorizedGitHubInstallationIntegrationIds(
   return ids.filter(id => authorized.has(id));
 }
 
-export async function assertGitHubInstallationRuntimeAuthorized(
+export async function filterAuthorizedGitHubInstallationIntegrationIds(
   installationId: string,
   appType: GitHubAppType,
-  expectedIntegrationId?: string,
-  purpose: GitHubRuntimePurpose = 'workflow',
-  repositoryId?: number
+  integrationIds: readonly string[]
+): Promise<string[]> {
+  const ids = [...new Set(integrationIds)];
+  if (ids.length === 0) return [];
+  const scope = getGitHubRuntimeAuthorizationScope();
+  if (!scope) {
+    return filterAuthorizedGitHubInstallationIntegrationIdsUncached(installationId, appType, ids);
+  }
+
+  const key = `filter:${JSON.stringify([installationId, appType, ids])}`;
+  const existing = scope.get(key);
+  if (existing) return existing as Promise<string[]>;
+
+  const promise = filterAuthorizedGitHubInstallationIntegrationIdsUncached(
+    installationId,
+    appType,
+    ids
+  );
+  scope.set(key, promise);
+  try {
+    return await promise;
+  } catch (error) {
+    // Transient query failures must not be pinned for the rest of the request.
+    if (scope.get(key) === promise) scope.delete(key);
+    throw error;
+  }
+}
+
+async function assertGitHubInstallationRuntimeAuthorizedUncached(
+  installationId: string,
+  appType: GitHubAppType,
+  exactAssociationId: string | undefined,
+  purpose: GitHubRuntimePurpose,
+  repositoryId: number | undefined
 ): Promise<void> {
-  const exactAssociationId =
-    expectedIntegrationId && expectedIntegrationId.length > 0 ? expectedIntegrationId : undefined;
   const allowAgentOnly = exactAssociationId !== undefined && purpose !== 'workflow';
   const associations = await queryRuntimeAssociations({
     installationId,
@@ -374,5 +402,59 @@ export async function assertGitHubInstallationRuntimeAuthorized(
       appType,
       integrationIds: associations.map(({ integration }) => integration.id),
     });
+  }
+}
+
+export async function assertGitHubInstallationRuntimeAuthorized(
+  installationId: string,
+  appType: GitHubAppType,
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  repositoryId?: number
+): Promise<void> {
+  const exactAssociationId =
+    expectedIntegrationId && expectedIntegrationId.length > 0 ? expectedIntegrationId : undefined;
+  const scope = getGitHubRuntimeAuthorizationScope();
+  if (!scope) {
+    await assertGitHubInstallationRuntimeAuthorizedUncached(
+      installationId,
+      appType,
+      exactAssociationId,
+      purpose,
+      repositoryId
+    );
+    return;
+  }
+
+  const key = `assert:${JSON.stringify([
+    installationId,
+    appType,
+    exactAssociationId ?? null,
+    purpose,
+    repositoryId ?? null,
+  ])}`;
+  const existing = scope.get(key);
+  if (existing) {
+    await existing;
+    return;
+  }
+
+  const promise = assertGitHubInstallationRuntimeAuthorizedUncached(
+    installationId,
+    appType,
+    exactAssociationId,
+    purpose,
+    repositoryId
+  );
+  scope.set(key, promise);
+  try {
+    await promise;
+  } catch (error) {
+    // Authorization denials are stable for the request and stay memoized;
+    // transient lookup failures are evicted so a later attempt can recover.
+    if (!(error instanceof GitHubRuntimeAuthorizationError) && scope.get(key) === promise) {
+      scope.delete(key);
+    }
+    throw error;
   }
 }

@@ -6,7 +6,11 @@ import {
   createTaggedQueueMessage,
   taggedQueueMessageSchema,
 } from './queue-envelope';
-import { GatewayApiKindSchema, KiloOrganizationIdSchema } from './schema-types';
+import {
+  GatewayApiKindSchema,
+  KiloOrganizationIdSchema,
+  USAGE_DIMENSION_MAX_LENGTH,
+} from './schema-types';
 
 /**
  * The enabled detectors cost at most 53 credits per call (`injection_attack` caps at 50), so a
@@ -21,7 +25,7 @@ export const ENKRYPT_USAGE_WRITE_PATH = '/api/internal/enkrypt-usage/record';
 export const MAX_ENKRYPT_USAGE_BATCH_SIZE = 32;
 
 /** The `usage_model` dictionary's cap, which the gateway applies before publishing. */
-export const ENKRYPT_REQUESTED_MODEL_MAX_LENGTH = 256;
+export const ENKRYPT_REQUESTED_MODEL_MAX_LENGTH = USAGE_DIMENSION_MAX_LENGTH;
 
 export const ENKRYPT_DETECTOR_IDS = [
   'injection_attack',

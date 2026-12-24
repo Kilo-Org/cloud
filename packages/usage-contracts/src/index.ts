@@ -32,6 +32,7 @@ export {
   ABUSE_CLASSIFICATION,
   GatewayApiKindSchema,
   KiloOrganizationIdSchema,
+  USAGE_DIMENSION_MAX_LENGTH,
 } from './schema-types';
 export type { AbuseClassification, GatewayApiKind, KiloOrganizationId } from './schema-types';
 export {

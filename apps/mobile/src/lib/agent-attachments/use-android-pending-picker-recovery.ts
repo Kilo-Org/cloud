@@ -19,7 +19,7 @@ import { captureTelemetry } from '@/lib/telemetry/error-sink';
 type UseAndroidPendingPickerRecoveryOptions = {
   surface: AttachmentSurface;
   sessionId: string | null;
-  organizationId: string | null;
+  organizationId?: string | null;
   addCandidates: (candidates: AgentAttachmentCandidate[]) => Promise<void>;
 };
 
@@ -49,8 +49,8 @@ export function useAndroidPendingPickerRecovery(
   surfaceRef.current = surface;
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
-  const organizationIdRef = useRef(organizationId);
-  organizationIdRef.current = organizationId;
+  const organizationIdRef = useRef(organizationId ?? null);
+  organizationIdRef.current = organizationId ?? null;
   const addCandidatesRef = useRef(addCandidates);
   addCandidatesRef.current = addCandidates;
   const inFlightRef = useRef(false);
@@ -72,20 +72,29 @@ export function useAndroidPendingPickerRecovery(
       if (currentUserId === undefined) {
         return;
       }
+      const matchesScope = () => {
+        const activeUserId = userIdRef.current;
+        return (
+          activeUserId !== undefined &&
+          Date.now() - context.launchedAt <= PICKER_LAUNCH_CONTEXT_TTL_MS &&
+          context.userId === activeUserId &&
+          context.surface === surfaceRef.current &&
+          context.sessionId === sessionIdRef.current &&
+          (context.organizationId ?? null) === organizationIdRef.current
+        );
+      };
       const expired = Date.now() - context.launchedAt > PICKER_LAUNCH_CONTEXT_TTL_MS;
-      const matches =
-        !expired &&
-        context.userId === currentUserId &&
-        context.surface === surfaceRef.current &&
-        context.sessionId === sessionIdRef.current &&
-        context.organizationId === organizationIdRef.current;
-      if (matches) {
+      if (matchesScope()) {
         const assets = await consumeAndroidPendingPickerResult();
+        // The scope can change while the native result is being read. Attach
+        // only if this hook still represents the same account, surface,
+        // session, and organization after the await.
+        const stillMatches = matchesScope();
         // Attach before clearing: the result is already consumed and cannot be
         // read again, so a failed clear must not skip the assets the person
         // picked. A clear that still fails leaves the context for the next
         // app-active edge, which consumes nothing and retries the clear.
-        if (assets.length > 0) {
+        if (assets.length > 0 && stillMatches) {
           await addCandidatesRef.current(assets.map(asset => normalizeImageAsset(asset)));
         }
         await clearPickerLaunchContext();

@@ -11,6 +11,11 @@ import {
 } from '@kilocode/verify';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { waitUntil } from '@vercel/functions';
+import {
+  PRODUCTION_AI_GATEWAY_ORIGIN,
+  gatewayProtectedResourceMetadataResponse,
+  gatewayProtectedResourceMetadataUrl,
+} from '../oauth-discovery';
 
 /** The credentials one accept mode admits: its legacy check and its STS verifier. */
 export type InternalCredentialAcceptance = { legacy: boolean; sts: boolean };
@@ -22,9 +27,6 @@ export type InternalCredentialAcceptance = { legacy: boolean; sts: boolean };
  *
  * Vercel production accepts only scoped STS tokens. Other environments retain legacy admission.
  */
-const AI_GATEWAY_ORIGIN = 'https://ai-gateway.kilo.ai';
-const PROTECTED_RESOURCE_PATH = '/.well-known/oauth-protected-resource';
-
 /** A bare JWS bearer: three base64url segments. A value with a comma is refused before this. */
 const JWS_BEARER = /^Bearer +[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ *$/i;
 
@@ -68,8 +70,11 @@ export function productionStsRoute(config: {
 }): ProductionStsRoute {
   const { audience, scope } = config.scopeContract;
   const issuer = STS_ISSUERS.production;
-  const resource = `${AI_GATEWAY_ORIGIN}${config.path}`;
-  const metadataUrl = `${AI_GATEWAY_ORIGIN}${PROTECTED_RESOURCE_PATH}${config.path}`;
+  const resource = `${PRODUCTION_AI_GATEWAY_ORIGIN}${config.path}`;
+  const metadataUrl = gatewayProtectedResourceMetadataUrl(
+    PRODUCTION_AI_GATEWAY_ORIGIN,
+    config.path
+  );
   let verifier: Verifier<false> | undefined;
   const isProduction = () => process.env.VERCEL_ENV === 'production';
   const acceptance = (): InternalCredentialAcceptance =>
@@ -80,15 +85,9 @@ export function productionStsRoute(config: {
     metadataUrl,
     metadata() {
       if (!acceptance().sts || !isProduction()) return new Response(null, { status: 404 });
-      return Response.json(
-        {
-          resource,
-          authorization_servers: [issuer],
-          bearer_methods_supported: ['header'],
-          scopes_supported: [scope],
-        },
-        { headers: { 'cache-control': 'public, max-age=300' } }
-      );
+      return gatewayProtectedResourceMetadataResponse(resource, [issuer], [scope], {
+        headers: { 'cache-control': 'public, max-age=300' },
+      });
     },
     async authenticate<T>(request: Request, policy: InternalAuthPolicy<T>): Promise<T | Response> {
       const mode = acceptance();

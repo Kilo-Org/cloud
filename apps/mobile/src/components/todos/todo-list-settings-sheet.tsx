@@ -337,9 +337,11 @@ function ListSettingsContent({
  * Resolves the route's organization id against a memberships answer that
  * settled after this mount before anything org-scoped mounts. A snapshot
  * restored from the read cache names a previous run's memberships, so the gate
- * asks for a fresh answer and keeps the pending state until it lands. While the
- * list is unresolved or failed it shows the pending state; a settled miss or
- * malformed route parameter is access-denied, never a silent personal fallback.
+ * asks for a fresh answer and keeps the pending state until it lands. Once a
+ * post-mount answer has landed the gate stays settled: a later background
+ * refetch keeps the mounted form and its unsaved edits. While the list is
+ * unresolved or failed it shows the pending state; a settled miss or malformed
+ * route parameter is access-denied, never a silent personal fallback.
  */
 function OrganizationListSettingsGate({
   listId,
@@ -370,7 +372,7 @@ function OrganizationListSettingsGate({
     confirmationAsked.current = true;
     void refetch();
   }, [isFetchedAfterMount, isFetching, isError, refetch]);
-  const membershipsSettled = isFetchedAfterMount && !isFetching;
+  const membershipsSettled = isFetchedAfterMount;
   const organization = memberships?.find(candidate => candidate.organizationId === organizationId);
 
   if (isError) {

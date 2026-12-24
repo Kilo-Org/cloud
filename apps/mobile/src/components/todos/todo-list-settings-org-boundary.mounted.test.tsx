@@ -245,6 +245,17 @@ describe('To-do list settings organization boundary', () => {
     expect(state.repoCalls).toEqual([]);
   });
 
+  it('keeps the form mounted while a background memberships refetch is in flight', () => {
+    state.memberships.data = [{ organizationId: 'org-member', organizationName: 'Member Org' }];
+    state.memberships.isFetching = true;
+    mount(createElement(TodoListSettingsSheet, { listId: null, organizationId: 'org-member' }));
+
+    expect(header().eyebrow).toBe('Member Org');
+    expect(renderedTree().findAllByType('ActivityIndicator')).toHaveLength(0);
+    expect(renderedTree().findAllByType('TextInput').length).toBeGreaterThan(0);
+    expect(state.todoListsCalls).toEqual([['org-member', false]]);
+  });
+
   it('waits for a post-mount memberships answer before mounting a restored hit', () => {
     state.memberships.data = [{ organizationId: 'org-member', organizationName: 'Member Org' }];
     state.memberships.isFetchedAfterMount = false;

@@ -211,12 +211,12 @@ function resolveRelativePath(from: string, target: string): string {
  * its authority outside the RFC 3986 delimiters.
  */
 function authorityHasBackslash(url: string): boolean {
-  const schemeEnd = url.indexOf('://');
+  const schemeMatch = /^[a-z][a-z0-9+.-]*:\/\//i.exec(url);
   let authorityStart = -1;
-  if (schemeEnd !== -1) {
-    authorityStart = schemeEnd + 3;
-  } else if (url.startsWith('//')) {
+  if (url.startsWith('//')) {
     authorityStart = 2;
+  } else if (schemeMatch !== null) {
+    authorityStart = schemeMatch[0].length;
   }
   if (authorityStart === -1) {
     return false;

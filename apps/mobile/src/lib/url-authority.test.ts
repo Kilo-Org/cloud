@@ -91,6 +91,24 @@ describe('resolveAllowedRedirectTarget', () => {
     ).toBeNull();
   });
 
+  it('returns null for a scheme-relative target with a backslash in its authority and a URL in its query', () => {
+    expect(
+      resolveAllowedRedirectTarget(
+        `${R2_URL}/attachments/a.bin`,
+        `//${R2_HOST}\\@example.test/a.bin?u=https://example.test`
+      )
+    ).toBeNull();
+  });
+
+  it('still follows a relative redirect whose query carries a URL and a backslash', () => {
+    expect(
+      resolveAllowedRedirectTarget(
+        `${R2_URL}/attachments/a.bin`,
+        String.raw`/next?u=https://example.test\x`
+      )
+    ).toBe(`${R2_URL}/next?u=https://example.test/x`);
+  });
+
   it('still follows a relative redirect with a backslash in the path', () => {
     expect(resolveAllowedRedirectTarget(`${R2_URL}/attachments/a.bin`, String.raw`dir\b.bin`)).toBe(
       `${R2_URL}/attachments/dir/b.bin`

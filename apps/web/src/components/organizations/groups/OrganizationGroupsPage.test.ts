@@ -10,6 +10,8 @@ type QueryOptions = {
 };
 
 const mockQueries: QueryOptions[] = [];
+const mockMutationOptions: Array<Record<string, unknown>> = [];
+const mockInvalidateQueries = jest.fn();
 const mockUseOrganizationWithMembers = jest.fn();
 let mockOrganizationQueryData: { plan?: string } | undefined;
 
@@ -21,8 +23,11 @@ jest.mock('@tanstack/react-query', () => ({
     }
     return { data: undefined };
   },
-  useMutation: () => ({ mutate: jest.fn(), isPending: false }),
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+  useMutation: (options: Record<string, unknown>) => {
+    mockMutationOptions.push(options);
+    return { mutate: jest.fn(), isPending: false };
+  },
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -39,14 +44,23 @@ jest.mock('@/lib/trpc/utils', () => ({
             queryOptions: () => ({ __name: 'groups.adminPermissionPolicy.list' }),
           },
           delete: {
-            mutationOptions: () => ({}),
+            mutationOptions: (options: Record<string, unknown>) => ({
+              kind: 'adminPermissionPolicy.delete',
+              ...options,
+            }),
           },
         },
         delete: {
-          mutationOptions: () => ({}),
+          mutationOptions: (options: Record<string, unknown>) => ({
+            kind: 'groups.delete',
+            ...options,
+          }),
         },
         pathKey: () => ['organizations', 'groups'],
       },
+    },
+    models: {
+      selectorList: { pathKey: () => ['model-selector-list'] },
     },
   }),
 }));
@@ -60,6 +74,7 @@ jest.mock('@/components/auth/UtsSessionProvider', () => ({
     isAdmin: false,
   }),
 }));
+jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock('@/contexts/RoleTestingContext', () => ({
   useRoleTestingSafe: () => ({ assumedRole: null }),
 }));
@@ -89,6 +104,8 @@ afterAll(() => {
 
 beforeEach(() => {
   mockQueries.length = 0;
+  mockMutationOptions.length = 0;
+  mockInvalidateQueries.mockReset();
   mockUseOrganizationWithMembers.mockReset();
   mockOrganizationQueryData = undefined;
   mockUseOrganizationWithMembers.mockImplementation(() => ({ data: mockOrganizationQueryData }));
@@ -146,5 +163,22 @@ describe('OrganizationGroupsPage server-provided plan', () => {
 
     expect(namedPoliciesQuery().enabled).toBe(true);
     expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org_123', { enabled: true });
+  });
+});
+
+describe('OrganizationGroupsPage cache invalidation', () => {
+  it('invalidates the model selector list after deleting a group', () => {
+    renderGroupsPage('owner', { plan: 'enterprise' });
+    const mutation = mockMutationOptions.find(option => option.kind === 'groups.delete');
+    expect(mutation).toBeDefined();
+    if (!mutation) throw new Error('expected groups.delete mutation');
+    expect(
+      mockMutationOptions.find(option => option.kind === 'adminPermissionPolicy.delete')
+    ).toBeDefined();
+
+    (mutation.onSuccess as () => void)();
+
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['organizations', 'groups'] });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['model-selector-list'] });
   });
 });

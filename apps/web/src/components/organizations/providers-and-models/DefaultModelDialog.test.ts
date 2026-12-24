@@ -89,7 +89,10 @@ it('does not fetch the catalog or derive options while closed', () => {
     createElement(DefaultModelDialog, { ...baseProps, open: false })
   );
 
-  expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', false);
+  expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', false, 'member', {
+    staleTime: 15 * 60 * 1000,
+    gcTime: 15 * 60 * 1000,
+  });
   expect(html).not.toContain('anthropic/claude-sonnet-4');
   expect(html).not.toContain('kilo-auto/balanced');
 });
@@ -102,7 +105,10 @@ it('fetches the catalog and renders options when open', () => {
     createElement(DefaultModelDialog, { ...baseProps, open: true })
   );
 
-  expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', true);
+  expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', true, 'member', {
+    staleTime: 15 * 60 * 1000,
+    gcTime: 15 * 60 * 1000,
+  });
   expect(html).toContain('anthropic/claude-sonnet-4');
   expect(html).toContain('kilo-auto/balanced');
 });

@@ -161,7 +161,10 @@ function GroupsPageContent({
   });
   const showNamedPolicies = canViewSettings && isEnterprise && namedPolicies.data?.managed === true;
   async function invalidate() {
-    await queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() }),
+      queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() }),
+    ]);
   }
 
   const deleteMutation = useMutation(

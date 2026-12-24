@@ -69,12 +69,23 @@ function redactStructuredSecretValues(text: string): string {
       const ch = text.charAt(i);
       if (quote !== null) {
         if (ch === '\\') {
-          if (escapedQuote && text[i + 1] === quote) {
-            quote = null;
-            escapedQuote = false;
-            i += 1;
+          let runEnd = i;
+          while (runEnd < text.length && text.charAt(runEnd) === '\\') {
+            runEnd += 1;
+          }
+          const runLength = runEnd - i;
+          if (runEnd < text.length && text.charAt(runEnd) === quote) {
+            if (escapedQuote) {
+              if (runLength % 4 === 1) {
+                quote = null;
+                escapedQuote = false;
+              }
+            } else if (runLength % 2 === 0) {
+              quote = null;
+            }
+            i = runEnd;
           } else {
-            i += 1;
+            i = runEnd - 1;
           }
           continue;
         }

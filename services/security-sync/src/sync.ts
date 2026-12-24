@@ -1058,6 +1058,7 @@ export type FetchDependabotAlertsOptions = {
   startUrl?: string;
   initialPagesFetched?: number;
   initialAlertsCount?: number;
+  alreadyProcessedSourceIds?: ReadonlySet<string>;
 };
 
 /**
@@ -1084,6 +1085,7 @@ export async function fetchAllDependabotAlerts(
   let pagesFetched = options?.initialPagesFetched ?? 0;
   let pagesFetchedThisCall = 0;
   const initialAlertsCount = options?.initialAlertsCount ?? 0;
+  const seenAlertIds = new Set<string>(options?.alreadyProcessedSourceIds ?? []);
 
   while (url) {
     if (pagesFetchedThisCall > 0 && deadlineAt !== undefined && Date.now() >= deadlineAt) {
@@ -1160,11 +1162,18 @@ export async function fetchAllDependabotAlerts(
 
     const json: unknown = await response.json();
     const data = z.array(dependabotAlertRawSchema).parse(json);
-    if (initialAlertsCount + allAlerts.length + data.length > maxAlerts) {
+    for (const alert of data) {
+      seenAlertIds.add(String(alert.number));
+    }
+    const effectiveAlertCount =
+      options?.alreadyProcessedSourceIds !== undefined
+        ? seenAlertIds.size
+        : initialAlertsCount + allAlerts.length + data.length;
+    if (effectiveAlertCount > maxAlerts) {
       return {
         status: 'alert_limit_exceeded',
         fetchedPages: pagesFetched,
-        fetchedAlerts: initialAlertsCount + allAlerts.length + data.length,
+        fetchedAlerts: effectiveAlertCount,
       };
     }
     allAlerts.push(...data);
@@ -1179,7 +1188,10 @@ export async function fetchAllDependabotAlerts(
       return {
         status: 'alert_limit_exceeded',
         fetchedPages: pagesFetched,
-        fetchedAlerts: initialAlertsCount + allAlerts.length,
+        fetchedAlerts:
+          options?.alreadyProcessedSourceIds !== undefined
+            ? seenAlertIds.size
+            : initialAlertsCount + allAlerts.length,
       };
     }
 
@@ -3162,9 +3174,7 @@ async function syncRepo(params: {
       deadlineAt: paginationDeadlineAt,
       startUrl: params.resumeNextPageUrl,
       initialPagesFetched: params.priorPagesFetched,
-      initialAlertsCount: params.resumeNextPageUrl
-        ? (params.alreadyProcessedSourceIds?.size ?? 0)
-        : 0,
+      alreadyProcessedSourceIds: params.alreadyProcessedSourceIds,
     }
   );
 

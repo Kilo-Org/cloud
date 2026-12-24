@@ -602,13 +602,14 @@ describe('Worker GitHub auth-invalid sync', () => {
     installFindingUpsertMocks(db, { firstSourceId: MAX_DEPENDABOT_ALERTS_PER_REPO });
     const service = createGitTokenService();
     const gitTokenService = gitTokenServiceWithAuth({ GIT_TOKEN_SERVICE: service as never });
-    const alerts = [MAX_DEPENDABOT_ALERTS_PER_REPO, MAX_DEPENDABOT_ALERTS_PER_REPO + 1].map(
-      number =>
-        createDependabotAlert({
-          number,
-          html_url: `https://github.com/acme/widgets/security/dependabot/${number}`,
-          url: `https://api.github.com/repos/acme/widgets/dependabot/alerts/${number}`,
-        })
+    // Refetch includes an already-processed alert (1) plus the final unique alert (10000),
+    // totaling exactly MAX_DEPENDABOT_ALERTS_PER_REPO distinct alerts across both passes.
+    const alerts = [1, MAX_DEPENDABOT_ALERTS_PER_REPO].map(number =>
+      createDependabotAlert({
+        number,
+        html_url: `https://github.com/acme/widgets/security/dependabot/${number}`,
+        url: `https://api.github.com/repos/acme/widgets/dependabot/alerts/${number}`,
+      })
     );
     stubFetch(new Response(JSON.stringify(alerts), { status: 200 }));
 
@@ -621,7 +622,71 @@ describe('Worker GitHub auth-invalid sync', () => {
     });
 
     expect(result).toMatchObject({
-      synced: processedSourceIds.length + 2,
+      synced: processedSourceIds.length + 1,
+      errors: 0,
+      exhaustedBudget: false,
+      remainingRepoCount: 0,
+    });
+  });
+
+  it('does not double-count re-read alerts against MAX_DEPENDABOT_ALERTS_PER_REPO on cursor resume after mid-batch stop', async () => {
+    const resumeUrl =
+      'https://api.github.com/repositories/1/dependabot/alerts?per_page=100&after=mid-batch-cursor';
+    const processedSourceIds = Array.from(
+      { length: MAX_DEPENDABOT_ALERTS_PER_REPO - 1 },
+      (_, index) => String(index + 1)
+    );
+    const { db } = createFakeDb({
+      repositories: ['acme/widgets'],
+      runtimeState: {
+        sync_run: {
+          runId: 'run-cursor-overlap-resume',
+          completedRepos: [],
+          staleRepos: [],
+          authInvalidRepos: [],
+          synced: processedSourceIds.length,
+          errors: 0,
+          skipped: 0,
+          authInvalid: 0,
+          reauthRequired: false,
+          noProgressChunks: 0,
+          partialRepo: {
+            repoFullName: 'acme/widgets',
+            processedSourceIds,
+            errors: 0,
+            nextPageUrl: resumeUrl,
+            pagesFetched: 10,
+          },
+        },
+      },
+    });
+    installFindingUpsertMocks(db, { firstSourceId: MAX_DEPENDABOT_ALERTS_PER_REPO });
+    const service = createGitTokenService();
+    const gitTokenService = gitTokenServiceWithAuth({ GIT_TOKEN_SERVICE: service as never });
+    // Cursor resumes at a batch containing 2 already-processed IDs plus 1 new ID (10,000 unique total).
+    const alerts = [
+      MAX_DEPENDABOT_ALERTS_PER_REPO - 2,
+      MAX_DEPENDABOT_ALERTS_PER_REPO - 1,
+      MAX_DEPENDABOT_ALERTS_PER_REPO,
+    ].map(number =>
+      createDependabotAlert({
+        number,
+        html_url: `https://github.com/acme/widgets/security/dependabot/${number}`,
+        url: `https://api.github.com/repos/acme/widgets/dependabot/alerts/${number}`,
+      })
+    );
+    stubFetch(new Response(JSON.stringify(alerts), { status: 200 }));
+
+    const result = await syncOwner({
+      db: db as never,
+      gitTokenService,
+      owner: { userId: 'user-1' },
+      runId: 'run-cursor-overlap-resume',
+      budgetMs: 60_000,
+    });
+
+    expect(result).toMatchObject({
+      synced: processedSourceIds.length + 1,
       errors: 0,
       exhaustedBudget: false,
       remainingRepoCount: 0,

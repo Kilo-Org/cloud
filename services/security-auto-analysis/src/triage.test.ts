@@ -585,6 +585,13 @@ describe('triageSecurityFinding', () => {
       );
       expect(truncatedObj).not.toContain('SYN_TRUNC_OBJ');
       expect(truncatedObj).toBe('{credentials=[REDACTED]');
+
+      const escapedInnerQuote = redactAndBoundErrorText(
+        JSON.stringify({
+          error: JSON.stringify({ credentials: { a: 'q"}', refresh: 'SYN_REFRESH_LEAK' } }),
+        })
+      );
+      expect(escapedInnerQuote).not.toContain('SYN_REFRESH_LEAK');
     } finally {
       errorSpy.mockRestore();
     }

@@ -6,6 +6,12 @@ import {
   isKnownPlatform,
   isVersionBelow,
 } from '@kilocode/app-shared/app-version';
+import {
+  LATENCY_INGEST_PATH,
+  LatencyBatchSchema,
+  MAX_BATCH_SAMPLES,
+  MAX_PAYLOAD_BYTES,
+} from '@kilocode/app-shared/observability';
 import { readBoundedBody } from '@kilocode/worker-utils';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -17,13 +23,7 @@ import {
   userBearerFamily,
   type UserBearerEnv,
 } from '@kilocode/worker-uts-auth';
-import * as z from 'zod';
-
-/** Reject a request whose raw body is larger than this before parsing it. */
-export const MAX_PAYLOAD_BYTES = 64 * 1024;
-
-/** Reject a batch with more samples than this. */
-export const MAX_BATCH_SAMPLES = 50;
+export { MAX_BATCH_SAMPLES, MAX_PAYLOAD_BYTES };
 
 /**
  * Reject a version header longer than this. Store builds report versions such
@@ -38,8 +38,7 @@ const UNKNOWN_PLATFORM = 'unknown';
 /** Prefix of the limiter key, so the edge-client bucket is never confusable. */
 const CLIENT_KEY_PREFIX = 'client:';
 
-/** The only route this handler serves. */
-const INGEST_ROUTE = '/v1/latency';
+const INGEST_ROUTE = LATENCY_INGEST_PATH;
 
 /**
  * Route value for a request that did not match `INGEST_ROUTE`. The duration
@@ -48,19 +47,6 @@ const INGEST_ROUTE = '/v1/latency';
  * arbitrary text in the line.
  */
 const UNMATCHED_ROUTE = 'unmatched';
-
-const LatencySampleSchema = z
-  .object({
-    requestId: z.string(),
-    procedures: z.array(z.string()),
-    ttfbMs: z.number(),
-    totalMs: z.number(),
-    status: z.number(),
-    ok: z.boolean(),
-  })
-  .strict();
-
-const LatencyBatchSchema = z.object({ samples: z.array(LatencySampleSchema) }).strict();
 
 /**
  * The one user route: one telemetry batch. The token is a session-bound UTS access token; a

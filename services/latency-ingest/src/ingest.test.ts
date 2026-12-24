@@ -229,6 +229,11 @@ describe('handleLatencyIngest routing and auth', () => {
 });
 
 describe('handleLatencyIngest body validation', () => {
+  it('pins the shared ingest contract limits used by the mobile client', () => {
+    expect(MAX_BATCH_SAMPLES).toBe(50);
+    expect(MAX_PAYLOAD_BYTES).toBe(64 * 1024);
+  });
+
   it('returns 400 on unparseable JSON', async () => {
     const { deps, lines } = makeDeps();
 

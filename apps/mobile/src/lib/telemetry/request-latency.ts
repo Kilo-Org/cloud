@@ -14,34 +14,22 @@
  * endpoint is empty.
  */
 
+import {
+  type LatencyBatch,
+  type LatencySample,
+  MAX_BATCH_SAMPLES,
+  MAX_PAYLOAD_BYTES,
+} from '@kilocode/app-shared/observability';
+
 import { requestUrlString, TRPC_PATH, trpcProcedureText } from '@/lib/telemetry/request-target';
+
+export { MAX_BATCH_SAMPLES, MAX_PAYLOAD_BYTES, type LatencyBatch, type LatencySample };
 
 /** Request header carrying the per-call id the server logs on its timing line. */
 export const LATENCY_REQUEST_ID_HEADER = 'x-kilo-request-id';
 
-/** Flush a batch once it holds this many samples. */
-export const MAX_BATCH_SAMPLES = 50;
-
-/** Drop the oldest samples once the serialized batch would exceed this size. */
-export const MAX_PAYLOAD_BYTES = 64 * 1024;
-
 /** Flush a batch this long after its first pending sample. */
 export const FLUSH_INTERVAL_MS = 5000;
-
-/** One measured tRPC HTTP call. Mirrors the ingest worker's sample schema. */
-export type LatencySample = {
-  requestId: string;
-  procedures: string[];
-  ttfbMs: number;
-  totalMs: number;
-  status: number;
-  ok: boolean;
-};
-
-/** The payload handed to `send`. */
-export type LatencyBatch = {
-  samples: LatencySample[];
-};
 
 /** Hands a batch to the ingest transport. Never throws into the caller. */
 type LatencySend = (batch: LatencyBatch) => void | Promise<void>;

@@ -1,6 +1,13 @@
 import { UTS_SECURITY_PATH } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { Env } from './env';
+import {
+  DEV_NOTICES_CREDENTIAL_PATH,
+  DEV_NOTICES_DISPATCH_PATH,
+  DEV_NOTICES_OUTBOX_PATH,
+  DEV_NOTICES_PATH,
+  DEV_NOTICES_SWEEP_PATH,
+} from './dev-paths';
 import { noticeAttemptOutcome } from './db/tables';
 import { credentialNotices } from './notices/credential';
 import { type NoticeDeps, dispatchNotice, sweepNotices } from './notices/dispatch';
@@ -24,8 +31,6 @@ import { jsonResponse } from './responses';
  *   `Kilo-Dev-Account` and `Kilo-Dev-Grant` headers name the caller, and the view statement still
  *   checks that the grant and its session are live.
  */
-
-export const DEV_NOTICES_PATH = '/__dev/notices';
 
 const outbox: RecordedMessage[] = [];
 
@@ -82,7 +87,7 @@ export async function handleDevNoticeRequest(
     });
   }
   if (!pathname.startsWith(`${DEV_NOTICES_PATH}/`)) return null;
-  if (pathname === `${DEV_NOTICES_PATH}/outbox`) return jsonResponse({ messages: outbox }, 200);
+  if (pathname === DEV_NOTICES_OUTBOX_PATH) return jsonResponse({ messages: outbox }, 200);
   if (env.IDENTITY_STORE === undefined) return null;
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
@@ -95,19 +100,19 @@ export async function handleDevNoticeRequest(
     transports: fakeTransports(answers, outbox),
     now: () => new Date(),
   };
-  switch (pathname.slice(DEV_NOTICES_PATH.length)) {
-    case '/dispatch': {
+  switch (pathname) {
+    case DEV_NOTICES_DISPATCH_PATH: {
       const parsed = DispatchSchema.safeParse(input);
       if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
       return jsonResponse({ result: await dispatchNotice(deps, parsed.data.noticeId) }, 200);
     }
-    case '/credential': {
+    case DEV_NOTICES_CREDENTIAL_PATH: {
       const parsed = CredentialSchema.safeParse(input);
       if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
       await credentialNotices(deps)(parsed.data);
       return jsonResponse({ ok: true }, 200);
     }
-    case '/sweep':
+    case DEV_NOTICES_SWEEP_PATH:
       return jsonResponse({ result: await sweepNotices(deps) }, 200);
     default:
       return null;

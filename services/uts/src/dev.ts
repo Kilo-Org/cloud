@@ -1,9 +1,24 @@
 import { timingSafeEqual } from 'node:crypto';
-import { DEV_ACCOUNT_ID, encodeBase64Url, UtsFeedIndexSchema } from '@kilocode/uts-contracts';
+import { encodeBase64Url, UtsFeedIndexSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { withIdentityStore } from './db/client';
 import { devMetadataFetcher, devStsCallers } from './dev-clients';
-import { DEV_ISSUANCE_OUTBOX_PATH } from './dev-issuance-path';
+import {
+  DEV_ACCOUNT_ID,
+  DEV_AUTHORITY_FIXTURE_PATH,
+  DEV_FEED_STOP_PATH,
+  DEV_ISSUANCE_OUTBOX_PATH,
+  DEV_MAIL_PATH,
+  DEV_MANAGER_WRITE_PATH,
+  DEV_NOTICES_CREDENTIAL_PATH,
+  DEV_NOTICES_DISPATCH_PATH,
+  DEV_NOTICES_OUTBOX_PATH,
+  DEV_NOTICES_PATH,
+  DEV_NOTICES_SWEEP_PATH,
+  DEV_ROTATION_PATH,
+  DEV_SIGN_PATH,
+  DEV_TICKET_REDEEM_PATH,
+} from './dev-paths';
 import {
   type IssuanceFixtureEnv,
   issuanceFixtureOutbox,
@@ -81,17 +96,22 @@ import type { SignerAccess } from './token/mint';
  * * The client metadata fetch of test domains and the stand-in STS token verifier of the broker
  *   exchange, each when its var is set (`src/dev-clients.ts`).
  */
-export const DEV_SIGN_PATH = '/__dev/sign';
-export const DEV_FEED_STOP_PATH = '/__dev/feed/stop';
-export const DEV_MAIL_PATH = '/__dev/mail';
-export const DEV_AUTHORITY_FIXTURE_PATH = '/__dev/authority/organizations';
-
-/**
- * `POST /__dev/tickets/redeem` with `{ ticket, audience, purpose, resource }` redeems as the
- * development redeemer `uts-ticket-test`, as its `TicketRedeemer` binding would, for the local
- * end-to-end run, which cannot hold a service binding.
- */
-export const DEV_TICKET_REDEEM_PATH = '/__dev/tickets/redeem';
+export {
+  DEV_ACCOUNT_ID,
+  DEV_AUTHORITY_FIXTURE_PATH,
+  DEV_FEED_STOP_PATH,
+  DEV_ISSUANCE_OUTBOX_PATH,
+  DEV_MAIL_PATH,
+  DEV_MANAGER_WRITE_PATH,
+  DEV_NOTICES_CREDENTIAL_PATH,
+  DEV_NOTICES_DISPATCH_PATH,
+  DEV_NOTICES_OUTBOX_PATH,
+  DEV_NOTICES_PATH,
+  DEV_NOTICES_SWEEP_PATH,
+  DEV_ROTATION_PATH,
+  DEV_SIGN_PATH,
+  DEV_TICKET_REDEEM_PATH,
+};
 const DevRedeemSchema = z.strictObject({
   ticket: z.unknown(),
   audience: z.unknown(),
@@ -142,16 +162,6 @@ function devAuthority(env: DevEnv): Pick<MintOptions, 'ssoAuthority' | 'orgsDire
   };
 }
 
-export { DEV_ACCOUNT_ID };
-
-/**
- * `POST /__dev/manager/write` runs the rotation job's manager steps against the stand-in manager
- * that `MANAGER_BASE_URL` names: it logs in with a login JWT from the manager login key object,
- * creates the secret of a rotation of `uts_app_a` today with a random synthetic value, and
- * describes it. The answer carries only the steps' statuses.
- */
-export const DEV_MANAGER_WRITE_PATH = '/__dev/manager/write';
-
 async function devManagerWrite(
   request: Request,
   env: Env,
@@ -169,9 +179,6 @@ async function devManagerWrite(
   const described = await manager.describeIdentityStoreSecret(name);
   return jsonResponse({ name, created, described }, 200);
 }
-
-/** `GET /__dev/rotation`: the login rotation object's phase and switch times, without passwords. */
-export const DEV_ROTATION_PATH = '/__dev/rotation';
 
 const outbox = new Map<string, SignInEmail>();
 

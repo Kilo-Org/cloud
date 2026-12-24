@@ -1,6 +1,5 @@
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
-import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { byok_api_keys, type User } from '@kilocode/db/schema';
 import type { CustomLlmDefinition, ModelPricing, ReasoningEffort } from '@kilocode/db/schema-types';

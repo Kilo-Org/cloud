@@ -42,9 +42,9 @@ These settings stay outside this public repository, whatever their live value:
 
 ## Daily drift detection
 
-Every day at 06:00 UTC, `infra-apply.yml` runs a plan-only schedule for each root in its one-line `INFRA_DRIFT_ROOTS` list (`infra/gcp` and `infra/vercel`). Add a root there only after it has a proven no-change plan and a scheduled token. `infra` (Cloudflare) stays out until its scheduled STS token exists.
+Every day at 06:00 UTC, `infra-apply.yml` runs a plan-only schedule for each root in its one-line `INFRA_DRIFT_ROOTS` list (currently `infra/gcp`). `infra/vercel` joins after a manual plan on main proves the token exchange and the policy owner confirms the `schedule` event; `infra` (Cloudflare) stays out until its scheduled STS token exists. Add a root there only after it has a proven no-change plan and a scheduled token.
 
-The drift job signs in to GCP Workload Identity for state and exchanges a Vercel token only for the `infra/vercel` root; only the plan step receives that token. Each root writes a masked `plan-report.mjs` report and ends in exactly one state: `clean`, `drift` or `unchecked`. A missing report counts as `unchecked`, and one failing root never stops the next.
+The drift job signs in to GCP Workload Identity for state; when `infra/vercel` is listed it also exchanges a Vercel token only for that root, and only the plan step receives that token. Each root writes a masked `plan-report.mjs` report and ends in exactly one state: `clean`, `drift` or `unchecked`. A missing report counts as `unchecked`, and one failing root never stops the next.
 
 A separate `notify` job has no cloud credentials, only `contents: read` and `actions: read`. It posts one Slack message to the repository secret `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` when the combined fingerprint changes, or every Monday as a reminder. Report artifacts hold only masked reports; the stored artifact holds only the fingerprint. Only completed scheduled runs on `main` are searched for the previous fingerprint, so pull requests, forks and manual runs cannot influence it.
 

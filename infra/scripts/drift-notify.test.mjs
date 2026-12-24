@@ -1007,6 +1007,42 @@ test('Slack message lists at most 20 addresses, then a count', async () => {
   }
 });
 
+test('Slack text and fingerprint artifact name never include state-only keys', async () => {
+  const stateOnlyKey = 'state-only-key-7c41f';
+  const changes = [
+    {
+      address: 'cloudflare_queue.all["<redacted>"]',
+      actions: ['update'],
+      attrs: `${stateOnlyKey}, name`,
+    },
+  ];
+  const fixture = makeFixture(driftReport(changes));
+  const expected = driftFingerprint([{ address: changes[0].address, actions: ['update'] }]);
+  try {
+    await withServer(
+      {
+        runs: [scheduleRun(100)],
+        artifacts: { 100: [artifact(`infra-drift-reported-${cleanFingerprint()}`)] },
+      },
+      async ({ base, state }) => {
+        const result = await runNotify({ base, fixture });
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(state.slackPosts.length, 1);
+        const text = state.slackPosts[0].text;
+        assert.match(text, /cloudflare_queue\.all\["<redacted>"\]: update/);
+        assert.equal(text.includes(stateOnlyKey), false);
+        assert.equal(result.stdout.includes(stateOnlyKey), false);
+        assert.equal(result.stderr.includes(stateOnlyKey), false);
+        assert.equal(result.output.includes(stateOnlyKey), false);
+        assert.equal(`infra-drift-reported-${expected}`.includes(stateOnlyKey), false);
+        assert.equal(readFileSync(fixture.marker, 'utf8'), `${expected}\n`);
+      }
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test('malformed report with a canary never leaks it', async () => {
   const fixture = makeFixture(`root: ${ROOT}\nstate: drift\nbefore: ${CANARY}\n`);
   try {
@@ -1313,13 +1349,22 @@ test('workflow keeps scheduled runs plan-only, locked-off, and uploads the finge
   assert.equal(/group:\s*infra-apply/.test(workflow), false, 'scheduled runs need their own group');
   assert.match(
     workflow,
-    /^env:\n  INFRA_DRIFT_ROOTS: \|\n    infra\/gcp\n    infra\/vercel\n$/m,
-    'the drift roots are a one-line list'
+    /# Separate groups: a shared group keeps one pending run, so a scheduled run could cancel a waiting manual apply\./
+  );
+  assert.match(
+    workflow,
+    /^env:\n  # infra\/vercel joins after a manual plan on main proves the token exchange and the policy owner confirms the `schedule` event\.\n  INFRA_DRIFT_ROOTS: \|\n    infra\/gcp\n$/m,
+    'the drift roots are a one-line list with Vercel held out'
   );
   assert.equal(
     /\n    infra\n/.test(workflow),
     false,
     'the Cloudflare root stays out of scheduled runs'
+  );
+  assert.equal(
+    /\n    infra\/vercel\n/.test(workflow),
+    false,
+    'the Vercel root joins only after the manual plan and policy check'
   );
   assert.match(workflow, /^\s+TF_CLI_ARGS_plan: '-lock=false'$/m);
   assert.match(workflow, /plan-report\.mjs plan/);
@@ -1433,6 +1478,10 @@ test('workflow keeps scheduled runs plan-only, locked-off, and uploads the finge
   const fingerprintStep = notify.slice(notify.lastIndexOf('- name:', fingerprintUploadIndex));
   assert.match(fingerprintStep, /if: steps\.notify\.outputs\.post == 'true'/);
   assert.match(fingerprintStep, /overwrite: true/);
+  assert.match(
+    fingerprintStep,
+    /name: infra-drift-reported-\$\{\{ steps\.notify\.outputs\.fingerprint \}\}/
+  );
   assert.match(fingerprintStep, /path: \$\{\{ runner\.temp \}\}\/drift-fingerprint\.txt/);
   assert.equal(fingerprintStep.includes('always()'), false);
 

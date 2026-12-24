@@ -29,12 +29,12 @@ on:
 permissions: {}
 
 env:
+  # infra/vercel joins after a manual plan on main proves the token exchange and the policy owner confirms the `schedule` event.
   INFRA_DRIFT_ROOTS: |
     infra/gcp
-    infra/vercel
 
 concurrency:
-  # A scheduled run never displaces or queues behind a manual run.
+  # Separate groups: a shared group keeps one pending run, so a scheduled run could cancel a waiting manual apply.
   group: infra-${{ github.event_name }}
   cancel-in-progress: false
 

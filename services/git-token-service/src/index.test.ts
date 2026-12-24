@@ -21,6 +21,7 @@ const serviceMocks = vi.hoisted(() => ({
   getRepositoryOnlyToken: vi.fn(),
   getTokenForRepositoryIds: vi.fn(),
   getRepositoryOnlyTokenForRepositoryIds: vi.fn(),
+  resolveSessionRepositoryPermissions: vi.fn(),
   refreshInstallationAccountLoginIfDue: vi.fn(),
   selectUserAuthorization: vi.fn(),
   findGitLabIntegration: vi.fn(),
@@ -61,6 +62,7 @@ vi.mock('./github-token-service.js', async importOriginal => ({
     getRepositoryOnlyToken = serviceMocks.getRepositoryOnlyToken;
     getTokenForRepositoryIds = serviceMocks.getTokenForRepositoryIds;
     getRepositoryOnlyTokenForRepositoryIds = serviceMocks.getRepositoryOnlyTokenForRepositoryIds;
+    resolveSessionRepositoryPermissions = serviceMocks.resolveSessionRepositoryPermissions;
     refreshInstallationAccountLoginIfDue = serviceMocks.refreshInstallationAccountLoginIfDue;
   },
 }));
@@ -139,7 +141,10 @@ import gitTokenServiceWorker, {
   type RedeemGitHubSessionCapabilityParams,
   type RedeemGitLabSessionCapabilityParams,
 } from './index.js';
-import { GitHubTokenGenerationError } from './github-token-service.js';
+import {
+  GitHubRepositoryPermissionsUnavailableError,
+  GitHubTokenGenerationError,
+} from './github-token-service.js';
 import { GitHubInstallationAccessDeniedError } from './installation-lookup-service.js';
 import { GitHubSessionCapabilityCodec } from './github-session-capability.js';
 import { DrizzleQueryError } from 'drizzle-orm';
@@ -1971,6 +1976,14 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       vi.fn(async (input: string) => {
         const url = new URL(input);
         if (url.pathname === '/repos/acme/repo') return Response.json(repository);
+        if (url.pathname === '/repos/acme/sibling')
+          return Response.json({
+            id: 202,
+            node_id: 'R_fixture_b',
+            name: 'sibling',
+            owner: { login: 'acme' },
+            default_branch: 'main',
+          });
         if (url.pathname.endsWith('/token/scoped'))
           return Response.json({
             token: 'scoped-user-token',
@@ -1998,6 +2011,21 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
     });
     serviceMocks.getTokenForRepo.mockResolvedValue('installation-token');
     serviceMocks.getRepositoryOnlyToken.mockResolvedValue('installation-token');
+    serviceMocks.getToken.mockResolvedValue('installation-wide-lookup-token');
+    serviceMocks.getRepositoryOnlyTokenForRepositoryIds.mockResolvedValue(
+      'scoped-installation-token'
+    );
+    serviceMocks.resolveSessionRepositoryPermissions.mockResolvedValue({
+      actions: 'read',
+      checks: 'read',
+      contents: 'write',
+      issues: 'write',
+      metadata: 'read',
+      packages: 'read',
+      pull_requests: 'write',
+      statuses: 'read',
+      workflows: 'write',
+    });
     serviceMocks.selectUserAuthorization.mockReset().mockResolvedValue({
       selected: true,
       token: 'user-token',
@@ -2223,11 +2251,13 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
     await expect(
       service.issueGitHubSessionCapability({ ...params, outboundContainerId, taskScope })
     ).resolves.toEqual({ success: false, reason: 'provided_token_not_supported' });
-    await expect(service.getCloudAgentAuthForRepo(params)).resolves.toMatchObject({
+    const publicAuth = await service.getCloudAgentAuthForRepo(params);
+    expect(publicAuth).toMatchObject({
       success: true,
       githubToken: 'provided-credential',
       source: 'user',
     });
+    expect(publicAuth).not.toHaveProperty('installationPermissions');
     const legacy = await service.issueGitHubSessionCapability({ ...params, outboundContainerId });
     expect(legacy).toMatchObject({ success: true });
     if (!legacy.success) throw new Error('Expected legacy capability');
@@ -3566,6 +3596,106 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
         requestUrl: 'https://github.com/acme/repo.git/info/refs?service=git-upload-pack',
       })
     ).resolves.toEqual({ success: false, reason: 'identity_mismatch' });
+  });
+
+  it('uses narrowed repository-only installation tokens for multi-repository task reads', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId,
+      taskScope,
+    });
+    if (!issued.success) throw new Error('Expected successful issuance');
+    serviceMocks.getRepositoryOnlyTokenForRepositoryIds.mockClear();
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repos/acme/sibling/contents/file',
+      })
+    ).resolves.toEqual({
+      success: true,
+      authorization: 'Bearer scoped-installation-token',
+      installationId: '123',
+      source: 'installation',
+      appType: 'standard',
+    });
+    expect(serviceMocks.getRepositoryOnlyTokenForRepositoryIds).toHaveBeenCalledWith(
+      '123',
+      [101, 202],
+      'standard',
+      { contents: 'write', pull_requests: 'write' }
+    );
+    expect(serviceMocks.getTokenForRepositoryIds).not.toHaveBeenCalled();
+  });
+
+  it('returns repository_permissions_unavailable when task permission resolution fails closed', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId,
+      allowUserAuthorization: true,
+      taskScope,
+    });
+    if (!issued.success) throw new Error('Expected successful issuance');
+    serviceMocks.findManagedInstallationForRepo.mockResolvedValueOnce({
+      success: true,
+      installationId: '123',
+      accountLogin: 'acme',
+      githubAppType: 'standard',
+      repoName: 'repo',
+      permissions: { contents: 'write', pull_requests: 'write', actions: 'admin' },
+      ownedByOrganizationId: null,
+    });
+    serviceMocks.resolveSessionRepositoryPermissions.mockRejectedValueOnce(
+      new GitHubRepositoryPermissionsUnavailableError()
+    );
+    vi.mocked(fetch).mockClear();
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repos/acme/repo/pulls/42',
+      })
+    ).resolves.toEqual({ success: false, reason: 'repository_permissions_unavailable' });
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
+        .some(url => url.endsWith('/applications/synthetic-client/token/scoped'))
+    ).toBe(false);
+    expect(serviceMocks.getRepositoryOnlyTokenForRepositoryIds).not.toHaveBeenCalled();
+    expect(serviceMocks.getTokenForRepositoryIds).not.toHaveBeenCalled();
+  });
+
+  it('returns repository_permissions_unavailable when a multi-repository installation token cannot be narrowed', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId,
+      taskScope,
+    });
+    if (!issued.success) throw new Error('Expected successful issuance');
+    serviceMocks.getRepositoryOnlyTokenForRepositoryIds.mockRejectedValueOnce(
+      new GitHubRepositoryPermissionsUnavailableError()
+    );
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repos/acme/sibling/contents/file',
+      })
+    ).resolves.toEqual({ success: false, reason: 'repository_permissions_unavailable' });
+    expect(serviceMocks.getTokenForRepositoryIds).not.toHaveBeenCalled();
   });
 
   it('requires the outbound handler to redeem redirected requests again before forwarding auth', async () => {

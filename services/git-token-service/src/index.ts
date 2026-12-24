@@ -252,6 +252,7 @@ type InternalGetCloudAgentAuthForRepoSuccess = Omit<
 > & {
   ownedByOrganizationId: string | null;
   gitSigning?: InternalGitHubCommitSigningGrant;
+  installationPermissions?: Record<string, unknown> | null;
 };
 type InternalGetCloudAgentAuthForRepoResult =
   | InternalGetCloudAgentAuthForRepoSuccess
@@ -996,8 +997,14 @@ export class GitTokenRPCEntrypoint
     }
     return guardRpc('getCloudAgentAuthForRepo', async () => {
       const result = await this.#resolveCloudAgentAuthForRepo(params);
-      if (!result.success || result.gitSigning === undefined) return result;
-      return { ...result, gitSigning: projectPublicGitHubCommitSigningGrant(result.gitSigning) };
+      if (!result.success) return result;
+      const projected = { ...result };
+      delete projected.installationPermissions;
+      if (projected.gitSigning === undefined) return projected;
+      return {
+        ...projected,
+        gitSigning: projectPublicGitHubCommitSigningGrant(projected.gitSigning),
+      };
     });
   }
 
@@ -1025,6 +1032,7 @@ export class GitTokenRPCEntrypoint
     try {
       return {
         success: true,
+        installationPermissions: installation.permissions ?? null,
         githubToken: await this.githubService.getRepositoryOnlyTokenForRepositoryIds(
           installation.installationId,
           [params.repositoryId],
@@ -1095,6 +1103,7 @@ export class GitTokenRPCEntrypoint
           appType: installation.githubAppType,
           source: 'installation',
           ownedByOrganizationId: installation.ownedByOrganizationId,
+          installationPermissions: installation.permissions ?? null,
           gitAuthor: installationAuthor,
           ...(fallbackReason !== undefined ? { fallbackReason } : {}),
         };
@@ -1141,6 +1150,7 @@ export class GitTokenRPCEntrypoint
       appType: installation.githubAppType,
       source: 'user',
       ownedByOrganizationId: installation.ownedByOrganizationId,
+      installationPermissions: installation.permissions ?? null,
       gitAuthor: selection.gitAuthor,
       commitCoAuthor: installationAuthor,
       ...(params.taskScope === undefined && selection.gitSigning
@@ -1677,7 +1687,11 @@ export class GitTokenRPCEntrypoint
             return {
               success: false,
               reason:
-                error instanceof GitHubTaskResourceError ? error.reason : 'source_unavailable',
+                error instanceof GitHubRepositoryPermissionsUnavailableError
+                  ? 'repository_permissions_unavailable'
+                  : error instanceof GitHubTaskResourceError
+                    ? error.reason
+                    : 'source_unavailable',
             };
           }
           return {

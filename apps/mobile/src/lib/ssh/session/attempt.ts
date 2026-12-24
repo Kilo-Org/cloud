@@ -287,7 +287,10 @@ async function authFor(entry: LiveSession, db: SshDatabase, host: SshHost): Prom
       return { kind: 'cancelled' };
     }
     if (usesStoredCredential(entry, host)) {
-      if (!(await requireKeyAccess(i18n.t('ssh.session.keyPrompt'), entry.attemptAbort?.signal))) {
+      // No key is sent here, so the prompt asks for the device unlock only.
+      if (
+        !(await requireKeyAccess(i18n.t('ssh.storage.lockedTitle'), entry.attemptAbort?.signal))
+      ) {
         if (!canProceedWithSessionWork(entry)) {
           return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
         }

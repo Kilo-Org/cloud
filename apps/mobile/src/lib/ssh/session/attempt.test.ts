@@ -49,7 +49,7 @@ const state = vi.hoisted(() => ({
     lastConnectedAt: null,
   } satisfies SshHost,
 }));
-vi.mock('@/i18n', () => ({ i18n: { t: () => 'Unlock' } }));
+vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('./idle-notify', () => ({ forgetIdleNotify: vi.fn() }));
 vi.mock('../known-hosts', () => ({ findKnownHost: vi.fn(), trustHostKey: vi.fn() }));
 vi.mock('../id', () => ({ newId: vi.fn(() => crypto.randomUUID()) }));
@@ -203,6 +203,10 @@ it('consults the foreground key gate on every automatic attempt before sending a
   state.access.mockResolvedValue(false);
   await attempt(entry);
   expect(state.access).toHaveBeenCalledTimes(2);
+  expect(state.access.mock.calls.map(call => call[0])).toEqual([
+    'ssh.session.keyPrompt',
+    'ssh.session.keyPrompt',
+  ]);
   expect(state.connect).toHaveBeenCalledTimes(1);
   expect(sessionById('app')?.phase).toEqual({
     kind: 'closed',
@@ -311,6 +315,7 @@ it('sends a saved password when the device gate grants access', async () => {
   entry.jumpSessionIds = [];
   await attempt(entry);
   expect(state.access).toHaveBeenCalledOnce();
+  expect(state.access.mock.calls[0]?.[0]).toBe('ssh.storage.lockedTitle');
   expect(state.connect).toHaveBeenCalledWith(
     expect.objectContaining({ auth: { type: 'password', password: 'saved' } })
   );

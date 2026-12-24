@@ -1,6 +1,6 @@
 import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
 import type { ClientAttesters } from '../attest/client-attestation';
-import { type JtiUse, authenticateWebClient } from '../bff/client-auth';
+import { type JtiUse, type WebClientKeys, authenticateWebClient } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
 import type { UtsConfig } from '../env';
 import type { GrantsAccess } from '../grants/store';
@@ -103,13 +103,19 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
     if (authorization !== null || form.params.all('client_secret').length > 0) {
       return multipleClientAuthentication(authorization);
     }
-    // Nothing between the slot and the replay check may answer for another reason: releasing the
-    // slot there would hand a replayed assertion free signature checks, and keeping it would
-    // charge the web app for a malformed request.
+    // A malformed request answers before the slot: past it, only an outage may release the slot
+    // before the replay check, or a replayed assertion would get free signature checks.
     if (token instanceof Response) return token;
-    const keys = await deps.web.keys();
     const slot = reserveRefusal(requestNetwork(request).clientIp, 'client_assertion');
     if (!slot.allowed) return tooManyRequests(slot.retryAfterSeconds);
+    // Behind the slot, because every request parses the keys itself until the isolate caches them.
+    let keys: WebClientKeys;
+    try {
+      keys = await deps.web.keys();
+    } catch (error) {
+      releaseRefusal(slot.reservation);
+      return failureResponse(error, 'revoke');
+    }
     const auth = await authenticateWebClient(
       form.params,
       keys,

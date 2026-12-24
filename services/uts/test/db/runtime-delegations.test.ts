@@ -1047,12 +1047,18 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   await invalidGrant(await act(botOnlyId, { botRuntime }));
 
   // An id an earlier revocation names never registers: its own would leave no new feed entry.
+  // This one has left the feed; the stamp trigger would make any inserted row live again.
   const reusedId = randomUUID();
-  await owner.query(
-    `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
-     VALUES ('workflow_grant', $1, now() - interval '30 minutes', now() - interval '10 minutes')`,
-    [reusedId]
-  );
+  await owner.query('ALTER TABLE uts.revocations DISABLE TRIGGER revocations_stamp');
+  try {
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+       VALUES ('workflow_grant', $1, now() - interval '30 minutes', now() - interval '10 minutes')`,
+      [reusedId]
+    );
+  } finally {
+    await owner.query('ALTER TABLE uts.revocations ENABLE TRIGGER revocations_stamp');
+  }
   await invalidGrant(await register({ jti: reusedId, sessionId: `workspace_${reusedId}` }));
 
   const stoppedId = randomUUID();

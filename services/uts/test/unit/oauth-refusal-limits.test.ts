@@ -71,10 +71,8 @@ function revokeDeps(keys: () => Promise<WebClientKeys>, consumeJti: () => Promis
 describe('/revoke client assertion refusals', () => {
   it('stops verifying forged assertions from one address past 120 a minute', async () => {
     const { keys } = await webClient();
-    const deps = revokeDeps(
-      async () => keys,
-      async () => true
-    );
+    const readKeys = vi.fn(async () => keys);
+    const deps = revokeDeps(readKeys, async () => true);
     for (let forged = 0; forged < 120; forged++) {
       const response = await handleRevoke(revokeRequest('203.0.113.10', 'forged'), deps);
       expect(response.status).toBe(400);
@@ -82,6 +80,8 @@ describe('/revoke client assertion refusals', () => {
     const limited = await handleRevoke(revokeRequest('203.0.113.10', 'forged'), deps);
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    // The limited request does not even load the keys.
+    expect(readKeys).toHaveBeenCalledTimes(120);
     expect((await handleRevoke(revokeRequest('203.0.113.11', 'forged'), deps)).status).toBe(400);
   });
 
@@ -128,15 +128,19 @@ describe('/revoke client assertion refusals', () => {
     ['an access token', 'eyJhbGciOiJub25lIn0.e30.c2ln', 'unsupported_token_type', '203.0.113.16'],
   ] as const)('spends no slot on a request naming %s', async (_label, token, error, address) => {
     const { keys, assertion } = await webClient();
-    const deps = revokeDeps(
-      async () => keys,
-      async () => true
+    const readKeys = vi.fn(async () => keys);
+    const deps = revokeDeps(readKeys, async () => true);
+    // Concurrent, so even a slot held only for a moment would turn the calls past 120 into 429.
+    const refusals = await Promise.all(
+      Array.from({ length: 130 }, () =>
+        handleRevoke(revokeRequest(address, assertion, token), deps)
+      )
     );
-    for (let call = 0; call < 125; call++) {
-      const refused = await handleRevoke(revokeRequest(address, assertion, token), deps);
+    for (const refused of refusals) {
       expect(refused.status).toBe(400);
       expect(await refused.json()).toMatchObject({ error });
     }
+    expect(readKeys).not.toHaveBeenCalled();
     expect((await handleRevoke(revokeRequest(address, assertion), deps)).status).toBe(200);
   });
 
@@ -150,11 +154,19 @@ describe('/revoke client assertion refusals', () => {
       async () => ({ status: 'misconfigured' }),
       async () => true
     );
+    const unreadable = revokeDeps(
+      async () => {
+        throw new Error('keys unavailable');
+      },
+      async () => true
+    );
     for (let call = 0; call < 130; call++) {
       const served = await handleRevoke(revokeRequest('203.0.113.13', assertion), working);
       expect(served.status).toBe(200);
       const failed = await handleRevoke(revokeRequest('203.0.113.13', assertion), down);
       expect(failed.status).toBe(503);
+      const unread = await handleRevoke(revokeRequest('203.0.113.13', assertion), unreadable);
+      expect(unread.status).toBe(500);
     }
   });
 });

@@ -91,7 +91,7 @@ describe('cron authorization attempt limit', () => {
     expect(await attempt('cron-secret', '198.51.100.4')).toBeNull();
   });
 
-  it('answers only ten guesses of a parallel burst', async () => {
+  it('answers only ten guesses of a parallel burst and stores one more at most', async () => {
     const refusals = await Promise.all(
       Array.from({ length: 30 }, (_, guess) => attempt(`wrong-secret-${guess}`, '203.0.113.7'))
     );
@@ -99,6 +99,7 @@ describe('cron authorization attempt limit', () => {
     const statuses = refusals.map(refusal => refusal?.status);
     expect(statuses.filter(status => status === 401)).toHaveLength(10);
     expect(statuses.filter(status => status === 429)).toHaveLength(20);
+    expect(counterRedis.setSizes()).toEqual([11]);
   });
 
   it('admits every scheduled job that starts at the same moment from one address', async () => {

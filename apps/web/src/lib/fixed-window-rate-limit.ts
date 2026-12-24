@@ -45,6 +45,19 @@ export async function consumeFixedWindowRateLimit(
 }
 
 /**
+ * Adds a member unless the set is already over the limit, and answers the set's size. Redis runs a
+ * script alone, so the set never holds more than one member over the limit, however many requests
+ * arrive together.
+ */
+const ADD_WITHIN_LIMIT_SCRIPT = `
+if redis.call('SCARD', KEYS[1]) <= tonumber(ARGV[1]) then
+  redis.call('SADD', KEYS[1], ARGV[2])
+  redis.call('EXPIRE', KEYS[1], ARGV[3])
+end
+return redis.call('SCARD', KEYS[1])
+`;
+
+/**
  * Counts the distinct values one subject presents in the window. The add and the count are one
  * atomic step, so concurrent requests share the limit, while repeating a value costs nothing. Only
  * a digest of the value, salted with the subject, is stored.
@@ -59,15 +72,11 @@ export async function consumeDistinctFixedWindowRateLimit(
       .update(JSON.stringify([rule.subject, value]))
       .digest('hex');
     const redis = await getRedisClient();
-    // A spent window takes no more members, so a flood cannot grow the set.
-    if ((await redis.scard(key)) > rule.limit) return 'limited';
-    const result = await redis
-      .multi()
-      .sadd(key, member)
-      .scard(key)
-      .expire(key, rule.windowSeconds * 2)
-      .exec();
-    const count: unknown = Array.isArray(result) ? result[1] : undefined;
+    const count: unknown = await redis.eval(
+      ADD_WITHIN_LIMIT_SCRIPT,
+      [key],
+      [rule.limit, member, rule.windowSeconds * 2]
+    );
     if (typeof count !== 'number') return 'unavailable';
     return count > rule.limit ? 'limited' : 'allowed';
   } catch {

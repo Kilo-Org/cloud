@@ -195,6 +195,11 @@ function childMetadata(sessionId: string, parentId = workspaceSessionId): Sessio
   };
 }
 
+function responseWithBody(status: number, cancel: () => Promise<void> = async () => {}): Response {
+  const stream = new ReadableStream<Uint8Array>({ cancel });
+  return new Response(stream, { status });
+}
+
 function scopeOf(token: string | undefined) {
   return (jwt.decode(token ?? '') as { cloudAgentAuthority: Record<string, unknown> })
     .cloudAgentAuthority;
@@ -359,6 +364,61 @@ describe('workspace sidebar authority', () => {
       allowed: false,
     });
     expect(callWorkspaceUtsGrant).not.toHaveBeenCalled();
+  });
+
+  it('cancels a discarded verify response and a status response interrupted before reading', async () => {
+    const linkedFixture = async () => {
+      const linked = fixture();
+      const parent = WorkspaceParentBindingSchema.parse({
+        ...binding,
+        authorizationId,
+        grantId: '00000000-0000-4000-8000-000000000001',
+        deadline: Math.floor(now.getTime() / 1000) + 3600,
+      });
+      if (!linked.seed.current) throw new Error('Missing fixture anchor');
+      linked.seed.current.sidebarParent = parent;
+      const authority = CloudAgentAuthoritySchema.parse(
+        scopeOf((await linked.workspace.issueMcpGrant(binding))?.token)
+      );
+      return { linked, authority };
+    };
+
+    const verifySetup = await linkedFixture();
+    const verifyCancel = vi.fn(async () => {});
+    callWorkspaceUtsGrant.mockResolvedValueOnce(responseWithBody(200, verifyCancel));
+    await expect(
+      verifySetup.linked.workspace.authorizeSidebar({
+        authority: verifySetup.authority,
+        operation: { type: 'list' },
+        proof: 'fixture-sidebar-proof',
+      })
+    ).resolves.toEqual({ verified: true });
+    expect(verifyCancel).toHaveBeenCalledTimes(1);
+
+    const statusSetup = await linkedFixture();
+    const statusCancel = vi.fn(async () => {});
+    callWorkspaceUtsGrant.mockImplementationOnce(async () => {
+      statusSetup.linked.storage.values.delete('authority');
+      return responseWithBody(200, statusCancel);
+    });
+    await expect(
+      statusSetup.linked.workspace.sidebarGrantStatus(statusSetup.authority)
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    expect(statusCancel).toHaveBeenCalledTimes(1);
+
+    const deriveSetup = await linkedFixture();
+    const deriveCancel = vi.fn(async () => {});
+    callWorkspaceUtsGrant.mockImplementationOnce(async () => {
+      deriveSetup.linked.storage.values.delete('authority');
+      return responseWithBody(200, deriveCancel);
+    });
+    await expect(
+      deriveSetup.linked.workspace.authorizeSidebar({
+        authority: deriveSetup.authority,
+        operation: { type: 'list' },
+      })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    expect(deriveCancel).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a forged authority and a malformed status response', async () => {

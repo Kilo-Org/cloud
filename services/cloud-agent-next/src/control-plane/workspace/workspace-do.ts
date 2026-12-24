@@ -61,7 +61,7 @@ import {
 import { sessionIdFromDoName } from '../../session-identity.js';
 import { sameOrganizationId } from '../../shared/organization-id.js';
 import type { Env } from '../../types.js';
-import { callWorkspaceUtsGrant } from '../../workspace-uts-grants.js';
+import { callWorkspaceUtsGrant, cancelUnreadResponseBody } from '../../workspace-uts-grants.js';
 
 const RECORD_KEY = 'authority';
 const DELETED_KEY = 'deleted';
@@ -236,8 +236,15 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       action: 'status',
       parent,
     });
-    assertWorkspaceAuthority(await this.requireUnchanged(record), authority);
-    return SidebarGrantStatusSchema.parse(await response.json());
+    let consumed = false;
+    try {
+      assertWorkspaceAuthority(await this.requireUnchanged(record), authority);
+      const status = await response.json();
+      consumed = true;
+      return SidebarGrantStatusSchema.parse(status);
+    } finally {
+      if (!consumed) cancelUnreadResponseBody(response);
+    }
   }
 
   async authorizeSidebar(input: {
@@ -269,10 +276,16 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         ? { action: 'derive', parent, operation }
         : { action: 'verify', parent, operation, proof: input.proof }
     );
-    assertWorkspaceAuthority(await this.requireUnchanged(record), input.authority);
-    return input.proof === undefined
-      ? { proof: SidebarGrantProofSchema.parse(await response.json()).token }
-      : { verified: true };
+    let consumed = false;
+    try {
+      assertWorkspaceAuthority(await this.requireUnchanged(record), input.authority);
+      if (input.proof !== undefined) return { verified: true };
+      const proof = await response.json();
+      consumed = true;
+      return { proof: SidebarGrantProofSchema.parse(proof).token };
+    } finally {
+      if (!consumed) cancelUnreadResponseBody(response);
+    }
   }
 
   /** Authority check for a launch, plus the workspace policy the child inherits. */

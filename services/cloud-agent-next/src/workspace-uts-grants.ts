@@ -13,6 +13,7 @@ import {
   type WorkspaceParentBinding,
 } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { TRPCError } from '@trpc/server';
 import {
@@ -22,11 +23,33 @@ import {
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import type { Env } from './types.js';
 
+export const WORKSPACE_UTS_GRANT_TIMEOUT_MS = 5_000;
+
+export type WorkspaceUtsGrantOptions = {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+};
+
+/**
+ * Releases a response body the caller will not read. Best-effort: a body whose
+ * cancel rejects or never settles must not block or mask the caller's result.
+ */
+export function cancelUnreadResponseBody(response: Response): void {
+  const body = response.body;
+  if (body === null) return;
+  try {
+    void body.cancel().catch(() => {});
+  } catch {
+    // Best-effort teardown only.
+  }
+}
+
 export async function callWorkspaceUtsGrant(
   env: Pick<Env, 'ENVIRONMENT' | 'STS'> & StsBrokerEnv,
   executionCtx: ServiceTokensExecutionContext | undefined,
   path: typeof WORKTREE_GRANT_PATH | typeof SIDEBAR_GRANT_PATH,
-  body: unknown
+  body: unknown,
+  options?: WorkspaceUtsGrantOptions
 ): Promise<Response> {
   const unavailable = {
     code: 'SERVICE_UNAVAILABLE',
@@ -34,30 +57,42 @@ export async function callWorkspaceUtsGrant(
   } as const;
   const environment = UtsEnvironmentSchema.safeParse(env.ENVIRONMENT);
   if (!environment.success) throw new TRPCError(unavailable);
-  const caller = await readStsToken(
-    env.STS,
-    { audience: 'uts', scope: UTS_RUNTIME_DELEGATION_STS_SCOPE },
-    executionCtx,
-    { brokerProof: stsBrokerProof(env) }
-  );
-  if (caller.kind !== 'token') throw new TRPCError(unavailable);
+  const timeoutMs = options?.timeoutMs ?? WORKSPACE_UTS_GRANT_TIMEOUT_MS;
   let response: Response;
   try {
-    response = await fetch(new URL(path, UTS_ENDPOINTS[environment.data].issuer), {
-      method: 'POST',
-      headers: { authorization: `Bearer ${caller.token}`, 'content-type': 'application/json' },
-      // workerd rejects `redirect: 'error'`; a 3xx is not ok and fails closed below.
-      redirect: 'manual',
-      signal: AbortSignal.timeout(5_000),
-      body: JSON.stringify(body),
-    });
-  } catch {
+    response = await withTimeoutSignal(
+      timeoutMs,
+      async signal => {
+        const caller = await readStsToken(
+          env.STS,
+          { audience: 'uts', scope: UTS_RUNTIME_DELEGATION_STS_SCOPE },
+          executionCtx,
+          { brokerProof: stsBrokerProof(env), signal }
+        );
+        if (caller.kind !== 'token' || signal.aborted) throw new TRPCError(unavailable);
+        return fetch(new URL(path, UTS_ENDPOINTS[environment.data].issuer), {
+          method: 'POST',
+          headers: { authorization: `Bearer ${caller.token}`, 'content-type': 'application/json' },
+          // workerd rejects `redirect: 'error'`; a 3xx is not ok and fails closed below.
+          redirect: 'manual',
+          signal,
+          body: JSON.stringify(body),
+        });
+      },
+      options?.signal
+    );
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
     throw new TRPCError(unavailable);
   }
   if (response.status === 403) {
+    cancelUnreadResponseBody(response);
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace authority denied' });
   }
-  if (!response.ok) throw new TRPCError(unavailable);
+  if (!response.ok) {
+    cancelUnreadResponseBody(response);
+    throw new TRPCError(unavailable);
+  }
   return response;
 }
 
@@ -96,11 +131,12 @@ export async function acceptSidebarParent(
     organizationId: metadata.identity.orgId ?? null,
     deadline: Math.floor(Date.parse(authorization.delegationExpiresAt) / 1000),
   });
-  await callWorkspaceUtsGrant(env, ctx, SIDEBAR_GRANT_PATH, {
+  const response = await callWorkspaceUtsGrant(env, ctx, SIDEBAR_GRANT_PATH, {
     action: 'register',
     parent,
     admission,
   });
+  cancelUnreadResponseBody(response);
   return parent;
 }
 
@@ -121,9 +157,10 @@ export async function replaySidebarParent(
   ) {
     throw new Error(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
   }
-  await callWorkspaceUtsGrant(env, ctx, SIDEBAR_GRANT_PATH, {
+  const response = await callWorkspaceUtsGrant(env, ctx, SIDEBAR_GRANT_PATH, {
     action: 'register',
     parent: parent.data,
     admission,
   });
+  cancelUnreadResponseBody(response);
 }

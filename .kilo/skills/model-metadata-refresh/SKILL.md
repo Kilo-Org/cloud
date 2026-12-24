@@ -15,7 +15,7 @@ Paths without a prefix are under `packages/web-shared/src/lib/ai-gateway/`.
 | Metadata | Location | Evidence |
 |---|---|---|
 | Display names, URLs, headquarters, data policy, favicon | `providers/direct-byok/*.ts` | Provider terms, privacy policy and imprint |
-| No-training and zero-retention claims | `training` and `retainsPrompts` in `providers/direct-byok/*.ts`, `BYTEPLUS_DATA_POLICY` in `apps/web/src/lib/coding-plans/pricing.ts`, `providers/nvidia.ts` | Provider policy for the exact product and plan |
+| No-training and zero-retention claims | `noTraining` and `zdr` in `providers/direct-byok/*.ts`, `BYTEPLUS_DATA_POLICY` in `apps/web/src/lib/coding-plans/pricing.ts`, `providers/nvidia.ts` | Provider policy for the exact product and plan |
 | Static model lists | `providers/direct-byok/byteplus-coding.ts`, `kimi-coding.ts` | Official plan docs and usage |
 | Embedding models | `embeddings/kilo-embedding-models.ts` | OpenRouter list and a real request |
 | Fallback reasoning options | `providers/reasoning-options.ts` | `reasoning` in OpenRouter's `/models` and models.dev |
@@ -94,10 +94,10 @@ group by 1, 2, 3, 4, 5;
   - Confirm that the text covers this product: API rather than chat app, and the right plan or tier.
     Personal plans often allow training where team plans do not.
   - Look for exceptions such as opt-ins, caching, safety filters and abuse logs. Name them in the
-    comment. If prompts are routinely stored, `retainsPrompts` is `true`.
-  - If no primary source supports a claim, set the flag to `true`. Report claims in user-facing text
+    comment. If prompts are routinely stored, `zdr` is `false`.
+  - If no primary source supports a claim, set the flag to `false`. Report claims in user-facing text
     that specs require, instead of rewording them.
-  - Search for new claims: `rg -i 'zero data retention|retainsPrompts: |training: (true|false)'`.
+  - Search for new claims: `rg -i 'zero data retention|noTraining: (true|false)|\bzdr: (true|false)'`.
 - Direct BYOK providers with an `openrouter_inference_provider_id` show that provider's synced
   policy, which can differ from the plan's own terms. Report differences.
 - **Reasoning options:** do not offer `none` when reasoning is mandatory, or efforts the model

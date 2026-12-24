@@ -23,11 +23,10 @@ import type {
 } from './policyFilters';
 import { NO_POLICY_FILTERS } from './policyFilters';
 
-// Filter values refer to training and retention, the inverse of the displayed protections.
 const policyFilterOptions = [
   { value: 'all', label: 'All' },
-  { value: 'no', label: 'Reported' },
-  { value: 'yes', label: 'Not guaranteed' },
+  { value: 'yes', label: 'Reported' },
+  { value: 'no', label: 'Not guaranteed' },
 ] satisfies Array<{ value: ProviderPolicyFilter; label: string }>;
 
 const requirementFilterOptions = [
@@ -136,8 +135,8 @@ export function ProviderFilters({
   };
 }) {
   const hasFilters =
-    filters.trains !== 'all' ||
-    filters.retainsPrompts !== 'all' ||
+    filters.noTraining !== 'all' ||
+    filters.zdr !== 'all' ||
     filters.requirement !== 'all' ||
     filters.region !== 'all' ||
     (headquarters?.selected.length ?? 0) > 0;
@@ -146,15 +145,15 @@ export function ProviderFilters({
       <FilterSelect
         label="No training"
         options={policyFilterOptions}
-        value={filters.trains}
-        onChange={trains => onFiltersChange({ ...filters, trains })}
+        value={filters.noTraining}
+        onChange={noTraining => onFiltersChange({ ...filters, noTraining })}
       />
       <FilterSelect
         label="ZDR"
         title={ZDR_DESCRIPTION}
         options={policyFilterOptions}
-        value={filters.retainsPrompts}
-        onChange={retainsPrompts => onFiltersChange({ ...filters, retainsPrompts })}
+        value={filters.zdr}
+        onChange={zdr => onFiltersChange({ ...filters, zdr })}
       />
       <FilterSelect
         label="Requires"

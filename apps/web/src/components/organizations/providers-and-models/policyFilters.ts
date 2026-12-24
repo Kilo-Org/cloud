@@ -5,16 +5,16 @@ export type RequirementFilter = 'all' | 'openrouter' | 'byok' | 'either' | 'none
 export type RegionFilter = 'all' | OrganizationDataRegion | `not-${OrganizationDataRegion}`;
 
 export type PolicyFilters = {
-  trains: ProviderPolicyFilter;
-  retainsPrompts: ProviderPolicyFilter;
+  noTraining: ProviderPolicyFilter;
+  zdr: ProviderPolicyFilter;
   requirement: RequirementFilter;
   /** Only model rows have regions. */
   region: RegionFilter;
 };
 
 export const NO_POLICY_FILTERS: PolicyFilters = {
-  trains: 'all',
-  retainsPrompts: 'all',
+  noTraining: 'all',
+  zdr: 'all',
   requirement: 'all',
   region: 'all',
 };
@@ -31,16 +31,16 @@ type Requirements = {
  */
 export function matchesPolicyFilters(
   row: {
-    trains: boolean | undefined;
-    retainsPrompts: boolean | undefined;
+    noTraining: boolean | undefined;
+    zdr: boolean | undefined;
     requirements: Requirements | undefined;
     inferenceRegions: readonly OrganizationDataRegion[] | undefined;
   },
   filters: PolicyFilters
 ): boolean {
   return (
-    matchesPolicy(row.trains, filters.trains) &&
-    matchesPolicy(row.retainsPrompts, filters.retainsPrompts) &&
+    matchesPolicy(row.noTraining, filters.noTraining) &&
+    matchesPolicy(row.zdr, filters.zdr) &&
     matchesRequirement(row.requirements, filters.requirement) &&
     matchesRegion(row.inferenceRegions, filters.region)
   );

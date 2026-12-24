@@ -44,8 +44,8 @@ it.each<[RequirementFilter, string[]]>([
     hasUnrestrictedRoute = false
   ) => ({
     name,
-    trains: false,
-    retainsPrompts: false,
+    noTraining: true,
+    zdr: true,
     requirements: { openRouterRequired, byokRequired, hasUnrestrictedRoute },
     inferenceRegions: undefined,
   });
@@ -68,16 +68,16 @@ it.each([
   { requirement: 'byok' },
   { requirement: 'either' },
   { requirement: 'none' },
-  { trains: 'yes' },
-  { trains: 'no' },
-  { retainsPrompts: 'yes' },
-  { retainsPrompts: 'no' },
+  { noTraining: 'no' },
+  { noTraining: 'yes' },
+  { zdr: 'no' },
+  { zdr: 'yes' },
   { region: 'eu' },
   { region: 'not-eu' },
 ] as const)('never selects rows with unknown values by %j', filter => {
   const unknown = {
-    trains: undefined,
-    retainsPrompts: undefined,
+    noTraining: undefined,
+    zdr: undefined,
     requirements: undefined,
     inferenceRegions: undefined,
   };
@@ -88,7 +88,7 @@ it.each([
 it('separates models available in a region from unavailable ones', () => {
   const matches = (inferenceRegions: OrganizationDataRegion[], region: RegionFilter) =>
     matchesPolicyFilters(
-      { trains: undefined, retainsPrompts: undefined, requirements: undefined, inferenceRegions },
+      { noTraining: undefined, zdr: undefined, requirements: undefined, inferenceRegions },
       { ...NO_POLICY_FILTERS, region }
     );
   expect(matches(['us', 'eu'], 'eu')).toBe(true);

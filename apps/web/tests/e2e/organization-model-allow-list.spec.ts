@@ -7,7 +7,7 @@ import {
   organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
-import type { NormalizedOpenRouterResponse, OrganizationSettings } from '@kilocode/db/schema-types';
+import type { StoredModelsByProvider, OrganizationSettings } from '@kilocode/db/schema-types';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -19,7 +19,7 @@ const modelC = 'e2e/model-c';
 
 function buildSnapshot(
   providers: Array<{ slug: string; models: string[] }>
-): NormalizedOpenRouterResponse {
+): StoredModelsByProvider {
   const mapped = providers.map(({ slug, models }) => ({
     name: slug,
     displayName: slug,

@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- one store, one harness: the write-pending suites stay beside the write suites they mirror */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { createSecureStorePreference } from './secure-store-preference';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
@@ -34,6 +35,12 @@ vi.mock('@/lib/config', () => configStub);
 
 const fakeFs = vi.hoisted(() => {
   const files = new Map<string, string>();
+  const failures = {
+    exists: false,
+    read: false,
+    write: false,
+    delete: false,
+  };
   const join = (...parts: unknown[]): string => {
     let joined = '';
     for (const part of parts) {
@@ -51,12 +58,21 @@ const fakeFs = vi.hoisted(() => {
       this.uri = join(...parts);
     }
     get exists(): boolean {
+      if (failures.exists) {
+        throw new Error('container unavailable');
+      }
       return files.has(this.uri);
     }
     writeSync(content: string): void {
+      if (failures.write) {
+        throw new Error('write failed');
+      }
       files.set(this.uri, content);
     }
     textSync(): string {
+      if (failures.read) {
+        throw new Error('read failed');
+      }
       const content = files.get(this.uri);
       if (content === undefined) {
         throw new Error(`not a file: ${this.uri}`);
@@ -64,6 +80,9 @@ const fakeFs = vi.hoisted(() => {
       return content;
     }
     delete(): void {
+      if (failures.delete) {
+        throw new Error('delete failed');
+      }
       if (!files.has(this.uri)) {
         throw new Error(`missing: ${this.uri}`);
       }
@@ -72,10 +91,15 @@ const fakeFs = vi.hoisted(() => {
   }
   return {
     files,
+    failures,
     File: MockFile,
     Paths: { document: 'file:///documents' },
     reset: () => {
       files.clear();
+      failures.exists = false;
+      failures.read = false;
+      failures.write = false;
+      failures.delete = false;
     },
   };
 });
@@ -794,6 +818,32 @@ describe('createSecureStorePreference', () => {
     }
   });
 
+  it('writes the pending-delete marker before the delete starts', async () => {
+    getItemAsync.mockResolvedValue('true');
+    deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+
+    vi.useFakeTimers();
+    try {
+      store.clear();
+      // Written before the retry window starts, so a termination while the
+      // delete is waiting or retrying still leaves the marker behind.
+      expect(fakeFs.files.size).toBe(1);
+      const clearing = store.whenCleared();
+      await vi.runAllTimersAsync();
+      await clearing;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fakeFs.files.size).toBe(1);
+  });
+
   it('does not read a stale value after restart when clear deletion failed', async () => {
     getItemAsync.mockResolvedValue('true');
     deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
@@ -867,6 +917,268 @@ describe('createSecureStorePreference', () => {
       expect(store.get()).toBe(false);
     } finally {
       setProtectedDataAvailable(true);
+    }
+  });
+
+  it('keeps a newer stored value when a leftover marker outlives its write', async () => {
+    getItemAsync.mockResolvedValue('true');
+    deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+
+    vi.useFakeTimers();
+    try {
+      store.clear();
+      const clearing = store.whenCleared();
+      await vi.runAllTimersAsync();
+      await clearing;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fakeFs.files.size).toBe(1);
+
+    // The new write lands, but the marker's own removal is refused, so the
+    // marker outlives the value it was updated to recognize.
+    fakeFs.failures.delete = true;
+    setItemAsync.mockResolvedValue(undefined);
+    store.set(true);
+    await store.whenPersisted();
+    expect(fakeFs.files.size).toBe(1);
+    fakeFs.failures.delete = false;
+
+    getItemAsync.mockClear();
+    deleteItemAsync.mockReset().mockResolvedValue(undefined);
+    const restarted = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await restarted.whenLoaded();
+
+    expect(getItemAsync).toHaveBeenCalledTimes(1);
+    expect(deleteItemAsync).not.toHaveBeenCalled();
+    expect(restarted.get()).toBe(true);
+    expect(restarted.getHasLoaded()).toBe(true);
+    expect(fakeFs.files.size).toBe(0);
+  });
+
+  it('does not read the keychain when the pending-delete marker cannot be inspected', async () => {
+    getItemAsync.mockResolvedValue('true');
+    deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+    vi.useFakeTimers();
+    try {
+      store.clear();
+      const clearing = store.whenCleared();
+      await vi.runAllTimersAsync();
+      await clearing;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fakeFs.files.size).toBe(1);
+
+    fakeFs.failures.exists = true;
+    getItemAsync.mockClear();
+    deleteItemAsync.mockClear();
+    const restarted = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await restarted.whenLoaded();
+
+    expect(getItemAsync).not.toHaveBeenCalled();
+    expect(deleteItemAsync).not.toHaveBeenCalled();
+    expect(restarted.get()).toBe(false);
+    fakeFs.failures.exists = false;
+  });
+
+  it('does not persist a value when its pending-delete marker cannot be updated', async () => {
+    getItemAsync.mockResolvedValue('true');
+    deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+    vi.useFakeTimers();
+    try {
+      store.clear();
+      const clearing = store.whenCleared();
+      await vi.runAllTimersAsync();
+      await clearing;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fakeFs.files.size).toBe(1);
+
+    fakeFs.failures.exists = true;
+    setItemAsync.mockResolvedValue(undefined);
+    store.set(true);
+    await store.whenPersisted();
+
+    expect(setItemAsync).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(store.get()).toBe(false);
+    expect(fakeFs.files.size).toBe(1);
+    fakeFs.failures.exists = false;
+  });
+
+  it('leaves the pending-delete marker when the auth epoch moves before a write', async () => {
+    getItemAsync.mockResolvedValue('true');
+    deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+    vi.useFakeTimers();
+    try {
+      store.clear();
+      const clearing = store.whenCleared();
+      await vi.runAllTimersAsync();
+      await clearing;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fakeFs.files.size).toBe(1);
+
+    const barrier = Promise.withResolvers<undefined>();
+    const held = chainSave('k', async () => {
+      await barrier.promise;
+    });
+    setItemAsync.mockResolvedValue(undefined);
+    store.set(true);
+    bumpAuthEpoch();
+    barrier.resolve(undefined);
+    await held;
+    await store.whenPersisted();
+
+    expect(setItemAsync).not.toHaveBeenCalled();
+    expect(fakeFs.files.size).toBe(1);
+    expect(store.get()).toBe(false);
+  });
+
+  it('setAsync leaves the pending-delete marker when the auth epoch moves before its write', async () => {
+    getItemAsync.mockResolvedValue('true');
+    deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    await store.whenLoaded();
+    vi.useFakeTimers();
+    try {
+      store.clear();
+      const clearing = store.whenCleared();
+      await vi.runAllTimersAsync();
+      await clearing;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fakeFs.files.size).toBe(1);
+
+    const barrier = Promise.withResolvers<undefined>();
+    const held = chainSave('k', async () => {
+      await barrier.promise;
+    });
+    setItemAsync.mockResolvedValue(undefined);
+    const applying = store.setAsync(true);
+    await flushMicrotasks();
+    bumpAuthEpoch();
+    barrier.resolve(undefined);
+    await held;
+
+    await expect(applying).resolves.toBe(false);
+    expect(setItemAsync).not.toHaveBeenCalled();
+    expect(fakeFs.files.size).toBe(1);
+    expect(store.get()).toBe(false);
+  });
+
+  it('retries a failed delete at unlock when the initial read was still waiting', async () => {
+    getItemAsync.mockResolvedValue('true');
+    setProtectedDataAvailable(false);
+    try {
+      const store = createSecureStorePreference<boolean>({
+        key: 'k',
+        defaultValue: false,
+        parse: raw => raw === 'true',
+        serialize: value => (value ? 'true' : 'false'),
+      });
+      store.clear();
+      await flushMicrotasks();
+      expect(fakeFs.files.size).toBe(1);
+
+      deleteItemAsync.mockResolvedValue(undefined);
+      setProtectedDataAvailable(true);
+      await store.whenLoaded();
+      await vi.waitFor(() => {
+        expect(fakeFs.files.size).toBe(0);
+      });
+
+      expect(deleteItemAsync).toHaveBeenCalledTimes(1);
+      expect(getItemAsync).not.toHaveBeenCalled();
+      expect(store.getHasLoaded()).toBe(true);
+      expect(store.get()).toBe(false);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+  });
+
+  it('keeps the delete retry armed when an unlock does not clear the pending marker', async () => {
+    getItemAsync.mockResolvedValue('true');
+    setProtectedDataAvailable(false);
+    vi.useFakeTimers();
+    try {
+      const store = createSecureStorePreference<boolean>({
+        key: 'k',
+        defaultValue: false,
+        parse: raw => raw === 'true',
+        serialize: value => (value ? 'true' : 'false'),
+      });
+      store.clear();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fakeFs.files.size).toBe(1);
+
+      deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
+      setProtectedDataAvailable(true);
+      const loading = store.whenLoaded();
+      await vi.runAllTimersAsync();
+      await loading;
+      expect(fakeFs.files.size).toBe(1);
+
+      vi.useRealTimers();
+      deleteItemAsync.mockReset().mockResolvedValue(undefined);
+      setProtectedDataAvailable(false);
+      setProtectedDataAvailable(true);
+      await store.whenLoaded();
+      await vi.waitFor(() => {
+        expect(fakeFs.files.size).toBe(0);
+      });
+      expect(store.getHasLoaded()).toBe(true);
+      expect(store.get()).toBe(false);
+    } finally {
+      setProtectedDataAvailable(true);
+      vi.useRealTimers();
     }
   });
 

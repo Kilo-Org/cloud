@@ -21,29 +21,47 @@ const lockReadableKeys: ReadonlySet<string> = new Set(LOCK_READABLE_METADATA_KEY
  * Epoch-fenced, per-key serialized SecureStore write for account-scoped
  * metadata. The epoch is captured when the write is scheduled, so a write
  * queued behind an in-flight save for the same key skips entirely when a
- * sign-out (or sign-in) bumps the epoch before it runs.
+ * sign-out (or sign-in) bumps the epoch before it runs. Resolves whether the
+ * write actually ran (false when the epoch moved before it started); a
+ * `beforeWrite` hook runs in the same slot after that check and immediately
+ * before the underlying write.
  */
-export async function writeAccountMetadata(key: string, write: () => Promise<void>): Promise<void> {
+export function writeAccountMetadata(
+  key: string,
+  write: () => Promise<void>,
+  beforeWrite?: () => void
+): Promise<boolean> {
   const epoch = currentAuthEpoch();
-  await chainSave(key, async () => {
+  return chainSave(key, async () => {
     if (!isCurrentAuthEpoch(epoch)) {
-      return;
+      return false;
     }
+    beforeWrite?.();
     await write();
+    return true;
   });
 }
 
 /** Epoch-fenced, per-key serialized write of one string value. A failed write
  *  is reported at warning level with the stable write fingerprint and still
- *  rejects, so a preference write can surface its own recoverable state. */
-export async function setAccountMetadata(key: string, value: string): Promise<void> {
-  await writeAccountMetadata(key, async () => {
-    await writeStoredValue(
-      key,
-      value,
-      lockReadableKeys.has(key) ? widgetStoreOptions() : undefined
-    );
-  });
+ *  rejects, so a preference write can surface its own recoverable state.
+ *  Resolves whether the write actually ran. */
+export function setAccountMetadata(
+  key: string,
+  value: string,
+  beforeWrite?: () => void
+): Promise<boolean> {
+  return writeAccountMetadata(
+    key,
+    async () => {
+      await writeStoredValue(
+        key,
+        value,
+        lockReadableKeys.has(key) ? widgetStoreOptions() : undefined
+      );
+    },
+    beforeWrite
+  );
 }
 
 /**

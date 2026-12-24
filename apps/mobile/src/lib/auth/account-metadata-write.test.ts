@@ -55,21 +55,48 @@ describe('account-metadata-write', () => {
     const gate = new Promise<void>(resolve => {
       releaseBlock = resolve;
     });
+    const beforeWrite = vi.fn();
 
     // First save holds the key's chain open; the second is queued behind it.
     const block = writeAccountMetadata('k', async () => {
       await gate;
     });
-    const queued = writeAccountMetadata('k', async () => {
-      await SecureStore.setItemAsync('k', 'stale');
-    });
+    const queued = writeAccountMetadata(
+      'k',
+      async () => {
+        await SecureStore.setItemAsync('k', 'stale');
+      },
+      () => {
+        beforeWrite();
+      }
+    );
 
     bumpAuthEpoch();
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- resolver assigned synchronously
     releaseBlock!();
-    await Promise.all([block, queued]);
+    const [, queuedRan] = await Promise.all([block, queued]);
 
+    expect(queuedRan).toBe(false);
+    expect(beforeWrite).not.toHaveBeenCalled();
     expect(store.has('k')).toBe(false);
+  });
+
+  it('reports a completed write and runs its beforeWrite hook first', async () => {
+    const order: string[] = [];
+    const ran = await writeAccountMetadata(
+      'k',
+      async () => {
+        order.push('write');
+        await SecureStore.setItemAsync('k', 'value');
+      },
+      () => {
+        order.push('before');
+      }
+    );
+
+    expect(ran).toBe(true);
+    expect(order).toEqual(['before', 'write']);
+    expect(store.get('k')).toBe('value');
   });
 
   it('a delete always runs and lands after an in-flight write to the same key', async () => {

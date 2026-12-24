@@ -1,15 +1,13 @@
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
-import {
-  deleteAccountMetadataWithRetry,
-  setAccountMetadata,
-} from '@/lib/auth/account-metadata-write';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 import {
   clearPendingDeleteMarker,
-  hasPendingDeleteMarker,
-  writePendingDeleteMarker,
+  persistStoredValueWithMarker,
+  readPendingDeleteMarker,
+  reconcilePendingDelete,
+  removeStoredValueWithMarker,
 } from '@/lib/hooks/pending-delete-markers';
 import {
   assertProtectedDataAvailable,
@@ -103,6 +101,7 @@ export function createSecureStorePreference<T>(options: {
    * finds the keychain locked again must not stack a second subscription.
    */
   let retryArmed = false;
+  let releaseUnlockRetry: (() => void) | undefined = undefined;
   /**
    * Bumped by clear(), and by the `mergeOnLoad` reconcile that repaints the
    * value. A write that started under an earlier epoch still lands (the delete
@@ -157,6 +156,9 @@ export function createSecureStorePreference<T>(options: {
     }
     return value;
   };
+
+  /** Whether a newer target is queued behind the write currently in flight. */
+  const hasQueuedRequest = (): boolean => requested !== undefined;
 
   const releaseDrainWaiters = () => {
     if (writing || requested !== undefined) {
@@ -214,9 +216,10 @@ export function createSecureStorePreference<T>(options: {
         requested = undefined;
         inFlight = target;
         const epoch = writeEpoch;
+        let persisted = false;
         try {
           // eslint-disable-next-line no-await-in-loop -- one write at a time is the ordering guarantee
-          await setAccountMetadata(key, serialize(target));
+          persisted = await persistValue(target);
         } catch {
           inFlight = undefined;
           // Drop every pending choice, including one that arrived while this
@@ -233,11 +236,21 @@ export function createSecureStorePreference<T>(options: {
           }
           break;
         }
-        if (epoch === writeEpoch) {
-          clearPendingDeleteMarker(key);
+        if (persisted) {
+          if (epoch === writeEpoch) {
+            clearPendingDeleteMarker(key);
+          }
+          applyPersisted(target, epoch);
+          inFlight = undefined;
+        } else {
+          // The auth epoch moved before this write could start, so the choice
+          // never reached the disk and must neither repaint the store nor
+          // clear a pending-delete marker.
+          inFlight = undefined;
+          if (!loadSettled && !cleared && !hasQueuedRequest()) {
+            dirty = false;
+          }
         }
-        applyPersisted(target, epoch);
-        inFlight = undefined;
       }
     } finally {
       writing = false;
@@ -266,23 +279,32 @@ export function createSecureStorePreference<T>(options: {
    * until it does. A read that starts after the clear describes what the clear
    * left, and `load()` fences a snapshot taken before it.
    */
+  const disarmRetryOnUnlock = (): void => {
+    if (!retryArmed) {
+      return;
+    }
+    retryArmed = false;
+    const release = releaseUnlockRetry;
+    releaseUnlockRetry = undefined;
+    release?.();
+  };
+
   const armRetryOnUnlock = (force = false): void => {
     if (retryArmed || (hasLoaded && !force)) {
       return;
     }
     retryArmed = true;
-    const release = subscribeToProtectedDataAvailable(() => {
+    releaseUnlockRetry = subscribeToProtectedDataAvailable(() => {
       if (!retryArmed) {
         return;
       }
-      retryArmed = false;
-      release();
-      // A read already running saw the same unlock and settles the store; the
-      // JS thread cannot interleave an unlock between the failed read and this
-      // subscription, so the subscription always starts from a locked state.
-      if (!reading) {
-        void load();
+      // A read already running resumes with availability: it either settles
+      // the marker or leaves this retry armed for a later unlock.
+      if (reading) {
+        return;
       }
+      disarmRetryOnUnlock();
+      void load();
     });
   };
 
@@ -316,26 +338,26 @@ export function createSecureStorePreference<T>(options: {
       // unknown, which the catch below handles like any other locked attempt.
       assertProtectedDataAvailable();
       const deletionFailed = deletion ? !(await deletion) : false;
-      if (deletionFailed && clearEpoch !== loadEpoch) {
-        // The delete a clear() queued during this read never landed, so the
-        // disk still holds the snapshot that clear removed. The clear wins:
-        // drop it, and leave the pending-delete retry to the next read.
+      const marker = readPendingDeleteMarker(key);
+      if (marker.status === 'unknown') {
+        // A clear may still be pending and the marker cannot be checked, so
+        // do not read the keychain until it can be.
         return;
       }
       let raw: string | null = null;
-      if (deletionFailed || hasPendingDeleteMarker(key)) {
+      if (deletionFailed || marker.status === 'pending') {
         // A clear() that could not reach the keychain left its marker behind.
-        // Never read the stale value it was meant to remove: retry the delete
-        // first and only then treat the key as absent.
-        const deleted = await remove();
-        if (!deleted) {
+        // Resolve it against the stored value first: never expose a stale
+        // value it was meant to remove, and keep a newer value it recorded.
+        const resolved = await reconcilePendingDelete(key, retryOnLockedKeychain);
+        if (resolved.status === 'unresolved') {
           if (!isProtectedDataAvailable()) {
             locked = true;
-            armRetryOnUnlock(true);
           }
+          armRetryOnUnlock(true);
           return;
         }
-        raw = null;
+        raw = resolved.raw;
       } else {
         raw = await readStoredValueWithRetry(key);
       }
@@ -371,7 +393,7 @@ export function createSecureStorePreference<T>(options: {
         // stopping the retry: `load()` fences its snapshot with the epoch it
         // began under, so the re-read describes what the clear left.
         locked = true;
-        armRetryOnUnlock(hasPendingDeleteMarker(key));
+        armRetryOnUnlock(readPendingDeleteMarker(key).status !== 'absent');
       }
       // Keep the default on a read failure — this runs at construction, before
       // the user has done anything, so there's nothing actionable to tell them.
@@ -386,9 +408,16 @@ export function createSecureStorePreference<T>(options: {
         hasLoaded = true;
       }
       reading = false;
+      if (!locked && readPendingDeleteMarker(key).status === 'absent') {
+        disarmRetryOnUnlock();
+      }
       settleReadNow();
       emit();
     }
+  };
+
+  const retryOnLockedKeychain = (): void => {
+    armRetryOnUnlock(true);
   };
 
   /**
@@ -397,21 +426,10 @@ export function createSecureStorePreference<T>(options: {
    * that starts after a clear() knows whether the disk can still hold the
    * snapshot the clear removed.
    */
-  const remove = async (): Promise<boolean> => {
-    try {
-      await deleteAccountMetadataWithRetry(key);
-      clearPendingDeleteMarker(key);
-      return true;
-    } catch {
-      // Record the failed delete so a restart cannot read the stale entry, and
-      // retry it at the next unlock when the keychain is what refused.
-      writePendingDeleteMarker(key);
-      if (!isProtectedDataAvailable()) {
-        armRetryOnUnlock(true);
-      }
-      return false;
-    }
-  };
+  const remove = (): Promise<boolean> => removeStoredValueWithMarker(key, retryOnLockedKeychain);
+
+  const persistValue = (next: T): Promise<boolean> =>
+    persistStoredValueWithMarker(key, serialize(next));
 
   // The read starts here, at construction, so a synchronous reader with no
   // React tree (the Android widget task, the settings registry) sees the
@@ -503,8 +521,9 @@ export function createSecureStorePreference<T>(options: {
       if (epoch !== clearEpoch) {
         return false;
       }
+      let persisted = false;
       try {
-        await setAccountMetadata(key, serialize(next));
+        persisted = await persistValue(next);
       } catch {
         // A superseded choice is not a save failure, so it does not toast: the
         // reset already explains why the value is gone.
@@ -521,7 +540,7 @@ export function createSecureStorePreference<T>(options: {
           asyncWriteTarget = undefined;
         }
       }
-      if (epoch !== clearEpoch) {
+      if (!persisted || epoch !== clearEpoch) {
         return false;
       }
       clearPendingDeleteMarker(key);

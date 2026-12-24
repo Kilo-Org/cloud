@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- one harness stubs every native module a mounted
    suite reaches without a device binary; keeping them together is what makes
    "what is faked here" a single answer. */
+/* oxlint-disable max-classes-per-file -- the expo-file-system stub mirrors the module's File and Directory classes */
 import { type ReactNode } from 'react';
 import { vi } from 'vitest';
 
@@ -201,6 +202,7 @@ vi.mock('expo-file-system', () => {
   const join = (...parts: unknown[]): string => {
     let joined = '';
     for (const part of parts) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- joined path parts are strings or Path objects
       const segment = typeof part === 'string' ? part : (part as { uri: string }).uri;
       if (segment !== '') {
         const rest = segment.replace(/^\/+/u, '');

@@ -559,6 +559,14 @@
       }
     },
     {
+      // One preference store's read, write and clear state machine shares its
+      // ordering rules across every consumer, so it stays one module.
+      "files": ["src/lib/hooks/secure-store-preference.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The kilo-ssh Expo module files mirror the native module and view names
       // they load (`ReactNativeSsh`, `ReactNativeSshTerminal`), following the
       // Expo module layout the native side and the generated bindings use.

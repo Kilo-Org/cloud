@@ -385,8 +385,9 @@ export async function fetchIssuerJwksWithStatus(
           logCache('negative_hit');
           throw new Error(ISSUER_CACHED_FAILURE);
         }
-        if (cached.expiresAt > checkAt) {
-          // Discovery metadata is still valid; refresh or read only the canonical key set.
+        if (cached.expiresAt > checkAt && (!requestedForce || !forceAllowed)) {
+          // Discovery metadata is still valid and no permitted forced refresh needs fresh
+          // metadata; refresh or read only the canonical key set.
           cachedAction = { cached, jwksUri, forceRefresh: requestedForce };
         }
       }

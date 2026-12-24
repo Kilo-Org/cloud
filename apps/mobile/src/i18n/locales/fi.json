@@ -5354,6 +5354,7 @@
       "outputLimit": "Komento tuotti enemmän tulostetta kuin sovelluksen muistiin mahtuu. Ohjaa tuloste tiedostoon tai rajaa komentoa",
       "bindTaken": "Tuon osoitteen välittää jo toinen tällä isännällä oleva ohjaus.",
       "invalidPort": "Käytä porttia väliltä 1–65535",
+      "invalidCharacters": "Käytä vain tulostettavia merkkejä",
       "jumpCycle": "Tuo isäntä hyppää jo tämän kautta."
     },
     "import": {

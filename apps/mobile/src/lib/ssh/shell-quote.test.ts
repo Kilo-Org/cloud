@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { hasControlChars, quoteShellArg } from './shell-quote';
+import { hasControlChars, quoteShellArg, stripControlChars } from './shell-quote';
 
 describe('quoteShellArg', () => {
   it('wraps a plain word', () => {
@@ -41,5 +41,6 @@ describe('quoteShellArg', () => {
     const value = `work${char}name`;
     expect(hasControlChars(value)).toBe(true);
     expect(() => quoteShellArg(value)).toThrow(RangeError);
+    expect(stripControlChars(value)).toBe('workname');
   });
 });

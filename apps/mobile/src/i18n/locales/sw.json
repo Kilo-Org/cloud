@@ -5354,6 +5354,7 @@
       "outputLimit": "Amri imetoa matokeo mengi kuliko kumbukumbu ya programu inavyoweza kubeba. Elekeza matokeo kwenye faili au punguza wigo wa amri",
       "bindTaken": "Anwani hiyo tayari inapitishwa na kipitisho kingine kwenye mwenyeji huyu.",
       "invalidPort": "Tumia bandari kuanzia 1 hadi 65535",
+      "invalidCharacters": "Tumia herufi zinazoweza kuchapishwa pekee",
       "jumpCycle": "Mwenyeji huyo tayari anaruka kupitia huyu."
     },
     "import": {

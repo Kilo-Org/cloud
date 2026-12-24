@@ -5542,6 +5542,7 @@
       "outputLimit": "Příkaz vygeneroval více výstupu, než se vejde do paměti aplikace. Přesměrujte výstup do souboru nebo omezte rozsah příkazu",
       "bindTaken": "Tuto adresu už přesměrovává jiné přesměrování na tomto hostiteli.",
       "invalidPort": "Použijte port od 1 do 65535",
+      "invalidCharacters": "Použijte pouze tisknutelné znaky",
       "jumpCycle": "Tento hostitel už přes tento přeskakuje."
     },
     "import": {

@@ -5354,6 +5354,7 @@
       "outputLimit": "Umyalo ukhiqize umphumela omningi kunalowo uhlelo lokusebenza olungawugcina. Qondisa umphumela efayeleni noma unciphise ububanzi bomyalo",
       "bindTaken": "Lelo kheli selivele lifowodwa ngenye ifowodi kule hosthi.",
       "invalidPort": "Sebenzisa iphothi esukela ku-1 kuya ku-65535",
+      "invalidCharacters": "Sebenzisa kuphela izinhlamvu ezishicilelekayo",
       "jumpCycle": "Leyo hosthi isivele igxuma ngalena."
     },
     "import": {

@@ -5636,6 +5636,7 @@
       "outputLimit": "Il-kmand ipproduċa aktar output milli tista’ żżomm l-app. Idderieġi l-output lejn fajl jew illimita l-kmand",
       "bindTaken": "Dak l-indirizz diġà jgħaddi minn forward ieħor fuq dan il-host.",
       "invalidPort": "Uża port minn 1 sa 65535",
+      "invalidCharacters": "Uża biss karattri li jistgħu jiġu stampati",
       "jumpCycle": "Dak il-host diġà jgħaddi minn dan."
     },
     "import": {

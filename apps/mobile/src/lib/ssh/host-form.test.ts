@@ -73,11 +73,14 @@ describe('key authentication validation', () => {
 });
 
 describe('tmux session name validation', () => {
-  it('refuses control characters and allows printable names', () => {
+  it('names control characters apart from a missing field and allows printable names', () => {
     const input = toHostInput(hostFormValuesOf(hostOf('a', null)));
 
     expect(validateHostInput({ ...input, tmuxSessionName: 'work\u0003name' })).toEqual([
-      { field: 'tmuxSessionName', kind: 'required' },
+      { field: 'tmuxSessionName', kind: 'invalidCharacters' },
+    ]);
+    expect(validateHostInput({ ...input, label: '' })).toEqual([
+      { field: 'label', kind: 'required' },
     ]);
     expect(validateHostInput({ ...input, tmuxSessionName: "my 'session' 世界" })).toEqual([]);
   });

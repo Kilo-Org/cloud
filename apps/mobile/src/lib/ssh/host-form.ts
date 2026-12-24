@@ -1,4 +1,5 @@
 import { hostInputSchema, type SshHost, type SshHostInput } from './hosts';
+import { hasControlChars } from './shell-quote';
 
 export type SshAuthMethod = 'password' | 'key' | 'keyboard_interactive';
 
@@ -13,7 +14,7 @@ export type HostFormField =
   | 'tmuxSessionName';
 
 /** What a field says when its value is refused. */
-export type HostFormErrorKind = 'required' | 'invalidPort';
+export type HostFormErrorKind = 'required' | 'invalidPort' | 'invalidCharacters';
 
 export type HostFormIssue = Readonly<{ field: HostFormField; kind: HostFormErrorKind }>;
 
@@ -94,10 +95,20 @@ export function validateHostInput(input: SshHostInput): HostFormIssue[] {
   for (const field of FORM_FIELDS) {
     const refused = parsed.error.issues.some(issue => issue.path[0] === field);
     if (refused) {
-      issues.push({ field, kind: field === 'port' ? 'invalidPort' : 'required' });
+      issues.push({ field, kind: issueKind(field, input) });
     }
   }
   return issues;
+}
+
+function issueKind(field: HostFormField, input: SshHostInput): HostFormErrorKind {
+  if (field === 'port') {
+    return 'invalidPort';
+  }
+  if (field === 'tmuxSessionName' && hasControlChars(input.tmuxSessionName ?? '')) {
+    return 'invalidCharacters';
+  }
+  return 'required';
 }
 
 export function hostFormIssue(

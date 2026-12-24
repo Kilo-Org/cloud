@@ -201,7 +201,7 @@ it('rejects missing references, duplicate IDs, invalid ports, unknown fields and
     { ...backup, hosts: [{ ...host, keyId: 'missing' }] },
     { ...backup, hosts: [{ ...host, port: 65536 }] },
     { ...backup, hosts: [{ ...host, jumpHostId: host.id }] },
-    { ...backup, hosts: [{ ...host, tmuxSessionName: 'work\u001Bname' }] },
+    { ...backup, hosts: [{ ...host, tmuxSessionName: 7 }] },
     { ...backup, keys: [...backup.keys, ...backup.keys] },
     { ...backup, extra: true },
   ]) {
@@ -241,6 +241,58 @@ it('preserves updated timestamps after wiring imported jumps', () => {
   expect(listHosts(destination).find(host => host.label === 'target')?.updatedAt).toBe(
     backup.hosts.find(host => host.id === target.id)?.updatedAt
   );
+});
+
+it('normalizes host names saved before the printable rule on export and import', () => {
+  const source = populatedDatabase();
+  const target = listHosts(source).find(host => host.label === 'target');
+  if (target === undefined) {
+    throw new Error('Missing fixture target');
+  }
+  const writeName = (value: string) => {
+    source.runSync('update ssh_hosts set tmux_session_name = ? where id = ?', [value, target.id]);
+  };
+  const exportedName = (value: string) => {
+    writeName(value);
+    return readSshBackup(source).hosts.find(host => host.label === 'target')?.tmuxSessionName;
+  };
+
+  expect(exportedName('work\u0003name')).toBe('workname');
+  const backup = parseSshBackup(JSON.stringify(readSshBackup(source)));
+  const destination = createSshTestDatabase();
+  mergeSshBackup(destination, backup);
+  expect(listHosts(destination).find(host => host.label === 'target')?.tmuxSessionName).toBe(
+    'workname'
+  );
+  expect(exportedName(' \u001B ')).toBeNull();
+  expect(exportedName('')).toBeNull();
+
+  const base = readSshBackup(populatedDatabase());
+  const importedHosts = (targetName: string | null, jumpName: string | null) =>
+    parseSshBackup(
+      JSON.stringify({
+        ...base,
+        hosts: base.hosts.map(host =>
+          host.label === 'target'
+            ? { ...host, tmuxSessionName: targetName }
+            : { ...host, tmuxSessionName: jumpName }
+        ),
+      })
+    );
+  const cleaned = importedHosts('\u001B', 'work\u007Fname');
+  expect(cleaned.hosts.find(host => host.label === 'target')?.tmuxSessionName).toBeNull();
+  expect(cleaned.hosts.find(host => host.label === 'jump')?.tmuxSessionName).toBe('workname');
+
+  const blanks = importedHosts('', ' \u001B ');
+  expect(blanks.hosts.find(host => host.label === 'target')?.tmuxSessionName).toBeNull();
+  expect(blanks.hosts.find(host => host.label === 'jump')?.tmuxSessionName).toBeNull();
+
+  const absent = base.hosts.map(host => {
+    const { tmuxSessionName: _omitted, ...rest } = host;
+    return rest;
+  });
+  const restored = parseSshBackup(JSON.stringify({ ...base, hosts: absent }));
+  expect(restored.hosts.find(host => host.label === 'target')?.tmuxSessionName).toBeNull();
 });
 
 it('rejects a jump chain that loops before writing', () => {

@@ -5354,6 +5354,7 @@
       "outputLimit": "Käsk väljastas rohkem andmeid, kui rakendus mahutab. Suuna väljund faili või piira käsu ulatust",
       "bindTaken": "Seda aadressi suunab juba teine suunamine sellel hostil.",
       "invalidPort": "Kasuta porti vahemikus 1–65535",
+      "invalidCharacters": "Kasuta ainult trükitavaid märke",
       "jumpCycle": "See host hüppab juba selle hosti kaudu."
     },
     "import": {

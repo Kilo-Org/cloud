@@ -5448,6 +5448,7 @@
       "outputLimit": "Komanda je proizvela više izlaza nego što aplikacija može da primi. Preusmerite izlaz u datoteku ili ga ograničite",
       "bindTaken": "Ta adresa se već prosleđuje drugim prosleđivanjem na ovom hostu.",
       "invalidPort": "Koristi port od 1 do 65535",
+      "invalidCharacters": "Koristi samo znakove koji se mogu ispisati",
       "jumpCycle": "Taj host već ide preko ovog hosta."
     },
     "import": {

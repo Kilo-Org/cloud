@@ -11,6 +11,7 @@ import {
   useUpdateTtfbAlertingConfig,
 } from '@/app/admin/api/alerting/hooks';
 import { toast } from 'sonner';
+import { TtfbAlertingConfigInputSchema } from '@kilocode/app-shared/observability';
 import { AddModelDialog } from '@/app/admin/alerting/AddModelDialog';
 import { TtfbAlertingTable } from '@/app/admin/alerting-ttfb/TtfbAlertingTable';
 import { useTtfbAlertingModelDrafts } from '@/app/admin/alerting-ttfb/use-ttfb-alerting-model-drafts';
@@ -61,27 +62,30 @@ export function TtfbAlertingContent() {
 
         const thresholdMs = Number(draft.ttfbThresholdMs);
         const minRequests = Number(draft.minRequestsPerWindow);
-
-        if (!Number.isInteger(thresholdMs) || thresholdMs <= 0) {
-          throw new Error(`Invalid TTFB threshold for ${modelId}`);
-        }
-
-        if (!Number.isInteger(minRequests) || minRequests <= 0) {
-          throw new Error(`Invalid min requests for ${modelId}`);
-        }
-
         const ttfbSlo = Number(draft.ttfbSlo);
-        if (!Number.isFinite(ttfbSlo) || ttfbSlo <= 0 || ttfbSlo >= 1) {
-          throw new Error(`Invalid SLO for ${modelId}`);
-        }
-
-        await updateConfig.mutateAsync({
+        const parsed = TtfbAlertingConfigInputSchema.safeParse({
           model: modelId,
           enabled: draft.enabled,
           ttfbThresholdMs: thresholdMs,
           ttfbSlo,
           minRequestsPerWindow: minRequests,
         });
+
+        if (!parsed.success) {
+          const fields = new Set(parsed.error.issues.map(issue => issue.path[0]));
+          if (fields.has('ttfbThresholdMs')) {
+            throw new Error(`Invalid TTFB threshold for ${modelId}`);
+          }
+          if (fields.has('minRequestsPerWindow')) {
+            throw new Error(`Invalid min requests for ${modelId}`);
+          }
+          if (fields.has('ttfbSlo')) {
+            throw new Error(`Invalid SLO for ${modelId}`);
+          }
+          throw new Error(`Invalid TTFB alerting config for ${modelId}`);
+        }
+
+        await updateConfig.mutateAsync(parsed.data);
       }
       toast.success('TTFB alerting configs saved');
     } catch (error) {

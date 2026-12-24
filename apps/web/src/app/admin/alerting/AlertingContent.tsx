@@ -11,6 +11,7 @@ import {
   useUpdateAlertingConfig,
 } from '@/app/admin/api/alerting/hooks';
 import { toast } from 'sonner';
+import { AlertingConfigInputSchema } from '@kilocode/app-shared/observability';
 import { AddModelDialog } from '@/app/admin/alerting/AddModelDialog';
 import { AlertingTable } from '@/app/admin/alerting/AlertingTable';
 import { useAlertingModelDrafts } from '@/app/admin/alerting/use-alerting-model-drafts';
@@ -60,23 +61,25 @@ export function AlertingContent() {
 
         const errorRatePercent = Number(draft.errorRatePercent);
         const minRequests = Number(draft.minRequestsPerWindow);
-
-        if (Number.isNaN(errorRatePercent) || errorRatePercent <= 0 || errorRatePercent >= 100) {
-          throw new Error(`Invalid error rate for ${modelId}`);
-        }
-
-        if (!Number.isInteger(minRequests) || minRequests <= 0) {
-          throw new Error(`Invalid min requests for ${modelId}`);
-        }
-
-        const errorRateSlo = toErrorRateSlo(errorRatePercent);
-
-        await updateConfig.mutateAsync({
+        const parsed = AlertingConfigInputSchema.safeParse({
           model: modelId,
           enabled: draft.enabled,
-          errorRateSlo,
+          errorRateSlo: toErrorRateSlo(errorRatePercent),
           minRequestsPerWindow: minRequests,
         });
+
+        if (!parsed.success) {
+          const fields = new Set(parsed.error.issues.map(issue => issue.path[0]));
+          if (fields.has('errorRateSlo')) {
+            throw new Error(`Invalid error rate for ${modelId}`);
+          }
+          if (fields.has('minRequestsPerWindow')) {
+            throw new Error(`Invalid min requests for ${modelId}`);
+          }
+          throw new Error(`Invalid alerting config for ${modelId}`);
+        }
+
+        await updateConfig.mutateAsync(parsed.data);
       }
       toast.success('Alerting configs saved');
     } catch (error) {

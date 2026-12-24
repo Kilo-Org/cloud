@@ -1,21 +1,11 @@
-import { z } from 'zod';
+export {
+  AlertingConfigInputSchema,
+  AlertingConfigSchema,
+  type AlertingConfig,
+} from '@kilocode/app-shared/observability';
+import type { AlertingConfig } from '@kilocode/app-shared/observability';
 import { getAlertConfigDO } from './AlertConfigDO';
 import type { AlertConfigDO } from './AlertConfigDO';
-import { ModelIdSchema } from './query';
-
-const alertingConfigInputSchema = z.object({
-  model: ModelIdSchema,
-  enabled: z.boolean(),
-  errorRateSlo: z.number().gt(0).lt(1),
-  minRequestsPerWindow: z.number().int().positive(),
-});
-
-export const AlertingConfigInputSchema = alertingConfigInputSchema;
-export const AlertingConfigSchema = alertingConfigInputSchema.extend({
-  updatedAt: z.string().min(1),
-});
-
-export type AlertingConfig = z.infer<typeof AlertingConfigSchema>;
 
 type AlertingConfigEnv = {
   ALERT_CONFIG_DO: DurableObjectNamespace<AlertConfigDO>;

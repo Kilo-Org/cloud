@@ -1,22 +1,11 @@
-import { z } from 'zod';
+export {
+  TtfbAlertingConfigInputSchema,
+  TtfbAlertingConfigSchema,
+  type TtfbAlertingConfig,
+} from '@kilocode/app-shared/observability';
+import type { TtfbAlertingConfig } from '@kilocode/app-shared/observability';
 import { getAlertConfigDO } from './AlertConfigDO';
 import type { AlertConfigDO } from './AlertConfigDO';
-import { ModelIdSchema } from './query';
-
-const ttfbAlertingConfigInputSchema = z.object({
-  model: ModelIdSchema,
-  enabled: z.boolean(),
-  ttfbThresholdMs: z.number().int().positive(),
-  ttfbSlo: z.number().gt(0).lt(1),
-  minRequestsPerWindow: z.number().int().positive(),
-});
-
-export const TtfbAlertingConfigInputSchema = ttfbAlertingConfigInputSchema;
-export const TtfbAlertingConfigSchema = ttfbAlertingConfigInputSchema.extend({
-  updatedAt: z.string().min(1),
-});
-
-export type TtfbAlertingConfig = z.infer<typeof TtfbAlertingConfigSchema>;
 
 type TtfbAlertingConfigEnv = {
   ALERT_CONFIG_DO: DurableObjectNamespace<AlertConfigDO>;

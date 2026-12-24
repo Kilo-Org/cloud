@@ -7,7 +7,10 @@
 
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
+import { MODEL_ID_MAX_LENGTH, ModelIdSchema } from '@kilocode/app-shared/observability';
 import { readO11yAnalyticsToken, type O11ySecretsEnv } from '../secrets';
+
+export { ModelIdSchema };
 
 export type AeQueryEnv = O11ySecretsEnv & {
   O11Y_CF_ACCOUNT_ID: string;
@@ -188,22 +191,6 @@ export async function queryErrorRates(
 	`;
   return queryWeightedRows(sql, 'error_rates', ErrorRateRowSchema, env, ctx);
 }
-
-const MODEL_ID_PATTERN = /^[A-Za-z0-9._:/@~-]+$/;
-const MODEL_ID_MAX_LENGTH = 200;
-
-/**
- * A model identifier that is safe to interpolate into an Analytics Engine SQL
- * string literal: restricted to a fixed character set and length, with quotes,
- * whitespace, and backslashes rejected outright. `~` covers gateway alias ids
- * such as `~vendor/family-latest`.
- */
-export const ModelIdSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(MODEL_ID_MAX_LENGTH)
-  .regex(MODEL_ID_PATTERN, 'contains characters that are not allowed in a model id');
 
 function escapeSqlString(value: string): string {
   return value.replaceAll('\\', '\\\\').replaceAll("'", "''");

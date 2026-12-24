@@ -14,6 +14,7 @@ import {
   hasGitHubReviewRepositoryAssignmentForOrganization,
   hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations,
   isOrganizationInGitHubReviewFamily,
+  listGitHubReviewRepositoryAssignmentsForInstallations,
   resolveReviewRoutingIntegration,
 } from './review-repository-assignments';
 
@@ -468,6 +469,52 @@ describe('GitHub review repository assignments', () => {
     ).resolves.toBeUndefined();
     expect(counts.execute).toBe(1);
     expect(counts.select).toBe(2);
+  });
+
+  test('lists review repository assignments across installations in one batched query', async () => {
+    const organization = await seedOrganization('Batched assignments org');
+    const firstInstallation = await seedInstallation();
+    const secondInstallation = await seedInstallation();
+    const unrelatedInstallation = await seedInstallation();
+    await seedAssignment(firstInstallation.canonicalId, organization.id, 11);
+    await seedAssignment(secondInstallation.canonicalId, organization.id, 22);
+    await seedAssignment(unrelatedInstallation.canonicalId, organization.id, 33);
+
+    const { client, counts } = createCountingClient();
+    await expect(
+      listGitHubReviewRepositoryAssignmentsForInstallations([], client)
+    ).resolves.toEqual([]);
+    expect(counts.select).toBe(0);
+
+    const assignments = await listGitHubReviewRepositoryAssignmentsForInstallations(
+      [
+        firstInstallation.canonicalId,
+        secondInstallation.canonicalId,
+        firstInstallation.canonicalId,
+      ],
+      client
+    );
+    expect(counts.select).toBe(1);
+    expect(
+      assignments
+        .map(assignment => ({
+          githubInstallationId: assignment.github_installation_id,
+          repositoryId: assignment.repository_id,
+          organizationId: assignment.organization_id,
+        }))
+        .sort((a, b) => a.repositoryId - b.repositoryId)
+    ).toEqual([
+      {
+        githubInstallationId: firstInstallation.canonicalId,
+        repositoryId: 11,
+        organizationId: organization.id,
+      },
+      {
+        githubInstallationId: secondInstallation.canonicalId,
+        repositoryId: 22,
+        organizationId: organization.id,
+      },
+    ]);
   });
 
   test('matches review repository full_name case-insensitively in cached and workflow lists', async () => {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
@@ -16,6 +16,21 @@ const UNASSIGNED = '__unassigned__';
 type ReviewRepositoryAssignmentsProps = {
   organizationId: string;
   integrationId: string;
+  reviewAssignmentOrganizations: Array<{
+    id: string;
+    name: string;
+    isInstallationOwner: boolean;
+  }>;
+  repositories: Array<{
+    id: number;
+    name: string;
+    fullName: string;
+    private: boolean;
+  }>;
+  reviewAssignments: Array<{
+    repositoryId: number;
+    organizationId: string;
+  }>;
 };
 
 /**
@@ -26,15 +41,16 @@ type ReviewRepositoryAssignmentsProps = {
 export function ReviewRepositoryAssignments({
   organizationId,
   integrationId,
+  reviewAssignmentOrganizations,
+  repositories,
+  reviewAssignments,
 }: ReviewRepositoryAssignmentsProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const input = { organizationId, integrationId };
-  const query = useQuery(trpc.githubApps.listReviewRepositoryAssignments.queryOptions(input));
 
   const invalidate = () =>
     queryClient.invalidateQueries({
-      queryKey: trpc.githubApps.listReviewRepositoryAssignments.queryKey(input),
+      queryKey: trpc.githubApps.listOrganizationInstallations.queryKey({ organizationId }),
     });
   const assign = useMutation(
     trpc.githubApps.assignReviewRepository.mutationOptions({
@@ -56,26 +72,13 @@ export function ReviewRepositoryAssignments({
     })
   );
 
-  if (query.isLoading) {
-    return (
-      <p className="rounded-lg border p-4 text-sm text-muted-foreground">Loading repositories…</p>
-    );
-  }
-  if (query.isError) {
-    return (
-      <p className="rounded-lg border p-4 text-sm text-destructive">
-        Could not load repository assignments.
-      </p>
-    );
-  }
-  const data = query.data;
-  if (!data || data.repositories.length === 0) return null;
+  if (repositories.length === 0) return null;
 
-  const installationOwner = data.organizations.find(
+  const installationOwner = reviewAssignmentOrganizations.find(
     organization => organization.isInstallationOwner
   );
   const assignmentByRepository = new Map(
-    data.assignments.map(assignment => [assignment.repositoryId, assignment.organizationId])
+    reviewAssignments.map(assignment => [assignment.repositoryId, assignment.organizationId])
   );
   const pending = assign.isPending || unassign.isPending;
 
@@ -89,7 +92,7 @@ export function ReviewRepositoryAssignments({
         </p>
       </div>
       <ul className="divide-border divide-y">
-        {data.repositories.map(repository => {
+        {repositories.map(repository => {
           const assignedOrganizationId = assignmentByRepository.get(repository.id) ?? UNASSIGNED;
           return (
             <li
@@ -125,7 +128,7 @@ export function ReviewRepositoryAssignments({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={UNASSIGNED}>Installation organization (default)</SelectItem>
-                  {data.organizations.map(organization => (
+                  {reviewAssignmentOrganizations.map(organization => (
                     <SelectItem key={organization.id} value={organization.id}>
                       {organization.name}
                       {organization.isInstallationOwner ? ' (installation organization)' : ''}

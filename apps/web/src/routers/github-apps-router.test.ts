@@ -1,9 +1,9 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { TRPCError } from '@trpc/server';
 import type { PlatformIntegration, User } from '@kilocode/db/schema';
-import { admin_action_audit_logs } from '@kilocode/db/schema';
+import { admin_action_audit_logs, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
@@ -128,12 +128,26 @@ const mockListBranches =
   >();
 const mockLogExceptInTest = jest.fn();
 const mockGetWorkflowGitHubIntegrationById = jest.fn<(integrationId: string) => Promise<unknown>>();
-const mockGetGitHubReviewOrganizationFamily =
-  jest.fn<(...args: unknown[]) => Promise<{ organizationIds: string[] }>>();
+const mockGetGitHubReviewOrganizationFamily = jest.fn<
+  (...args: unknown[]) => Promise<{
+    organizationIds: string[];
+    holderOrganizationId?: string;
+    rootOrganizationId?: string;
+  }>
+>();
 const mockListGitHubReviewRepositoryAssignments =
   jest.fn<
     (...args: unknown[]) => Promise<Array<{ repository_id: number; organization_id: string }>>
   >();
+const mockListGitHubReviewRepositoryAssignmentsForInstallations = jest.fn<
+  (...args: unknown[]) => Promise<
+    Array<{
+      github_installation_id: string;
+      repository_id: number;
+      organization_id: string;
+    }>
+  >
+>();
 const mockAssignGitHubReviewRepository = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockUnassignGitHubReviewRepository = jest.fn<(...args: unknown[]) => Promise<boolean>>();
 const mockCreateInstallState =
@@ -156,6 +170,8 @@ jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
     mockGetGitHubReviewOrganizationFamily(...args),
   listGitHubReviewRepositoryAssignments: (...args: unknown[]) =>
     mockListGitHubReviewRepositoryAssignments(...args),
+  listGitHubReviewRepositoryAssignmentsForInstallations: (...args: unknown[]) =>
+    mockListGitHubReviewRepositoryAssignmentsForInstallations(...args),
   assignGitHubReviewRepository: (...args: unknown[]) => mockAssignGitHubReviewRepository(...args),
   unassignGitHubReviewRepository: (...args: unknown[]) =>
     mockUnassignGitHubReviewRepository(...args),
@@ -357,7 +373,15 @@ let createCaller: (ctx: { user: User; signedOrganizationId?: string }) => {
         | 'multiple_installations_not_approved'
         | null;
     };
-    installations: Array<{ id: string }>;
+    reviewAssignmentOrganizations: Array<{
+      id: string;
+      name: string;
+      isInstallationOwner: boolean;
+    }>;
+    installations: Array<{
+      id: string;
+      reviewAssignments: Array<{ repositoryId: number; organizationId: string }>;
+    }>;
   }>;
   mintInstallState: (input: {
     organizationId?: string;
@@ -1049,6 +1073,170 @@ describe('githubAppsRouter organization install capability', () => {
       success: true,
     });
     expect(mockUninstallApp).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('githubAppsRouter batched review repository assignments', () => {
+  const parentOrganizationId = '00000000-0000-4000-8000-000000000011';
+  const siblingOrganizationId = '00000000-0000-4000-8000-000000000012';
+  const firstInstallationId = 'canonical-installation-1';
+  const secondInstallationId = 'canonical-installation-2';
+
+  const reviewIntegration = (installationId: string): PlatformIntegration => ({
+    ...organizationIntegration(),
+    owned_by_organization_id: parentOrganizationId,
+    platform_installation_id: installationId,
+    github_installation_id: installationId,
+    repositories: [
+      { id: 101, name: 'widgets', full_name: 'acme/widgets', private: false },
+      { id: 102, name: 'gadgets', full_name: 'acme/gadgets', private: false },
+    ],
+  });
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    process.env.GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS = '';
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    mockListIntegrations.mockResolvedValue([
+      reviewIntegration(firstInstallationId),
+      reviewIntegration(secondInstallationId),
+    ]);
+    mockGetGitHubReviewOrganizationFamily.mockResolvedValue({
+      holderOrganizationId: parentOrganizationId,
+      rootOrganizationId: parentOrganizationId,
+      organizationIds: [parentOrganizationId, siblingOrganizationId],
+    });
+    mockListGitHubReviewRepositoryAssignmentsForInstallations.mockResolvedValue([
+      {
+        github_installation_id: firstInstallationId,
+        repository_id: 101,
+        organization_id: siblingOrganizationId,
+      },
+      {
+        github_installation_id: firstInstallationId,
+        repository_id: 102,
+        organization_id: parentOrganizationId,
+      },
+      {
+        github_installation_id: secondInstallationId,
+        repository_id: 201,
+        organization_id: siblingOrganizationId,
+      },
+    ]);
+    await db
+      .delete(organizations)
+      .where(inArray(organizations.id, [parentOrganizationId, siblingOrganizationId]));
+    await db.insert(organizations).values([
+      { id: parentOrganizationId, name: 'Review family parent' },
+      { id: siblingOrganizationId, name: 'Review family child' },
+    ]);
+  });
+
+  afterEach(async () => {
+    await db
+      .delete(organizations)
+      .where(inArray(organizations.id, [parentOrganizationId, siblingOrganizationId]));
+  });
+
+  it('resolves family, organization names, and assignments once for all installations', async () => {
+    const caller = createCaller({ user: { id: 'owner-user', is_admin: false } as User });
+    const listed = await caller.listOrganizationInstallations({
+      organizationId: parentOrganizationId,
+    });
+
+    expect(mockGetGitHubReviewOrganizationFamily).toHaveBeenCalledTimes(1);
+    expect(mockGetGitHubReviewOrganizationFamily).toHaveBeenCalledWith(parentOrganizationId);
+    expect(mockListGitHubReviewRepositoryAssignmentsForInstallations).toHaveBeenCalledTimes(1);
+    expect(mockListGitHubReviewRepositoryAssignmentsForInstallations).toHaveBeenCalledWith([
+      firstInstallationId,
+      secondInstallationId,
+    ]);
+    expect(mockListGitHubReviewRepositoryAssignments).not.toHaveBeenCalled();
+    expect(listed.reviewAssignmentOrganizations).toEqual([
+      { id: parentOrganizationId, name: 'Review family parent', isInstallationOwner: true },
+      { id: siblingOrganizationId, name: 'Review family child', isInstallationOwner: false },
+    ]);
+    expect(listed.installations).toEqual([
+      expect.objectContaining({
+        id: integrationId,
+        reviewAssignments: [
+          { repositoryId: 101, organizationId: siblingOrganizationId },
+          { repositoryId: 102, organizationId: parentOrganizationId },
+        ],
+      }),
+      expect.objectContaining({
+        id: integrationId,
+        reviewAssignments: [{ repositoryId: 201, organizationId: siblingOrganizationId }],
+      }),
+    ]);
+  });
+
+  it('filters review organizations and assignments to the credential organization', async () => {
+    const caller = createCaller({
+      user: { id: 'owner-user', is_admin: false } as User,
+      signedOrganizationId: siblingOrganizationId,
+    });
+    const listed = await caller.listOrganizationInstallations({
+      organizationId: parentOrganizationId,
+    });
+
+    expect(listed.reviewAssignmentOrganizations).toEqual([
+      {
+        id: siblingOrganizationId,
+        name: 'Review family child',
+        isInstallationOwner: false,
+      },
+    ]);
+    expect(listed.installations[0]?.reviewAssignments).toEqual([
+      { repositoryId: 101, organizationId: siblingOrganizationId },
+    ]);
+    expect(listed.installations[1]?.reviewAssignments).toEqual([
+      { repositoryId: 201, organizationId: siblingOrganizationId },
+    ]);
+  });
+
+  it.each(['member', 'billing_manager'] satisfies OrganizationRole[])(
+    'skips review lookups for %s roles that cannot manage assignments',
+    async role => {
+      mockEnsureOrganizationAccess.mockResolvedValue(role);
+      const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
+      const listed = await caller.listOrganizationInstallations({
+        organizationId: parentOrganizationId,
+      });
+
+      expect(mockGetGitHubReviewOrganizationFamily).not.toHaveBeenCalled();
+      expect(mockListGitHubReviewRepositoryAssignmentsForInstallations).not.toHaveBeenCalled();
+      expect(listed.reviewAssignmentOrganizations).toEqual([]);
+      expect(listed.installations.map(installation => installation.reviewAssignments)).toEqual([
+        [],
+        [],
+      ]);
+    }
+  );
+
+  it('skips review lookups when no connected workflow installation has repositories', async () => {
+    mockListIntegrations.mockResolvedValue([
+      { ...reviewIntegration(firstInstallationId), repositories: [] },
+      {
+        ...reviewIntegration(secondInstallationId),
+        github_disconnected_at: '2026-01-01T00:00:00Z',
+      },
+      { ...reviewIntegration(secondInstallationId), github_connection_role: 'agent_only' },
+    ]);
+    const caller = createCaller({ user: { id: 'owner-user', is_admin: false } as User });
+    const listed = await caller.listOrganizationInstallations({
+      organizationId: parentOrganizationId,
+    });
+
+    expect(mockGetGitHubReviewOrganizationFamily).not.toHaveBeenCalled();
+    expect(mockListGitHubReviewRepositoryAssignmentsForInstallations).not.toHaveBeenCalled();
+    expect(listed.reviewAssignmentOrganizations).toEqual([]);
+    expect(listed.installations.map(installation => installation.reviewAssignments)).toEqual([
+      [],
+      [],
+      [],
+    ]);
   });
 });
 

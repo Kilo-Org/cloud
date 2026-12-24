@@ -7,6 +7,22 @@ let mockStatus = 'connected';
 let mockGithubAppType: 'standard' | 'lite' = 'standard';
 let mockEgressEnabled: boolean | undefined;
 let mockSearchParams = new URLSearchParams();
+let mockReviewAssignmentOrganizations: Array<{
+  id: string;
+  name: string;
+  isInstallationOwner: boolean;
+}> = [];
+let mockInstallationReviewAssignments: Array<{
+  repositoryId: number;
+  organizationId: string;
+}> = [];
+let mockInstallationRepositories: Array<{
+  id: number;
+  name: string;
+  full_name: string;
+  private: boolean;
+}> = [];
+const mockQueriedFixtures: string[] = [];
 const mockUseOrganizationWithMembers = jest.fn((..._args: unknown[]) => {
   throw new Error('useOrganizationWithMembers must not be called');
 });
@@ -50,6 +66,9 @@ jest.mock('@/lib/trpc/utils', () => ({
     githubApps: Object.fromEntries(
       [
         'listOrganizationInstallations',
+        'listReviewRepositoryAssignments',
+        'assignReviewRepository',
+        'unassignReviewRepository',
         'getConnectionAttempt',
         'refreshInstallation',
         'updateModel',
@@ -61,43 +80,54 @@ jest.mock('@/lib/trpc/utils', () => ({
         'selectConnectionInstallation',
       ].map(name => [
         name,
-        { queryOptions: () => ({ fixture: name }), mutationOptions: () => ({}) },
+        {
+          queryOptions: () => ({ fixture: name }),
+          queryKey: () => [name],
+          mutationOptions: () => ({}),
+        },
       ])
     ),
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: ({ fixture }: { fixture: string }) => ({
-    isLoading: false,
-    data:
-      fixture === 'listOrganizationInstallations'
-        ? {
-            organization: {
-              name: 'Test org',
-              githubAppType: mockGithubAppType,
-              githubEgressEnabled: mockEgressEnabled,
-            },
-            connectionManagementEnabled: true,
-            canManageConnections: true,
-            canInstallAdditional: false,
-            installations: [
-              {
-                id: 'installation-1',
-                installationId: 'installation-1',
-                accountLogin: 'acme',
-                status: mockStatus,
-                connectionRole: mockRole,
-                modelSlug: null,
-                repositorySelection: 'all',
-                repositories: [],
-                canManageModel: true,
-                canDisconnect: true,
-                canUninstall: false,
+  useQuery: ({ fixture }: { fixture: string }) => {
+    mockQueriedFixtures.push(fixture);
+    return {
+      isLoading: false,
+      data:
+        fixture === 'listOrganizationInstallations'
+          ? {
+              organization: {
+                name: 'Test org',
+                githubAppType: mockGithubAppType,
+                githubEgressEnabled: mockEgressEnabled,
               },
-            ],
-          }
-        : undefined,
-  }),
+              connectionManagementEnabled: true,
+              canManageConnections: true,
+              canInstallAdditional: false,
+              reviewAssignmentOrganizations: mockReviewAssignmentOrganizations,
+              installations: [
+                {
+                  id: 'installation-1',
+                  installationId: 'installation-1',
+                  githubInstallationId: 'canonical-installation-1',
+                  accountLogin: 'acme',
+                  status: mockStatus,
+                  connectionRole: mockRole,
+                  modelSlug: null,
+                  repositorySelection: 'all',
+                  repositories: mockInstallationRepositories,
+                  canManageModel: true,
+                  canDisconnect: true,
+                  canUninstall: false,
+                  canManageReviewAssignments: true,
+                  reviewAssignments: mockInstallationReviewAssignments,
+                },
+              ],
+            }
+          : undefined,
+    };
+  },
   useMutation: () => ({ mutate: jest.fn(), mutateAsync: jest.fn(), isPending: false }),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
 }));
@@ -106,6 +136,10 @@ beforeEach(() => {
   mockSearchParams = new URLSearchParams();
   mockGithubAppType = 'standard';
   mockEgressEnabled = undefined;
+  mockReviewAssignmentOrganizations = [];
+  mockInstallationReviewAssignments = [];
+  mockInstallationRepositories = [];
+  mockQueriedFixtures.length = 0;
 });
 
 test.each([true, false, undefined])(
@@ -190,6 +224,28 @@ test('disconnected agent access is not represented as currently available', () =
   expect(html).toContain('Disconnected from this Kilo organization');
   expect(html).toContain('access is unavailable until fresh verification');
   expect(html).not.toContain('github-model-selector');
+});
+
+test('renders review repository assignments from the parent installations query', () => {
+  mockRole = 'workflow';
+  mockStatus = 'connected';
+  mockInstallationRepositories = [
+    { id: 101, name: 'widgets', full_name: 'acme/widgets', private: false },
+  ];
+  mockReviewAssignmentOrganizations = [
+    { id: 'org-1', name: 'Review family owner', isInstallationOwner: true },
+    { id: 'org-2', name: 'Child org', isInstallationOwner: false },
+  ];
+  mockInstallationReviewAssignments = [{ repositoryId: 101, organizationId: 'org-2' }];
+
+  const html = renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+
+  expect(html).toContain('Code review repository assignment');
+  expect(html).toContain('acme/widgets');
+  expect(html).toContain('Review family owner');
+  expect(mockQueriedFixtures).toEqual(['listOrganizationInstallations', 'getConnectionAttempt']);
 });
 
 test('tells a user that organization SSO sign-in is required instead of asking for a retry', () => {

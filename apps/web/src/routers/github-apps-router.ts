@@ -103,6 +103,7 @@ import {
   getHealthyOrganizationLinkForInstallation,
   getWorkflowGitHubIntegrationById,
   listGitHubReviewRepositoryAssignments,
+  listGitHubReviewRepositoryAssignmentsForInstallations,
   unassignGitHubReviewRepository,
 } from '@/lib/integrations/github/review-repository-assignments';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -461,6 +462,7 @@ export const githubAppsRouter = createTRPCRouter({
       const primaryId = integrations.find(isPlatformIntegrationHealthy)?.id ?? null;
       const canManageModel = canManageOrganizationBilling(role);
       const canManageConnections = canManageOrganization(role);
+      const canManageReviewAssignments = canManageOrganization(role);
       const sharingApproved = canOrganizationCreateSharedGitHubConnection(input.organizationId);
       const multipleInstallationsApproved =
         activeIntegrationCount === 0 ||
@@ -473,21 +475,11 @@ export const githubAppsRouter = createTRPCRouter({
             ? { allowed: false as const, reason: 'multiple_installations_not_approved' as const }
             : { allowed: true as const, reason: null };
 
-      return {
-        organization,
-        connectionManagementEnabled: true,
-        canConnectExisting: existingConnectionAdmission.allowed,
-        existingConnectionAdmission,
-        canAdd: canManageOrganization(role) && multipleInstallationsApproved,
-        installations: await Promise.all(
-          integrations.map(async integration => {
-            const repositories = requireNumericPlatformRepositories(integration.repositories) ?? [];
-            const status:
-              | 'connected'
-              | 'disconnected'
-              | 'pending'
-              | 'suspended'
-              | 'needs_attention' = integration.github_disconnected_at
+      const installations = await Promise.all(
+        integrations.map(async integration => {
+          const repositories = requireNumericPlatformRepositories(integration.repositories) ?? [];
+          const status: 'connected' | 'disconnected' | 'pending' | 'suspended' | 'needs_attention' =
+            integration.github_disconnected_at
               ? 'disconnected'
               : isPlatformIntegrationHealthy(integration)
                 ? 'connected'
@@ -496,42 +488,133 @@ export const githubAppsRouter = createTRPCRouter({
                   : integration.suspended_at || integration.integration_status === 'suspended'
                     ? 'suspended'
                     : 'needs_attention';
-            const canCancel =
-              status === 'pending' &&
-              (role === 'owner' ||
-                role === 'admin' ||
-                integration.kilo_requester_user_id === ctx.user.id);
+          const canCancel =
+            status === 'pending' &&
+            (role === 'owner' ||
+              role === 'admin' ||
+              integration.kilo_requester_user_id === ctx.user.id);
 
-            const metadata = integration.metadata as Record<string, unknown> | null;
-            const hasConnectionRole =
-              integration.github_connection_role === 'workflow' ||
-              integration.github_connection_role === 'agent_only';
+          const metadata = integration.metadata as Record<string, unknown> | null;
+          const hasConnectionRole =
+            integration.github_connection_role === 'workflow' ||
+            integration.github_connection_role === 'agent_only';
 
-            return {
-              id: integration.id,
-              accountLogin: integration.platform_account_login,
-              installationId: integration.platform_installation_id,
-              githubInstallationId: integration.github_installation_id,
-              status,
-              connectionRole: integration.github_connection_role,
-              repositorySelection: integration.repository_access,
-              repositories,
-              isPrimary: integration.id === primaryId,
-              canRefresh:
-                hasConnectionRole && (status === 'connected' || status === 'needs_attention'),
-              canDisconnect:
-                canManageConnections && status !== 'disconnected' && status !== 'pending',
-              canUninstall:
-                (role === 'owner' || role === 'admin') &&
-                (await canUninstallGitHubInstallation(integration)),
+          return {
+            id: integration.id,
+            accountLogin: integration.platform_account_login,
+            installationId: integration.platform_installation_id,
+            githubInstallationId: integration.github_installation_id,
+            status,
+            connectionRole: integration.github_connection_role,
+            repositorySelection: integration.repository_access,
+            repositories,
+            isPrimary: integration.id === primaryId,
+            canRefresh:
+              hasConnectionRole && (status === 'connected' || status === 'needs_attention'),
+            canDisconnect:
+              canManageConnections && status !== 'disconnected' && status !== 'pending',
+            canUninstall:
+              (role === 'owner' || role === 'admin') &&
+              (await canUninstallGitHubInstallation(integration)),
 
-              canCancel,
-              modelSlug: (metadata?.model_slug as string) || null,
-              canManageModel,
-              canManageReviewAssignments: canManageOrganization(role),
-            };
-          })
-        ),
+            canCancel,
+            modelSlug: (metadata?.model_slug as string) || null,
+            canManageModel,
+            canManageReviewAssignments,
+          };
+        })
+      );
+
+      const eligibleReviewInstallations = canManageReviewAssignments
+        ? installations.filter(
+            installation =>
+              installation.status === 'connected' &&
+              installation.connectionRole === 'workflow' &&
+              installation.githubInstallationId &&
+              installation.repositories.length > 0
+          )
+        : [];
+      let reviewAssignmentOrganizations: Array<{
+        id: string;
+        name: string;
+        isInstallationOwner: boolean;
+      }> = [];
+      const reviewAssignmentsByInstallation = new Map<
+        string,
+        Array<{ repositoryId: number; organizationId: string }>
+      >();
+      if (eligibleReviewInstallations.length > 0) {
+        const family = await getGitHubReviewOrganizationFamily(input.organizationId);
+        if (family) {
+          const delegatedOrganization = delegatedAssignmentOrganization(ctx);
+          const visibleOrganizationIds =
+            delegatedOrganization === undefined
+              ? family.organizationIds
+              : family.organizationIds.filter(
+                  organizationId => organizationId === delegatedOrganization
+                );
+          const familyOrganizations =
+            visibleOrganizationIds.length === 0
+              ? []
+              : await db
+                  .select({ id: organizations.id, name: organizations.name })
+                  .from(organizations)
+                  .where(inArray(organizations.id, [...visibleOrganizationIds]));
+          const byId = new Map(
+            familyOrganizations.map(organization => [organization.id, organization])
+          );
+          reviewAssignmentOrganizations = visibleOrganizationIds.flatMap(organizationId => {
+            const organization = byId.get(organizationId);
+            return organization
+              ? [
+                  {
+                    ...organization,
+                    isInstallationOwner: organizationId === family.holderOrganizationId,
+                  },
+                ]
+              : [];
+          });
+          const installationIds = [
+            ...new Set(
+              eligibleReviewInstallations.flatMap(installation =>
+                installation.githubInstallationId ? [installation.githubInstallationId] : []
+              )
+            ),
+          ];
+          const assignments =
+            await listGitHubReviewRepositoryAssignmentsForInstallations(installationIds);
+          for (const assignment of assignments) {
+            if (
+              delegatedOrganization !== undefined &&
+              assignment.organization_id !== delegatedOrganization
+            ) {
+              continue;
+            }
+            const existing =
+              reviewAssignmentsByInstallation.get(assignment.github_installation_id) ?? [];
+            existing.push({
+              repositoryId: assignment.repository_id,
+              organizationId: assignment.organization_id,
+            });
+            reviewAssignmentsByInstallation.set(assignment.github_installation_id, existing);
+          }
+        }
+      }
+
+      return {
+        organization,
+        connectionManagementEnabled: true,
+        canConnectExisting: existingConnectionAdmission.allowed,
+        existingConnectionAdmission,
+        canAdd: canManageOrganization(role) && multipleInstallationsApproved,
+        reviewAssignmentOrganizations,
+        installations: installations.map(installation => ({
+          ...installation,
+          reviewAssignments:
+            (installation.githubInstallationId
+              ? reviewAssignmentsByInstallation.get(installation.githubInstallationId)
+              : undefined) ?? [],
+        })),
       };
     }),
 

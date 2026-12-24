@@ -77,7 +77,7 @@ runs:
               (
                 flock -x 9
                 if [ ! -f /run/kwf-warm/pnpm-store/.ready ]; then
-                  find /run/kwf-warm/pnpm-store -mindepth 1 -maxdepth 1 ! -name '.seed.lock' -exec rm -rf -- {} +
+                  find /run/kwf-warm/pnpm-store/ -mindepth 1 -maxdepth 1 ! -name '.seed.lock' -exec rm -rf -- {} +
                   if [ -d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" ]; then
                     cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." /run/kwf-warm/pnpm-store/
                   fi
@@ -91,7 +91,7 @@ runs:
         if [ "$USE_WARM_STORE" = "true" ]; then
           {
             echo "pnpm_config_store_dir=/run/kwf-warm/pnpm-store"
-            echo "pnpm_config_package_import_method=copy"
+            echo "pnpm_config_package_import_method=auto"
             echo "pnpm_config_side_effects_cache=false"
             echo "pnpm_config_fetch_retries=4"
             echo "pnpm_config_fetch_timeout=90000"

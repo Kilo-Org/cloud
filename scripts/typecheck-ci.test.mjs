@@ -2379,7 +2379,14 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
   assert.deepEqual(job.strategy, {
     'fail-fast': false,
     matrix: {
-      suite: ['identity-store-1', 'identity-store-2', 'migration-gate', 'issuance-receipts'],
+      suite: [
+        'identity-store-1',
+        'identity-store-2',
+        'identity-store-3',
+        'identity-store-4',
+        'migration-gate',
+        'issuance-receipts',
+      ],
     },
   });
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
@@ -2416,9 +2423,12 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     'the service publishes the admin URL port on loopback only'
   );
   const run = job.steps.find(step => step.name === 'Run UTS identity-store tests');
-  assert.equal(run.run, 'pnpm --filter cloudflare-uts run test:postgres --shard="$SHARD/2"');
-  assert.equal(run.if, "matrix.suite == 'identity-store-1' || matrix.suite == 'identity-store-2'");
-  assert.equal(run.env.SHARD, "${{ matrix.suite == 'identity-store-1' && '1' || '2' }}");
+  assert.equal(run.if, "startsWith(matrix.suite, 'identity-store-')");
+  assert.equal(run.env.SUITE, '${{ matrix.suite }}');
+  assert.match(
+    run.run,
+    /SHARD="\$\{SUITE#identity-store-\}"\s+pnpm --filter cloudflare-uts run test:postgres --shard="\$SHARD\/4"/
+  );
   const migrationGate = job.steps.find(
     step => step.name === 'Exercise the UTS migration gate over local TLS'
   );

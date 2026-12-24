@@ -53,7 +53,7 @@ export const AuditEventRowSchema = z.strictObject({
  * in the `CASE` branch where no eligible row came back, so an idle alarm costs one round trip
  * instead of two. The anchor keeps one row (with null event columns) when nothing is eligible.
  * `RELAY_READ` below is this exact statement with `$1`/`$2` placeholders, so the plan tests
- * (`test/db/audit-maintenance.test.ts`, `test/db/privileges.test.ts`) exercise the SQL
+ * (`test/db/audit-maintenance.test.ts`, `test/db/privileges-roles.test.ts`) exercise the SQL
  * production executes, not a copy of it.
  */
 function relayReadWithWaiting(shard: number | SQL, limit: number | SQL) {

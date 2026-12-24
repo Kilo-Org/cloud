@@ -22,8 +22,19 @@ const DaysInput = z.object({
   days: z.number().int().min(1).max(365).default(30),
 });
 
+function isPostgresSupportedOffset(value: string): boolean {
+  const match = /([+-])(\d{2}):?(\d{2})?$/.exec(value);
+  if (!match) return true;
+  const hours = Number(match[2]);
+  const minutes = Number(match[3] ?? '0');
+  return hours < 15 || (hours === 15 && minutes <= 59);
+}
+
 const BotRequestsCursorSchema = z.object({
-  createdAt: z.string().datetime({ offset: true }),
+  createdAt: z
+    .string()
+    .datetime({ offset: true })
+    .refine(isPostgresSupportedOffset, 'Cursor timestamp offset must be within ±15:59'),
   id: z.string().uuid(),
 });
 

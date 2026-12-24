@@ -199,6 +199,16 @@ describe('adminBotRequestsRouter.getById', () => {
         } as never,
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.admin.botRequests.list({
+        limit: 10,
+        cursor: {
+          createdAt: '2026-12-01T12:00:00+16:00',
+          id: '00000000-0000-4000-8000-000000000001',
+        } as never,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it('counts first-time users in the window and excludes users with prior history', async () => {

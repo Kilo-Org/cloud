@@ -421,7 +421,6 @@ function RequestsPagination({
           >
             <ChevronLeft className="h-4 w-4" />
           </Button>
-          <span className="text-muted-foreground mx-2 text-sm">Page {page}</span>
           <Button
             variant="outline"
             size="icon"

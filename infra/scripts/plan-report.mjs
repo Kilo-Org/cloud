@@ -102,7 +102,8 @@ function printFailure({ root, stage, address, error }) {
 }
 
 function failureFrom(root, stage, result) {
-  const text = `${readLog(result.stdoutPath)}\n${readLog(result.stderrPath)}`;
+  // Errors go to stderr. Warnings go to stdout and can name a different, healthy resource.
+  const text = readLog(result.stderrPath);
   printFailure({ root, stage, ...classifyFailure(stage, text, collectHclKeys(root)) });
 }
 

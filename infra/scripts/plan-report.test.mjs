@@ -16,6 +16,7 @@ cmd="\${1:-}"
 shift || true
 has_arg() { local want="$1"; shift; for arg in "$@"; do [ "$arg" = "$want" ] && return 0; done; return 1; }
 has_arg -no-color "$@" || exit 97
+is_saved_plan() { [ "\${1##*/}" = tfplan ] && cmp -s "$1" "$FAKE_PLAN_JSON"; }
 case "$cmd" in
   init)
     echo "init stdout \${FAKE_CANARY:-canary}"
@@ -29,7 +30,7 @@ case "$cmd" in
         -out=*) out="\${arg#-out=}" ;;
       esac
     done
-    echo "plan stdout \${FAKE_CANARY:-canary}"
+    printf '%s\\n' "\${FAKE_PLAN_STDOUT:-plan stdout \${FAKE_CANARY:-canary}}"
     if [ -n "\${FAKE_PLAN_STDERR:-}" ]; then printf '%s\\n' "$FAKE_PLAN_STDERR" >&2; else echo "plan stderr \${FAKE_CANARY:-canary}" >&2; fi
     has_arg -detailed-exitcode "$@" || exit 97
     code="\${FAKE_PLAN_EXIT:-0}"
@@ -41,7 +42,7 @@ case "$cmd" in
     exit "$code"
     ;;
   show)
-    cmp -s "\${!#}" "$FAKE_PLAN_JSON" || exit 97
+    is_saved_plan "\${!#}" || exit 97
     code="\${FAKE_SHOW_EXIT:-0}"
     if [ "$code" != "0" ]; then
       if [ -n "\${FAKE_SHOW_STDERR:-}" ]; then printf '%s\\n' "$FAKE_SHOW_STDERR" >&2; else echo "show error \${FAKE_CANARY:-canary}" >&2; fi
@@ -53,7 +54,7 @@ case "$cmd" in
     ;;
   apply)
     # Only the saved plan that the guards checked can be applied.
-    cmp -s "\${!#}" "$FAKE_PLAN_JSON" || exit 97
+    is_saved_plan "\${!#}" || exit 97
     echo "apply stdout \${FAKE_CANARY:-canary}"
     if [ -n "\${FAKE_APPLY_STDERR:-}" ]; then printf '%s\\n' "$FAKE_APPLY_STDERR" >&2; else echo "apply stderr \${FAKE_CANARY:-canary}" >&2; fi
     exit "\${FAKE_APPLY_EXIT:-0}"
@@ -463,6 +464,22 @@ test('provider permission errors name the status and permission only', () => {
     } finally {
       cleanup(fixture);
     }
+  }
+});
+
+test('a warning on stdout never replaces the failing resource', () => {
+  const fixture = setup();
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root], {
+      FAKE_PLAN_EXIT: '1',
+      FAKE_PLAN_STDOUT: 'Warning: deprecated\n\n  with cloudflare_zone.healthy,\n',
+      FAKE_PLAN_STDERR: 'Error: HTTP 403\n\n  with cloudflare_queue.broken,\n',
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /^resource: cloudflare_queue\.broken$/m);
+    assert.equal(result.stdout.includes('healthy'), false);
+  } finally {
+    cleanup(fixture);
   }
 });
 

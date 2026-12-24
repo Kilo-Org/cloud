@@ -13,7 +13,9 @@ export default function OrganizationsLoading() {
           Loading organizations…
         </span>
 
-        <OrganizationsPageHeader action={<Skeleton className="h-11 w-40 max-w-full sm:h-9" />} />
+        <OrganizationsPageHeader
+          action={<Skeleton className="h-11 w-40 max-w-full sm:h-9 sm:pointer-coarse:h-11" />}
+        />
 
         <div
           className="bg-surface-raised border-border min-w-0 overflow-hidden rounded-xl border"

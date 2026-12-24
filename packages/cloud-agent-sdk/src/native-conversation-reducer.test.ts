@@ -148,15 +148,30 @@ test('drops content parts past the limit without reporting a gap', () => {
     expect(applyNativeEvent([full], event)).toEqual([full]);
 });
 
-test('keeps the newest messages when the transcript exceeds its budget', () => {
+test('stops growing one message at its content limit across parts', () => {
+  let messages = startAnswer([], 1);
+  const delta = 'x'.repeat(2 * 1024 * 1024);
+  for (let ordinal = 0; ordinal < 10; ordinal += 1)
+    messages = applyNativeEvent(
+      messages,
+      frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal, delta }, ordinal + 2)
+    );
+  const held = (messages[0]?.message.content ?? []).reduce(
+    (total, part) => total + (part.text?.length ?? 0),
+    0
+  );
+  expect(held).toBeLessThanOrEqual(16 * 1024 * 1024);
+  expect(held).toBeGreaterThan(15 * 1024 * 1024);
+});
+
+test('keeps the newest messages when live events exceed the transcript budget', () => {
   // One shared string: the budget counts it per message.
   const text = 'x'.repeat(20 * 1024 * 1024);
-  const held = Array.from({ length: 4 }, (_, index) => ({
-    seq: index,
-    message: { id: `msg_${index}`, type: 'user' as const, text, time: { created: 1 } },
-  }));
+  let held: NativeSnapshotMessage[] = [];
+  for (let seq = 1; seq <= 4; seq += 1)
+    held = applyNativeEvent(held, frame('session.synthetic', { text }, seq));
   const messages = applyNativeEvent(held, frame('session.synthetic', { text: 'newest' }, 9));
-  expect(messages.map(item => item.seq)).toEqual([1, 2, 3, 9]);
+  expect(messages.map(item => item.seq)).toEqual([2, 3, 4, 9]);
 });
 
 test('every delta entry equals the validated reference over a randomized text, reasoning and tool sequence', () => {

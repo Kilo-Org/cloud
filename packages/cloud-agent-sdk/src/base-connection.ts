@@ -105,7 +105,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
   let destroyed = false;
   let reconnectTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let authRefreshAttempted = false;
-  // Auth closes since a socket last stayed up. An inbound event resets
+  // Auth closes of established sockets since one last stayed up. An inbound event resets
   // `authRefreshAttempted`, so a peer that sends one event before every auth close is
   // bounded only by this count.
   let authCloseStreak = 0;
@@ -590,13 +590,15 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
       const isAuthFailure = config.isAuthFailure?.(event) ?? false;
 
       if (isAuthFailure && !authRefreshAttempted && config.refreshAuth) {
-        if (establishedAt !== null && Date.now() - establishedAt >= AUTH_CLOSE_STABLE_MS) {
-          authCloseStreak = 0;
+        // A socket that received nothing is already bounded by `authRefreshAttempted` and the
+        // retry budget, so only an established one counts towards the streak.
+        if (establishedAt !== null) {
+          if (Date.now() - establishedAt >= AUTH_CLOSE_STABLE_MS) authCloseStreak = 0;
+          authCloseStreak += 1;
         }
-        authCloseStreak += 1;
         notifyReplacingConnection();
         if (!isConnectionReplacementAllowed(expectedGeneration)) return;
-        if (authCloseStreak > 1) {
+        if (establishedAt !== null && authCloseStreak > 1) {
           config.onUnexpectedDisconnect?.();
           scheduleReconnect(authCloseStreak - 2, expectedGeneration);
           return;

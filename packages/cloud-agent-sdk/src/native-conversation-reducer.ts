@@ -290,15 +290,20 @@ function valueLength(value: unknown): number {
   return length;
 }
 
-// Stored messages are immutable, so each one is measured once.
-const messageLengths = new WeakMap<NativeSnapshotMessage['message'], number>();
-function messageLength(message: NativeSnapshotMessage['message']): number {
-  let length = messageLengths.get(message);
-  if (length === undefined) {
-    length = valueLength(message);
-    messageLengths.set(message, length);
-  }
-  return length;
+type StoredMessage = NativeSnapshotMessage['message'];
+
+/**
+ * Characters live frames added to each message. A frame adjusts the count by what it replaced,
+ * so stored parts it does not touch are never read. A snapshot message starts without a count.
+ */
+const liveLengths = new WeakMap<StoredMessage, number>();
+
+/** Carries the count to a message whose fields, but not its content parts, were replaced. */
+function carryLiveLength(previous: StoredMessage, next: StoredMessage): StoredMessage {
+  const growth =
+    valueLength({ ...next, content: undefined }) - valueLength({ ...previous, content: undefined });
+  liveLengths.set(next, Math.max(0, (liveLengths.get(previous) ?? 0) + growth));
+  return next;
 }
 
 /** Appends one entry, dropping the oldest entries that no longer fit the transcript budget. */
@@ -306,12 +311,13 @@ function appendEntry(
   messages: NativeSnapshotMessage[],
   entry: NativeSnapshotMessage
 ): NativeSnapshotMessage[] {
-  let total = messageLength(entry.message);
+  let total = valueLength(entry.message);
+  liveLengths.set(entry.message, total);
   let start = messages.length;
   while (start > 0) {
     const previous = messages[start - 1];
     if (!previous) break;
-    total += messageLength(previous.message);
+    total += liveLengths.get(previous.message) ?? 0;
     if (total > NATIVE_TRANSCRIPT_MAX_LENGTH) break;
     start--;
   }
@@ -319,19 +325,10 @@ function appendEntry(
 }
 
 /** Appends live text up to what the part and its message may still hold. */
-function appendPartText(
-  content: NonNullable<NativeSnapshotMessage['message']['content']>,
-  previous: string,
-  delta: string
-): string {
-  let held = 0;
-  for (const part of content) {
-    held += part.text?.length ?? 0;
-    if (typeof part.state?.input === 'string') held += part.state.input.length;
-  }
+function appendPartText(message: StoredMessage, previous: string, delta: string): string {
   const room = Math.min(
     NATIVE_PART_TEXT_MAX_LENGTH - previous.length,
-    NATIVE_MESSAGE_CONTENT_MAX_LENGTH - held
+    NATIVE_MESSAGE_CONTENT_MAX_LENGTH - (liveLengths.get(message) ?? 0)
   );
   if (room >= delta.length) return previous + delta;
   return room <= 0 ? previous : previous + delta.slice(0, room);
@@ -391,7 +388,9 @@ export function projectNativeEvent(
     if (messages.some(entry => entry.message.id === message.id))
       return {
         messages: messages.map(entry =>
-          entry.message.id === message.id ? { ...entry, message } : entry
+          entry.message.id === message.id
+            ? { ...entry, message: carryLiveLength(entry.message, message) }
+            : entry
         ),
         changed: undefined,
       };
@@ -413,10 +412,10 @@ export function projectNativeEvent(
         ...messages.filter(item => item !== current),
         {
           ...current,
-          message: {
+          message: carryLiveLength(current.message, {
             ...current.message,
             time: { ...current.message.time, created: requireCreated(created) },
-          },
+          }),
         },
       ],
       changed: undefined,
@@ -496,13 +495,16 @@ export function projectNativeEvent(
           ? item
           : {
               ...item,
-              message: messageSchema.parse({
-                ...item.message,
-                status: shell.status,
-                exit: shell.exit,
-                output: data.output,
-                time: { ...item.message.time, completed: created },
-              }),
+              message: carryLiveLength(
+                item.message,
+                messageSchema.parse({
+                  ...item.message,
+                  status: shell.status,
+                  exit: shell.exit,
+                  output: data.output,
+                  time: { ...item.message.time, completed: created },
+                })
+              ),
             }
       ),
       changed: undefined,
@@ -522,7 +524,10 @@ export function projectNativeEvent(
     }
     const settled = messages.map((item, index) =>
       index === currentAssistant && item.message.retry
-        ? { ...item, message: { ...item.message, retry: undefined } }
+        ? {
+            ...item,
+            message: carryLiveLength(item.message, { ...item.message, retry: undefined }),
+          }
         : item
     );
     if (event.type === 'session.execution.interrupted' && event.data.reason === 'shutdown')
@@ -606,7 +611,9 @@ export function projectNativeEvent(
     if (current?.message.status !== 'running') return append(value);
     return {
       messages: messages.map(item =>
-        item !== current ? item : { ...item, message: messageSchema.parse(value) }
+        item !== current
+          ? item
+          : { ...item, message: carryLiveLength(item.message, messageSchema.parse(value)) }
       ),
       changed: undefined,
     };
@@ -629,13 +636,16 @@ export function projectNativeEvent(
       index === priorAssistant
         ? {
             ...item,
-            message: validateMessageWithoutContent(
-              {
-                ...item.message,
-                retry: undefined,
-                time: { ...item.message.time, completed: created },
-              },
-              item.message.content
+            message: carryLiveLength(
+              item.message,
+              validateMessageWithoutContent(
+                {
+                  ...item.message,
+                  retry: undefined,
+                  time: { ...item.message.time, completed: created },
+                },
+                item.message.content
+              )
             ),
           }
         : item
@@ -669,6 +679,8 @@ export function projectNativeEvent(
       return item;
     let contentToKeep = message.content;
     let contentReplacement: NativeSnapshotMessage['message']['content'];
+    // The one part a content-only frame replaces or adds.
+    let touched = -1;
     let next: Record<string, unknown> = { ...message };
     if (event.type === 'session.step.started') {
       const { data } = event;
@@ -766,6 +778,7 @@ export function projectNativeEvent(
               : {}),
           });
         }
+        touched = index;
         const previous = content[index];
         if (!previous) return item;
         if (event.type === 'session.text.delta' || event.type === 'session.reasoning.delta') {
@@ -773,7 +786,7 @@ export function projectNativeEvent(
           // to its text, so re-validating the accumulated part would cost what it grew to.
           content[index] = {
             ...previous,
-            text: appendPartText(content, previous.text ?? '', event.data.delta),
+            text: appendPartText(message, previous.text ?? '', event.data.delta),
           };
         } else if (
           event.type === 'session.text.started' ||
@@ -833,6 +846,7 @@ export function projectNativeEvent(
             state: { status: 'streaming', input: '' },
           });
         }
+        touched = index;
         const previous = content[index];
         if (!previous?.state) return { ...item, incomplete: true };
         const part = { ...previous };
@@ -841,7 +855,7 @@ export function projectNativeEvent(
         if (event.type === 'session.tool.input.delta' && state.status === 'streaming')
           part.state = {
             ...state,
-            input: appendPartText(content, z.string().parse(state.input), event.data.delta),
+            input: appendPartText(message, z.string().parse(state.input), event.data.delta),
           };
         else if (event.type === 'session.tool.input.ended' && state.status === 'streaming')
           part.state = { ...state, input: event.data.text };
@@ -897,6 +911,13 @@ export function projectNativeEvent(
           // parts and top-level fields were validated when they entered the projection.
           { ...message, content: contentReplacement }
         : validateMessageWithoutContent(next, contentToKeep);
+    if (contentReplacement !== undefined) {
+      const growth =
+        valueLength(contentReplacement[touched]) - valueLength(message.content?.[touched]);
+      liveLengths.set(validated, Math.max(0, (liveLengths.get(message) ?? 0) + growth));
+    } else if (event.type === 'session.message.content.updated') {
+      liveLengths.set(validated, valueLength(validated));
+    } else carryLiveLength(message, validated);
     const updated: NativeSnapshotMessage = {
       ...item,
       message: validated,

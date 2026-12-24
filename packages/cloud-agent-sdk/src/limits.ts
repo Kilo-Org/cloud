@@ -66,8 +66,9 @@ export const NATIVE_SNAPSHOT_ASSET_MAX_COUNT = 1024;
 export const NATIVE_SNAPSHOT_ASSET_MAX_BYTES = 64 * 1024 * 1024;
 
 /**
- * Bounds on what live frames may accumulate, in characters: one content part, the parts of one
- * message, and the whole transcript, which drops its oldest messages first.
+ * Bounds on what live frames may accumulate, in characters: one content part, one message, and
+ * the whole transcript, which drops its oldest messages first. The last two count what live
+ * frames added, not what a snapshot loaded.
  */
 export const NATIVE_PART_TEXT_MAX_LENGTH = 2 * 1024 * 1024;
 export const NATIVE_MESSAGE_CONTENT_MAX_LENGTH = 16 * 1024 * 1024;

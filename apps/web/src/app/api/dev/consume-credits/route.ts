@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { eq, sql } from 'drizzle-orm';
 import { mirrorInsertedUsage } from '@kilocode/db/microdollar-usage-v2';
 import { kilocode_users, microdollar_usage } from '@kilocode/db/schema';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { authorizeDevFixture, readDevCreditAmount } from '../auth';
@@ -31,6 +32,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       const [usage] = await tx
         .insert(microdollar_usage)
         .values({
+          id: createUsageId(),
           kilo_user_id: user.id,
           cost,
           provider: 'dev-tools',

@@ -182,14 +182,26 @@ export async function autoStartForwards(
  * listener active until we close it.
  */
 export async function handleForwardError(nativeSessionId: string): Promise<void> {
-  const found = [...sessions.entries()].find(
-    ([, item]) => item.nativeSessionId === nativeSessionId
-  );
-  if (found === undefined) {
+  const stops: Promise<void>[] = [];
+  let found = false;
+  for (const [sessionId, entry] of sessions) {
+    if (entry.nativeSessionId === nativeSessionId) {
+      found = true;
+      collectForwardErrorStops(sessionId, entry, stops);
+    }
+  }
+  if (!found) {
     return;
   }
-  const [sessionId, entry] = found;
-  const stops: Promise<void>[] = [];
+  publish();
+  await Promise.all(stops);
+}
+
+function collectForwardErrorStops(
+  sessionId: string,
+  entry: SessionForwards,
+  stops: Promise<void>[]
+): void {
   for (const [forwardId, status] of entry.statuses) {
     if (status.kind === 'listening' || status.kind === 'starting') {
       entry.statuses.set(forwardId, { kind: 'failed', code: 'Forwarding' });
@@ -200,8 +212,6 @@ export async function handleForwardError(nativeSessionId: string): Promise<void>
       }
     }
   }
-  publish();
-  await Promise.all(stops);
 }
 
 /** A listener that survived a JavaScript reload, already paired with its row. */

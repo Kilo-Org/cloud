@@ -94,6 +94,20 @@ it('stops started and adopted listeners when handling a forward error', async ()
   expect(forwardsSnapshot().get('b')?.get('other')?.kind).toBe('listening');
 });
 
+it('stops listeners for every session sharing a failed native connection', async () => {
+  const firstStop = vi.fn().mockResolvedValue(undefined);
+  native.startLocalForward.mockResolvedValueOnce({ port: 8080, stop: firstStop });
+  await startForward('a', 'native-a', makeForward('row'));
+  adoptForwards('b', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-b', port: 8081 }]);
+
+  await handleForwardError('native-a');
+
+  expect(firstStop).toHaveBeenCalledOnce();
+  expect(native.stopForwardById).toHaveBeenCalledWith('listener-b');
+  expect(forwardsSnapshot().get('a')?.get('row')?.kind).toBe('failed');
+  expect(forwardsSnapshot().get('b')?.get('row')?.kind).toBe('failed');
+});
+
 it('keeps stopping the remaining listeners when one stop rejects', async () => {
   const failingStop = vi.fn().mockRejectedValue(new Error('gone'));
   const healthyStop = vi.fn().mockResolvedValue(undefined);

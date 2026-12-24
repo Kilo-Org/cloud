@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one approval flow: request resolution, failure handling, and replaced-ask settling belong together for every glanceable surface. */
 import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 

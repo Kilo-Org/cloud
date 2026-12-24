@@ -13,9 +13,7 @@ import { AppState } from 'react-native';
 import { z } from 'zod';
 
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
-
-// Device-local, not account metadata. The only stored values are enabled/disabled.
-const STORAGE_KEY = 'app-unlock-enabled';
+import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 /**
  * How long the app may stay in the background before the lock engages.
@@ -192,7 +190,8 @@ export function AppUnlockProvider({
       if (nextEnabled !== undefined) {
         publish({ phase: 'saving' });
         try {
-          await SecureStore.setItemAsync(STORAGE_KEY, nextEnabled ? 'enabled' : 'disabled');
+          const preference = nextEnabled ? 'enabled' : 'disabled';
+          await SecureStore.setItemAsync(APP_UNLOCK_ENABLED_KEY, preference);
           publish({
             enabled: nextEnabled,
             // Saving is not authentication: preserve a newer gate unless now disabled.
@@ -216,7 +215,7 @@ export function AppUnlockProvider({
     // An unreadable or invalid preference fails open to the documented no-key
     // default instead of gating the app behind a Retry tap. This does not
     // weaken authentication: the key holds only enabled/disabled and is
-    // device-local, not account metadata (see STORAGE_KEY); old installations
+    // device-local, not account metadata (see APP_UNLOCK_ENABLED_KEY); old installations
     // without the key are documented disabled; and the session, token owner,
     // refresh, and 401 sign-out paths never consult it — only this
     // convenience device lock defaults to its documented off state when
@@ -230,7 +229,7 @@ export function AppUnlockProvider({
     try {
       // Bounded retries cover the transient post-reboot keychain window; only
       // the final rejection reaches the fail-open below.
-      const raw = await readStoredValueWithRetry(STORAGE_KEY);
+      const raw = await readStoredValueWithRetry(APP_UNLOCK_ENABLED_KEY);
       if (!mounted.current) {
         return;
       }
@@ -266,7 +265,7 @@ export function AppUnlockProvider({
   // start exactly like a healthy read would.
   const reReadAfterFailure = useCallback(async () => {
     try {
-      const raw = await readStoredValueWithRetry(STORAGE_KEY);
+      const raw = await readStoredValueWithRetry(APP_UNLOCK_ENABLED_KEY);
       // Any answer (disabled, absent, or invalid) settles the fail-open; only
       // a rejection keeps the re-read armed for the next foreground. A busy
       // phase (a save in flight) skips the publish, which drops it when

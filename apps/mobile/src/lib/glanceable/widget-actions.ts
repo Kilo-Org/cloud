@@ -12,7 +12,11 @@ import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
 import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
 import { ackSessionAttention } from '@/lib/session-attention';
-import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import {
+  ACTIVE_USER_ID_KEY,
+  APP_UNLOCK_ENABLED_KEY,
+  ORGANIZATION_STORAGE_KEY,
+} from '@/lib/storage-keys';
 import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 import { trpcClient } from '@/lib/trpc';
 import { parseTimestamp } from '@/lib/utils';
@@ -53,8 +57,16 @@ import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
  * place. The caller opens the app.
  * `stale` = the request the widget displayed is no longer pending; nothing is
  * answered and the caller shows the current state instead.
+ * `locked` = Biometric App Lock is enabled, so the approval must authenticate
+ * in the app; nothing is answered here and the caller opens the app.
  */
-type WidgetApproveResultKind = 'approved' | 'none' | 'no-permission' | 'stale' | 'failed';
+type WidgetApproveResultKind =
+  | 'approved'
+  | 'none'
+  | 'no-permission'
+  | 'stale'
+  | 'locked'
+  | 'failed';
 
 /** Bounds the tray reads one press makes while it looks for the displayed request. */
 const MAX_APPROVAL_CANDIDATES = 3;
@@ -384,6 +396,13 @@ export async function runWidgetApprove(
   // after the action, so a blank that lands while it runs wins the surface.
   const blankEpochAtStart = getTerminalBlankEpoch();
   try {
+    // Biometric App Lock runs outside the mounted tree on the widget's headless
+    // path, so approve must refuse in place and hand the press to the app. A
+    // failed preference read fails closed rather than approving blind.
+    const appUnlock = await readStoredValueReported(APP_UNLOCK_ENABLED_KEY);
+    if (appUnlock === 'enabled') {
+      return { kind: 'locked' };
+    }
     // The scope read is a storage call, so it belongs inside the container: a
     // rejection must settle the widget on its failure line instead of leaving
     // the progress line up with nothing driving it.

@@ -756,8 +756,9 @@ function contentAuthority(rest: string): string {
  * local file:// URIs, and third-party content:// URIs outside app-private
  * storage. Traversal segments and malformed encodings are refused outright.
  */
-function isAllowedShareSourcePath(source: string): boolean {
-  if (source === '') {
+function isAllowedShareSourcePath(source: unknown): boolean {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- native share-intent file entries can omit path or carry a non-string value
+  if (typeof source !== 'string' || source === '') {
     return false;
   }
   if (hasControlOrBackslash(source)) {

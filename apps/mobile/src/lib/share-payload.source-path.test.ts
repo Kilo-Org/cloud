@@ -206,6 +206,33 @@ describe('normalizeShareIntent share source path validation', () => {
     expect(expoFileSystemMock.copied).toEqual([]);
   });
 
+  it('records malformed file entries as failed without dropping valid text and files', async () => {
+    const malformed = [
+      { fileName: 'missing.txt' },
+      { fileName: 'number.txt', path: 42 },
+      { fileName: 'null.txt', path: null },
+      { fileName: 'object.txt', path: {} },
+    ] as unknown as ReturnType<typeof sharedFile>[];
+    const copyToCache = async ({ fileName }: { fileName: string }) => {
+      await Promise.resolve();
+      return `file:///cache/${fileName}`;
+    };
+
+    const payload = await normalizeShareIntent(
+      share([...malformed, sharedFile('ok.jpg', `${SHARED_CONTAINER}/share/photo.jpg`)], 'keep'),
+      copyToCache
+    );
+
+    expect(payload.text).toBe('keep');
+    expect(payload.files.map(file => file.name)).toEqual(['ok.jpg']);
+    expect(payload.failedFiles).toEqual(['missing.txt', 'number.txt', 'null.txt', 'object.txt']);
+    expect(expoFileSystemMock.probed).toEqual([
+      `${SHARED_CONTAINER}/share/photo.jpg`,
+      'file:///cache/ok.jpg',
+    ]);
+    expect(expoFileSystemMock.copied).toEqual([]);
+  });
+
   it('derives the container, the /private alias, and Android package aliases from Paths', async () => {
     expoFileSystemMock.Paths.document = {
       uri: 'file:///private/var/mobile/Containers/Data/Application/APP/Documents',

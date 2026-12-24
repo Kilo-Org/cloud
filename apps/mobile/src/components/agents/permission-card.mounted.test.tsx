@@ -282,7 +282,7 @@ describe('PermissionCard mounted', () => {
     expect(lines).not.toContain(isolated('bash *'));
   });
 
-  it('ignores a persistent retry response when persistent approval is unavailable', async () => {
+  it('offers the decision controls when a persistent retry response is unavailable', async () => {
     const onRespond = vi.fn<(response: 'once' | 'always' | 'reject') => void>();
     const renderer = await renderCard({
       metadata: { sandboxEscalation: true },
@@ -295,15 +295,22 @@ describe('PermissionCard mounted', () => {
       },
     });
 
-    const [retry] = findByAccessibilityLabel(renderer.root, 'Retry always allow');
-    if (!retry) {
-      throw new Error('missing retry control: Retry always allow');
+    expect(findByAccessibilityLabel(renderer.root, 'Retry always allow')).toHaveLength(0);
+    expect(findByAccessibilityLabel(renderer.root, 'Always allow')).toHaveLength(0);
+    const [deny] = findByAccessibilityLabel(renderer.root, 'Deny permission');
+    const [allowOnce] = findByAccessibilityLabel(renderer.root, 'Allow once');
+    if (!deny || !allowOnce) {
+      throw new Error('missing decision controls');
     }
     act(() => {
-      (retry.props.onPress as () => void)();
+      (deny.props.onPress as () => void)();
     });
-
-    expect(onRespond).not.toHaveBeenCalled();
+    expect(onRespond).toHaveBeenCalledExactlyOnceWith('reject');
+    act(() => {
+      (allowOnce.props.onPress as () => void)();
+    });
+    expect(onRespond).toHaveBeenCalledTimes(2);
+    expect(onRespond).toHaveBeenLastCalledWith('once');
   });
 
   it('keeps Always allow when metadata is undefined', async () => {

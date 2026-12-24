@@ -123,10 +123,17 @@ export function PermissionCard({
   const isInert = presentation.state === 'non-retryable';
 
   // The retry CTA re-sends the decision that failed, so its label names that
-  // decision from the catalog. Without a recorded decision there is no retry
-  // CTA and no label.
-  const retryPermissionResponse = presentation.retryPermissionResponse;
+  // decision from the catalog. A recorded persistent decision cannot be
+  // re-sent when persistent approval is not offered, so drop it and let the
+  // card fall back to the explicit Deny / Allow controls instead of showing a
+  // retry CTA that cannot run.
+  const recordedRetryResponse = presentation.retryPermissionResponse;
+  const retryPermissionResponse =
+    recordedRetryResponse === 'always' && !allowAlways ? null : recordedRetryResponse;
   const retryLabel = retryPermissionResponse ? retryLabelFor(retryPermissionResponse) : null;
+  const hasRetryCta =
+    presentation.hasRetryCta && retryPermissionResponse !== null && retryLabel !== null;
+  const hasPrimaryCta = presentation.hasPrimaryCta || (presentation.hasRetryCta && !hasRetryCta);
 
   function retryLabelFor(response: PermissionResponse): string {
     if (response === 'reject') {
@@ -221,9 +228,9 @@ export function PermissionCard({
         </View>
       </ScrollView>
 
-      {presentation.hasPrimaryCta || presentation.hasRetryCta ? (
+      {hasPrimaryCta || hasRetryCta ? (
         <View className="flex-row gap-2 border-t-[0.5px] border-hair-soft pt-3">
-          {presentation.hasPrimaryCta ? (
+          {hasPrimaryCta ? (
             <>
               <Button
                 variant="outline"
@@ -285,7 +292,7 @@ export function PermissionCard({
               ) : null}
             </>
           ) : null}
-          {presentation.hasRetryCta && retryPermissionResponse && retryLabel ? (
+          {hasRetryCta ? (
             <Button
               size="sm"
               className={cn(STATE_ACTION_CLASS, 'flex-1')}

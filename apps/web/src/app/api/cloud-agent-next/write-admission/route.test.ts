@@ -130,7 +130,6 @@ test('refuses a session signed through another organization than the one it pays
     amr: ['sso'],
     ssoOrganizationId: 'org_other',
   });
-  expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
 });
 
 test('refuses a personal token without SSO on an SSO-required organization session', async () => {
@@ -168,7 +167,67 @@ test('keeps a policy read failure retryable', async () => {
   admits.mockRejectedValueOnce(new Error('database unavailable'));
 
   expect((await post()).status).toBe(503);
-  expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+});
+
+test('prefers an SSO refusal over concurrent entitlement and balance failures', async () => {
+  admits.mockResolvedValueOnce(false);
+  jest
+    .mocked(requireActiveSubscriptionOrTrial)
+    .mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+  jest.mocked(getBalanceAndOrgSettings).mockRejectedValueOnce(new Error('balance unavailable'));
+
+  expect((await post()).status).toBe(403);
+});
+
+test('pushes the expected organization scope into the session access query', async () => {
+  expect((await post()).status).toBe(204);
+  expect(queryAccessibleCloudAgentSession).toHaveBeenCalledWith(expect.anything(), {
+    kiloUserId: 'fixture-user',
+    cloudAgentSessionId: SESSION,
+    expectedOrganizationId: ORG,
+  });
+});
+
+test('pushes a personal session scope into the session access query', async () => {
+  jest.mocked(queryAccessibleCloudAgentSession).mockResolvedValueOnce({
+    kiloSessionId: ORG,
+    organizationId: null,
+  });
+
+  expect((await post(null)).status).toBe(204);
+  expect(queryAccessibleCloudAgentSession).toHaveBeenCalledWith(expect.anything(), {
+    kiloUserId: 'fixture-user',
+    cloudAgentSessionId: SESSION,
+    expectedOrganizationId: null,
+  });
+});
+
+test('runs SSO, entitlement, and balance checks concurrently', async () => {
+  let started = 0;
+  let release = () => {};
+  const allStarted = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const waitForAll = async () => {
+    started += 1;
+    if (started === 3) release();
+    await allStarted;
+  };
+  admits.mockImplementation(async () => {
+    await waitForAll();
+    return true;
+  });
+  jest.mocked(requireActiveSubscriptionOrTrial).mockImplementation(async () => {
+    await waitForAll();
+    return { isReadOnly: false, daysRemaining: 30 };
+  });
+  jest.mocked(getBalanceAndOrgSettings).mockImplementation(async () => {
+    await waitForAll();
+    return { balance: 2, payer };
+  });
+
+  expect((await post()).status).toBe(204);
+  expect(started).toBe(3);
 });
 
 test('enforces organization entitlement even when no new turn is billed', async () => {

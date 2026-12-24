@@ -1,6 +1,6 @@
 'use client';
 
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -102,12 +102,16 @@ function formatSignedCreditAmount(amount_mUsd: number): string {
   return amount_mUsd < 0 ? `-${amount}` : `+${amount}`;
 }
 
+type DeductionCursor = { createdAt: string; id: string };
+
 function CreditsPageContent() {
   const router = useRouter();
   const trpc = useTRPC();
   const searchParams = useSearchParams();
   const [historyCursor, setHistoryCursor] = useState(0);
+  const [deductionCursorStack, setDeductionCursorStack] = useState<DeductionCursor[]>([]);
   const [paymentPendingDismissed, setPaymentPendingDismissed] = useState(false);
+  const deductionCursor = deductionCursorStack[deductionCursorStack.length - 1];
 
   const transactionIdParam = searchParams.get(TOPUP_TRANSACTION_QUERY_STRING_KEY);
   const transactionIdIsValid = z.uuid().safeParse(transactionIdParam).success;
@@ -117,14 +121,16 @@ function CreditsPageContent() {
   const {
     data: creditData,
     isLoading,
+    isFetching: isCreditDataFetching,
     error,
     refetch,
   } = useQuery(
     trpc.user.getCreditBlocks.queryOptions(
-      {},
+      deductionCursor ? { deductionsCursor: deductionCursor } : {},
       {
         refetchInterval: shouldPollPendingPayment ? 5000 : false,
         refetchOnMount: true,
+        placeholderData: keepPreviousData,
       }
     )
   );
@@ -163,6 +169,16 @@ function CreditsPageContent() {
     refetch: refetchPaidCreditPolicy,
   } = useQuery(trpc.user.getPaidCreditPolicy.queryOptions());
   const receiptMutation = useMutation(trpc.user.getCreditPurchaseReceipt.mutationOptions());
+
+  const goToPreviousDeductionsPage = () => {
+    setDeductionCursorStack(stack => stack.slice(0, -1));
+  };
+
+  const goToNextDeductionsPage = () => {
+    const nextCursor = creditData?.deductionsNextCursor;
+    if (!nextCursor) return;
+    setDeductionCursorStack(stack => [...stack, nextCursor]);
+  };
 
   useEffect(() => {
     if (error instanceof TRPCClientError && error.data?.code === 'UNAUTHORIZED') {
@@ -333,6 +349,8 @@ function CreditsPageContent() {
   // loads, or after it fails, would repeat the old non-expiration promise.
   const purchasedCreditTerms = purchasedCreditTermsText(paidCreditPolicy, isPaidCreditPolicyError);
   const deductionGroups = buildDeductionGroups(creditData.deductions);
+  const showDeductionPagination =
+    deductionCursorStack.length > 0 || creditData.deductionsNextCursor != null;
   const showPurchaseHistoryTable =
     !isPurchaseHistoryError &&
     (isPurchaseHistoryLoading || (purchaseHistoryData?.entries.length ?? 0) > 0);
@@ -769,6 +787,28 @@ function CreditsPageContent() {
             ) : (
               <div className="type-body text-muted-foreground px-6 py-12 text-center">
                 No credit deductions or adjustments yet.
+              </div>
+            )}
+            {showDeductionPagination && (
+              <div className="border-border flex items-center justify-end gap-2 border-t px-6 py-3">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-control-touch sm:min-h-0"
+                  disabled={deductionCursorStack.length === 0 || isCreditDataFetching}
+                  onClick={goToPreviousDeductionsPage}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-control-touch sm:min-h-0"
+                  disabled={!creditData.deductionsNextCursor || isCreditDataFetching}
+                  onClick={goToNextDeductionsPage}
+                >
+                  Next
+                </Button>
               </div>
             )}
           </CardContent>

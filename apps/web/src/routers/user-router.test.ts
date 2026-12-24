@@ -4904,7 +4904,8 @@ describe('user router - credit blocks', () => {
       const billingQueries = queries.filter(text =>
         /credit_transactions|kiloclaw_instances|kiloclaw_subscriptions/.test(text)
       );
-      expect(billingQueries).toHaveLength(2);
+      // Open lots, the bounded deductions page, and one batched KiloClaw enrichment read.
+      expect(billingQueries).toHaveLength(3);
       expect(
         result.deductions.map(({ id, description, kind }) => ({ id, description, kind }))
       ).toEqual([

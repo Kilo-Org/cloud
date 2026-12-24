@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   dehydrate,
   HydrationBoundary,
+  keepPreviousData,
   QueryClient,
   QueryClientProvider,
   type DehydratedState,
@@ -29,7 +30,11 @@ type QueryResult = {
 let queryResults: Record<string, QueryResult> = {};
 let mockUseRealQueries = false;
 let mockSearchParams = new URLSearchParams();
-let mockQueryOptions: { queryKey: readonly unknown[]; refetchInterval?: unknown }[] = [];
+let mockQueryOptions: {
+  queryKey: readonly unknown[];
+  refetchInterval?: unknown;
+  placeholderData?: unknown;
+}[] = [];
 const mockRouterReplace = jest.fn();
 
 function mockQueryResponse(key: string): unknown {
@@ -447,6 +452,46 @@ describe('CreditsPage top-up return', () => {
     expect(fetchedKeys()).toContain('creditBlocks');
     expect(fetchedKeys()).toContain('purchaseHistory');
   });
+
+  it('pages deductions with a keyset cursor while keeping previous data', async () => {
+    mockUseRealQueries = true;
+    const nextCursor = {
+      createdAt: '2026-12-24 10:11:12.123456+00',
+      id: '00000000-0000-4000-8000-000000000002',
+    };
+    const firstPage = {
+      creditBlocks: [],
+      deductions,
+      totalBalance_mUsd: 0,
+      isFirstPurchase: false,
+      autoTopUpEnabled: false,
+      deductionsNextCursor: nextCursor,
+    };
+    const state = buildHydratedState([{ key: ['creditBlocks', {}], data: firstPage }]);
+    const entry = mountCreditsPage('', createQueryClient(), state);
+    await flush();
+
+    const initialOptions = [...mockQueryOptions]
+      .reverse()
+      .find(options => options.queryKey[0] === 'creditBlocks');
+    expect(initialOptions?.queryKey[1]).toEqual({});
+    expect(initialOptions?.placeholderData).toBe(keepPreviousData);
+
+    const nextButton = [...entry.container.querySelectorAll('button')].find(
+      button => button.textContent?.trim() === 'Next'
+    ) as HTMLButtonElement | undefined;
+    expect(nextButton).toBeDefined();
+    expect(nextButton?.disabled).toBe(false);
+    act(() => {
+      nextButton?.click();
+    });
+    await flush();
+
+    const nextOptions = [...mockQueryOptions]
+      .reverse()
+      .find(options => options.queryKey[0] === 'creditBlocks');
+    expect(nextOptions?.queryKey[1]).toEqual({ deductionsCursor: nextCursor });
+  });
 });
 
 describe('CreditsPage', () => {
@@ -798,5 +843,32 @@ describe('CreditsPage', () => {
 
     expect(html).toContain('Redirecting to sign in...');
     expect(html).not.toContain('Try again');
+  });
+
+  it('shows deduction pagination controls only when more than one page exists', () => {
+    const singlePage = renderPage({ creditExpiryPolicy: 'one_year' });
+    expect(singlePage).not.toContain('Previous</button>');
+    expect(singlePage).not.toContain('Next</button>');
+
+    const multiPage = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        creditBlocks: {
+          data: {
+            creditBlocks: [],
+            deductions,
+            totalBalance_mUsd: 0,
+            isFirstPurchase: false,
+            autoTopUpEnabled: false,
+            deductionsNextCursor: {
+              createdAt: '2026-12-24 10:11:12.123456+00',
+              id: '00000000-0000-4000-8000-000000000002',
+            },
+          },
+        },
+      }
+    );
+    expect(multiPage).toContain('Previous</button>');
+    expect(multiPage).toContain('Next</button>');
   });
 });

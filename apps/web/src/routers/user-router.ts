@@ -198,9 +198,16 @@ import {
   creditGrantReasonOf,
   CreditGrantReasonSchema,
   CreditDeductionReasonSchema,
+  isPaidCreditTransactionForFirstPurchase,
 } from '@/lib/getCreditBlocks';
+import {
+  hasPersonalPaidCreditTransaction,
+  loadOpenPersonalCreditLots,
+  loadPersonalCreditDeductionsPage,
+  PERSONAL_CREDIT_DEDUCTIONS_DEFAULT_LIMIT,
+  PERSONAL_CREDIT_DEDUCTIONS_MAX_LIMIT,
+} from '@/lib/personal-credit-blocks';
 import { loadOpenExpiringCreditTransactions } from '@/lib/open-expiring-credits';
-import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
 import { createPromoCreditCategoryDisplayLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { resolveStripeReceiptUrl } from '@kilocode/web-shared/lib/credits';
@@ -420,7 +427,15 @@ const CreditBlockSchema = z.object({
   is_free: z.boolean(),
 });
 
-const GetCreditBlocksInputSchema = z.object({});
+const PersonalCreditDeductionsCursorSchema = z.object({
+  createdAt: z.string().min(1).max(64),
+  id: z.string().min(1).max(64),
+});
+
+const GetCreditBlocksInputSchema = z.object({
+  deductionsCursor: PersonalCreditDeductionsCursorSchema.optional(),
+  deductionsLimit: z.number().int().min(1).max(PERSONAL_CREDIT_DEDUCTIONS_MAX_LIMIT).optional(),
+});
 
 const CreditDeductionKindSchema = z.enum(['deduction', 'adjustment', 'balance_neutral']);
 
@@ -476,6 +491,7 @@ const GetCreditBlocksOutputSchema = z.object({
   totalBalance_mUsd: z.number(),
   isFirstPurchase: z.boolean(),
   autoTopUpEnabled: z.boolean(),
+  deductionsNextCursor: PersonalCreditDeductionsCursorSchema.nullable().optional(),
 });
 
 const ExpiringCreditGroupSchema = z.object({
@@ -1838,46 +1854,36 @@ export const userRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(GetCreditBlocksInputSchema)
     .output(GetCreditBlocksOutputSchema)
-    .query(async ({ ctx }) => {
+    .query(async ({ ctx, input }) => {
       const now = new Date();
+      const [openLots, deductionsPage] = await Promise.all([
+        loadOpenPersonalCreditLots(ctx.user.id),
+        loadPersonalCreditDeductionsPage({
+          kiloUserId: ctx.user.id,
+          cursor: input.deductionsCursor,
+          limit: input.deductionsLimit ?? PERSONAL_CREDIT_DEDUCTIONS_DEFAULT_LIMIT,
+        }),
+      ]);
 
-      const transactions = await db.query.credit_transactions.findMany({
-        columns: {
-          id: true,
-          amount_microdollars: true,
-          expiration_baseline_microdollars_used: true,
-          consumed_microdollars: true,
-          retired_microdollars: true,
-          paid_credit_policy: true,
-          credit_source: true,
-          source_transaction_id: true,
-          expiry_date: true,
-          description: true,
-          is_free: true,
-          credit_category: true,
-          original_transaction_id: true,
-          created_at: true,
-        } satisfies Record<keyof CreditTransactionForBlocks, true>,
-        where: and(
-          eq(credit_transactions.kilo_user_id, ctx.user.id),
-          isNull(credit_transactions.organization_id)
-        ),
-      });
+      const isFirstPurchase = openLots.some(isPaidCreditTransactionForFirstPurchase)
+        ? false
+        : !(await hasPersonalPaidCreditTransaction(ctx.user.id));
 
       const codingPlanNamesBySubscription = await getCodingPlanNamesBySubscription(
         ctx.user.id,
-        transactions
+        deductionsPage.entries.map(({ transaction }) => transaction)
       );
 
       const result = await getCreditBlocks(
-        transactions,
+        openLots,
         now,
         ctx.user,
         ctx.user.id,
-        codingPlanNamesBySubscription
+        codingPlanNamesBySubscription,
+        { deductions: deductionsPage.entries, isFirstPurchase }
       );
 
-      // Enrich KiloClaw deduction descriptions with instance names.
+      // Enrich only the bounded deductions page with KiloClaw instance names.
       const enrichedDeductions = await enrichDeductionsWithInstanceNames(
         ctx.user.id,
         result.deductions
@@ -1886,6 +1892,7 @@ export const userRouter = createTRPCRouter({
       return {
         ...result,
         deductions: enrichedDeductions,
+        deductionsNextCursor: deductionsPage.nextCursor,
         autoTopUpEnabled: ctx.user.auto_top_up_enabled,
       };
     }),

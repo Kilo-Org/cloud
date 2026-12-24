@@ -113,6 +113,55 @@ function deductionOf(
   return { reason: null, planName: null };
 }
 
+/** A positive row that counts as a paid purchase when deciding whether a member has bought credit before. */
+export function isPaidCreditTransactionForFirstPurchase(
+  transaction: Pick<
+    CreditTransactionForBlocks,
+    'amount_microdollars' | 'is_free' | 'paid_credit_policy' | 'source_transaction_id'
+  >
+): boolean {
+  return (
+    transaction.amount_microdollars > 0 &&
+    (!transaction.is_free || transaction.paid_credit_policy != null) &&
+    transaction.paid_credit_policy !== 'settlement' &&
+    transaction.source_transaction_id == null
+  );
+}
+
+export type CreditDeductionTransaction = Pick<
+  CreditTransactionForBlocks,
+  | 'id'
+  | 'amount_microdollars'
+  | 'created_at'
+  | 'description'
+  | 'credit_category'
+  | 'original_transaction_id'
+>;
+
+export type CreditDeductionSource = Pick<
+  CreditTransactionForBlocks,
+  | 'id'
+  | 'amount_microdollars'
+  | 'created_at'
+  | 'description'
+  | 'credit_category'
+  | 'is_free'
+  | 'credit_source'
+>;
+
+/** One negative ledger row and, when it closed a grant, the grant it points at. */
+export type CreditDeductionEntry = {
+  transaction: CreditDeductionTransaction;
+  source: CreditDeductionSource | null;
+};
+
+export type GetCreditBlocksOptions = {
+  /** Preloaded, bounded deductions page; omit to derive deductions from `transactions`. */
+  deductions?: readonly CreditDeductionEntry[];
+  /** Precomputed first-purchase answer from the paid-credit probe. */
+  isFirstPurchase?: boolean;
+};
+
 /**
  * `codingPlanNamesBySubscription` maps a coding-plan subscription id to the
  * plan the catalog knows it bought, formatted as "<Provider> <Plan>". It is what
@@ -124,16 +173,11 @@ export async function getCreditBlocks(
   now: Date,
   entity: EntityForCreditBlocks,
   kilo_user_id: string,
-  codingPlanNamesBySubscription: ReadonlyMap<string, string> = new Map()
+  codingPlanNamesBySubscription: ReadonlyMap<string, string> = new Map(),
+  options: GetCreditBlocksOptions = {}
 ) {
-  const paidTransactionsCount = transactions.filter(
-    t =>
-      t.amount_microdollars > 0 &&
-      (!t.is_free || t.paid_credit_policy != null) &&
-      t.paid_credit_policy !== 'settlement' &&
-      t.source_transaction_id == null
-  ).length;
-  const isFirstPurchase = paidTransactionsCount === 0;
+  const isFirstPurchase =
+    options.isFirstPurchase ?? !transactions.some(isPaidCreditTransactionForFirstPurchase);
 
   // Build lookup sets for processed transactions
   const processedById = new Set<string>();
@@ -211,54 +255,56 @@ export async function getCreditBlocks(
   // `original_transaction_id`, so the row can show the purchase it ended.
   const transactionById = new Map(transactions.map(transaction => [transaction.id, transaction]));
   const lookupPromoCategory = createPromoCreditCategoryDisplayLookup();
-  const deductions = transactions
-    .filter(tx => tx.amount_microdollars < 0)
-    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-    .map(async tx => {
-      const source = tx.original_transaction_id
-        ? transactionById.get(tx.original_transaction_id)
-        : undefined;
-      // The row's own category decides: only a closed grant expires or is
-      // voided, and every other deduction is neither.
-      const expiry: 'expired' | 'voided' | null =
-        tx.credit_category === 'credits_expired' || tx.credit_category === 'orb_credit_expired'
-          ? 'expired'
-          : tx.credit_category === 'orb_credit_voided'
-            ? 'voided'
-            : null;
-      // Not every expiring source is a purchase: promotional, referral, Pass,
-      // and admin credits are grants the user did not pay for directly. The
-      // pair needs the grant's own free flag and recorded source to label it,
-      // and its reason so the client can title the grant in its own language.
-      // The row's own category also says why it drew credit, and which coding
-      // plan it charged, so a client titles the row from its catalog.
-      const { reason, planName } = deductionOf(tx.credit_category, codingPlanNamesBySubscription);
-      return {
-        id: tx.id,
-        date: tx.created_at,
-        description: tx.description ?? tx.credit_category ?? 'Credit deduction',
-        credit_category: tx.credit_category,
-        amount_mUsd: tx.amount_microdollars, // negative
-        expiry,
-        reason,
-        planName,
-        purchase:
-          source && source.amount_microdollars > 0
-            ? {
-                id: source.id,
-                date: source.created_at,
-                description: source.description ?? source.credit_category ?? 'Credit grant',
-                amount_mUsd: source.amount_microdollars,
-                is_free: source.is_free,
-                credit_source: source.credit_source ?? null,
-                kind: await creditGrantReasonOf(
-                  source.credit_category ?? null,
-                  lookupPromoCategory
-                ),
-              }
-            : null,
-      };
-    });
+  const deductionEntries: readonly CreditDeductionEntry[] =
+    options.deductions ??
+    transactions
+      .filter(tx => tx.amount_microdollars < 0)
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      .map(tx => ({
+        transaction: tx,
+        source: tx.original_transaction_id
+          ? (transactionById.get(tx.original_transaction_id) ?? null)
+          : null,
+      }));
+  const deductions = deductionEntries.map(async ({ transaction: tx, source }) => {
+    // The row's own category decides: only a closed grant expires or is
+    // voided, and every other deduction is neither.
+    const expiry: 'expired' | 'voided' | null =
+      tx.credit_category === 'credits_expired' || tx.credit_category === 'orb_credit_expired'
+        ? 'expired'
+        : tx.credit_category === 'orb_credit_voided'
+          ? 'voided'
+          : null;
+    // Not every expiring source is a purchase: promotional, referral, Pass,
+    // and admin credits are grants the user did not pay for directly. The
+    // pair needs the grant's own free flag and recorded source to label it,
+    // and its reason so the client can title the grant in its own language.
+    // The row's own category also says why it drew credit, and which coding
+    // plan it charged, so a client titles the row from its catalog.
+    const { reason, planName } = deductionOf(tx.credit_category, codingPlanNamesBySubscription);
+    return {
+      id: tx.id,
+      date: tx.created_at,
+      description: tx.description ?? tx.credit_category ?? 'Credit deduction',
+      credit_category: tx.credit_category,
+      amount_mUsd: tx.amount_microdollars, // negative
+      expiry,
+      reason,
+      planName,
+      purchase:
+        source && source.amount_microdollars > 0
+          ? {
+              id: source.id,
+              date: source.created_at,
+              description: source.description ?? source.credit_category ?? 'Credit grant',
+              amount_mUsd: source.amount_microdollars,
+              is_free: source.is_free,
+              credit_source: source.credit_source ?? null,
+              kind: await creditGrantReasonOf(source.credit_category ?? null, lookupPromoCategory),
+            }
+          : null,
+    };
+  });
 
   return {
     creditBlocks,

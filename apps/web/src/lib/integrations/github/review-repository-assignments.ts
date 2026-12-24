@@ -35,6 +35,8 @@ export type GitHubReviewOrganizationFamily = {
   rootOrganizationId: string;
   /** The holder, its parent (or the holder itself when it is the root), and the root's live children. */
   organizationIds: readonly string[];
+  /** The same members as `organizationIds`, with their display names. */
+  organizations: readonly { id: string; name: string }[];
 };
 
 /**
@@ -50,6 +52,7 @@ export async function getGitHubReviewOrganizationFamily(
   const [holder] = await client
     .select({
       id: organizations.id,
+      name: organizations.name,
       parent_organization_id: organizations.parent_organization_id,
       deleted_at: organizations.deleted_at,
     })
@@ -59,35 +62,69 @@ export async function getGitHubReviewOrganizationFamily(
   if (!holder || holder.deleted_at !== null) return null;
 
   const rootOrganizationId = holder.parent_organization_id ?? holder.id;
-  if (rootOrganizationId !== holder.id) {
-    const [root] = await client
-      .select({ id: organizations.id })
+  if (rootOrganizationId === holder.id) {
+    const children = await client
+      .select({ id: organizations.id, name: organizations.name })
       .from(organizations)
-      .where(and(eq(organizations.id, rootOrganizationId), isNull(organizations.deleted_at)))
-      .limit(1);
-    // A holder whose parent is gone has no family to share with.
-    if (!root) {
-      return {
-        holderOrganizationId,
-        rootOrganizationId: holder.id,
-        organizationIds: [holder.id],
-      };
-    }
+      .where(
+        and(
+          eq(organizations.parent_organization_id, rootOrganizationId),
+          isNull(organizations.deleted_at)
+        )
+      );
+    const organizationsInFamily = [
+      { id: holder.id, name: holder.name },
+      ...children.filter(child => child.id !== holder.id),
+    ];
+    return {
+      holderOrganizationId,
+      rootOrganizationId,
+      organizationIds: organizationsInFamily.map(organization => organization.id),
+      organizations: organizationsInFamily,
+    };
   }
 
-  const children = await client
-    .select({ id: organizations.id })
+  const hierarchy = await client
+    .select({
+      id: organizations.id,
+      name: organizations.name,
+      parent_organization_id: organizations.parent_organization_id,
+    })
     .from(organizations)
     .where(
       and(
-        eq(organizations.parent_organization_id, rootOrganizationId),
-        isNull(organizations.deleted_at)
+        isNull(organizations.deleted_at),
+        or(
+          eq(organizations.id, rootOrganizationId),
+          eq(organizations.parent_organization_id, rootOrganizationId)
+        )
       )
     );
+  const root = hierarchy.find(organization => organization.id === rootOrganizationId);
+  // A holder whose parent is gone has no family to share with.
+  if (!root) {
+    return {
+      holderOrganizationId,
+      rootOrganizationId: holder.id,
+      organizationIds: [holder.id],
+      organizations: [{ id: holder.id, name: holder.name }],
+    };
+  }
+
+  const children = hierarchy.filter(
+    organization =>
+      organization.parent_organization_id === rootOrganizationId &&
+      organization.id !== rootOrganizationId
+  );
+  const organizationsInFamily = [
+    { id: root.id, name: root.name },
+    ...children.map(child => ({ id: child.id, name: child.name })),
+  ];
   return {
     holderOrganizationId,
     rootOrganizationId,
-    organizationIds: [rootOrganizationId, ...children.map(child => child.id)],
+    organizationIds: organizationsInFamily.map(organization => organization.id),
+    organizations: organizationsInFamily,
   };
 }
 
@@ -115,6 +152,28 @@ export async function listGitHubReviewRepositoryAssignments(
     })
     .from(github_review_repository_assignments)
     .where(eq(github_review_repository_assignments.github_installation_id, githubInstallationId));
+}
+
+export async function listGitHubReviewRepositoryAssignmentsForInstallations(
+  githubInstallationIds: readonly string[],
+  client: AssignmentDb = db
+): Promise<GitHubReviewRepositoryAssignmentRow[]> {
+  if (githubInstallationIds.length === 0) return [];
+  return client
+    .select({
+      id: github_review_repository_assignments.id,
+      github_installation_id: github_review_repository_assignments.github_installation_id,
+      repository_id: github_review_repository_assignments.repository_id,
+      organization_id: github_review_repository_assignments.organization_id,
+      created_by: github_review_repository_assignments.created_by,
+      created_at: github_review_repository_assignments.created_at,
+    })
+    .from(github_review_repository_assignments)
+    .where(
+      inArray(github_review_repository_assignments.github_installation_id, [
+        ...githubInstallationIds,
+      ])
+    );
 }
 
 export async function listGitHubReviewRepositoryAssignmentsForOrganization(

@@ -1,6 +1,6 @@
 'use client';
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
@@ -16,6 +16,21 @@ const UNASSIGNED = '__unassigned__';
 type ReviewRepositoryAssignmentsProps = {
   organizationId: string;
   integrationId: string;
+  reviewAssignmentOrganizations: ReadonlyArray<{
+    id: string;
+    name: string;
+    isInstallationOwner: boolean;
+  }>;
+  repositories: ReadonlyArray<{
+    id: number;
+    name: string;
+    full_name: string;
+    private: boolean;
+  }>;
+  reviewRepositoryAssignments: ReadonlyArray<{
+    repositoryId: number;
+    organizationId: string;
+  }>;
 };
 
 /**
@@ -26,16 +41,24 @@ type ReviewRepositoryAssignmentsProps = {
 export function ReviewRepositoryAssignments({
   organizationId,
   integrationId,
+  reviewAssignmentOrganizations,
+  repositories,
+  reviewRepositoryAssignments,
 }: ReviewRepositoryAssignmentsProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const input = { organizationId, integrationId };
-  const query = useQuery(trpc.githubApps.listReviewRepositoryAssignments.queryOptions(input));
 
-  const invalidate = () =>
-    queryClient.invalidateQueries({
-      queryKey: trpc.githubApps.listReviewRepositoryAssignments.queryKey(input),
-    });
+  const invalidate = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: trpc.githubApps.listReviewRepositoryAssignments.queryKey(input),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: trpc.githubApps.listOrganizationInstallations.queryKey({ organizationId }),
+      }),
+    ]);
+  };
   const assign = useMutation(
     trpc.githubApps.assignReviewRepository.mutationOptions({
       onSuccess: async () => {
@@ -56,26 +79,16 @@ export function ReviewRepositoryAssignments({
     })
   );
 
-  if (query.isLoading) {
-    return (
-      <p className="rounded-lg border p-4 text-sm text-muted-foreground">Loading repositories…</p>
-    );
-  }
-  if (query.isError) {
-    return (
-      <p className="rounded-lg border p-4 text-sm text-destructive">
-        Could not load repository assignments.
-      </p>
-    );
-  }
-  const data = query.data;
-  if (!data || data.repositories.length === 0) return null;
+  if (repositories.length === 0) return null;
 
-  const installationOwner = data.organizations.find(
+  const installationOwner = reviewAssignmentOrganizations.find(
     organization => organization.isInstallationOwner
   );
   const assignmentByRepository = new Map(
-    data.assignments.map(assignment => [assignment.repositoryId, assignment.organizationId])
+    reviewRepositoryAssignments.map(assignment => [
+      assignment.repositoryId,
+      assignment.organizationId,
+    ])
   );
   const pending = assign.isPending || unassign.isPending;
 
@@ -89,14 +102,14 @@ export function ReviewRepositoryAssignments({
         </p>
       </div>
       <ul className="divide-border divide-y">
-        {data.repositories.map(repository => {
+        {repositories.map(repository => {
           const assignedOrganizationId = assignmentByRepository.get(repository.id) ?? UNASSIGNED;
           return (
             <li
               key={repository.id}
               className="flex flex-col gap-2 py-2 sm:flex-row sm:items-center sm:justify-between"
             >
-              <span className="truncate font-mono text-xs">{repository.fullName}</span>
+              <span className="truncate font-mono text-xs">{repository.full_name}</span>
               <Select
                 value={assignedOrganizationId}
                 disabled={pending}
@@ -119,13 +132,13 @@ export function ReviewRepositoryAssignments({
               >
                 <SelectTrigger
                   className="w-full sm:w-64"
-                  aria-label={`Code review organization for ${repository.fullName}`}
+                  aria-label={`Code review organization for ${repository.full_name}`}
                 >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={UNASSIGNED}>Installation organization (default)</SelectItem>
-                  {data.organizations.map(organization => (
+                  {reviewAssignmentOrganizations.map(organization => (
                     <SelectItem key={organization.id} value={organization.id}>
                       {organization.name}
                       {organization.isInstallationOwner ? ' (installation organization)' : ''}

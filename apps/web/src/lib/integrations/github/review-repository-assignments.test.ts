@@ -11,9 +11,11 @@ import { eq } from 'drizzle-orm';
 import { assertGitHubAutomationCanBeEnabled } from './sharing-compatibility';
 import {
   findGitHubRepositoryIdForReview,
+  getGitHubReviewOrganizationFamily,
   hasGitHubReviewRepositoryAssignmentForOrganization,
   hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations,
   isOrganizationInGitHubReviewFamily,
+  listGitHubReviewRepositoryAssignmentsForInstallations,
   resolveReviewRoutingIntegration,
 } from './review-repository-assignments';
 
@@ -180,6 +182,99 @@ describe('GitHub review repository assignments', () => {
     await expect(
       isOrganizationInGitHubReviewFamily(secondInstallation.canonicalId, holderOfDeletedParent.id)
     ).resolves.toBe(false);
+  });
+
+  test('loads named organization family members in at most two queries', async () => {
+    const root = await seedOrganization('Family root');
+    const holder = await seedOrganization('Family holder', root.id);
+    const sibling = await seedOrganization('Family sibling', root.id);
+    const grandchild = await seedOrganization('Family grandchild', holder.id);
+    const deletedSibling = await seedOrganization('Family deleted sibling', root.id);
+    await markOrganizationDeleted(deletedSibling.id);
+
+    const { client, counts } = createCountingClient();
+    const family = await getGitHubReviewOrganizationFamily(holder.id, client);
+    expect(counts.select).toBe(2);
+    expect(family?.holderOrganizationId).toBe(holder.id);
+    expect(family?.rootOrganizationId).toBe(root.id);
+    expect(new Set(family?.organizationIds)).toEqual(new Set([root.id, holder.id, sibling.id]));
+    expect(
+      new Map(family?.organizations.map(organization => [organization.id, organization.name]))
+    ).toEqual(
+      new Map([
+        [root.id, root.name],
+        [holder.id, holder.name],
+        [sibling.id, sibling.name],
+      ])
+    );
+    expect(family?.organizationIds).not.toContain(grandchild.id);
+    expect(family?.organizationIds).not.toContain(deletedSibling.id);
+
+    counts.select = 0;
+    const rootFamily = await getGitHubReviewOrganizationFamily(root.id, client);
+    expect(counts.select).toBe(2);
+    expect(new Set(rootFamily?.organizationIds)).toEqual(new Set([root.id, holder.id, sibling.id]));
+
+    counts.select = 0;
+    const deletedHolderFamily = await getGitHubReviewOrganizationFamily(sibling.id, client);
+    await markOrganizationDeleted(sibling.id);
+    await expect(getGitHubReviewOrganizationFamily(sibling.id, client)).resolves.toBeNull();
+    expect(deletedHolderFamily).not.toBeNull();
+
+    const deletedParent = await seedOrganization('Family deleted parent');
+    const childOfDeletedParent = await seedOrganization(
+      'Family child of deleted parent',
+      deletedParent.id
+    );
+    await markOrganizationDeleted(deletedParent.id);
+    counts.select = 0;
+    const orphanFamily = await getGitHubReviewOrganizationFamily(childOfDeletedParent.id, client);
+    expect(counts.select).toBe(2);
+    expect(orphanFamily).toMatchObject({
+      holderOrganizationId: childOfDeletedParent.id,
+      rootOrganizationId: childOfDeletedParent.id,
+      organizationIds: [childOfDeletedParent.id],
+      organizations: [{ id: childOfDeletedParent.id, name: childOfDeletedParent.name }],
+    });
+  });
+
+  test('lists review repository assignments for multiple installations in one query', async () => {
+    const organization = await seedOrganization('Batched assignments org');
+    const firstInstallation = await seedInstallation();
+    const secondInstallation = await seedInstallation();
+    await seedAssignment(firstInstallation.canonicalId, organization.id, 21);
+    await seedAssignment(secondInstallation.canonicalId, organization.id, 22);
+
+    const { client, counts } = createCountingClient();
+    const noRows = await listGitHubReviewRepositoryAssignmentsForInstallations([], client);
+    expect(noRows).toEqual([]);
+    expect(counts.select).toBe(0);
+
+    const rows = await listGitHubReviewRepositoryAssignmentsForInstallations(
+      [firstInstallation.canonicalId, secondInstallation.canonicalId],
+      client
+    );
+    expect(counts.select).toBe(1);
+    expect(
+      rows.map(row => ({
+        installationId: row.github_installation_id,
+        repositoryId: row.repository_id,
+        organizationId: row.organization_id,
+      }))
+    ).toEqual(
+      expect.arrayContaining([
+        {
+          installationId: firstInstallation.canonicalId,
+          repositoryId: 21,
+          organizationId: organization.id,
+        },
+        {
+          installationId: secondInstallation.canonicalId,
+          repositoryId: 22,
+          organizationId: organization.id,
+        },
+      ])
+    );
   });
 
   test('resolves review routing in a single query for every routing outcome', async () => {

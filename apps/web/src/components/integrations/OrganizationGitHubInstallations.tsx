@@ -513,6 +513,13 @@ export function OrganizationGitHubInstallations({
                         <ReviewRepositoryAssignments
                           organizationId={organizationId}
                           integrationId={installation.id}
+                          reviewAssignmentOrganizations={
+                            query.data?.reviewAssignmentOrganizations ?? []
+                          }
+                          repositories={installation.repositories}
+                          reviewRepositoryAssignments={
+                            installation.reviewRepositoryAssignments ?? []
+                          }
                         />
                       )}
                     {installation.status === 'connected' &&

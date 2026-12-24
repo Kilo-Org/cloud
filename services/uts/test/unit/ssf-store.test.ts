@@ -1,9 +1,15 @@
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { DrizzleQueryError } from 'drizzle-orm';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as AuditWriteModule from '../../src/audit/write';
 import type * as SessionEndModule from '../../src/bff/session-end';
-import type { IdentityStore, UtsDb, WaitUntil } from '../../src/db/client';
+import {
+  IdentityStoreError,
+  type IdentityStore,
+  type UtsDb,
+  type WaitUntil,
+} from '../../src/db/client';
 import type { Env, UtsConfig } from '../../src/env';
 import type * as AuthorityLocksModule from '../../src/subjects/authority-locks';
 import type * as HeldEffectsModule from '../../src/subjects/held-effects';
@@ -347,6 +353,29 @@ describe('SSF subject store connection and transaction reuse', () => {
     expect(texts.filter(text => text === 'ROLLBACK TO SAVEPOINT SUBJECT_OPERATION')).toHaveLength(
       1
     );
+    expect(countBegin()).toBe(1);
+    expect(countCommit()).toBe(1);
+    expect(countRollback()).toBe(0);
+    await Promise.all(promises);
+  });
+
+  it('rethrows a multi-subject savepoint failure as IdentityStoreError rather than raw Drizzle error', async () => {
+    accountRows = ['acct-1', 'acct-2'];
+    const statementTimeout = Object.assign(
+      new pg.DatabaseError('canceling statement due to statement timeout', 0, 'error'),
+      { code: '57014' }
+    );
+    mocks.applySubjectOperation.mockImplementation(async (_tx: unknown, input: OperationInput) => {
+      if (input.subject === 'acct-2') throw new DrizzleQueryError('select 1', [], statementTimeout);
+      return { outcome: 'applied', feedEntries: [] };
+    });
+    const { context, promises } = waitUntilCollector();
+    const store = ssfDeps(env, context, config, [TRANSMITTER]).store!;
+
+    const error = await runEvent(store, ['revoke']).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(IdentityStoreError);
+    expect(error).toMatchObject({ failure: 'retryable', sqlState: '57014' });
     expect(countBegin()).toBe(1);
     expect(countCommit()).toBe(1);
     expect(countRollback()).toBe(0);

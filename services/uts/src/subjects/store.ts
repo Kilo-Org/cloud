@@ -16,7 +16,7 @@ import {
   type WorkosRelinkRequest,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
-import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
+import { IdentityStoreError, statementFailure, type IdentityStore, type UtsDb } from '../db/client';
 import type { FeedEntry } from '../revocation/entries';
 import { lockSubject } from './authority-locks';
 import type { ImportContinuity } from './import-continuity';
@@ -317,7 +317,10 @@ export function identityStoreSubjects(
                 // back the whole chunk.
                 await tx.execute(sql`ROLLBACK TO SAVEPOINT subject_operation`);
                 await tx.execute(sql`RELEASE SAVEPOINT subject_operation`);
-                chunkFailure ??= { error };
+                // Savepoint failures return normally from the transaction callback, so convert
+                // statement failures here before they can escape past `rethrowDrizzleError`.
+                // Non-statement errors keep the existing per-subject isolation behavior.
+                chunkFailure ??= { error: statementFailure(error) ?? error };
               }
             }
             return chunkFailure;

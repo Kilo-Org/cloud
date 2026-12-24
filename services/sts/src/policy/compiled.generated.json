@@ -1701,6 +1701,134 @@
       }
     ]
   },
+  "ci-infra-bouncer-apply.yaml": {
+    "workload": "ci-infra-bouncer-apply",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/bouncer",
+      "repositoryId": "1395255492",
+      "repositoryOwnerId": "201822503",
+      "environment": "production",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "directWorkflow": true,
+      "events": [
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [],
+    "dynamic": [
+      {
+        "grant": "cloudflare-deploy",
+        "permissionSet": "bouncer-infra-read",
+        "permissionGroups": [
+          {
+            "id": "7ea222f6d5064cfa89ea366d7c1fee89",
+            "name": "Access: Apps and Policies Read",
+            "scope": "account"
+          }
+        ],
+        "zones": [],
+        "intendedScripts": [],
+        "allowAllScripts": false,
+        "intendedRoutes": [],
+        "ttlSeconds": 900,
+        "maxActive": 2,
+        "maxPerHour": 12,
+        "maxPerRun": 2
+      }
+    ]
+  },
+  "ci-infra-cloud-apply.yaml": {
+    "workload": "ci-infra-cloud-apply",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/cloud",
+      "repositoryId": "1145038391",
+      "repositoryOwnerId": "201822503",
+      "environment": "production",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "directWorkflow": true,
+      "events": [
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [],
+    "dynamic": [
+      {
+        "grant": "cloudflare-deploy",
+        "permissionSet": "cloud-infra-read",
+        "permissionGroups": [
+          {
+            "id": "7ea222f6d5064cfa89ea366d7c1fee89",
+            "name": "Access: Apps and Policies Read",
+            "scope": "account"
+          },
+          {
+            "id": "192192df92ee43ac90f2aeeffce67e35",
+            "name": "D1 Read",
+            "scope": "account"
+          },
+          {
+            "id": "4d62ccf834df44808bc9283d65c4e4e9",
+            "name": "Hyperdrive Read",
+            "scope": "account"
+          },
+          {
+            "id": "84a7755d54c646ca87cd50682a34bf7c",
+            "name": "Queues Read",
+            "scope": "account"
+          },
+          {
+            "id": "8b47d2786a534c08a1f94ee8f9f599ef",
+            "name": "Workers KV Storage Read",
+            "scope": "account"
+          },
+          {
+            "id": "b4992e1108244f5d8bfbd5744320c2e1",
+            "name": "Workers R2 Storage Read",
+            "scope": "account"
+          },
+          {
+            "id": "c8fed203ed3043cba015a93ad1616f1f",
+            "name": "Zone Read",
+            "scope": "zone"
+          }
+        ],
+        "zones": [
+          "9f7103cbcadbe93a052c120f231e8507",
+          "1417bcc629d528e478b1da6615ea3799",
+          "3edc43fcb932d0f7678af035a2dc1faf",
+          "947a49e543b03ac79e48ac4d37159165",
+          "c37507f74abf24160449831e998a03cc"
+        ],
+        "intendedScripts": [],
+        "allowAllScripts": false,
+        "intendedRoutes": [],
+        "ttlSeconds": 900,
+        "maxActive": 2,
+        "maxPerHour": 12,
+        "maxPerRun": 2
+      }
+    ]
+  },
   "ci-kilo-app-changelog-history.yaml": {
     "workload": "ci-kilo-app-changelog-history",
     "environments": [

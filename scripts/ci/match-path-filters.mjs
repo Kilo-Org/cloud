@@ -51,6 +51,7 @@ const SHARDED_RELATED_WEB_SHARDS = [1, 2, 3, 4];
 // changed source file. Appending them explicitly guarantees they run in related-sharded mode.
 export const WEB_SOURCE_GUARD_TESTS = [
   'apps/ai-gateway/src/app/api/openapi.json/route.test.ts',
+  'apps/ai-gateway/src/app/api/v1/openapi.json/route.test.ts',
   'apps/web/src/runtime-secrets.test.ts',
   'apps/web/src/app/(app-shell)/app-shell/shell-boundary.test.ts',
   'apps/web/src/app/(app-shell)/app-shell/shell-procedures.test.ts',

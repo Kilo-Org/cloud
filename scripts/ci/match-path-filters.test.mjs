@@ -181,6 +181,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
   assert.equal(neutralPlusWeb.web_test_shards, '[1]');
   assert.deepEqual(JSON.parse(neutralPlusWeb.web_test_files), [
     'apps/web/src/routers/user-router.ts',
+    ...WEB_SOURCE_GUARD_TESTS,
   ]);
 });
 

@@ -24326,6 +24326,156 @@
     ],
     "searchBlob": "maintenance.active List scheduled maintenance windows that are currently announced or in progress for the current user, with title, message, affected services, and start and end times. maintenance active"
   },
+  "marketplace.listAgents": {
+    "path": "marketplace.listAgents",
+    "kind": "query",
+    "summary": "Browse the Kilo Marketplace catalog of installable agents. Paginated; pass offset and limit to see more.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 20,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "tags": [
+      "marketplace",
+      "listagents",
+      "limit",
+      "offset"
+    ],
+    "searchBlob": "marketplace.listAgents Browse the Kilo Marketplace catalog of installable agents. Paginated; pass offset and limit to see more. marketplace listagents limit offset limit offset"
+  },
+  "marketplace.listMcps": {
+    "path": "marketplace.listMcps",
+    "kind": "query",
+    "summary": "Browse the Kilo Marketplace catalog of MCP servers and their install configuration. Paginated; pass offset and limit to see more.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 20,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "tags": [
+      "marketplace",
+      "listmcps",
+      "limit",
+      "offset"
+    ],
+    "searchBlob": "marketplace.listMcps Browse the Kilo Marketplace catalog of MCP servers and their install configuration. Paginated; pass offset and limit to see more. marketplace listmcps limit offset limit offset"
+  },
+  "marketplace.listModes": {
+    "path": "marketplace.listModes",
+    "kind": "query",
+    "summary": "Browse the Kilo Marketplace catalog of custom modes. Paginated; pass offset and limit to see more.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 20,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "tags": [
+      "marketplace",
+      "listmodes",
+      "limit",
+      "offset"
+    ],
+    "searchBlob": "marketplace.listModes Browse the Kilo Marketplace catalog of custom modes. Paginated; pass offset and limit to see more. marketplace listmodes limit offset limit offset"
+  },
+  "marketplace.listPlugins": {
+    "path": "marketplace.listPlugins",
+    "kind": "query",
+    "summary": "Browse the Kilo Marketplace catalog of plugins. Paginated; pass offset and limit to see more.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 20,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "tags": [
+      "marketplace",
+      "listplugins",
+      "limit",
+      "offset"
+    ],
+    "searchBlob": "marketplace.listPlugins Browse the Kilo Marketplace catalog of plugins. Paginated; pass offset and limit to see more. marketplace listplugins limit offset limit offset"
+  },
+  "marketplace.listSkills": {
+    "path": "marketplace.listSkills",
+    "kind": "query",
+    "summary": "Browse the Kilo Marketplace catalog of agent skills. Paginated; pass offset and limit to see more.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "default": 20,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "tags": [
+      "marketplace",
+      "listskills",
+      "limit",
+      "offset"
+    ],
+    "searchBlob": "marketplace.listSkills Browse the Kilo Marketplace catalog of agent skills. Paginated; pass offset and limit to see more. marketplace listskills limit offset limit offset"
+  },
   "modelPreferences.addFavorite": {
     "path": "modelPreferences.addFavorite",
     "kind": "mutation",

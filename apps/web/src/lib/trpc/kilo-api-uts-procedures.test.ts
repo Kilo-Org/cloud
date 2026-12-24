@@ -137,6 +137,11 @@ describe('kiloApiUtsProcedurePolicy', () => {
     'publicReports.getLeaderboardModelUsage',
     'publicReports.getLeaderboardProviderRace',
     'publicReports.listOssSponsors',
+    'marketplace.listAgents',
+    'marketplace.listMcps',
+    'marketplace.listModes',
+    'marketplace.listPlugins',
+    'marketplace.listSkills',
   ])('a signed organization can call the global public report %s', async path => {
     const policy = kiloApiUtsProcedurePolicy(single('query', path, {}), KILO_API_MCP_CALL_SCOPE);
     if (policy === undefined || !('scope' in policy)) throw new Error('Expected invoke policy');

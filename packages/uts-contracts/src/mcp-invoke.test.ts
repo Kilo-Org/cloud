@@ -90,6 +90,11 @@ describe('MCP invoke tenant binding', () => {
     'publicReports.getLeaderboardModelUsage',
     'publicReports.getLeaderboardProviderRace',
     'publicReports.listOssSponsors',
+    'marketplace.listAgents',
+    'marketplace.listMcps',
+    'marketplace.listModes',
+    'marketplace.listPlugins',
+    'marketplace.listSkills',
   ])('binds a signed organization to the global public report %s', path => {
     const resource = mcpInvokeTenantForTarget(path, [
       { type: 'object', properties: { limit: { type: 'integer' } } },

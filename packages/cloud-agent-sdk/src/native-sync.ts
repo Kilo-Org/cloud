@@ -1212,6 +1212,7 @@ export class NativeSyncClient {
         return remaining;
       }
       inFlightCommands.delete(commandID);
+      pruneTrackedCommands();
       return 0;
     };
     /** A command whose request failed has no status to wait for, so it must not hold a place. */

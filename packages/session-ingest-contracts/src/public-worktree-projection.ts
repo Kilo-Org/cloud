@@ -39,12 +39,54 @@ const ENCODED_PATH_PATTERN = /%[0-9a-f]{2}/i;
 // Ends at a URI delimiter too, so one query parameter is one token.
 const ENCODED_PATH_TOKEN_PATTERN = /(?:\/|%2F)[^\s"'`<>&?#]*/gi;
 
-function safeDecodePercent(token: string): string {
+function isUnreservedOrSlashByte(byte: number): boolean {
+  return (
+    byte === 0x2d || // -
+    byte === 0x2e || // .
+    byte === 0x2f || // /
+    (byte >= 0x30 && byte <= 0x39) || // 0-9
+    (byte >= 0x41 && byte <= 0x5a) || // A-Z
+    byte === 0x5f || // _
+    (byte >= 0x61 && byte <= 0x7a) || // a-z
+    byte === 0x7e // ~
+  );
+}
+
+function safeDecodePercent(token: string, preserveNonPathEscapes: boolean): string {
+  if (preserveNonPathEscapes) {
+    return token.replace(/%([0-9a-f]{2})/gi, (escape, hex: string) => {
+      const byte = Number.parseInt(hex, 16);
+      return isUnreservedOrSlashByte(byte) ? String.fromCharCode(byte) : escape;
+    });
+  }
   return token.replace(/(?:%[0-9a-f]{2})+/gi, sequence => {
     try {
       return decodeURIComponent(sequence);
     } catch {
-      return sequence;
+      // Decode valid UTF-8 sub-runs and ASCII escapes (such as %2F next to %FF) while
+      // keeping malformed bytes verbatim so invalid escapes cannot mask path separators.
+      let decoded = '';
+      for (let i = 0; i < sequence.length;) {
+        let matched = false;
+        for (let bytes = 4; bytes >= 1; bytes--) {
+          const end = i + bytes * 3;
+          if (end > sequence.length) continue;
+          const slice = sequence.slice(i, end);
+          try {
+            decoded += decodeURIComponent(slice);
+            i = end;
+            matched = true;
+            break;
+          } catch {
+            // Try a shorter byte sequence.
+          }
+        }
+        if (!matched) {
+          decoded += sequence.slice(i, i + 3);
+          i += 3;
+        }
+      }
+      return decoded;
     }
   });
 }
@@ -257,15 +299,14 @@ function createTextProjector(
     if (!ENCODED_PATH_PATTERN.test(projected)) return projected;
     return projected.replace(ENCODED_PATH_TOKEN_PATTERN, token => {
       if (!WORKTREE_NAME_PATTERN.test(token) || !ENCODED_PATH_PATTERN.test(token)) return token;
-      const decoded = safeDecodePercent(token);
+      const isMixed = token.includes('/');
+      const decoded = safeDecodePercent(token, isMixed);
       const canonical = canonicalPath(decoded);
       const replaced = replace(canonical);
       if (replaced === canonical) return token;
       // A token that mixes both spellings is a plain path, not one URI component.
       // Encode only well-formed runs so an unpaired UTF-16 surrogate never throws URIError.
-      return token.includes('/')
-        ? replaced
-        : replaced.replace(/[^\p{Cs}]+/gu, run => encodeURIComponent(run));
+      return isMixed ? replaced : replaced.replace(/[^\p{Cs}]+/gu, run => encodeURIComponent(run));
     });
   };
 }

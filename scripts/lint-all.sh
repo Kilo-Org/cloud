@@ -60,9 +60,6 @@ in_group() {
 
 lint_dirs=()
 mobile_lint_dirs=()
-if in_group apps/web && affects apps/web; then
-  lint_dirs+=(apps/web/src)
-fi
 
 # Resolve workspace directories directly from pnpm-workspace.yaml, the same
 # discovery the affected-workspaces detector uses. No pnpm subprocess, so a

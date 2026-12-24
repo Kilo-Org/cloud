@@ -683,6 +683,54 @@ describe('secret-crud approval state machine', () => {
     });
   });
 
+  it('keeps claim refusal precedence stable across slot, approver, and requester checks', () => {
+    const consumedAndExpired = baseRow({
+      status: 'approved_awaiting_write',
+      approver1Sub: 'admin-1',
+      slotExpiresAt: now,
+      slotConsumedAt: now - 1,
+    });
+    // An already-consumed slot is refused as such before expiry or a revoked approver.
+    expect(applyOpenSlot(consumedAndExpired, 'someone-else', 'hash', now, ['admin-2'])).toEqual({
+      ok: false,
+      reason: 'slot_consumed',
+    });
+
+    const approved = baseRow({
+      status: 'approved_awaiting_write',
+      approver1Sub: 'admin-1',
+      slotExpiresAt: now + 8 * 60 * 60 * 1000,
+      slotTokenHash: 'hash',
+    });
+    // A revoked approver is reported before the requester binding on every claim path.
+    expect(applyOpenSlot(approved, 'someone-else', 'hash', now, ['admin-2'])).toEqual({
+      ok: false,
+      reason: 'approver_revoked',
+    });
+    expect(applyConsumeSlot(approved, 'someone-else', 'hash', now, ['admin-2'])).toEqual({
+      ok: false,
+      reason: 'approver_revoked',
+    });
+    const deleteApproved = { ...approved, operation: 'delete' as const };
+    expect(applyClaimDelete(deleteApproved, 'someone-else', now, 'attempt-1', ['admin-2'])).toEqual(
+      {
+        ok: false,
+        reason: 'approver_revoked',
+      }
+    );
+
+    // A wrong token is refused before an already-consumed slot on the write claim path.
+    const consumed = { ...approved, slotConsumedAt: now - 1 };
+    expect(applyConsumeSlot(consumed, 'requester', 'wrong', now, ADMINS)).toEqual({
+      ok: false,
+      reason: 'slot_invalid',
+    });
+    expect(applyConsumeSlot(consumed, 'requester', 'hash', now, ADMINS)).toEqual({
+      ok: false,
+      reason: 'slot_consumed',
+    });
+  });
+
   it('reopening an unconsumed slot replaces the token hash and keeps one consumption', () => {
     const approved = baseRow({
       status: 'approved_awaiting_write',

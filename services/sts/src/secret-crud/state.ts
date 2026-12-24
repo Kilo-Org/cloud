@@ -58,9 +58,9 @@ function refused(reason: SecretCrudRefusalReason): Transition {
 
 /**
  * Every stored approval must still sit on the live super-admin allowlist: a vote cast by
- * someone since removed must never gate an execution. Four call sites share this one rule.
- * Rows approved under the former two-approval quorum keep the second approver recorded, so
- * an in-flight legacy row still needs both votes live; a new row has only the first.
+ * someone since removed must never gate an execution. Rows approved under the former
+ * two-approval quorum keep the second approver recorded, so an in-flight legacy row still
+ * needs both votes live; a new row has only the first.
  */
 export function approversStillAllowed(
   row: SecretChangeRow,
@@ -169,6 +169,23 @@ export function applyReject(input: SecretChangeRow, approverSub: string, now: nu
   };
 }
 
+/** Ordered authorization and lifecycle refusal shared by every approved-mutation claim. */
+function claimRefusal(
+  row: SecretChangeRow,
+  sub: string,
+  superAdmins: readonly string[],
+  deleteOperation: boolean,
+  rejectConsumedSlot = false
+): SecretCrudRefusalReason | null {
+  if ((row.operation === 'delete') !== deleteOperation) return 'operation_mismatch';
+  if (row.status === 'executing') return 'already_executing';
+  if (rejectConsumedSlot && row.slotConsumedAt !== null) return 'slot_consumed';
+  if (row.status === 'expired') return 'slot_expired';
+  if (row.status !== 'approved_awaiting_write') return 'request_not_awaiting_write';
+  if (!approversStillAllowed(row, superAdmins)) return 'approver_revoked';
+  return sub === row.requesterSub ? null : 'not_requester';
+}
+
 /**
  * Issues (or re-issues, invalidating the previous token) the blind-write slot token hash.
  * Only the requester, only for a `create`/`update` request awaiting write inside its window;
@@ -182,17 +199,12 @@ export function applyOpenSlot(
   superAdmins: readonly string[]
 ): Transition {
   const row = expireIfStale(input, now);
-  if (row.operation === 'delete') return refused('operation_mismatch');
-  if (row.status === 'executing') return refused('already_executing');
   // Still one consumption per approval: a slot whose token was already claimed can never
   // reopen. An unconsumed slot may be reopened, because a lost open-slot reply would
   // otherwise strand the approval; the newest hash replaces the old one atomically, so
   // only the newest token ever works and the original 8-hour window is unchanged.
-  if (row.slotConsumedAt !== null) return refused('slot_consumed');
-  if (row.status === 'expired') return refused('slot_expired');
-  if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
-  if (!approversStillAllowed(row, superAdmins)) return refused('approver_revoked');
-  if (sub !== row.requesterSub) return refused('not_requester');
+  const refusal = claimRefusal(row, sub, superAdmins, false, true);
+  if (refusal !== null) return refused(refusal);
   return {
     ok: true,
     row: {
@@ -221,12 +233,8 @@ export function applyConsumeSlot(
   superAdmins: readonly string[]
 ): Transition {
   const row = expireIfStale(input, now);
-  if (row.operation === 'delete') return refused('operation_mismatch');
-  if (row.status === 'executing') return refused('already_executing');
-  if (row.status === 'expired') return refused('slot_expired');
-  if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
-  if (!approversStillAllowed(row, superAdmins)) return refused('approver_revoked');
-  if (sub !== row.requesterSub) return refused('not_requester');
+  const refusal = claimRefusal(row, sub, superAdmins, false);
+  if (refusal !== null) return refused(refusal);
   if (
     slotTokenHash !== undefined &&
     (row.slotTokenHash === null || row.slotTokenHash !== slotTokenHash)
@@ -249,12 +257,8 @@ export function applyClaimDelete(
   superAdmins: readonly string[]
 ): Transition {
   const row = expireIfStale(input, now);
-  if (row.operation !== 'delete') return refused('operation_mismatch');
-  if (row.status === 'executing') return refused('already_executing');
-  if (row.status === 'expired') return refused('slot_expired');
-  if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
-  if (!approversStillAllowed(row, superAdmins)) return refused('approver_revoked');
-  if (sub !== row.requesterSub) return refused('not_requester');
+  const refusal = claimRefusal(row, sub, superAdmins, true);
+  if (refusal !== null) return refused(refusal);
   return {
     ok: true,
     row: { ...row, status: 'executing', claimAttemptId: attemptId, updatedAt: now },

@@ -290,3 +290,130 @@ it('keeps one user within its aggregate prepaid ceiling across many session obje
     await check(response);
   }
 }, 15_000);
+
+const OVERLOADED_MESSAGE = 'Session synchronization is temporarily overloaded';
+const LIMITER_TARGETS = ['exchange', 'request', 'blob'] as const;
+type LimiterTarget = (typeof LIMITER_TARGETS)[number];
+
+let exchangeIP = 1;
+const healthyLimiter: RateLimit = { limit: async () => ({ success: true }) };
+
+async function requestThroughLimiter(target: LimiterTarget, limiter: RateLimit): Promise<Response> {
+  const principal = personal(`route-limit-${target}-${crypto.randomUUID()}`);
+  const id = newSessionID();
+  if (target === 'exchange') {
+    const ip = `198.51.100.${exchangeIP++}`;
+    return app.request(
+      'https://session-sync.test/v1/auth/exchange',
+      {
+        method: 'POST',
+        headers: { 'CF-Connecting-IP': ip, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: 1 }),
+      },
+      { ...testEnv, EXCHANGE_IP_LIMITER: limiter }
+    );
+  }
+  const authorization = `Bearer ${await grant(principal)}`;
+  if (target === 'blob') {
+    return app.request(
+      `https://session-sync.test/v1/sessions/${id}/blobs/${'a'.repeat(64)}`,
+      {
+        method: 'PUT',
+        headers: {
+          authorization,
+          'content-type': 'application/octet-stream',
+          'content-length': '3',
+        },
+        body: new Uint8Array([1, 2, 3]),
+      },
+      {
+        ...testEnv,
+        USER_REQUEST_LIMITER: healthyLimiter,
+        USER_BLOB_LIMITER: limiter,
+      }
+    );
+  }
+  return app.request(
+    `https://session-sync.test/v1/sessions/${id}`,
+    {
+      method: 'PUT',
+      headers: { authorization, 'content-type': 'application/json' },
+      body: JSON.stringify({ version: 1, sourceID: crypto.randomUUID() }),
+    },
+    { ...testEnv, USER_REQUEST_LIMITER: limiter }
+  );
+}
+
+async function expectOverloaded(response: Response): Promise<void> {
+  expect(response.status).toBe(503);
+  expect(response.headers.get('Retry-After')).toBe('3');
+  expect(response.headers.get('Cache-Control')).toBe('no-store');
+  const body = (await response.json()) as {
+    error: { retryAt: number };
+  };
+  expect(body).toMatchObject({
+    error: {
+      code: 'service_overloaded',
+      message: OVERLOADED_MESSAGE,
+      retryAt: expect.any(Number),
+      details: { retryAt: body.error.retryAt },
+    },
+  });
+}
+
+async function expectHealthyRecovery(target: LimiterTarget): Promise<void> {
+  const response = await requestThroughLimiter(target, healthyLimiter);
+  expect(response.status).toBe(target === 'exchange' ? 401 : target === 'request' ? 201 : 404);
+  expect(response.status).not.toBe(503);
+  expect(response.status).not.toBe(500);
+}
+
+it.each(LIMITER_TARGETS)(
+  'fails closed with 503 for the %s limiter rejection without returning 500',
+  async target => {
+    const response = await requestThroughLimiter(target, {
+      limit: async () => Promise.reject(new Error('synthetic binding rejection')),
+    });
+    await expectOverloaded(response);
+    await expectHealthyRecovery(target);
+  }
+);
+
+it.each(LIMITER_TARGETS)(
+  'fails closed with 503 for a synchronous throw from the %s limiter',
+  async target => {
+    const response = await requestThroughLimiter(target, {
+      limit: () => {
+        throw new Error('synthetic binding throw');
+      },
+    });
+    await expectOverloaded(response);
+    await expectHealthyRecovery(target);
+  }
+);
+
+it('fails closed with 503 when a limiter returns a malformed outcome', async () => {
+  for (const target of LIMITER_TARGETS) {
+    const response = await requestThroughLimiter(target, {
+      limit: async () => ({ success: 'yes' }),
+    } as unknown as RateLimit);
+    await expectOverloaded(response);
+    await expectHealthyRecovery(target);
+  }
+});
+
+it('bounds hung limiter bindings, suppresses late rejections, and recovers', async () => {
+  const late: Array<(reason?: unknown) => void> = [];
+  const responses = await Promise.all(
+    LIMITER_TARGETS.map(target => {
+      const deferred = Promise.withResolvers<{ success: boolean }>();
+      late.push(deferred.reject);
+      return requestThroughLimiter(target, { limit: () => deferred.promise });
+    })
+  );
+  for (const response of responses) await expectOverloaded(response);
+  for (const reject of late) reject(new Error('synthetic late rejection'));
+  await Promise.resolve();
+  await Promise.resolve();
+  for (const target of LIMITER_TARGETS) await expectHealthyRecovery(target);
+}, 8_000);

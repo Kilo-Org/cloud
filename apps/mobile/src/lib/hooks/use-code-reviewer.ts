@@ -8,6 +8,8 @@ import {
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   type ConfigPatch,
   isPersonal,
@@ -194,11 +196,22 @@ export function useReviewConfigCacheReader(scope: string, platform: ReviewerPlat
   return () => queryClient.getQueryData<ReviewConfigData>(queryKey);
 }
 
+function isReviewerEpochCurrent(epoch: number): boolean {
+  return isCurrentAuthEpoch(epoch) && !isSignOutActive();
+}
+
+function assertCurrentReviewerEpoch(epoch: number) {
+  if (!isReviewerEpochCurrent(epoch)) {
+    throw new Error('Reviewer write belongs to an inactive account');
+  }
+}
+
 export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
   const queryClient = useQueryClient();
   const queryKey = useReviewConfigQueryKey(scope, platform);
   const toggleChainKey = `${scope}:${platform}`;
   const refusal = useReviewerBillingRefusal(scope);
+  const epoch = currentAuthEpoch();
 
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
@@ -214,6 +227,7 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
       // The toggle joins the same chain key the config save uses, so a toggle
       // and a save for the same scope+platform serialize their network calls.
       chainSave(toggleChainKey, async () => {
+        assertCurrentReviewerEpoch(epoch);
         const result = isPersonal(scope)
           ? await trpcClient.personalReviewAgent.toggleReviewAgent.mutate({
               platform: toPersonalPlatform(platform),
@@ -224,6 +238,7 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
               platform,
               isEnabled: vars.isEnabled,
             });
+        assertCurrentReviewerEpoch(epoch);
         // The output type widens `success` to `boolean` (not a `true`
         // literal), so a domain failure here must not be treated as a
         // resolved mutation — throwing routes it to onError (toast) instead
@@ -234,15 +249,20 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
         return result;
       }),
     onMutate: async vars => {
+      assertCurrentReviewerEpoch(epoch);
       await queryClient.cancelQueries({ queryKey });
+      assertCurrentReviewerEpoch(epoch);
       const generation = nextMutationGeneration(hashKey(queryKey));
       const previous = queryClient.getQueryData<ReviewConfigData>(queryKey);
       queryClient.setQueryData<ReviewConfigData>(queryKey, old =>
         old ? { ...old, isEnabled: vars.isEnabled } : old
       );
-      return { previous, generation };
+      return { previous, generation, authEpoch: epoch };
     },
     onError: (error, _vars, context) => {
+      if (!isReviewerEpochCurrent(context?.authEpoch ?? epoch)) {
+        return;
+      }
       if (context?.previous && isLatestMutationGeneration(hashKey(queryKey), context.generation)) {
         const previous = context.previous;
         queryClient.setQueryData<ReviewConfigData>(queryKey, old =>
@@ -253,8 +273,13 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
       // may name a refusal the app explains itself.
       announceReviewerSaveFailure(error, i18n.t('codeReviewer.updateFailed'), refusal);
     },
-    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
-    onSettled: () => settleReviewerWrite(queryClient, scope, queryKey),
+    onSettled: async (...args) => {
+      const context = args[3];
+      if (!isReviewerEpochCurrent(context?.authEpoch ?? epoch)) {
+        return;
+      }
+      await settleReviewerWrite(queryClient, scope, queryKey);
+    },
   });
 }
 
@@ -292,6 +317,7 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
   const webhookWarningQueryKey = gitLabWebhookWarningQueryKey(scope, platform);
   const saveChainKey = `${scope}:${platform}`;
   const refusal = useReviewerBillingRefusal(scope);
+  const epoch = currentAuthEpoch();
 
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
@@ -314,6 +340,7 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
       // in-flight save for this key keeps them in order — simple FIFO, no
       // dedupe/coalescing.
       chainSave(saveChainKey, async () => {
+        assertCurrentReviewerEpoch(epoch);
         // The PATCH only carries edited fields. Server-side field-merge
         // preserves every key absent from the patch, so the mobile client
         // does not need to read back the full config (or any of the
@@ -397,6 +424,7 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
         // not a `true` literal, so a domain failure must throw rather than
         // resolve — otherwise onSuccess callers close sheets/navigate away as
         // if the save worked.
+        assertCurrentReviewerEpoch(epoch);
         if (!result.success) {
           throw new Error(i18n.t('codeReviewer.configSaveFailed'));
         }
@@ -416,15 +444,20 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
         return result;
       }),
     onMutate: async patch => {
+      assertCurrentReviewerEpoch(epoch);
       await queryClient.cancelQueries({ queryKey });
+      assertCurrentReviewerEpoch(epoch);
       const generation = nextMutationGeneration(hashKey(queryKey));
       const previous = queryClient.getQueryData<ReviewConfigData>(queryKey);
       queryClient.setQueryData<ReviewConfigData>(queryKey, old =>
         old ? { ...old, ...patch } : old
       );
-      return { previous, patch, generation };
+      return { previous, patch, generation, authEpoch: epoch };
     },
     onError: (error, _patch, context) => {
+      if (!isReviewerEpochCurrent(context?.authEpoch ?? epoch)) {
+        return;
+      }
       if (context?.previous && isLatestMutationGeneration(hashKey(queryKey), context.generation)) {
         const keys = Object.keys(context.patch) as (keyof ConfigPatch)[];
         const restoredFields = pick(context.previous, keys);
@@ -437,8 +470,13 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
       // explanation, never the raw sentence.
       announceReviewerSaveFailure(error, i18n.t('codeReviewer.configSaveFailed'), refusal);
     },
-    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
-    onSettled: () => settleReviewerWrite(queryClient, scope, queryKey),
+    onSettled: async (...args) => {
+      const context = args[3];
+      if (!isReviewerEpochCurrent(context?.authEpoch ?? epoch)) {
+        return;
+      }
+      await settleReviewerWrite(queryClient, scope, queryKey);
+    },
   });
 }
 

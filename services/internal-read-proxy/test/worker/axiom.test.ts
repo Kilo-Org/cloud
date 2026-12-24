@@ -18,7 +18,7 @@ import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
 import type * as UpstreamModule from '../../src/upstream';
-import { fakeAuthDeps } from './fake-auth';
+import { fakeAuthDeps, withMintBinding } from './fake-auth';
 
 const redactSensitiveSpy = vi.hoisted(() => vi.fn<(text: string) => void>());
 
@@ -83,7 +83,7 @@ async function postApl(body: unknown, fetchImpl: typeof fetch, hasSecret = true)
     }),
     testEnv,
     ctx,
-    { authDeps: () => authDeps }
+    { authDeps: () => withMintBinding(authDeps, { service: 'axiom' }) }
   );
   const minted = InternalReadProxyManageResultSchema.parse(await mintResponse.json());
   if (minted.status !== 'minted') throw new Error(`expected minted, got ${minted.status}`);

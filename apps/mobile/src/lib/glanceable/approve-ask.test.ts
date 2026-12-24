@@ -11,6 +11,7 @@ const answerPermissionMutate = vi.fn();
 const orgAnswerPermissionMutate = vi.fn();
 const getSessionQuery = vi.fn();
 const listActiveSessionsQuery = vi.fn();
+const readAppUnlockPreference = vi.fn();
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     activeSessions: { list: { query: listActiveSessionsQuery } },
@@ -51,6 +52,7 @@ const buildActiveSessionsTrayInput = vi.fn((organizationId: string | null) => ({
   organizationId,
 }));
 vi.mock('@/lib/active-sessions-live', () => ({ buildActiveSessionsTrayInput }));
+vi.mock('@/lib/auth/app-unlock-preference', () => ({ readAppUnlockPreference }));
 const readWaitingAsk = vi.fn();
 const recordWaitingAsk = vi.fn();
 const getWaitingAsk = vi.fn(() => null);
@@ -543,9 +545,56 @@ describe('runGlanceableApprove', () => {
     vi.clearAllMocks();
     // The ack store is module-level: drop one case's answers before the next.
     __resetSessionAttentionForTests();
+    // Biometric App Lock is off unless a case turns it on.
+    readAppUnlockPreference.mockResolvedValue('disabled');
     getSessionQuery.mockResolvedValue({ cloud_agent_session_id: 'agent_1' });
     fetchCloudAgentStreamTicket.mockImplementation(resolveTicket);
     createConnection.mockImplementation(fakeStream([connectedFrame(['perm_1'])]).open);
+  });
+
+  it('is locked without answering when Biometric App Lock is enabled for an aggregate ask', async () => {
+    readAppUnlockPreference.mockResolvedValue('enabled');
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    answerPermissionMutate.mockResolvedValue({ success: true });
+
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'locked' });
+
+    expect(readAppUnlockPreference).toHaveBeenCalledTimes(1);
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(fetchCloudAgentStreamTicket).not.toHaveBeenCalled();
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+  });
+
+  it('is locked without answering when Biometric App Lock is enabled for a session card', async () => {
+    readAppUnlockPreference.mockResolvedValue('enabled');
+    orgAnswerPermissionMutate.mockResolvedValue({ success: true });
+
+    await expect(
+      runGlanceableApprove({
+        target: { kiloSessionId: 'ses_1', organizationId: 'org_1', approvalKey: 'key' },
+      })
+    ).resolves.toEqual({ kind: 'locked' });
+
+    expect(readAppUnlockPreference).toHaveBeenCalledTimes(1);
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(orgAnswerPermissionMutate).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+  });
+
+  it('stays retryable when the Biometric App Lock preference cannot be confirmed', async () => {
+    readAppUnlockPreference.mockResolvedValue('unreadable');
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    answerPermissionMutate.mockResolvedValue({ success: true });
+
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
+
+    expect(readAppUnlockPreference).toHaveBeenCalledTimes(1);
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
   });
 
   it('is none when no ask is recorded', async () => {
@@ -619,6 +668,33 @@ describe('runGlanceableApprove', () => {
       ]).open
     );
     await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+  });
+
+  it('answers the tapped aggregate request when it still matches the recorded ask', async () => {
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    answerPermissionMutate.mockResolvedValue({ success: true });
+    await expect(
+      runGlanceableApprove({
+        aggregateTarget: { kiloSessionId: 'ses_1', permissionId: 'perm_1' },
+      })
+    ).resolves.toEqual({ kind: 'approved' });
+    expect(answerPermissionMutate).toHaveBeenCalledWith(
+      { sessionId: 'agent_1', permissionId: 'perm_1', response: 'once' },
+      { context: { skipBatch: true } }
+    );
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(true);
+  });
+
+  it('refuses an aggregate target that no longer matches the recorded ask', async () => {
+    readWaitingAsk.mockResolvedValue({ ...PERMISSION_ASK, boundPermissionId: 'perm_2' });
+    await expect(
+      runGlanceableApprove({
+        aggregateTarget: { kiloSessionId: 'ses_1', permissionId: 'perm_1' },
+      })
+    ).resolves.toEqual({ kind: 'gone', replaced: true });
     expect(answerPermissionMutate).not.toHaveBeenCalled();
     expect(recordWaitingAsk).not.toHaveBeenCalled();
     expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);

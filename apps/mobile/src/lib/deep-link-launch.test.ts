@@ -1169,3 +1169,37 @@ describe('organization create pages from the org-root Android filter', () => {
     expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)/organization/create');
   });
 });
+
+describe('production builds', () => {
+  beforeEach(() => {
+    _resetDeepLinkLaunchForTests();
+    _setSecureStoreForTests(secureStoreMock);
+    vi.stubGlobal('__DEV__', false);
+  });
+
+  afterEach(() => {
+    _resetDeepLinkLaunchForTests();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    'kiloapp:///(app)/agent-chat/new?organizationId=org_1&autoSend=1',
+    'kiloapp:///(app)/agent-chat/ses_0123456789abcdefghijklmnop?organizationId=org_1',
+    'kiloapp://agent-chat/ses_0123456789abcdefghijklmnop?autoSend=1',
+    'kiloapp:///(app)/(tabs)/(3_profile)/organization/invoices',
+    'kiloapp:///(auth)/session-row-fixture',
+    'kiloapp:///force-update',
+  ])('does not capture the internal app route %s', url => {
+    _setGetLinkingURLForTests(() => url);
+    captureLaunchDeepLink();
+    expect(getPendingDeepLinkSnapshot()).toBeNull();
+    expect(wasLaunchAppRouteCaptured()).toBe(false);
+  });
+
+  it('still captures a published universal link', () => {
+    _setGetLinkingURLForTests(() => 'https://app.kilo.ai/profile');
+    captureLaunchDeepLink();
+    expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)');
+    expect(wasLaunchAppRouteCaptured()).toBe(false);
+  });
+});

@@ -193,10 +193,12 @@ import {
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import {
   getCreditBlocks,
+  computeExpiringCreditGroups,
   creditGrantReasonOf,
   CreditGrantReasonSchema,
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
+import { loadOpenExpiringCreditTransactions } from '@/lib/open-expiring-credits';
 import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
 import { createPromoCreditCategoryDisplayLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
@@ -473,6 +475,18 @@ const GetCreditBlocksOutputSchema = z.object({
   totalBalance_mUsd: z.number(),
   isFirstPurchase: z.boolean(),
   autoTopUpEnabled: z.boolean(),
+});
+
+const ExpiringCreditGroupSchema = z.object({
+  expiry_date: z.string(),
+  balance_mUsd: z.number(),
+});
+
+const GetCreditSummaryInputSchema = z.object({});
+
+const GetCreditSummaryOutputSchema = z.object({
+  totalBalance_mUsd: z.number(),
+  expiringCreditGroups: z.array(ExpiringCreditGroupSchema),
 });
 
 const CreditGrantHistoryOutputSchema = z.object({
@@ -1862,6 +1876,22 @@ export const userRouter = createTRPCRouter({
       };
     }),
 
+  getCreditSummary: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(GetCreditSummaryInputSchema)
+    .output(GetCreditSummaryOutputSchema)
+    .query(async ({ ctx }) => {
+      const now = new Date();
+      const transactions = await loadOpenExpiringCreditTransactions({
+        type: 'user',
+        id: ctx.user.id,
+      });
+      return {
+        totalBalance_mUsd: ctx.user.total_microdollars_acquired - ctx.user.microdollars_used,
+        expiringCreditGroups: computeExpiringCreditGroups(transactions, ctx.user, now),
+      };
+    }),
+
   // The positive free rows a purchase history cannot list: its predicate
   // requires `is_free = false`, so a balance funded by a welcome grant or a
   // referral bonus has a row here instead.
@@ -2084,9 +2114,17 @@ export const userRouter = createTRPCRouter({
           .where(eq(kilocode_users.id, ctx.user.id));
         return { enabled: false } as const;
       } else {
-        // Enabling auto-top-up: lock the config row so re-enabling cannot clear
-        // an active in-flight attempt lock and permit duplicate charges.
+        // Enabling auto-top-up: lock the owner before the config row, then lock
+        // the config row so re-enabling cannot clear an active in-flight attempt
+        // lock and permit duplicate charges. Account deletion uses the same order.
         const hasPaymentMethod = await db.transaction(async tx => {
+          await tx
+            .select({ id: kilocode_users.id })
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, ctx.user.id))
+            .for('no key update')
+            .limit(1);
+
           const [config] = await tx
             .select()
             .from(auto_top_up_configs)

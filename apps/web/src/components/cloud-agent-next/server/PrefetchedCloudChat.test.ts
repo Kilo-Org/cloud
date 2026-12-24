@@ -19,12 +19,12 @@ const mockReadPersonalPage = jest.fn<(...args: unknown[]) => Promise<unknown>>()
 const mockReadOrgPage = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockCaptureException = jest.fn();
 const mockAfter = jest.fn();
-const mockCreateTRPCContext = jest.fn<() => Promise<{ user: { id: string } }>>();
+const mockCreateTRPCContext = jest.fn<(opts?: unknown) => Promise<{ user: { id: string } }>>();
 
 jest.mock('next/server', () => ({ after: mockAfter }));
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
-  createTRPCContext: () => mockCreateTRPCContext(),
+  createTRPCContext: (opts?: unknown) => mockCreateTRPCContext(opts),
 }));
 jest.mock('@/routers/cli-sessions-v2-router', () => ({
   loadAuthorizedCliSession: (...args: unknown[]) => mockLoadAuthorizedCliSession(...args),
@@ -99,12 +99,14 @@ async function flushTicks(count = 12) {
 
 async function seededPage(
   organization: string | null,
-  prefetchedSession?: Parameters<typeof PrefetchedCloudChat>[0]['prefetchedSession']
+  prefetchedSession?: Parameters<typeof PrefetchedCloudChat>[0]['prefetchedSession'],
+  resolvedAuth?: Parameters<typeof PrefetchedCloudChat>[0]['resolvedAuth']
 ) {
   const element = await PrefetchedCloudChat({
     sessionId: kiloSessionId,
     organizationId: organization,
     prefetchedSession,
+    resolvedAuth,
     children: null,
   });
   const { QueryClient, hydrate } = await import('@tanstack/react-query');
@@ -413,5 +415,16 @@ describe('chat server prefetch', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('forwards the request-resolved auth to the prefetch context', async () => {
+    const resolvedAuth = {
+      user: { id: 'oauth/test' },
+      authFailedResponse: null,
+    } as never;
+
+    await seededPage(null, undefined, resolvedAuth);
+
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth });
   });
 });

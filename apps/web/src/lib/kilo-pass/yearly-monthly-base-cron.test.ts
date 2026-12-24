@@ -180,6 +180,90 @@ describe('runKiloPassYearlyMonthlyBaseCron', () => {
     expect(summary.baseIssuedCount).toBeGreaterThanOrEqual(1);
   });
 
+  test.each([
+    {
+      label: 'halts and keeps the due date after a full refund',
+      payload: { type: 'charge.refunded', adverseEvent: 'refund', fullyRefunded: true },
+      halts: true,
+    },
+    {
+      label: 'halts and keeps the due date after a legacy refund of unknown size',
+      payload: { type: 'charge.refunded', adverseEvent: 'refund' },
+      halts: true,
+    },
+    {
+      label: 'halts and keeps the due date after a dispute',
+      payload: { type: 'charge.dispute.created', adverseEvent: 'chargeback' },
+      halts: true,
+    },
+    {
+      label: 'keeps issuing after a partial refund',
+      payload: { type: 'charge.refunded', adverseEvent: 'refund', fullyRefunded: false },
+      halts: false,
+    },
+    {
+      label: 'keeps issuing after a fraud warning alone',
+      payload: { type: 'radar.early_fraud_warning.created', adverseEvent: 'fraud' },
+      halts: false,
+    },
+  ])('$label', async ({ payload, halts }) => {
+    const dueAtIso = '2026-01-01T00:00:00.000Z';
+    const user = await insertTestUser();
+    const [subscription] = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: user.id,
+        ...stripeSubscriptionFields(),
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        started_at: '2025-12-01T00:00:00.000Z',
+        ended_at: null,
+        current_streak_months: 0,
+        next_yearly_issue_at: dueAtIso,
+      })
+      .returning({ id: kilo_pass_subscriptions.id });
+    if (!subscription) throw new Error('Failed to insert kilo_pass_subscriptions row');
+    const invoiceId = `in_refunded_${crypto.randomUUID()}`;
+    await db.insert(kilo_pass_issuances).values({
+      kilo_pass_subscription_id: subscription.id,
+      issue_month: '2025-12-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripe_invoice_id: invoiceId,
+    });
+    await db.insert(kilo_pass_audit_log).values({
+      action: KiloPassAuditLogAction.StripeWebhookReceived,
+      result: KiloPassAuditLogResult.Success,
+      kilo_user_id: user.id,
+      stripe_invoice_id: invoiceId,
+      payload_json: payload,
+    });
+
+    await runKiloPassYearlyMonthlyBaseCron(db, { now: new Date('2026-01-06T00:00:00.000Z') });
+
+    const issuances = await db
+      .select({ issueMonth: kilo_pass_issuances.issue_month })
+      .from(kilo_pass_issuances)
+      .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscription.id));
+    expect(issuances.map(row => row.issueMonth).sort()).toEqual(
+      halts ? ['2025-12-01'] : ['2025-12-01', '2026-01-01']
+    );
+    const audits = await db
+      .select({ payload: kilo_pass_audit_log.payload_json })
+      .from(kilo_pass_audit_log)
+      .where(eq(kilo_pass_audit_log.kilo_pass_subscription_id, subscription.id));
+    expect(audits.filter(row => row.payload.reason === 'funding_payment_reversed')).toHaveLength(
+      halts ? 1 : 0
+    );
+    const [stored] = await db
+      .select({ nextYearlyIssueAt: kilo_pass_subscriptions.next_yearly_issue_at })
+      .from(kilo_pass_subscriptions)
+      .where(eq(kilo_pass_subscriptions.id, subscription.id));
+    expect(new Date(stored?.nextYearlyIssueAt ?? '').toISOString()).toBe(
+      halts ? dueAtIso : '2026-02-01T00:00:00.000Z'
+    );
+  });
+
   test('stops issuing after 12 issuances for paused yearly subscription', async () => {
     // Place the subscription far in the past so 13+ months would be due
     const subscriptionStartedAt = '2024-12-01T00:00:00.000Z';

@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 
 import { enteringAncestors } from '@/components/code-reviewer/entering-animation.test-helpers';
+import { type ReviewerScopePlatform } from '@/lib/code-reviewer-config';
 import { ReviewerRouteParamsProvider } from '@/lib/hooks/use-reviewer-route-params';
 import InstructionsRoute from './instructions';
 
@@ -31,6 +32,7 @@ const queryError = vi.hoisted(() => ({
   props: [] as { variant?: string; onRetry?: () => void; isRetrying?: boolean }[],
 }));
 const save = vi.hoisted(() => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }));
+const saveTarget = vi.hoisted(() => ({ scope: '', platform: '' }));
 // The app's shared clipboard helper; the notice's action must go through it so
 // the copy gets the same confirmation toast and failure path as every other
 // copy in the app.
@@ -88,7 +90,11 @@ vi.mock('expo-router', () => ({
 }));
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   useReviewConfig: () => config,
-  useSaveReviewConfig: () => save,
+  useSaveReviewConfig: (scope: string, platform: string) => {
+    saveTarget.scope = scope;
+    saveTarget.platform = platform;
+    return save;
+  },
 }));
 vi.mock('react-native', () => ({
   View: 'View',
@@ -168,14 +174,16 @@ let invalidate: () => void = () => undefined;
 // Re-renders the mounted route the way a fresh config from the query would:
 // a real parent render, not a remount, so the screen's refs and the draft
 // survive a refetch.
-function Harness() {
+function Harness({
+  params = { kind: 'personal', platform: 'github' },
+}: Readonly<{ params?: ReviewerScopePlatform }>) {
   const [, setVersion] = useState(0);
   invalidate = () => {
     setVersion(version => version + 1);
   };
   // The `[platform]` layout validates the pair and publishes it to the screen.
   return (
-    <ReviewerRouteParamsProvider params={{ kind: 'personal', platform: 'github' }}>
+    <ReviewerRouteParamsProvider params={params}>
       <InstructionsRoute />
     </ReviewerRouteParamsProvider>
   );
@@ -313,6 +321,8 @@ beforeEach(() => {
   connectivity.known = true;
   queryError.props = [];
   save.isPending = false;
+  saveTarget.scope = '';
+  saveTarget.platform = '';
   save.mutate.mockReset();
   save.mutateAsync.mockReset();
   save.mutateAsync.mockResolvedValue({});
@@ -724,6 +734,109 @@ describe('InstructionsRoute editor', () => {
     const input = latestInput();
     expect(input.accessibilityLabel).toBe(i18n.t('codeReviewer.instructions.title'));
     expect(input.accessibilityLabel).not.toBe('Custom instructions');
+  });
+});
+
+// The route layout can stay mounted while a warm navigation or deep link swaps
+// its scope or platform. Each screen must hydrate from its own config instead
+// of carrying the previous scope's refs, draft, dirty state or dialogs.
+describe('InstructionsRoute warm navigation across scopes and platforms', () => {
+  const ORG_A = '00000000-0000-4000-8000-000000000001';
+  const ORG_B = '00000000-0000-4000-8000-000000000002';
+  const ORG_A_GITHUB = { kind: 'org', organizationId: ORG_A, platform: 'github' } as const;
+  const ORG_B_GITHUB = { kind: 'org', organizationId: ORG_B, platform: 'github' } as const;
+  const ORG_A_GITLAB = { kind: 'org', organizationId: ORG_A, platform: 'gitlab' } as const;
+
+  it('resets dirty state and saves the target organization config after a warm navigation', async () => {
+    config.data = { customInstructions: 'instructions for organization A' };
+    const renderer = mount(createElement(Harness, { params: ORG_A_GITHUB }));
+
+    act(() => {
+      latestInput().onChangeText('unsaved draft for organization A');
+    });
+    expect(preventRemove.enabled).toBe(true);
+
+    config.data = { customInstructions: 'instructions for organization B' };
+    act(() => {
+      renderer.update(createElement(Harness, { params: ORG_B_GITHUB }));
+    });
+
+    expect(preventRemove.enabled).toBe(false);
+    expect(latestInput().defaultValue).toBe('instructions for organization B');
+
+    await flush(() => {
+      pressSaveButton(renderer);
+    });
+    expect(save.mutateAsync).toHaveBeenCalledWith({
+      customInstructions: 'instructions for organization B',
+    });
+    expect(saveTarget.scope).toBe(ORG_B);
+    expect(saveTarget.platform).toBe('github');
+  });
+
+  it('hydrates the target organization config when it loads asynchronously after a warm navigation', async () => {
+    config.data = { customInstructions: 'instructions for organization A' };
+    const renderer = mount(createElement(Harness, { params: ORG_A_GITHUB }));
+
+    config.data = null;
+    act(() => {
+      renderer.update(createElement(Harness, { params: ORG_B_GITHUB }));
+    });
+    expect(findByHostType(renderer, 'Skeleton')).toHaveLength(2);
+
+    config.data = { customInstructions: 'instructions for organization B' };
+    act(() => {
+      invalidate();
+    });
+
+    expect(latestInput().defaultValue).toBe('instructions for organization B');
+    await flush(() => {
+      pressSaveButton(renderer);
+    });
+    expect(save.mutateAsync).toHaveBeenCalledWith({
+      customInstructions: 'instructions for organization B',
+    });
+    expect(saveTarget.scope).toBe(ORG_B);
+  });
+
+  it('checks empty-removal confirmation against the target organization baseline', async () => {
+    config.data = { customInstructions: 'instructions for organization A' };
+    const renderer = mount(createElement(Harness, { params: ORG_A_GITHUB }));
+
+    config.data = { customInstructions: '' };
+    act(() => {
+      renderer.update(createElement(Harness, { params: ORG_B_GITHUB }));
+    });
+    act(() => {
+      latestInput().onChangeText('   ');
+    });
+
+    await flush(() => {
+      pressSaveButton(renderer);
+    });
+    expect(visibleConfirmationCount(renderer)).toBe(0);
+    expect(save.mutateAsync).toHaveBeenCalledWith({ customInstructions: '' });
+    expect(saveTarget.scope).toBe(ORG_B);
+  });
+
+  it('rehydrates and saves the target platform within the same organization', async () => {
+    config.data = { customInstructions: 'instructions for GitHub' };
+    const renderer = mount(createElement(Harness, { params: ORG_A_GITHUB }));
+
+    config.data = { customInstructions: 'instructions for GitLab' };
+    act(() => {
+      renderer.update(createElement(Harness, { params: ORG_A_GITLAB }));
+    });
+
+    expect(latestInput().defaultValue).toBe('instructions for GitLab');
+    await flush(() => {
+      pressSaveButton(renderer);
+    });
+    expect(save.mutateAsync).toHaveBeenCalledWith({
+      customInstructions: 'instructions for GitLab',
+    });
+    expect(saveTarget.scope).toBe(ORG_A);
+    expect(saveTarget.platform).toBe('gitlab');
   });
 });
 

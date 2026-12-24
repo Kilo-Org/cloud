@@ -186,7 +186,8 @@ export async function blockUsers(params: BlockUsersParams): Promise<string[]> {
 
   const blockedIds = params.tx ? await run(params.tx) : await withWebAuthorityWriter(run);
   // Only an owned transaction has committed by now; a caller-owned `tx`
-  // commits later, and its owner closes sockets and caches at that point.
+  // commits later, and its owner then calls `scheduleDeviceSessionRealtimeClose`,
+  // which closes the sockets and drops the cached sessions.
   if (!params.tx) {
     for (const sessionId of revokedDeviceSessionIds) {
       invalidateDeviceSession(sessionId);

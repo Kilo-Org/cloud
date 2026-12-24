@@ -877,6 +877,13 @@ export async function activatePaidAgreement(input: {
         idempotency_key: `paid-credit-terms:${existing.id}:${input.paidFrom.toISOString()}`,
       })
       .onConflictDoNothing();
+    // An older invoice that arrives late can end before the stored term starts.
+    // Moving paid_from back would span the unpaid gap, and the cron issues every
+    // month of the span, so the late invoice only issues its own first window.
+    const paidFrom =
+      existing.paid_from && input.paidUntil < asDate(existing.paid_from)
+        ? asDate(existing.paid_from)
+        : input.paidFrom;
     const pendingCapacityEffectiveAt = existing.next_capacity_effective_at
       ? asDate(existing.next_capacity_effective_at)
       : null;
@@ -903,7 +910,7 @@ export async function activatePaidAgreement(input: {
           appliesPendingCapacity || replacesPendingCapacity
             ? null
             : existing.next_capacity_effective_at,
-        paid_from: input.paidFrom.toISOString(),
+        paid_from: paidFrom.toISOString(),
         paid_until: paidUntil.toISOString(),
         activation_provider_event_id:
           existing.activation_provider_event_id ?? input.providerEventId,

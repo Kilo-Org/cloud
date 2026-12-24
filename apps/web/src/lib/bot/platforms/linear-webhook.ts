@@ -3,7 +3,10 @@ import type { Chat } from 'chat';
 import type { LinearAdapter } from '@chat-adapter/linear';
 import { captureException } from '@sentry/nextjs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
-import { deleteInstallationByOrganizationId } from '@/lib/integrations/linear-service';
+import {
+  deleteInstallationByOrganizationId,
+  getInstallationByOrganizationId,
+} from '@/lib/integrations/linear-service';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
@@ -21,10 +24,14 @@ import { createSignedWebhookHandler } from '@/lib/bot/platforms/signed-webhook';
  *
  * Every accepted delivery carries a `webhookTimestamp` inside the signed body.
  * Freshness is read from that field only.
+ *
+ * Linear redelivers a failed webhook after 1 minute, 1 hour, and 6 hours. Only a
+ * revocation is accepted that late, because no later event repairs a missed one.
  */
 
 const LINEAR_SIGNATURE_HEADER = 'linear-signature';
 const LINEAR_TIMESTAMP_TOLERANCE_MS = 60 * 1000;
+const LINEAR_REVOCATION_RETRY_WINDOW_MS = 8 * 60 * 60 * 1000;
 
 export type LinearWebhookFailureStage =
   | 'load'
@@ -99,14 +106,18 @@ async function verifyLinearSignature(rawBody: string, request: Request): Promise
   }
 }
 
-function isFreshWebhookDelivery(payload: unknown): boolean {
-  if (!payload || typeof payload !== 'object') return false;
-  if (!('webhookTimestamp' in payload)) return false;
+function webhookTimestampOf(payload: unknown): number | null {
+  if (!payload || typeof payload !== 'object' || !('webhookTimestamp' in payload)) return null;
+  const { webhookTimestamp } = payload;
+  return typeof webhookTimestamp === 'number' && Number.isFinite(webhookTimestamp)
+    ? webhookTimestamp
+    : null;
+}
 
-  const webhookTimestamp = payload.webhookTimestamp;
-  if (typeof webhookTimestamp !== 'number' || !Number.isFinite(webhookTimestamp)) return false;
-
-  return Math.abs(Date.now() - webhookTimestamp) <= LINEAR_TIMESTAMP_TOLERANCE_MS;
+/** Whether the workspace was connected again after the revocation was sent. */
+async function isReconnectedSince(organizationId: string, sentAt: number): Promise<boolean> {
+  const integration = await getInstallationByOrganizationId(organizationId);
+  return integration !== null && new Date(integration.updated_at).getTime() > sentAt;
 }
 
 function isLinearOAuthAppRevokedPayload(payload: unknown): payload is LinearOAuthAppRevokedPayload {
@@ -127,22 +138,14 @@ async function handleLinearOAuthAppRevoked(
   chat: Chat,
   linearAdapter: LinearAdapter
 ): Promise<void> {
-  try {
-    // Delete the upstream adapter installation first so that if it fails we
-    // keep our own `platform_integrations` row around and can retry. Adapter
-    // already handles this internally on revoked events, but calling it
-    // explicitly is idempotent and keeps the cleanup behaviour consistent
-    // with the Slack webhook handler.
-    await linearAdapter.deleteInstallation(organizationId);
-    await deleteInstallationByOrganizationId(organizationId);
-    await unlinkTeamKiloUsers(chat.getState(), PLATFORM.LINEAR, organizationId);
-  } catch (error) {
-    captureException(error, {
-      level: 'error',
-      tags: { component: 'kilo-bot', op: 'linear-oauth-revoked' },
-      extra: { organizationId },
-    });
-  }
+  // Delete the upstream adapter installation first so that if it fails we
+  // keep our own `platform_integrations` row around and can retry. Adapter
+  // already handles this internally on revoked events, but calling it
+  // explicitly is idempotent and keeps the cleanup behaviour consistent
+  // with the Slack webhook handler.
+  await linearAdapter.deleteInstallation(organizationId);
+  await deleteInstallationByOrganizationId(organizationId);
+  await unlinkTeamKiloUsers(chat.getState(), PLATFORM.LINEAR, organizationId);
 }
 
 /**
@@ -163,7 +166,16 @@ export function createLinearWebhookHandler(chat: Chat, linearAdapter: LinearAdap
         return new Response('Invalid signature', { status: 401 });
       }
 
-      if (!isFreshWebhookDelivery(payload)) {
+      const sentAt = webhookTimestampOf(payload);
+      if (sentAt === null) return new Response('Invalid signature', { status: 401 });
+      const age = Date.now() - sentAt;
+      const isFresh = Math.abs(age) <= LINEAR_TIMESTAMP_TOLERANCE_MS;
+      const isLateRevocation =
+        !isFresh &&
+        age > 0 &&
+        age <= LINEAR_REVOCATION_RETRY_WINDOW_MS &&
+        isLinearOAuthAppRevokedPayload(payload);
+      if (!isFresh && !isLateRevocation) {
         return new Response('Invalid signature', { status: 401 });
       }
 
@@ -180,13 +192,17 @@ export function createLinearWebhookHandler(chat: Chat, linearAdapter: LinearAdap
 
       if (isLinearOAuthAppRevokedPayload(payload)) {
         try {
-          await handleLinearOAuthAppRevoked(payload.organizationId, chat, linearAdapter);
+          // A revocation must not remove a connection made after it, however soon it arrives.
+          if (!(await isReconnectedSince(payload.organizationId, sentAt))) {
+            await handleLinearOAuthAppRevoked(payload.organizationId, chat, linearAdapter);
+          }
         } catch (error) {
-          console.error('[Bot] Failed to handle Linear OAuth revoke event:', error);
+          // Every cleanup step is idempotent, so Linear's redelivery finishes it.
           captureException(error, {
             tags: { component: 'kilo-bot', op: 'linear-oauth-revoked' },
             extra: { organizationId: payload.organizationId },
           });
+          return new Response('Service unavailable', { status: 503 });
         }
 
         return new Response('ok', { status: 200 });

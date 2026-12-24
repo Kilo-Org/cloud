@@ -65,9 +65,70 @@ jobs:
       cloud_agent_next_parts: ${{ steps.affected.outputs.cloud_agent_next_parts }}
     steps:
       # Shallow checkout (fetch-depth: 2) already carries HEAD, HEAD^1, and
-      # HEAD^2 for pull_request merge commits in one compressed pack (~5s)
-      # without paying a 24s+10s promisor blob-fetch round-trip on checkout and diff.
+      # HEAD^2 for pull_request merge commits without paying a 24s+10s promisor
+      # blob-fetch round-trip. On kwf-spot warm VMs, read objects from the host
+      # RAM bare mirror /run/kwf-warm/cloud.git (~2s instead of ~17s).
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ]; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            if mhead="$(git -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+              git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+            fi
+          fi
+          have_depth2() {
+            if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then return 1; fi
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1 || return 1
+            for p in $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do
+              git -C "$CACHE" rev-list --objects --no-walk "$p" >/dev/null 2>&1 || return 1
+            done
+          }
+          if ! have_depth2; then
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$SHA" 2>/dev/null || \
+              git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$REF" 2>/dev/null || true
+            if ! have_depth2; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$REF"
+            fi
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            have_depth2
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ]; then
+            for p in "$SHA" $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do
+              if grep -qxF "$p" "$CACHE/shallow"; then printf '%s\n' "$p" >> "$GITHUB_WORKSPACE/.git/shallow"; fi
+            done
+          fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -1262,7 +1323,7 @@ jobs:
 
   # On scoped PRs and merge-group entries affecting only web/web-shared/
   # ai-gateway sources, runs one fast `--findRelatedTests` shard; on main push
-  # or shared-input changes, fans out across 48 parallel shards.
+  # or shared-input changes, fans out across 24 parallel shards.
   web-test:
     needs: changes
     if: >-
@@ -1272,7 +1333,7 @@ jobs:
         contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'web')
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/48)', matrix.shard) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || format('web-test ({0}/24)', matrix.shard) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1410,15 +1471,24 @@ jobs:
           SHARD: ${{ matrix.shard }}
           WEB_TEST_MODE: ${{ needs.changes.outputs.web_test_mode }}
           WEB_TEST_FILES: ${{ needs.changes.outputs.web_test_files }}
+          IS_WARM_SPOT: ${{ startsWith(runner.name, 'kwf-spot-') }}
         run: |
+          cache_args=()
+          if [ "$IS_WARM_SPOT" = "true" ] && [ -d /home/runner/actions-runner/_work ] && [ -w /home/runner/actions-runner/_work ]; then
+            used_pct=$(df -P /home/runner/actions-runner/_work | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+            if [ "${used_pct:-100}" -lt 80 ]; then
+              mkdir -p /home/runner/actions-runner/_work/.kwf-jest-cache
+              cache_args=(--cacheDirectory /home/runner/actions-runner/_work/.kwf-jest-cache)
+            fi
+          fi
           if [ "$WEB_TEST_MODE" = "related" ]; then
             mapfile -t related_files < <(jq -r --arg root "$GITHUB_WORKSPACE" '.[] | "\($root)/\(.)"' <<< "$WEB_TEST_FILES")
             if [ ${#related_files[@]} -gt 0 ]; then
-              node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test --findRelatedTests "${related_files[@]}" --passWithNoTests
+              node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --findRelatedTests "${related_files[@]}" --passWithNoTests
               exit 0
             fi
           fi
-          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test --shard="$SHARD/48"
+          node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --shard="$SHARD/24"
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
   # without pulling or booting Postgres/Redis containers.

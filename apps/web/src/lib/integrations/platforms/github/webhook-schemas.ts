@@ -171,6 +171,8 @@ export const PullRequestPayloadSchema = z.object({
     mergeable_state: z.string().nullable().optional(),
     html_url: z.string().optional(),
     created_at: z.string().datetime().optional(),
+    updated_at: z.string().datetime().optional(),
+    closed_at: z.string().datetime().nullable().optional(),
     user: z.object({
       id: z.number(),
       login: z.string(),

@@ -21,6 +21,7 @@ import { useSessionModelOptions } from '@/lib/hooks/use-session-model-options';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
 import { useChat, useChatList, useChatPlace } from '@/lib/chat/use-chat';
+import { remoteServerView } from '@/lib/chat/remote-mcp-surface';
 import { CHAT_UNAVAILABLE_KEY } from '@/lib/chat/state';
 import { asMessages } from '@/lib/chat/turns';
 import { getChatBackendsHasLoaded, useChatBackends } from '@/lib/chat/backend-store';
@@ -219,7 +220,9 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   });
 
   const renderItem: ListRenderItem<StoredMessage> = useCallback(
-    ({ item }) => <MessageBubble message={item} {...actionsFor(item)} />,
+    ({ item }) => (
+      <MessageBubble message={item} {...actionsFor(item)} resolveRemoteMcpView={remoteServerView} />
+    ),
     [actionsFor]
   );
 

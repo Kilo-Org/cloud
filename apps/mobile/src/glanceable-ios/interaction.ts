@@ -10,8 +10,12 @@ import { type GlanceableApproveResult, runGlanceableApprove } from '@/lib/glance
 import { restorePersistedGlanceable } from '@/lib/glanceable/persist';
 import { republishAnsweredAsk } from '@/lib/glanceable/republish-ask';
 import { readWaitingAsk, recordWaitingAsk } from '@/lib/glanceable/waiting-ask';
+import {
+  getLiveActivityEnabled,
+  whenLiveActivityPreferenceLoaded,
+} from '@/lib/hooks/use-live-activity-preference';
 import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
-import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import { getActiveAgentsLiveActivity, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
 import {
@@ -26,6 +30,7 @@ import {
   type SessionActivity,
   sessionCardPressKey,
 } from './session-card-press';
+import { isSessionCardScopeCurrent, readSessionCardScopes } from './session-card-scope';
 
 /**
  * What a button press on the Live Activity does.
@@ -84,6 +89,20 @@ function isActiveAgentsLiveActivity(source: string): boolean {
     // press beats answering a target that may belong to another layout.
     return false;
   }
+}
+
+/**
+ * The stored switch after its read settles, for a press with no mounted app
+ * root. `null` means the read could not confirm the stored value (a locked
+ * keychain or a failed read), so the default is never read as an enabled
+ * switch.
+ */
+async function liveActivityEnabled(): Promise<boolean | null> {
+  const confirmed = await whenLiveActivityPreferenceLoaded();
+  if (!confirmed) {
+    return null;
+  }
+  return getLiveActivityEnabled();
 }
 
 /**
@@ -163,6 +182,12 @@ async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
       await showApproveFailed();
       return result;
     }
+    if (result.kind === 'locked') {
+      // Biometric App Lock is enabled: nothing was answered. The finally block
+      // clears the in-flight pill and redraws the card with Approve still in
+      // place; there is no failure line and no republish to poll as answered.
+      return result;
+    }
     if (result.kind === 'gone') {
       // Answered elsewhere or no longer pending: dropping the record drops the
       // tap, the same way the Android headless task drops it.
@@ -206,9 +231,23 @@ async function answerSessionCard(
   approvalKey: string
 ): Promise<GlanceableApproveResult> {
   try {
-    const organizationId = organizationIdFromStoredSelection(
-      await readStoredValue(ORGANIZATION_STORAGE_KEY)
-    );
+    const [storedOrganization, storedUserId] = await Promise.all([
+      readStoredValue(ORGANIZATION_STORAGE_KEY),
+      readStoredValue(ACTIVE_USER_ID_KEY),
+    ]);
+    const organizationId = organizationIdFromStoredSelection(storedOrganization);
+    const userId = storedUserId;
+    const scopes = await readSessionCardScopes();
+    if (scopes === null) {
+      return { kind: 'retryable' };
+    }
+    if (
+      userId === null ||
+      userId.length === 0 ||
+      !isSessionCardScopeCurrent(scopes.get(kiloSessionId), { userId, organizationId })
+    ) {
+      return { kind: 'none' };
+    }
     return await runGlanceableApprove({
       now: () => Date.now(),
       target: { kiloSessionId, organizationId, approvalKey },
@@ -251,7 +290,7 @@ async function approveFromSessionCard(activity: SessionActivity): Promise<Glance
     return result;
   }
   attempt.abandon();
-  await renderSessionCardPress(activity, key, result.kind !== 'none');
+  await renderSessionCardPress(activity, key, result.kind === 'approved' || result.kind === 'gone');
   return result;
 }
 
@@ -267,13 +306,20 @@ export async function handleGlanceableInteraction(
     return { kind: 'ignored' };
   }
   try {
-    if (event.target === GLANCEABLE_APPROVE_TARGET) {
-      return await (sessionCard === null ? approveFromCard() : approveFromSessionCard(sessionCard));
+    if (event.target !== GLANCEABLE_APPROVE_TARGET) {
+      return { kind: 'unhandled' };
     }
+    const enabled = await liveActivityEnabled();
+    if (enabled === null) {
+      return { kind: 'retryable' };
+    }
+    if (!enabled) {
+      return { kind: 'none' };
+    }
+    return await (sessionCard === null ? approveFromCard() : approveFromSessionCard(sessionCard));
   } catch {
     // An escaping throw is a failed press, not a crash: the card keeps its
     // Approve, and the tap that failed is the tap the user can repeat.
     return { kind: 'retryable' };
   }
-  return { kind: 'unhandled' };
 }

@@ -225,6 +225,10 @@ function decodeLedgerCursor(cursor: string): { createdAt: string; id: string } |
   return { createdAt, id };
 }
 
+export function isValidCreditTransactionsCursor(cursor: string): boolean {
+  return decodeLedgerCursor(cursor) !== null;
+}
+
 export async function getCreditTransactionsForOrganizationPage(
   organizationId: Organization['id'],
   cursor?: string | null
@@ -303,6 +307,132 @@ export async function getCreditTransactionsForOrganizationPage(
     nextCursor: hasMore && lastEntry ? encodeLedgerCursor(lastEntry) : null,
     hasMore,
     summary,
+  };
+}
+
+export const ADMIN_CREDIT_TRANSACTIONS_DEFAULT_PAGE_SIZE = 25;
+export const ADMIN_CREDIT_TRANSACTIONS_MAX_PAGE_SIZE = 100;
+
+export type AdminUserCreditTransaction = {
+  id: string;
+  amount_microdollars: number;
+  expiration_baseline_microdollars_used: number | null;
+  is_free: boolean;
+  description: string | null;
+  stripe_payment_id: string | null;
+  credit_category: string | null;
+  expiry_date: string | null;
+  paid_credit_policy: string | null;
+  credit_source: string | null;
+  created_at: string;
+  created_by_kilo_user_id: string | null;
+  created_by_user_name: string | null;
+  created_by_user_email: string | null;
+};
+
+export type AdminCreditTransactionsSummary = {
+  total_count: number;
+  total_microdollars: number;
+};
+
+export type AdminCreditTransactionsPage = {
+  entries: AdminUserCreditTransaction[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  summary: AdminCreditTransactionsSummary;
+};
+
+export async function getAdminCreditTransactionsForUserPage(
+  kiloUserId: string,
+  options: { cursor?: string | null; limit?: number } = {}
+): Promise<AdminCreditTransactionsPage> {
+  const pageSize = options.limit ?? ADMIN_CREDIT_TRANSACTIONS_DEFAULT_PAGE_SIZE;
+  const decoded = options.cursor ? decodeLedgerCursor(options.cursor) : null;
+
+  // Bound the base table scan first, then join the creator only for the
+  // selected page rows so join work stays O(page) instead of O(history).
+  const pageRows = db
+    .select({
+      id: credit_transactions.id,
+      amount_microdollars: credit_transactions.amount_microdollars,
+      expiration_baseline_microdollars_used:
+        credit_transactions.expiration_baseline_microdollars_used,
+      is_free: credit_transactions.is_free,
+      description: credit_transactions.description,
+      stripe_payment_id: credit_transactions.stripe_payment_id,
+      credit_category: credit_transactions.credit_category,
+      expiry_date: credit_transactions.expiry_date,
+      paid_credit_policy: credit_transactions.paid_credit_policy,
+      credit_source: credit_transactions.credit_source,
+      created_at: credit_transactions.created_at,
+      created_by_kilo_user_id: credit_transactions.created_by_kilo_user_id,
+    })
+    .from(credit_transactions)
+    .where(
+      and(
+        eq(credit_transactions.kilo_user_id, kiloUserId),
+        isNull(credit_transactions.organization_id),
+        decoded
+          ? sql`(${credit_transactions.created_at}, ${credit_transactions.id}) < (${decoded.createdAt}::timestamptz, ${decoded.id}::uuid)`
+          : undefined
+      )
+    )
+    .orderBy(desc(credit_transactions.created_at), desc(credit_transactions.id))
+    .limit(pageSize + 1)
+    .as('credit_transactions_page');
+
+  const [transactions, summaryRows] = await Promise.all([
+    db
+      .select({
+        id: pageRows.id,
+        amount_microdollars: pageRows.amount_microdollars,
+        expiration_baseline_microdollars_used: pageRows.expiration_baseline_microdollars_used,
+        is_free: pageRows.is_free,
+        description: pageRows.description,
+        stripe_payment_id: pageRows.stripe_payment_id,
+        credit_category: pageRows.credit_category,
+        expiry_date: pageRows.expiry_date,
+        paid_credit_policy: pageRows.paid_credit_policy,
+        credit_source: pageRows.credit_source,
+        created_at: pageRows.created_at,
+        created_by_kilo_user_id: pageRows.created_by_kilo_user_id,
+        created_by_user_name: kilocode_users.google_user_name,
+        created_by_user_email: kilocode_users.google_user_email,
+      })
+      .from(pageRows)
+      .leftJoin(kilocode_users, eq(pageRows.created_by_kilo_user_id, kilocode_users.id))
+      .orderBy(desc(pageRows.created_at), desc(pageRows.id)),
+    db
+      .select({
+        total_count: sql<number>`count(*)::int`,
+        total_microdollars: sql<number>`coalesce(sum(${credit_transactions.amount_microdollars}), 0)::float`,
+      })
+      .from(credit_transactions)
+      .where(
+        and(
+          eq(credit_transactions.kilo_user_id, kiloUserId),
+          isNull(credit_transactions.organization_id)
+        )
+      ),
+  ]);
+
+  const hasMore = transactions.length > pageSize;
+  const rawEntries = transactions.slice(0, pageSize);
+  const lastEntry = rawEntries.at(-1);
+  const summaryRow = summaryRows[0];
+
+  return {
+    entries: rawEntries.map(entry => ({
+      ...entry,
+      created_at: new Date(entry.created_at).toISOString(),
+      expiry_date: entry.expiry_date ? new Date(entry.expiry_date).toISOString() : null,
+    })),
+    nextCursor: hasMore && lastEntry ? encodeLedgerCursor(lastEntry) : null,
+    hasMore,
+    summary: {
+      total_count: Number(summaryRow?.total_count ?? 0),
+      total_microdollars: Number(summaryRow?.total_microdollars ?? 0),
+    },
   };
 }
 

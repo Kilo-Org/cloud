@@ -28,6 +28,10 @@ import {
   markDeviceSessionRealtimeCloseRetryOrFailed,
 } from '@kilocode/db/device-session-realtime-outbox';
 import type { DeviceSessionRealtimeCloseRow } from '@kilocode/db/schema';
+import {
+  isDeviceSessionActive,
+  resetDeviceSessionCacheForTest,
+} from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { runAfterResponse } from '@/lib/after-response';
 import {
   claimAndDispatchDeviceSessionRealtimeCloses,
@@ -431,6 +435,15 @@ it('falls back to the direct send when the scheduled enqueue fails', async () =>
   // The direct close runs for both receivers and no outbox claim is attempted.
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(mockClaimDue).not.toHaveBeenCalled();
+});
+
+it('drops the cached sessions of a revoked user', async () => {
+  resetDeviceSessionCacheForTest();
+  await isDeviceSessionActive('session-1', 'user-1', async () => true);
+
+  await scheduleDeviceSessionRealtimeClose({ kiloUserId: 'user-1' });
+
+  expect(await isDeviceSessionActive('session-1', 'user-1', async () => false)).toBe(false);
 });
 
 it('isolates one row mark failure from the rest of a claimed batch', async () => {

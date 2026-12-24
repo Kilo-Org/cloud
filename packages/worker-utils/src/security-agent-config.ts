@@ -11,17 +11,11 @@ import {
   SecurityNotificationWarningDaysSchema,
 } from './security-notification-policy';
 
-/** Order matters — first entry is the default. */
-export const SECURITY_AGENT_MODELS = [
-  { id: 'kilo-auto/efficient', name: 'Kilo Efficient', free: false },
-  { id: 'anthropic/claude-opus-4.6', name: 'Claude Opus 4.6', free: false },
-  { id: 'anthropic/claude-opus-4.5', name: 'Claude Opus 4.5', free: false },
-  { id: 'anthropic/claude-sonnet-4.5', name: 'Claude Sonnet 4.5', free: false },
-] as const;
+const DEFAULT_SECURITY_AGENT_MODEL = 'kilo-auto/efficient';
 
-export const DEFAULT_SECURITY_AGENT_TRIAGE_MODEL = SECURITY_AGENT_MODELS[0].id;
-export const DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL = SECURITY_AGENT_MODELS[0].id;
-export const DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL = SECURITY_AGENT_MODELS[0].id;
+export const DEFAULT_SECURITY_AGENT_TRIAGE_MODEL = DEFAULT_SECURITY_AGENT_MODEL;
+export const DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL = DEFAULT_SECURITY_AGENT_MODEL;
+export const DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL = DEFAULT_SECURITY_AGENT_MODEL;
 
 export const SECURITY_ANALYSIS_OWNER_CAP = 3;
 export const AUTO_ANALYSIS_OWNER_CAP = 2;

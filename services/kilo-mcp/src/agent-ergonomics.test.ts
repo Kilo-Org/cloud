@@ -190,6 +190,10 @@ describe('agent-friendliness ergonomics', () => {
       if (suggestions.some(s => item.expect.includes(s.path))) recovered += 1;
     }
     expect(recovered / UNKNOWN_PATH_RECOVERY.length).toBeGreaterThanOrEqual(0.9);
+    expect(
+      suggestSimilarPaths(liveCatalog, 'credits.balance', { includeGuarded: false, limit: 3 })[0]
+        ?.path
+    ).toBe('user.getBalance');
 
     await expect(
       callCatalogEndpoint({

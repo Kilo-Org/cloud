@@ -24,7 +24,7 @@ import {
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest, sweepActiveTokensAgainstUtsFeed } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
-import { fakeAuthDeps } from './fake-auth';
+import { fakeAuthDeps, withMintBinding } from './fake-auth';
 
 describe('internal-read-proxy HTTP handler', () => {
   it('mints, queries with live feed+eligibility checks, blocks stale generation/revoked account, and revokes', async () => {
@@ -62,7 +62,7 @@ describe('internal-read-proxy HTTP handler', () => {
       }),
       testEnv,
       ctx1,
-      { authDeps: () => authDeps, executeQuery }
+      { authDeps: () => withMintBinding(authDeps, { service: 'db' }), executeQuery }
     );
     await waitOnExecutionContext(ctx1);
     expect(mintRes.status).toBe(201);
@@ -380,7 +380,7 @@ describe('internal-read-proxy HTTP handler', () => {
       }),
       testEnv,
       mintCtx,
-      { authDeps: () => realSessionAuthDeps }
+      { authDeps: () => withMintBinding(realSessionAuthDeps, { service: 'db' }) }
     );
     await waitOnExecutionContext(mintCtx);
     expect(mintRes.status).toBe(201);
@@ -559,7 +559,7 @@ describe('internal-read-proxy HTTP handler', () => {
       }),
       testEnv,
       mintCtx,
-      { authDeps: () => authDeps }
+      { authDeps: () => withMintBinding(authDeps, { service: 'db' }) }
     );
     await waitOnExecutionContext(mintCtx);
     const minted = (await mintRes.json()) as { token: string };
@@ -676,7 +676,7 @@ describe('internal-read-proxy HTTP handler', () => {
       }),
       testEnv,
       ctxMint,
-      { authDeps: () => healthyDeps, executeQuery }
+      { authDeps: () => withMintBinding(healthyDeps, { service: 'db' }), executeQuery }
     );
     await waitOnExecutionContext(ctxMint);
     expect(mintRes.status).toBe(201);
@@ -757,7 +757,7 @@ describe('internal-read-proxy HTTP handler', () => {
         }),
         testEnv,
         ctx,
-        { authDeps: () => healthyDeps, executeQuery }
+        { authDeps: () => withMintBinding(healthyDeps, { service: 'db' }), executeQuery }
       );
       await waitOnExecutionContext(ctx);
       expect(res.status).toBe(201);
@@ -888,7 +888,7 @@ describe('internal-read-proxy HTTP handler', () => {
         }),
         testEnv,
         ctx,
-        { authDeps: () => revokingAuth, executeQuery }
+        { authDeps: () => withMintBinding(revokingAuth, { service: 'db' }), executeQuery }
       );
       await waitOnExecutionContext(ctx);
       expect(res.status).toBe(201);
@@ -970,7 +970,7 @@ describe('internal-read-proxy HTTP handler', () => {
       }),
       testEnv,
       mintCtx,
-      { authDeps: () => authDeps, executeQuery }
+      { authDeps: () => withMintBinding(authDeps, { service: 'db' }), executeQuery }
     );
     await waitOnExecutionContext(mintCtx);
     const minted = (await mintRes.json()) as { token: string; summary: { tokenId: string } };
@@ -1154,7 +1154,12 @@ describe('internal-read-proxy HTTP handler', () => {
       }),
       env,
       ctx1,
-      { authDeps: () => fakeAuthDeps({}, 'self-serve-admin-not-in-wrangler-list') }
+      {
+        authDeps: () =>
+          withMintBinding(fakeAuthDeps({}, 'self-serve-admin-not-in-wrangler-list'), {
+            service: 'db',
+          }),
+      }
     );
     await waitOnExecutionContext(ctx1);
     expect(allowed.status).toBe(201);
@@ -1174,14 +1179,17 @@ describe('internal-read-proxy HTTP handler', () => {
       ineligibleCtx,
       {
         authDeps: () =>
-          fakeAuthDeps(
-            {
-              checkWebEligibility: vi.fn(async () => ({
-                ok: true as const,
-                response: { status: 'denied' as const, reason: 'permission_missing' as const },
-              })),
-            },
-            'ineligible-user'
+          withMintBinding(
+            fakeAuthDeps(
+              {
+                checkWebEligibility: vi.fn(async () => ({
+                  ok: true as const,
+                  response: { status: 'denied' as const, reason: 'permission_missing' as const },
+                })),
+              },
+              'ineligible-user'
+            ),
+            { service: 'db' }
           ),
       }
     );
@@ -1207,14 +1215,17 @@ describe('internal-read-proxy HTTP handler', () => {
       staleGenCtx,
       {
         authDeps: () =>
-          fakeAuthDeps(
-            {
-              checkWebEligibility: vi.fn(async () => ({
-                ok: true as const,
-                response: { status: 'eligible' as const, permissionGeneration: 2 },
-              })),
-            },
-            'stale-gen-user'
+          withMintBinding(
+            fakeAuthDeps(
+              {
+                checkWebEligibility: vi.fn(async () => ({
+                  ok: true as const,
+                  response: { status: 'eligible' as const, permissionGeneration: 2 },
+                })),
+              },
+              'stale-gen-user'
+            ),
+            { service: 'db' }
           ),
       }
     );
@@ -1264,14 +1275,17 @@ describe('internal-read-proxy HTTP handler', () => {
       unavailableCtx,
       {
         authDeps: () =>
-          fakeAuthDeps(
-            {
-              checkWebEligibility: vi.fn(async () => ({
-                ok: false as const,
-                retryAfterSeconds: 12,
-              })),
-            },
-            'unavailable-elig-user'
+          withMintBinding(
+            fakeAuthDeps(
+              {
+                checkWebEligibility: vi.fn(async () => ({
+                  ok: false as const,
+                  retryAfterSeconds: 12,
+                })),
+              },
+              'unavailable-elig-user'
+            ),
+            { service: 'db' }
           ),
       }
     );
@@ -1432,7 +1446,7 @@ describe('internal-read-proxy HTTP handler', () => {
       }),
       testEnv,
       ctx1,
-      { authDeps: () => authDeps }
+      { authDeps: () => withMintBinding(authDeps, { service: 'db' }) }
     );
     await waitOnExecutionContext(ctx1);
     const minted = (await mintRes.json()) as {
@@ -1527,7 +1541,7 @@ describe('internal-read-proxy HTTP handler', () => {
       }),
       testEnv,
       ctx1,
-      { authDeps: () => authDeps }
+      { authDeps: () => withMintBinding(authDeps, { service: 'db' }) }
     );
     await waitOnExecutionContext(ctx1);
     expect(mintRes.status).toBe(201);
@@ -1701,7 +1715,7 @@ describe('internal-read-proxy HTTP handler', () => {
       }),
       testEnv,
       ctxMint,
-      { authDeps: () => authDeps }
+      { authDeps: () => withMintBinding(authDeps, { service: 'db' }) }
     );
     await waitOnExecutionContext(ctxMint);
     const minted = (await mintRes.json()) as {
@@ -2750,22 +2764,30 @@ describe('read_proxy_mint staff token decision_binding', () => {
     }
   });
 
-  it('dual-accepts an unbound staff token on mint during rollout with a structured warning', async () => {
+  it('refuses an unbound staff token on mint with 403 decision_binding_mismatch before Web eligibility', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const auth = fakeAuthDeps({}, 'admin-bind-unbound');
       const res = await postManage(
         INTERNAL_READ_PROXY_PATHS.tokensMint,
-        { service: 'db', name: 'Rollout unbound', ttlDays: 7, permissionGeneration: 1 },
+        { service: 'db', name: 'Unbound', ttlDays: 7, permissionGeneration: 1 },
         auth
       );
-      expect(res.status).toBe(201);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({
+        status: 'forbidden',
+        reason: 'decision_binding_mismatch',
+      });
+      expect(auth.checkWebEligibility).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith(
         JSON.stringify({
-          event: 'internal_read_proxy.mint.unbound_staff_token',
+          event: 'internal_read_proxy.mint.decision_binding_mismatch',
           staffSessionId: 'sid-1',
-          service: 'db',
-          ttlDays: 7,
+          requestedService: 'db',
+          requestedTtlDays: 7,
+          boundService: null,
+          boundTtlDays: null,
+          missingBinding: true,
         })
       );
     } finally {

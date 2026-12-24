@@ -14,11 +14,15 @@ type MutationOptions = {
 };
 
 const mockInvalidateQueries = jest.fn(async (_options: { queryKey: unknown }) => {});
-const mockQueryKey = jest.fn((input: unknown) => ['user', 'getCreditBlocks', input]);
+const mockCreditSummaryQueryKey = jest.fn((input: unknown) => ['user', 'getCreditSummary', input]);
+const mockCreditBlocksQueryKey = jest.fn((input: unknown) => ['user', 'getCreditBlocks', input]);
 const mockTrpc = {
   user: {
+    getCreditSummary: {
+      queryKey: mockCreditSummaryQueryKey,
+    },
     getCreditBlocks: {
-      queryKey: mockQueryKey,
+      queryKey: mockCreditBlocksQueryKey,
     },
   },
 };
@@ -120,7 +124,8 @@ beforeAll(async () => {
 beforeEach(() => {
   capturedMutationOptions = undefined;
   mockInvalidateQueries.mockClear();
-  mockQueryKey.mockClear();
+  mockCreditSummaryQueryKey.mockClear();
+  mockCreditBlocksQueryKey.mockClear();
 });
 
 afterEach(() => {
@@ -129,7 +134,7 @@ afterEach(() => {
 });
 
 describe('RedeemPromoCode', () => {
-  it('invalidates the shared personal credit-blocks query after redemption', () => {
+  it('invalidates both the personal credit summary and credit-blocks queries after redemption', () => {
     const dom = installDom();
     let root!: Root;
     act(() => {
@@ -154,8 +159,12 @@ describe('RedeemPromoCode', () => {
       });
     });
 
-    expect(mockQueryKey).toHaveBeenCalledWith({});
-    expect(mockInvalidateQueries).toHaveBeenCalledTimes(1);
+    expect(mockCreditSummaryQueryKey).toHaveBeenCalledWith({});
+    expect(mockCreditBlocksQueryKey).toHaveBeenCalledWith({});
+    expect(mockInvalidateQueries).toHaveBeenCalledTimes(2);
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['user', 'getCreditSummary', {}],
+    });
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
       queryKey: ['user', 'getCreditBlocks', {}],
     });

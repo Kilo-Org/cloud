@@ -25,7 +25,12 @@ import {
 } from '@/lib/glanceable/home-widget-data';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
-import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import {
+  ACTIVE_USER_ID_KEY,
+  APP_UNLOCK_ENABLED_KEY,
+  LIVE_ACTIVITY_KEY,
+  ORGANIZATION_STORAGE_KEY,
+} from '@/lib/storage-keys';
 import {
   setBreadcrumbSink,
   setTelemetrySink,
@@ -190,6 +195,8 @@ describe('migrateWidgetStoreAccessibility', () => {
     [GLANCEABLE_LEGACY_SCOPE_KEY]: 'scope-key',
     [SESSION_CARD_SCOPE_KEY]: '{"version":1,"cards":{}}',
     [SESSION_TOKEN_IDENTITY_KEY]: '{"version":1,"sessions":{}}',
+    [APP_UNLOCK_ENABLED_KEY]: 'enabled',
+    [LIVE_ACTIVITY_KEY]: 'false',
     [ACTIVE_USER_ID_KEY]: 'u1',
     [ORGANIZATION_STORAGE_KEY]: 'org-9',
   };
@@ -228,6 +235,38 @@ describe('migrateWidgetStoreAccessibility', () => {
       () => native
     );
     expect(writtenKeys(setItem)).toHaveLength(Object.keys(STORED).length + 1);
+  });
+
+  it('runs once more for an earlier marker so a newly covered item moves to the class', async () => {
+    store.set(WIDGET_STORE_CLASS_MARKER.key, 'after-first-unlock');
+    store.set(APP_UNLOCK_ENABLED_KEY, 'enabled');
+    const { setItem, native, gated } = inspectableStore();
+
+    await migrateWidgetStoreAccessibility(
+      () => gated,
+      () => native
+    );
+
+    expect(setItem).toHaveBeenCalledWith(APP_UNLOCK_ENABLED_KEY, 'enabled', {
+      keychainAccessible: AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+    });
+    expect(store.get(WIDGET_STORE_CLASS_MARKER.key)).toBe(WIDGET_STORE_CLASS_MARKER.value);
+  });
+
+  it('rewrites the Live Activity switch for a marker that did not cover it', async () => {
+    store.set(WIDGET_STORE_CLASS_MARKER.key, 'after-first-unlock-v2');
+    store.set(LIVE_ACTIVITY_KEY, 'false');
+    const { setItem, native, gated } = inspectableStore();
+
+    await migrateWidgetStoreAccessibility(
+      () => gated,
+      () => native
+    );
+
+    expect(setItem).toHaveBeenCalledWith(LIVE_ACTIVITY_KEY, 'false', {
+      keychainAccessible: AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+    });
+    expect(store.get(WIDGET_STORE_CLASS_MARKER.key)).toBe(WIDGET_STORE_CLASS_MARKER.value);
   });
 
   it('counts an absent item as done once the canary proves the device unlocked', async () => {

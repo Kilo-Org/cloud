@@ -32,6 +32,8 @@ export type LiveUpdateCard = {
   openLabel: string;
   openUrl: string;
   approveLabel: string | null;
+  approveSessionId: string | null;
+  approvePermissionId: string | null;
   newAgentLabel: string | null;
   newAgentUrl: string;
 };
@@ -106,13 +108,15 @@ type NotificationActions = {
   openLabel: string;
   openUrl: string;
   approveLabel: string | null;
+  approveSessionId: string | null;
+  approvePermissionId: string | null;
 };
 
 /**
  * Only a cloud-agent permission ask that names its pending request offers
  * Approve; the action answers that request by id, so a surface with no request
- * named keeps Open alone. The session id goes into the Open intent and nowhere
- * else: never the title, the text, the compact text, or the label.
+ * named keeps Open alone. The session and permission ids stay out of visible
+ * copy: never the title, the text, the compact text, or the label.
  */
 export function buildNotificationActions(
   ask: WaitingAsk | null,
@@ -124,6 +128,8 @@ export function buildNotificationActions(
     openLabel: translate(OPEN_SESSION_LABEL_KEY),
     openUrl: ask === null ? OPEN_AGENTS_URL : launcherSessionUrl(ask.kiloSessionId),
     approveLabel: canApprove ? translate(APPROVE_LABEL_KEY) : null,
+    approveSessionId: canApprove ? ask.kiloSessionId : null,
+    approvePermissionId: canApprove ? ask.boundPermissionId : null,
   };
 }
 

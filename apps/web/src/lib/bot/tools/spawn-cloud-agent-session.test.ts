@@ -960,6 +960,26 @@ describe('spawnCloudAgentSession delegation', () => {
     expect(mockCleanupSession).toHaveBeenCalledWith('cloud-session-1');
   });
 
+  it('never logs the prompt', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      await spawnCloudAgentSession(
+        { githubRepo: 'owner/repo', prompt: 'private-prompt-text', mode: 'code' },
+        'model',
+        userIntegration,
+        'auth-token',
+        'request-log',
+        undefined,
+        { chatPlatform: 'slack' }
+      );
+      const logged = JSON.stringify(log.mock.calls);
+      expect(logged).toContain('request-log');
+      expect(logged).not.toContain('private-prompt-text');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('falls back to the integration owner for the payer user when none is supplied', async () => {
     mockComputeCloudAgentNextBalanceCheckEligibility.mockResolvedValueOnce({
       isFree: true,

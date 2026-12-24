@@ -283,11 +283,8 @@ class ActiveAgentsLiveUpdateModule : Module() {
    * once the device is unlocked, and `ApprovalGate.action` adds the platform's
    * own authentication requirement where the platform has one.
    */
-  private fun approvePendingIntent(
-    sessionId: String? = null,
-    approvalKey: String? = null
-  ): PendingIntent =
-    ApprovalGate.pendingIntent(context, APPROVE_REQUEST_CODE, sessionId, approvalKey)
+  private fun approvePendingIntent(sessionId: String, permissionId: String): PendingIntent =
+    ApprovalGate.pendingIntent(context, APPROVE_REQUEST_CODE, sessionId, null, permissionId)
 
   /**
    * The New agent action: the app's fixed new-agent deep link. One constant URL,
@@ -339,6 +336,13 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // Read the URL the shade card carries before this call can change it: a
     // failed post must leave `OPEN_URL` naming the previous card's record.
     val previousOpenUrl = notificationState.getString(OPEN_URL, null)
+    val previousApproveSessionId = notificationState.getString(APPROVE_SESSION_ID, null)
+    val previousApprovePermissionId = notificationState.getString(APPROVE_PERMISSION_ID, null)
+    val approveSessionId = card.approveSessionId?.takeIf { it.isNotEmpty() }
+    val approvePermissionId = card.approvePermissionId?.takeIf { it.isNotEmpty() }
+    val approveLabel = card.approveLabel?.takeIf { it.isNotEmpty() }
+    val offersApprove =
+      approveLabel != null && approveSessionId != null && approvePermissionId != null
     val contentIntent = openPendingIntent(openUrl)
     // The two OS paths a notification can interrupt Do Not Disturb with are the
     // channel's DND override (user-granted, requested by the app) and the
@@ -379,8 +383,15 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // offer is omitted, not disabled: the JS side drops Approve once the wait is
     // answered elsewhere or while an answer is in flight. Approve runs once the
     // device is unlocked, so it goes through the gate activity.
-    card.approveLabel?.let {
-      builder.addAction(ApprovalGate.action(context, icon, it, approvePendingIntent()))
+    if (offersApprove && approveLabel != null && approveSessionId != null && approvePermissionId != null) {
+      builder.addAction(
+        ApprovalGate.action(
+          context,
+          icon,
+          approveLabel,
+          approvePendingIntent(approveSessionId, approvePermissionId)
+        )
+      )
     }
     builder.addAction(CardBuilders.action(context, icon, card.openLabel, contentIntent))
     card.newAgentLabel?.let {
@@ -451,6 +462,24 @@ class ActiveAgentsLiveUpdateModule : Module() {
       if (previousOpenUrl != openUrl) {
         cancelOpenIntent(openUrl)
       }
+      // The Approve record this call created is likewise unreferenced unless
+      // it is the same record the previous card still uses; drop only the new
+      // one so a same-channel failure leaves the previous card servable.
+      if (
+        offersApprove &&
+        approveSessionId != null &&
+        approvePermissionId != null &&
+        (approveSessionId != previousApproveSessionId ||
+          approvePermissionId != previousApprovePermissionId)
+      ) {
+        ApprovalGate.cancel(
+          context,
+          APPROVE_REQUEST_CODE,
+          approveSessionId,
+          null,
+          approvePermissionId
+        )
+      }
       // When this call removed the previous card the shade holds nothing, so
       // drop the marker before rethrowing a later start does not adopt a kind
       // from a card that is not there. A same-channel update removed nothing:
@@ -467,10 +496,34 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // The post landed: retire the superseded Open record and remember the new
     // URL, so the card in the shade and `OPEN_URL` describe the same record.
     commitOpenUrl(previousOpenUrl, openUrl)
+    // Retire a superseded Approve record only now that the new card is in the
+    // shade; a failed post above leaves the previous card's record intact.
+    if (
+      previousApproveSessionId != null &&
+      previousApprovePermissionId != null &&
+      (!offersApprove ||
+        previousApproveSessionId != approveSessionId ||
+        previousApprovePermissionId != approvePermissionId)
+    ) {
+      ApprovalGate.cancel(
+        context,
+        APPROVE_REQUEST_CODE,
+        previousApproveSessionId,
+        null,
+        previousApprovePermissionId
+      )
+    }
     // Mirror the posted channel so the next post can tell whether the card moves.
     // Commit, like the timeout flag: the shade card survives a process exit, so
-    // the mirror that describes it must too.
+    // the mirror that describes it must too. The Approve binding is stored with
+    // it so dismiss can retire the record the card actually shows.
     val state = notificationState.edit().putString(POSTED_CHANNEL, channelId)
+    if (offersApprove && approveSessionId != null && approvePermissionId != null) {
+      state.putString(APPROVE_SESSION_ID, approveSessionId)
+      state.putString(APPROVE_PERMISSION_ID, approvePermissionId)
+    } else {
+      state.remove(APPROVE_SESSION_ID).remove(APPROVE_PERMISSION_ID)
+    }
     if (timeoutMs <= 0) {
       state.putBoolean(HAS_TIMEOUT, false)
     }
@@ -485,7 +538,28 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // The card's Open record outlives the notification unless it is cancelled
     // here; the fixed id stays, so the next post creates a new one.
     notificationState.getString(OPEN_URL, null)?.let { cancelOpenIntent(it) }
-    notificationState.edit().remove(HAS_TIMEOUT).remove(POSTED_CHANNEL).remove(OPEN_URL).apply()
+    val approveSessionId = notificationState.getString(APPROVE_SESSION_ID, null)
+    val approvePermissionId = notificationState.getString(APPROVE_PERMISSION_ID, null)
+    if (approveSessionId != null && approvePermissionId != null) {
+      ApprovalGate.cancel(
+        context,
+        APPROVE_REQUEST_CODE,
+        approveSessionId,
+        null,
+        approvePermissionId
+      )
+    }
+    // An earlier build posted the aggregate Approve unbound; retire that record
+    // too, so no stale action outlives the card.
+    ApprovalGate.cancel(context, APPROVE_REQUEST_CODE, null, null, null)
+    notificationState
+      .edit()
+      .remove(HAS_TIMEOUT)
+      .remove(POSTED_CHANNEL)
+      .remove(OPEN_URL)
+      .remove(APPROVE_SESSION_ID)
+      .remove(APPROVE_PERMISSION_ID)
+      .apply()
   }
 
   private companion object {
@@ -493,6 +567,8 @@ class ActiveAgentsLiveUpdateModule : Module() {
     const val OPEN_REQUEST_CODE = 1002
     const val OPEN_URL = "open_url"
     const val POSTED_CHANNEL = "posted_channel"
+    const val APPROVE_SESSION_ID = "approve_session_id"
+    const val APPROVE_PERMISSION_ID = "approve_permission_id"
 
     /** The kind marker in the channel id the JS side creates for needs-input. */
     const val NEEDS_INPUT_CHANNEL_ID = "needs-input"
@@ -511,6 +587,8 @@ class LiveUpdateCard : Record {
   @Field val openLabel: String = ""
   @Field val openUrl: String = ""
   @Field val approveLabel: String? = null
+  @Field val approveSessionId: String? = null
+  @Field val approvePermissionId: String? = null
   @Field val newAgentLabel: String? = null
   @Field val newAgentUrl: String = ""
 }

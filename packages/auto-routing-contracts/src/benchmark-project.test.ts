@@ -30,11 +30,15 @@ import {
   BENCHMARK_CONTROL_TOKEN_HEADER,
   BENCHMARK_DELIVERY_STATE_HEADER,
   BENCHMARK_INFERENCE_APIS,
+  BENCHMARK_PAYER_TYPES,
   BENCHMARK_PROBE_BODY_MAX_BYTES,
   BENCHMARK_PROBE_RESPONSE_MAX_BYTES,
   BenchmarkCaseStopReasonSchema,
   BenchmarkGatewayAssignmentSchema,
   BenchmarkInferenceApiSchema,
+  BenchmarkPayerSchema,
+  BenchmarkPayerTypeSchema,
+  BenchmarkUsageReceiptSchema,
   benchmarkCaseProtocolConfig,
   isBenchmarkCaseStopReason,
 } from './benchmark-inference';
@@ -109,6 +113,31 @@ describe('benchmark inference wire contract', () => {
       },
       stopReasons: [...BENCHMARK_CASE_STOP_REASONS],
     });
+  });
+
+  it('keeps one canonical benchmark payer type vocabulary', () => {
+    expect([...BENCHMARK_PAYER_TYPES]).toEqual(['user', 'organization']);
+    expect(BenchmarkPayerTypeSchema.options).toEqual([...BENCHMARK_PAYER_TYPES]);
+    expect(BenchmarkPayerSchema.shape.type).toBe(BenchmarkPayerTypeSchema);
+    const receiptPayerType = BenchmarkUsageReceiptSchema.shape.payerType;
+    expect(receiptPayerType.unwrap()).toBe(BenchmarkPayerTypeSchema);
+    for (const payerType of BENCHMARK_PAYER_TYPES) {
+      expect(BenchmarkPayerSchema.parse({ type: payerType, id: 'payer-1' }).type).toBe(payerType);
+      const receipt = BenchmarkUsageReceiptSchema.parse({
+        usageId: ROUTER_ID,
+        status: 'recorded',
+        microdollars: 1,
+        payerType,
+        payerId: 'payer-1',
+        projectId: null,
+        requestedModel: null,
+        model: null,
+        createdAt: null,
+      });
+      expect(receipt.payerType).toBe(payerType);
+    }
+    expect(BenchmarkPayerSchema.safeParse({ type: 'team', id: 'payer-1' }).success).toBe(false);
+    expect(BenchmarkPayerTypeSchema.safeParse('team').success).toBe(false);
   });
 
   it('keeps one canonical case credential validity policy', () => {

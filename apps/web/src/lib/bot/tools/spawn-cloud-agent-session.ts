@@ -114,7 +114,11 @@ export default async function spawnCloudAgentSession(
     threadRepository?: string | null;
   }
 ): Promise<SpawnCloudAgentResult> {
-  console.log('[KiloBot] spawnCloudAgentSession called with args:', JSON.stringify(args, null, 2));
+  console.log('[KiloBot] spawnCloudAgentSession called:', {
+    botRequestId,
+    mode: args.mode,
+    repository: args.githubRepo ?? args.gitlabProject ?? null,
+  });
 
   // Build platform-specific prepare input
   let prepareInput: PrepareSessionInput;

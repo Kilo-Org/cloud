@@ -274,6 +274,8 @@ export interface DownloadHold {
   readonly closeSession: (session: string) => void;
   /** The reports this session owes, drained: a refused file is named once, on the session's next call. */
   readonly drain: (session: string) => readonly DownloadHoldReport[];
+  /** Waits for hydration and every mirror write queued so far to settle, when the hold persists one. */
+  readonly flush?: () => Promise<void>;
   /** The permanent `onDeterminingFilename` listener, as Chrome calls it. */
   readonly handle: (item: DownloadHoldItem, suggest: SuggestFilename) => boolean;
   /** The session's live approval: `armed` until a download spends it, `spent` for good. */

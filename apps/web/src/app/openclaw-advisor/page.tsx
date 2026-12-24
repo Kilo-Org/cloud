@@ -2,8 +2,8 @@ import { redirect } from 'next/navigation';
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
 // Single source of truth for the device-auth code shape. The shared
 // `isOpenclawAdvisorCallback` helper applies the same regex on the
-// callback-path side so the page-level guard here and the attribution
-// guard at /account-verification can't drift.
+// callback-path side so the page-level guard here and the signup
+// attribution in /users/after-sign-in can't drift.
 import { DEVICE_AUTH_CODE_FORMAT } from '@/lib/signup-source';
 
 type PageProps = {
@@ -18,13 +18,8 @@ export default async function OpenclawAdvisorPage({ searchParams }: PageProps) {
   // Short-circuit BEFORE the auth redirect when the code is missing or
   // malformed. Otherwise an unauthenticated visit to
   // `/openclaw-advisor` (no code, or `?code=garbage`) would set
-  // `callbackPath=/openclaw-advisor` on the sign-in redirect, and
-  // account-verification would then read that callback as a signal that
-  // the user arrived through the Security Advisor plugin and grant the
-  // product-specific signup bonus — without the user ever having a
-  // device-auth session to complete. Bouncing to `/` here means
-  // callbackPath never carries the bonus-eligible path for code-less
-  // visits, so bonus attribution stays tied to real plugin traffic.
+  // `callbackPath=/openclaw-advisor` on the sign-in redirect and send the
+  // user through sign-in with no device-auth request to approve.
   if (!code) {
     redirect('/');
   }

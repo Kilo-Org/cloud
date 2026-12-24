@@ -160,6 +160,7 @@ async function insertPendingRequest(
       platform_account_id: String(ACCOUNT_ID),
       platform_account_login: ACCOUNT_LOGIN,
       platform_requester_account_id: requesterAccountId,
+      kilo_requester_user_id: ownerId,
       platform_installation_id: null,
       integration_status: 'pending',
       repository_access: 'all',

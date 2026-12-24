@@ -143,10 +143,11 @@ Keep requested IDs, resolved targets and served models distinct. Only the
 requested ID grants free access; `resolveAdmissionModel` rejects a free alias
 with a known paid target or with no known target. Unresolved paid aliases pass.
 
-Organization model access applies to the requested ID on every endpoint, so a latest alias has
+For direct requests, organization model access applies to the requested ID, so a latest alias has
 its own setting: denying its target does not deny the alias, and allowing the target does not
-allow the alias. The Auto classifier follows the same rule for its configured ID. Data
-collection rules apply to the resolved target.
+allow the alias. The Auto classifier follows the same rule for its configured ID. Custom router
+pools are stricter: they also check an alias's target and pin. Data collection rules apply to the
+resolved target.
 
 **Deliberate decision: unavailable model entries match exact IDs.** A bare ID does
 not block its variants (`:free`, `:online`, etc.), and a suffixed entry blocks only

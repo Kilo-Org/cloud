@@ -1565,6 +1565,81 @@ describe('idempotent create takeover races', () => {
     expect(fail).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects post-unique-violation recovery when the resolved owner id differs', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentReference.environmentId,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.readEnvironmentReference.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      ...environmentReference,
+      owner: { type: 'user', id: 'user-2' },
+    });
+    profile.createEnvironment.mockReset();
+    profile.createEnvironment.mockRejectedValue(uniqueKeyError());
+
+    const error = await failure(
+      environmentHandlers['POST /v1/environments'](raceContext('environments'))
+    );
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('environment_exists');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects post-unique-violation recovery when the resolved owner type differs', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentReference.environmentId,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.readEnvironmentReference.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      ...environmentReference,
+      owner: { type: 'organization', id: 'user-1' },
+    });
+    profile.createEnvironment.mockReset();
+    profile.createEnvironment.mockRejectedValue(uniqueKeyError());
+
+    const error = await failure(
+      environmentHandlers['POST /v1/environments'](raceContext('environments'))
+    );
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('environment_exists');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates a database error from post-unique-violation recovery without completing the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentReference.environmentId,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.readEnvironmentReference
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    profile.createEnvironment.mockReset();
+    profile.createEnvironment.mockRejectedValue(uniqueKeyError());
+
+    await expect(
+      environmentHandlers['POST /v1/environments'](raceContext('environments'))
+    ).rejects.toThrow('database unavailable');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
   it('recovers a takeover profile create when the original commits after the pre-insert check', async () => {
     const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
       setupProfileRace();

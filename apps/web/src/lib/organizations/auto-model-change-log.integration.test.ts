@@ -984,7 +984,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
     expect(updated?.settings).toEqual({ model_deny_list: ['z-ai/glm-5'] });
   });
 
-  test('distinguishes explicit deny-all from individual denials covering the old catalog', async () => {
+  test('keeps an empty allow list as deny-all, with or without individual denials', async () => {
     const owner = await insertTestUser();
     const all = await createTestOrganization('Deny all', owner.id, 0, { model_allow_list: [] });
     const denied = ['z-ai/glm-4.0', 'z-ai/glm-5:free'];
@@ -1000,12 +1000,11 @@ describe('model allow-list maintenance during snapshot sync', () => {
     await applySnapshotChangesAndAudit({ providers: newSnapshot });
     expect((await getOrganizationById(all.id))?.settings).toEqual({ model_allow_list: [] });
     expect((await getOrganizationById(individual.id))?.settings).toEqual({
+      model_allow_list: [],
       model_deny_list: denied,
     });
     expect(await fetchAutoChangeLogs(all.id)).toHaveLength(0);
-    expect((await fetchAutoChangeLogs(individual.id)).map(log => log.message)).toEqual([
-      'Added models from provider z-ai: z-ai/glm-5.1',
-    ]);
+    expect(await fetchAutoChangeLogs(individual.id)).toHaveLength(0);
   });
 
   test('inherits the catalog on the first sync and subsequent catalog changes', async () => {
@@ -1316,6 +1315,10 @@ describe('model allow-list maintenance during snapshot sync', () => {
     const denyAll = await createTestOrganization('Explicit deny-all', owner.id, 0, {
       model_allow_list: [],
     });
+    const denyAllWithDenials = await createTestOrganization('Deny-all with denials', owner.id, 0, {
+      model_allow_list: [],
+      model_deny_list: ['z-ai/glm-6'],
+    });
     await db.insert(modelsByProvider).values({ data: toStoredModelsByProvider(initial) });
     const before = await getOrganizationById(pinned.id);
 
@@ -1324,6 +1327,10 @@ describe('model allow-list maintenance during snapshot sync', () => {
     const afterAddition = await getOrganizationById(pinned.id);
     expect(afterAddition?.settings).toEqual(settings);
     expect(afterAddition?.updated_at).toEqual(before?.updated_at);
+    expect((await getOrganizationById(denyAllWithDenials.id))?.settings).toEqual({
+      model_allow_list: [],
+      model_deny_list: ['z-ai/glm-6'],
+    });
 
     await applySnapshotChangesAndAudit({ providers: removals });
 

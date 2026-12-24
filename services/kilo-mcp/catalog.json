@@ -45968,6 +45968,11 @@
                 "additionalProperties": false
               }
             },
+            "expectedHeadSha": {
+              "type": "string",
+              "minLength": 6,
+              "maxLength": 64
+            },
             "operationKey": {
               "type": "string",
               "minLength": 1,
@@ -46065,6 +46070,11 @@
                 "additionalProperties": false
               }
             },
+            "expectedHeadSha": {
+              "type": "string",
+              "minLength": 6,
+              "maxLength": 64
+            },
             "operationKey": {
               "type": "string",
               "minLength": 1,
@@ -46094,12 +46104,13 @@
       "event",
       "body",
       "comments",
+      "expectedheadsha",
       "operationkey",
       "workspace",
       "reposlug",
       "prid"
     ],
-    "searchBlob": "providerReview.submitReview Submit a review verdict on a pull request or merge request, such as approve, request changes, or comment, with an optional summary and inline comments. providerreview submitreview platform organizationid projectpath mriid instancehint event body comments operationkey workspace reposlug prid platform organizationId projectPath mrIid instanceHint event body comments operationKey workspace repoSlug prId"
+    "searchBlob": "providerReview.submitReview Submit a review verdict on a pull request or merge request, such as approve, request changes, or comment, with an optional summary and inline comments. providerreview submitreview platform organizationid projectpath mriid instancehint event body comments expectedheadsha operationkey workspace reposlug prid platform organizationId projectPath mrIid instanceHint event body comments expectedHeadSha operationKey workspace repoSlug prId"
   },
   "providerReview.unresolveThread": {
     "path": "providerReview.unresolveThread",

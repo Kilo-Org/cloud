@@ -1,5 +1,9 @@
 import { MAX_ORGANIZATION_GUARDRAIL_NAME_LENGTH } from '@kilocode/db/schema-types';
-import { organization_mcp_connect_events } from '@kilocode/db/schema';
+import { and, count, eq, sql } from 'drizzle-orm';
+import {
+  organization_mcp_connect_events,
+  type NewOrganizationMcpConnectEvent,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { Organization } from '@kilocode/db/schema';
 import {
@@ -25,9 +29,77 @@ export type McpConnectionResult = McpConnectVerdict & {
   identityKey: string | null;
   /** `block` only when the organization enforces its allow list and the connect is denied. */
   action: 'allow' | 'block';
-  /** Whether the connect was written to the audit log. */
+  /** Whether the audit log holds this connect, from this report or a recent identical one. */
   recorded: boolean;
 };
+
+/** Audit rows one member can add to one organization in an hour. */
+export const MCP_CONNECT_EVENTS_PER_HOUR = 600;
+
+type ConnectEventIdentity = Pick<
+  NewOrganizationMcpConnectEvent,
+  'client' | 'decision' | 'identity_key'
+>;
+
+function connectEventKey({ client, decision, identity_key }: ConnectEventIdentity): string {
+  return JSON.stringify([client, decision, identity_key]);
+}
+
+/**
+ * Writes the connects that the audit log does not already hold from the last ten
+ * minutes, up to the member's hourly limit. Returns the keys the log now holds.
+ * Any member can report connects, so without the bound one client can fill the log.
+ */
+async function recordConnectEvents(
+  organizationId: string,
+  kiloUserId: string,
+  events: readonly NewOrganizationMcpConnectEvent[]
+): Promise<ReadonlySet<string>> {
+  const unique = new Map<string, NewOrganizationMcpConnectEvent>();
+  for (const event of events) {
+    const key = connectEventKey(event);
+    if (!unique.has(key)) unique.set(key, event);
+  }
+  if (unique.size === 0) return new Set();
+
+  return db.transaction(async tx => {
+    // Serializes one member's reports, so a burst cannot pass the limit together.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`mcp-connect-events:${organizationId}:${kiloUserId}`}, 0))`
+    );
+    const lastHour = await tx
+      .select({
+        client: organization_mcp_connect_events.client,
+        decision: organization_mcp_connect_events.decision,
+        identity_key: organization_mcp_connect_events.identity_key,
+        total: count(),
+        isRecent: sql<boolean>`bool_or(${organization_mcp_connect_events.created_at} > now() - interval '10 minutes')`,
+      })
+      .from(organization_mcp_connect_events)
+      .where(
+        and(
+          eq(organization_mcp_connect_events.organization_id, organizationId),
+          eq(organization_mcp_connect_events.kilo_user_id, kiloUserId),
+          sql`${organization_mcp_connect_events.created_at} > now() - interval '1 hour'`
+        )
+      )
+      .groupBy(
+        organization_mcp_connect_events.client,
+        organization_mcp_connect_events.decision,
+        organization_mcp_connect_events.identity_key
+      );
+    const recorded = new Set(lastHour.filter(row => row.isRecent).map(connectEventKey));
+    const used = lastHour.reduce((sum, row) => sum + row.total, 0);
+    const added = [...unique]
+      .filter(([key]) => !recorded.has(key))
+      .slice(0, Math.max(0, MCP_CONNECT_EVENTS_PER_HOUR - used));
+    if (added.length > 0) {
+      await tx.insert(organization_mcp_connect_events).values(added.map(([, event]) => event));
+      for (const [key] of added) recorded.add(key);
+    }
+    return recorded;
+  });
+}
 
 function cleanServerName(name: string | null | undefined): string | null {
   return name?.trim().slice(0, MAX_ORGANIZATION_GUARDRAIL_NAME_LENGTH).trim() || null;
@@ -93,7 +165,7 @@ export async function evaluateAndRecordMcpConnections(params: {
         ]
       : []
   );
-  if (rows.length > 0) await db.insert(organization_mcp_connect_events).values(rows);
+  const recorded = await recordConnectEvents(organization.id, kiloUserId, rows);
 
   return {
     enforcement: mcpEnforcement,
@@ -101,7 +173,15 @@ export async function evaluateAndRecordMcpConnections(params: {
       ...verdict,
       identityKey: target?.identityKey ?? null,
       action: verdict.decision === 'denied' && mcpEnforcement === 'enforce' ? 'block' : 'allow',
-      recorded: target !== null,
+      recorded:
+        target !== null &&
+        recorded.has(
+          connectEventKey({
+            client,
+            decision: verdict.decision,
+            identity_key: target.identityKey,
+          })
+        ),
     })),
   };
 }

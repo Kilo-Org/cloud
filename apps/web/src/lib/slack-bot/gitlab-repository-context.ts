@@ -4,6 +4,7 @@ import {
   type PlatformRepository,
 } from '@/lib/integrations/core/types';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { renderBoundedRepositoryList } from './repository-prompt-budget';
 
@@ -18,10 +19,11 @@ export type GitLabRepositoryContext = {
 /**
  * Get GitLab repository context for an owner from their GitLab integration.
  * This does not perform extra API requests; it uses data stored on the integration row.
+ * A suspended, disconnected, or auth-invalid integration contributes nothing.
  */
 export async function getGitLabRepositoryContext(owner: Owner): Promise<GitLabRepositoryContext> {
   const integration = await getIntegrationForOwner(owner, PLATFORM.GITLAB);
-  if (!integration) {
+  if (!integration || !isPlatformIntegrationHealthy(integration)) {
     return {
       accountLogin: null,
       repositoryAccess: null,

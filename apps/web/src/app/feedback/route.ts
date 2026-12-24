@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { TRPCError } from '@trpc/server';
 import { NextResponse, type NextRequest } from 'next/server';
 import * as z from 'zod';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
@@ -75,7 +76,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         }
       );
     }
-    if (isFeedbackTooLargeError(error)) {
+    if (
+      isFeedbackTooLargeError(error) ||
+      (error instanceof TRPCError && error.code === 'PAYLOAD_TOO_LARGE')
+    ) {
       return NextResponse.json({ error: error.message }, { status: 413 });
     }
     throw error;

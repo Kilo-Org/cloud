@@ -21,14 +21,14 @@ export type BlacklistStats = {
 };
 
 const atSignCountSql = sql`length(${kilocode_users.google_user_email}) - length(replace(${kilocode_users.google_user_email}, '@', ''))`;
-const hasLocalPartSql = sql<boolean>`${atSignCountSql} > 0`;
+export const hasLocalPartSql = sql<boolean>`${atSignCountSql} > 0`;
 
 // The host part of the account email, lowercased. This is the text after the
 // last '@', and the whole address when it holds none, because that is the host
 // emailDomainSuffixes reads from a sign-in email. Blacklist entries
 // match this host on label boundaries, so an entry below the registrable domain
 // still reports the accounts it stops.
-const emailHostSql = sql<string>`lower(split_part(${kilocode_users.google_user_email}, '@', ${atSignCountSql} + 1))`;
+export const emailHostSql = sql<string>`lower(split_part(${kilocode_users.google_user_email}, '@', ${atSignCountSql} + 1))`;
 
 /**
  * Reads one grouped count of users per email host. A report builds its

@@ -15,6 +15,7 @@ import { db, auto_deleted_at, type DrizzleTransaction } from '@kilocode/web-shar
 import type { User, PaymentMethod, Organization } from '@kilocode/db/schema';
 import {
   credit_transactions,
+  kilo_pass_audit_log,
   kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilo_pass_org_agreements,
@@ -232,7 +233,22 @@ async function resolveAdverseChargeInvoice(
   return getStripeChargeInvoice(client, charge);
 }
 
-async function restorePersonalKiloPassThresholdAfterWonDispute(
+/** Whether `invoice.paid` granted nothing because the payment was reversed at that moment. */
+async function wereKiloPassCreditsWithheld(invoiceId: string): Promise<boolean> {
+  const withheld = await db.query.kilo_pass_audit_log.findFirst({
+    columns: { id: true },
+    where: and(
+      eq(kilo_pass_audit_log.stripe_invoice_id, invoiceId),
+      eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.BaseCreditsIssued),
+      eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.SkippedIdempotent),
+      sql`${kilo_pass_audit_log.payload_json}->>'outcome' = 'adverse_payment_recorded'`
+    ),
+  });
+  return withheld !== undefined;
+}
+
+async function restorePersonalKiloPassAfterWonDispute(
+  eventId: string,
   disputeCharge: DisputeChargeWithInvoice | null
 ): Promise<void> {
   if (!disputeCharge) return;
@@ -240,6 +256,12 @@ async function restorePersonalKiloPassThresholdAfterWonDispute(
   const client = await getStripeClient();
   const invoice = await getStripeChargeInvoice(client, disputeCharge);
   if (!invoice?.id || classifyKiloPassInvoice(invoice) !== 'personal') return;
+
+  // Stripe does not send `invoice.paid` again, so the won dispute grants the credits
+  // that event withheld. The handler issues each invoice's credits at most once.
+  if (await wereKiloPassCreditsWithheld(invoice.id)) {
+    await handleKiloPassInvoicePaid({ eventId, invoice, stripe: client });
+  }
 
   const subscriptionReference = invoice.parent?.subscription_details?.subscription;
   const stripeSubscriptionId =
@@ -455,6 +477,15 @@ async function resolveBouncerCreditOwner(params: {
     orgId: family?.payerRootOrganizationId ?? organization.id,
     trustedOrganization: family?.payerTrustedOrganization,
   };
+}
+
+/**
+ * Whether the `invoice.paid` event reports this invoice's payment to bouncer. The
+ * charge event reports every other payment, including Checkout top-ups, whose
+ * invoice Stripe creates only as a receipt.
+ */
+function isReportedByInvoicePaid(invoice: Stripe.Invoice): boolean {
+  return invoice.parent?.subscription_details != null || isKiloOwnedAutoTopUpInvoice(invoice);
 }
 
 /** A credit event without its payer: `reportWebhookCreditEvent` resolves the payer. */
@@ -1204,6 +1235,18 @@ export async function handleSuccessfulChargeWithPayment(
 
   // process organization top-ups if its an org toup first as the flow is much less complex
   if (organizationId) {
+    // Only the two Checkout flows are credited here. An auto top-up invoice is credited by
+    // `invoice.paid` under its charge id, so crediting its charge too would pay twice.
+    if (
+      paymentIntent.metadata.type !== STRIPE_CHECKOUT_TOP_UP_METADATA_TYPE &&
+      paymentIntent.metadata.type !== ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE
+    ) {
+      warnExceptInTest(
+        'Organization charge is not a Checkout top-up; skipping credit.',
+        getSafeStripeChargeLogContext(charge, paymentIntent)
+      );
+      return;
+    }
     if (!kiloUserId) {
       sentryLogger('stripe', 'warning')('Org top-up missing kiloUserId in PaymentIntent metadata', {
         payment_intent_id: paymentIntent.id,
@@ -1601,11 +1644,11 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
     case 'charge.succeeded': {
       const paymentIntent = await handleSuccessfulCharge(event);
       const charge = event.data.object;
-      // One payment is reported once: a charge tied to an invoice is reported by the
-      // `invoice.paid` case below, and a standalone charge (the top-up and auto-top-up setup
+      // One payment is reported once: a subscription or auto-top-up invoice is reported by the
+      // `invoice.paid` case below, and every other charge (the top-up and auto-top-up setup
       // charges this handler credits) is reported here.
       const chargeInvoice = await getStripeChargeInvoice(await getStripeClient(), charge);
-      if (!chargeInvoice) {
+      if (!chargeInvoice || !isReportedByInvoicePaid(chargeInvoice)) {
         await reportWebhookCreditEvent(
           {
             kiloUserId: paymentIntent.metadata.kiloUserId,
@@ -1684,8 +1727,8 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       const client = await getStripeClient();
 
       // Bouncer: one `charge.succeeded` per invoice-backed payment (subscription invoices and
-      // auto top-up invoices). A one-time checkout charge has no invoice and is reported by the
-      // `charge.succeeded` case above, so gating on the invoice kind keeps one payment to one event.
+      // auto top-up invoices). A one-time checkout charge is reported by the `charge.succeeded`
+      // case above, so gating on the invoice kind keeps one payment to one event.
       let settledInvoiceChargeId: string | null | undefined;
       const resolveSettledInvoiceChargeId = async (): Promise<string | null> => {
         if (settledInvoiceChargeId === undefined) {
@@ -1693,9 +1736,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         }
         return settledInvoiceChargeId;
       };
-      const isSubscriptionInvoice = invoice.parent?.subscription_details != null;
-      const isAutoTopUpInvoice = isKiloOwnedAutoTopUpInvoice(invoice);
-      if (invoice.amount_paid > 0 && (isSubscriptionInvoice || isAutoTopUpInvoice)) {
+      if (isReportedByInvoicePaid(invoice) && invoice.amount_paid > 0) {
         const subscriptionMetadata = invoice.parent?.subscription_details?.metadata;
         const invoiceChargeId = await resolveSettledInvoiceChargeId();
         await reportWebhookCreditEvent(
@@ -2005,7 +2046,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         event.type === 'charge.dispute.closed' &&
         (dispute.status === 'won' || dispute.status === 'warning_closed')
       ) {
-        await restorePersonalKiloPassThresholdAfterWonDispute(disputeCharge);
+        await restorePersonalKiloPassAfterWonDispute(event.id, disputeCharge);
       }
 
       // Bouncer: a won dispute clears the payer's fraud history. `charge.dispute.closed` is the
@@ -2056,6 +2097,7 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
           eventId: event.id,
           eventType: event.type,
           adverseEvent: 'refund',
+          fullyRefunded: charge.refunded,
           stripeChargeId: charge.id,
         });
         const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id, invoice);

@@ -47,7 +47,11 @@ jest.mock('./websocket-manager', () => ({
   })),
 }));
 
-import { runSessionToCompletion, INSUFFICIENT_CREDITS_RESPONSE } from './run-session';
+import {
+  resolveStreamUrl,
+  runSessionToCompletion,
+  INSUFFICIENT_CREDITS_RESPONSE,
+} from './run-session';
 import { STATUS_LOG_MAX_ENTRIES, STATUS_LOG_MAX_TOTAL_LENGTH } from './bounded-status-log';
 import { createWebSocketManager } from './websocket-manager';
 import { issueDiscordRunStreamTicket, DiscordRunStreamError } from './discord-run-stream';
@@ -63,6 +67,25 @@ beforeEach(() => {
 afterEach(() => {
   if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
   else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
+
+describe('resolveStreamUrl', () => {
+  it('accepts relative and absolute URLs on the configured origin', () => {
+    expect(resolveStreamUrl('/stream?id=1')).toBe('wss://worker.example.com/stream?id=1');
+    expect(resolveStreamUrl('https://worker.example.com/stream')).toBe(
+      'wss://worker.example.com/stream'
+    );
+  });
+
+  it.each([
+    'wss://evil.example/stream',
+    '//evil.example/stream',
+    'https://worker.example.com.evil.example/stream',
+    'https://worker.example.com:8443/stream',
+    'ws://worker.example.com/stream',
+  ])('refuses %s, which would receive the stream ticket', streamUrl => {
+    expect(() => resolveStreamUrl(streamUrl)).toThrow('configured Cloud Agent origin');
+  });
 });
 
 describe('runSessionToCompletion', () => {

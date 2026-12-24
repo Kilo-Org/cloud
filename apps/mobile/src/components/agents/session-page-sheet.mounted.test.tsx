@@ -160,21 +160,29 @@ describe('SessionPageSheet mounted', () => {
     renderer.unmount();
   });
 
-  it.each(['ios', 'android'])('uses a StateSurface as the %s sheet root', async platform => {
-    reactNativeMock.Platform.OS = platform;
-    const renderer = await mountSheet({
-      children: createElement('SheetHeader', { title: 'Details' }),
-    });
-    const surfaces = findByType(renderer.root, 'StateSurface');
-    expect(surfaces).toHaveLength(1);
-    expect(surfaces[0] && hostParent(surfaces[0])).toBe(sheet(renderer.root));
-    expect(surfaces[0]?.props.className).toBe('flex-1 bg-background');
-    expect(findByType(renderer.root, 'SheetHeader')[0]?.parent).toBe(surfaces[0]);
-    expect(findByType(renderer.root, 'View')).toHaveLength(0);
-    act(() => {
-      renderer.unmount();
-    });
-  });
+  it.each(['ios', 'android'])(
+    'keeps the StateSurface as the %s sheet content root inside one content frame',
+    async platform => {
+      reactNativeMock.Platform.OS = platform;
+      const renderer = await mountSheet({
+        children: createElement('SheetHeader', { title: 'Details' }),
+      });
+      const surfaces = findByType(renderer.root, 'StateSurface');
+      const frames = findByType(renderer.root, 'View');
+      expect(surfaces).toHaveLength(1);
+      expect(frames).toHaveLength(1);
+      expect(surfaces[0] && hostParent(surfaces[0])).toBe(frames[0]);
+      expect(frames[0] && hostParent(frames[0])).toBe(sheet(renderer.root));
+      // The full-window sheet keeps the Android-only width cap off the frame.
+      expect(frames[0]?.props.className).toBeUndefined();
+      expect(frames[0]?.props.style).toEqual({ flexGrow: 1 });
+      expect(surfaces[0]?.props.className).toBe('flex-1 bg-background');
+      expect(findByType(renderer.root, 'SheetHeader')[0]?.parent).toBe(surfaces[0]);
+      act(() => {
+        renderer.unmount();
+      });
+    }
+  );
 
   it('renders an opaque full-window sheet on Android', async () => {
     reactNativeMock.Platform.OS = 'android';

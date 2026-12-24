@@ -288,23 +288,10 @@ export async function readHostedSessionRow(
   userId: string,
   identity: { sessionId?: string; cloudAgentSessionId?: string }
 ): Promise<{ row: HostedSessionRow; organizationId: string | null } | null> {
+  // The lookup spans every tenant of the user, so one miss answers for all of them.
   const read = await lookupHostedSessionSummary({ userId, organizationId: null }, identity);
   if (!read.ok) return null;
-  let summary = read.value;
-  if (summary === null) {
-    // A hosted chat may live in an organization tenant; try each tenant the caller can reach.
-    for (const organizationId of await readAccessibleOrganizationIds(database, userId)) {
-      const organizationRead = await lookupHostedSessionSummary(
-        { userId, organizationId },
-        identity
-      );
-      if (!organizationRead.ok) return null;
-      if (organizationRead.value !== null) {
-        summary = organizationRead.value;
-        break;
-      }
-    }
-  }
+  const summary = read.value;
   if (summary === null) return null;
   if (summary.cloudAgentSessionId === null) return null;
   const cloudAgentSessionId = summary.cloudAgentSessionId;

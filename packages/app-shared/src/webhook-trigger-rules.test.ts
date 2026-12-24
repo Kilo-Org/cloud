@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AGENT_MODE_MAX_LENGTH,
-  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
+  MIN_WEBHOOK_SECRET_LENGTH,
   RESERVED_TRIGGER_IDS,
   TRIGGER_ID_MAX_LENGTH,
   TRIGGER_ID_MIN_CREATE_LENGTH,
   isReservedTriggerId,
   isValidWebhookTriggerMode,
-  meetsCreatorWebhookSecretStrength,
+  meetsWebhookSecretStrength,
   normalizeTriggerId,
   triggerNameProblem,
 } from './webhook-trigger-rules';
@@ -75,17 +75,17 @@ describe('isValidWebhookTriggerMode', () => {
   });
 });
 
-describe('meetsCreatorWebhookSecretStrength', () => {
+describe('meetsWebhookSecretStrength', () => {
   it('requires the shared minimum after trimming', () => {
-    expect(MIN_CREATOR_WEBHOOK_SECRET_LENGTH).toBe(16);
-    expect(meetsCreatorWebhookSecretStrength('a'.repeat(15))).toBe(false);
-    expect(meetsCreatorWebhookSecretStrength(`  ${'a'.repeat(15)}  `)).toBe(false);
-    expect(meetsCreatorWebhookSecretStrength('a'.repeat(16))).toBe(true);
-    expect(meetsCreatorWebhookSecretStrength(`  ${'a'.repeat(16)}  `)).toBe(true);
+    expect(MIN_WEBHOOK_SECRET_LENGTH).toBe(16);
+    expect(meetsWebhookSecretStrength('a'.repeat(15))).toBe(false);
+    expect(meetsWebhookSecretStrength(`  ${'a'.repeat(15)}  `)).toBe(false);
+    expect(meetsWebhookSecretStrength('a'.repeat(16))).toBe(true);
+    expect(meetsWebhookSecretStrength(`  ${'a'.repeat(16)}  `)).toBe(true);
   });
 
   it('leaves a missing optional secret to the caller', () => {
-    expect(meetsCreatorWebhookSecretStrength(undefined)).toBe(true);
-    expect(meetsCreatorWebhookSecretStrength(null)).toBe(true);
+    expect(meetsWebhookSecretStrength(undefined)).toBe(true);
+    expect(meetsWebhookSecretStrength(null)).toBe(true);
   });
 });

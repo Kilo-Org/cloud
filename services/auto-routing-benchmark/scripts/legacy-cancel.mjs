@@ -88,7 +88,19 @@
  *   5  D1/transport error
  */
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fchmodSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { DISPATCH_LEASE_ID, OPERATOR_PAUSE_PREFIX } from '../src/scheduler-dispatch-lock.js';
@@ -242,13 +254,27 @@ export function parseArgs(argv) {
   ) {
     throw new UsageError('--min-remaining-ms must be a positive integer');
   }
-  if (args.mode === 'apply' && args.baselineOut === undefined && args.baseline === undefined) {
-    args.baselineOut = `${process.env.TMPDIR ?? '/tmp'}/legacy-cancel-baseline.json`;
-  }
   if (args.mode === 'verify' && args.baseline === undefined) {
     throw new UsageError('--verify requires --baseline <the file --apply --baseline-out wrote>');
   }
   return args;
+}
+
+/**
+ * Writes the baseline for its owner only. The temporary directory is shared, so a default path is
+ * a fresh private directory, and a chosen path is never followed through a symlink.
+ */
+function writeBaseline(baselineOut, contents) {
+  const path = baselineOut ?? join(mkdtempSync(join(tmpdir(), 'legacy-cancel-')), 'baseline.json');
+  const { O_CREAT, O_NOFOLLOW, O_TRUNC, O_WRONLY } = constants;
+  const file = openSync(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600);
+  try {
+    fchmodSync(file, 0o600);
+    writeFileSync(file, contents);
+  } finally {
+    closeSync(file);
+  }
+  return path;
 }
 
 /**
@@ -1826,8 +1852,8 @@ export async function runLegacyCancel({
         report(log, 'apply_verify_failed', { failures, passes });
         return EXIT.verifyFailed;
       }
-      if (args.baselineOut !== undefined) {
-        writeFileSync(
+      if (args.baselineOut !== undefined || args.baseline === undefined) {
+        const path = writeBaseline(
           args.baselineOut,
           `${JSON.stringify(
             {
@@ -1842,11 +1868,9 @@ export async function runLegacyCancel({
             },
             null,
             2
-          )}\n`,
-          { mode: 0o600 }
+          )}\n`
         );
-        chmodSync(args.baselineOut, 0o600);
-        report(log, 'baseline_written', { path: args.baselineOut });
+        report(log, 'baseline_written', { path });
       }
       report(log, 'apply_ok', {
         passes,

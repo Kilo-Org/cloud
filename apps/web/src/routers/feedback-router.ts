@@ -6,7 +6,7 @@ import * as z from 'zod';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { FeedbackFor, FeedbackSource } from '@/lib/feedback/enums';
 import { isFeedbackRateLimitError } from '@/lib/feedback/rate-limit';
-import { submitUserFeedback } from '@/lib/feedback/submit';
+import { isFeedbackTooLargeError, submitUserFeedback } from '@/lib/feedback/submit';
 import { boundedJsonObject } from './bounded-json-object';
 
 const feedbackLabelField = z.string().min(1).max(256);
@@ -43,6 +43,9 @@ export const feedbackRouter = createTRPCRouter({
       } catch (error) {
         if (isFeedbackRateLimitError(error)) {
           throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: error.message });
+        }
+        if (isFeedbackTooLargeError(error)) {
+          throw new TRPCError({ code: 'PAYLOAD_TOO_LARGE', message: error.message });
         }
         throw error;
       }

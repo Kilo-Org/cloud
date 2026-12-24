@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
 import {
@@ -891,6 +900,46 @@ describe('legacy-cancel', { concurrency: 8 }, () => {
       sqlite.close();
     } finally {
       rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('apply without --baseline-out writes a fresh owner-only file in a private directory', async () => {
+    const f = fixture();
+    const written = [];
+    try {
+      seed(f.sqlite);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const result = await run(f.path, ['--apply', ...BASE_ARGS]);
+        assert.equal(result.code, EXIT.ok);
+        written.push(result.last('baseline_written').path);
+      }
+      assert.notEqual(written[0], written[1]);
+      for (const path of written) {
+        assert.equal(statSync(path).mode & 0o777, 0o600);
+        assert.equal(statSync(dirname(path)).mode & 0o777, 0o700);
+      }
+    } finally {
+      for (const path of written) rmSync(dirname(path), { recursive: true, force: true });
+      f.close();
+    }
+  });
+
+  test('apply never writes its baseline through a symlink', async () => {
+    const f = fixture();
+    try {
+      seed(f.sqlite);
+      const target = join(f.directory, 'victim');
+      const link = join(f.directory, 'baseline.json');
+      writeFileSync(target, 'untouched');
+      symlinkSync(target, link);
+      const outcome = await run(f.path, ['--apply', ...BASE_ARGS, '--baseline-out', link]).then(
+        result => result.code,
+        () => 'threw'
+      );
+      assert.notEqual(outcome, EXIT.ok);
+      assert.equal(readFileSync(target, 'utf8'), 'untouched');
+    } finally {
+      f.close();
     }
   });
 

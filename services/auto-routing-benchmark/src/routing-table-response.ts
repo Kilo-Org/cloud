@@ -1,6 +1,6 @@
 import type { AutoRouter, RoutingTable } from '@kilocode/auto-routing-contracts';
-import { formatError } from '@kilocode/worker-utils';
 import { getLatestRoutingTableForResponse, getLatestRoutingTablePublication } from './db';
+import { formatError } from './error-log';
 
 type RoutingTableResponseEnv = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'BENCH_DB'>;
 

@@ -748,6 +748,49 @@ describe('client eval (real SQLite)', () => {
     expect(body.error.retryAt).toBeUndefined();
   });
 
+  it('logs only the driver code when a client-eval query fails', async () => {
+    const failed = new Error(
+      'Failed query: select * from client_profiles where owner_id = ?\nparams: private-owner-id',
+      { cause: new Error('D1_ERROR: no such table: SQLITE_ERROR') }
+    );
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await app.request(
+        `https://bench.example.com${CUSTOM_ROUTER_EVAL_RESULT_PATH}`,
+        {
+          method: 'POST',
+          headers: {
+            authorization: await clientEvalAuthorization(),
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(upload()),
+        },
+        {
+          ...STS_ENV,
+          BENCH_DB: {
+            prepare: () => {
+              throw failed;
+            },
+            batch: () => {
+              throw failed;
+            },
+          },
+          INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' },
+          STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token' }),
+          KILO_WEB_API_BASE_URL: 'https://app.test',
+        } as unknown as Env
+      );
+      expect(response.status).toBe(500);
+      const logs = JSON.stringify(error.mock.calls);
+      expect(logs).toContain('client_eval_failed');
+      expect(logs).toContain('Database query failed');
+      expect(logs).not.toContain('private-owner-id');
+      expect(logs).not.toContain('client_profiles');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it('returns retryAt with a quota-limited grading rejection over HTTP', async () => {
     await saveBenchmarkConfig(db, CONFIG, 'test');
     const createdAt = new Date().toISOString();

@@ -176,6 +176,25 @@ describe('resolveGitLabRuntimeToken GitLab project-ID caching', () => {
     expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('never sends the integration token to a private instance address', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(projectIdentityResponse(4242));
+    vi.stubGlobal('fetch', fetchMock);
+    const privateInstance = 'https://169.254.169.254';
+    const { dependencies } = createCodeReviewDependencies({ instanceUrl: privateInstance });
+
+    await expect(
+      resolveGitLabRuntimeToken(
+        {
+          userId: 'user-1',
+          repositoryUrl: `${privateInstance}/group/project.git`,
+          createdOnPlatform: 'code-review',
+        },
+        dependencies
+      )
+    ).resolves.toEqual({ success: false, reason: 'project_lookup_failed' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('fails closed on lookup timeout or error without caching the failure', async () => {
     const fetchMock = vi
       .fn()

@@ -67,10 +67,10 @@ import {
   triggerIdSchema,
   triggerIdCreateSchema,
   webhookTriggerModeSchema,
-  CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
+  WEBHOOK_SECRET_LENGTH_MESSAGE,
   type WebhookTriggerEditRestriction,
 } from '@/lib/webhook-trigger-validation';
-import { meetsCreatorWebhookSecretStrength } from '@kilocode/app-shared/utils';
+import { meetsWebhookSecretStrength } from '@kilocode/app-shared/utils';
 import {
   validateCronExpression,
   enforcesMinimumInterval,
@@ -159,13 +159,13 @@ export const WebhookTriggerCreateInput = z
           path: ['webhookAuth'],
         });
       }
-      if (data.webhookAuth && !meetsCreatorWebhookSecretStrength(data.webhookAuth.secret)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
-          path: ['webhookAuth', 'secret'],
-        });
-      }
+    }
+    if (data.webhookAuth && !meetsWebhookSecretStrength(data.webhookAuth.secret)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: WEBHOOK_SECRET_LENGTH_MESSAGE,
+        path: ['webhookAuth', 'secret'],
+      });
     }
     if (data.activationMode === 'scheduled') {
       if (!data.cronExpression) {
@@ -577,9 +577,9 @@ function assertCanDeleteExecutionUserTrigger(
   });
 }
 
-function assertCreatorWebhookSecretStrength(secret: string): void {
-  if (!meetsCreatorWebhookSecretStrength(secret)) {
-    throw new TRPCError({ code: 'BAD_REQUEST', message: CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE });
+function assertWebhookSecretStrength(secret: string): void {
+  if (!meetsWebhookSecretStrength(secret)) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: WEBHOOK_SECRET_LENGTH_MESSAGE });
   }
 }
 
@@ -1382,6 +1382,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       const liveGithubRepo = liveConfig.githubRepo;
       const liveCloudAgentSessionId = liveConfig.cloudAgentSessionId ?? null;
       assertSkipIfRunningTarget(liveTargetType, input.skipIfRunning);
+      if (input.webhookAuth?.secret) assertWebhookSecretStrength(input.webhookAuth.secret);
 
       // Fail closed over every update field: anything other than the identity
       // and activation flag changes the trigger's configuration.
@@ -1397,9 +1398,6 @@ export const webhookTriggersRouter = createTRPCRouter({
       const executionUserId = liveConfig.executionUserId ?? null;
       if (input.organizationId) {
         assertCanEditExecutionUserTrigger(executionUserId, userId, actorRole, isDeactivationOnly);
-        if (executionUserId && input.webhookAuth?.secret) {
-          assertCreatorWebhookSecretStrength(input.webhookAuth.secret);
-        }
       }
 
       if (liveTargetType === 'cloud_agent_chat' && !isDeactivationOnly) {

@@ -55,6 +55,7 @@ jest.mock('../../drizzle/migrations', () => {
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import {
   AttributionTrackerDO,
+  MAX_ATTRIBUTION_EVENT_ROWS,
   attributionTrackerKey,
   type AttributionTarget,
 } from './AttributionTracker.do';
@@ -472,6 +473,33 @@ describe('attribution write batching and indexes', () => {
 
     expect(plan).toContain('idx_target_status_created_id');
     expect(plan.toUpperCase()).not.toContain('TEMP B-TREE');
+  });
+});
+
+describe('attribution event read bound', () => {
+  it('serves only the newest complete events once a target exceeds the row bound', async () => {
+    const { tracker, ready, database } = openTracker();
+    await ready;
+    const oldest = track(tracker, TARGET_A, 'task-oldest', 'main', HASH_A);
+    track(tracker, TARGET_A, 'task-newest', 'main', HASH_B);
+    database
+      .prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO lines_added (attributions_metadata_id, line_number, line_hash)
+         SELECT ?, i + 3, ? FROM n`
+      )
+      .run(MAX_ATTRIBUTION_EVENT_ROWS - 2, oldest, HASH_A);
+
+    // Exactly at the bound nothing is dropped.
+    const full = tracker.getAttributionEvents(TARGET_A);
+    expect(full.map(event => event.taskId)).toEqual(['task-oldest', 'task-newest']);
+    expect(full[0].lineHashes).toHaveLength(MAX_ATTRIBUTION_EVENT_ROWS - 1);
+
+    track(tracker, TARGET_A, 'task-latest', 'main', HASH_A_FEATURE);
+    expect(tracker.getAttributionEvents(TARGET_A).map(event => event.taskId)).toEqual([
+      'task-newest',
+      'task-latest',
+    ]);
   });
 });
 

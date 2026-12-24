@@ -153,16 +153,29 @@ function toolsOf(reply: ProbeReply) {
 
 type StreamRead = { body: string; failure: unknown };
 
-async function readStream(response: Response): Promise<StreamRead> {
+/** Far above any probe reply; a longer upstream body ends the read instead of the Worker. */
+export const PROBE_STREAM_MAX_BYTES = 16 * 1024 * 1024;
+const PROBE_ERROR_BODY_MAX_BYTES = 4 * 1024;
+
+/** Reads a body up to `maxBytes`; past it the body is cancelled and what arrived is returned. */
+async function readStream(response: Response, maxBytes: number): Promise<StreamRead> {
   if (!response.body) return { body: await response.text(), failure: null };
   // A fetch body always reads as byte chunks; the lib types the reader loosely here.
   const reader = response.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
   const decoder = new TextDecoder();
   let body = '';
+  let bytes = 0;
   try {
     for (;;) {
       const chunk = await reader.read();
       if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > maxBytes) {
+        void reader.cancel().catch(() => {});
+        const kept = chunk.value.subarray(0, chunk.value.byteLength - (bytes - maxBytes));
+        body += decoder.decode(kept);
+        return { body, failure: new Error(`response body exceeded ${maxBytes} bytes`) };
+      }
       body += decoder.decode(chunk.value, { stream: true });
     }
     body += decoder.decode();
@@ -272,7 +285,8 @@ async function runProbe(
   // unbilled HTTP failure and records a zero against the model.
   const stop = trustedCaseStop(response);
   if (!response.ok) {
-    const detail = (await response.text().catch(() => '')).slice(0, 400);
+    const { body: errorBody } = await readStream(response, PROBE_ERROR_BODY_MAX_BYTES);
+    const detail = errorBody.slice(0, 400);
     const latencyMs = Date.now() - startedAt;
     const stderr = `HTTP ${response.status} ${detail}`;
     // A stop names why the Worker ended the case, so it wins over the status heuristic:
@@ -292,7 +306,7 @@ async function runProbe(
     return unbilledFailure(`HTTP ${response.status}`, Date.now() - startedAt, stop);
   }
 
-  const read = await readStream(response);
+  const read = await readStream(response, PROBE_STREAM_MAX_BYTES);
   const latencyMs = Date.now() - startedAt;
   const reply = parseProbeStream(template.endpoint, read.body);
   const billed = (reply.costUsd ?? 0) > 0 || (reply.outputTokens ?? 0) > 0;

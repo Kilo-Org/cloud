@@ -23,7 +23,7 @@ import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
-import { getSecuritySeverityRankSql } from '@kilocode/worker-utils';
+import { getSecuritySeverityRankSql } from '@kilocode/worker-utils/security-severity-sql';
 import {
   SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
   deriveSecurityFindingAuditEventKey,

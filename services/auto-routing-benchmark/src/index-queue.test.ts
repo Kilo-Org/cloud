@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as RunModule from './run';
 import type * as PaidBenchmarkModule from './paid-benchmark';
+import { reconcilePaidBenchmarkRequests } from './paid-benchmark';
 
 // The scheduled handler's paid tick needs a real D1 handle; these tests exercise router
 // draining, so it runs over an empty in-memory database exactly as a quiet tick would.
@@ -319,6 +320,37 @@ describe('scheduled router queues', () => {
       })
     );
     warn.mockRestore();
+  });
+
+  it('never logs the SQL or bound values of a failed scheduled query', async () => {
+    const failed = new Error(
+      'Failed query: update benchmark_runs set status = ?\nparams: private-owner-id',
+      { cause: new Error('D1_ERROR: UNIQUE constraint failed: benchmark_runs.id') }
+    );
+    vi.mocked(reconcilePaidBenchmarkRequests).mockRejectedValueOnce(failed);
+    vi.mocked(sweepStaleRuns).mockRejectedValueOnce(failed);
+    vi.mocked(sweepStaleRunsAndDrain).mockRejectedValueOnce(failed);
+    vi.mocked(dispatchScheduler).mockRejectedValueOnce(failed);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await expect(
+        worker.scheduled({ cron: '* * * * *' } as ScheduledController, env, executionCtx)
+      ).rejects.toThrow('Benchmark scheduled routers failed');
+      const entries = error.mock.calls.map(
+        ([line]) => JSON.parse(String(line)) as { event: string; error: string }
+      );
+      expect(entries.map(entry => entry.event)).toEqual([
+        'benchmark_paid_tick_failed',
+        'benchmark_scheduled_sweep_failed',
+        'benchmark_scheduled_router_failed',
+        'benchmark_scheduled_dispatch_failed',
+      ]);
+      for (const entry of entries) expect(entry.error).toBe('Database query failed (D1_ERROR)');
+    } finally {
+      error.mockRestore();
+      log.mockRestore();
+    }
   });
 
   it('reports an unfinished alias sync on the frequent tick', async () => {

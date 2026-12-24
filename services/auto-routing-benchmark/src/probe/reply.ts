@@ -12,12 +12,6 @@ function isStringOrNullish(value: unknown): boolean {
   return value === undefined || value === null || typeof value === 'string';
 }
 
-function isNumberOrNullish(value: unknown): boolean {
-  return (
-    value === undefined || value === null || (typeof value === 'number' && Number.isFinite(value))
-  );
-}
-
 function isNonNegativeNumberOrNullish(value: unknown): boolean {
   return (
     value === undefined ||
@@ -48,7 +42,7 @@ function isValidCachedDetails(value: unknown): boolean {
   return (
     value === undefined ||
     value === null ||
-    (isObject(value) && isNumberOrNullish(value.cached_tokens))
+    (isObject(value) && isNonNegativeIntOrNullish(value.cached_tokens))
   );
 }
 
@@ -57,8 +51,8 @@ function isValidOutputDetails(value: unknown): boolean {
     value === undefined ||
     value === null ||
     (isObject(value) &&
-      isNumberOrNullish(value.reasoning_tokens) &&
-      isNumberOrNullish(value.thinking_tokens))
+      isNonNegativeIntOrNullish(value.reasoning_tokens) &&
+      isNonNegativeIntOrNullish(value.thinking_tokens))
   );
 }
 
@@ -66,7 +60,7 @@ function isValidReasoningDetails(value: unknown): boolean {
   return (
     value === undefined ||
     value === null ||
-    (isObject(value) && isNumberOrNullish(value.reasoning_tokens))
+    (isObject(value) && isNonNegativeIntOrNullish(value.reasoning_tokens))
   );
 }
 
@@ -148,13 +142,13 @@ function readUsage(value: unknown): ProbeUsage | null | typeof INVALID {
   if (value === undefined || value === null) return null;
   if (!isObject(value)) return INVALID;
   if (
-    !isNumberOrNullish(value.input_tokens) ||
-    !isNumberOrNullish(value.output_tokens) ||
-    !isNumberOrNullish(value.cache_creation_input_tokens) ||
-    !isNumberOrNullish(value.cache_read_input_tokens) ||
-    !isNumberOrNullish(value.prompt_tokens) ||
-    !isNumberOrNullish(value.completion_tokens) ||
-    !isNumberOrNullish(value.total_tokens) ||
+    !isNonNegativeIntOrNullish(value.input_tokens) ||
+    !isNonNegativeIntOrNullish(value.output_tokens) ||
+    !isNonNegativeIntOrNullish(value.cache_creation_input_tokens) ||
+    !isNonNegativeIntOrNullish(value.cache_read_input_tokens) ||
+    !isNonNegativeIntOrNullish(value.prompt_tokens) ||
+    !isNonNegativeIntOrNullish(value.completion_tokens) ||
+    !isNonNegativeIntOrNullish(value.total_tokens) ||
     !isNonNegativeNumberOrNullish(value.cost) ||
     !isValidCachedDetails(value.input_tokens_details) ||
     !isValidOutputDetails(value.output_tokens_details) ||

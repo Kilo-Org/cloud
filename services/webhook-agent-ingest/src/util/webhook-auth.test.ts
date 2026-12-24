@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  assertCreatorWebhookSecretStrength,
+  assertWebhookSecretStrength,
   compareWebhookSecret,
   hashWebhookSecret,
-  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
+  MIN_WEBHOOK_SECRET_LENGTH,
   normalizeAuthHeader,
   sanitizeWebhookAuth,
   type StoredWebhookAuth,
@@ -31,14 +31,14 @@ describe('webhook-auth helpers', () => {
     await expect(compareWebhookSecret(hash, 'wrong-secret')).resolves.toBe(false);
   });
 
-  it('requires a creator secret of at least the shared minimum after trimming', () => {
-    expect(MIN_CREATOR_WEBHOOK_SECRET_LENGTH).toBe(16);
-    expect(() => assertCreatorWebhookSecretStrength(`  ${'a'.repeat(15)}  `)).toThrow(
-      'Webhook auth secret must be at least 16 characters for creator execution'
+  it('requires a secret of at least the shared minimum after trimming', () => {
+    expect(MIN_WEBHOOK_SECRET_LENGTH).toBe(16);
+    expect(() => assertWebhookSecretStrength(`  ${'a'.repeat(15)}  `)).toThrow(
+      'Webhook auth secret must be at least 16 characters'
     );
-    expect(() => assertCreatorWebhookSecretStrength('a'.repeat(16))).not.toThrow();
-    expect(() => assertCreatorWebhookSecretStrength(undefined)).not.toThrow();
-    expect(() => assertCreatorWebhookSecretStrength(null)).not.toThrow();
+    expect(() => assertWebhookSecretStrength('a'.repeat(16))).not.toThrow();
+    expect(() => assertWebhookSecretStrength(undefined)).not.toThrow();
+    expect(() => assertWebhookSecretStrength(null)).not.toThrow();
   });
 
   it('sanitizes stored auth metadata for responses', () => {

@@ -79,6 +79,20 @@ it('hydrates workspace counts and standalone sessions without details or a separ
   client.clear();
 });
 
+it('hydrates state without wrapping a child subtree', async () => {
+  const page = await PrefetchedCloudSidebar({
+    userId: scope.userId,
+    organizationId: scope.organizationId,
+    updatedSince: scope.updatedSince,
+    preferences: scope.preferences,
+  });
+  const client = new QueryClient();
+  hydrate(client, page.props.state);
+  expect(page.props.children).toBeUndefined();
+  expect(client.getQueryData(['list', { userId: scope.userId }])).toEqual({ cliSessions: [] });
+  client.clear();
+});
+
 it('reuses layout auth by forwarding resolvedAuth to the tRPC context', async () => {
   const resolvedAuth = {
     user: { id: scope.userId },

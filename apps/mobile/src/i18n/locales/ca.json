@@ -5086,6 +5086,27 @@
       "dimensions": {
         "feature": "Funció"
       }
+    },
+    "breakdown": {
+      "title": "Desglossament detallat",
+      "entrySubtitle": "Taula d'ús ordenable amb exportació a CSV",
+      "groupBy": "Agrupa per",
+      "groupByNone": "Sense agrupació",
+      "tableTitle": "Files d'ús",
+      "exportSuccess": "CSV exportat",
+      "exportFailed": "No s'ha pogut exportar el CSV. Torna-ho a provar.",
+      "exportUnavailable": "La compartició no està disponible en aquest dispositiu.",
+      "exportA11y": "Exporta la taula d'ús com a CSV",
+      "sortBy": "Ordena per {{column}}",
+      "sortAscending": "Ordena per {{column}}, ascendent",
+      "sortDescending": "Ordena per {{column}}, descendent",
+      "columnDate": "Data",
+      "columnHour": "Hora",
+      "columnWeek": "Setmana",
+      "columnMonth": "Mes",
+      "csvCost": "Cost (USD)",
+      "rowSummary": "{{requests}} sol·licituds · {{tokens}}",
+      "emptyTitle": "Cap dada d'ús"
     }
   },
   "integrations": {

@@ -5180,6 +5180,27 @@
       "dimensions": {
         "feature": "Funkcia"
       }
+    },
+    "breakdown": {
+      "title": "Podrobný prehľad",
+      "entrySubtitle": "Zoraďovateľná tabuľka využitia s exportom do CSV",
+      "groupBy": "Zoskupiť podľa",
+      "groupByNone": "Bez zoskupenia",
+      "tableTitle": "Riadky využitia",
+      "exportSuccess": "CSV bolo exportované",
+      "exportFailed": "Nepodarilo sa exportovať CSV. Skúste to znova.",
+      "exportUnavailable": "Zdieľanie nie je na tomto zariadení dostupné.",
+      "exportA11y": "Exportovať tabuľku využitia ako CSV",
+      "sortBy": "Zoradiť podľa {{column}}",
+      "sortAscending": "Zoradiť podľa {{column}}, vzostupne",
+      "sortDescending": "Zoradiť podľa {{column}}, zostupne",
+      "columnDate": "Dátum",
+      "columnHour": "Hodina",
+      "columnWeek": "Týždeň",
+      "columnMonth": "Mesiac",
+      "csvCost": "Náklady (USD)",
+      "rowSummary": "{{requests}} požiadaviek · {{tokens}}",
+      "emptyTitle": "Žiadne údaje o využití"
     }
   },
   "integrations": {

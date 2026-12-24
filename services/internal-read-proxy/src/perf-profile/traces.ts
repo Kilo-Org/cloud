@@ -13,8 +13,10 @@ import { z } from 'zod';
 
 /**
  * Projects Sentry Discover span rows (Sentry/OTel trace data) into the bounded trace-waterfall
- * contract. Every emitted string is redacted, every record is capped, and any unexpected payload
- * shape fails closed (`null`).
+ * contract. Every emitted string is redacted and every record is capped. Malformed rows (missing or
+ * invalid trace id, span id, or duration) are counted as incomplete and skipped, returning `null`
+ * only when all rows are incomplete; schema violations, non-object rows, and overly large traces
+ * fail closed (`null`).
  */
 
 const MAX_UPSTREAM_ROWS = 2_000;

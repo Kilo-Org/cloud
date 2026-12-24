@@ -23,10 +23,12 @@ import {
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserInheritedMembership,
+  type BrowserReadProxyMintTarget,
   type BrowserRecoveryClearTarget,
   type BrowserSecretCrudWriteTarget,
   UTS_BROWSER_CONFIRMATION_CODE_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
+  UTS_BROWSER_READ_PROXY_MINT_PARAM,
   UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_REVOKE_KID_PARAM,
   UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
@@ -155,6 +157,7 @@ export type AccountTokenTarget =
       revokeKid?: string;
       recoveryClear?: BrowserRecoveryClearTarget;
       secretCrudWrite?: BrowserSecretCrudWriteTarget;
+      readProxyMint?: BrowserReadProxyMintTarget;
     }
   | {
       scope: string;
@@ -165,6 +168,7 @@ export type AccountTokenTarget =
       revokeKid?: string;
       recoveryClear?: BrowserRecoveryClearTarget;
       secretCrudWrite?: BrowserSecretCrudWriteTarget;
+      readProxyMint?: BrowserReadProxyMintTarget;
     };
 
 export type KiloWebClient = {
@@ -543,6 +547,9 @@ export function createKiloWebClient(config: {
         ...(target.secretCrudWrite === undefined
           ? {}
           : { [UTS_BROWSER_SECRET_CRUD_WRITE_PARAM]: JSON.stringify(target.secretCrudWrite) }),
+        ...(target.readProxyMint === undefined
+          ? {}
+          : { [UTS_BROWSER_READ_PROXY_MINT_PARAM]: JSON.stringify(target.readProxyMint) }),
       },
       BrowserMintResponseSchema,
       undefined,

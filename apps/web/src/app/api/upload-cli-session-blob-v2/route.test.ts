@@ -811,6 +811,172 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     expect(unchanged.task_metadata_blob_url).toBeNull();
   });
 
+  test('returns 403 when a user API token uploads to an organization requiring SSO', async () => {
+    const user = await insertTestUser({ api_token_pepper: 'current' });
+    const organization = await createTestOrganization('SSO required org', user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${crypto.randomUUID()}.example.test`,
+    });
+    const session = await insertSession(user.id, organization.id);
+    const auth = jest.requireActual<typeof AuthModule>('@kilocode/web-shared/lib/user/server');
+
+    for (const extraPayload of [undefined, { organizationId: organization.id }]) {
+      const token = signTestApiToken(user, extraPayload, {
+        expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS,
+      });
+      mockHeaders.mockResolvedValueOnce(new Headers({ authorization: `Bearer ${token}` }));
+      mockedGetUserFromAuth.mockImplementationOnce(auth.getUserFromAuth);
+
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      expect(response.status).toBe(403);
+    }
+
+    expect(mockedGenerateSignedUploadUrl).not.toHaveBeenCalled();
+    const [unchanged] = await db
+      .select({ task_metadata_blob_url: cliSessions.task_metadata_blob_url })
+      .from(cliSessions)
+      .where(eq(cliSessions.session_id, session.session_id));
+    expect(unchanged.task_metadata_blob_url).toBeNull();
+  });
+
+  test('returns 503 when an API token upload encounters an organization SSO policy lookup error', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization('SSO lookup error org', user.id, 0);
+    const session = await insertSession(user.id, organization.id);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      credential: 'human_bearer',
+    });
+    const originalSelect = db.select.bind(db);
+    const selectSpy = jest.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+      const fields = args[0];
+      if (fields && typeof fields === 'object' && 'authorityRows' in fields) {
+        throw new Error('SSO policy lookup failed');
+      }
+      return (originalSelect as (...input: unknown[]) => unknown)(...args);
+    }) as unknown as typeof db.select);
+
+    try {
+      const response = await POST(
+        makeRequest({
+          session_id: session.session_id,
+          blob_type: 'task_metadata',
+          content_length: 1024,
+        })
+      );
+
+      expect(response.status).toBe(503);
+      expect(mockedGenerateSignedUploadUrl).not.toHaveBeenCalled();
+    } finally {
+      selectSpy.mockRestore();
+    }
+
+    const [unchanged] = await db
+      .select({ task_metadata_blob_url: cliSessions.task_metadata_blob_url })
+      .from(cliSessions)
+      .where(eq(cliSessions.session_id, session.session_id));
+    expect(unchanged.task_metadata_blob_url).toBeNull();
+  });
+
+  test('returns 200 when a user API token uploads to an organization without SSO requirements', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization('Non-SSO org', user.id, 0);
+    const session = await insertSession(user.id, organization.id);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      credential: 'human_bearer',
+    });
+    mockedGenerateSignedUploadUrl.mockResolvedValue({
+      signedUrl: 'https://r2.example.com/signed-upload-url',
+      key: `sessions/${session.session_id}/task_metadata.json`,
+    });
+
+    const response = await POST(
+      makeRequest({
+        session_id: session.session_id,
+        blob_type: 'task_metadata',
+        content_length: 1024,
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
+  });
+
+  test('returns 200 for bot and delegated workload credentials on an organization session', async () => {
+    const organizationOwner = await insertTestUser();
+    const organization = await createTestOrganization('Workload org', organizationOwner.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${crypto.randomUUID()}.example.test`,
+    });
+
+    const bot = await insertTestUser({ is_bot: true });
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: bot.id,
+      role: 'member',
+    });
+    const botSession = await insertSession(bot.id, organization.id);
+    mockedGetUserFromAuth.mockResolvedValueOnce({
+      user: bot,
+      authFailedResponse: null,
+      credential: 'human_bearer',
+    });
+    mockedGenerateSignedUploadUrl.mockResolvedValueOnce({
+      signedUrl: 'https://r2.example.com/signed-upload-url',
+      key: `sessions/${botSession.session_id}/task_metadata.json`,
+    });
+
+    const botResponse = await POST(
+      makeRequest({
+        session_id: botSession.session_id,
+        blob_type: 'task_metadata',
+        content_length: 1024,
+      })
+    );
+
+    expect(botResponse.status).toBe(200);
+
+    const workloadUser = await insertTestUser();
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: workloadUser.id,
+      role: 'member',
+    });
+    const workloadSession = await insertSession(workloadUser.id, organization.id);
+    mockedGetUserFromAuth.mockResolvedValueOnce({
+      user: workloadUser,
+      authFailedResponse: null,
+      credential: 'delegated_workload',
+      tokenSource: 'cloud-agent',
+    });
+    mockedGenerateSignedUploadUrl.mockResolvedValueOnce({
+      signedUrl: 'https://r2.example.com/signed-upload-url',
+      key: `sessions/${workloadSession.session_id}/task_metadata.json`,
+    });
+
+    const workloadResponse = await POST(
+      makeRequest({
+        session_id: workloadSession.session_id,
+        blob_type: 'task_metadata',
+        content_length: 1024,
+      })
+    );
+
+    expect(workloadResponse.status).toBe(200);
+  });
+
   test('rejects an organization-bound credential targeting a personal session with 403', async () => {
     const user = await insertTestUser();
     const organization = await createTestOrganization('Bound org', user.id, 0);

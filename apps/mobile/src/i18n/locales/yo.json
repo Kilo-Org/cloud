@@ -4912,6 +4912,27 @@
       "dimensions": {
         "feature": "Ẹ̀yà"
       }
+    },
+    "breakdown": {
+      "title": "Ìpín kíkún",
+      "entrySubtitle": "Tábìlì ìlò tí a lè tò pẹ̀lú ìgbéjáde CSV",
+      "groupBy": "Ṣe àkójọpọ̀ nípasẹ̀",
+      "groupByNone": "Kò sí àkójọpọ̀",
+      "tableTitle": "Àwọn ìlà ìlò",
+      "exportSuccess": "A ti gbé CSV jáde",
+      "exportFailed": "A kò lè gbé CSV jáde. Gbìyànjú lẹ́ẹ̀kan sí i.",
+      "exportUnavailable": "Pínpín kò sí lórí ẹ̀rọ yìí.",
+      "exportA11y": "Gbé tábìlì ìlò jáde gẹ́gẹ́ bí CSV",
+      "sortBy": "Tò nípasẹ̀ {{column}}",
+      "sortAscending": "Tò nípasẹ̀ {{column}}, ní ìrọ̀sókè",
+      "sortDescending": "Tò nípasẹ̀ {{column}}, ní ìsọ̀kalẹ̀",
+      "columnDate": "Ọjọ́",
+      "columnHour": "Wákàtí",
+      "columnWeek": "Ọ̀sẹ̀",
+      "columnMonth": "Osù",
+      "csvCost": "Iye owó (USD)",
+      "rowSummary": "{{requests}} àwọn ìbéèrè · {{tokens}}",
+      "emptyTitle": "Kò sí dátà ìlò"
     }
   },
   "integrations": {

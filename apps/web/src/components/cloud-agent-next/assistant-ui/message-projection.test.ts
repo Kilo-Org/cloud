@@ -1,8 +1,9 @@
 import type { PreparationAttempt, SessionCommit } from '@kilocode/cloud-agent-sdk';
 import type { AssistantMessage } from '@/types/opencode';
 import type { Part, StoredMessage, ToolPart, TextPart } from '../types';
+import { groupConversationMessages } from '../message-presentation';
 import { createCloudMessageProjector } from './message-projection';
-import { cloudRuntimeGates } from './presentation-types';
+import { cloudRuntimeGates, type CloudProjectionInput } from './presentation-types';
 
 function assistant(
   id: string,
@@ -677,4 +678,140 @@ it('projects reasoning with repeated unclosed HTML comment openers in linear tim
   const [row] = createCloudMessageProjector()({ messages: [source], isStreaming: false });
   expect(row.presentation.segments).toHaveLength(1);
   expect(performance.now() - startedAt).toBeLessThan(250);
+});
+
+it('does not reread unchanged transcript prefix messages during streaming projection updates', () => {
+  const project = createCloudMessageProjector();
+  const prefixCount = 24;
+  const reads = new Array<number>(prefixCount).fill(0);
+  const prefix: StoredMessage[] = [];
+  for (let index = 0; index < prefixCount; index++) {
+    const id = `prefix-${index}`;
+    const source = assistant(
+      id,
+      { sessionID: `ses-${index}`, parentID: `prompt-${index}`, time: { created: index + 1 } },
+      [text(`part-${index}`, id, `value-${index}`)]
+    );
+    prefix.push({
+      get info() {
+        reads[index] = (reads[index] ?? 0) + 1;
+        return source.info;
+      },
+      get parts() {
+        reads[index] = (reads[index] ?? 0) + 1;
+        return source.parts;
+      },
+    } as unknown as StoredMessage);
+  }
+  const tail = assistant(
+    'tail',
+    { sessionID: 'ses-tail', parentID: 'prompt-tail', time: { created: 100 } },
+    [text('tail-part', 'tail', 'first')]
+  );
+  const first = project({ messages: [...prefix, tail], isStreaming: true });
+  expect(first).toHaveLength(prefixCount + 1);
+  reads.fill(0);
+
+  const updatedTail = { ...tail, parts: [text('tail-part', 'tail', 'second')] };
+  const next = project({ messages: [...prefix, updatedTail], isStreaming: true });
+  for (let index = 0; index < prefixCount - 1; index++) {
+    expect(next[index]).toBe(first[index]);
+    expect(reads[index]).toBe(0);
+  }
+  expect(next[prefixCount]!.message.content).toEqual([
+    { type: 'text', id: 'tail-part', text: 'second', status: { type: 'complete' } },
+  ]);
+});
+
+it('matches fresh projection across incremental updates and full-rebuild fallbacks', () => {
+  const reference = createCloudMessageProjector();
+  const check = (
+    project: ReturnType<typeof createCloudMessageProjector>,
+    input: CloudProjectionInput
+  ) => {
+    const actual = project(input);
+    const fullInput: CloudProjectionInput = {
+      ...input,
+      messageGroups:
+        input.messageGroups ??
+        groupConversationMessages(
+          [...input.messages],
+          input.preparationByMessageId ?? new Map(),
+          input.commitsAfterMessage ?? new Map()
+        ),
+    };
+    expect(actual).toEqual(reference(fullInput));
+    return actual;
+  };
+  const prompt = (id: string, created: number): StoredMessage => ({
+    info: {
+      id,
+      role: 'user',
+      sessionID: 'ses-fixture',
+      time: { created },
+      agent: 'code',
+      model: { providerID: 'fixture', modelID: 'fixture' },
+    },
+    parts: [],
+  });
+
+  const project = createCloudMessageProjector();
+  const promptOne = prompt('u1', 1);
+  const a = assistant('a', { parentID: 'u1', time: { created: 2 } }, [text('p1', 'a', 'A')]);
+  const b = assistant('b', { parentID: 'u1', time: { created: 3 } }, [text('p2', 'b', 'B')]);
+  check(project, { messages: [promptOne, a, b], isStreaming: true });
+  const bUpdated = { ...b, parts: [text('p2', 'b', 'B2')] };
+  check(project, { messages: [promptOne, a, bUpdated], isStreaming: true });
+  const promptTwo = prompt('u2', 4);
+  const c = assistant('c', { parentID: 'u2', time: { created: 5 } }, [text('p3', 'c', 'C')]);
+  check(project, { messages: [promptOne, a, bUpdated, promptTwo, c], isStreaming: true });
+  check(project, {
+    messages: [promptOne, a, bUpdated, promptTwo, c],
+    isStreaming: false,
+    pendingMessages: new Map([['u2', { status: 'queued' } as const]]),
+  });
+  check(project, {
+    messages: [promptOne, a, bUpdated, promptTwo, c],
+    isStreaming: false,
+    sendingMessageIds: new Set(['c']),
+  });
+  check(project, { messages: [promptOne, a, bUpdated, promptTwo], isStreaming: false });
+  check(project, {
+    messages: [promptOne, a, bUpdated, promptTwo, c],
+    isStreaming: false,
+    messageGroups: [[promptOne], [a, bUpdated], [promptTwo, c]],
+  });
+  check(project, { messages: [promptOne, a, bUpdated, promptTwo, c], isStreaming: false });
+
+  const detachedProject = createCloudMessageProjector();
+  const first = assistant('detached-a', { parentID: 'same' }, [text('dp1', 'detached-a')]);
+  const second = assistant('detached-b', { parentID: 'same' }, [text('dp2', 'detached-b')]);
+  check(detachedProject, { messages: [first, second], isStreaming: false });
+  check(detachedProject, { messages: [second], isStreaming: false });
+  const colliding = assistant('detached-a', { parentID: 'same' }, [text('dp3', 'detached-a')]);
+  check(detachedProject, { messages: [second, colliding], isStreaming: false });
+
+  const tailSplitProject = createCloudMessageProjector();
+  const removed = assistant('removed', { parentID: 'p' }, [text('tp1', 'removed')]);
+  const kept = assistant('kept', { parentID: 'p' }, [text('tp2', 'kept')]);
+  check(tailSplitProject, { messages: [removed, kept], isStreaming: false });
+  check(tailSplitProject, { messages: [kept], isStreaming: false });
+  const added = assistant('added', { parentID: 'kept' }, [text('tp3', 'added')]);
+  const readded = assistant('removed', { parentID: 'kept' }, [text('tp4', 'removed')]);
+  check(tailSplitProject, { messages: [kept, added, readded], isStreaming: false });
+  const splitTail = assistant('removed', { parentID: 'added' }, [text('tp4', 'removed')]);
+  const splitRows = check(tailSplitProject, {
+    messages: [kept, added, splitTail],
+    isStreaming: false,
+  });
+  expect(new Set(splitRows.map(row => row.message.id)).size).toBe(splitRows.length);
+
+  const parentProject = createCloudMessageProjector();
+  const x = assistant('x', { parentID: 'prompt-x', time: { created: 1 } }, [text('px', 'x')]);
+  const y = assistant('y', { parentID: 'late', time: { created: 2 } }, [text('py', 'y')]);
+  check(parentProject, { messages: [x, y], isStreaming: false });
+  const late = assistant('late', { parentID: 'prompt-late', time: { created: 3 } }, [
+    text('pl', 'late'),
+  ]);
+  check(parentProject, { messages: [x, y, late], isStreaming: false });
 });

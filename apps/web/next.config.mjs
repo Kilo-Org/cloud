@@ -48,9 +48,9 @@ const localNetworkDevOrigins = [
 
 // Next tests these expressions against the raw request URL, before path decoding.
 const privateDevRequestPaths = [
-  '/factory-workflow-approval',
-  '/api/auth/factory/workflow-approval',
-  '/api/internal/factory/workflow-approval',
+  '/kfactory-workflow-approval',
+  '/api/auth/kfactory/workflow-approval',
+  '/api/internal/kfactory/workflow-approval',
   '/api/auth/uts/callback',
 ].map(path => {
   const rawPath = Array.from(path, char => `(?:${char}|%${char.charCodeAt(0).toString(16)})`).join(
@@ -97,7 +97,7 @@ const nextConfig = {
   devIndicators: false,
   logging: {
     incomingRequests: {
-      ignore: [/factory-auth/i, ...privateDevRequestPaths],
+      ignore: [/kfactory-auth/i, ...privateDevRequestPaths],
     },
   },
 

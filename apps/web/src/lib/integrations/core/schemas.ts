@@ -2,24 +2,14 @@
  * Zod schemas for runtime validation of integration metadata
  */
 import * as z from 'zod';
-import type { PlatformRepository } from '@kilocode/db/schema-types';
+import { PlatformRepositorySchema, type PlatformRepository } from '@kilocode/db/schema-types';
 import { PENDING_APPROVAL_STATUS } from './constants';
 
 /**
  * Persisted GitHub/GitLab repository inventory cached on platform integration rows.
  * Unknown keys are stripped so forward-compatible cache fields do not invalidate the row.
  */
-export const PlatformRepositoryCacheSchema = z
-  .array(
-    z.object({
-      id: z.number().int(),
-      name: z.string(),
-      full_name: z.string(),
-      private: z.boolean(),
-      default_branch: z.string().optional(),
-    })
-  )
-  .nullable();
+export const PlatformRepositoryCacheSchema = z.array(PlatformRepositorySchema).nullable();
 
 export function parsePlatformRepositoryCache(
   value: unknown,

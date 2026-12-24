@@ -4910,6 +4910,27 @@
       "dimensions": {
         "feature": "လုပ်ဆောင်ချက်"
       }
+    },
+    "breakdown": {
+      "title": "အသေးစိတ် ခွဲခြမ်းစိတ်ဖြာချက်",
+      "entrySubtitle": "CSV တင်ပို့မှုပါသော စီစဉ်နိုင်သည့် အသုံးပြုမှု ဇယား",
+      "groupBy": "အုပ်စုဖွဲ့ရန်",
+      "groupByNone": "အုပ်စုဖွဲ့မှု မရှိပါ",
+      "tableTitle": "အသုံးပြုမှု အတန်းများ",
+      "exportSuccess": "CSV တင်ပို့ပြီးပါပြီ",
+      "exportFailed": "CSV တင်ပို့၍ မရပါ။ ထပ်စမ်းကြည့်ပါ။",
+      "exportUnavailable": "ဤစက်ပစ္စည်းတွင် မျှဝေခြင်း မရနိုင်ပါ။",
+      "exportA11y": "အသုံးပြုမှု ဇယားကို CSV အဖြစ် တင်ပို့ရန်",
+      "sortBy": "{{column}} အလိုက် စီရန်",
+      "sortAscending": "{{column}} အလိုက် စီရန်၊ တက်သွား",
+      "sortDescending": "{{column}} အလိုက် စီရန်၊ ဆင်းသွား",
+      "columnDate": "ရက်စွဲ",
+      "columnHour": "နာရီ",
+      "columnWeek": "အပတ်",
+      "columnMonth": "လ",
+      "csvCost": "ကုန်ကျစရိတ် (USD)",
+      "rowSummary": "တောင်းဆိုမှု {{requests}} ခု · {{tokens}}",
+      "emptyTitle": "အသုံးပြုမှု ဒေတာ မရှိပါ"
     }
   },
   "integrations": {

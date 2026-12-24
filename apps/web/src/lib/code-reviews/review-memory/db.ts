@@ -20,8 +20,9 @@ import {
   REVIEW_MEMORY_TERMINAL_PRUNABLE_PROPOSAL_STATUSES,
 } from '@kilocode/app-shared/code-review';
 import { reviewMemoryRetentionCutoff } from './retention';
+import type { Owner } from '@/lib/owner';
 
-export type ReviewMemoryOwner = { type: 'org'; id: string } | { type: 'user'; id: string };
+export type ReviewMemoryOwner = Owner;
 export type ReviewMemoryDatabase = typeof db;
 
 export const ACTIVE_PROPOSAL_STATUSES = REVIEW_MEMORY_ACTIVE_PROPOSAL_STATUSES;

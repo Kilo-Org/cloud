@@ -33,6 +33,9 @@ import {
   normalizeBitbucketWorkspaceAccessTokenScopes,
   parseBitbucketCodeReviewWebhookCallbackPath,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
+  parseCachedBitbucketRepositories,
+  projectCachedBitbucketRepository,
+  toCachedBitbucketRepository,
 } from './bitbucket-workspace-access-token';
 
 const aadInput = {
@@ -66,10 +69,62 @@ describe('Bitbucket Workspace Access Token contract', () => {
     expect(CachedBitbucketRepositoryListSchema.safeParse([row]).success).toBe(true);
   });
 
+  it('parses cached repositories with one workspace-membership and unique-identity rule', () => {
+    const workspace = {
+      uuid: '11111111-1111-4111-8111-111111111111',
+      slug: 'acme',
+    };
+    const row = {
+      id: '22222222-2222-4222-8222-222222222222',
+      name: 'widgets',
+      full_name: 'acme/widgets',
+      private: true,
+      default_branch: 'main',
+    };
+    const projected = {
+      id: row.id,
+      workspaceUuid: workspace.uuid,
+      name: row.name,
+      fullName: row.full_name,
+      private: row.private,
+      defaultBranch: row.default_branch,
+    };
+
+    const parsedRow = CachedBitbucketRepositorySchema.parse(row);
+    expect(projectCachedBitbucketRepository(parsedRow, workspace.uuid)).toEqual(projected);
+    expect(toCachedBitbucketRepository(projected)).toEqual(row);
+    expect(parseCachedBitbucketRepositories([row], '2026-07-13T12:00:00.000Z', workspace)).toEqual({
+      status: 'available',
+      repositories: [projected],
+      syncedAt: '2026-07-13T12:00:00.000Z',
+    });
+    expect(
+      parseCachedBitbucketRepositories(
+        [{ ...row, full_name: 'other/widgets' }],
+        '2026-07-13T12:00:00.000Z',
+        workspace
+      )
+    ).toBeNull();
+    expect(
+      parseCachedBitbucketRepositories(
+        [row, { ...row, full_name: 'acme/gadgets' }],
+        '2026-07-13T12:00:00.000Z',
+        workspace
+      )
+    ).toBeNull();
+    expect(
+      parseCachedBitbucketRepositories(
+        [row, { ...row, id: '11111111-1111-4111-8111-111111111111' }],
+        '2026-07-13T12:00:00.000Z',
+        workspace
+      )
+    ).toBeNull();
+  });
+
   it('shares one Bitbucket repository API and list-result contract', () => {
     const repository = {
-      id: '00000000-0000-0000-0000-000000000000',
-      workspaceUuid: '00000000-0000-0000-0000-000000000000',
+      id: '00000000-0000-4000-8000-000000000001',
+      workspaceUuid: '00000000-0000-4000-8000-000000000002',
       name: 'widgets',
       fullName: 'acme/widgets',
       private: true,

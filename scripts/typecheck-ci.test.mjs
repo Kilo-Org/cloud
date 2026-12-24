@@ -161,9 +161,189 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
   );
   const mount = action.runs.steps.find(step => step.uses?.startsWith('useblacksmith/stickydisk@'));
   assert.equal(mount.with.path, './node_modules');
-  assert.equal(
-    mount.with.key,
-    '${{ github.repository }}-node-modules-${{ runner.os }}-${{ runner.arch }}'
+
+  // Evaluate GitHub Actions ${{ ... }} expressions with exact GHA precedence
+  // (`()` > `==`/`!=` > `&&` > `||`) to prove PR/untrusted jobs cannot share
+  // or commit to the canonical default-branch sticky disk.
+  const evaluateGhaExpr = (expr, context) => {
+    const tokens = [];
+    let i = 0;
+    while (i < expr.length) {
+      if (/\s/.test(expr[i])) {
+        i++;
+        continue;
+      }
+      const two = expr.slice(i, i + 2);
+      if (two === '&&' || two === '||' || two === '==' || two === '!=') {
+        tokens.push({ type: two });
+        i += 2;
+        continue;
+      }
+      if (expr[i] === '(' || expr[i] === ')') {
+        tokens.push({ type: expr[i] });
+        i++;
+        continue;
+      }
+      if (expr[i] === "'") {
+        let end = i + 1;
+        while (end < expr.length && expr[end] !== "'") end++;
+        assert.ok(end < expr.length, `unterminated string in expression: ${expr}`);
+        tokens.push({ type: 'str', value: expr.slice(i + 1, end) });
+        i = end + 1;
+        continue;
+      }
+      const pathMatch = /^[A-Za-z_][A-Za-z0-9_.-]*/.exec(expr.slice(i));
+      assert.ok(pathMatch, `unexpected token at ${i} in expression: ${expr}`);
+      tokens.push({ type: 'path', value: pathMatch[0] });
+      i += pathMatch[0].length;
+    }
+    let pos = 0;
+    const parsePrimary = () => {
+      const tok = tokens[pos++];
+      assert.ok(tok, `unexpected end of expression: ${expr}`);
+      if (tok.type === '(') {
+        const value = parseOr();
+        assert.equal(tokens[pos++]?.type, ')', `missing closing ')' in: ${expr}`);
+        return value;
+      }
+      if (tok.type === 'str') return tok.value;
+      assert.equal(tok.type, 'path', `unexpected token ${tok.type} in: ${expr}`);
+      return tok.value
+        .split('.')
+        .reduce((acc, part) => (acc == null ? undefined : acc[part]), context);
+    };
+    const parseEq = () => {
+      let left = parsePrimary();
+      while (tokens[pos]?.type === '==' || tokens[pos]?.type === '!=') {
+        const op = tokens[pos++].type;
+        const right = parsePrimary();
+        left = op === '==' ? left === right : left !== right;
+      }
+      return left;
+    };
+    const parseAnd = () => {
+      let left = parseEq();
+      while (tokens[pos]?.type === '&&') {
+        pos++;
+        const right = parseEq();
+        left = left ? right : left;
+      }
+      return left;
+    };
+    const parseOr = () => {
+      let left = parseAnd();
+      while (tokens[pos]?.type === '||') {
+        pos++;
+        const right = parseAnd();
+        left = left ? left : right;
+      }
+      return left;
+    };
+    const value = parseOr();
+    assert.equal(pos, tokens.length, `unparsed trailing tokens in: ${expr}`);
+    return value;
+  };
+  const renderGha = (template, context) =>
+    String(template).replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expr) =>
+      String(evaluateGhaExpr(expr, context) ?? '')
+    );
+
+  const runner = { os: 'Linux', arch: 'X64' };
+  const cases = [
+    {
+      label: 'canonical main push',
+      github: { repository: 'Kilo-Org/cloud', event_name: 'push', ref: 'refs/heads/main' },
+      expectedKey: 'Kilo-Org/cloud-node-modules-main-Linux-X64',
+      expectedCommit: 'true',
+    },
+    {
+      label: 'canonical main schedule',
+      github: { repository: 'Kilo-Org/cloud', event_name: 'schedule', ref: 'refs/heads/main' },
+      expectedKey: 'Kilo-Org/cloud-node-modules-main-Linux-X64',
+      expectedCommit: 'true',
+    },
+    {
+      label: 'canonical main workflow_dispatch',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'workflow_dispatch',
+        ref: 'refs/heads/main',
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-main-Linux-X64',
+      expectedCommit: 'true',
+    },
+    {
+      label: 'canonical merge_group targeting main (read-only main disk)',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'merge_group',
+        ref: 'refs/heads/gh-readonly-queue/main/pr-1',
+        event: { merge_group: { base_ref: 'refs/heads/main' } },
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-main-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'merge_group targeting non-main branch',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'merge_group',
+        ref: 'refs/heads/gh-readonly-queue/release/pr-2',
+        event: { merge_group: { base_ref: 'refs/heads/release' } },
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'pull_request on canonical repo',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'pull_request',
+        ref: 'refs/pull/42/merge',
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'pull_request_target even with main ref',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'pull_request_target',
+        ref: 'refs/heads/main',
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'workflow_dispatch on non-main branch',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'workflow_dispatch',
+        ref: 'refs/heads/feature-branch',
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'fork main push',
+      github: { repository: 'attacker/cloud', event_name: 'push', ref: 'refs/heads/main' },
+      expectedKey: 'attacker/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+  ];
+  assert.ok(mount.with.commit, 'mount step must declare explicit commit trust boundary');
+  for (const { label, github, expectedKey, expectedCommit } of cases) {
+    assert.equal(renderGha(mount.with.key, { github, runner }), expectedKey, `${label}: key`);
+    assert.equal(
+      renderGha(mount.with.commit, { github, runner }),
+      expectedCommit,
+      `${label}: commit`
+    );
+  }
+  assert.notEqual(
+    renderGha(mount.with.key, { github: cases[0].github, runner }),
+    renderGha(mount.with.key, { github: cases[5].github, runner }),
+    'PR runs must never mount the canonical main sticky-disk key'
   );
 
   const mountIndex = action.runs.steps.indexOf(mount);
@@ -1354,7 +1534,7 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
   );
   assert.equal(
     job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && vars.KWF_WARM_RUNNER_LABEL || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
   );
   assert.equal(
     job.steps.filter(step => String(step.uses).startsWith('useblacksmith/checkout@')).length,
@@ -1671,7 +1851,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
   assert.match(
     affected.run,
-    /\["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other", "other"\] as \$all/
+    /\["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "other"\] as \$all/
   );
   for (const part of [
     'unit-1',
@@ -1679,7 +1859,10 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     'unit-3',
     'unit-4',
     'wrapper-process',
-    'wrapper-other',
+    'wrapper-other-1',
+    'wrapper-other-2',
+    'wrapper-other-3',
+    'wrapper-other-4',
     'other',
   ]) {
     assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
@@ -1689,11 +1872,11 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     /"workers-9"|"workers-10"/,
     'only the 8 worker shards are listed'
   );
-  assert.doesNotMatch(affected.run, /"wrapper-other-\d"/, 'the partitioned wrapper parts are gone');
+  assert.doesNotMatch(affected.run, /"wrapper-other"/, 'the unsharded wrapper-other part is gone');
   const other = job.steps.find(step => step.name === 'Run the other wrapper tests');
-  assert.equal(other.if, "matrix.part == 'wrapper-other'");
+  assert.equal(other.if, "startsWith(matrix.part, 'wrapper-other-')");
   assert.match(other.run, /find src -name '\*\.test\.ts' ! -name 'process\.test\.ts' \| sort/);
-  assert.doesNotMatch(other.run, /awk -v shard=/);
+  assert.match(other.run, /awk -v shard="\$SHARD"/);
   assert.match(other.run, /bun test "\$\{files\[@\]\}"/);
 
   for (let shard = 1; shard <= 8; shard += 1) {
@@ -1706,7 +1889,10 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   const unit = job.steps.find(step => step.name === 'Run cloud-agent-next unit tests');
   assert.equal(unit.if, "startsWith(matrix.part, 'unit-')");
   assert.match(unit.run, /--shard="\$SHARD\/4"/);
-  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
+  assert.equal(
+    job['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+  );
 });
 
 test('workspace-tests sizes heavy rows on medium and the rest on default', () => {
@@ -1731,7 +1917,7 @@ test('workspace-tests sizes heavy rows on medium and the rest on default', () =>
   );
   assert.equal(
     ciJobs['workspace-tests']['runs-on'],
-    "${{ matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}"
   );
 });
 
@@ -1916,7 +2102,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   assert.equal(scriptJob.name, undefined, 'the script suite publishes the single job id');
   assert.equal(
     scriptJob['runs-on'],
-    "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
   );
   assert.equal(dbJob.if, "needs.changes.outputs.test_scripts_db_suites != '[]'");
   assert.equal(dbJob.strategy['fail-fast'], false);

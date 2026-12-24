@@ -46,7 +46,7 @@ export const BYTEPLUS_CODING_MODELS = [
   {
     id: 'glm-5.2',
     name: 'GLM-5.2',
-    description: 'Z.AI’s latest flagship model for long-horizon agentic work.',
+    description: 'Z.AI’s flagship model for long-horizon agentic work.',
     flags: ['reasoning'],
     context_length: 1024000,
     max_completion_tokens: 131072,
@@ -60,7 +60,7 @@ export const BYTEPLUS_CODING_MODELS = [
     flags: ['vision', 'reasoning'],
     context_length: 1024000,
     max_completion_tokens: 131072,
-    reasoning_options: REASONING_TOGGLE,
+    reasoning_options: effortOptions('low', 'high', 'max'),
   },
   {
     id: 'deepseek-v4-flash',

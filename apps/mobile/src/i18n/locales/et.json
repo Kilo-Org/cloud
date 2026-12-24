@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Funktsioon"
       }
+    },
+    "breakdown": {
+      "title": "Üksikasjalik jaotus",
+      "entrySubtitle": "Sorteeritav kasutustabel CSV-ekspordiga",
+      "groupBy": "Rühmita järgi",
+      "groupByNone": "Rühmitamata",
+      "tableTitle": "Kasutusread",
+      "exportSuccess": "CSV eksporditud",
+      "exportFailed": "CSV eksportimine ebaõnnestus. Proovi uuesti.",
+      "exportUnavailable": "Jagamine pole selles seadmes saadaval.",
+      "exportA11y": "Ekspordi kasutustabel CSV-na",
+      "sortBy": "Sorteeri veeru {{column}} järgi",
+      "sortAscending": "Sorteeri veeru {{column}} järgi, kasvavalt",
+      "sortDescending": "Sorteeri veeru {{column}} järgi, kahanevalt",
+      "columnDate": "Kuupäev",
+      "columnHour": "Tund",
+      "columnWeek": "Nädal",
+      "columnMonth": "Kuu",
+      "csvCost": "Kulu (USD)",
+      "rowSummary": "{{requests}} päringut · {{tokens}}",
+      "emptyTitle": "Kasutusandmeid pole"
     }
   },
   "integrations": {

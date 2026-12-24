@@ -332,6 +332,8 @@ function workspaces() {
   });
 }
 
+const TRIVIA_TOKENS = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\/\*.*?\*\/|\/\/.*/g;
+
 function owner(dirs, file) {
   let best = null;
   for (const dir of dirs) {
@@ -340,6 +342,13 @@ function owner(dirs, file) {
     }
   }
   return best;
+}
+
+function ownerSorted(sortedDirs, file) {
+  for (const dir of sortedDirs) {
+    if (file === dir || file.startsWith(`${dir}/`)) return dir;
+  }
+  return null;
 }
 
 // Whether the quoted literal at `index` is a module specifier: it follows
@@ -358,8 +367,8 @@ export function isModuleSpecifier(text, index) {
       } else {
         const start = Math.max(text.lastIndexOf('\n', i), text.lastIndexOf('\r', i)) + 1;
         const line = text.slice(start, i + 1);
-        const tokens = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\/\*.*?\*\/|\/\/.*/g;
-        const comment = [...line.matchAll(tokens)].find(token => token[0].startsWith('//'));
+        if (!line.includes('//')) break;
+        const comment = [...line.matchAll(TRIVIA_TOKENS)].find(token => token[0].startsWith('//'));
         if (!comment) break;
         i = start + comment.index - 1;
       }
@@ -484,23 +493,16 @@ function ignoredTestConfigRanges(text) {
 }
 
 export function relativeReferences(dirs) {
+  const sortedDirs = [...dirs].sort((a, b) => b.length - a.length);
   let out = '';
   try {
-    out = git(
-      'grep',
-      '-I',
-      '-l',
-      '-z',
-      '-E',
-      `['"](\\.\\./)+[^'"\`$ ]*['"]`,
-      '--',
-      ...dirs.flatMap(dir => SOURCE_GLOBS.map(ext => `${dir}/*.${ext}`))
-    );
+    out = git('grep', '-I', '-l', '-z', '-F', '../', '--', ...SOURCE_GLOBS.map(ext => `*.${ext}`));
   } catch (error) {
     if (error.status !== 1) throw error;
   }
   const references = [];
   for (const file of out.split('\0').filter(Boolean)) {
+    if (!ownerSorted(sortedDirs, file)) continue;
     const text = readFileSync(file, 'utf8');
     const ignored = TEST_CONFIG.test(file) ? ignoredTestConfigRanges(text) : [];
     for (const match of text.matchAll(/['"]((?:\.\.\/)+[^'"`$ \n]*)['"]/g)) {
@@ -556,46 +558,64 @@ const MODULE_CALL = new RegExp(
   'g'
 );
 
-function isFile(path) {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
+function statKindOf(path, statCache) {
+  if (statCache) {
+    const cached = statCache.get(path);
+    if (cached !== undefined) return cached;
   }
+  let kind = 'none';
+  try {
+    const st = statSync(path);
+    if (st.isFile()) kind = 'file';
+    else if (st.isDirectory()) kind = 'dir';
+  } catch {
+    kind = 'none';
+  }
+  statCache?.set(path, kind);
+  return kind;
 }
 
-function isDirectory(path) {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
+function isFile(path, statCache) {
+  return statKindOf(path, statCache) === 'file';
 }
 
-function resolveModuleFiles(base) {
+function isDirectory(path, statCache) {
+  return statKindOf(path, statCache) === 'dir';
+}
+
+function resolveModuleFiles(base, statCache, moduleCache) {
+  if (moduleCache) {
+    const cached = moduleCache.get(base);
+    if (cached !== undefined) return cached;
+  }
   const hits = new Set();
-  if (isFile(base)) hits.add(base);
+  if (isFile(base, statCache)) hits.add(base);
   const extension = posix.extname(base);
   const replacements = extension ? EXTENSION_REPLACEMENTS[extension] : undefined;
   if (replacements) {
     const stem = base.slice(0, -extension.length);
     for (const replacement of replacements) {
       const candidate = `${stem}${replacement}`;
-      if (isFile(candidate)) hits.add(candidate);
+      if (isFile(candidate, statCache)) hits.add(candidate);
     }
   }
   for (const extensionCandidate of MODULE_EXTENSIONS) {
     const candidate = `${base}${extensionCandidate}`;
-    if (isFile(candidate)) hits.add(candidate);
+    if (isFile(candidate, statCache)) hits.add(candidate);
   }
   // A directory with its own package.json can redirect require('./dir') via
   // `main`/`exports`; fail closed rather than guessing index.*.
-  if (isFile(`${base}/package.json`)) return null;
+  if (isFile(`${base}/package.json`, statCache)) {
+    moduleCache?.set(base, null);
+    return null;
+  }
   for (const extensionCandidate of MODULE_EXTENSIONS) {
     const candidate = `${base}/index${extensionCandidate}`;
-    if (isFile(candidate)) hits.add(candidate);
+    if (isFile(candidate, statCache)) hits.add(candidate);
   }
-  return hits.size > 0 ? [...hits] : null;
+  const result = hits.size > 0 ? [...hits] : null;
+  moduleCache?.set(base, result);
+  return result;
 }
 
 function skipWsAndCommentsAt(text, idx) {
@@ -708,9 +728,9 @@ function stripJsonc(raw) {
 // any extended configs by parsing JSONC. Returns null (fail closed) if any
 // config cannot be read or parsed, so inherited/commented aliases are never
 // skipped.
-function workspaceAliases(dir) {
+function workspaceAliases(dir, statCache) {
   const start = posix.join(dir, 'tsconfig.json');
-  if (!existsSync(start)) return [];
+  if (!isFile(start, statCache)) return [];
   const aliases = [];
   const visited = new Set();
   const queue = [start];
@@ -767,7 +787,7 @@ function workspaceAliases(dir) {
             base,
             posix.join(base, 'tsconfig.json'),
           ];
-          found = candidates.find(isFile) ?? null;
+          found = candidates.find(candidate => isFile(candidate, statCache)) ?? null;
           if (found || cur === '.' || cur === '') break;
           cur = posix.dirname(cur);
         }
@@ -776,11 +796,11 @@ function workspaceAliases(dir) {
         continue;
       }
       const raw = posix.normalize(posix.join(posix.dirname(file), ref));
-      const resolved = isFile(raw)
+      const resolved = isFile(raw, statCache)
         ? raw
-        : isFile(`${raw}.json`)
+        : isFile(`${raw}.json`, statCache)
           ? `${raw}.json`
-          : isFile(posix.join(raw, 'tsconfig.json'))
+          : isFile(posix.join(raw, 'tsconfig.json'), statCache)
             ? posix.join(raw, 'tsconfig.json')
             : null;
       if (!resolved) return null;
@@ -799,12 +819,15 @@ function matchesAlias(specifier, pattern) {
 }
 
 function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Set()) {
+  const sortedDirs = [...dirs].sort((a, b) => b.length - a.length);
+  const statCache = new Map();
+  const moduleCache = new Map();
   const nameToDir = new Map(items.map(item => [item.name, item.dir]));
   const packageNames = [...nameToDir.keys()].sort((a, b) => b.length - a.length);
   const aliasCache = new Map();
   const aliasesFor = dir => {
     if (!dir) return [];
-    if (!aliasCache.has(dir)) aliasCache.set(dir, workspaceAliases(dir));
+    if (!aliasCache.has(dir)) aliasCache.set(dir, workspaceAliases(dir, statCache));
     return aliasCache.get(dir);
   };
   const specifierCache = new Map();
@@ -822,11 +845,11 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
     if (clean.startsWith('.')) {
       const base = posix.normalize(posix.join(posix.dirname(file), clean));
       if (base.startsWith('..') || base.startsWith('/')) return null;
-      const resolved = resolveModuleFiles(base);
+      const resolved = resolveModuleFiles(base, statCache, moduleCache);
       if (!resolved) return null;
       return { kind: 'resolved', files: resolved };
     }
-    const aliases = aliasesFor(owner(dirs, file));
+    const aliases = aliasesFor(ownerSorted(sortedDirs, file));
     if (aliases === null) return null;
     const matchedAliases = aliases.filter(alias => matchesAlias(clean, alias.pattern));
     if (matchedAliases.length > 0) {
@@ -841,7 +864,7 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
           const mapped = star < 0 ? target : target.replace('*', () => capture);
           const base = posix.normalize(posix.join(alias.base, mapped));
           if (base.startsWith('..') || base.startsWith('/')) return null;
-          const resolved = resolveModuleFiles(base);
+          const resolved = resolveModuleFiles(base, statCache, moduleCache);
           if (!resolved) continue;
           resolvedAny = true;
           for (const candidate of resolved) files.add(candidate);
@@ -893,17 +916,17 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
     return files;
   };
   const computeClosure = target => {
-    const to = owner(dirs, target);
+    const to = ownerSorted(sortedDirs, target);
     if (!to || target === to) return null;
     let starts;
-    if (isDirectory(target)) {
-      if (isFile(`${target}/package.json`)) return null;
+    if (isDirectory(target, statCache)) {
+      if (isFile(`${target}/package.json`, statCache)) return null;
       const listed = listSourceFiles(target);
       if (!listed) return null;
-      const siblings = resolveModuleFiles(target) ?? [];
+      const siblings = resolveModuleFiles(target, statCache, moduleCache) ?? [];
       starts = [...new Set([...listed.filter(file => !TEST_FILE.test(file)), ...siblings])];
     } else {
-      const resolved = resolveModuleFiles(target);
+      const resolved = resolveModuleFiles(target, statCache, moduleCache);
       if (!resolved) return null;
       starts = resolved;
     }
@@ -934,7 +957,7 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
         if (resolution.kind === 'dep') workspaces.add(resolution.dir);
         else if (resolution.kind === 'resolved') {
           for (const candidate of resolution.files) {
-            const resolvedOwner = owner(dirs, candidate);
+            const resolvedOwner = ownerSorted(sortedDirs, candidate);
             if (resolvedOwner && resolvedOwner !== to) workspaces.add(resolvedOwner);
             else if (addFile(candidate) === false) return null;
           }
@@ -1471,10 +1494,16 @@ function detect(base, worktree) {
       if (dir) dirtyWorkspaces.add(dir);
     }
   }
-  const references = valid ? relativeReferences(dirs) : [];
-  const targetClosures = valid
-    ? collectTargetClosures(items, dirs, references, dirtyWorkspaces)
-    : {};
+  const hitsGlobal =
+    !valid ||
+    changedFiles.some(
+      file =>
+        !OWNED.some(([pattern]) => pattern.test(file)) && GLOBAL.some(pattern => pattern.test(file))
+    );
+  const references = hitsGlobal ? [] : relativeReferences(dirs);
+  const targetClosures = hitsGlobal
+    ? {}
+    : collectTargetClosures(items, dirs, references, dirtyWorkspaces);
   console.log(
     JSON.stringify({
       base,

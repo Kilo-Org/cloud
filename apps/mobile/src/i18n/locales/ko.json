@@ -4903,6 +4903,27 @@
       "dimensions": {
         "feature": "기능"
       }
+    },
+    "breakdown": {
+      "title": "상세 내역",
+      "entrySubtitle": "CSV 내보내기를 지원하는 정렬 가능한 사용량 표",
+      "groupBy": "그룹화",
+      "groupByNone": "그룹화 없음",
+      "tableTitle": "사용량 행",
+      "exportSuccess": "CSV를 내보냈습니다",
+      "exportFailed": "CSV를 내보내지 못했습니다. 다시 시도하세요.",
+      "exportUnavailable": "이 기기에서는 공유를 사용할 수 없습니다.",
+      "exportA11y": "사용량 표를 CSV로 내보내기",
+      "sortBy": "{{column}} 기준으로 정렬",
+      "sortAscending": "{{column}} 기준으로 오름차순 정렬",
+      "sortDescending": "{{column}} 기준으로 내림차순 정렬",
+      "columnDate": "날짜",
+      "columnHour": "시간",
+      "columnWeek": "주",
+      "columnMonth": "월",
+      "csvCost": "비용(USD)",
+      "rowSummary": "요청 {{requests}}건 · {{tokens}}",
+      "emptyTitle": "사용량 데이터가 없습니다"
     }
   },
   "integrations": {

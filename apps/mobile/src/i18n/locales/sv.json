@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Funktion"
       }
+    },
+    "breakdown": {
+      "title": "Detaljerad uppdelning",
+      "entrySubtitle": "Sorterbar användningstabell med CSV-export",
+      "groupBy": "Gruppera efter",
+      "groupByNone": "Ingen gruppering",
+      "tableTitle": "Användningsrader",
+      "exportSuccess": "CSV exporterad",
+      "exportFailed": "Kunde inte exportera CSV. Försök igen.",
+      "exportUnavailable": "Delning är inte tillgänglig på den här enheten.",
+      "exportA11y": "Exportera användningstabellen som CSV",
+      "sortBy": "Sortera efter {{column}}",
+      "sortAscending": "Sortera efter {{column}}, stigande",
+      "sortDescending": "Sortera efter {{column}}, fallande",
+      "columnDate": "Datum",
+      "columnHour": "Timme",
+      "columnWeek": "Vecka",
+      "columnMonth": "Månad",
+      "csvCost": "Kostnad (USD)",
+      "rowSummary": "{{requests}} begäranden · {{tokens}}",
+      "emptyTitle": "Ingen användningsdata"
     }
   },
   "integrations": {

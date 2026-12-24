@@ -48,7 +48,7 @@ export function shouldSyncProviderRepositories({
  * Represents ownership of an integration
  * Can be either a user or an organization
  */
-export type Owner = { type: 'user'; id: string } | { type: 'org'; id: string };
+export type { Owner } from '@/lib/owner';
 
 export type WebhookEvent = {
   platform: string;

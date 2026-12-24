@@ -1,4 +1,4 @@
-# Exhaustive Cloudflare Queues across Kilo-Org/cloud Workers (48 production queues incl. DLQs).
+# Exhaustive Cloudflare Queues across account e115e769bcdd4c3d66af59d3332cb394 (all 59 live queues).
 # Every queue is imported by its live Cloudflare UUID and keeps `lifecycle { prevent_destroy = true }`.
 
 locals {
@@ -63,6 +63,18 @@ locals {
     "user-data-export-dlq" = "ed50bd503aed4fa3af6480f4d3634c58"
     # webhook-agent-ingest
     "webhook-delivery" = "c311d2d3eb164eb590bc158cc45608a9"
+    # additional live account queues (legacy / cross-service)
+    "cloud-agent-callback-queue"            = "6e58149b4e5d460695858d25722cbf6c"
+    "cloud-agent-executions"                = "6263fe469dd04941b8bdf0992978abb4"
+    "cloud-agent-executions-dlq"            = "1a2365a852a4412b92fa905620989541"
+    "customer-support-bot-queue"            = "c12763a242ca41f0959783f36e2c25a8"
+    "customer-support-bot-queue-dlq"        = "8ea611ccd41e415ca72552ce2b2fc399"
+    "kilo-chat-webhooks"                    = "3325ce4154514911b2b95c9fe4250737"
+    "kiloclaw-billing-trial-inactivity"     = "4c39155872ba4ff68905a7575384359e"
+    "kiloclaw-billing-trial-inactivity-dlq" = "d2aac136b27b4574ac3b89148ba7520f"
+    "llm-gateway-background-tasks"          = "f40f67ebde5543ff8555703600635118"
+    "llm-gateway-background-tasks-dlq"      = "958133d2dd114c7496ff3a53a4322193"
+    "supermassive-black-hole-scrub"         = "63ed9b3e8df04b2e8a0e34f6388a440d"
   }
 }
 

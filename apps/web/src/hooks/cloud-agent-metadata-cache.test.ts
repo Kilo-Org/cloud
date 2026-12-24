@@ -20,6 +20,7 @@ import {
 import { TRPCProvider } from '@/lib/trpc/utils';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { useBuiltinAgentSettings } from './useCloudAgentSettings';
+import { useCloudAgentEnvironmentMutations } from './useCloudAgentEnvironments';
 import {
   useCombinedProfileMutations,
   useCombinedProfiles,
@@ -501,3 +502,75 @@ it.each(['personal', 'organization'] as const)(
     }
   }
 );
+
+function captureInvalidations() {
+  const keys: unknown[] = [];
+  const resolvers: Array<() => void> = [];
+  jest.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters = {}) => {
+    keys.push(filters.queryKey);
+    return new Promise<void>(resolve => {
+      resolvers.push(resolve);
+    });
+  });
+  return { keys, resolvers };
+}
+
+async function flushPendingMicrotasks() {
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+}
+
+it('starts every environment cache invalidation concurrently and awaits all of them', async () => {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const expectedKeys = [
+    trpc.cloudEnvironments.list.queryKey(),
+    trpc.cloudEnvironments.listAll.queryKey(),
+    trpc.cloudEnvironments.get.queryKey(),
+    trpc.cloudEnvironments.buildStatus.queryKey(),
+  ];
+  const { keys, resolvers } = captureInvalidations();
+  const mutations = renderHookResult(() => useCloudAgentEnvironmentMutations());
+  let settled = false;
+  const mutation = mutations.deleteEnvironment.mutateAsync({ environmentId: 'env-1' }).then(() => {
+    settled = true;
+  });
+
+  await flushPendingMicrotasks();
+  expect(keys).toHaveLength(expectedKeys.length);
+  expect(keys).toEqual(expect.arrayContaining(expectedKeys));
+  expect(settled).toBe(false);
+
+  for (const resolve of resolvers) resolve();
+  await mutation;
+  expect(settled).toBe(true);
+});
+
+it('starts combined profile and settings cache invalidations concurrently and awaits all of them', async () => {
+  const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+  const expectedKeys = [
+    trpc.agentProfiles.get.queryKey({ profileId: 'profile-1', organizationId: 'org-1' }),
+    trpc.agentProfiles.listCombined.queryKey(),
+    trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
+    trpc.cloudAgentSettings.get.queryKey({ organizationId: 'org-1' }),
+    trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: 'org-1' }),
+  ];
+  const { keys, resolvers } = captureInvalidations();
+  const mutations = renderHookResult(() =>
+    useCombinedProfileMutations({ organizationId: 'org-1' })
+  );
+  let settled = false;
+  const mutation = mutations.updateProfile
+    .mutateAsync({ profileId: 'profile-1', organizationId: 'org-1', name: 'Renamed' })
+    .then(() => {
+      settled = true;
+    });
+
+  await flushPendingMicrotasks();
+  expect(keys).toHaveLength(expectedKeys.length);
+  expect(keys).toEqual(expect.arrayContaining(expectedKeys));
+  expect(settled).toBe(false);
+
+  for (const resolve of resolvers) resolve();
+  await mutation;
+  expect(settled).toBe(true);
+});

@@ -221,11 +221,7 @@ import {
   reconcileLaunch,
   WorkspaceStartRefusal,
 } from './launch.js';
-import {
-  applyAllocationEvent,
-  createAllocation,
-  type AllocationEventOwners,
-} from './allocation-events.js';
+import { applyAllocationEvent, createAllocation } from './allocation-events.js';
 import { createWorkspaceLeaseState, previewWorkspaceComputeAdmission } from './workspace-lease.js';
 import {
   createWorkspaceStopState,
@@ -264,7 +260,6 @@ import {
   finishWrapperHello,
   handleSandboxDataFrame,
   handleWrapperFrame,
-  type FrameOwners,
 } from './wrapper-frames.js';
 import {
   armSandboxAlarm,
@@ -272,7 +267,7 @@ import {
   runSandboxAlarm,
   type SandboxAlarmBackoff,
 } from './sandbox-alarm.js';
-import { initializeStorage, type StorageInitOwners } from './storage-init.js';
+import { initializeStorage } from './storage-init.js';
 import {
   hasPreviewWorkspaceBinding,
   resolvePreviewTarget,
@@ -438,7 +433,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly processes: WorkspaceProcesses;
   private readonly terminals: V1Terminals;
   /** The owners plus the process and file APIs, which are built from the owners. */
-  private readonly allOwners: FrameOwners & StorageInitOwners & AllocationEventOwners;
+  private readonly allOwners: typeof this.owners & {
+    io: WorkspaceIo;
+    processes: WorkspaceProcesses;
+  };
   private readonly initialized: Promise<void>;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
   /**
@@ -650,11 +648,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ),
       armBy: at => armSandboxAlarmBy(this.ctx.storage, at),
     };
-    this.io = new WorkspaceIo(this.platform, this.db, this.owners);
+    // Process settlement must be reachable from every owner path, including I/O activity that can
+    // trigger a lease stop. The shared record is filled before any method can observe it.
+    const allOwners = { ...this.owners } as typeof this.owners & {
+      io: WorkspaceIo;
+      processes: WorkspaceProcesses;
+    };
+    this.io = new WorkspaceIo(this.platform, this.db, allOwners);
     this.processes = new WorkspaceProcesses(this.platform, this.db, {
       ...this.owners,
       io: this.io,
     });
+    allOwners.io = this.io;
+    allOwners.processes = this.processes;
     this.terminals = new V1Terminals({
       supported: async () => {
         const socket = this.owners.wrapper.bound(await this.owners.allocation.read());
@@ -667,7 +673,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return grants === undefined ? undefined : networkSecretEnvironment(grants);
       },
     });
-    this.allOwners = { ...this.owners, io: this.io, processes: this.processes };
+    this.allOwners = allOwners;
     this.initialized = ctx.blockConcurrencyWhile(() =>
       this.inLogContext(() =>
         initializeStorage(this.platform, this.ctx.storage, this.db, this.allOwners)
@@ -676,7 +682,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ctx.waitUntil(
       this.initialized.then(() =>
         this.inLogContext(() =>
-          reconcileLaunch(this.platform, this.ctx.storage, this.db, this.owners)
+          reconcileLaunch(this.platform, this.ctx.storage, this.db, this.allOwners)
         )
       )
     );
@@ -739,7 +745,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   async ensureAllocation(input: EnsureAllocationInput = {}): Promise<void> {
     await this.initialized;
-    await ensureCompute(this.platform, this.db, this.owners, input);
+    await ensureCompute(this.platform, this.db, this.allOwners, input);
   }
 
   /** Passive read of the allocation: it never probes the provider or the wrapper. */
@@ -767,7 +773,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.platform,
         this.ctx.storage,
         this.db,
-        this.owners,
+        this.allOwners,
         fence
       );
     });
@@ -820,9 +826,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (!receipt) storage.put(key, { allocationId });
       if (allocationId !== null && state.allocationId === allocationId) {
         if (workspace?.spec.factoryGrantId !== undefined) {
-          await beginFactoryWorkspaceStop(this.platform, this.db, this.owners, allocationId);
+          await beginFactoryWorkspaceStop(this.platform, this.db, this.allOwners, allocationId);
         } else if (state.kind !== 'stopping') {
-          await beginWorkspaceLeaseStop(this.platform, this.db, this.owners, allocationId);
+          await beginWorkspaceLeaseStop(this.platform, this.db, this.allOwners, allocationId);
         }
         return 'pending';
       }
@@ -909,7 +915,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.platform,
         this.ctx.storage,
         this.db,
-        this.owners,
+        this.allOwners,
         parsed.spec,
         parsed.credentials,
         sandboxSelection,
@@ -926,7 +932,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     const parsed = controlPlaneDeliverPayloadSchema.parse(payload);
     return this.enqueue(() =>
-      runDeliver(this.platform, this.ctx.storage, this.db, this.owners, parsed)
+      runDeliver(this.platform, this.ctx.storage, this.db, this.allOwners, parsed)
     );
   }
 
@@ -1091,7 +1097,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.platform,
         this.ctx.storage,
         this.db,
-        this.owners,
+        this.allOwners,
         parsed.sessionId
       );
       if (parsed.reason !== 'standalone_session_deleted') {
@@ -1110,7 +1116,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             this.owners.teardown.markInteractive()
           );
           const state = await this.owners.allocation.read();
-          await scheduleRetainedWorkspaceRelease(this.platform, this.db, this.owners, state);
+          await scheduleRetainedWorkspaceRelease(this.platform, this.db, this.allOwners, state);
           await this.platform.reschedule(state);
         } catch (error) {
           logControlDiagnostic(
@@ -1128,7 +1134,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const sandboxClass = classifySandboxId(this.sandboxId);
       if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') return;
       if ((await listRoutes(this.db)).length !== 0) return;
-      await scheduleRetainedWorkspaceDeletion(this.owners, await this.owners.allocation.read());
+      await scheduleRetainedWorkspaceDeletion(this.allOwners, await this.owners.allocation.read());
       await this.platform.dispatch({
         type: 'stop-requested',
         at: Date.now(),
@@ -1178,7 +1184,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (disk !== undefined)
         writeWorkspaceSnapshotAllocation(this.db, discardedWorkspaceDisk(disk));
       const state = await this.owners.allocation.read();
-      await scheduleRetainedWorkspaceDeletion(this.owners, state);
+      await scheduleRetainedWorkspaceDeletion(this.allOwners, state);
       // The sandbox that failed the restore must not be adopted by the next
       // start; Start fresh promises a new sandbox.
       if (recovery.recovery.allocationId === state.allocationId) {
@@ -1271,7 +1277,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     input: ControlPlaneWorktreeDeletionInput
   ): Promise<{ deleted: true; sessionIds: string[] }> {
     await this.initialized;
-    return deleteWorktree(this.platform, this.ctx.storage, this.db, this.owners, input);
+    return deleteWorktree(this.platform, this.ctx.storage, this.db, this.allOwners, input);
   }
 
   private async notifyWorktreeChangesReady(
@@ -2824,7 +2830,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     error?: ControlPlaneRequestError;
   }> {
     await this.initialized;
-    return stopWorkspace(this.platform, this.db, this.owners);
+    return stopWorkspace(this.platform, this.db, this.allOwners);
   }
 
   /**
@@ -2838,7 +2844,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     credentials?: SandboxPrepareCredentials;
   }): Promise<{ state: 'preparing'; generation: string; specRevision: number }> {
     await this.initialized;
-    const started = await startWorkspacePrepare(this.platform, this.db, this.owners, input);
+    const started = await startWorkspacePrepare(this.platform, this.db, this.allOwners, input);
     if ('error' in started) throw new WorkspaceStartRefusal(started.error);
     return started;
   }
@@ -2848,7 +2854,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     credentials?: SandboxPrepareCredentials;
   }): Promise<{ error?: ControlPlaneRequestError }> {
     await this.initialized;
-    const started = await startWorkspacePrepare(this.platform, this.db, this.owners, input);
+    const started = await startWorkspacePrepare(this.platform, this.db, this.allOwners, input);
     return 'error' in started ? { error: started.error } : {};
   }
 
@@ -2861,7 +2867,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     spec?: SandboxPrepareSpec;
   }): Promise<{ generation: string; preparing: boolean; error?: ControlPlaneRequestError }> {
     await this.initialized;
-    return wakeWorkspace(this.platform, this.db, this.owners, input);
+    return wakeWorkspace(this.platform, this.db, this.allOwners, input);
   }
 
   /**
@@ -2873,7 +2879,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     kiloUserId: string;
   }): Promise<{ deleted: true; cleanup: 'complete' | 'pending' }> {
     await this.initialized;
-    return deleteWorkspace(this.platform, this.ctx.storage, this.db, this.owners, input);
+    return deleteWorkspace(this.platform, this.ctx.storage, this.db, this.allOwners, input);
   }
 
   async getV1WorkspaceSummary() {

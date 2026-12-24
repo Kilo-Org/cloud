@@ -125,7 +125,7 @@ export type FrameOwners = StopOwners &
     };
     processes: Pick<
       WorkspaceProcesses,
-      'reconcileWorkspaceProcessSignals' | 'acceptExit' | 'acceptOutput'
+      'reconcileWorkspaceProcessSignals' | 'acceptExit' | 'acceptOutput' | 'settleProcesses'
     >;
     io: Pick<WorkspaceIo, 'acceptData'>;
   };
@@ -525,6 +525,8 @@ async function acceptHeartbeat(
       at,
       attachment.allocationId
     );
+    if (reconciliation.lost.length > 0 || reconciliation.exited.length > 0)
+      owners.processes.settleProcesses([...reconciliation.lost, ...reconciliation.exited]);
     if (reconciliation.adopted.length > 0 || reconciliation.lost.length > 0)
       logControlDiagnostic('sandbox_v1_inventory_reconciled', {
         sandboxId: platform.sandboxId,
@@ -1007,6 +1009,8 @@ export async function finishWrapperHello(
       Date.now(),
       frame.allocationId
     );
+    if (reconciliation.lost.length > 0 || reconciliation.exited.length > 0)
+      owners.processes.settleProcesses([...reconciliation.lost, ...reconciliation.exited]);
     if (
       reconciliation.adopted.length > 0 ||
       reconciliation.lost.length > 0 ||

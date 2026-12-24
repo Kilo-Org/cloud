@@ -5368,6 +5368,27 @@
       "dimensions": {
         "feature": "Nodwedd"
       }
+    },
+    "breakdown": {
+      "title": "Dadansoddiad manwl",
+      "entrySubtitle": "Tabl defnydd y gellir ei ddidoli gydag allforio CSV",
+      "groupBy": "Grwpio yn ôl",
+      "groupByNone": "Dim grwpio",
+      "tableTitle": "Rhesi defnydd",
+      "exportSuccess": "Allforiwyd CSV",
+      "exportFailed": "Methu allforio CSV. Rhowch gynnig arall arni.",
+      "exportUnavailable": "Nid yw rhannu ar gael ar y ddyfais hon.",
+      "exportA11y": "Allforio tabl defnydd fel CSV",
+      "sortBy": "Trefnu yn ôl {{column}}",
+      "sortAscending": "Trefnu yn ôl {{column}}, yn esgyn",
+      "sortDescending": "Trefnu yn ôl {{column}}, yn disgyn",
+      "columnDate": "Dyddiad",
+      "columnHour": "Awr",
+      "columnWeek": "Wythnos",
+      "columnMonth": "Mis",
+      "csvCost": "Cost (USD)",
+      "rowSummary": "{{requests}} o geisiadau · {{tokens}}",
+      "emptyTitle": "Dim data defnydd"
     }
   },
   "integrations": {

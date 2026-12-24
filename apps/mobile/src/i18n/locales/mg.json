@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Endri-javatra"
       }
+    },
+    "breakdown": {
+      "title": "Fizarana amin'ny antsipiriany",
+      "entrySubtitle": "Tabilao fampiasana azo alamina miaraka amin'ny fanondranana CSV",
+      "groupBy": "Fandaminana araka ny",
+      "groupByNone": "Tsy misy fandaminana",
+      "tableTitle": "Andalana fampiasana",
+      "exportSuccess": "Voavoaka ny CSV",
+      "exportFailed": "Tsy afaka namoaka CSV. Andramo indray.",
+      "exportUnavailable": "Tsy misy fizarana amin'ity fitaovana ity.",
+      "exportA11y": "Avoaka ho CSV ny tabilao fampiasana",
+      "sortBy": "Alamina araka ny {{column}}",
+      "sortAscending": "Alamina araka ny {{column}}, miakatra",
+      "sortDescending": "Alamina araka ny {{column}}, midina",
+      "columnDate": "Daty",
+      "columnHour": "Ora",
+      "columnWeek": "Herinandro",
+      "columnMonth": "Volana",
+      "csvCost": "Sara (USD)",
+      "rowSummary": "{{requests}} fangatahana · {{tokens}}",
+      "emptyTitle": "Tsy misy angona fampiasana"
     }
   },
   "integrations": {

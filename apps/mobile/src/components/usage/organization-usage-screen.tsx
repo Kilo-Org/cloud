@@ -1,3 +1,4 @@
+import { useRouter } from 'expo-router';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -6,6 +7,7 @@ import { DetailScreenScrollView } from '@/components/detail-screen';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { ScreenHeader } from '@/components/screen-header';
 import { UsageContent } from '@/components/usage/usage-content';
+import { buildUsageBreakdownHref } from '@/components/usage/usage-table';
 import { isMoneyRole, useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useOrgDeepLinkSelection } from '@/lib/hooks/use-org-deep-link-selection';
 import { type UsageScope } from '@/lib/hooks/use-usage-analytics';
@@ -26,6 +28,7 @@ export function OrganizationUsageScreen({
   organizationIdOverride,
 }: OrganizationUsageScreenProps = {}) {
   const { t } = useTranslation();
+  const router = useRouter();
   const { organizationId, role, org, isResolving, contextOrganizationId, orgs, isLoading } =
     useOrgBoundary(organizationIdOverride);
   // The link's organization becomes the selection once it resolves to a
@@ -60,7 +63,12 @@ export function OrganizationUsageScreen({
         contentContainerClassName={SCREEN_BODY_CLASS}
         showsVerticalScrollIndicator={false}
       >
-        <UsageContent scope={scope} />
+        <UsageContent
+          scope={scope}
+          onOpenBreakdown={({ range, filters }) => {
+            router.push(buildUsageBreakdownHref(scope, { range, dimension: 'none', filters }));
+          }}
+        />
       </DetailScreenScrollView>
     </View>
   );

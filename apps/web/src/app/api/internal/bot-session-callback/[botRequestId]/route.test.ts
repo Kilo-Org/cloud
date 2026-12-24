@@ -448,6 +448,54 @@ describe('completed callback continuation', () => {
     });
   });
 
+  test('does not publish Cloud Agent results at MAX_ITERATIONS when access is revoked', async () => {
+    addSession();
+    jest.mocked(canKiloUserAccessPlatformIntegration).mockResolvedValueOnce(false);
+
+    await deliver({ lastAssistantMessageText: 'PRIVATE FINAL SUMMARY' }, MAX_ITERATIONS);
+
+    expect(runBotAgent).not.toHaveBeenCalled();
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message:
+          'Your Kilo account can no longer continue this request. Mention Kilo again to reconnect your account.',
+      })
+    );
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(mockPost.mock.calls)).not.toContain('PRIVATE FINAL SUMMARY');
+  });
+
+  test('does not publish failed sibling errors when access is revoked', async () => {
+    addSession();
+    const failed = addSession('session-2');
+    failed.status = 'failed';
+    failed.error_message = 'PRIVATE SIBLING FAILURE';
+    jest.mocked(isBotUserAccountAvailable).mockReturnValueOnce(false);
+
+    await deliver({});
+
+    expect(runBotAgent).not.toHaveBeenCalled();
+    expect(mockUpdateValues).toContainEqual(expect.objectContaining({ status: 'error' }));
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(mockPost.mock.calls)).not.toContain('PRIVATE SIBLING FAILURE');
+  });
+
+  test.each(['failed', 'interrupted'] as const)(
+    'does not publish %s callback errors when access is revoked',
+    async status => {
+      addSession();
+      jest.mocked(canKiloUserAccessPlatformIntegration).mockResolvedValueOnce(false);
+
+      await deliver({ status, errorMessage: 'PRIVATE EXECUTION FAILURE' });
+
+      expect(runBotAgent).not.toHaveBeenCalled();
+      expect(mockUpdateValues).toContainEqual(expect.objectContaining({ status: 'error' }));
+      expect(mockPost).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(mockPost.mock.calls)).not.toContain('PRIVATE EXECUTION FAILURE');
+    }
+  );
+
   test('skips posting a duplicate thread reply when continuation.replyAlreadyPosted is true', async () => {
     addSession();
     jest.mocked(runBotAgent).mockResolvedValueOnce({

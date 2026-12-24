@@ -11,7 +11,17 @@ export type ModelFamily =
   | 'grok'
   | 'nvidia'
   | 'kimi'
-  | 'minimax';
+  | 'minimax'
+  | 'amazon'
+  | 'bytedance'
+  | 'cohere'
+  | 'ling'
+  | 'liquid'
+  | 'longcat'
+  | 'perplexity'
+  | 'stepfun'
+  | 'tencent'
+  | 'upstage';
 
 const FAMILY_BY_AUTHOR: ReadonlyMap<string, ModelFamily> = new Map([
   ['anthropic', 'claude'],
@@ -27,6 +37,16 @@ const FAMILY_BY_AUTHOR: ReadonlyMap<string, ModelFamily> = new Map([
   ['nvidia', 'nvidia'],
   ['moonshotai', 'kimi'],
   ['minimax', 'minimax'],
+  ['amazon', 'amazon'],
+  ['bytedance-seed', 'bytedance'],
+  ['cohere', 'cohere'],
+  ['inclusionai', 'ling'],
+  ['liquid', 'liquid'],
+  ['meituan', 'longcat'],
+  ['perplexity', 'perplexity'],
+  ['stepfun', 'stepfun'],
+  ['tencent', 'tencent'],
+  ['upstage', 'upstage'],
 ]);
 
 const FAMILY_BY_NAME: ReadonlyMap<string, ModelFamily> = new Map([

@@ -60,7 +60,9 @@ vi.mock('./workspace-artifacts.js', () => ({
 vi.mock('./workspace-prepare.js', () => ({ dropWorkspacePrepareGrants: vi.fn() }));
 vi.mock('./workspace-scm.js', () => ({ dropWorkspaceScmGrant: vi.fn() }));
 vi.mock('./workspace-stop.js', () => ({ FACTORY_EXPLICIT_STOP_PREFIX: 'factory_stop:' }));
-vi.mock('./sandbox-processes.js', () => ({ abandonSandboxProcesses: vi.fn() }));
+vi.mock('./sandbox-processes.js', () => ({
+  abandonSandboxProcesses: vi.fn(() => ['abandoned-process']),
+}));
 vi.mock('./control-requests.js', () => ({ beginControlRequest: vi.fn() }));
 
 const WORKTREE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
@@ -1161,6 +1163,7 @@ function createTeardownOwners(options: {
   const retire = vi.fn();
   const fence = vi.fn();
   const stopConfirmed = vi.fn(options.stopConfirmed ?? (async () => true));
+  const settleProcesses = vi.fn();
   const adapter = { fenceAndStop: options.fenceAndStop };
   const owners = {
     sessions: { claimOwner, retire },
@@ -1176,8 +1179,9 @@ function createTeardownOwners(options: {
     worktreeChanges: { purge: vi.fn() },
     artifacts: {},
     teardown: options.teardown,
+    processes: { settleProcesses },
   } as never;
-  return { owners, claimOwner, retire, fence, stopConfirmed };
+  return { owners, claimOwner, retire, fence, stopConfirmed, settleProcesses };
 }
 
 describe('Factory worktree teardown', () => {
@@ -1391,7 +1395,7 @@ describe('workspace teardown adopted workspace tombstone', () => {
     });
     teardown.markInteractive();
     teardown.writeResetMarker({ graceMs: 60_000 });
-    const { owners, claimOwner, fence, stopConfirmed } = createTeardownOwners({
+    const { owners, claimOwner, fence, stopConfirmed, settleProcesses } = createTeardownOwners({
       allocation,
       teardown,
       stopConfirmed: async () => false,
@@ -1411,6 +1415,8 @@ describe('workspace teardown adopted workspace tombstone', () => {
     expect(stopConfirmed).toHaveBeenCalled();
     expect(markWorkspaceDeleted).toHaveBeenCalledTimes(1);
     expect(abandonSandboxProcesses).toHaveBeenCalledTimes(1);
+    expect(settleProcesses).toHaveBeenCalledTimes(1);
+    expect(settleProcesses).toHaveBeenCalledWith(['abandoned-process']);
     expect(dropWorkspacePrepareGrants).toHaveBeenCalledWith(expect.anything(), WORKTREE_ID);
     expect(dropWorkspaceScmGrant).toHaveBeenCalledWith(
       platform,
@@ -1426,6 +1432,38 @@ describe('workspace teardown adopted workspace tombstone', () => {
     expect(teardown.release()).toBeUndefined();
     expect(teardown.interactive()).toBe(false);
     expect(teardown.resetMarker()).toBeUndefined();
+  });
+
+  it('does not settle process waiters when the tombstone transaction rolls back', async () => {
+    vi.mocked(isSandboxV1Workspace).mockReturnValue(true);
+    vi.mocked(readWorkspaceSpec).mockReturnValue(adoptedWorkspace());
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage: baseStorage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const storage = {
+      ...(baseStorage as object),
+      transactionSync: <T>(fn: () => T): T => {
+        fn();
+        throw new Error('injected tombstone rollback');
+      },
+    } as unknown as DurableObjectStorage;
+    const { owners, settleProcesses } = createTeardownOwners({ allocation, teardown });
+    const platform = createPlatform(allocation);
+
+    await expect(
+      deleteWorktree(platform, storage, {} as never, owners, {
+        worktreeId: WORKTREE_ID,
+        kiloUserId: 'user-1',
+        location: { sandboxId: platform.sandboxId, provider: 'aws' },
+        sessionIds: [],
+      })
+    ).rejects.toThrow('injected tombstone rollback');
+
+    expect(abandonSandboxProcesses).toHaveBeenCalledTimes(1);
+    expect(settleProcesses).not.toHaveBeenCalled();
   });
 
   it('refuses to tombstone or arm a retry when owner admission fails', async () => {

@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "فیچر"
       }
+    },
+    "breakdown": {
+      "title": "تفصیلی تجزیہ",
+      "entrySubtitle": "CSV ایکسپورٹ کے ساتھ ترتیب پذیر استعمال ٹیبل",
+      "groupBy": "گروہ بندی",
+      "groupByNone": "کوئی گروہ بندی نہیں",
+      "tableTitle": "استعمال کی قطاریں",
+      "exportSuccess": "CSV ایکسپورٹ ہو گیا",
+      "exportFailed": "CSV ایکسپورٹ نہیں ہو سکا۔ دوبارہ کوشش کریں۔",
+      "exportUnavailable": "اس ڈیوائس پر شیئرنگ دستیاب نہیں ہے۔",
+      "exportA11y": "استعمال کی ٹیبل کو CSV کے طور پر ایکسپورٹ کریں",
+      "sortBy": "{{column}} کے مطابق ترتیب دیں",
+      "sortAscending": "{{column}} کے مطابق ترتیب دیں، صعودی",
+      "sortDescending": "{{column}} کے مطابق ترتیب دیں، نزولی",
+      "columnDate": "تاریخ",
+      "columnHour": "گھنٹہ",
+      "columnWeek": "ہفتہ",
+      "columnMonth": "مہینہ",
+      "csvCost": "لاگت (USD)",
+      "rowSummary": "{{requests}} درخواستیں · {{tokens}}",
+      "emptyTitle": "کوئی استعمال کا ڈیٹا نہیں"
     }
   },
   "integrations": {

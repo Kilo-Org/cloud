@@ -403,96 +403,58 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     await converge(subject);
   }, 15_000);
 
-  it('acknowledges and converges a real guarded hold with a poolful of waiting writers', async () => {
+  it('acknowledges and converges a real guarded hold while concurrent writers commit unblocked', async () => {
     const subject = await setup();
     const { pool } = sharedDrizzle;
     const max = pool.options.max;
     if (max === undefined || max < 2) throw new Error('Expected a bounded writer pool');
-    const stopWriters = new AbortController();
     const writerWork = jest.fn(async () => undefined);
-    let waiters: Promise<unknown> | undefined;
-    let fenceId: string | undefined;
     const effects = [
       { kind: 'revoke', body: { actor: 'system:fixture', reason: 'access_block' } },
     ] as const;
-    try {
-      const hold = runHeldWebAuthorityMutation(
-        {
-          subject,
-          async plan() {
-            return { mutation: ['pool-contention-block', subject], effects };
-          },
-          async apply(tx) {
-            await tx
-              .update(kilocode_users)
-              .set({ blocked_reason: 'fixture' })
-              .where(eq(kilocode_users.id, subject));
-            return { value: true, effects };
-          },
+    const hold = runHeldWebAuthorityMutation(
+      {
+        subject,
+        async plan() {
+          return { mutation: ['pool-contention-block', subject], effects };
         },
-        {
-          ...transport,
-          async command(action, request) {
-            if (action !== 'prepare') return transport.command(action, request);
-            return (
-              (await withWebAuthorityReadiness(
-                AbortSignal.timeout(6000),
-                deadline => transport.command(action, request, deadline),
-                { intentId: request.intent_id },
-                async () => undefined,
-                async (signal, pulse) => {
-                  const { rows } = await db.execute<{ renewal_id: string }>(sql`
-                    SELECT renewal_id FROM web_uts_authority.uts_web_authority_sender_fences
-                    WHERE held_until = to_timestamp(${pulse.accept_by + 1_000} / 1000.0)
-                  `);
-                  fenceId = rows[0].renewal_id;
-                  let acquisitions = 0;
-                  const attempted = Promise.withResolvers<void>();
-                  const observe = () => {
-                    if (++acquisitions === max) attempted.resolve();
-                  };
-                  pool.on('acquire', observe);
-                  try {
-                    const settled = Promise.allSettled(
-                      Array.from({ length: max }, () =>
-                        withWebAuthorityWriter(writerWork, { signal: stopWriters.signal })
-                      )
-                    );
-                    waiters = settled;
-                    await Promise.race([
-                      attempted.promise,
-                      settled.then(() => {
-                        throw new Error('Poolful of writers did not reach the active fence');
-                      }),
-                    ]);
-                  } finally {
-                    pool.off('acquire', observe);
-                  }
-                  return sendHeartbeat(signal, pulse);
-                }
-              )) ?? null
-            );
-          },
-        }
-      );
-      await expect(hold).resolves.toBe(true);
-      expect(writerWork).not.toHaveBeenCalled();
-      const { ref } = await committedIntent(subject);
-      await converge(subject);
-      await expect(transport.command('status', ref)).resolves.toMatchObject({
-        outcome: 'committed',
-        applied_count: 1,
-      });
-    } finally {
-      stopWriters.abort();
-      await waiters;
-      if (fenceId !== undefined) {
-        await db.execute(sql`
-          DELETE FROM web_uts_authority.uts_web_authority_sender_fences
-          WHERE renewal_id = ${fenceId}::uuid
-        `);
+        async apply(tx) {
+          await tx
+            .update(kilocode_users)
+            .set({ blocked_reason: 'fixture' })
+            .where(eq(kilocode_users.id, subject));
+          return { value: true, effects };
+        },
+      },
+      {
+        ...transport,
+        async command(action, request) {
+          if (action !== 'prepare') return transport.command(action, request);
+          return (
+            (await withWebAuthorityReadiness(
+              AbortSignal.timeout(6000),
+              deadline => transport.command(action, request, deadline),
+              { intentId: request.intent_id, subject: request.subject },
+              async () => undefined,
+              async (signal, pulse) => {
+                await Promise.all(
+                  Array.from({ length: max }, () => withWebAuthorityWriter(writerWork))
+                );
+                return sendHeartbeat(signal, pulse);
+              }
+            )) ?? null
+          );
+        },
       }
-    }
+    );
+    await expect(hold).resolves.toBe(true);
+    expect(writerWork).toHaveBeenCalledTimes(max);
+    const { ref } = await committedIntent(subject);
+    await converge(subject);
+    await expect(transport.command('status', ref)).resolves.toMatchObject({
+      outcome: 'committed',
+      applied_count: 1,
+    });
   }, 15_000);
 
   it('holds the direct access block before committing source and drains the exact effect', async () => {

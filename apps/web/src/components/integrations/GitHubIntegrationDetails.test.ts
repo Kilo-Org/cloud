@@ -1,4 +1,6 @@
-import React from 'react';
+import React, { act } from 'react';
+import { createRequire } from 'node:module';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   buildAppReturnOutcomeView,
@@ -8,6 +10,7 @@ import {
   buildGitHubManagementInput,
   getGitHubUserConnectionErrorMessage,
   GitHubIntegrationDetails,
+  SelectedRepositoryBadges,
 } from './GitHubIntegrationDetails';
 
 describe('GitHub user-connect recovery copy', () => {
@@ -77,7 +80,10 @@ describe('GitHub installation management input', () => {
 });
 
 const mockMint = jest.fn();
-const mockButtons: Array<{ children?: React.ReactNode; onClick?: () => Promise<void> }> = [];
+const mockButtons: Array<{
+  children?: React.ReactNode;
+  onClick?: () => void | Promise<void>;
+}> = [];
 let mockInstallationData: unknown;
 let mockPendingCheck: unknown;
 const mockModelSelectorCalls: Array<{ organizationId?: string; enabled?: boolean }> = [];
@@ -139,9 +145,22 @@ jest.mock('./OrganizationGitHubInstallations', () => ({
 jest.mock('./GitHubIdentityCard', () => ({ GitHubIdentityCard: () => null }));
 jest.mock('@/components/shared/ModelCombobox', () => ({ ModelCombobox: () => null }));
 jest.mock('@/components/ui/button', () => ({
-  Button: (props: { children?: React.ReactNode; onClick?: () => Promise<void> }) => {
-    mockButtons.push(props);
-    return jest.requireActual<typeof React>('react').createElement('button', null, props.children);
+  Button: (props: Record<string, unknown> & { children?: React.ReactNode }) => {
+    mockButtons.push({
+      children: props.children,
+      onClick: props.onClick as (() => void | Promise<void>) | undefined,
+    });
+    const buttonProps: Record<string, unknown> = {};
+    for (const key of ['onClick', 'aria-expanded', 'type'] as const) {
+      if (key in props) buttonProps[key] = props[key];
+    }
+    return jest
+      .requireActual<typeof React>('react')
+      .createElement(
+        'button',
+        buttonProps as React.ButtonHTMLAttributes<HTMLButtonElement>,
+        props.children
+      );
   },
 }));
 
@@ -546,3 +565,174 @@ describe('GitHubIntegrationDetails fromApp outcome CTA behavior', () => {
     );
   });
 });
+
+type SyntheticRepository = { id: number; full_name: string };
+
+function syntheticRepositories(count: number): SyntheticRepository[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: index + 1,
+    full_name: `org/repository-${index + 1}`,
+  }));
+}
+
+function KeyedSelectedRepositoryBadges({
+  installationId,
+  repositories,
+}: {
+  installationId: number;
+  repositories: SyntheticRepository[];
+}) {
+  return React.createElement(SelectedRepositoryBadges, {
+    key: installationId,
+    repositories,
+  });
+}
+
+describe('GitHubIntegrationDetails selected repository badges', () => {
+  test('initially renders only the first ten repositories with an expandable indicator', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(SelectedRepositoryBadges, {
+        repositories: syntheticRepositories(25),
+      })
+    );
+
+    expect(html).toContain('org/repository-1');
+    expect(html).toContain('org/repository-10');
+    expect(html).not.toContain('org/repository-11');
+    expect(html).not.toContain('org/repository-25');
+    expect(html).toContain('+15 more');
+    expect(html).toContain('aria-expanded="false"');
+  });
+
+  test('renders every repository with no indicator when there are ten or fewer', () => {
+    const repositories = syntheticRepositories(10);
+    const html = renderToStaticMarkup(
+      React.createElement(SelectedRepositoryBadges, { repositories })
+    );
+
+    for (const repository of repositories) {
+      expect(html).toContain(repository.full_name);
+    }
+    expect(html).not.toContain('<button');
+    expect(html).not.toContain('more');
+  });
+
+  test('expands to all repositories and collapses back to the first ten', () => {
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        act(() => {
+          root.render(
+            React.createElement(SelectedRepositoryBadges, {
+              repositories: syntheticRepositories(25),
+            })
+          );
+        });
+
+        const button = dom.container.querySelector('button');
+        expect(button?.getAttribute('aria-expanded')).toBe('false');
+        expect(button?.textContent).toBe('+15 more');
+        expect(dom.container.textContent).not.toContain('org/repository-11');
+
+        act(() => button?.click());
+
+        expect(button?.getAttribute('aria-expanded')).toBe('true');
+        expect(button?.textContent).toBe('Show less');
+        expect(dom.container.textContent).toContain('org/repository-25');
+        expect(dom.container.querySelectorAll('[data-slot="badge"]')).toHaveLength(25);
+
+        act(() => button?.click());
+
+        expect(button?.getAttribute('aria-expanded')).toBe('false');
+        expect(button?.textContent).toBe('+15 more');
+        expect(dom.container.textContent).not.toContain('org/repository-11');
+        expect(dom.container.querySelectorAll('[data-slot="badge"]')).toHaveLength(10);
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+
+  test('resets expansion when the displayed installation changes', () => {
+    const dom = installInteractiveDom();
+    try {
+      const root = createRoot(dom.container);
+      try {
+        const repositories = syntheticRepositories(25);
+        const renderInstallation = (installationId: number) => {
+          act(() => {
+            root.render(
+              React.createElement(KeyedSelectedRepositoryBadges, {
+                installationId,
+                repositories,
+              })
+            );
+          });
+        };
+
+        renderInstallation(1);
+        const firstButton = dom.container.querySelector('button');
+        act(() => firstButton?.click());
+        expect(dom.container.textContent).toContain('org/repository-25');
+
+        renderInstallation(2);
+        const secondButton = dom.container.querySelector('button');
+        expect(secondButton?.getAttribute('aria-expanded')).toBe('false');
+        expect(secondButton?.textContent).toBe('+15 more');
+        expect(dom.container.textContent).not.toContain('org/repository-11');
+      } finally {
+        act(() => root.unmount());
+      }
+    } finally {
+      dom.cleanup();
+    }
+  });
+});
+
+type LinkedomModule = {
+  parseHTML: (html: string) => {
+    window: Record<string, unknown> & {
+      HTMLElement: typeof HTMLElement;
+      Element: typeof Element;
+      Node: typeof Node;
+      Event: typeof Event;
+      MouseEvent: typeof MouseEvent;
+    };
+    document: Document;
+  };
+};
+
+function installInteractiveDom() {
+  const requireFromHere = createRequire(__filename);
+  const { window, document } = (requireFromHere('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const installed = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    MouseEvent: window.MouseEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(installed).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  Object.assign(globalThis, installed);
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return {
+    container,
+    cleanup: () => {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}

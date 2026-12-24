@@ -130,10 +130,11 @@ import {
   unbindDirectorySubOrganization,
 } from '@/lib/scim/directory-sync';
 import { isUniqueViolation } from '@/lib/db-errors';
+import { MAX_PAGE_NUMBER } from '@kilocode/web-shared/types/pagination';
 
-const OrganizationListInputSchema = z.object({
-  page: z.number().int().min(1).default(1),
-  limit: z.number().int().min(1).max(100_000).default(25),
+export const OrganizationListInputSchema = z.object({
+  page: z.number().int().min(1).max(MAX_PAGE_NUMBER).default(1),
+  limit: z.number().int().min(1).max(100).default(25),
   sortBy: z
     .enum([
       'name',

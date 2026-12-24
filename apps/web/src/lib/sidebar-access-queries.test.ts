@@ -20,7 +20,7 @@ describe('sidebar access query cache', () => {
     client = queryClient;
     const keys = [
       sidebarAccessQueryKey('userExports', { id: 'old', google_user_email: 'old@example.com' }),
-      sidebarAccessQueryKey('factory', { id: 'old', google_user_email: 'old@example.com' }),
+      sidebarAccessQueryKey('kfactory', { id: 'old', google_user_email: 'old@example.com' }),
     ] as const;
     const pending = keys.map(() => Promise.withResolvers<{ enabled: boolean; email: string }>());
     const results = keys.map((queryKey, index) =>

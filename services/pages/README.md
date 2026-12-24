@@ -60,28 +60,32 @@ quoted when printed, so they cannot write workflow commands into the job log.
 
 ## Environments
 
-| | Dev |
-|---|---|
-| Worker | `pages-dev` |
-| Address | `https://pages-dev.kiloapps.io` |
-| D1, auth and catalog | `pages-dev-auth` |
-| D1, usage | `pages-dev-usage` |
-| R2 | `pages-dev-assets` |
-| Durable Objects | `Page`, `Catalog`, `PageRecords`, `Space` (SQLite classes) |
-| Cron triggers | `5 0 * * *`, `35 * * * *` |
+| | Production | Dev (staging) |
+|---|---|---|
+| Folder | `services/pages-prod` | `services/pages` |
+| Worker | `pages` | `pages-dev` |
+| Address | `https://pages.kiloapps.io` | `https://pages-dev.kiloapps.io` |
+| D1, auth and catalog | `pages-auth` | `pages-dev-auth` |
+| D1, usage | `pages-usage` | `pages-dev-usage` |
+| R2 | `pages-assets` | `pages-dev-assets` |
+| STS policy & folder | `services/sts/policy/pages.yaml` (`/workloads/pages`) | `services/sts/policy/pages-dev.yaml` (`/workloads/pages-dev`) |
+| Durable Objects | `Page`, `Catalog`, `PageRecords`, `Space` (SQLite classes) | `Page`, `Catalog`, `PageRecords`, `Space` (SQLite classes) |
+| Cron triggers | `5 0 * * *`, `35 * * * *` | `5 0 * * *`, `35 * * * *` |
 
-The address is public and anyone with a Kilo account can sign in. People keep
-real work on `pages-dev`. A deploy may change its code, but never reset, delete
-or recreate the Worker, its D1 databases, its R2 bucket or the documents its
-Durable Objects hold.
+Both addresses are public and anyone with a Kilo account can sign in. People
+keep real work on both `pages` and `pages-dev`. A deploy may change code, but
+never reset, delete or recreate either Worker, its D1 databases, its R2 bucket
+or the documents its Durable Objects hold.
 
-`pages-dev.kiloapps.io` is a Workers custom domain on the `kiloapps.io` zone.
-It is the Worker's only address: `workers_dev` is `false`, because
-the Worker checks every request against one origin. The route names its zone:
-without `zone_name` the API can answer "Can't infer zone from route".
+`pages.kiloapps.io` and `pages-dev.kiloapps.io` are Workers custom domains on
+the `kiloapps.io` zone. Each is its Worker's only address: `workers_dev` is
+`false`, because the Worker checks every request against one origin. Each route
+names its zone: without `zone_name` the API can answer "Can't infer zone from
+route".
 
-There is one Worker, so `pages-dev` is the base configuration and
-`deploy-workers.yml` deploys it as its `production` target.
+`deploy-workers.yml` deploys `services/pages-prod` (`pages`) and
+`services/pages` (`pages-dev`) independently from their respective `source.json`
+pins. `services/pages-output` follows `services/pages-prod/source.json`.
 
 ## Authentication
 
@@ -202,6 +206,9 @@ repository.
 ### Rollback
 
 ```bash
+# Production:
+pnpm exec wrangler rollback --name pages
+# Dev (staging):
 pnpm exec wrangler rollback --name pages-dev
 ```
 

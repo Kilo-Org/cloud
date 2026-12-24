@@ -147,3 +147,10 @@ export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
  */
 export const turnstileJwtConsumptionRedisKey = (guid: string, scope: 'discovery' | 'auth') =>
   redisKey(`turnstile:used:v1:${guid}:${scope}`);
+
+/**
+ * Per-caller fixed-window counter for Play Integrity decodes; `digest` is a
+ * hex SHA-256 over the normalized caller address. See `native-admission.ts`.
+ */
+export const playIntegrityCallerDecodeRedisKey = (digest: string, bucket: number) =>
+  redisKey(`play-integrity:caller-decode:v1:${digest}:${bucket}`);

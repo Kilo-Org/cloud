@@ -11,6 +11,17 @@ const optionalPath = z
   .catch(undefined);
 const optionalCount = z.number().int().nonnegative().optional().catch(undefined);
 
+export const MAX_FILE_TOOL_METADATA_CACHE_ENTRIES = 500;
+export const FILE_TOOL_METADATA_CACHE_TTL_MS = 60_000;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+const diagnosticsRecordSchema = z.custom<Record<string, unknown>>(isPlainRecord);
+
 const fileDiffSchema = z.object({
   file: optionalPath,
   patch: optionalText,
@@ -21,9 +32,23 @@ const fileDiffSchema = z.object({
 const fileToolMetadataSchema = z
   .object({
     filediff: fileDiffSchema.optional().catch(undefined),
-    diagnostics: z.record(z.string(), z.unknown()).optional().catch(undefined),
+    diagnostics: diagnosticsRecordSchema.optional().catch(undefined),
   })
   .catch({});
+
+type FileToolMetadata = z.infer<typeof fileToolMetadataSchema>;
+
+const fileToolMetadataCache = new Map<object, { value: FileToolMetadata; expiresAt: number }>();
+
+function pruneExpiredFileToolMetadata(now: number): void {
+  for (const [key, entry] of fileToolMetadataCache) {
+    if (entry.expiresAt <= now) fileToolMetadataCache.delete(key);
+  }
+}
+
+export function clearFileToolMetadataCache() {
+  fileToolMetadataCache.clear();
+}
 
 const applyPatchMetadataSchema = z
   .object({ files: z.array(z.unknown()).optional().catch(undefined) })
@@ -61,8 +86,27 @@ export type ToolFileChanges = {
   deletions?: number;
 };
 
-export function readFileToolMetadata(value: unknown) {
-  return fileToolMetadataSchema.parse(value);
+export function readFileToolMetadata(value: unknown): FileToolMetadata {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  const now = Date.now();
+  pruneExpiredFileToolMetadata(now);
+  const cached = fileToolMetadataCache.get(value);
+  if (cached) {
+    fileToolMetadataCache.delete(value);
+    fileToolMetadataCache.set(value, cached);
+    return cached.value;
+  }
+  const parsed = fileToolMetadataSchema.parse(value);
+  fileToolMetadataCache.set(value, {
+    value: parsed,
+    expiresAt: now + FILE_TOOL_METADATA_CACHE_TTL_MS,
+  });
+  while (fileToolMetadataCache.size > MAX_FILE_TOOL_METADATA_CACHE_ENTRIES) {
+    const oldest = fileToolMetadataCache.keys().next().value;
+    if (oldest === undefined) break;
+    fileToolMetadataCache.delete(oldest);
+  }
+  return parsed;
 }
 
 export function readApplyPatchFiles(value: unknown) {
@@ -116,9 +160,11 @@ export function sumFileChanges(files: ToolFileChanges[]): ToolFileChanges {
 }
 
 export function readToolDiagnostics(value: unknown, filePath: string | undefined) {
-  const result = z.record(z.string(), z.unknown()).safeParse(value);
-  if (!result.success || !filePath) return [];
-  const entries = result.data[filePath] ?? result.data[filePath.replaceAll('\\', '/')];
+  if (!isPlainRecord(value) || !filePath) return [];
+  const normalizedPath = filePath.replaceAll('\\', '/');
+  const direct = Object.hasOwn(value, filePath) ? value[filePath] : undefined;
+  const fallback = Object.hasOwn(value, normalizedPath) ? value[normalizedPath] : undefined;
+  const entries = direct ?? fallback;
   if (!Array.isArray(entries)) return [];
 
   const diagnostics: z.infer<typeof diagnosticSchema>[] = [];

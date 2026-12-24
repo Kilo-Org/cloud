@@ -18,6 +18,8 @@ export type ModelRoutePolicy = {
   byokRequired: boolean;
   /** An enabled provider serves the model with neither OpenRouter nor the organization's own key. */
   hasUnrestrictedRoute: boolean;
+  /** Regions where at least one enabled provider can serve requests paid with Kilo credits. */
+  inferenceRegions: OrganizationDataRegion[];
   byokDescription?: string;
 };
 
@@ -31,7 +33,6 @@ export type ProviderRow = {
   /** At least one model allows retention for abuse monitoring. */
   safetyRetention?: boolean;
   headquarters?: string;
-  datacenters?: string[];
   unavailableReason?: string;
   /** Kilo never routes to this provider; it only serves the organization's own keys. */
   byokOnly?: boolean;

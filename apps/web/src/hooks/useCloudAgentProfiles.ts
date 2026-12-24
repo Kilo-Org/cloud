@@ -107,19 +107,23 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
   const trpc = useTRPC();
 
   const invalidateProfiles = async () => {
-    await queryClient.invalidateQueries({
-      queryKey: trpc.agentProfiles.list.queryKey({ organizationId }),
-    });
-    await queryClient.invalidateQueries({
-      queryKey: trpc.agentProfiles.listCombined.queryKey(),
-    });
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.list.queryKey({ organizationId }),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.listCombined.queryKey(),
+      }),
+    ]);
   };
 
   const invalidateProfile = async (profileId: string) => {
-    await queryClient.invalidateQueries({
-      queryKey: trpc.agentProfiles.get.queryKey({ profileId, organizationId }),
-    });
-    await invalidateProfiles();
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.get.queryKey({ profileId, organizationId }),
+      }),
+      invalidateProfiles(),
+    ]);
   };
 
   const createProfile = useMutation(
@@ -133,8 +137,7 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
   const updateProfile = useMutation(
     trpc.agentProfiles.update.mutationOptions({
       onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId);
-        await invalidateSettings();
+        await Promise.all([invalidateProfile(variables.profileId), invalidateSettings()]);
       },
     })
   );
@@ -142,8 +145,7 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
   const deleteProfile = useMutation(
     trpc.agentProfiles.delete.mutationOptions({
       onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId);
-        await invalidateSettings();
+        await Promise.all([invalidateProfile(variables.profileId), invalidateSettings()]);
       },
     })
   );
@@ -153,10 +155,12 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
       onSuccess: async () => {
         // Setting a default flips isDefault on both the new and previous default,
         // so invalidate every single-profile get query in addition to the list.
-        await queryClient.invalidateQueries({
-          queryKey: trpc.agentProfiles.get.queryKey(),
-        });
-        await invalidateProfiles();
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: trpc.agentProfiles.get.queryKey(),
+          }),
+          invalidateProfiles(),
+        ]);
       },
     })
   );
@@ -164,10 +168,12 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
   const clearDefault = useMutation(
     trpc.agentProfiles.clearDefault.mutationOptions({
       onSuccess: async () => {
-        await queryClient.invalidateQueries({
-          queryKey: trpc.agentProfiles.get.queryKey(),
-        });
-        await invalidateProfiles();
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: trpc.agentProfiles.get.queryKey(),
+          }),
+          invalidateProfiles(),
+        ]);
       },
     })
   );
@@ -426,23 +432,27 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
   const trpc = useTRPC();
 
   const invalidateCombinedProfiles = async () => {
-    await queryClient.invalidateQueries({
-      queryKey: trpc.agentProfiles.listCombined.queryKey(),
-    });
-    // Also invalidate individual list queries
-    await queryClient.invalidateQueries({
-      queryKey: trpc.agentProfiles.list.queryKey({ organizationId }),
-    });
-    await queryClient.invalidateQueries({
-      queryKey: trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
-    });
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.listCombined.queryKey(),
+      }),
+      // Also invalidate individual list queries
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.list.queryKey({ organizationId }),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.list.queryKey({ organizationId: undefined }),
+      }),
+    ]);
   };
 
   const invalidateProfile = async (profileId: string, profileOrgId?: string) => {
-    await queryClient.invalidateQueries({
-      queryKey: trpc.agentProfiles.get.queryKey({ profileId, organizationId: profileOrgId }),
-    });
-    await invalidateCombinedProfiles();
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: trpc.agentProfiles.get.queryKey({ profileId, organizationId: profileOrgId }),
+      }),
+      invalidateCombinedProfiles(),
+    ]);
   };
 
   const createProfile = useMutation(
@@ -456,8 +466,10 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
   const updateProfile = useMutation(
     trpc.agentProfiles.update.mutationOptions({
       onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId);
-        await (variables.organizationId ? invalidateOrgSettings() : invalidatePersonalSettings());
+        await Promise.all([
+          invalidateProfile(variables.profileId, variables.organizationId),
+          variables.organizationId ? invalidateOrgSettings() : invalidatePersonalSettings(),
+        ]);
       },
     })
   );
@@ -465,8 +477,10 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
   const deleteProfile = useMutation(
     trpc.agentProfiles.delete.mutationOptions({
       onSuccess: async (_data, variables) => {
-        await invalidateProfile(variables.profileId, variables.organizationId);
-        await (variables.organizationId ? invalidateOrgSettings() : invalidatePersonalSettings());
+        await Promise.all([
+          invalidateProfile(variables.profileId, variables.organizationId),
+          variables.organizationId ? invalidateOrgSettings() : invalidatePersonalSettings(),
+        ]);
       },
     })
   );
@@ -476,10 +490,12 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
       onSuccess: async () => {
         // Setting a default flips isDefault on both the new and previous default,
         // so invalidate every single-profile get query in addition to the lists.
-        await queryClient.invalidateQueries({
-          queryKey: trpc.agentProfiles.get.queryKey(),
-        });
-        await invalidateCombinedProfiles();
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: trpc.agentProfiles.get.queryKey(),
+          }),
+          invalidateCombinedProfiles(),
+        ]);
       },
     })
   );
@@ -487,10 +503,12 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
   const clearDefault = useMutation(
     trpc.agentProfiles.clearDefault.mutationOptions({
       onSuccess: async () => {
-        await queryClient.invalidateQueries({
-          queryKey: trpc.agentProfiles.get.queryKey(),
-        });
-        await invalidateCombinedProfiles();
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: trpc.agentProfiles.get.queryKey(),
+          }),
+          invalidateCombinedProfiles(),
+        ]);
       },
     })
   );
@@ -740,16 +758,20 @@ export function useBindRepoMutation(organizationId?: string) {
   return useMutation(
     trpc.agentProfiles.bindToRepo.mutationOptions({
       onSuccess: async () => {
-        await invalidateSettings();
-        // Also invalidate profile queries to ensure UI consistency
-        await queryClient.invalidateQueries({
-          queryKey: trpc.agentProfiles.list.queryKey({ organizationId }),
-        });
-        if (organizationId) {
-          await queryClient.invalidateQueries({
-            queryKey: trpc.agentProfiles.listCombined.queryKey({ organizationId }),
-          });
-        }
+        await Promise.all([
+          invalidateSettings(),
+          // Also invalidate profile queries to ensure UI consistency
+          queryClient.invalidateQueries({
+            queryKey: trpc.agentProfiles.list.queryKey({ organizationId }),
+          }),
+          ...(organizationId
+            ? [
+                queryClient.invalidateQueries({
+                  queryKey: trpc.agentProfiles.listCombined.queryKey({ organizationId }),
+                }),
+              ]
+            : []),
+        ]);
       },
     })
   );
@@ -767,16 +789,20 @@ export function useUnbindRepoMutation(organizationId?: string) {
   return useMutation(
     trpc.agentProfiles.unbindRepo.mutationOptions({
       onSuccess: async () => {
-        await invalidateSettings();
-        // Also invalidate profile queries to ensure UI consistency
-        await queryClient.invalidateQueries({
-          queryKey: trpc.agentProfiles.list.queryKey({ organizationId }),
-        });
-        if (organizationId) {
-          await queryClient.invalidateQueries({
-            queryKey: trpc.agentProfiles.listCombined.queryKey({ organizationId }),
-          });
-        }
+        await Promise.all([
+          invalidateSettings(),
+          // Also invalidate profile queries to ensure UI consistency
+          queryClient.invalidateQueries({
+            queryKey: trpc.agentProfiles.list.queryKey({ organizationId }),
+          }),
+          ...(organizationId
+            ? [
+                queryClient.invalidateQueries({
+                  queryKey: trpc.agentProfiles.listCombined.queryKey({ organizationId }),
+                }),
+              ]
+            : []),
+        ]);
       },
     })
   );

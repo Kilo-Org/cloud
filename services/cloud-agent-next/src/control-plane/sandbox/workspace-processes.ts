@@ -98,7 +98,7 @@ const sandboxProcessOutputChunksSchema = z
  */
 export class WorkspaceProcesses {
   /** Output collected for the in-flight `exec` calls, keyed by process id. */
-  private readonly execOutput = new Map<string, ExecCollector>();
+  private readonly execOutput = new Map<string, Set<ExecCollector>>();
 
   constructor(
     private readonly platform: Platform,
@@ -408,7 +408,8 @@ export class WorkspaceProcesses {
       outputGaps: [] as Array<{ fromSeq: number; toSeq: number; reason: 'ring_trim' }>,
       settle: null as (() => void) | null,
     };
-    this.execOutput.set(input.processId, collector);
+    this.addExecCollector(input.processId, collector);
+    let collectorProcessId = input.processId;
     try {
       const started = await this.start({
         processId: input.processId,
@@ -435,21 +436,26 @@ export class WorkspaceProcesses {
           error: started.error,
         };
       }
-      await this.sendCredit(started.processId, creditBytes);
+      const processId = started.processId;
+      if (processId !== collectorProcessId) {
+        this.rekeyExecCollector(collectorProcessId, processId, collector);
+        collectorProcessId = processId;
+      }
+      await this.sendCredit(processId, creditBytes);
       const deadline = Date.now() + (input.timeoutMs ?? 5 * 60_000) + 5_000;
       const exit = await new Promise<SandboxProcessRecord['status'] | null>(resolve => {
         let timer: ReturnType<typeof setTimeout> | null = null;
         const finish = () => {
           if (timer !== null) clearTimeout(timer);
           collector.settle = null;
-          resolve(readSandboxProcess(this.db, started.processId)?.status ?? null);
+          resolve(readSandboxProcess(this.db, processId)?.status ?? null);
         };
         collector.settle = finish;
         timer = setTimeout(finish, Math.max(1, deadline - Date.now()));
-        const record = readSandboxProcess(this.db, started.processId);
-        if (record !== null && (record.status === 'exited' || record.status === 'lost')) finish();
+        const record = readSandboxProcess(this.db, processId);
+        if (record === null || record.status === 'exited' || record.status === 'lost') finish();
       });
-      const record = readSandboxProcess(this.db, started.processId);
+      const record = readSandboxProcess(this.db, processId);
       const stdout = collector.stdout.join('');
       const stderr = collector.stderr.join('');
       // Output left in the ring behind an exhausted credit window is incomplete
@@ -462,7 +468,7 @@ export class WorkspaceProcesses {
         started.replayed;
       logControlDiagnostic('sandbox_v1_exec_finished', {
         sandboxId: this.platform.sandboxId,
-        processId: input.processId,
+        processId,
         status: exit ?? 'unknown',
         exitCode: record?.exitCode ?? null,
         bytes: collector.bytes,
@@ -475,12 +481,12 @@ export class WorkspaceProcesses {
         // not a success, even if some output was collected.
         logControlDiagnostic('sandbox_v1_exec_missing_terminal', {
           sandboxId: this.platform.sandboxId,
-          processId: input.processId,
+          processId,
           status: record?.status ?? 'missing',
         });
         return {
           ok: false,
-          processId: input.processId,
+          processId,
           exitCode: null,
           signal: null,
           timedOut: false,
@@ -498,7 +504,7 @@ export class WorkspaceProcesses {
       }
       return {
         ok: true,
-        processId: input.processId,
+        processId,
         exitCode: record.exitCode,
         signal: record.signal,
         timedOut: record.timedOut,
@@ -510,11 +516,28 @@ export class WorkspaceProcesses {
         ...(record.error === null ? {} : { exitError: record.error }),
       };
     } finally {
-      // A start or credit that throws must not leave the collector behind; an exec that reused
-      // the process id since then owns the entry now.
-      if (this.execOutput.get(input.processId) === collector)
-        this.execOutput.delete(input.processId);
+      // A start or credit that throws must not leave the collector behind, and a
+      // concurrent exec for the same process owns only its own collector.
+      this.removeExecCollector(collectorProcessId, collector);
     }
+  }
+
+  private addExecCollector(processId: string, collector: ExecCollector): void {
+    const collectors = this.execOutput.get(processId);
+    if (collectors === undefined) this.execOutput.set(processId, new Set([collector]));
+    else collectors.add(collector);
+  }
+
+  private removeExecCollector(processId: string, collector: ExecCollector): void {
+    const collectors = this.execOutput.get(processId);
+    if (collectors === undefined) return;
+    collectors.delete(collector);
+    if (collectors.size === 0) this.execOutput.delete(processId);
+  }
+
+  private rekeyExecCollector(from: string, to: string, collector: ExecCollector): void {
+    this.removeExecCollector(from, collector);
+    this.addExecCollector(to, collector);
   }
 
   private async sendCredit(processId: string, bytes: number): Promise<void> {
@@ -532,12 +555,27 @@ export class WorkspaceProcesses {
   }
   /** Settles an in-flight `exec` when its process reports a terminal frame. */
   acceptExit(frame: ProcessExitFrame): void {
-    const settled = this.execOutput.get(frame.processId);
-    if (settled === undefined) return;
-    settled.droppedBytes = frame.droppedBytes ?? 0;
-    settled.withheldBytes = frame.withheldBytes ?? 0;
-    settled.outputGaps = frame.outputGaps ?? [];
-    settled.settle?.();
+    const collectors = this.execOutput.get(frame.processId);
+    if (collectors === undefined) return;
+    for (const collector of collectors) {
+      collector.droppedBytes = frame.droppedBytes ?? 0;
+      collector.withheldBytes = frame.withheldBytes ?? 0;
+      collector.outputGaps = frame.outputGaps ?? [];
+      collector.settle?.();
+    }
+  }
+
+  /**
+   * Settles in-flight `exec` waiters whose processes reached a terminal state without a
+   * `sandbox.process.exit` frame, such as lost-stream inventory reconciliation, stop abandonment or
+   * workspace teardown. Call only after the transition that marked them lost has committed.
+   */
+  settleProcesses(processIds: readonly string[]): void {
+    for (const processId of processIds) {
+      const collectors = this.execOutput.get(processId);
+      if (collectors === undefined) continue;
+      for (const collector of collectors) collector.settle?.();
+    }
   }
 
   /**
@@ -545,25 +583,30 @@ export class WorkspaceProcesses {
    * arrived on.
    */
   acceptOutput(data: ProcessOutputFrame, creditSocket: WebSocket): void {
-    const collector = this.execOutput.get(data.processId);
-    if (collector === undefined) return;
-    const bytes = Buffer.from(data.data, 'base64').byteLength;
-    if (collector.bytes + bytes > EXEC_OUTPUT_LIMIT_BYTES) {
-      collector.truncated = true;
-      return;
+    const collectors = this.execOutput.get(data.processId);
+    if (collectors === undefined || collectors.size === 0) return;
+    const chunk = Buffer.from(data.data, 'base64');
+    const bytes = chunk.byteLength;
+    let decoded: string | null = null;
+    let accepted = false;
+    for (const collector of collectors) {
+      if (collector.bytes + bytes > EXEC_OUTPUT_LIMIT_BYTES) {
+        collector.truncated = true;
+        continue;
+      }
+      collector.bytes += bytes;
+      if (decoded === null) decoded = chunk.toString('utf8');
+      if (data.stream === 'stdout') collector.stdout.push(decoded);
+      else collector.stderr.push(decoded);
+      accepted = true;
     }
-    collector.bytes += bytes;
-    if (data.stream === 'stdout')
-      collector.stdout.push(Buffer.from(data.data, 'base64').toString('utf8'));
-    else collector.stderr.push(Buffer.from(data.data, 'base64').toString('utf8'));
-    // Return the credit so the wrapper keeps streaming inside the window.
-    if (creditSocket.readyState === WebSocket.OPEN) {
-      this.owners.wrapper.send(creditSocket, {
-        type: 'sandbox.process.credit',
-        processId: data.processId,
-        bytes,
-      });
-    }
+    if (!accepted || creditSocket.readyState !== WebSocket.OPEN) return;
+    // Return the credit once per incoming frame so the wrapper keeps streaming inside the window.
+    this.owners.wrapper.send(creditSocket, {
+      type: 'sandbox.process.credit',
+      processId: data.processId,
+      bytes,
+    });
   }
 
   nextWorkspaceProcessSignalAt(): number | null {

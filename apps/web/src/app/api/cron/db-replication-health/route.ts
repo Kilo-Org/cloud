@@ -2,7 +2,12 @@ import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { captureException } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
 
-import { collectReplicationHealth, isReplicationSlotMonitored } from '@/lib/replication-health';
+import {
+  collectReplicationHealth,
+  isReplicationSlotMonitored,
+  replicaWalMetrics,
+  samplePrimaryWal,
+} from '@/lib/replication-health';
 
 /**
  * Emits replication health to Axiom (via the Vercel log drain) and alerts Sentry
@@ -22,12 +27,20 @@ export async function GET(request: Request) {
   const refusal = await cronAuthorizationRefusal(request);
   if (refusal) return refusal;
 
+  // Bracket only this cron's probes. Other callers use the health result for write backpressure.
+  const before = await samplePrimaryWal('before');
   const report = await collectReplicationHealth();
+  const after = await samplePrimaryWal('after');
 
   // Structured JSON → Vercel log drain → Axiom, one line per series.
   for (const replica of report.replicas) {
     console.log(
-      JSON.stringify({ type: 'db_replication_health', ...replica, timestamp: report.timestamp })
+      JSON.stringify({
+        type: 'db_replication_health',
+        ...replica,
+        ...replicaWalMetrics(replica, before, after),
+        timestamp: report.timestamp,
+      })
     );
   }
   if (report.disabledReplicas.length > 0) {
@@ -39,10 +52,7 @@ export async function GET(request: Request) {
       })
     );
   }
-  // The primary's view of each replica. Only the replica probe can see a replica
-  // that stopped streaming, but only the primary can attribute lag to getting the
-  // WAL there (write/flush) versus applying it (replay), which is what the
-  // per-replica probe cannot distinguish on its own.
+  // Sender timing is supplementary: the primary may mask it for the application's role.
   for (const walSender of report.walSenders) {
     console.log(
       JSON.stringify({

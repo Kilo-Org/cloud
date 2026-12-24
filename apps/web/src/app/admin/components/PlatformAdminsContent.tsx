@@ -313,7 +313,7 @@ export function PlatformAdminsContent() {
                             <Badge variant="secondary">Read Proxy</Badge>
                           )}
                           {admin.can_access_factory && (
-                            <Badge variant="secondary">Factory access</Badge>
+                            <Badge variant="secondary">KFactory access</Badge>
                           )}
                           {!admin.is_super_admin &&
                             !admin.can_view_sessions &&
@@ -690,18 +690,18 @@ export function PlatformAdminsContent() {
 
               <div className="flex min-h-11 items-center justify-between gap-4">
                 <div className="flex flex-col gap-1">
-                  <Label htmlFor="permission-factory-access">Factory access</Label>
-                  <p id="permission-factory-access-help" className="text-muted-foreground text-sm">
-                    Can open Factory when enabled. Superadmins also need this permission.
+                  <Label htmlFor="permission-kfactory-access">KFactory access</Label>
+                  <p id="permission-kfactory-access-help" className="text-muted-foreground text-sm">
+                    Can open KFactory when enabled. Superadmins also need this permission.
                   </p>
                 </div>
                 <Label
-                  htmlFor="permission-factory-access"
+                  htmlFor="permission-kfactory-access"
                   className="flex size-11 shrink-0 cursor-pointer items-center justify-center"
                 >
                   <Switch
-                    id="permission-factory-access"
-                    aria-describedby="permission-factory-access-help"
+                    id="permission-kfactory-access"
+                    aria-describedby="permission-kfactory-access-help"
                     checked={permissionValues.canAccessFactory}
                     disabled={setPermissionsMutation.isPending}
                     onCheckedChange={canAccessFactory =>

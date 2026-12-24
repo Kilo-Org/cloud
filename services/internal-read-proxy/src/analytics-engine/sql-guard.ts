@@ -11,6 +11,7 @@ const WORD = /[A-Za-z_]\w*/y;
 const NUMBER =
   /(?:0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?(?:[eE][+-]?\d(?:_?\d)*)?)/y;
 const IDENTIFIER_CHAR = /[A-Za-z_$]/;
+export const MAX_AE_TOP_LEVEL_OFFSET = 10_000;
 
 export function isAllowedAeDataset(value: unknown): value is Dataset {
   return typeof value === 'string' && Object.hasOwn(ALLOWED_DATASETS, value);
@@ -103,7 +104,7 @@ function relation(tokens: Token[], index: number): Dataset | 'derived' | null {
 
 type TopLevelLimit =
   | { kind: 'simple'; value: number; start: number; end: number }
-  | { kind: 'limitBy' }
+  | { kind: 'limitBy'; globalLimit?: { value: number; start: number; end: number } }
   | { kind: 'other' };
 
 type GuardedSql = {
@@ -122,6 +123,15 @@ export function applyAeLimit(query: GuardedSql, maxRows: number): string {
       ? query.normalizedSql.slice(0, limit.start) +
           String(maxRows + 1) +
           query.normalizedSql.slice(limit.end)
+      : query.normalizedSql;
+  }
+  if (limit?.kind === 'limitBy') {
+    if (limit.globalLimit === undefined) return `${query.normalizedSql} LIMIT ${maxRows + 1}`;
+    const { globalLimit } = limit;
+    return globalLimit.value > maxRows + 1
+      ? query.normalizedSql.slice(0, globalLimit.start) +
+          String(maxRows + 1) +
+          query.normalizedSql.slice(globalLimit.end)
       : query.normalizedSql;
   }
   return limit === undefined ? `${query.normalizedSql} LIMIT ${maxRows + 1}` : query.normalizedSql;
@@ -145,6 +155,7 @@ export function guardAeSql(sql: string): GuardedSql | null {
   let frame: (typeof frames)[number] = { close: null, clause: 'list' };
   let target: Dataset | undefined;
   let topLevelLimit: TopLevelLimit | undefined;
+  let consumedOffsetIndex = -1;
   for (let i = 1; i < tokens.length; i++) {
     const token = tokens[i];
     const word = keyword(token);
@@ -167,47 +178,60 @@ export function guardAeSql(sql: string): GuardedSql | null {
         const next = tokens[i + 1];
         const after = tokens[i + 2];
         const offsetVal = tokens[i + 3];
-        const endsAfterLimit = after === undefined;
-        const endsAfterSimpleOffset =
-          keyword(after) === 'OFFSET' &&
-          offsetVal?.kind === 'literal' &&
-          offsetVal.numericText !== undefined &&
-          /^\d+$/.test(offsetVal.numericText) &&
-          tokens[i + 4] === undefined;
-        if (
-          topLevelLimit === undefined &&
+        const limitLiteral =
           next?.kind === 'literal' &&
           next.numericText !== undefined &&
           next.start !== undefined &&
           next.end !== undefined &&
-          /^\d+$/.test(next.numericText) &&
+          /^\d+$/.test(next.numericText)
+            ? { value: Number(next.numericText), start: next.start, end: next.end }
+            : undefined;
+        const offsetValue =
+          keyword(after) === 'OFFSET' &&
+          offsetVal?.kind === 'literal' &&
+          offsetVal.numericText !== undefined &&
+          /^\d+$/.test(offsetVal.numericText)
+            ? Number(offsetVal.numericText)
+            : undefined;
+        const endsAfterLimit = after === undefined;
+        const endsAfterSimpleOffset = offsetValue !== undefined && tokens[i + 4] === undefined;
+        const hasValidOffset = offsetValue === undefined || offsetValue <= MAX_AE_TOP_LEVEL_OFFSET;
+        const isLimitBy =
+          keyword(after) === 'BY' ||
+          (keyword(after) === 'OFFSET' &&
+            offsetValue !== undefined &&
+            keyword(tokens[i + 4]) === 'BY');
+        if (
+          topLevelLimit === undefined &&
+          limitLiteral !== undefined &&
+          hasValidOffset &&
           (endsAfterLimit || endsAfterSimpleOffset)
         ) {
-          topLevelLimit = {
-            kind: 'simple',
-            value: Number(next.numericText),
-            start: next.start,
-            end: next.end,
-          };
+          if (endsAfterSimpleOffset) consumedOffsetIndex = i + 2;
+          topLevelLimit = { kind: 'simple', ...limitLiteral };
         } else if (
-          next?.kind === 'literal' &&
-          next.numericText !== undefined &&
-          /^\d+$/.test(next.numericText) &&
-          (keyword(after) === 'BY' ||
-            (keyword(after) === 'OFFSET' &&
-              offsetVal?.kind === 'literal' &&
-              offsetVal.numericText !== undefined &&
-              /^\d+$/.test(offsetVal.numericText) &&
-              keyword(tokens[i + 4]) === 'BY'))
+          topLevelLimit === undefined &&
+          limitLiteral !== undefined &&
+          hasValidOffset &&
+          isLimitBy
         ) {
-          // `LIMIT n BY …` is a per-group cap with its own tested contract; keep it verbatim.
+          if (keyword(after) === 'OFFSET') consumedOffsetIndex = i + 2;
           topLevelLimit = { kind: 'limitBy' };
+        } else if (
+          topLevelLimit?.kind === 'limitBy' &&
+          topLevelLimit.globalLimit === undefined &&
+          limitLiteral !== undefined &&
+          hasValidOffset &&
+          (endsAfterLimit || endsAfterSimpleOffset)
+        ) {
+          if (endsAfterSimpleOffset) consumedOffsetIndex = i + 2;
+          topLevelLimit = { kind: 'limitBy', globalLimit: limitLiteral };
         } else {
           topLevelLimit = { kind: 'other' };
         }
-      } else if (word === 'OFFSET' && frames.length === 0 && topLevelLimit === undefined) {
-        // Standalone top-level `OFFSET n` without a preceding `LIMIT`: never append `LIMIT` after
-        // `OFFSET`, which is invalid ClickHouse/Analytics Engine SQL syntax.
+      } else if (word === 'OFFSET' && frames.length === 0 && i !== consumedOffsetIndex) {
+        // Only OFFSET clauses parsed as part of a preceding LIMIT are valid. Standalone OFFSET
+        // and stray OFFSET clauses (for example after `LIMIT n BY …`) cannot be capped safely.
         topLevelLimit = { kind: 'other' };
       }
       frame.clause = 'scalar';

@@ -1,8 +1,21 @@
+import type * as UtsContracts from '@kilocode/uts-contracts';
+
+jest.mock('@kilocode/uts-contracts', () => {
+  const actual = jest.requireActual<typeof UtsContracts>('@kilocode/uts-contracts');
+  return {
+    ...actual,
+    get UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS() {
+      return mockEmailChallengeLifetime.seconds ?? actual.UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS;
+    },
+  };
+});
+
 import { createHash } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
   audienceOfScope,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
+  UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
 } from '@kilocode/uts-contracts';
 import { jwtVerify, SignJWT } from 'jose';
 import {
@@ -38,6 +51,7 @@ import {
   type MintFromRequestSessionInput,
 } from './browser-session';
 
+const mockEmailChallengeLifetime: { seconds: number | undefined } = { seconds: undefined };
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
 const SUBJECT = 'user-1';
 
@@ -61,6 +75,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  mockEmailChallengeLifetime.seconds = undefined;
   jest.restoreAllMocks();
 });
 
@@ -284,21 +299,50 @@ describe('startBrowserSignIn', () => {
   });
 
   test('the transaction cookie is HTTP-only, Lax, 10 minutes; __Host- and Secure when deployed', () => {
+    clock = 1_700_000_000_000;
+    const startedAtSeconds = Math.floor(clock / 1000);
+    const transactionExp = (value: string) =>
+      (JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as { exp: number }).exp;
     const { setCookie, location } = startBrowserSignIn(setup, '/profile');
-    expect(parseSetCookie(setCookie)).toMatchObject({
+    const parsed = parseSetCookie(setCookie);
+    expect(parsed).toMatchObject({
       name: `kilo-web-tx-${new URL(location).searchParams.get('state')}`,
-      attributes: ['Path=/', 'Max-Age=600', 'HttpOnly', 'SameSite=Lax'],
+      attributes: [
+        'Path=/',
+        `Max-Age=${UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS}`,
+        'HttpOnly',
+        'SameSite=Lax',
+      ],
     });
+    expect(transactionExp(parsed.value)).toBe(
+      startedAtSeconds + UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS
+    );
     const production = browserSessionSetup({
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
     });
     if (production === null) throw new Error('expected a production setup');
     const deployed = startBrowserSignIn(production, null);
-    expect(parseSetCookie(deployed.setCookie)).toMatchObject({
+    const deployedParsed = parseSetCookie(deployed.setCookie);
+    expect(deployedParsed).toMatchObject({
       name: `__Host-kilo-web-tx-${new URL(deployed.location).searchParams.get('state')}`,
-      attributes: ['Path=/', 'Max-Age=600', 'HttpOnly', 'Secure', 'SameSite=Lax'],
+      attributes: [
+        'Path=/',
+        `Max-Age=${UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS}`,
+        'HttpOnly',
+        'Secure',
+        'SameSite=Lax',
+      ],
     });
+    expect(transactionExp(deployedParsed.value)).toBe(
+      startedAtSeconds + UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS
+    );
+
+    mockEmailChallengeLifetime.seconds = 1234;
+    const overridden = startBrowserSignIn(setup, '/profile');
+    const overriddenParsed = parseSetCookie(overridden.setCookie);
+    expect(overriddenParsed.attributes).toContain('Max-Age=1234');
+    expect(transactionExp(overriddenParsed.value)).toBe(startedAtSeconds + 1234);
   });
 
   test('an unsafe return path returns to /', async () => {
@@ -1658,7 +1702,8 @@ describe('browser session token coalescing', () => {
           exp,
           target.org,
           target.cloudSession,
-          target.revokeKid
+          target.revokeKid,
+          target.recoveryClear
         );
         return { kind: 'ok', value: { token, sessionDeadline: session.expires_at } };
       });
@@ -1667,7 +1712,8 @@ describe('browser session token coalescing', () => {
       exp: number,
       org?: string,
       cloudSession?: string,
-      revokeKid?: string
+      revokeKid?: string,
+      recoveryClear?: { subject: string; operation_id: string }
     ) {
       return new SignJWT({
         ...fixtureBrowserMintClaims({
@@ -1694,7 +1740,14 @@ describe('browser session token coalescing', () => {
                   kid: revokeKid,
                 },
               }
-            : {}),
+            : scope === 'uts:recovery.clear' && recoveryClear !== undefined
+              ? {
+                  decision_binding: {
+                    action: 'recovery_clear',
+                    ...recoveryClear,
+                  },
+                }
+              : {}),
       })
         .setProtectedHeader({ alg: 'HS256' })
         .sign(new Uint8Array(32));
@@ -1836,7 +1889,15 @@ describe('browser session token coalescing', () => {
     const target =
       scope === 'uts:keys.revoke-kid'
         ? { scope, revokeKid: `uts-token-07-${'A'.repeat(43)}` }
-        : { scope };
+        : scope === 'uts:recovery.clear'
+          ? {
+              scope,
+              recoveryClear: {
+                subject: 'oauth/quarantined-1',
+                operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+              },
+            }
+          : { scope };
     const invoke = () => mintFromRequestSession({ ...input, target });
     const [first, second] = await Promise.all([invoke(), invoke()]);
     expect(first.kind).toBe('issued');

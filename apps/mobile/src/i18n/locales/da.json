@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Funktion"
       }
+    },
+    "breakdown": {
+      "title": "Detaljeret opdeling",
+      "entrySubtitle": "Sorterbar forbrugstabel med CSV-eksport",
+      "groupBy": "Gruppér efter",
+      "groupByNone": "Ingen gruppering",
+      "tableTitle": "Forbrugsrækker",
+      "exportSuccess": "CSV eksporteret",
+      "exportFailed": "Kunne ikke eksportere CSV. Prøv igen.",
+      "exportUnavailable": "Deling er ikke tilgængelig på denne enhed.",
+      "exportA11y": "Eksportér forbrugstabel som CSV",
+      "sortBy": "Sortér efter {{column}}",
+      "sortAscending": "Sortér efter {{column}}, stigende",
+      "sortDescending": "Sortér efter {{column}}, faldende",
+      "columnDate": "Dato",
+      "columnHour": "Time",
+      "columnWeek": "Uge",
+      "columnMonth": "Måned",
+      "csvCost": "Pris (USD)",
+      "rowSummary": "{{requests}} anmodninger · {{tokens}}",
+      "emptyTitle": "Ingen forbrugsdata"
     }
   },
   "integrations": {

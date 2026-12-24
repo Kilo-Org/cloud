@@ -9,7 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import type { SpendAlertRuleKind } from '@kilocode/app-shared/organizations';
 import {
-  authorizedBillingContacts,
+  authorizedBillingContactsForScopes,
   parseSpendAlertScopeKey,
   type SpendAlertRecipients,
   type SpendAlertRuleView,
@@ -559,6 +559,7 @@ export async function runSpendAlertSweep(
         stats.slowestBatchReadMs = Math.max(stats.slowestBatchReadMs, elapsed);
       }
 
+      const evaluations: SpendAlertEvaluation[] = [];
       for (const scopeKey of batch) {
         stage = 'decision';
         const snapshot = snapshots.get(scopeKey);
@@ -567,14 +568,18 @@ export async function runSpendAlertSweep(
 
         const evaluation = evaluateSnapshot(snapshot, now);
         if (evaluation.transitions.length === 0 && evaluation.deliveries.length === 0) continue;
+        evaluations.push(evaluation);
+      }
+      if (evaluations.length === 0) continue;
 
-        stage = 'persist';
-        const persistStart = Date.now();
-        try {
-          result.deliveriesEnqueued += await persistEvaluation(database, evaluation);
-        } finally {
-          stats.persistMs += Date.now() - persistStart;
-        }
+      stage = 'persist';
+      const persistStart = Date.now();
+      try {
+        result.deliveriesEnqueued += await persistEvaluations(database, evaluations);
+      } finally {
+        stats.persistMs += Date.now() - persistStart;
+      }
+      for (const evaluation of evaluations) {
         for (const transition of evaluation.transitions) {
           if (transition.action === 'fire') result.fired += 1;
           else result.cleared += 1;
@@ -613,68 +618,83 @@ export async function runSpendAlertSweep(
 }
 
 /**
- * Persists one scope's transitions and enqueues its deliveries in one
- * transaction, so a rule can never end up firing with no outbox row. The
- * delivery insert is keyed on `dedupe_key`, which is what collapses a
- * concurrent sweep of the same episode onto a single delivery. Returns the
- * number of rows actually enqueued.
+ * Persists a batch's rule transitions and delivery drafts in one transaction,
+ * so a rule can never end up firing with no outbox row. Recipients are
+ * resolved once for every scope that has deliveries, and each table is written
+ * with one multi-row insert. Rule rows are sorted by id for a stable lock
+ * order, and the delivery insert is keyed on `dedupe_key` so concurrent sweeps
+ * of the same episode collapse onto one row. Returns the number of delivery
+ * rows actually enqueued.
  */
-async function persistEvaluation(database: Db, evaluation: SpendAlertEvaluation): Promise<number> {
-  const recipients: SpendAlertRecipients | null =
-    evaluation.deliveries.length === 0
-      ? null
-      : await resolveRecipients(database, evaluation.scopeKey);
+async function persistEvaluations(
+  database: Db,
+  evaluations: SpendAlertEvaluation[]
+): Promise<number> {
+  const scopeKeysWithDeliveries = [
+    ...new Set(
+      evaluations
+        .filter(evaluation => evaluation.deliveries.length > 0)
+        .map(evaluation => evaluation.scopeKey)
+    ),
+  ];
+  const recipientsByScopeKey: Map<string, SpendAlertRecipients | null> =
+    scopeKeysWithDeliveries.length === 0
+      ? new Map()
+      : await authorizedBillingContactsForScopes(database, scopeKeysWithDeliveries);
+
+  const transitions = evaluations
+    .flatMap(evaluation => evaluation.transitions)
+    .sort((a, b) => (a.ruleId < b.ruleId ? -1 : a.ruleId > b.ruleId ? 1 : 0));
+
+  const deliveryRows = evaluations.flatMap(evaluation => {
+    if (evaluation.deliveries.length === 0) return [];
+    const recipients = recipientsByScopeKey.get(evaluation.scopeKey);
+    if (recipients === null || recipients === undefined) return [];
+    return evaluation.deliveries.map(draft => ({
+      dedupe_key: draft.dedupeKey,
+      scope_key: draft.scopeKey,
+      rule_id: draft.ruleId,
+      kind: draft.kind,
+      channel: draft.channel,
+      fired_at: draft.firedAt,
+      recipients,
+      payload: draft.payload,
+    }));
+  });
+
+  if (transitions.length === 0 && deliveryRows.length === 0) return 0;
 
   return database.transaction(async tx => {
-    for (const transition of evaluation.transitions) {
+    if (transitions.length > 0) {
       await tx
         .insert(spend_alert_rule_state)
-        .values({
-          rule_id: transition.ruleId,
-          firing: transition.action === 'fire',
-          condition_started_at: transition.conditionStartedAt,
-          last_value_microdollars: transition.lastValueMicrodollars,
-        })
-        .onConflictDoUpdate({
-          target: spend_alert_rule_state.rule_id,
-          set: {
+        .values(
+          transitions.map(transition => ({
+            rule_id: transition.ruleId,
             firing: transition.action === 'fire',
             condition_started_at: transition.conditionStartedAt,
             last_value_microdollars: transition.lastValueMicrodollars,
+          }))
+        )
+        .onConflictDoUpdate({
+          target: spend_alert_rule_state.rule_id,
+          set: {
+            firing: sql`excluded.firing`,
+            condition_started_at: sql`excluded.condition_started_at`,
+            last_value_microdollars: sql`excluded.last_value_microdollars`,
             updated_at: sql`now()`,
           },
         });
     }
 
-    if (recipients === null) return 0;
+    if (deliveryRows.length === 0) return 0;
 
     const enqueued = await tx
       .insert(spend_alert_deliveries)
-      .values(
-        evaluation.deliveries.map(draft => ({
-          dedupe_key: draft.dedupeKey,
-          scope_key: draft.scopeKey,
-          rule_id: draft.ruleId,
-          kind: draft.kind,
-          channel: draft.channel,
-          fired_at: draft.firedAt,
-          recipients,
-          payload: draft.payload,
-        }))
-      )
+      .values(deliveryRows)
       .onConflictDoNothing({ target: spend_alert_deliveries.dedupe_key })
       .returning({ id: spend_alert_deliveries.id });
 
     return enqueued.length;
   });
-}
-
-/** The authorized billing contacts of an evaluation's scope, or `null` if unknown. */
-async function resolveRecipients(
-  database: Db,
-  scopeKey: string
-): Promise<SpendAlertRecipients | null> {
-  const scope = parseSpendAlertScopeKey(scopeKey);
-  if (scope === null) return null;
-  return authorizedBillingContacts(database, scope);
 }

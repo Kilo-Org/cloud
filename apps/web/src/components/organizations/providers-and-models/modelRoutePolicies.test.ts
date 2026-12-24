@@ -5,7 +5,7 @@ import { buildModelRoutePolicies } from './modelRoutePolicies';
 const provider = (
   slug: string,
   protectedData: boolean,
-  options: { byokOnly?: boolean; openRouter?: boolean; variant?: string } = {}
+  options: { byokOnly?: boolean; openRouter?: boolean; variant?: string; regions?: string[] } = {}
 ) => ({
   slug,
   displayName: slug,
@@ -15,7 +15,11 @@ const provider = (
     {
       slug: 'vendor/model',
       name: 'Model',
-      endpoint: { openrouter_required: options.openRouter, variant: options.variant },
+      endpoint: {
+        openrouter_required: options.openRouter,
+        variant: options.variant,
+        vercel_inference_regions: options.regions,
+      },
     },
   ],
 });
@@ -87,5 +91,17 @@ describe('buildModelRoutePolicies', () => {
     expect(
       policy([openRouter, provider('own-key', true, { byokOnly: true })])?.openRouterRequired
     ).toBe(false);
+  });
+
+  it('combines the regions of enabled providers that Kilo credits can pay for', () => {
+    const providers = [
+      provider('one', true, { regions: ['jp', 'us'] }),
+      provider('two', true, { regions: ['eu', 'us'] }),
+      provider('own-key', true, { byokOnly: true, regions: ['au'] }),
+      provider('none', true),
+    ];
+    expect(policy(providers)?.inferenceRegions).toEqual(['us', 'eu', 'jp']);
+    expect(policy(providers, undefined, ['two', 'none'])?.inferenceRegions).toEqual(['us', 'eu']);
+    expect(policy(providers, undefined, ['own-key'])?.inferenceRegions).toEqual([]);
   });
 });

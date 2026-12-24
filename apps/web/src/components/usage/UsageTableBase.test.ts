@@ -299,6 +299,50 @@ describe('UsageTableBase horizontal overflow hint', () => {
     }
   });
 
+  it('renders an expander column and button only when a row is expandable', async () => {
+    await renderTable({});
+    expect(container.querySelectorAll('thead th')).toHaveLength(COLUMNS.length);
+    act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+
+    await renderTable({
+      data: [
+        {
+          id: 'parent',
+          project: 'Parent',
+          cost: '$1.00',
+          expandable: true,
+          expandedContent: [{ id: 'child', project: 'Child', cost: '$0.50' }],
+        },
+      ],
+    });
+    expect(container.querySelectorAll('thead th')).toHaveLength(COLUMNS.length + 1);
+    const expanderButton = container.querySelector('tbody button');
+    expect(expanderButton).not.toBeNull();
+  });
+
+  it('does not rescan every row for expandable flags per rendered row', async () => {
+    const rowCount = 30;
+    const expandableReads = new Array<number>(rowCount).fill(0);
+    const rows = Array.from({ length: rowCount }, (_, index) => {
+      return new Proxy(
+        { id: `row-${index}`, project: `Project ${index}`, cost: `$${index}.00` } as UsageTableRow,
+        {
+          get(target, prop, receiver) {
+            if (prop === 'expandable') expandableReads[index]++;
+            return Reflect.get(target, prop, receiver);
+          },
+        }
+      );
+    });
+
+    await renderTable({ data: rows });
+
+    expect(Math.max(...expandableReads)).toBeLessThanOrEqual(10);
+  });
+
   it('falls back to window resize events when ResizeObserver is unavailable', async () => {
     Reflect.deleteProperty(globalThis, 'ResizeObserver');
 

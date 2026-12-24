@@ -5180,6 +5180,27 @@
       "dimensions": {
         "feature": "Funkcja"
       }
+    },
+    "breakdown": {
+      "title": "Szczegółowy podział",
+      "entrySubtitle": "Sortowalna tabela użycia z eksportem CSV",
+      "groupBy": "Grupuj według",
+      "groupByNone": "Bez grupowania",
+      "tableTitle": "Wiersze użycia",
+      "exportSuccess": "Wyeksportowano CSV",
+      "exportFailed": "Nie udało się wyeksportować CSV. Spróbuj ponownie.",
+      "exportUnavailable": "Udostępnianie jest niedostępne na tym urządzeniu.",
+      "exportA11y": "Eksportuj tabelę użycia jako CSV",
+      "sortBy": "Sortuj według {{column}}",
+      "sortAscending": "Sortuj według {{column}}, rosnąco",
+      "sortDescending": "Sortuj według {{column}}, malejąco",
+      "columnDate": "Data",
+      "columnHour": "Godzina",
+      "columnWeek": "Tydzień",
+      "columnMonth": "Miesiąc",
+      "csvCost": "Koszt (USD)",
+      "rowSummary": "{{requests}} żądań · {{tokens}}",
+      "emptyTitle": "Brak danych o użyciu"
     }
   },
   "integrations": {

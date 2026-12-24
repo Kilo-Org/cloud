@@ -4992,6 +4992,27 @@
       "dimensions": {
         "feature": "Funksiya"
       }
+    },
+    "breakdown": {
+      "title": "Ətraflı bölgü",
+      "entrySubtitle": "CSV ixracı ilə sıralana bilən istifadə cədvəli",
+      "groupBy": "Qruplaşdırma",
+      "groupByNone": "Qruplaşdırma yoxdur",
+      "tableTitle": "İstifadə sətirləri",
+      "exportSuccess": "CSV ixrac edildi",
+      "exportFailed": "CSV ixrac edilə bilmədi. Yenidən cəhd edin.",
+      "exportUnavailable": "Bu cihazda paylaşma mövcud deyil.",
+      "exportA11y": "İstifadə cədvəlini CSV kimi ixrac et",
+      "sortBy": "{{column}} üzrə sırala",
+      "sortAscending": "{{column}} üzrə sırala, artan",
+      "sortDescending": "{{column}} üzrə sırala, azalan",
+      "columnDate": "Tarix",
+      "columnHour": "Saat",
+      "columnWeek": "Həftə",
+      "columnMonth": "Ay",
+      "csvCost": "Xərc (USD)",
+      "rowSummary": "{{requests}} sorğu · {{tokens}}",
+      "emptyTitle": "İstifadə məlumatı yoxdur"
     }
   },
   "integrations": {

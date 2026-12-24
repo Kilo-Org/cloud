@@ -225,7 +225,7 @@ keys or legacy bearer credentials. Their synthetic secret values and the file-ba
 local workload identities stay in the worktree's private `.wrangler/dev-auth`
 directory. Do not copy values from a hosted secret store into this directory.
 
-For the separately started Factory Worker, see the [local Factory STS handoff](docs/factory-workflow-rollout.md#local-factory-sts-handoff).
+For the separately started Factory Worker, see the [local Factory STS handoff](docs/kfactory-workflow-rollout.md#local-factory-sts-handoff).
 
 For an isolated identity smoke test, bring up the local stack with offset zero
 and Event Service selected, and migrate the application database. Seed the same

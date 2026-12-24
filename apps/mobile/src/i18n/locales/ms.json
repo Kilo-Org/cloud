@@ -4906,6 +4906,27 @@
       "dimensions": {
         "feature": "Ciri"
       }
+    },
+    "breakdown": {
+      "title": "Pecahan terperinci",
+      "entrySubtitle": "Jadual penggunaan boleh disusun dengan eksport CSV",
+      "groupBy": "Kumpulkan mengikut",
+      "groupByNone": "Tiada pengumpulan",
+      "tableTitle": "Baris penggunaan",
+      "exportSuccess": "CSV dieksport",
+      "exportFailed": "Tidak dapat mengeksport CSV. Cuba lagi.",
+      "exportUnavailable": "Perkongsian tidak tersedia pada peranti ini.",
+      "exportA11y": "Eksport jadual penggunaan sebagai CSV",
+      "sortBy": "Susun mengikut {{column}}",
+      "sortAscending": "Susun mengikut {{column}}, menaik",
+      "sortDescending": "Susun mengikut {{column}}, menurun",
+      "columnDate": "Tarikh",
+      "columnHour": "Jam",
+      "columnWeek": "Minggu",
+      "columnMonth": "Bulan",
+      "csvCost": "Kos (USD)",
+      "rowSummary": "{{requests}} permintaan · {{tokens}}",
+      "emptyTitle": "Tiada data penggunaan"
     }
   },
   "integrations": {

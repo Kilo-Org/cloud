@@ -6,6 +6,7 @@ import {
 import { registerAwsSetupRoutes } from './byoc/aws-setup-routes.js';
 import { registerAwsStackProxyRoute } from './aws-stack-proxy/route.js';
 import { Hono } from 'hono';
+import { decodeJwt } from 'jose';
 import { billingSubjectSchema, type BillingPolicyAdmission } from '@kilocode/container-usage';
 import { captureCloudAgentException, instrumentCloudAgentWorker } from './sentry.js';
 import type { Context, Next } from 'hono';
@@ -44,7 +45,7 @@ import { runCloudAgentOpenStockCollection } from './telemetry/open-stock.js';
 import { reconcilePersonalSessionDeletes } from './router/handlers/hosted-workspace-mutations.js';
 import { resumePendingWorktreeDeletions } from './router/handlers/worktree-deletion.js';
 import { authMiddleware, sessionReaderResourceMetadata } from './middleware/auth.js';
-import { hostedCliAuth } from './middleware/hosted-cli-auth.js';
+import { bindStream, hostedCliAuth, STREAM_REVALIDATION_MS } from './middleware/hosted-cli-auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from './session-access.js';
 import { and, eq, isNotNull } from 'drizzle-orm';
@@ -1057,21 +1058,40 @@ async function routeToUserKiloFacade(
   return stub.fetch(request);
 }
 
+function isKiloEventStreamResponse(pathname: string, response: Response): boolean {
+  if (!response.ok || !response.body) return false;
+  if (
+    pathname === '/kilo/event' ||
+    pathname === '/kilo/global/event' ||
+    pathname === '/kilo/cloud-agent/event'
+  ) {
+    return true;
+  }
+  const contentType = response.headers.get('content-type');
+  return contentType !== null && contentType.toLowerCase().startsWith('text/event-stream');
+}
+
+function legacyTokenExpiresAtMs(token: string): number | undefined {
+  const { exp } = decodeJwt(token);
+  return typeof exp === 'number' && Number.isFinite(exp) ? exp * 1000 : undefined;
+}
+
 async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Response> {
-  const hosted = await hostedCliAuth(c, new URL(c.req.url));
+  const url = new URL(c.req.url);
+  const hosted = await hostedCliAuth(c, url);
   if (hosted instanceof Response) return hosted;
   if (hosted) {
     const response = await routeToUserKiloFacade(c, hosted.userId, hosted.token, hosted.tenant);
     return hosted.bindStream ? hosted.bindStream(response) : response;
   }
-  const nextAuthSecret = await readCloudAgentNextSecret(
-    c.env,
-    'NEXTAUTH_SECRET',
-    requestContext(c)
-  ).catch(() => null);
+  const ctx = requestContext(c);
+  const env = c.env;
+  const nextAuthSecret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(
+    () => null
+  );
   const authResult = await validateKiloToken(c.req.header('Authorization') ?? null, {
     secret: nextAuthSecret,
-    connectionString: c.env.HYPERDRIVE.connectionString,
+    connectionString: env.HYPERDRIVE.connectionString,
   });
   if (!authResult.success) {
     return c.text(authResult.error, authResult.unavailable ? 503 : 401);
@@ -1084,13 +1104,35 @@ async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Re
   // A legacy control token that signed an organization keeps that tenant in
   // the facade: dropping it would let the token read personal sessions. A
   // genuinely unbound legacy credential stays unbound (no tenant header).
-  return routeToUserKiloFacade(
+  const response = await routeToUserKiloFacade(
     c,
     authResult.userId,
     authResult.token,
     authResult.organizationId === undefined
       ? undefined
       : { organizationId: authResult.organizationId }
+  );
+  if (!isKiloEventStreamResponse(url.pathname, response)) {
+    return response;
+  }
+  const connectionString = env.HYPERDRIVE.connectionString;
+  const bearer = `Bearer ${authResult.token}`;
+  return bindStream(
+    response,
+    legacyTokenExpiresAtMs(authResult.token),
+    async () => {
+      try {
+        const liveSecret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
+        const revalidated = await validateKiloToken(bearer, {
+          secret: liveSecret,
+          connectionString,
+        });
+        return revalidated.success && !revalidated.cloudAgentAuthority;
+      } catch {
+        return false;
+      }
+    },
+    STREAM_REVALIDATION_MS
   );
 }
 

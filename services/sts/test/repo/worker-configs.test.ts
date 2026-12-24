@@ -258,20 +258,21 @@ describe('logpush rule', () => {
     ]);
   });
 
-  it('waives only the top level of the exact Pages path', () => {
+  it('waives only the top level of the exact excepted path', () => {
     const off = (path: string) =>
       logpushProblems(parseWorkerConfig(path, { name: 'probe', env: { qa: {} } }));
-    expect(off('services/pages/wrangler.jsonc')).toEqual([
-      'services/pages/wrangler.jsonc env.qa logpush: missing, must be true',
+    expect(off('services/uts/wrangler.jsonc')).toEqual([
+      'services/uts/wrangler.jsonc env.qa logpush: missing, must be true',
     ]);
     for (const path of [
+      'services/pages/wrangler.jsonc',
+      'services/pages-prod/wrangler.jsonc',
       'services/pages-output/wrangler.jsonc',
-      'services/pages-dev/wrangler.jsonc',
-      'services/pages/nested/wrangler.jsonc',
-      'services/other/pages/wrangler.jsonc',
-      'services/Pages/wrangler.jsonc',
-      './services/pages/wrangler.jsonc',
-      'pages/wrangler.jsonc',
+      'services/uts/nested/wrangler.jsonc',
+      'services/other/uts/wrangler.jsonc',
+      'services/Uts/wrangler.jsonc',
+      './services/uts/wrangler.jsonc',
+      'uts/wrangler.jsonc',
     ]) {
       expect(off(path), path).toEqual([
         `${path} top level logpush: missing, must be true`,

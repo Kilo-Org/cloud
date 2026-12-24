@@ -21,6 +21,7 @@ import {
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { listRoutes } from './routes.js';
+import type { WorkspaceProcesses } from './workspace-processes.js';
 import {
   abandonSandboxProcesses,
   countLiveSandboxProcesses,
@@ -201,6 +202,8 @@ export type StopOwners = {
     abortCapture(): void;
   };
   workspace: { idleTimeoutMs(state: AllocationState): number };
+  /** Settles in-flight `exec` waiters after a committed stop abandons live processes. */
+  processes: Pick<WorkspaceProcesses, 'settleProcesses'>;
 };
 
 /** Why compute is being released; each reason has its own checks in the stop gate. */
@@ -599,12 +602,15 @@ async function commitWorkspaceStop(
   retainedDisk?: WorkspaceStop['retainedDisk']
 ): Promise<void> {
   const at = Date.now();
+  let abandoned: string[] = [];
   await platform.dispatch({ type: 'stop-requested', at, reason: 'sandbox_stopped' }, () => {
-    abandonSandboxProcesses(db);
+    abandoned = abandonSandboxProcesses(db);
     markWorkspaceStopped(db);
     owners.stop.setReconnectRetry(null);
     owners.stop.bumpEpochSync(at, retainedDisk);
   });
+  // Only after the allocation row commit succeeded may in-flight `exec` waiters settle.
+  owners.processes.settleProcesses(abandoned);
 }
 
 async function quiesceWorkspaceLeaseStop(

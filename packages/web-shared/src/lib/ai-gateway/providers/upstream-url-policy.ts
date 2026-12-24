@@ -355,9 +355,9 @@ export type UpstreamUrlPolicyResult =
 
 /**
  * Returns the error response for the first URL that violates the policy, or the
- * checked entry of the hop the caller dials. The secure-proxy relay dials the
- * other URL itself without a check of its own; it is an internal service, so
- * the check here is the only one that URL gets.
+ * checked entry of the hop the caller dials. The secure-proxy relay also
+ * re-validates and pins DNS for its target URL on the relay hop before dialing,
+ * preventing DNS-rebinding SSRF between hops.
  * Rejects with the abort reason when `signal` aborts, exactly like the upstream
  * fetch would, so the caller's fetch-failure handling applies.
  */

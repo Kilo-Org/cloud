@@ -3,15 +3,21 @@ jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn(async () => 'cus_hierarchy_fixture'),
 }));
 
-jest.mock('@/lib/workos', () => ({
-  getWorkOsClient: jest.fn(async () => ({
-    organizations: {
-      getOrganization: jest.fn(async () => {
-        throw Object.assign(new Error('WorkOS organization not found'), { status: 404 });
-      }),
-    },
-  })),
-}));
+jest.mock('@/lib/workos', () => {
+  const getOrganization = jest.fn(async () => {
+    throw Object.assign(new Error('WorkOS organization not found'), { status: 404 });
+  });
+  return {
+    getWorkOsClient: jest.fn(async () => ({
+      organizations: { getOrganization },
+    })),
+    __getWorkOsOrganization: getOrganization,
+  };
+});
+
+const { __getWorkOsOrganization: mockGetWorkOsOrganization } = jest.requireMock<{
+  __getWorkOsOrganization: jest.Mock;
+}>('@/lib/workos');
 
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { eq, inArray, sql } from 'drizzle-orm';
@@ -558,6 +564,11 @@ describe('SSO domain authority writer contract', () => {
     const domain = `scim-${suffix}.test`;
     const directoryId = `directory_${suffix}`;
     const workOSOrganizationId = `org_${suffix}`;
+    mockGetWorkOsOrganization.mockResolvedValueOnce({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [{ domain, state: 'verified', verificationStrategy: 'dns' }],
+    });
 
     const blocker = await holdSsoDomainLocks([domain]);
     let pending: Promise<{ id: string }> | undefined;

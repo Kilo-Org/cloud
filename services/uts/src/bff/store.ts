@@ -1,5 +1,6 @@
 import type {
   BrowserInheritedMembership,
+  BrowserReadProxyMintTarget,
   BrowserRecoveryClearTarget,
   BrowserSecretCrudWriteTarget,
   DeviceGrant,
@@ -110,8 +111,7 @@ export type MintInput = HandleInput & {
   revokeKid?: string;
   /**
    * The credential-recovery clear target to bind into `decision_binding`
-   * (`uts:recovery.clear` scope only). Optional during the expand rollout while older Web
-   * instances still mint unbound tokens.
+   * (`uts:recovery.clear` scope only).
    */
   recoveryClear?: BrowserRecoveryClearTarget;
   /**
@@ -120,6 +120,13 @@ export type MintInput = HandleInput & {
    * Web instances still mint unbound blind-write tokens.
    */
   secretCrudWrite?: BrowserSecretCrudWriteTarget;
+  /**
+   * The internal-read-proxy mint target to bind into `decision_binding`
+   * (`internal-read-proxy:staff.manage` scope only). Optional because list/revoke calls share
+   * this scope without a mint binding and older Web instances still mint unbound tokens during
+   * the expand rollout.
+   */
+  readProxyMint?: BrowserReadProxyMintTarget;
   /** A staff-only scope's account list: only these accounts may be minted it. */
   staff?: { accountIds: ReadonlySet<string> };
   /**

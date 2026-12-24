@@ -13,8 +13,20 @@ import { createAxiomClient } from '../src/signals/axiom';
 import { STS_ENV, o11yBearer, stsJwks } from './sts-request-auth';
 import { stsBundle } from './sts-bundle-fixture';
 
-const writer = { rejected: 10, failed: 0, recentSuccesses: 1 };
-const table = { fields: Object.keys(writer).map(name => ({ name })), columns: [[10], [0], [1]] };
+const writer = { rejected: 10, failed: 1, recentSuccesses: 2, estimatedSuccesses: 989 };
+const table = {
+  fields: ['sampleRate', 'rejected', 'failed', 'successes', 'recentSuccesses'].map(name => ({
+    name,
+  })),
+  // 889 full-rate successes plus one observed at 1%. Keep recent evidence unweighted.
+  columns: [
+    [1, 0.01],
+    [10, 0],
+    [1, 0],
+    [889, 1],
+    [1, 1],
+  ],
+};
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -38,6 +50,22 @@ it('queries one fixed minute per observation bucket and rejects partial or missi
   const endTime = new Date(start - 30_000).toISOString();
   expect(queries[0]).toMatchObject({ startTime: new Date(start - 90_000).toISOString(), endTime });
   expect(queries[2]).toMatchObject({ startTime: endTime });
+});
+
+it.each([
+  [0, 0, 0, 1, 1],
+  [null, 0, 0, 1, 1],
+  [0.5, 1, 0, 1, 1],
+  [0.5, 0, 1, 1, 1],
+  [1, 0, 0, 0, 1],
+])('rejects incomplete sampling evidence (%s, %s, %s, %s, %s)', async (...values) => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+    Response.json({
+      status: { isPartial: false },
+      tables: [{ ...table, columns: values.map(value => [value]) }],
+    })
+  );
+  expect(await readUsageWriterCounts(createAxiomClient(fetcher, 'fixture'), Date.now())).toBeNull();
 });
 
 it('authenticates both live reads and returns only the requested observation', async () => {

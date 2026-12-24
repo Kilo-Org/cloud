@@ -17,6 +17,7 @@ import type { Principal } from '../protocol';
 import { testEnv } from '../../test/helpers';
 import { stsBinding } from '../../test/sts-fixture';
 import {
+  authorizeSocketTicket,
   LiveTicketError,
   forwardLiveTicket,
   issueCommandTicket,
@@ -387,6 +388,123 @@ it('honors signed socket grants', async () => {
   expect(await verifyTicket(minted.ticket, exchangeOnly, 'session-relay')).toMatchObject({
     sessionID: SESSION,
     role: 'viewer',
+  });
+});
+
+describe('legacy socket ticket authorization', () => {
+  it.each([
+    ['relay', `/v1/sessions/${SESSION}/live`, { aud: 'session-relay' }],
+    ['presence', '/v1/presence', { aud: 'session-presence', sessionID: undefined }],
+    [
+      'notifications',
+      '/v1/notifications',
+      { aud: NOTIFICATION_SOCKET_CONTRACT.audience, sessionID: undefined },
+    ],
+  ] as const)(
+    'rejects a rate-limited legacy ticket on the %s socket',
+    async (_name, path, overrides) => {
+      const token = await sign(ticketClaims(overrides));
+      const limit = vi.fn(async () => ({ success: false }));
+      const limiter = { limit } as unknown as Env['USER_REQUEST_LIMITER'];
+      const response = await app.request(
+        path,
+        { headers: { upgrade: 'websocket', authorization: `Bearer ${token}` } },
+        {
+          ...env,
+          USER_REQUEST_LIMITER: limiter,
+        }
+      );
+      expect(response.status).toBe(429);
+      expect(response.headers.get('Retry-After')).toBe('60');
+      expect(await response.json()).toMatchObject({ error: { code: 'rate_limited' } });
+      expect(limit).toHaveBeenCalledExactlyOnceWith({ key: USER });
+    }
+  );
+
+  it('invokes options.authorize on legacy tickets and rejects unauthorized sessions while admitting authorized ones', async () => {
+    const token = await sign(ticketClaims());
+    const upgradeRequest = new Request(`https://session-sync.test/v1/sessions/${SESSION}/live`, {
+      headers: { upgrade: 'websocket', authorization: `Bearer ${token}` },
+    });
+    const limit = vi.fn(async () => ({ success: true }));
+    const limitedEnv: Env = {
+      ...env,
+      USER_REQUEST_LIMITER: { limit } as unknown as Env['USER_REQUEST_LIMITER'],
+    };
+    const deny = vi.fn(async () =>
+      Response.json(
+        { error: { code: 'session_deleted', message: 'The session was deleted from the cloud' } },
+        { status: 410 }
+      )
+    );
+    const denied = await authorizeSocketTicket(upgradeRequest, limitedEnv, {
+      audience: 'session-relay',
+      invalidMessage: 'A valid session ticket is required',
+      scope: () => ({ role: 'viewer', sessionID: SESSION }),
+      legacySessionID: SESSION,
+      authorize: deny,
+    });
+    expect(denied).toBeInstanceOf(Response);
+    if (!(denied instanceof Response)) throw new Error('Expected a denial response');
+    expect(denied.status).toBe(410);
+    expect(await denied.json()).toMatchObject({ error: { code: 'session_deleted' } });
+    expect(limit).toHaveBeenCalledExactlyOnceWith({ key: USER });
+    expect(deny).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ userID: USER, sessionID: SESSION, role: 'viewer' })
+    );
+
+    const admit = vi.fn(async () => undefined);
+    const admitted = await authorizeSocketTicket(upgradeRequest, limitedEnv, {
+      audience: 'session-relay',
+      invalidMessage: 'A valid session ticket is required',
+      scope: () => ({ role: 'viewer', sessionID: SESSION }),
+      legacySessionID: SESSION,
+      authorize: admit,
+    });
+    expect(admitted).not.toBeInstanceOf(Response);
+    if (admitted instanceof Response) throw new Error('Expected an authorized ticket');
+    expect(admitted.ticket).toMatchObject({ userID: USER, sessionID: SESSION, role: 'viewer' });
+    expect(admitted.request).toBe(upgradeRequest);
+    expect(admit).toHaveBeenCalledOnce();
+  });
+
+  it('checks legacySessionID before rate limiting and rate limits before options.authorize', async () => {
+    const token = await sign(ticketClaims());
+    const upgradeRequest = new Request(`https://session-sync.test/v1/sessions/${SESSION}/live`, {
+      headers: { upgrade: 'websocket', authorization: `Bearer ${token}` },
+    });
+    const limit = vi.fn(async () => ({ success: false }));
+    const authorizeSpy = vi.fn(async () => undefined);
+    const limitedEnv: Env = {
+      ...env,
+      USER_REQUEST_LIMITER: { limit } as unknown as Env['USER_REQUEST_LIMITER'],
+    };
+
+    const wrongSession = await authorizeSocketTicket(upgradeRequest, limitedEnv, {
+      audience: 'session-relay',
+      invalidMessage: 'A valid session ticket is required',
+      scope: () => ({ role: 'viewer', sessionID: SESSION }),
+      legacySessionID: 'ses_other_session',
+      authorize: authorizeSpy,
+    });
+    expect(wrongSession).toBeInstanceOf(Response);
+    if (!(wrongSession instanceof Response)) throw new Error('Expected invalid_ticket response');
+    expect(wrongSession.status).toBe(401);
+    expect(limit).not.toHaveBeenCalled();
+    expect(authorizeSpy).not.toHaveBeenCalled();
+
+    const rateLimited = await authorizeSocketTicket(upgradeRequest, limitedEnv, {
+      audience: 'session-relay',
+      invalidMessage: 'A valid session ticket is required',
+      scope: () => ({ role: 'viewer', sessionID: SESSION }),
+      legacySessionID: SESSION,
+      authorize: authorizeSpy,
+    });
+    expect(rateLimited).toBeInstanceOf(Response);
+    if (!(rateLimited instanceof Response)) throw new Error('Expected rate_limited response');
+    expect(rateLimited.status).toBe(429);
+    expect(limit).toHaveBeenCalledExactlyOnceWith({ key: USER });
+    expect(authorizeSpy).not.toHaveBeenCalled();
   });
 });
 

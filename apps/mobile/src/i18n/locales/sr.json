@@ -5086,6 +5086,27 @@
       "dimensions": {
         "feature": "Funkcija"
       }
+    },
+    "breakdown": {
+      "title": "Detaljna razrada",
+      "entrySubtitle": "Tabela korišćenja sa sortiranjem i izvozom u CSV",
+      "groupBy": "Grupiši po",
+      "groupByNone": "Bez grupisanja",
+      "tableTitle": "Redovi korišćenja",
+      "exportSuccess": "CSV je izvezen",
+      "exportFailed": "Izvoz CSV-a nije uspeo. Pokušajte ponovo.",
+      "exportUnavailable": "Deljenje nije dostupno na ovom uređaju.",
+      "exportA11y": "Izvezi tabelu korišćenja kao CSV",
+      "sortBy": "Sortiraj po {{column}}",
+      "sortAscending": "Sortiraj po {{column}}, rastuće",
+      "sortDescending": "Sortiraj po {{column}}, opadajuće",
+      "columnDate": "Datum",
+      "columnHour": "Sat",
+      "columnWeek": "Nedelja",
+      "columnMonth": "Mesec",
+      "csvCost": "Trošak (USD)",
+      "rowSummary": "{{requests}} zahteva · {{tokens}}",
+      "emptyTitle": "Nema podataka o korišćenju"
     }
   },
   "integrations": {

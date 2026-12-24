@@ -3,6 +3,7 @@ import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
 
 import { type AppActionRequest, type AppActionResult } from './app-action-contract';
@@ -73,10 +74,13 @@ describe('dispatchAppActionRequest', () => {
         { confirmStart: () => CONFIRMED, startAgent }
       )
     ).resolves.toEqual(result);
-    expect(startAgent).toHaveBeenCalledExactlyOnceWith({
-      prompt: 'fix the build',
-      repository: 'o/r',
-    });
+    expect(startAgent).toHaveBeenCalledExactlyOnceWith(
+      {
+        prompt: 'fix the build',
+        repository: 'o/r',
+      },
+      expect.any(Number)
+    );
     expect(takePendingAppAction()).toEqual({ action: 'OpenSession', sessionId: 'ses_7' });
   });
 
@@ -132,11 +136,14 @@ describe('dispatchAppActionRequest', () => {
       prompt: 'inspect this project',
       repository: `${i18n.t(REPO_PLATFORM_LABEL_KEYS.gitlab)}: group/sub/project`,
     });
-    expect(startAgent).toHaveBeenCalledExactlyOnceWith({
-      prompt: 'inspect this project',
-      repository: 'https://gitlab.com/group/sub/project',
-      resolvedRepository: repository,
-    });
+    expect(startAgent).toHaveBeenCalledExactlyOnceWith(
+      {
+        prompt: 'inspect this project',
+        repository: 'https://gitlab.com/group/sub/project',
+        resolvedRepository: repository,
+      },
+      expect.any(Number)
+    );
     expect(order).toEqual(['resolve', 'confirm', 'start']);
   });
 
@@ -235,6 +242,56 @@ describe('dispatchAppActionRequest', () => {
     expect(result).toMatchObject({ ok: false, code: 'start-failed', retryable: true });
     expect(startAgent).not.toHaveBeenCalled();
     expect(mocks.captureException).toHaveBeenCalledOnce();
+  });
+
+  it('cancels without confirming or starting when the account changes during repository resolution', async () => {
+    const confirmStart = vi.fn();
+    const startAgent = vi.fn();
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+      {
+        resolveRepository: () => {
+          bumpAuthEpoch();
+          return Promise.resolve({
+            ok: true as const,
+            repository: { platform: 'github' as const, fullName: 'o/r', isPrivate: false },
+          });
+        },
+        confirmStart,
+        startAgent,
+      }
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      action: 'StartAgent',
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    expect(confirmStart).not.toHaveBeenCalled();
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getPendingAppAction()).toBeNull();
+  });
+
+  it('cancels without starting when the account changes during confirmation', async () => {
+    const startAgent = vi.fn();
+    const result = await dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build', repository: 'o/r' },
+      {
+        confirmStart: () => {
+          bumpAuthEpoch();
+          return Promise.resolve(true);
+        },
+        startAgent,
+      }
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      action: 'StartAgent',
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(getPendingAppAction()).toBeNull();
   });
 
   it('reports a StartAgent failure without parking a session', async () => {

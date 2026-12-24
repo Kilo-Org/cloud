@@ -69,6 +69,7 @@ import { i18n } from '@/i18n';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { useNewSessionDiscardGuard } from '@/components/agents/use-new-session-discard-guard';
 import { AGENT_ATTACHMENT_MAX_FILES } from '@/lib/agent-attachments/constants';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   type AgentAttachmentCandidate,
   useAgentAttachmentUpload,
@@ -1436,9 +1437,12 @@ export function NewSessionScreenBody() {
       return;
     }
     // A fresh attempt replaces the previous failure with either the new
-    // session or the new inline error.
+    // session or the new inline error. Capture the account epoch at the press,
+    // before the voice-settle await: a transition while it settles must not
+    // let this screen's draft start under the account that replaced it.
     setCloudCreateError(null);
-    void submitWithVoiceSettled(createSessionFromDraft);
+    const authEpoch = currentAuthEpoch();
+    void submitWithVoiceSettled(() => createSessionFromDraft(authEpoch));
   }, [
     isCloneEntry,
     isRemoteTargetSelected,

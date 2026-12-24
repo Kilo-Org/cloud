@@ -13,7 +13,7 @@ import {
 import { useNewSessionCreator } from './use-new-session-creator';
 import { clearDraft, flushDraft, loadDraft } from '@/lib/persist/drafts';
 import { useFencedDraftLoad, useRemoteSpawnDraftCleanup } from '@/lib/persist/use-draft-load';
-import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 const prepareSessionMutate = vi.hoisted(() => vi.fn());
@@ -713,6 +713,23 @@ describe('useNewSessionCreator onCreated', () => {
 });
 
 describe('useNewSessionCreator auth fence', () => {
+  it('does not submit when the account changes while the submit is deferred before the create', async () => {
+    const setIsCreating = vi.fn(() => undefined);
+    const resultRef = mountCreator(createInput({ organizationId: 'org-1', setIsCreating }));
+    const { createSessionFromDraft, promptRef } = requireResult(resultRef);
+    promptRef.current = 'first draft';
+    const capturedAuthEpoch = currentAuthEpoch();
+    bumpAuthEpoch();
+
+    await act(async () => {
+      await createSessionFromDraft(capturedAuthEpoch);
+    });
+
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(setIsCreating).not.toHaveBeenCalled();
+  });
+
   it('abandons the create when the auth epoch changes during the attachment upload', async () => {
     const uploadGate = deferred<{ ok: true; wire: undefined; submission: undefined }>();
     const gatedAttachments: CreatorInput['attachments'] = {
@@ -1484,6 +1501,18 @@ describe('useNewSessionCreator mutation outbox (P1-E-40c)', () => {
     expect(prepareSessionMutate).not.toHaveBeenCalled();
     expect(outboxMock.writeSafeRetry).not.toHaveBeenCalled();
     expect(toastError).toHaveBeenCalledWith('Could not read pending sessions. Try again.');
+  });
+
+  it('reports an outbox load rejection through the normal failure path', async () => {
+    outboxMock.whenLoaded.mockRejectedValueOnce(new Error('sqlcipher_unavailable'));
+    const creator = runCreator({});
+
+    creator.promptRef.current = 'hello';
+    await expect(creator.createSessionFromDraft()).resolves.toBeUndefined();
+
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(outboxMock.writeSafeRetry).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith('Something went wrong on our end. Please try again.');
   });
 
   it('keeps the row on a retryable failure so a relaunch reuses the key', async () => {

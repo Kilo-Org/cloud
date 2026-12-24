@@ -6,7 +6,7 @@ import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
 import { i18n } from '@/i18n';
 import { type OutboxRow } from '@/lib/persist/mutation-outbox';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
-import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { AGENT_MODEL_PREFERENCE_KEY } from '@/lib/storage-keys';
 import { resolveStartAgentRepository, startAgent } from './start-agent';
@@ -518,6 +518,52 @@ describe('startAgent continue variant', () => {
 });
 
 describe('startAgent auth fence', () => {
+  it('cancels a carried intent whose account epoch changed before the action ran', async () => {
+    const authEpoch = currentAuthEpoch();
+    bumpAuthEpoch();
+
+    await expect(
+      startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' }, authEpoch)
+    ).resolves.toMatchObject({
+      ok: false,
+      action: 'StartAgent',
+      code: 'start-cancelled',
+      retryable: false,
+    });
+    await expect(
+      resolveStartAgentRepository({ prompt: 'inspect the project' }, authEpoch)
+    ).resolves.toEqual({
+      ok: false,
+      result: expect.objectContaining({
+        ok: false,
+        action: 'StartAgent',
+        code: 'start-cancelled',
+        retryable: false,
+      }),
+    });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(writeOutboxRow).not.toHaveBeenCalled();
+  });
+
+  it('cancels repository resolution when the account epoch changes while resolving', async () => {
+    recentRepositoriesQuery.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      return {
+        repositories: [{ gitUrl: 'https://github.com/owner/repo.git', lastUsedAt: '2026-09-15' }],
+      };
+    });
+
+    await expect(resolveStartAgentRepository({ prompt: 'inspect the project' })).resolves.toEqual({
+      ok: false,
+      result: expect.objectContaining({
+        ok: false,
+        action: 'StartAgent',
+        code: 'start-cancelled',
+        retryable: false,
+      }),
+    });
+  });
+
   it('cancels without preparing when the auth epoch changes during repository resolution', async () => {
     recentRepositoriesQuery.mockImplementationOnce(async () => {
       bumpAuthEpoch();

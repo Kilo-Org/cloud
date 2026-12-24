@@ -65,7 +65,11 @@ type UseNewSessionCreatorInput = {
 };
 
 type UseNewSessionCreatorResult = {
-  createSessionFromDraft: () => Promise<void>;
+  /**
+   * `authEpoch` is the epoch captured when the submit started, before any
+   * voice-settle await; omitted, it is captured when the create begins.
+   */
+  createSessionFromDraft: (authEpoch?: number) => Promise<void>;
   promptRef: RefObject<string>;
 };
 
@@ -133,219 +137,222 @@ export function useNewSessionCreator({
     whenLoaded,
   } = useMutationOutbox();
 
-  const createSessionFromDraft = useCallback(async () => {
-    const authEpoch = currentAuthEpoch();
-    if (!isAuthCurrent(authEpoch)) {
-      return;
-    }
-    // Read the live, post-settlement draft (see `settleVoiceInputBeforeSubmit`
-    // in `useNewSessionCreator` callers). An interim voice transcript can be
-    // replaced by an empty final transcript when no speech was recognized;
-    // reject empty/whitespace drafts before doing anything else so we never
-    // call prepareSession with an empty prompt. The voice controller has
-    // already presented its own feedback, so a no-op here preserves the
-    // user's draft and screen state without toasting.
-    const draft = promptRef.current;
-    const prompt = resolveNewSessionPromptForCreate(draft);
-    if (prompt === null) {
-      return;
-    }
-    if (prompt.startsWith('/') && attachments.attachments.length > 0) {
-      toast.error(i18n.t('agentChat.composer.attachmentsWithSlashCommands'));
-      return;
-    }
-
-    setIsCreating(true);
-
-    // The chip set the composer is showing when the create starts, and the set
-    // `uploadPending()` reads before its awaits. The strip stays interactive
-    // while a create is in flight (locking it would drop the IME on a focused
-    // Android input and collapse the pinned footer, exactly like the prompt),
-    // so a remove, reorder or add during the upload leaves the wire it builds
-    // describing chips the user can no longer see.
-    const submittedAttachments = attachmentDraftRef.current;
-
-    // Upload pending attachments now so the create body carries the real
-    // payload. A failed or in-flight chip (including a strip-fail) blocks
-    // inside `uploadPending`; `{ ok: false }` is truthy, so test `ok`.
-    const uploaded = await attachments.uploadPending();
-    if (!uploaded.ok) {
-      setIsCreating(false);
-      return;
-    }
-    if (!isAuthCurrent(authEpoch)) {
-      setIsCreating(false);
-      return;
-    }
-
-    // The dispatched payload is the trimmed `prompt`, so compare the live
-    // draft through the same projection: a trailing space, or an
-    // IME/autocorrect composition commit that leaves the trimmed text
-    // identical, is not a semantic edit and must not cancel a create whose
-    // body did not change.
-    const promptChanged = (): boolean =>
-      resolveNewSessionPromptForCreate(promptRef.current) !== prompt;
-    // Only the chip identity and order are the visible draft, so an upload
-    // still advancing its progress does not read as a change. A changed set
-    // does: submitting a file the user removed, or dropping one they added,
-    // must never ride the wire.
-    const attachmentsChanged = (): boolean => attachmentDraftRef.current !== submittedAttachments;
-
-    // The keyboard stays up while a create is in flight (making a focused
-    // Android input non-editable drops the IME and collapses the pinned
-    // footer), so the composer keeps taking edits. This attempt holds the
-    // snapshot above: a draft the user changed mid-flight is a request for
-    // different text or a different payload, so cancel before the create is
-    // dispatched instead of discarding the edit. Their edited draft stays for
-    // the next Start. The same predicate goes to the core, so the outbox-load
-    // and safe-retry windows — where the composer is also still editable — are
-    // covered too.
-    if (promptChanged() || attachmentsChanged()) {
-      setIsCreating(false);
-      return;
-    }
-
-    try {
-      // The core owns the retry fingerprint and the safe-retry row: the upload
-      // wire is part of both, so a swapped attachment set is a fresh intent.
-      const outcome = await prepareAgentSession(
-        {
-          kind: 'new',
-          prompt,
-          repository: selectedRepository,
-          mode,
-          model,
-          variant,
-          profileId,
-          requestedEnvironment,
-          requireEnvironmentChoice,
-          envVars: manualEnvVars,
-          setupCommands,
-          autoCommit,
-          attachments: uploaded.wire,
-          organizationId,
-        },
-        {
-          getKey,
-          rotateKey,
-          getStoredOperationKey,
-          writeSafeRetry,
-          removeOutboxRow,
-          whenLoaded,
-          // The composer stays editable until the request is sent, so the core
-          // re-checks the draft — text and attachment chips — immediately
-          // before the mutate and abandons an unsent intent whose payload
-          // changed.
-          shouldAbort: () => !isAuthCurrent(authEpoch) || promptChanged() || attachmentsChanged(),
-          // Cache invalidation is React Query's; the core owns when it runs.
-          invalidate: async () => {
-            if (!isAuthCurrent(authEpoch)) {
-              return;
-            }
-            await invalidateAgentSessionQueries(queryClient, trpc);
-          },
-        }
-      );
-
+  const createSessionFromDraft = useCallback(
+    async (capturedAuthEpoch?: number) => {
+      const authEpoch = capturedAuthEpoch ?? currentAuthEpoch();
       if (!isAuthCurrent(authEpoch)) {
         return;
       }
-
-      if (!outcome.ok) {
-        if (outcome.reason === 'aborted') {
-          // The draft — text or attachment chips — changed after the snapshot
-          // was taken and the request was never sent: stay silent and keep the
-          // edited draft for the next Start. Starting over is the user's own
-          // next action, not a failure.
-          return;
-        }
-        if (outcome.reason === 'outbox-unreadable') {
-          // The pending rows were not read as empty: refuse rather than mint a
-          // duplicate key. The user's retry re-reads the store.
-          toast.error(outcome.message);
-          return;
-        }
-        // One feedback channel: the form's inline error when it accepts the
-        // callback, the toast otherwise. Never both for the same rejection.
-        if (onCreateError) {
-          onCreateError({ retryable: outcome.retryable, message: outcome.message });
-        } else {
-          toast.error(outcome.message);
-        }
+      // Read the live, post-settlement draft (see `settleVoiceInputBeforeSubmit`
+      // in `useNewSessionCreator` callers). An interim voice transcript can be
+      // replaced by an empty final transcript when no speech was recognized;
+      // reject empty/whitespace drafts before doing anything else so we never
+      // call prepareSession with an empty prompt. The voice controller has
+      // already presented its own feedback, so a no-op here preserves the
+      // user's draft and screen state without toasting.
+      const draft = promptRef.current;
+      const prompt = resolveNewSessionPromptForCreate(draft);
+      if (prompt === null) {
+        return;
+      }
+      if (prompt.startsWith('/') && attachments.attachments.length > 0) {
+        toast.error(i18n.t('agentChat.composer.attachmentsWithSlashCommands'));
         return;
       }
 
-      // The cloud session already exists, so no post-success UI failure may
-      // report the create as failed or invite a duplicate retry.
-      try {
-        // Contained together so neither can skip the host signal below.
-        try {
-          captureEvent(SESSION_CREATED_EVENT, { surface: 'cloud-agent' });
-        } catch {
-          // Analytics is cosmetic; stay silent.
-        }
-        // Signal the host (e.g. clear the new-session draft) before navigating,
-        // so the draft is gone by the time the route unmounts and can never be
-        // flushed back by an unmount write.
-        try {
-          onCreated?.();
-        } catch {
-          // The session exists; a host callback failure must not skip navigation.
-        }
-        // The uploads now live on the server: drop the composer's local cache
-        // copies so owned temp files never outlive the session handoff.
-        attachments.reset();
-        if (todoId) {
-          void linkStartedTodoSession({
-            queryClient,
-            trpc,
-            todoId,
-            sessionId: outcome.sessionId,
-            ...(todoTitle ? { title: todoTitle } : {}),
-          });
-        }
-        notificationHaptic(Haptics.NotificationFeedbackType.Success);
-        // One atomic navigation: `replace` drops the new-session route as it
-        // pushes the session route, so back still lands on the session list.
-        // The previous form — `push` plus a `RESET` dispatched one frame later —
-        // mutated the stack while the native push transition was still running,
-        // which crashed Fabric on Android ("addViewAt: failed to insert view
-        // ... The specified child already has a parent", Sentry KILO-APP-25).
-        replaceWithAgentSession(router, outcome.sessionId, organizationId);
-      } catch {
-        // Stay silent: no create-failure toast, no duplicate-create retry.
+      setIsCreating(true);
+
+      // The chip set the composer is showing when the create starts, and the set
+      // `uploadPending()` reads before its awaits. The strip stays interactive
+      // while a create is in flight (locking it would drop the IME on a focused
+      // Android input and collapse the pinned footer, exactly like the prompt),
+      // so a remove, reorder or add during the upload leaves the wire it builds
+      // describing chips the user can no longer see.
+      const submittedAttachments = attachmentDraftRef.current;
+
+      // Upload pending attachments now so the create body carries the real
+      // attachment data. A failed or in-flight chip (including a strip-fail) blocks
+      // inside `uploadPending`; `{ ok: false }` is truthy, so test `ok`.
+      const uploaded = await attachments.uploadPending();
+      if (!uploaded.ok) {
+        setIsCreating(false);
+        return;
       }
-    } finally {
-      setIsCreating(false);
-    }
-  }, [
-    selectedRepository,
-    model,
-    mode,
-    variant,
-    autoCommit,
-    organizationId,
-    profileId,
-    requestedEnvironment,
-    requireEnvironmentChoice,
-    manualEnvVars,
-    setupCommands,
-    todoId,
-    todoTitle,
-    queryClient,
-    trpc,
-    router,
-    attachments,
-    setIsCreating,
-    getKey,
-    rotateKey,
-    getStoredOperationKey,
-    writeSafeRetry,
-    removeOutboxRow,
-    whenLoaded,
-    onCreated,
-    onCreateError,
-  ]);
+      if (!isAuthCurrent(authEpoch)) {
+        setIsCreating(false);
+        return;
+      }
+
+      // The dispatched request body uses the trimmed `prompt`, so compare the live
+      // draft through the same projection: a trailing space, or an
+      // IME/autocorrect composition commit that leaves the trimmed text
+      // identical, is not a semantic edit and must not cancel a create whose
+      // body did not change.
+      const promptChanged = (): boolean =>
+        resolveNewSessionPromptForCreate(promptRef.current) !== prompt;
+      // Only the chip identity and order are the visible draft, so an upload
+      // still advancing its progress does not read as a change. A changed set
+      // does: submitting a file the user removed, or dropping one they added,
+      // must never ride the wire.
+      const attachmentsChanged = (): boolean => attachmentDraftRef.current !== submittedAttachments;
+
+      // The keyboard stays up while a create is in flight (making a focused
+      // Android input non-editable drops the IME and collapses the pinned
+      // footer), so the composer keeps taking edits. This attempt holds the
+      // snapshot above: a draft the user changed mid-flight is a request for
+      // different text or different data, so cancel before the create is
+      // dispatched instead of discarding the edit. Their edited draft stays for
+      // the next Start. The same predicate goes to the core, so the outbox-load
+      // and safe-retry windows — where the composer is also still editable — are
+      // covered too.
+      if (promptChanged() || attachmentsChanged()) {
+        setIsCreating(false);
+        return;
+      }
+
+      try {
+        // The core owns the retry fingerprint and the safe-retry row: the upload
+        // wire is part of both, so a swapped attachment set is a fresh intent.
+        const outcome = await prepareAgentSession(
+          {
+            kind: 'new',
+            prompt,
+            repository: selectedRepository,
+            mode,
+            model,
+            variant,
+            profileId,
+            requestedEnvironment,
+            requireEnvironmentChoice,
+            envVars: manualEnvVars,
+            setupCommands,
+            autoCommit,
+            attachments: uploaded.wire,
+            organizationId,
+          },
+          {
+            getKey,
+            rotateKey,
+            getStoredOperationKey,
+            writeSafeRetry,
+            removeOutboxRow,
+            whenLoaded,
+            // The composer stays editable until the request is sent, so the core
+            // re-checks the draft — text and attachment chips — immediately
+            // before the mutate and abandons an unsent intent whose body
+            // changed.
+            shouldAbort: () => !isAuthCurrent(authEpoch) || promptChanged() || attachmentsChanged(),
+            // Cache invalidation is React Query's; the core owns when it runs.
+            invalidate: async () => {
+              if (!isAuthCurrent(authEpoch)) {
+                return;
+              }
+              await invalidateAgentSessionQueries(queryClient, trpc);
+            },
+          }
+        );
+
+        if (!isAuthCurrent(authEpoch)) {
+          return;
+        }
+
+        if (!outcome.ok) {
+          if (outcome.reason === 'aborted') {
+            // The draft — text or attachment chips — changed after the snapshot
+            // was taken and the request was never sent: stay silent and keep the
+            // edited draft for the next Start. Starting over is the user's own
+            // next action, not a failure.
+            return;
+          }
+          if (outcome.reason === 'outbox-unreadable') {
+            // The pending rows were not read as empty: refuse rather than mint a
+            // duplicate key. The user's retry re-reads the store.
+            toast.error(outcome.message);
+            return;
+          }
+          // One feedback channel: the form's inline error when it accepts the
+          // callback, the toast otherwise. Never both for the same rejection.
+          if (onCreateError) {
+            onCreateError({ retryable: outcome.retryable, message: outcome.message });
+          } else {
+            toast.error(outcome.message);
+          }
+          return;
+        }
+
+        // The cloud session already exists, so no post-success UI failure may
+        // report the create as failed or invite a duplicate retry.
+        try {
+          // Contained together so neither can skip the host signal below.
+          try {
+            captureEvent(SESSION_CREATED_EVENT, { surface: 'cloud-agent' });
+          } catch {
+            // Analytics is cosmetic; stay silent.
+          }
+          // Signal the host (e.g. clear the new-session draft) before navigating,
+          // so the draft is gone by the time the route unmounts and can never be
+          // flushed back by an unmount write.
+          try {
+            onCreated?.();
+          } catch {
+            // The session exists; a host callback failure must not skip navigation.
+          }
+          // The uploads now live on the server: drop the composer's local cache
+          // copies so owned temp files never outlive the session handoff.
+          attachments.reset();
+          if (todoId) {
+            void linkStartedTodoSession({
+              queryClient,
+              trpc,
+              todoId,
+              sessionId: outcome.sessionId,
+              ...(todoTitle ? { title: todoTitle } : {}),
+            });
+          }
+          notificationHaptic(Haptics.NotificationFeedbackType.Success);
+          // One atomic navigation: `replace` drops the new-session route as it
+          // pushes the session route, so back still lands on the session list.
+          // The previous form — `push` plus a `RESET` dispatched one frame later —
+          // mutated the stack while the native push transition was still running,
+          // which crashed Fabric on Android ("addViewAt: failed to insert view
+          // ... The specified child already has a parent").
+          replaceWithAgentSession(router, outcome.sessionId, organizationId);
+        } catch {
+          // Stay silent: no create-failure toast, no duplicate-create retry.
+        }
+      } finally {
+        setIsCreating(false);
+      }
+    },
+    [
+      selectedRepository,
+      model,
+      mode,
+      variant,
+      autoCommit,
+      organizationId,
+      profileId,
+      requestedEnvironment,
+      requireEnvironmentChoice,
+      manualEnvVars,
+      setupCommands,
+      todoId,
+      todoTitle,
+      queryClient,
+      trpc,
+      router,
+      attachments,
+      setIsCreating,
+      getKey,
+      rotateKey,
+      getStoredOperationKey,
+      writeSafeRetry,
+      removeOutboxRow,
+      whenLoaded,
+      onCreated,
+      onCreateError,
+    ]
+  );
 
   return { createSessionFromDraft, promptRef };
 }

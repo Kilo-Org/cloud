@@ -295,10 +295,13 @@ describe('usePendingAppAction', () => {
       answer.resolve(true);
       await Promise.resolve();
     });
-    expect(mocks.startAgent).toHaveBeenCalledExactlyOnceWith({
-      prompt: 'fix the build',
-      resolvedRepository: { platform: 'github', fullName: 'owner/recent', isPrivate: false },
-    });
+    expect(mocks.startAgent).toHaveBeenCalledExactlyOnceWith(
+      {
+        prompt: 'fix the build',
+        resolvedRepository: { platform: 'github', fullName: 'owner/recent', isPrivate: false },
+      },
+      expect.any(Number)
+    );
     renderer.unmount();
   });
 

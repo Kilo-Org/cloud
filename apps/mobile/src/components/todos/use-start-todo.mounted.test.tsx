@@ -146,6 +146,14 @@ describe('useStartTodo start now', () => {
     expect(mounted().isStarting(todo.id)).toBe(false);
   });
 
+  it('stays silent when the start is cancelled by an account transition', async () => {
+    state.startAgent.mockResolvedValue({ ok: false, code: 'start-cancelled', message: '' });
+    await start();
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(state.toastError).not.toHaveBeenCalled();
+    expect(mounted().isStarting(todo.id)).toBe(false);
+  });
+
   it('offers the plan step with the trial refusal to a role that can change the plan', async () => {
     state.orgs = [{ organizationId: 'organization-1', role: 'owner' }];
     rerender();

@@ -9,6 +9,8 @@
 import { type NewSessionRepository } from '@/components/agents/new-session-repository-state';
 
 import { i18n } from '@/i18n';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
 
 import {
@@ -24,6 +26,15 @@ import { preflightStartAgent } from './start-agent-preflight';
 type StartAgentInput = Omit<Extract<AppActionRequest, { action: 'StartAgent' }>, 'action'>;
 
 /**
+ * Whether an intent that captured `authEpoch` may still act on the current
+ * account. Kept local so this boot-time module does not import the create
+ * graph that `start-agent.ts` loads on demand.
+ */
+function isAuthCurrent(authEpoch: number): boolean {
+  return isCurrentAuthEpoch(authEpoch) && !isSignOutActive();
+}
+
+/**
  * The headless create, the native bridge, Sentry, and the confirmation surface
  * — loaded on demand rather than imported.
  *
@@ -37,7 +48,8 @@ type StartAgentInput = Omit<Extract<AppActionRequest, { action: 'StartAgent' }>,
 export type AppActionDispatcherDeps = {
   /** Resolves the repository value used by the session start path. */
   resolveRepository?: (
-    input: StartAgentInput
+    input: StartAgentInput,
+    authEpoch?: number
   ) => Promise<
     { ok: true; repository: NewSessionRepository } | { ok: false; result: AppActionResult }
   >;
@@ -47,22 +59,23 @@ export type AppActionDispatcherDeps = {
    */
   confirmStart: (input: StartAgentInput) => Promise<boolean>;
   startAgent: (
-    input: StartAgentInput & { resolvedRepository?: NewSessionRepository }
+    input: StartAgentInput & { resolvedRepository?: NewSessionRepository },
+    authEpoch?: number
   ) => Promise<AppActionResult>;
 };
 
 const defaultDeps: AppActionDispatcherDeps = {
-  resolveRepository: async input => {
+  resolveRepository: async (input, authEpoch) => {
     const { resolveStartAgentRepository } = await import('./start-agent');
-    return resolveStartAgentRepository(input);
+    return resolveStartAgentRepository(input, authEpoch);
   },
   confirmStart: async input => {
     const { confirmAppActionStart } = await import('./confirm-app-action-start');
     return confirmAppActionStart(input);
   },
-  startAgent: async input => {
+  startAgent: async (input, authEpoch) => {
     const { startAgent } = await import('./start-agent');
-    return startAgent(input);
+    return startAgent(input, authEpoch);
   },
 };
 
@@ -172,6 +185,13 @@ async function runStartAgent(
   request: Extract<AppActionRequest, { action: 'StartAgent' }>,
   deps: AppActionDispatcherDeps
 ): Promise<AppActionResult> {
+  // Capture the account epoch when the action starts: the repository lookup
+  // and the confirmation can both take time, and a transition in either window
+  // must not let the previous account's request start under the new one.
+  const authEpoch = currentAuthEpoch();
+  if (!isAuthCurrent(authEpoch)) {
+    return startCancelledResult();
+  }
   const input: StartAgentInput = {
     prompt: request.prompt,
     ...(request.repository === undefined ? {} : { repository: request.repository }),
@@ -181,7 +201,10 @@ async function runStartAgent(
   let resolvedRepository: NewSessionRepository | undefined = undefined;
   if (deps.resolveRepository !== undefined) {
     try {
-      const resolution = await deps.resolveRepository(input);
+      const resolution = await deps.resolveRepository(input, authEpoch);
+      if (!isAuthCurrent(authEpoch)) {
+        return startCancelledResult();
+      }
       if (!resolution.ok) {
         return resolution.result;
       }
@@ -193,6 +216,9 @@ async function runStartAgent(
       };
     } catch (error) {
       await captureAppActionError(error, 'resolve_start_agent_repository');
+      if (!isAuthCurrent(authEpoch)) {
+        return startCancelledResult();
+      }
       return {
         ok: false,
         action: 'StartAgent',
@@ -207,6 +233,9 @@ async function runStartAgent(
     confirmed = await deps.confirmStart(confirmedInput);
   } catch (error) {
     await captureAppActionError(error, 'confirm_start_agent');
+    if (!isAuthCurrent(authEpoch)) {
+      return startCancelledResult();
+    }
     return {
       ok: false,
       action: 'StartAgent',
@@ -215,16 +244,29 @@ async function runStartAgent(
       message: i18n.t('agentChat.session.serviceUnavailable'),
     };
   }
+  if (!isAuthCurrent(authEpoch)) {
+    return startCancelledResult();
+  }
   if (!confirmed) {
     return startCancelledResult();
   }
   try {
-    return await deps.startAgent({
-      ...input,
-      ...(resolvedRepository === undefined ? {} : { resolvedRepository }),
-    });
+    const result = await deps.startAgent(
+      {
+        ...input,
+        ...(resolvedRepository === undefined ? {} : { resolvedRepository }),
+      },
+      authEpoch
+    );
+    if (!isAuthCurrent(authEpoch)) {
+      return startCancelledResult();
+    }
+    return result;
   } catch (error) {
     await captureAppActionError(error, 'start_agent');
+    if (!isAuthCurrent(authEpoch)) {
+      return startCancelledResult();
+    }
     return {
       ok: false,
       action: 'StartAgent',

@@ -65,8 +65,12 @@ export type StartAgentRepositoryResolution =
 
 /** Resolve one action repository into the shape used by session creation. */
 export async function resolveStartAgentRepository(
-  input: Pick<StartAgentInput, 'prompt' | 'repository' | 'sessionId'>
+  input: Pick<StartAgentInput, 'prompt' | 'repository' | 'sessionId'>,
+  authEpoch = currentAuthEpoch()
 ): Promise<StartAgentRepositoryResolution> {
+  if (!isAuthCurrent(authEpoch)) {
+    return { ok: false, result: startCancelledResult() };
+  }
   const preflight = preflightStartAgent(input);
   if (!preflight.ok) {
     return { ok: false, result: preflight.result };
@@ -74,8 +78,18 @@ export async function resolveStartAgentRepository(
   try {
     // Keep secure storage and the native outbox out of the shared in-app import graph.
     const runtime = await import('@/lib/app-actions/start-agent-runtime');
-    return await resolveActionRepository(preflight.named, runtime);
+    if (!isAuthCurrent(authEpoch)) {
+      return { ok: false, result: startCancelledResult() };
+    }
+    const resolution = await resolveActionRepository(preflight.named, runtime);
+    if (!isAuthCurrent(authEpoch)) {
+      return { ok: false, result: startCancelledResult() };
+    }
+    return resolution;
   } catch {
+    if (!isAuthCurrent(authEpoch)) {
+      return { ok: false, result: startCancelledResult() };
+    }
     return { ok: false, result: retryableStartFailure() };
   }
 }
@@ -86,8 +100,10 @@ export async function resolveStartAgentRepository(
  * session through `prepareAgentSession`. Never throws; every failure is a
  * classified `AppActionResult`.
  */
-export async function startAgent(input: StartAgentInput): Promise<AppActionResult> {
-  const authEpoch = currentAuthEpoch();
+export async function startAgent(
+  input: StartAgentInput,
+  authEpoch = currentAuthEpoch()
+): Promise<AppActionResult> {
   if (!isAuthCurrent(authEpoch)) {
     return startCancelledResult();
   }

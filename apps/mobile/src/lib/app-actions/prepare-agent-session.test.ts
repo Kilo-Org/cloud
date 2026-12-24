@@ -228,6 +228,27 @@ describe('prepareAgentSession auth fence', () => {
     setSignOutActive(false);
   };
 
+  it('returns a classified failure without dispatching when the outbox load rejects', async () => {
+    stubAuthTransitionGuards();
+    const deps = createDeps();
+    const rejection = new Error('sqlcipher_unavailable');
+    deps.whenLoaded.mockRejectedValue(rejection);
+
+    const outcome = await prepareAgentSession(INTENT, deps);
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      reason: 'prepare-failed',
+      retryable: true,
+      trialRefusal: false,
+      error: rejection,
+    });
+    expect(deps.writeSafeRetry).not.toHaveBeenCalled();
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+    expect(deps.rotateKey).not.toHaveBeenCalled();
+    expect(deps.invalidate).not.toHaveBeenCalled();
+  });
+
   it('aborts without writing the outbox or dispatching when the auth epoch changes during the outbox load', async () => {
     stubAuthTransitionGuards();
     const deps = createDeps();

@@ -157,6 +157,25 @@ export type PrepareAgentSessionOutcome =
       error?: Error;
     };
 
+/** Classify one prepare rejection into the outcome its caller reports. */
+function prepareFailureOutcome(
+  error: unknown,
+  canManageBilling: boolean
+): Extract<PrepareAgentSessionOutcome, { ok: false }> {
+  const retryable = isCloudPrepareRetryableError(error);
+  return {
+    ok: false,
+    reason: 'prepare-failed',
+    retryable,
+    // The refusal's sentence follows the reader the caller resolved; the flag
+    // travels with it so the caller's toast can add the plan step the copy
+    // promises.
+    message: cloudPrepareFailureMessage(error, canManageBilling),
+    trialRefusal: isTrialExpiredRefusal(error),
+    ...(error instanceof Error ? { error } : {}),
+  };
+}
+
 /**
  * Prepare one session: reuse or mint the intent's `operationKey`, persist the
  * safe-retry row before the mutate, and settle the key and the row on the
@@ -189,11 +208,13 @@ export async function prepareAgentSession(
   } catch (error) {
     // An auth transition that landed while the read was pending owns the
     // outcome: the stale rejection aborts silently instead of surfacing as a
-    // failure on the account that is now signed in.
+    // failure on the account that is now signed in. Every other rejection is
+    // classified and returned like any other prepare failure: this core never
+    // throws.
     if (!isAuthCurrent(authEpoch)) {
       return aborted();
     }
-    throw error;
+    return prepareFailureOutcome(error, deps.canManageBilling ?? false);
   }
   if (!isAuthCurrent(authEpoch)) {
     return aborted();
@@ -307,13 +328,9 @@ export async function prepareAgentSession(
     if (!isAuthCurrent(authEpoch)) {
       return aborted();
     }
-    const retryable = isCloudPrepareRetryableError(error);
-    // The refusal's sentence follows the reader the caller resolved; the flag
-    // travels with it so the caller's toast can add the plan step the copy
-    // promises.
-    const message = cloudPrepareFailureMessage(error, deps.canManageBilling ?? false);
+    const outcome = prepareFailureOutcome(error, deps.canManageBilling ?? false);
     // A typed terminal rejection ends the intent; a retryable one keeps the key.
-    if (!retryable) {
+    if (!outcome.retryable) {
       // The handler must never reject: a cleanup failure here cannot change
       // the classified create failure it is reporting.
       try {
@@ -326,13 +343,6 @@ export async function prepareAgentSession(
     if (!isAuthCurrent(authEpoch)) {
       return aborted();
     }
-    return {
-      ok: false,
-      reason: 'prepare-failed',
-      retryable,
-      message,
-      trialRefusal: isTrialExpiredRefusal(error),
-      ...(error instanceof Error ? { error } : {}),
-    };
+    return outcome;
   }
 }

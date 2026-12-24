@@ -111,6 +111,12 @@ export function useStartTodo(): StartTodoControls {
           canManageBilling,
         });
         if (!result.ok) {
+          // An account transition owns a cancelled start: stay silent like the
+          // parked-action consumer, with no error toast for work the person did
+          // not finish under their current account.
+          if (result.code === 'start-cancelled') {
+            return;
+          }
           // The toast owns the refusal copy and nothing renders a phase on the
           // row, so the admission is released below rather than settled as a
           // failure: a settled entry would stay in the store for the life of

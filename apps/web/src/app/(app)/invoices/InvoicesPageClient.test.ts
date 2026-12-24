@@ -4,6 +4,7 @@ import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { UnifiedInvoice } from '@/types/billing';
+import type * as StripeClient from '@kilocode/web-shared/lib/stripe-client';
 import type {
   InvoicesErrorState as InvoicesErrorStateComponent,
   InvoicesPageClient as InvoicesPageClientComponent,
@@ -86,9 +87,13 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuthOrRedirect: (url: string) => mockGetUserFromAuthOrRedirect(url),
 }));
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  getStripeClient: () => mockGetStripeClient(),
-}));
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const actual = jest.requireActual<typeof StripeClient>('@kilocode/web-shared/lib/stripe-client');
+  return {
+    ...actual,
+    getStripeClient: () => mockGetStripeClient(),
+  };
+});
 
 jest.mock('@/lib/stripe', () => ({
   getStripeInvoices: (customerId: string) => mockGetStripeInvoices(customerId),
@@ -418,13 +423,13 @@ describe('InvoicesPage', () => {
 
   it('renders a guided empty state when the Stripe customer no longer exists', async () => {
     mockRetrieveCustomer.mockRejectedValue(
-      Object.assign(new Error('No such customer: cus_123'), {
+      Object.assign(new Error('Customer cus_123 does not exist'), {
         type: 'StripeInvalidRequestError',
         code: 'resource_missing',
       })
     );
     mockGetStripeInvoices.mockRejectedValue(
-      Object.assign(new Error('No such customer: cus_123'), {
+      Object.assign(new Error('Customer cus_123 does not exist'), {
         type: 'StripeInvalidRequestError',
         code: 'resource_missing',
       })

@@ -9,9 +9,20 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 export const BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = 'BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID';
 export const BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY = 'BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY';
 
+const BYTEPLUS_MANAGEMENT_CREDENTIAL_NAMES = [
+  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID,
+  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY,
+] as const;
+
+function normalizeBytePlusCredential(value: string | undefined | null): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 export function hasBytePlusManagementCredentials(): boolean {
-  return [BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID, BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY].every(
-    name => serverSecretFromSts(name) || getEnvVariable(name).trim() !== ''
+  return BYTEPLUS_MANAGEMENT_CREDENTIAL_NAMES.every(
+    name =>
+      serverSecretFromSts(name) || normalizeBytePlusCredential(getEnvVariable(name)) !== undefined
   );
 }
 
@@ -19,11 +30,12 @@ async function readBytePlusManagementCredentials(): Promise<{
   accessKeyId: string;
   secretAccessKey: string;
 }> {
-  const [accessKeyId, secretAccessKey] = await readServerSecrets([
-    BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID,
-    BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY,
-  ]);
-  if (!accessKeyId?.trim() || !secretAccessKey?.trim()) {
+  const [rawAccessKeyId, rawSecretAccessKey] = await readServerSecrets(
+    BYTEPLUS_MANAGEMENT_CREDENTIAL_NAMES
+  );
+  const accessKeyId = normalizeBytePlusCredential(rawAccessKeyId);
+  const secretAccessKey = normalizeBytePlusCredential(rawSecretAccessKey);
+  if (!accessKeyId || !secretAccessKey) {
     throw new BytePlusControlPlaneError('configuration');
   }
   return { accessKeyId, secretAccessKey };

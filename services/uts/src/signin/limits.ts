@@ -62,6 +62,11 @@ const ALLOWANCES = {
   // Refused token exchanges only: a successful exchange or an in-flight device poll never
   // spends one. 120 a minute per writer bounds unauthenticated grant-probing load.
   token_exchange: 120,
+  // Refused confidential-client assertions of /revoke only: an authenticated call releases its
+  // slot, so the web app's own revocations never spend one.
+  client_assertion: 120,
+  // Refused /userinfo calls only: a call that serves claims releases its slot.
+  userinfo: 120,
   // Secret-CRUD confirmation page reads and starts, per writer: 60 a minute, apart from the
   // session passkey verify window the finish shares with generic step-up verifications.
   secret_crud_confirm: 60,
@@ -96,6 +101,8 @@ export type AnonymousWrite =
   | 'secret_crud_lookup'
   | 'signup_card_read'
   | 'token_exchange'
+  | 'client_assertion'
+  | 'userinfo'
   | 'secret_crud_confirm'
   | 'passkey_step_up_page';
 
@@ -124,6 +131,8 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   secret_crud_lookup: 'secret_crud_lookup',
   signup_card_read: 'signup_card_read',
   token_exchange: 'token_exchange',
+  client_assertion: 'client_assertion',
+  userinfo: 'userinfo',
   secret_crud_confirm: 'secret_crud_confirm',
   passkey_step_up_page: 'passkey_step_up_page',
 };
@@ -140,44 +149,48 @@ function anonymousWriteWindowKey(address: string | null, action: AnonymousWrite)
 }
 
 /** One writer's reserved slot, bound to the exact window object it was charged to. */
-export type TokenExchangeRefusalReservation = {
+export type RefusalReservation = {
   key: string;
   window: Window;
   released: boolean;
 };
 
-export type TokenExchangeReservation =
-  | { allowed: true; reservation: TokenExchangeRefusalReservation }
+export type RefusalAdmission =
+  | { allowed: true; reservation: RefusalReservation }
   | { allowed: false; retryAfterSeconds: number };
 
+/** The actions whose window counts refusals alone: each reserves at entry and releases otherwise. */
+type RefusalAction = 'token_exchange' | 'client_assertion' | 'userinfo';
+
 /**
- * Reserves one slot of this writer's token-exchange refusal window at request entry, before any
- * awaited grant work: an allowed reservation holding the exact window it charged, else the
+ * Reserves one slot of this writer's refusal window for `action` at request entry, before any
+ * awaited work: an allowed reservation holding the exact window it charged, else the
  * seconds until its window ends. The reservation is synchronous, so concurrent requests from
  * one writer cannot all pass a read-only pre-check before any refusal is charged: the 121st
  * concurrent entry is refused here. A null address takes the shared `unknown` bucket, exactly
- * like every other anonymous limit. A successful exchange (or any outcome that is not a
- * refusal) releases its reservation with `releaseTokenExchangeRefusal`; a refusal keeps it.
+ * like every other anonymous limit. A success (or any outcome that is not a refusal) releases
+ * its reservation with `releaseRefusal`; a refusal keeps it.
  */
-export function reserveTokenExchangeRefusal(
+export function reserveRefusal(
   address: string | null,
+  action: RefusalAction,
   now = Date.now()
-): TokenExchangeReservation {
-  const retryAfter = anonymousWriteRetryAfter(address, 'token_exchange', now);
+): RefusalAdmission {
+  const retryAfter = anonymousWriteRetryAfter(address, action, now);
   if (retryAfter !== null) return { allowed: false, retryAfterSeconds: retryAfter };
-  const key = anonymousWriteWindowKey(address, 'token_exchange');
+  const key = anonymousWriteWindowKey(address, action);
   const window = windows.get(key);
   // The synchronous charge above just created or incremented this window, so it stands.
-  if (window === undefined) throw new Error('token-exchange window missing after reservation');
+  if (window === undefined) throw new Error('refusal window missing after reservation');
   return { allowed: true, reservation: { key, window, released: false } };
 }
 
 /**
- * Releases one entry reservation a successful (or non-refusal) exchange took, unspending it.
+ * Releases one entry reservation a successful (or non-refusal) request took, unspending it.
  * Only the reservation's own window is decremented: a release that lands after that window
  * rolled over must not uncharge the writer's current window, and a second release is a no-op.
  */
-export function releaseTokenExchangeRefusal(reservation: TokenExchangeRefusalReservation): void {
+export function releaseRefusal(reservation: RefusalReservation): void {
   if (reservation.released) return;
   reservation.released = true;
   if (windows.get(reservation.key) !== reservation.window) return;

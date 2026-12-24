@@ -26,6 +26,12 @@ const mockUseQuery = jest.fn((options: QueryOptions): QueryResult => {
 const mockUseOrganizationWithMembers = jest.fn((..._args: unknown[]) => ({
   data: { plan: 'enterprise' },
 }));
+const mockImmediateFilters = { fuzzySearch: 'live search', actorEmail: 'live@example.com' };
+const mockDebouncedFilters = {
+  fuzzySearch: 'committed search',
+  actorEmail: 'committed@example.com',
+};
+let mockAuditLogsTableProps: Record<string, unknown> | undefined;
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -53,7 +59,10 @@ jest.mock('@/components/organizations/OrganizationPageHeader', () => ({
   OrganizationPageHeader: () => null,
 }));
 jest.mock('@/components/organizations/audit-logs/AuditLogsTable', () => ({
-  AuditLogsTable: () => null,
+  AuditLogsTable: (props: Record<string, unknown>) => {
+    mockAuditLogsTableProps = props;
+    return null;
+  },
 }));
 jest.mock('@/components/organizations/audit-logs/AuditLogsPagination', () => ({
   AuditLogsPagination: () => null,
@@ -67,7 +76,8 @@ jest.mock('@/components/organizations/audit-logs/AuditLogsPagination', () => ({
 }));
 jest.mock('@/components/organizations/audit-logs/useAuditLogsFilters', () => ({
   useAuditLogsFilters: () => ({
-    filters: {},
+    filters: mockImmediateFilters,
+    debouncedFilters: mockDebouncedFilters,
     setFilter: jest.fn(),
     clearFilters: jest.fn(),
   }),
@@ -93,6 +103,7 @@ describe('AuditLogsPage', () => {
     mockAuditLogsSummaryQueryOptions.mockClear();
     mockUseQuery.mockClear();
     mockUseOrganizationWithMembers.mockClear();
+    mockAuditLogsTableProps = undefined;
   });
 
   it.each(['teams', 'enterprise'] as const)(
@@ -171,6 +182,27 @@ describe('AuditLogsPage', () => {
     );
     expect(enabledByKey.get('auditLogs.list')).toBe(true);
     expect(enabledByKey.get('auditLogs.getSummary')).toBe(true);
+  });
+
+  it('passes debounced filters to list query and immediate filters to table', async () => {
+    const { AuditLogsPage } = await loadComponents();
+
+    renderToStaticMarkup(
+      React.createElement(AuditLogsPage, {
+        organizationId: 'org-1',
+        role: 'owner',
+        organizationPlan: 'enterprise',
+      })
+    );
+
+    expect(mockAuditLogsListQueryOptions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        fuzzySearch: 'committed search',
+        actorEmail: 'committed@example.com',
+      })
+    );
+    expect(mockAuditLogsTableProps?.filters).toEqual(mockImmediateFilters);
   });
 
   it('keeps queries disabled for enterprise non-owners', async () => {

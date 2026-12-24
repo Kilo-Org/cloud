@@ -16,6 +16,7 @@ import {
 import { and, eq, exists, gt, lt, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
+  browserHandleEndedSql,
   browserSessionIdleInterval,
   browserSessionTouchInterval,
   byteaParameter,
@@ -286,11 +287,14 @@ export async function prepareBrowserToken(
   const { live, mintTime, needsTouch, freshPasskey, fenceVersion, handleAuthTime, handleAmr } =
     screened;
   // Read-only equivalent of the mint's projected authority fence: a prepared hold or a newer
-  // subject operation still refuses the preflight before any signer RPC.
-  const { rows } = await tx.execute<{ fenced: boolean }>(sql`
-    SELECT (${authorityFenceSql(live.accountId, fenceVersion)}) AS fenced
+  // subject operation still refuses the preflight before any signer RPC, and so does a session
+  // or account a revocation ended between the snapshot and the subject lock.
+  const { rows } = await tx.execute<{ fenced: boolean; ended: boolean }>(sql`
+    SELECT (${authorityFenceSql(live.accountId, fenceVersion)}) AS fenced,
+      ${browserHandleEndedSql(live.id, input.handleHash)} AS ended
   `);
   if (rows[0]?.fenced === true) orgAuthorityUnavailable();
+  if (rows[0]?.ended === true) return { outcome: 'invalid_session' };
   const effectivePersonal =
     personal === noPersonalGrantSso && sessionSso !== undefined
       ? { ...personal, sessionSso }
@@ -385,7 +389,11 @@ export async function mintBrowserToken(
     // of last_seen_at/idle_expires_at. SKIP LOCKED lets followers skip the touch instead of
     // queuing behind the winner.
     const [claimed] = await tx
-      .select({ id: session.id, fenced: authorityFenceSql(live.accountId, fenceVersion) })
+      .select({
+        id: session.id,
+        fenced: authorityFenceSql(live.accountId, fenceVersion),
+        ended: browserHandleEndedSql(live.id, input.handleHash),
+      })
       .from(session)
       .where(
         and(
@@ -397,6 +405,7 @@ export async function mintBrowserToken(
       )
       .for('no key update', { skipLocked: true });
     if (claimed?.fenced) orgAuthorityUnavailable();
+    if (claimed?.ended) return { outcome: 'invalid_session' };
     touch = claimed !== undefined;
   }
   if (!touch) {
@@ -409,6 +418,7 @@ export async function mintBrowserToken(
         id: session.id,
         deadline,
         fenced: authorityFenceSql(live.accountId, fenceVersion),
+        ended: browserHandleEndedSql(live.id, input.handleHash),
       })
       .from(session)
       .where(
@@ -417,6 +427,7 @@ export async function mintBrowserToken(
       .for('share');
     if (!current) return { outcome: 'invalid_session' };
     if (current.fenced) orgAuthorityUnavailable();
+    if (current.ended) return { outcome: 'invalid_session' };
     sessionDeadline = new Date(current.deadline);
   }
   const effectivePersonal =

@@ -98,6 +98,7 @@ type ChatHeaderProps = {
   /** Whether the source session is a Cloud Agent session that can be forked. */
   canForkToCloud?: boolean;
   stack?: ChatStackInfo | null;
+  onStackMenuOpenChange?: (open: boolean) => void;
   onSendStackInstruction?: (instruction: string) => Promise<boolean | void> | boolean | void;
   onStackOperationCompleted?: () => void;
 };
@@ -133,6 +134,7 @@ export function ChatHeader({
   canForkToCloud = false,
   sandboxScopeId,
   stack = null,
+  onStackMenuOpenChange,
   onSendStackInstruction,
   onStackOperationCompleted,
 }: ChatHeaderProps) {
@@ -268,7 +270,13 @@ export function ChatHeader({
         {(onToggleChanges || onToggleArtifacts || sandboxStatusEligible) && (
           <span aria-hidden="true" className="bg-border mx-0.5 h-4 w-px shrink-0" />
         )}
-        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+        <DropdownMenu
+          open={menuOpen}
+          onOpenChange={open => {
+            setMenuOpen(open);
+            onStackMenuOpenChange?.(open);
+          }}
+        >
           <DropdownMenuTrigger asChild>
             <Button
               ref={moreOptionsTriggerRef}

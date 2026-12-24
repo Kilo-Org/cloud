@@ -26,9 +26,14 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import { useTRPC } from '@/lib/trpc/utils';
-
-const MAX_OPT_IN_DURATION_DAYS = 30;
-const MAX_OPT_IN_DURATION_MS = MAX_OPT_IN_DURATION_DAYS * 24 * 60 * 60 * 1000;
+import {
+  exceedsRequestLoggingOptInLimit,
+  getOptInExpiryError,
+  isOptInExpired,
+  isStartBeforeExpiry,
+  MAX_REQUEST_LOGGING_OPT_IN_DURATION_DAYS,
+  MAX_REQUEST_LOGGING_OPT_INS,
+} from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins.shared';
 
 export default function RequestLoggingOptInsContent() {
   const trpc = useTRPC();
@@ -49,31 +54,13 @@ export default function RequestLoggingOptInsContent() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const now = useNowTicker(10_000);
   const optInCount = optIns?.length ?? 0;
-  const isOverCapacity = optInCount > 10;
-  const activeOptInCount =
-    optIns?.filter(entry => !entry.expires_at || new Date(entry.expires_at).getTime() > now)
-      .length ?? 0;
-  const isAtLimit = activeOptInCount >= 10;
-  const startsAtTime = startsAt === '' ? null : Date.parse(startsAt);
-  const expiresAtTime = expiresAt === '' ? null : Date.parse(expiresAt);
-  const expiryError =
-    expiresAt === ''
-      ? 'Choose an end date.'
-      : expiresAtTime === null || Number.isNaN(expiresAtTime)
-        ? 'Enter a valid end date.'
-        : expiresAtTime <= now
-          ? 'End date must be in the future.'
-          : expiresAtTime > now + MAX_OPT_IN_DURATION_MS
-            ? `End date must be within ${MAX_OPT_IN_DURATION_DAYS} days.`
-            : null;
+  const isOverCapacity = exceedsRequestLoggingOptInLimit(optIns ?? []);
+  const activeOptInCount = optIns?.filter(entry => !isOptInExpired(entry, now)).length ?? 0;
+  const isAtLimit = activeOptInCount >= MAX_REQUEST_LOGGING_OPT_INS;
+  const expiryError = getOptInExpiryError(expiresAt, now);
   const isExpiryInvalid = expiryError !== null;
   const showExpiryError = expiryTouched && isExpiryInvalid;
-  const isStartAfterEnd =
-    startsAtTime !== null &&
-    expiresAtTime !== null &&
-    !Number.isNaN(startsAtTime) &&
-    !Number.isNaN(expiresAtTime) &&
-    startsAtTime >= expiresAtTime;
+  const isStartAfterEnd = !isStartBeforeExpiry(startsAt, expiresAt);
 
   const invalidateList = () => queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
   const createMutation = useMutation(
@@ -279,7 +266,7 @@ export default function RequestLoggingOptInsContent() {
               >
                 {showExpiryError
                   ? expiryError
-                  : `Logs stop automatically. Maximum ${MAX_OPT_IN_DURATION_DAYS} days.`}
+                  : `Logs stop automatically. Maximum ${MAX_REQUEST_LOGGING_OPT_IN_DURATION_DAYS} days.`}
               </p>
             </div>
             <Button
@@ -301,7 +288,7 @@ export default function RequestLoggingOptInsContent() {
           <p id="opt-in-limit" className="text-muted-foreground mt-4 text-sm" role="status">
             {isLoading
               ? 'Loading opt-ins…'
-              : `${activeOptInCount} of 10 active or scheduled opt-ins.`}{' '}
+              : `${activeOptInCount} of ${MAX_REQUEST_LOGGING_OPT_INS} active or scheduled opt-ins.`}{' '}
             {isAtLimit
               ? 'Delete an active or scheduled opt-in, or wait for one to expire, to enable logging.'
               : 'Scheduled opt-ins count toward this limit; expired opt-ins do not.'}
@@ -309,7 +296,7 @@ export default function RequestLoggingOptInsContent() {
           {isOverCapacity && (
             <p className="text-destructive mt-2 text-sm" role="status">
               Request logging is disabled while {optInCount} opt-ins are stored. Delete opt-ins
-              until 10 or fewer remain.
+              until {MAX_REQUEST_LOGGING_OPT_INS} or fewer remain.
             </p>
           )}
         </CardContent>

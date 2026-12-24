@@ -53,6 +53,8 @@ describe('buildUpstreamBody', () => {
     ['string tool_choice', { tool_choice: 'auto' }],
     ['null tool_choice', { tool_choice: null }],
     ['object tool_choice', { tool_choice: { type: 'function' } }],
+    ['object web_search_options', { web_search_options: { search_context_size: 'high' } }],
+    ['null web_search_options', { web_search_options: null }],
   ])('strips unsupported upstream fields (%s)', (_, strippedFields) => {
     const body = TranscriptionRequestSchema.parse({
       model: 'openai/gpt-4o-mini-transcribe',

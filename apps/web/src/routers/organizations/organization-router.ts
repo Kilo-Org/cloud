@@ -1,6 +1,9 @@
 import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { organizationAwsComputeRouter } from '@/routers/aws-compute-router';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganizationBilling,
+  invitableOrganizationRoles,
+} from '@kilocode/app-shared/organizations';
 import {
   organization_memberships,
   organization_seats_purchases,
@@ -489,8 +492,16 @@ export const organizationsRouter = createTRPCRouter({
         childMembershipsByUserId.set(row.userId, existing);
       }
 
+      // The link of an invitation joins its holder with the invited role, so a caller sees only the
+      // links they could have created themselves.
+      const invitableRoles = invitableOrganizationRoles(callerRole);
       const membersWithChildOrganizations = members.map(member => {
-        if (member.status !== 'active') return member;
+        if (member.status !== 'active') {
+          if (invitableRoles.includes(member.role)) return member;
+          const { inviteToken: _inviteToken, inviteUrl: _inviteUrl, ...withoutLink } = member;
+          const invitedMember: typeof member = withoutLink;
+          return invitedMember;
+        }
         return {
           ...member,
           childOrganizationMemberships: (childMembershipsByUserId.get(member.id) ?? []).sort(

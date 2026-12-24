@@ -8,7 +8,14 @@ import {
   resolveOrganizationDefaultModelDecision,
   resolveOrganizationMemberModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
-import { providerOptionsNotSupportedResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
+  providerOptionsNotSupportedResponse,
+  requestTooLargeResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
+  INFERENCE_BODY_LIMIT,
+  readRequestJson,
+} from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
 import {
   inferenceProvidersNotAllowedResponse,
   inferenceRegionRefusedResponse,
@@ -189,12 +196,13 @@ export async function handleSystemOneRequest(request: NextRequest) {
   if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
   const { user, organizationId } = caller;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return errorResponse('Invalid JSON body', 'invalid_request', 400);
+  const requestBodyRead = await readRequestJson(request, INFERENCE_BODY_LIMIT);
+  if (!requestBodyRead.ok) {
+    return requestBodyRead.reason === 'too_large'
+      ? requestTooLargeResponse()
+      : errorResponse('Invalid JSON body', 'invalid_request', 400);
   }
+  const body = requestBodyRead.value;
   // As on chat, refused instead of silently stripped by the schema.
   if (isRecord(body) && body.providerOptions !== undefined) {
     return providerOptionsNotSupportedResponse();
@@ -316,7 +324,8 @@ export async function handleSystemOneRequest(request: NextRequest) {
 
   const dataCollectionRejected = await dataCollectionPolicyRejection(
     resolvedModel,
-    requestedPolicy
+    requestedPolicy,
+    route.provider.type
   );
   if (dataCollectionRejected) return dataCollectionRejected;
   const providerPolicy = await withOpenRouterTrainingPolicy(
@@ -609,7 +618,10 @@ export async function handleSystemOneRequest(request: NextRequest) {
       userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
       responseIds,
     });
-    return readableError ?? (await forwardErrorResponse(response, responseIds));
+    if (!readableError) return await forwardErrorResponse(response, responseIds);
+    // The replacement can come from a bounded prefix, so release the rest of the upstream body.
+    void response.body?.cancel().catch(() => undefined);
+    return readableError;
   }
 
   let responseBody: unknown;

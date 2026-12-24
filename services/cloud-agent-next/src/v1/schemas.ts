@@ -12,6 +12,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
 import {
+  controlPlaneAnswersSchema,
   SANDBOX_COMMAND_LIMITS,
   SANDBOX_FILE_MODE_MAX,
   sandboxCommandFields,
@@ -264,10 +265,7 @@ export const sendMessageSchema = userTurnSchema.describe('Queue one user turn on
 
 export const replyInteractionSchema = z
   .strictObject({
-    answers: z
-      .array(z.array(z.string().max(10_000)))
-      .min(1)
-      .max(50),
+    answers: controlPlaneAnswersSchema.min(1),
   })
   .describe('Answer one pending question');
 

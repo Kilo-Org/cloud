@@ -5,7 +5,31 @@ import {
   bouncerDecideTier,
   bouncerRejectionResponse,
   payerSharingIp,
+  rawClientIp,
 } from '@kilocode/web-shared/lib/bouncer/inference';
+
+describe('rawClientIp', () => {
+  const onVercel = { VERCEL: '1' };
+
+  it('ignores a client-supplied x-forwarded-for on Vercel', () => {
+    const spoofed = new Headers({ 'x-forwarded-for': '198.51.100.1' });
+    expect(rawClientIp({ headers: spoofed }, onVercel)).toBeUndefined();
+    spoofed.set('x-vercel-forwarded-for', '203.0.113.7, 10.0.0.1');
+    expect(rawClientIp({ headers: spoofed }, onVercel)).toBe('203.0.113.7');
+  });
+
+  it('uses the first x-forwarded-for hop off the platform', () => {
+    const headers = new Headers({ 'x-forwarded-for': ' 203.0.113.7, 10.0.0.1' });
+    expect(rawClientIp({ headers }, {})).toBe('203.0.113.7');
+  });
+
+  it('ignores a client-supplied x-vercel-forwarded-for off the platform', () => {
+    const spoofed = new Headers({ 'x-vercel-forwarded-for': '198.51.100.1' });
+    expect(rawClientIp({ headers: spoofed }, {})).toBeUndefined();
+    spoofed.set('x-forwarded-for', '203.0.113.7');
+    expect(rawClientIp({ headers: spoofed }, {})).toBe('203.0.113.7');
+  });
+});
 
 describe('bareIpLiteral', () => {
   it('keeps a bare IPv4 or IPv6 literal', () => {
@@ -79,6 +103,10 @@ describe('bouncerRejectionResponse', () => {
     expect(response.headers.get('retry-after')).toBe('2');
     expect(response.headers.get('retry-after-ms')).toBe('1001');
     expect((await response.json()).error_type).toBe('rate_limit_exceeded');
+  });
+
+  it('rejects an enforced verdict whose code is unknown to this build', () => {
+    expect(bouncerRejectionResponse({ ...allow, enforced: true }, 'r')?.status).toBe(429);
   });
 
   it('maps an enforced restriction to a 403 without returning flags', async () => {

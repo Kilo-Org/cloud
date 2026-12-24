@@ -246,9 +246,19 @@ describe('decide', () => {
   });
 
   it.each([
-    ['the pre-enforcement verdict', { decision: 'allow', reasons: [], enforced: false }],
     ['an unknown code', { enforced: true, code: 'banned', spendWatch: false, flags: [] }],
-    ['a missing spendWatch', { enforced: false, flags: [] }],
+    ['a malformed flag', { enforced: true, spendWatch: false, flags: [{ name: 7 }] }],
+    ['malformed metadata', { enforced: true, code: 7, retryAfterMs: 'soon', spendWatch: 'no' }],
+  ])('keeps an enforced verdict with %s', async (_name, body) => {
+    mockFetch.mockResolvedValue(Response.json(body));
+    await expect(
+      decide({ requestId: 'r', tier: 'paid', accountId: 'user:u' }, { timeoutMs: 50 })
+    ).resolves.toEqual({ enforced: true, spendWatch: false, flags: [] });
+  });
+
+  it.each([
+    ['a missing enforced field', { code: 'restricted', spendWatch: false, flags: [] }],
+    ['a non-boolean enforced field', { enforced: 'yes', spendWatch: false, flags: [] }],
     ['a non-object body', 'allow'],
   ])('fails open on %s', async (_name, body) => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);

@@ -827,21 +827,22 @@ const continueHostedWorkspaceHandler = protectedProcedure
       if (existing.status !== 'admitted' && existing.status !== 'reconcile_pending') {
         throw continuationError('session_creation_failed', false);
       }
-    } else {
-      // Balance is deferred from the middleware to here, after source
-      // authorization. The payer is the single derived organization, or the
-      // personal balance when every source is personal.
-      const balance = await validateBalanceOnly(
-        ctx.authToken,
-        organizationId ?? undefined,
-        ctx.env,
-        ctx.executionCtx
-      );
-      if (!balance.success) {
-        throw balance.status === 402
-          ? continuationError('insufficient_balance', false)
-          : continuationError('balance_unavailable', true);
-      }
+    }
+
+    // Balance is deferred from the middleware to here, after source
+    // authorization. The payer is the single derived organization, or the
+    // personal balance when every source is personal. A retry of an unfinished
+    // operation still creates sessions, so it needs a balance too.
+    const balance = await validateBalanceOnly(
+      ctx.authToken,
+      organizationId ?? undefined,
+      ctx.env,
+      ctx.executionCtx
+    );
+    if (!balance.success) {
+      throw balance.status === 402
+        ? continuationError('insufficient_balance', false)
+        : continuationError('balance_unavailable', true);
     }
 
     const plan = await resolveContinuationPlan({ ctx, input, organizationId, sources });

@@ -295,17 +295,83 @@ export { normalizeInferenceProviderIds } from '@kilocode/app-shared/organization
 
 export function openRouterToVercelInferenceProviderId(providerId: string): string {
   const normalizedProviderId = normalizeInferenceProviderId(providerId);
+  // Vercel lists Vertex Anthropic under `vertexAnthropic`, but routes it as `vertex`.
+  if (normalizedProviderId === 'vertexanthropic') {
+    return VercelUserByokInferenceProviderIdSchema.enum.vertex;
+  }
   return vercelInferenceProviderIdByOpenRouterId.get(normalizedProviderId) ?? normalizedProviderId;
+}
+
+export type ProviderPreferencesInput = {
+  readonly only?: readonly string[];
+  readonly ignore?: readonly string[];
+};
+
+export type CompiledProviderPreferences = {
+  /** Canonical ids in a non-empty `only` list, or undefined when `only` does not restrict. */
+  readonly only: ReadonlySet<string> | undefined;
+  /** Canonical whole-provider ids from non-endpoint `ignore` entries. */
+  readonly ignored: ReadonlySet<string>;
+  ignores: (providerId: string) => boolean;
+  allows: (providerId: string) => boolean;
+};
+
+/**
+ * One canonical provider id used for all preference matching: trimmed, model-shaped entries cut at
+ * `/`, lowercased, and mapped to the Vercel spelling so OpenRouter and Vercel ids compare
+ * symmetrically. Both routing aliases of Vertex Anthropic name the same provider.
+ */
+export function canonicalInferenceProviderId(providerId: string): string {
+  return openRouterToVercelInferenceProviderId(providerId);
+}
+
+/**
+ * Compiles the caller's `only`/`ignore` provider preferences into one matcher. An absent or empty
+ * `only` list imposes no restriction; a non-empty list is an allowlist. `ignore` wins over `only`,
+ * and an `ignore` entry containing `/` is endpoint-scoped so it leaves the provider eligible.
+ */
+export function compileProviderPreferences(
+  provider: ProviderPreferencesInput | undefined
+): CompiledProviderPreferences {
+  const only = provider?.only?.length
+    ? new Set(provider.only.map(canonicalInferenceProviderId))
+    : undefined;
+  const ignored = new Set<string>();
+  for (const providerId of provider?.ignore ?? []) {
+    if (providerId.includes('/')) continue;
+    ignored.add(canonicalInferenceProviderId(providerId));
+  }
+  return {
+    only,
+    ignored,
+    ignores: providerId => ignored.has(canonicalInferenceProviderId(providerId)),
+    allows: providerId => {
+      const canonicalProviderId = canonicalInferenceProviderId(providerId);
+      return (
+        !ignored.has(canonicalProviderId) && (only === undefined || only.has(canonicalProviderId))
+      );
+    },
+  };
+}
+
+/** Filters provider ids in input order, preserving each declared string. */
+export function filterAllowedInferenceProviders<T extends string>(
+  providerIds: readonly T[],
+  ...providerPreferences: ReadonlyArray<ProviderPreferencesInput | undefined>
+): T[] {
+  const matchers = providerPreferences.map(preference => compileProviderPreferences(preference));
+  return providerIds.filter(providerId => matchers.every(matcher => matcher.allows(providerId)));
 }
 
 /**
  * The Vercel providers the request's own `provider.ignore` names. Kilo's provider preferences are
- * added to the request later and never apply to the caller's keys.
+ * added to the request later and never apply to the caller's keys. Endpoint-scoped entries leave
+ * the whole provider eligible.
  */
 export function getRequestIgnoredVercelProviderIds(
   provider: { ignore?: string[] } | undefined
 ): ReadonlySet<string> {
-  return new Set((provider?.ignore ?? []).map(openRouterToVercelInferenceProviderId));
+  return compileProviderPreferences({ ignore: provider?.ignore }).ignored;
 }
 
 const providerPolicyVercelProviderIds: ReadonlySet<string> = new Set(

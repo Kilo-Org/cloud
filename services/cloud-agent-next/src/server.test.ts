@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FixedLengthStreamStub } from '../test/stubs/fixed-length-stream.js';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import type { Env } from './types.js';
@@ -171,7 +172,9 @@ const {
   default: worker,
   REPORT_RETENTION_CRON,
   OUTCOME_AGGREGATE_CRON,
+  TRPC_MAX_BODY_BYTES,
 } = await import('./server.js');
+const { authMiddleware } = await import('./middleware/auth.js');
 
 const secret = 'test-secret';
 
@@ -2429,7 +2432,66 @@ describe('server runtime credential proxy', () => {
   });
 });
 
+describe('server /trpc body limit', () => {
+  function streamed(bytes: number): ReadableStream<Uint8Array> {
+    const chunk = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    return new ReadableStream({
+      pull(controller) {
+        if (sent >= bytes) return controller.close();
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    });
+  }
+
+  it.each([
+    ['declared', { 'Content-Length': String(TRPC_MAX_BODY_BYTES + 1) }, 1],
+    ['streamed', {}, TRPC_MAX_BODY_BYTES + 1],
+  ])('refuses a %s body over the limit', async (_name, headers, bytes) => {
+    vi.mocked(authMiddleware).mockImplementationOnce(async (_c, next) => {
+      await next();
+    });
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${signKiloToken()}`, ...headers },
+      body: streamed(bytes),
+      duplex: 'half',
+    };
+
+    const response = await fetchWorker(
+      new Request('http://worker.test/trpc/prepareSession', init),
+      createEnv()
+    );
+
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { data: { code: 'PAYLOAD_TOO_LARGE', httpStatus: 413 } },
+    });
+  });
+});
+
 describe('server /kilo facade route', () => {
+  it.each([
+    ['another environment', { env: 'development' }],
+    ['no environment', {}],
+  ])('refuses a legacy bearer that names %s', async (_name, claims) => {
+    const env = { ...createEnv(), ENVIRONMENT: 'production' };
+    const token = jwt.sign(
+      { version: 3, kiloUserId: 'usr_facade', apiTokenPepper: null, ...claims },
+      secret,
+      { algorithm: 'HS256' }
+    );
+    const response = await fetchWorker(
+      new Request('http://worker.test/kilo/session', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env
+    );
+    expect(response.status).toBe(401);
+    expect(env.USER_KILO_FACADE.get).not.toHaveBeenCalled();
+  });
+
   it('admits a valid legacy bearer before facade dispatch', async () => {
     const env = createEnv();
     const facadeFetch = vi.fn(async () => new Response('[]'));
@@ -3456,6 +3518,31 @@ describe('server /internal/widgets/approval-key', () => {
 describe('server /sandbox-terminal', () => {
   const sessionId = 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
+  function sessionRows(limit: () => Promise<{ id: string }[]>) {
+    getPgDbMock.mockReturnValue({
+      select: () => ({ from: () => ({ where: () => ({ limit }) }) }),
+    });
+  }
+
+  it.each([
+    ['an unknown session', async () => [], 401],
+    ['a failed session lookup', async () => Promise.reject(new Error('unavailable')), 503],
+  ])('never addresses a session for %s', async (_name, limit, status) => {
+    const env = createEnv();
+    sessionRows(limit);
+
+    const response = await fetchWorker(
+      new Request(`http://worker.test/sandbox-terminal/user-1/${sessionId}/pty_123`, {
+        headers: { Upgrade: 'websocket', Authorization: 'Bearer producer-capability' },
+      }),
+      env
+    );
+
+    expect(response.status).toBe(status);
+    expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
+    expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+  });
+
   it('rejects non-WebSocket requests before resolving the session', async () => {
     const env = createEnv();
 
@@ -3537,6 +3624,7 @@ describe('server /sandbox-terminal', () => {
   it('routes OAuth owners without double decoding and forwards only wrapper handshake credentials', async () => {
     const ownerId = 'oauth/github:user%2Fteam%25raw%invalid';
     const env = createEnv();
+    sessionRows(async () => [{ id: 'ses_12345678901234567890123456' }]);
     const sessionResponse = new Response('wrapper bridged', { status: 200 });
     const sessionFetch = vi.fn().mockResolvedValue(sessionResponse);
     env.SANDBOX_SESSION.idFromName.mockReturnValue('sandbox-session-do-id');
@@ -3617,6 +3705,29 @@ describe('server control log routes', () => {
       }),
       Object.assign(createEnv(), { R2_BUCKET: { put } })
     );
+
+  it.each([
+    ['batch', batchId, 'application/json'],
+    ['archive', 'files.tar.gz', 'application/gzip'],
+  ])('stores no %s once the sandbox is over its upload rate', async (_name, file, contentType) => {
+    const put = vi.fn();
+    const limit = vi.fn().mockResolvedValue({ success: false });
+    const response = await fetchWorker(
+      new Request(`http://worker.test${batchPath.replace(batchId, file)}`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${mintSandboxTransferGrant(identity, ['logs'], secret).grant}`,
+          'Content-Type': contentType,
+        },
+        body: JSON.stringify(batchFor([])),
+      }),
+      Object.assign(createEnv(), { R2_BUCKET: { put }, CONTROL_LOG_LIMITER: { limit } })
+    );
+
+    expect(response.status).toBe(429);
+    expect(limit).toHaveBeenCalledExactlyOnceWith({ key: identity.sandboxId });
+    expect(put).not.toHaveBeenCalled();
+  });
 
   it('projects only allowlisted board fields on a new write and not on replay', async () => {
     const sessionId = 'workspace_test';
@@ -4640,6 +4751,12 @@ describe('server containers billing status', () => {
 });
 
 describe('server workspace artifact transfer routes', () => {
+  beforeAll(() => {
+    vi.stubGlobal('FixedLengthStream', FixedLengthStreamStub);
+  });
+  afterAll(() => {
+    vi.unstubAllGlobals();
+  });
   const identity = {
     sandboxId: 'sandbox_test',
     allocationId: 'allocation_test',
@@ -4941,7 +5058,6 @@ describe('server workspace artifact transfer routes', () => {
     );
 
     expect(response.status).toBe(413);
-    expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).toHaveBeenCalledWith('sandbox_test/object');
     expect(commit).not.toHaveBeenCalled();
   });
 

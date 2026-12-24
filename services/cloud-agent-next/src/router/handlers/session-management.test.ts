@@ -223,6 +223,21 @@ it('checks session tenant ownership before cleaning up for an organization-bound
   expect(stub.deleteSession).not.toHaveBeenCalled();
 });
 
+it('checks session access before cleaning up for an unbound legacy token', async () => {
+  const { context, stub } = setup();
+  access.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+  const caller = router(createSessionManagementHandlers()).createCaller({
+    ...context,
+    request: { headers: new Headers({ 'x-internal-api-key': 'internal-secret' }) } as Request,
+    env: { ...context.env, INTERNAL_API_SECRET: 'internal-secret' },
+  });
+
+  await expect(caller.cleanupSession({ sessionId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(stub.deleteSession).not.toHaveBeenCalled();
+  await expect(caller.cleanupSession({ sessionId })).resolves.toEqual({ success: true });
+  expect(stub.deleteSession).toHaveBeenCalledOnce();
+});
+
 describe('personal session deletion', () => {
   const expectedKiloSessionId = 'ses_12345678901234567890123456';
   const deleteInput = { sessionId, kiloSessionId: expectedKiloSessionId };

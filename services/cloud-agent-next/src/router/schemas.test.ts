@@ -11,6 +11,7 @@ import {
   GetSessionOutput,
   InitiateFromPreparedSessionInput,
   LegacyExecutionResponse,
+  Limits,
   PrepareSessionInput,
   SendMessageInput,
   SendMessageV2Input,
@@ -1027,6 +1028,43 @@ describe('sendMessageV2 input compatibility', () => {
         }).success
       ).toBe(false);
     }
+  });
+});
+
+describe('follow-up length bounds', () => {
+  const agent = { mode: basePromptInput.mode, model: basePromptInput.model };
+
+  it.each([
+    [Limits.MAX_PROMPT_LENGTH, true],
+    [Limits.MAX_PROMPT_LENGTH + 1, false],
+  ])('answers %i characters of follow-up text with %s', (length, accepted) => {
+    const text = 'a'.repeat(length);
+    const results = [
+      SendMessageInput.safeParse({
+        cloudAgentSessionId: validSessionId,
+        message: { prompt: text },
+      }),
+      SendMessageV2Input.safeParse({ ...baseSendMessageInput, prompt: text }),
+      SendMessageV2Input.safeParse({
+        cloudAgentSessionId: validSessionId,
+        payload: { type: 'prompt', ...agent, prompt: text },
+      }),
+      SendMessageV2Input.safeParse({
+        cloudAgentSessionId: validSessionId,
+        payload: { type: 'command', command: 'review', arguments: text },
+      }),
+    ];
+    expect(results.map(result => result.success)).toEqual(results.map(() => accepted));
+  });
+
+  it('refuses a command name the turn schema refuses', () => {
+    const send = (command: string) =>
+      SendMessageV2Input.safeParse({
+        cloudAgentSessionId: validSessionId,
+        payload: { type: 'command', command },
+      }).success;
+    expect(send('c'.repeat(256))).toBe(true);
+    expect(send('c'.repeat(257))).toBe(false);
   });
 });
 

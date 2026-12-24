@@ -53,7 +53,8 @@ const MAX_SET_BYTES = 64 * 1024;
  * Refused SETs one writer (an IPv4 address or an IPv6 /48, `anonymousWriter`) may send an isolate
  * a minute before every request from it answers `429`: a transmitter sends valid SETs, so only a
  * prober spends this, and its key fetches and signature checks stop with it. Accepted SETs and
- * retryable failures never count.
+ * store failures never count. A SET no cached key verifies does count when the forced key refresh
+ * brings no fresh keys (it is cooling down or failed), though it answers `503`.
  */
 const REFUSALS_PER_MINUTE = 30;
 const SESSION_OPERATIONS = ['end-browser-sessions', 'end-device-sessions'] as const;
@@ -342,7 +343,8 @@ async function applyEvent(
 
 /**
  * `POST /ssf/events`: one SET by RFC 8935 push delivery. A writer that spent its refusals waits
- * before its next SET is read; every `400` answer spends one.
+ * before its next SET is read; every `400` answer spends one, and so does a SET that failed
+ * against the cached keys when their refresh brought no fresh ones.
  */
 export async function handleSsfEvents(request: Request, deps: SsfDeps): Promise<Response> {
   if (request.method !== 'POST') {
@@ -358,14 +360,15 @@ export async function handleSsfEvents(request: Request, deps: SsfDeps): Promise<
       { 'Retry-After': String(retryAfter) }
     );
   }
-  const response = await receiveSet(request, deps);
-  if (response.status === 400) {
+  const refuse = () => {
     windowRetryAfter(deps.refusals, REFUSALS_PER_MINUTE, writer, Date.now());
-  }
+  };
+  const response = await receiveSet(request, deps, refuse);
+  if (response.status === 400) refuse();
   return response;
 }
 
-async function receiveSet(request: Request, deps: SsfDeps): Promise<Response> {
+async function receiveSet(request: Request, deps: SsfDeps, refuse: () => void): Promise<Response> {
   const body = await readMediaBody(request, 'secevent', MAX_SET_BYTES);
   if (body.status !== 'ok') return setError('invalid_request', BODY_PROBLEMS[body.status]);
   const token = body.text.trim();
@@ -389,8 +392,13 @@ async function receiveSet(request: Request, deps: SsfDeps): Promise<Response> {
     const initial = await deps.jwks(transmitter.issuer, false);
     verified = await verify(initial.jwks);
     if (!verified.ok && verified.refreshable && !initial.refreshed) {
-      const refreshed = await deps.jwks(transmitter.issuer, true);
-      if (!refreshed.refreshed) {
+      // The loader rejects while an upstream failure backs off, and answers the cached keys while
+      // a forced refresh cools down.
+      const refreshed = await deps.jwks(transmitter.issuer, true).catch(() => null);
+      if (!refreshed?.refreshed) {
+        // The SET may carry a just-rotated key, so the answer stays retryable; the writer still
+        // pays for the check, or forged SETs would verify without limit through either window.
+        refuse();
         log({ outcome: 'jwks_unavailable', issuer: transmitter.issuer });
         return unavailable();
       }

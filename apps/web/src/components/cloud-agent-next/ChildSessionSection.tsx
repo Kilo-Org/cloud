@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { atom, useAtomValue, type Atom } from 'jotai';
 import { ChevronRight, ChevronDown, Bot, CornerDownRight } from 'lucide-react';
 import { StatusSpinner } from '@/components/shared/StatusSpinner';
@@ -12,10 +12,16 @@ import { useOptionalManager } from './CloudAgentProvider';
 import type { SubtaskPart, StoredMessage, ToolPart } from './types';
 import { isToolPart } from './types';
 import { getToolArguments, getToolInputPath } from './toolCardUtils';
-import { getChildSessionTaskStatus, isBackgroundChildTask } from './child-session-status';
+import {
+  getChildSessionTaskStatus,
+  isBackgroundChildTask,
+  updateToolPartCountSnapshot,
+  type ToolPartCountSnapshot,
+} from './child-session-status';
 import type { SessionStatus } from '@kilocode/cloud-agent-sdk/schemas';
 
 const MAX_NESTING_DEPTH = 5;
+const EMPTY_CHILD_MESSAGES: StoredMessage[] = [];
 const emptyChildSessionStatusAtom = atom(
   () =>
     (_sessionId: string): SessionStatus | undefined =>
@@ -100,7 +106,7 @@ function LiveChildSessionSection({
   const getChildHydrationState = useAtomValue(
     childSessionHydrationStateAtom ?? emptyChildSessionHydrationStateAtom
   );
-  const childMessages = getChildMessages(sessionId);
+  const childMessages = useMemo(() => getChildMessages(sessionId), [getChildMessages, sessionId]);
   const sessionStatus = getChildStatus(sessionId);
   const taskToolPart = props.taskToolPart;
   useEffect(() => {
@@ -124,7 +130,7 @@ function ChildSessionSectionBody({
   subtaskPart,
   taskToolPart,
   sessionId,
-  childMessages = [],
+  childMessages = EMPTY_CHILD_MESSAGES,
   sessionStatus,
   childError,
   hydrationState,
@@ -147,7 +153,17 @@ function ChildSessionSectionBody({
     hydrationState,
   });
   const isRunning = taskStatus === 'running' || taskStatus === 'pending';
-  const latestTool = isRunning ? getLatestToolActivity(childMessages) : undefined;
+  const toolCountSnapshotRef = useRef<ToolPartCountSnapshot | null>(null);
+  const toolCountSnapshot = useMemo(() => {
+    const snapshot = updateToolPartCountSnapshot(toolCountSnapshotRef.current, childMessages);
+    toolCountSnapshotRef.current = snapshot;
+    return snapshot;
+  }, [childMessages]);
+  const toolCount = toolCountSnapshot.total;
+  const latestTool = useMemo(
+    () => (isRunning && toolCount > 0 ? getLatestToolActivity(childMessages) : undefined),
+    [isRunning, toolCount, toolCountSnapshot]
+  );
   const agentLabel = agent ? agent.charAt(0).toUpperCase() + agent.slice(1) : undefined;
   const statusLabel = taskStatus
     ? {
@@ -158,10 +174,6 @@ function ChildSessionSectionBody({
         unavailable: 'Status unavailable',
       }[taskStatus]
     : undefined;
-  const toolCount = childMessages.reduce(
-    (total, message) => total + message.parts.filter(isToolPart).length,
-    0
-  );
   const canOpenDrawer = Boolean(sessionId && onOpenChildSession);
   const canExpandInline = Boolean(sessionId && !canOpenDrawer && renderChildTranscript);
   const isInteractive = canOpenDrawer || canExpandInline;

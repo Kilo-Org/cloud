@@ -1,6 +1,8 @@
 import 'server-only';
 
 import { NextResponse, type NextRequest } from 'next/server';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { isForgeableCookieSubmission } from '@/lib/auth/same-origin';
 import { isFeedbackRateLimitError } from '@/lib/feedback/rate-limit';
 import { submitUserFeedback } from '@/lib/feedback/submit';
 import { SubmitFeedbackInputSchema } from '@/routers/feedback-router';
@@ -12,9 +14,15 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bear
  * posts feedback or a bug report here; the submission lands in the same
  * `user_feedback` store and shares the same input bounds and per-user limit. Unauthenticated
  * callers get 401, a caller inside the rolling window gets 429 with the
- * batch-into-one-submission message.
+ * batch-into-one-submission message. A browser submission must come from the
+ * app origin (403), and a body over the byte bound gets 413.
  */
+const MAX_FEEDBACK_BODY_BYTES = 64 * 1024;
 export async function POST(request: NextRequest): Promise<NextResponse> {
+  if (isForgeableCookieSubmission(request)) {
+    return NextResponse.json({ error: 'Cross-origin request refused' }, { status: 403 });
+  }
+
   const { user, authFailedResponse } = await getUserFromAuth({
     adminOnly: false,
     uts: { scope: KILO_API_UTS_SCOPES.feedbackWrite },
@@ -23,8 +31,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   let rawBody: unknown;
   try {
-    rawBody = await request.json();
-  } catch {
+    rawBody = await readBoundedJson(request, MAX_FEEDBACK_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'Request body too large' }, { status: 413 });
+  }
+  if (rawBody === undefined) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 

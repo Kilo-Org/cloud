@@ -764,7 +764,7 @@ describe('auditedAdminRoute', () => {
   function request() {
     return new Request(`http://localhost:3000${path}`, {
       method: 'POST',
-      headers: { 'x-vercel-forwarded-for': '198.51.100.4' },
+      headers: { 'x-forwarded-for': '198.51.100.4' },
     });
   }
 

@@ -6,6 +6,10 @@ import { DOWNLOAD_CODE_LENGTH } from '@/app/(app)/data-exports/data-export-contr
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import {
+  EMAIL_CODE_POLICY_DEFAULTS,
+  MAGIC_LINK_TOKEN_PURPOSE,
+} from '@kilocode/web-shared/lib/auth/email-code-policy';
 
 /**
  * Step-up codes that authorize a single data-export download URL.
@@ -16,13 +20,13 @@ import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
  * as a full sign-in credential, so a download code sharing that purpose would be
  * redeemable for a session.
  */
-const DOWNLOAD_CODE_PURPOSE = 'data_export_download';
-export const DOWNLOAD_CODE_EXPIRY_MINUTES = 10;
-const CODE_MAX_ATTEMPTS = 5;
+const DOWNLOAD_CODE_PURPOSE = MAGIC_LINK_TOKEN_PURPOSE.dataExportDownload;
+export const DOWNLOAD_CODE_EXPIRY_MINUTES = EMAIL_CODE_POLICY_DEFAULTS.expiryMinutes;
+const CODE_MAX_ATTEMPTS = EMAIL_CODE_POLICY_DEFAULTS.maxFailedAttempts;
 // Reservations expire on their own — no cleanup job is needed.
-const CODE_RESERVATION_MINUTES = 2;
+const CODE_RESERVATION_MINUTES = EMAIL_CODE_POLICY_DEFAULTS.reservationMinutes;
 // Minimum gap between emails so a held session cannot be used to mail-bomb the owner.
-const RESEND_COOLDOWN_SECONDS = 60;
+const RESEND_COOLDOWN_SECONDS = EMAIL_CODE_POLICY_DEFAULTS.resendCooldownSeconds;
 
 /**
  * Binds the code to both the account and the specific export, so a code minted

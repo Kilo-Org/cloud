@@ -1087,6 +1087,14 @@ describe('balance-validation', () => {
     it('returns null when the path cannot be decoded', () => {
       expect(extractProcedureNames('/trpc/start%ZZ', true)).toBeNull();
     });
+
+    it.each(['/trpc//start', '/trpc/%2Fstart', '/trpc/x%2Fstart', '/trpc/%2573tart'])(
+      'returns null for the ambiguous path %s',
+      pathname => {
+        expect(extractProcedureNames(pathname, true)).toBeNull();
+        expect(extractProcedureNames(pathname, false)).toBeNull();
+      }
+    );
   });
 
   describe('readTrpcCalls', () => {

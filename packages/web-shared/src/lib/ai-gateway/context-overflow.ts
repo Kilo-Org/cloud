@@ -4,6 +4,7 @@ import {
   AUTO_SMALL_FREE_MODEL_CONTEXT_LENGTH,
   isAutoSmallFreeModel,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
+import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
 import { getMaxTokens } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
@@ -52,10 +53,7 @@ const upstreamErrorBodySchema = z.object({
 // bodies are left to the generic estimate-based path below (or forwarded
 // unchanged).
 async function extractUpstreamContextOverflowBody(response: Response): Promise<object | null> {
-  const parsedJson: unknown = await response
-    .clone()
-    .json()
-    .catch(() => null);
+  const parsedJson = await readBoundedErrorBody(response.clone());
   if (typeof parsedJson !== 'object' || parsedJson === null || Array.isArray(parsedJson)) {
     return null;
   }

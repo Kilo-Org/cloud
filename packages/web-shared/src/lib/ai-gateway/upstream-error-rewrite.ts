@@ -143,11 +143,7 @@ async function zaiCodingConcurrencyResponse(
   ) {
     return undefined;
   }
-  const body: unknown = await response
-    .clone()
-    .json()
-    .catch(() => null);
-  const parsed = zaiCodingErrorSchema.safeParse(body);
+  const parsed = zaiCodingErrorSchema.safeParse(await readBoundedErrorBody(response.clone()));
   if (!parsed.success) return undefined;
   const code = parsed.data.error?.code;
   if (code === undefined || String(code) !== ZAI_CODING_CONCURRENCY_LIMIT_CODE) return undefined;
@@ -231,14 +227,9 @@ const openRouterErrorResponseSchema = z.object({
 async function providerNotAllowedResponse(provider: ProviderType, response: Response) {
   if (provider !== 'openrouter' || response.status !== 404) return undefined;
 
-  let body: unknown;
-  try {
-    body = await response.clone().json();
-  } catch {
-    return undefined;
-  }
-
-  const parsedBody = openRouterErrorResponseSchema.safeParse(body);
+  const parsedBody = openRouterErrorResponseSchema.safeParse(
+    await readBoundedErrorBody(response.clone())
+  );
   if (!parsedBody.success) return undefined;
 
   const upstreamError =
@@ -324,8 +315,8 @@ async function rewriteUpstreamError({
     const byokMessage = await byokErrorMessage(response, userByokProviderIds);
     if (byokMessage) {
       if (specificByokMessage !== undefined) {
-        // Log only the fixed text so this line stays stable to search on;
-        // captureProxyError already logs the upstream body.
+        // Log only the fixed text: it stays stable to search on, and an upstream body can quote
+        // the prompt or a credential.
         warnExceptInTest(`Responding with ${response.status} ${specificByokMessage}`);
       }
       return NextResponse.json(

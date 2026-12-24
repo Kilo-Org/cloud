@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import {
+  findCustomLlm,
+  type CustomLlm,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import {
   getOpenRouterModelsMetadataFromDatabase,
@@ -64,15 +67,21 @@ async function vercelOnlyIds(openRouter: GatewayModelMap) {
 
 // Only exact matches need a catalog check. A stale override can still route a
 // retired ID, so check actual listings rather than whether the gateway serves it.
-export async function legacyModelResponse(modelId: string, source: 'direct' | 'routed') {
+// A private custom LLM that owns the ID stays hidden from a caller without access to it.
+export async function legacyModelResponse(
+  modelId: string,
+  source: 'direct' | 'routed',
+  mayUseCustomLlm: (customLlm: CustomLlm) => Promise<boolean>
+) {
   const replacement = replacements.get(modelId);
   if (!replacement) return null;
 
-  const [openRouter, custom] = await Promise.all([
+  const [openRouter, customLlm] = await Promise.all([
     getOpenRouterModelsMetadataFromDatabase(),
-    isCustomLlm(modelId),
+    findCustomLlm(modelId),
   ]);
-  if (custom || Object.hasOwn(openRouter, modelId)) return null;
+  if (Object.hasOwn(openRouter, modelId)) return null;
+  if (customLlm && (await mayUseCustomLlm(customLlm))) return null;
   if ((await vercelOnlyIds(openRouter)).has(modelId)) return null;
 
   const error = `Model ID '${modelId}' is no longer supported. Use '${replacement}' instead.`;

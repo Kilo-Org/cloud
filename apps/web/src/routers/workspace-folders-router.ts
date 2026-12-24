@@ -215,6 +215,37 @@ async function lockMovableWorktree(
   }
 }
 
+async function materializeMovableWorktree(
+  tx: DrizzleTransaction,
+  scope: SidebarScope,
+  worktreeId: string
+): Promise<void> {
+  const roots = await ownedRootSessions(tx, scope, worktreeId).for('share');
+  const firstRoot = roots.find(
+    root => workspaceSessionIdSchema.safeParse(root.cloudAgentSessionId).success
+  );
+  if (!firstRoot) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
+  }
+  const runtimeLocations = await readWorktreeRuntimeLocations(
+    tx,
+    scope,
+    workspaceSessionIdSchema.parse(firstRoot.cloudAgentSessionId)
+  );
+  const sessionManifest = validatedRootManifestEntries(roots);
+  await tx
+    .insert(cloud_agent_worktrees)
+    .values({
+      worktree_id: worktreeId,
+      kilo_user_id: scope.userId,
+      organization_id: scope.organizationId,
+      created_at: firstRoot.createdAt,
+      runtime_locations: runtimeLocations,
+      ...(sessionManifest.length > 0 ? { session_manifest: sessionManifest } : {}),
+    })
+    .onConflictDoNothing({ target: cloud_agent_worktrees.worktree_id });
+}
+
 async function lockScopedChildSession(
   tx: DrizzleTransaction,
   scope: SidebarScope,
@@ -234,6 +265,35 @@ async function lockScopedChildSession(
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
   }
 }
+
+const worktreePositionEntrySchema = z.object({
+  worktreeId: cloudAgentWorktreeIdSchema,
+  position: z.string().min(1).max(1024),
+});
+
+const worktreePositionListSchema = z
+  .array(worktreePositionEntrySchema)
+  .max(SMART_FOLDER_WORKTREE_ORDER_LIMIT)
+  .refine(entries => new Set(entries.map(entry => entry.worktreeId)).size === entries.length, {
+    message: 'Worktree IDs must be unique',
+  });
+
+const setWorktreePositionsInputSchema = z
+  .object({
+    folderId: uuidSchema.nullable(),
+    positions: worktreePositionListSchema.optional(),
+    worktrees: worktreePositionListSchema.optional(),
+  })
+  .superRefine((input, ctx) => {
+    const provided = [input.positions, input.worktrees].filter(value => value !== undefined);
+    if (provided.length !== 1) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['positions'],
+        message: 'Provide worktree positions',
+      });
+    }
+  });
 
 const createFolderInputSchema = z
   .object({
@@ -555,6 +615,112 @@ export const workspaceFoldersRouter = createTRPCRouter({
           )
         );
       ctx.changedWorktreeIds.add(input.worktreeId);
+      return { success: true };
+    }),
+
+  setWorktreePositions: cloudAgentSidebarScopeProcedure
+    .input(setWorktreePositionsInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      if (input.folderId !== null) {
+        const [folder] = await ctx.sidebarDb
+          .select({
+            id: cloud_agent_workspace_folders.id,
+            kind: cloud_agent_workspace_folders.kind,
+          })
+          .from(cloud_agent_workspace_folders)
+          .where(
+            and(
+              ownerScopeCondition(cloud_agent_workspace_folders, ctx.sidebarScope),
+              eq(cloud_agent_workspace_folders.id, input.folderId)
+            )
+          )
+          .for('key share');
+        if (!folder) throw new TRPCError({ code: 'NOT_FOUND', message: 'Folder not found' });
+        if (folder.kind === 'smart') {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Workspaces cannot be moved into a smart folder',
+          });
+        }
+      }
+
+      const entries = input.positions ?? input.worktrees ?? [];
+      const worktreeIds = entries.map(entry => entry.worktreeId);
+      if (worktreeIds.length === 0) return { success: true };
+      const sortedEntries = [...entries].sort((a, b) =>
+        a.worktreeId < b.worktreeId ? -1 : a.worktreeId > b.worktreeId ? 1 : 0
+      );
+      const sortedIds = sortedEntries.map(entry => entry.worktreeId);
+
+      const existing = await ctx.sidebarDb
+        .select({ worktreeId: cloud_agent_worktrees.worktree_id })
+        .from(cloud_agent_worktrees)
+        .where(inArray(cloud_agent_worktrees.worktree_id, sortedIds))
+        .orderBy(asc(cloud_agent_worktrees.worktree_id))
+        .for('update');
+      const existingIds = new Set(existing.map(row => row.worktreeId));
+      for (const worktreeId of sortedIds) {
+        if (!existingIds.has(worktreeId)) {
+          await materializeMovableWorktree(ctx.sidebarDb, ctx.sidebarScope, worktreeId);
+        }
+      }
+
+      const locked = await ctx.sidebarDb
+        .select({
+          worktreeId: cloud_agent_worktrees.worktree_id,
+          userId: cloud_agent_worktrees.kilo_user_id,
+          organizationId: cloud_agent_worktrees.organization_id,
+          deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
+          deletionCompletedAt: cloud_agent_worktrees.deletion_completed_at,
+        })
+        .from(cloud_agent_worktrees)
+        .where(inArray(cloud_agent_worktrees.worktree_id, sortedIds))
+        .orderBy(asc(cloud_agent_worktrees.worktree_id))
+        .for('update');
+      for (const row of locked) {
+        if (
+          row.userId !== ctx.sidebarScope.userId ||
+          row.organizationId !== ctx.sidebarScope.organizationId
+        ) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
+        }
+        if (row.deletionStartedAt !== null || row.deletionCompletedAt !== null) {
+          throw new TRPCError({ code: 'CONFLICT', message: 'Worktree is being deleted' });
+        }
+      }
+      if (locked.length !== sortedIds.length) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
+      }
+
+      for (const worktreeId of sortedIds) {
+        const roots = await ownedRootSessions(ctx.sidebarDb, ctx.sidebarScope, worktreeId).for(
+          'share'
+        );
+        if (
+          !roots.some(root => workspaceSessionIdSchema.safeParse(root.cloudAgentSessionId).success)
+        ) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
+        }
+      }
+
+      await ctx.sidebarDb
+        .update(cloud_agent_worktrees)
+        .set({
+          folder_id: input.folderId,
+          sidebar_position: sql`CASE ${cloud_agent_worktrees.worktree_id} ${sql.join(
+            sortedEntries.map(
+              ({ worktreeId, position }) => sql`WHEN ${worktreeId}::text THEN ${position}::text`
+            ),
+            sql` `
+          )} END`,
+        })
+        .where(
+          and(
+            ownerScopeCondition(cloud_agent_worktrees, ctx.sidebarScope),
+            inArray(cloud_agent_worktrees.worktree_id, sortedIds)
+          )
+        );
+      for (const worktreeId of worktreeIds) ctx.changedWorktreeIds.add(worktreeId);
       return { success: true };
     }),
 

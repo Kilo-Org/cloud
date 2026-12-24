@@ -13,6 +13,7 @@ import {
   isCanonicalGitForgeGrantScopeSet,
   type UtsEnvironment,
   type UtsOrgRole,
+  bitbucketCodeReviewerSubject,
   UTS_SCOPE_PATTERN,
   UTS_SERVICE_NAME_PATTERN,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
@@ -57,17 +58,21 @@ import {
   workflowGrantBinding,
 } from '../sso-authority/prefetch';
 import {
+  orgMembershipOf,
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
   type AuthorityPorts,
   type OrgAuthority,
   type OrgAuthorityAnswer,
+  type OrgMembership,
 } from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
 import { subjectRevocationFenceSql } from '../subjects/predicates';
 import {
   assertAuthorityFence,
+  assertMembershipAuthorityFence,
   browserSessionSatisfiesOrgSso,
+  membershipAdmits,
   orgAuthorityIsMember,
   orgAuthorityRole,
   orgAuthorityUnavailable,
@@ -76,6 +81,7 @@ import {
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
+import { serviceAccountRevokingTombstone } from '../subjects/service-account';
 import { factoryGrantBinding, factoryWorkflowBinding } from './policy';
 
 export type WorkflowGrantInput = {
@@ -248,6 +254,35 @@ function invalidInput(): never {
     table: undefined,
     systemCode: undefined,
   });
+}
+
+/** The organization's code reviewer bot a Bitbucket review token names, or null for other scopes. */
+function reviewerBotOf(scope: string, orgId: string | null): string | null {
+  return orgId !== null &&
+    Object.values(BITBUCKET_CODE_REVIEW_SCOPES).some(review => review === scope)
+    ? bitbucketCodeReviewerSubject(orgId)
+    : null;
+}
+
+/**
+ * Whether the bot a token will name may still act. The consenting manager's own standing says
+ * nothing about it, so the bot is locked and checked as the token's subject, and its prefetched
+ * membership is fenced against a change committed since. A product bot can have no mirrored
+ * `uts.accounts` row; its tombstones and revocations still refuse it.
+ */
+async function reviewerBotLive(
+  tx: UtsDb,
+  bot: string,
+  issued: string,
+  authorityVersion: number | undefined
+): Promise<boolean> {
+  await assertMembershipAuthorityFence(tx, bot, authorityVersion);
+  const { rows } = await tx.execute<{ live: boolean }>(sql`
+    select (not ${serviceAccountRevokingTombstone(bot)}
+      and not exists (select 1 from ${accounts} a where a.id = ${bot} and a.status <> 'active')
+      and ${subjectRevocationFenceSql(sql`${bot}`, sql`${issued}::timestamptz`)}) as live
+  `);
+  return rows[0]?.live === true;
 }
 
 function audiences(scopes: readonly string[]) {
@@ -968,6 +1003,8 @@ export function identityStoreWorkflowGrants(
       return withGrant<MintWorkflowTokenResult>(input, async (tx, grant, refusal) => {
         if (grant?.bound) return { outcome: 'grant_inactive' };
         const tokenId = refusal === null ? crypto.randomUUID() : null;
+        const subjectId =
+          grant === undefined ? null : (reviewerBotOf(scope, grant.orgId) ?? grant.accountId);
         await writeAuditEvent(tx, {
           environment: input.environment,
           type:
@@ -978,7 +1015,8 @@ export function identityStoreWorkflowGrants(
           activityId: 1,
           outcome: tokenId === null ? 'denied' : 'success',
           outcomeDetail: refusal,
-          accountId: grant?.accountId ?? null,
+          // An issued token is audited under the subject it names; a refusal under the consenter.
+          accountId: tokenId === null ? (grant?.accountId ?? null) : subjectId,
           actor: { kind: 'workload', id: workload },
           attributes: {
             grantType: 'workflow_grant',
@@ -993,13 +1031,13 @@ export function identityStoreWorkflowGrants(
           },
         });
         if (refusal !== null) return { outcome: refusal };
-        if (grant === undefined || tokenId === null)
+        if (grant === undefined || subjectId === null || tokenId === null)
           throw new Error('Missing issued workflow grant');
         return {
           outcome: 'issued',
           tokenId,
           grantId,
-          subjectId: grant.accountId,
+          subjectId,
           orgId: grant.orgId,
           purpose: grant.purpose,
         };
@@ -1047,17 +1085,20 @@ export function identityStoreWorkflowGrants(
     let authority: OrgAuthorityAnswer | null = null;
     let sessionSso: OrgAuthority | null | undefined = undefined;
     let personal: PersonalGrantSso = noPersonalGrantSso;
+    const bot = reviewerBotOf(input.scope, binding?.orgId ?? null);
+    let botMembership: OrgMembership | null = null;
     if (binding !== null) {
       if (binding.orgId === null) {
         personal = await resolvePersonalGrantSso(ports, binding, personalMode);
         sessionSso = personal.sessionSso;
       } else {
         const connection = binding.ssoConnectionId ?? null;
-        [authority, sessionSso] = await Promise.all([
+        [authority, sessionSso, botMembership] = await Promise.all([
           resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
           connection === null
             ? Promise.resolve(null)
             : ssoAuthorityForConnection(ports.sso, connection),
+          bot === null ? Promise.resolve(null) : orgMembershipOf(ports.orgs, bot, binding.orgId),
         ]);
       }
     }
@@ -1080,6 +1121,7 @@ export function identityStoreWorkflowGrants(
                 ssoConnectionId: lockedWorkflowGrants.ssoConnectionId,
                 ssoOrganizationId: lockedWorkflowGrants.ssoOrganizationId,
                 grantStatus: lockedWorkflowGrants.status,
+                createdAt: lockedWorkflowGrants.createdAt,
                 accountStatus: accounts.status,
                 notRevoked: subjectRevocationFenceSql(
                   lockedWorkflowGrants.accountId,
@@ -1137,6 +1179,14 @@ export function identityStoreWorkflowGrants(
         }
       } else if (!originalConnectionLive(sessionSso, sso)) {
         return deny('grant_inactive');
+      }
+      if (bot !== null) {
+        // Web's removal event can arrive after the removal, so its live answer decides, and the
+        // version fence below refuses an answer read before an event UTS already applied.
+        if (!membershipAdmits(botMembership)) return deny('membership_denied');
+        const version = botMembership?.kind === 'ok' ? botMembership.authorityVersion : undefined;
+        if (!(await reviewerBotLive(tx, bot, grant.createdAt, version)))
+          return deny('account_inactive');
       }
       return complete(tx, grant, null, factory);
     });

@@ -344,7 +344,7 @@ it('does not disclose a created credential after the browser generation is retir
 it('requires an actual owner/admin of the selected organization; a platform role cannot stand in', async () => {
   expect((await manage(request(), bot, list)).status).toBe(403);
   expect(mockOrgMembership).toHaveBeenCalledWith(SUBJECT, ORG);
-  expect(mockMembershipRole).toHaveBeenCalledWith([], ['owner', 'admin']);
+  expect(mockMembershipRole).toHaveBeenCalledWith([]);
   expect(mockMint).not.toHaveBeenCalled();
   mockMembershipRole.mockReturnValue('owner');
   mockMint.mockResolvedValueOnce({ kind: 'ok', value: await accountBearer(BOT_SCOPE, OTHER_ORG) });
@@ -859,6 +859,21 @@ it('keeps an organization bot key on inference whatever the body names', async (
 });
 
 describe('manageOrgOidcPolicies', () => {
+  it('admits owners and admins and denies other organization roles', async () => {
+    mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(BOT_SCOPE, ORG) });
+    jest.mocked(fetch).mockImplementation(async () => Response.json({ policies: [] }));
+    for (const role of ['owner', 'admin'] as const) {
+      mockMembershipRole.mockReturnValue(role);
+      expect((await manageOidc(request(), ORG, list)).status).toBe(200);
+    }
+    for (const role of ['member', 'billing_manager', null] as const) {
+      mockMembershipRole.mockReturnValue(role);
+      expect((await manageOidc(request(), ORG, list)).status).toBe(403);
+    }
+    expect(mockMint).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('cancels an unused OIDC issuer error body and decodes shared and endpoint-specific failures', async () => {
     mockMembershipRole.mockReturnValue('owner');
     mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(BOT_SCOPE, ORG) });

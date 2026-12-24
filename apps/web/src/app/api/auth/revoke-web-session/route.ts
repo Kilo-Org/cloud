@@ -139,6 +139,13 @@ export async function POST(request: Request) {
         DANGEROUS_allowBlockedUsers: true,
       });
       const { user } = auth;
+      if (user) {
+        attempt.userId = user.id;
+        attempt.email = user.google_user_email;
+      } else if (auth.refusedAccount) {
+        attempt.userId = auth.refusedAccount.id;
+        attempt.email = auth.refusedAccount.email;
+      }
 
       if (auth.sessionCheckUnavailable) {
         // A UTS browser session UTS could not check is not "no session": nothing is revoked, and
@@ -152,8 +159,6 @@ export async function POST(request: Request) {
       }
 
       if (user) {
-        attempt.userId = user.id;
-        attempt.email = user.google_user_email;
         if (expectedUserId !== undefined && user.id !== expectedUserId) {
           // Another tab signed in as someone else between the check and this retry. Revoking now
           // would rotate the newer account's pepper, so answer without touching either session.
@@ -173,10 +178,8 @@ export async function POST(request: Request) {
             );
           }
           delete attempt.failureReason;
-          attempt.userId = user.id;
           return revokedBrowserSessionResponse(cookie);
         }
-        attempt.userId = user.id;
         const endedSession = signOutEndedSession(auth);
         if (!(await endUtsBrowserSessionsFor(setup?.environment, user.id, endedSession))) {
           // UTS must end the account's sessions before the legacy pepper rotates, so the
@@ -199,7 +202,8 @@ export async function POST(request: Request) {
       // revocation from a confirmed global sign-out. For a bound local-only retry, settle without
       // emitting `Set-Cookie` expirations so a late response cannot clear a replacement NextAuth
       // cookie from another tab.
-      attempt.failureReason = 'no_session';
+      attempt.failureReason =
+        auth.refusalReason ?? (auth.authorizationRefused ? 'authorization_refused' : 'no_session');
       if (localOnly) {
         return localNoSessionResponse();
       }

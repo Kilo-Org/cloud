@@ -377,6 +377,28 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
   });
 
   describe('owner OpenRouter key', () => {
+    it('releases an upstream error body that a readable error replaces', async () => {
+      setUserAuth();
+      storeKeys({ providerId: 'openrouter', isEnabled: true });
+      const chunk = new TextEncoder().encode('a'.repeat(64 * 1024));
+      const cancel = jest.fn();
+      mockedFetch.mockResolvedValue(
+        new Response(
+          new ReadableStream<Uint8Array>({ pull: controller => controller.enqueue(chunk), cancel }),
+          { status: 401 }
+        )
+      );
+
+      const response = await transcribe();
+
+      expect(await response.json()).toMatchObject({ error_type: 'byok_error' });
+      // The upstream stream ends once accounting has finished with its own copy as well.
+      const accounted = jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[0];
+      void accounted?.body?.cancel();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(cancel).toHaveBeenCalledTimes(1);
+    });
+
     it('transcribes on the owner’s OpenRouter key', async () => {
       setUserAuth();
       storeKeys({ providerId: 'openrouter', isEnabled: true });
@@ -1583,6 +1605,24 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     expect(response.status).toBe(400);
     expect(mockedFetch).not.toHaveBeenCalled();
   });
+
+  it.each(['application/json', 'multipart/form-data; boundary=x'])(
+    'refuses an oversized %s body before proxying it',
+    async contentType => {
+      setUserAuth();
+
+      const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
+      const response = await handleAudioTranscriptionsRequest(
+        makeRequest(
+          {},
+          { 'Content-Type': contentType, 'content-length': String(1024 * 1024 * 1024) }
+        ) as never
+      );
+
+      expect(response.status).toBe(413);
+      expect(mockedFetch).not.toHaveBeenCalled();
+    }
+  );
 
   it('rejects a malformed multipart body with a controlled 400', async () => {
     setUserAuth();

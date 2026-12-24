@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   STS_CANARY_DETAIL_MAX,
+  STS_CANARY_WEB_METADATA_DESTINATION_PATH,
+  STS_CANARY_WEB_METADATA_PATH,
+  STS_CANARY_WEB_ROUTE_PATH,
   STS_DENIED_PROBE_APL_EXCLUSION,
   StsCanaryCheckSchema,
   StsCanaryReportSchema,
@@ -9,6 +12,18 @@ import {
   stsCanaryPassed,
   type StsCanaryReport,
 } from './canary';
+import { STS_PROTECTED_RESOURCE_METADATA_PATH } from './token';
+
+describe('STS canary web path contracts', () => {
+  it('keeps the web route, metadata path, rewrite destination and metadata prefix fixed', () => {
+    expect(STS_PROTECTED_RESOURCE_METADATA_PATH).toBe('/.well-known/oauth-protected-resource');
+    expect(STS_CANARY_WEB_ROUTE_PATH).toBe('/api/internal/sts-canary');
+    expect(STS_CANARY_WEB_METADATA_PATH).toBe(
+      '/.well-known/oauth-protected-resource/api/internal/sts-canary'
+    );
+    expect(STS_CANARY_WEB_METADATA_DESTINATION_PATH).toBe('/api/internal/sts-canary/metadata');
+  });
+});
 
 const PASSING: StsCanaryReport = {
   inbound: 'ok',

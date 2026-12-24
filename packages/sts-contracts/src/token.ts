@@ -54,7 +54,7 @@ export const JWKS_PATH = '/.well-known/jwks.json';
 export const STS_AUTHORIZATION_SERVER_METADATA_PATH = '/.well-known/oauth-authorization-server';
 
 /** RFC 9728 Protected Resource Metadata path under the STS issuer URL. */
-export const STS_PROTECTED_RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
+export { STS_PROTECTED_RESOURCE_METADATA_PATH } from './canary-paths.mjs';
 
 /** The STS mint route for callers outside the Cloudflare account (`services/sts` README). */
 export const STS_TOKEN_HTTP_PATH = '/v1/token';

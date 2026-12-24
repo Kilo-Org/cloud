@@ -5,6 +5,7 @@ import {
 } from '@kilocode/service-token-client';
 import {
   STS_ISSUERS,
+  STS_PROTECTED_RESOURCE_METADATA_PATH,
   StsEnvironmentSchema,
   USAGE_INGEST_PRODUCTION_ORIGIN,
   type StsEnvironment,
@@ -30,7 +31,7 @@ export const USAGE_INGEST_RESOURCE_ORIGINS: Readonly<Record<StsEnvironment, stri
   development: 'http://localhost:8787',
 };
 
-export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
+export const RESOURCE_METADATA_PATH = STS_PROTECTED_RESOURCE_METADATA_PATH;
 
 export function usageIngestBrokerProof(
   env: Pick<StsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'STS_ENVIRONMENT'>

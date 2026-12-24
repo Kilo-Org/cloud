@@ -162,3 +162,28 @@ test('redirects /organizations/:id/usage to /organizations/:id/usage-details', a
   assert.equal(rule.destination, '/organizations/:id/usage-details');
   assert.equal(rule.permanent, true);
 });
+
+test('rewrites the web STS canary metadata path to its metadata route', async () => {
+  const nextConfig = await loadConfig({ NODE_ENV: 'production' });
+  const { afterFiles } = await nextConfig.rewrites();
+  assert.deepEqual(
+    afterFiles.find(
+      entry => entry.source === '/.well-known/oauth-protected-resource/api/internal/sts-canary'
+    ),
+    {
+      source: '/.well-known/oauth-protected-resource/api/internal/sts-canary',
+      destination: '/api/internal/sts-canary/metadata',
+    }
+  );
+});
+
+test('sets cross-origin CORP on the root OAuth protected-resource metadata path', async () => {
+  const nextConfig = await loadConfig({ NODE_ENV: 'production' });
+  const rules = await nextConfig.headers();
+  const rule = rules.find(entry => entry.source === '/.well-known/oauth-protected-resource');
+  assert.ok(rule, 'missing header rule for /.well-known/oauth-protected-resource');
+  const corp = rule.headers.find(
+    header => header.key.toLowerCase() === 'cross-origin-resource-policy'
+  );
+  assert.equal(corp?.value, 'cross-origin');
+});

@@ -13,18 +13,16 @@
  * dropping fields this walker isn't meant to know about. The scrubbers must
  * therefore accept and return opaque values. */
 
+import {
+  redactNamedText,
+  redactUrlText,
+  scrubBreadcrumbData,
+  scrubSpanData,
+} from '@/lib/telemetry/sentry-scrub-attributes';
 import { redactString, redactTokens, redactValue } from '@/lib/telemetry/sentry-redact';
 import { scrubRequest } from '@/lib/telemetry/sentry-scrub-request';
-import { scrubUrl } from '@/lib/telemetry/sentry-url-policy';
 
-/**
- * The URL form telemetry carries: {@link scrubUrl}, with a long opaque run
- * replaced by `[redacted]` and an app-set word-chain identifier
- * (`session.list`, `/api/auth/native/token`) kept readable.
- */
-export function redactUrlText(url: unknown): string {
-  return redactString(scrubUrl(url), true);
-}
+export { redactNamedText, redactUrlText, scrubSpanData };
 
 /** A `scheme://host[:port]` origin. */
 const URL_ORIGIN_PATTERN = /\b[a-z][\da-z+.-]*:\/\/[^\s/]+/giu;
@@ -74,15 +72,6 @@ function stripVolatileValues(message: string): string {
 }
 
 /**
- * {@link redactString} for a text that names app code, such as a span
- * description or a transaction name: a word chain stays readable, and an
- * embedded URL is reduced to its origin and path.
- */
-export function redactNamedText(text: string): string {
-  return redactString(text, true);
-}
-
-/**
  * The context key the network reporter stores parsed tRPC error metadata under
  * (see `network-errors.ts`). The value is app-attached, so {@link scrubEvent}
  * keeps only its allow-listed fields ({@link scrubPayloadField}) and
@@ -94,7 +83,7 @@ export function redactNamedText(text: string): string {
 export const NETWORK_BODY_CONTEXT = 'network.body';
 
 /** Context names whose value is app-attached payload and must be allow-listed. */
-const PAYLOAD_CONTEXT_NAMES: readonly string[] = [NETWORK_BODY_CONTEXT];
+const PAYLOAD_CONTEXT_NAMES: ReadonlySet<string> = new Set([NETWORK_BODY_CONTEXT]);
 
 /** The app-attached `network` context (see `network-errors.ts`). */
 const NETWORK_CONTEXT = 'network';
@@ -282,23 +271,15 @@ function fallbackFingerprint(event: Record<string, unknown>): string[] | undefin
   return [stringField(exception, 'type') ?? 'Error', fingerprintMessage(message)];
 }
 
-/** Scrub exception messages and their attached contexts in one pass. */
-function scrubExceptions(exception: Record<string, unknown>, contexts: unknown): void {
+/** Scrub exception messages in one pass. */
+function scrubExceptions(exception: Record<string, unknown>): void {
   const values = exception.values;
   if (!Array.isArray(values)) {
     return;
   }
-  const ctx =
-    contexts != null && typeof contexts === 'object'
-      ? (contexts as Record<string, unknown>)
-      : undefined;
   for (const value of values) {
     if (value != null && typeof value === 'object') {
       const entry = value as Record<string, unknown>;
-      const type = entry.type;
-      if (ctx !== undefined && typeof type === 'string' && type.length > 0 && type in ctx) {
-        ctx[type] = redactValue(ctx[type], new WeakMap(), []);
-      }
       if (typeof entry.value === 'string') {
         entry.value = redactString(entry.value, false);
       }
@@ -306,21 +287,93 @@ function scrubExceptions(exception: Record<string, unknown>, contexts: unknown):
   }
 }
 
+/** The trace context fields that correlate spans and must survive scrubbing. */
+const TRACE_CORRELATION_FIELDS: ReadonlySet<string> = new Set([
+  'trace_id',
+  'span_id',
+  'parent_span_id',
+]);
+
+/**
+ * Rebuild a response context from its safe fields alone: a scrubbed URL, a
+ * numeric status code, and a numeric body size. Headers, cookies, bodies, and
+ * every other field are dropped.
+ */
+function scrubResponseContext(value: unknown): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return result;
+  }
+  const response = value as Record<string, unknown>;
+  if ('url' in response) {
+    result.url = redactUrlText(response.url);
+  }
+  if (typeof response.status_code === 'number') {
+    result.status_code = response.status_code;
+  }
+  if (typeof response.body_size === 'number') {
+    result.body_size = response.body_size;
+  }
+  return result;
+}
+
+/**
+ * Scrub a trace context: keep the correlation identifiers, scrub the
+ * description as a named text, scrub `data` as an attribute map, and walk every
+ * other field through {@link redactValue}.
+ */
+function scrubTraceContext(value: unknown): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return redactValue(value, new WeakMap(), ['contexts', 'trace']);
+  }
+  const trace = value as Record<string, unknown>;
+  const result: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(trace)) {
+    if (TRACE_CORRELATION_FIELDS.has(key)) {
+      result[key] = item;
+    } else if (key === 'data') {
+      result[key] =
+        item !== null && typeof item === 'object' && !Array.isArray(item)
+          ? scrubSpanData(item as Record<string, unknown>)
+          : redactValue(item, new WeakMap(), ['trace', key]);
+    } else if (typeof item === 'string') {
+      result[key] = redactNamedText(item);
+    } else {
+      result[key] = redactValue(item, new WeakMap(), ['trace', key]);
+    }
+  }
+  return result;
+}
+
+/** Redact a caller-supplied fingerprint in place, bounding each part. */
+function scrubFingerprint(fingerprint: unknown[]): void {
+  for (let index = 0; index < fingerprint.length; index += 1) {
+    const part = fingerprint[index];
+    fingerprint[index] =
+      typeof part === 'string'
+        ? redactString(part, true).slice(0, FINGERPRINT_MESSAGE_LIMIT)
+        : redactValue(part, new WeakMap(), ['fingerprint', index]);
+  }
+}
+
 /**
  * Scrub a Sentry event before it is sent.
  *
- * - Reduces request URL, contexts.response URL, and contexts.network URL with
- *   {@link scrubUrl}.
+ * - Reduces `request.url`, `contexts.response.url`, and `contexts.network.url`
+ *   with {@link redactUrlText}.
  * - Rebuilds `request` from its method, URL, and allowlisted string headers
  *   alone ({@link scrubRequest}).
  * - Deletes `user.email`, `user.username`, and `user.ip_address`.
- * - Rebuilds the app's payload context ({@link NETWORK_BODY_CONTEXT}) from its
- *   allow-listed fields alone and token-redacts every string it keeps, so
- *   response-body text outside that list never leaves the device.
+ * - Rebuilds `contexts.response` from its safe fields alone, scrubs
+ *   `contexts.trace` while keeping its correlation identifiers, rebuilds the
+ *   app's metadata context ({@link NETWORK_BODY_CONTEXT}) from its allow-listed
+ *   fields alone, and uses {@link scrubNetworkContext} for `contexts.network`.
+ *   Every other context entry is token-redacted through {@link redactValue}.
  * - Redacts token-shaped runs (20+ base64url chars, or any `Bearer ` value) at
- *   any depth in `event.extra`, `event.tags`, and exception-name contexts.
- *   The `network` context uses {@link scrubNetworkContext}, with app-set
- *   identifiers preserved through {@link NETWORK_IDENTIFIER_FIELDS}.
+ *   any depth in `event.extra` and `event.tags`.
+ * - Scrubs `event.transaction` as named text.
+ * - Redacts caller-supplied `event.fingerprint` entries, bounding each string
+ *   part, while keeping app-set word-chain identifiers readable.
  * - Redacts exception messages and `event.message`.
  * - Gives an event with no fingerprint the fallback {@link fallbackFingerprint},
  *   so a volatile build path, host, or port inside the message or the stack
@@ -338,21 +391,24 @@ export function scrubEvent<T>(event: T): T | null {
       e.request = scrubRequest(e.request as Record<string, unknown>);
     }
 
+    if (typeof e.transaction === 'string') {
+      e.transaction = redactNamedText(e.transaction);
+    }
+
     if (e.contexts != null && typeof e.contexts === 'object') {
       const ctx = e.contexts as Record<string, unknown>;
-      if (ctx.response != null && typeof ctx.response === 'object') {
-        const resp = ctx.response as Record<string, unknown>;
-        if ('url' in resp) {
-          resp.url = scrubUrl(resp.url);
+      for (const [name, value] of Object.entries(ctx)) {
+        if (name === 'response') {
+          ctx[name] = scrubResponseContext(value);
+        } else if (name === 'trace') {
+          ctx[name] = scrubTraceContext(value);
+        } else if (PAYLOAD_CONTEXT_NAMES.has(name)) {
+          ctx[name] = scrubPayload(value);
+        } else if (name === NETWORK_CONTEXT) {
+          ctx[name] = scrubNetworkContext(value);
+        } else {
+          ctx[name] = redactValue(value, new WeakMap(), ['contexts', name]);
         }
-      }
-      for (const name of PAYLOAD_CONTEXT_NAMES) {
-        if (name in ctx) {
-          ctx[name] = scrubPayload(ctx[name]);
-        }
-      }
-      if (NETWORK_CONTEXT in ctx) {
-        ctx[NETWORK_CONTEXT] = scrubNetworkContext(ctx[NETWORK_CONTEXT]);
       }
     }
 
@@ -379,11 +435,14 @@ export function scrubEvent<T>(event: T): T | null {
         e.fingerprint = fallback;
       }
     }
+    if (Array.isArray(e.fingerprint)) {
+      scrubFingerprint(e.fingerprint);
+    }
 
     // The exception messages and event.message carry the same text the issue
     // view shows, so both go through the same redaction as the fingerprint.
     if (e.exception != null && typeof e.exception === 'object') {
-      scrubExceptions(e.exception as Record<string, unknown>, e.contexts);
+      scrubExceptions(e.exception as Record<string, unknown>);
     }
     if (typeof e.message === 'string') {
       e.message = redactString(e.message, false);
@@ -402,9 +461,11 @@ export function scrubEvent<T>(event: T): T | null {
  * Scrub a Sentry breadcrumb before it is attached.
  *
  * - Returns `null` for `console` breadcrumbs (they carry prompt/response text).
- * - Reduces `breadcrumb.data.url` with {@link scrubUrl}, and redacts tokens,
- *   share-link credentials and embedded queries in the message and every other
- *   string `data` field.
+ * - Scrubs `breadcrumb.data` recursively: URL fields through
+ *   {@link redactUrlText}, query/fragment/header attributes dropped, other
+ *   strings token-redacted, and nested objects and arrays through
+ *   {@link redactValue}.
+ * - Redacts tokens, share-link credentials and embedded queries in the message.
  * - Leaves navigation and fetch breadcrumbs otherwise intact.
  */
 export function scrubBreadcrumb<T>(breadcrumb: T): T | null {
@@ -423,14 +484,7 @@ export function scrubBreadcrumb<T>(breadcrumb: T): T | null {
       b.message = redactString(b.message, false);
     }
     if (b.data != null && typeof b.data === 'object') {
-      const data = b.data as Record<string, unknown>;
-      for (const [key, value] of Object.entries(data)) {
-        if (key === 'url') {
-          data.url = scrubUrl(value);
-        } else if (typeof value === 'string') {
-          data[key] = redactString(value, false);
-        }
-      }
+      b.data = scrubBreadcrumbData(b.data as Record<string, unknown>);
     }
 
     return breadcrumb;

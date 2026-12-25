@@ -218,7 +218,8 @@ const reaches = (target, file) =>
 // Extensions a test can execute when it loads a target through a variable
 // instead of a module specifier. A target with one of these extensions (or an
 // extensionless regular file, such as a shell script) is code, not data.
-const CODE_TARGET_EXTENSION = /\.[cm]?[tj]sx?$|\.(?:sh|bash|zsh|py)$/;
+const CODE_TARGET_EXTENSION = /\.[cm]?[tj]sx?$/;
+const SCRIPT_TARGET_EXTENSION = /\.(?:sh|bash|zsh|py)$/;
 const statKind = target => {
   try {
     const stat = statSync(target);
@@ -1380,35 +1381,39 @@ export function selectAffected({
     testOnly.set(reader, new Set(files));
   }
   // Whether a changed file in the target workspace can change what a test
-  // data read observes. Data and directory targets cover only files the
-  // target path reaches. Code targets also cover their collected closure, and
-  // cover every change in the workspace when no closure proves otherwise:
-  // an unscoped or uncollectable target, a deleted target-workspace file, or a
-  // manifest change that can re-resolve the closure. An extensionless regular
-  // file (a shell script) always covers, because its closure cannot see the
-  // siblings it may source.
+  // data read observes. A data-extension target covers only files the target
+  // path reaches. Code, directory, and extensionless-module targets also
+  // cover their collected closure (including its dependency workspaces), and
+  // cover every change when no closure proves otherwise: an unscoped or
+  // uncollectable target, a deleted file in the target's owning workspace, or
+  // a manifest change in that workspace that can re-resolve the closure.
+  // Shell/Python scripts and extensionless regular files always cover: the
+  // module closure cannot see the siblings they may source or run.
   const testReadCovers = (target, workspace, file) => {
     if (reaches(target, file)) return true;
     const kind = statKind(target);
-    if (kind === 'dir') return false;
-    if (!CODE_TARGET_EXTENSION.test(target)) {
-      // A data extension scopes by path. An extensionless regular file (a
-      // shell script such as a credential helper) always covers.
-      const extensionless = !target.slice(target.lastIndexOf('/') + 1).includes('.');
-      return kind === 'file' && extensionless;
-    }
+    const extensionless = !target.slice(target.lastIndexOf('/') + 1).includes('.');
+    if (SCRIPT_TARGET_EXTENSION.test(target)) return true;
+    if (kind === 'file' && extensionless) return true;
+    const codeLike =
+      CODE_TARGET_EXTENSION.test(target) || kind === 'dir' || extensionless;
+    if (!codeLike) return false;
+    const targetOwner = ownerOf(target) ?? workspace;
     if (
-      deletedFiles.some(deleted => ownerOf(deleted) === workspace) ||
+      deletedFiles.some(deleted => ownerOf(deleted) === targetOwner) ||
       changedFiles.some(
         changed =>
-          changed === `${workspace}/package.json` ||
-          (changed.startsWith(`${workspace}/tsconfig`) && changed.endsWith('.json'))
+          changed === `${targetOwner}/package.json` ||
+          (changed.startsWith(`${targetOwner}/tsconfig`) && changed.endsWith('.json'))
       )
     ) {
       return true;
     }
     const closure = lookupClosure(target);
-    return !closure || closure.files.includes(file);
+    if (!closure) return true;
+    if (closure.files.includes(file)) return true;
+    const fileOwner = ownerOf(file);
+    return fileOwner !== null && (closure.workspaces ?? []).includes(fileOwner);
   };
   for (const { reader, readerFile, target, workspace, changed: file } of tested) {
     if (!reader || affected.has(reader)) continue;

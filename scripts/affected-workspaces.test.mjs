@@ -922,13 +922,124 @@ test('test data reads scope by exact file, directory, and code closure', () => {
     references,
   });
   assert.deepEqual(unscoped.test_only_files, ['services/latency-ingest/src/ingest.test.ts']);
-  // A directory target still runs its reader for any file under the directory.
+  // A directory target still runs its reader for any file under the directory,
+  // and for a sibling outside it that a module in the directory imports.
+  const dirRefs = [['services/leaf/src/a.test.ts', 'apps/mobile/src', true]];
   const dirRun = changedFiles =>
-    selectData(changedFiles, [['services/leaf/src/a.test.ts', 'apps/mobile/src', true]]);
+    selectAffected({
+      items: dataItems,
+      changedFiles,
+      dependencyDirs: [],
+      references: dirRefs,
+      targetClosures: {
+        'apps/mobile/src': {
+          files: ['apps/mobile/src/index.ts', 'apps/mobile/lib/shared.ts'],
+          workspaces: [],
+        },
+      },
+    });
   assert.deepEqual(dirRun(['apps/mobile/src/components/detail-screen.tsx']).test_only_dirs, [
     'services/leaf',
   ]);
+  assert.deepEqual(dirRun(['apps/mobile/lib/shared.ts']).test_only_dirs, ['services/leaf']);
   assert.deepEqual(dirRun(['apps/mobile/app.config.ts']).test_only_dirs, []);
+  // A directory target with no collected closure stays workspace-wide.
+  assert.deepEqual(selectData(['apps/mobile/app.config.ts'], dirRefs).test_only_dirs, [
+    'services/leaf',
+  ]);
+});
+
+test('opaque, directory, extensionless, and nested test reads never narrow unsafely', () => {
+  const run = ({ references, changedFiles, closures, deletedFiles }) =>
+    selectAffected({
+      items: dataItems,
+      changedFiles,
+      ...(deletedFiles ? { deletedFiles } : {}),
+      dependencyDirs: [],
+      references,
+      ...(closures ? { targetClosures: closures } : {}),
+    });
+  // Shell and Python targets: the module closure returns only the script
+  // itself, so a sourced sibling still runs the reader even with a closure.
+  const leaf = 'services/leaf/src/a.test.ts';
+  for (const target of ['apps/mobile/scripts/deploy.sh', 'apps/mobile/tools/check.py']) {
+    const result = run({
+      references: [[leaf, target, true]],
+      changedFiles: ['apps/mobile/scripts/sibling.sh'],
+      closures: { [target]: { files: [target], workspaces: [] } },
+    });
+    assert.deepEqual(result.test_only_dirs, ['services/leaf'], target);
+  }
+  // An extensionless module path resolves through its closure (`mod` ->
+  // `mod.ts` plus imports); without a closure it stays workspace-wide.
+  const modRefs = [[leaf, 'apps/mobile/src/lib/mod', true]];
+  const modClosures = {
+    'apps/mobile/src/lib/mod': {
+      files: ['apps/mobile/src/lib/mod.ts', 'apps/mobile/src/lib/helper.ts'],
+      workspaces: [],
+    },
+  };
+  assert.deepEqual(
+    run({
+      references: modRefs,
+      changedFiles: ['apps/mobile/src/lib/helper.ts'],
+      closures: modClosures,
+    }).test_only_dirs,
+    ['services/leaf']
+  );
+  assert.deepEqual(
+    run({
+      references: modRefs,
+      changedFiles: ['apps/mobile/src/other.ts'],
+      closures: modClosures,
+    }).test_only_dirs,
+    []
+  );
+  assert.deepEqual(
+    run({ references: modRefs, changedFiles: ['apps/mobile/src/other.ts'] }).test_only_dirs,
+    ['services/leaf']
+  );
+  // A nested workspace in the closure's workspaces still runs the reader,
+  // and a deletion in the target's owning workspace fails closed even when
+  // the changed file belongs to the nested workspace.
+  const nestedRefs = [[leaf, 'services/agent/src/mod.ts', true]];
+  assert.deepEqual(
+    run({
+      references: nestedRefs,
+      changedFiles: ['services/agent/wrapper/src/main.ts'],
+      closures: {
+        'services/agent/src/mod.ts': {
+          files: ['services/agent/src/mod.ts'],
+          workspaces: ['services/agent/wrapper'],
+        },
+      },
+    }).test_only_dirs,
+    ['services/leaf']
+  );
+  assert.deepEqual(
+    run({
+      references: nestedRefs,
+      changedFiles: ['services/agent/wrapper/src/main.ts'],
+      closures: {
+        'services/agent/src/mod.ts': { files: ['services/agent/src/mod.ts'], workspaces: [] },
+      },
+      deletedFiles: ['services/agent/src/gone.ts'],
+    }).test_only_dirs,
+    ['services/leaf']
+  );
+  assert.deepEqual(
+    run({
+      references: nestedRefs,
+      changedFiles: ['services/agent/src/unrelated.ts'],
+      closures: {
+        'services/agent/src/mod.ts': {
+          files: ['services/agent/src/mod.ts'],
+          workspaces: ['services/agent/wrapper'],
+        },
+      },
+    }).test_only_dirs,
+    []
+  );
 });
 
 test('a module import or a non-test path read stays a full edge', () => {

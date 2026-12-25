@@ -4,20 +4,50 @@ import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
 import { postAuth, type PostAuthFailure } from '@/lib/auth/auth-fetch';
 import {
   authorizePasskeyManagementWithCode,
+  authorizePasskeyManagementWithTicket,
   collectPasskeyManagementSso,
   requestManagementCode,
   startPasskeyManagementSso,
 } from '@/lib/auth/passkey-management';
 import { resolveAdmission } from '@/lib/auth/resolve-admission';
+import { kiloApiAccessToken } from '@/lib/auth/uts-api';
+import { ACCOUNT_SECURITY_WRITE_SCOPE } from '@/lib/auth/uts-config';
 
 vi.mock('@/lib/auth/auth-fetch', () => ({ postAuth: vi.fn() }));
 vi.mock('@/lib/auth/auth-header', () => ({ buildAuthHeaders: () => ({}) }));
 // The management routes mint their authorization from the grant, which a Node test has none of.
-vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: () => Promise.resolve('token') }));
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: vi.fn() }));
 vi.mock('@/lib/auth/resolve-admission', () => ({ resolveAdmission: vi.fn() }));
 
 const postAuthMock = vi.mocked(postAuth);
 const resolveAdmissionMock = vi.mocked(resolveAdmission);
+const kiloApiAccessTokenMock = vi.mocked(kiloApiAccessToken);
+
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: unknown) => void;
+};
+
+function deferred<T>(): Deferred<T> {
+  const handlers: {
+    resolve: ((value: T) => void) | undefined;
+    reject: ((error: unknown) => void) | undefined;
+  } = { resolve: undefined, reject: undefined };
+  const promise = new Promise<T>((resolve, reject) => {
+    handlers.resolve = resolve;
+    handlers.reject = reject;
+  });
+  return {
+    promise,
+    resolve: (value: T) => {
+      handlers.resolve?.(value);
+    },
+    reject: (error: unknown) => {
+      handlers.reject?.(error);
+    },
+  };
+}
 
 const ADMISSION = {
   platform: 'ios' as const,
@@ -39,6 +69,7 @@ function refusal(
 beforeEach(() => {
   vi.clearAllMocks();
   resolveAdmissionMock.mockResolvedValue({ admission: ADMISSION });
+  kiloApiAccessTokenMock.mockResolvedValue('token');
 });
 
 /**
@@ -212,6 +243,146 @@ describe('management proof refusals', () => {
       },
       {}
     );
+  });
+});
+
+describe('concurrent admission and token acquisition', () => {
+  const authorizeCode = () =>
+    authorizePasskeyManagementWithCode({
+      operation: 'rename',
+      email: 'person@example.com',
+      code: '123456',
+      challengeId: 'challenge-1',
+    });
+
+  it('requests the token while admission is pending for code authorization', async () => {
+    const pendingAdmission = deferred<{ admission: typeof ADMISSION }>();
+    resolveAdmissionMock.mockReturnValueOnce(pendingAdmission.promise);
+    postAuthMock.mockResolvedValue(ok({ authorization: 'grant-1', expiresIn: 300 }));
+
+    const pending = authorizeCode();
+    expect(kiloApiAccessTokenMock).toHaveBeenCalledWith(ACCOUNT_SECURITY_WRITE_SCOPE);
+    expect(postAuthMock).not.toHaveBeenCalled();
+
+    pendingAdmission.resolve({ admission: ADMISSION });
+    await expect(pending).resolves.toEqual({
+      status: 'authorized',
+      authorization: 'grant-1',
+      expiresAtMs: expect.any(Number),
+    });
+  });
+
+  it('requests the token while admission is pending for ticket authorization', async () => {
+    const pendingAdmission = deferred<{ admission: typeof ADMISSION }>();
+    resolveAdmissionMock.mockReturnValueOnce(pendingAdmission.promise);
+    postAuthMock.mockResolvedValue(ok({ authorization: 'grant-1', expiresIn: 300 }));
+
+    const pending = authorizePasskeyManagementWithTicket({
+      operation: 'remove',
+      ticket: 'ticket-1',
+    });
+    expect(kiloApiAccessTokenMock).toHaveBeenCalledWith(ACCOUNT_SECURITY_WRITE_SCOPE);
+    expect(postAuthMock).not.toHaveBeenCalled();
+
+    pendingAdmission.resolve({ admission: ADMISSION });
+    await expect(pending).resolves.toEqual({
+      status: 'authorized',
+      authorization: 'grant-1',
+      expiresAtMs: expect.any(Number),
+    });
+  });
+
+  it('requests the token while admission is pending for the management code', async () => {
+    const pendingAdmission = deferred<{ admission: typeof ADMISSION }>();
+    resolveAdmissionMock.mockReturnValueOnce(pendingAdmission.promise);
+    postAuthMock.mockResolvedValue(
+      ok({ success: true, challengeId: '00000000-0000-4000-8000-000000000001' })
+    );
+
+    const pending = requestManagementCode('person@example.com');
+    expect(kiloApiAccessTokenMock).toHaveBeenCalledWith(ACCOUNT_SECURITY_WRITE_SCOPE);
+    expect(postAuthMock).not.toHaveBeenCalled();
+
+    pendingAdmission.resolve({ admission: ADMISSION });
+    await expect(pending).resolves.toEqual({
+      status: 'sent',
+      challengeId: '00000000-0000-4000-8000-000000000001',
+    });
+  });
+
+  it('requests the token while admission is pending for the SSO start', async () => {
+    const pendingAdmission = deferred<{ admission: typeof ADMISSION }>();
+    resolveAdmissionMock.mockReturnValueOnce(pendingAdmission.promise);
+    postAuthMock.mockResolvedValue(
+      ok({
+        requestId: '00000000-0000-4000-8000-000000000002',
+        approvalUrl: 'https://app.kilo.ai/p?request=00000000-0000-4000-8000-000000000002',
+        expiresIn: 600,
+      })
+    );
+
+    const pending = startPasskeyManagementSso({ operation: 'enroll' });
+    expect(kiloApiAccessTokenMock).toHaveBeenCalledWith(ACCOUNT_SECURITY_WRITE_SCOPE);
+    expect(postAuthMock).not.toHaveBeenCalled();
+
+    pendingAdmission.resolve({ admission: ADMISSION });
+    await expect(pending).resolves.toEqual({
+      status: 'approval-required',
+      requestId: '00000000-0000-4000-8000-000000000002',
+      approvalUrl: 'https://app.kilo.ai/p?request=00000000-0000-4000-8000-000000000002',
+      expiresAtMs: expect.any(Number),
+    });
+  });
+
+  it('keeps an admission failure fail-fast despite a rejected token', async () => {
+    resolveAdmissionMock.mockRejectedValue(new Error('admission_challenge_failed'));
+    kiloApiAccessTokenMock.mockRejectedValue(new Error('token_unavailable'));
+
+    await expect(authorizeCode()).resolves.toEqual({
+      status: 'error',
+      failure: 'retryable',
+      reported: true,
+    });
+    await expect(startPasskeyManagementSso({ operation: 'enroll' })).resolves.toEqual({
+      status: 'error',
+      failure: 'reported',
+    });
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'retryable',
+      reported: true,
+    });
+    // Let any token rejection settle; an unhandled rejection fails the test run.
+    await Promise.resolve();
+    expect(postAuthMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps missing admission fail-fast despite a synchronously throwing token', async () => {
+    resolveAdmissionMock.mockResolvedValue({ admission: undefined });
+    kiloApiAccessTokenMock.mockImplementation(() => {
+      throw new Error('token_configuration_invalid');
+    });
+
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'admission-required',
+    });
+    expect(postAuthMock).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a token rejection or synchronous throw once admission succeeds', async () => {
+    postAuthMock.mockResolvedValue(ok({ authorization: 'grant-1', expiresIn: 300 }));
+
+    kiloApiAccessTokenMock.mockRejectedValueOnce(new Error('token_unavailable'));
+    await expect(authorizeCode()).rejects.toThrow('token_unavailable');
+
+    kiloApiAccessTokenMock.mockImplementationOnce(() => {
+      throw new Error('token_configuration_invalid');
+    });
+    await expect(startPasskeyManagementSso({ operation: 'enroll' })).rejects.toThrow(
+      'token_configuration_invalid'
+    );
+    expect(postAuthMock).not.toHaveBeenCalled();
   });
 });
 

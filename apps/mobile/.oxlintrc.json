@@ -551,6 +551,14 @@
       }
     },
     {
+      // Passkey management keeps the admission/token overlap and its full regression matrix
+      // together so the fail-fast semantics cannot drift across the three actions.
+      "files": ["src/lib/auth/passkey-management.ts", "src/lib/auth/passkey-management.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 450, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The logout record is one persisted contract: its schema, the migration from the previous
       // shape and the three writers share the same invariants, so the file stays one module.
       "files": ["src/lib/auth/logout-cleanup.ts"],

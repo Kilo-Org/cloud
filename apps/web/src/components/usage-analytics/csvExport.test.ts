@@ -281,6 +281,9 @@ describe('exportUsageTableToCsv', () => {
           ],
         }));
 
+        // An isolated module registry owns a fresh mock instance for the mocked
+        // admin CSV module, so assert against the instance the isolated export used.
+        const isolatedAdminCsv = await import('@/lib/admin-csv');
         const isolatedCsv = await import('./csvExport');
         isolatedCsv.exportUsageTableToCsv({
           rows,
@@ -290,14 +293,14 @@ describe('exportUsageTableToCsv', () => {
           costSource: 'cost',
           labelForDimensionValue,
         });
+
+        expect(isolatedAdminCsv.downloadCsv).toHaveBeenCalledWith(
+          ['Bucket CSV,Custom CSV', '2026-06-04,custom-value'].join('\n'),
+          expect.stringMatching(/^usage-today-\d{4}-\d{2}-\d{2}\.csv$/)
+        );
       } finally {
         jest.dontMock('./table-columns');
       }
     });
-
-    expect(downloadCsv).toHaveBeenCalledWith(
-      ['Bucket CSV,Custom CSV', '2026-06-04,custom-value'].join('\n'),
-      expect.stringMatching(/^usage-today-\d{4}-\d{2}-\d{2}\.csv$/)
-    );
   });
 });

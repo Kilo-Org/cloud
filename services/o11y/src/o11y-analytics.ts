@@ -1,3 +1,4 @@
+import { AlertingModelIdSchema } from '@kilocode/app-shared/observability';
 import type { z } from 'zod';
 import type { ApiMetricsParamsSchema } from './api-metrics-routes';
 import { scheduleStreamSend } from './stream-export';
@@ -12,6 +13,22 @@ type ApiMetricsParams = z.infer<typeof ApiMetricsParamsSchema>;
  */
 const MAX_TOOL_LIST_BYTES = 4_096;
 const MAX_TOOL_ENTRY_BYTES = 256;
+
+/** Cloudflare Analytics Engine sampling indexes are capped at 96 bytes. */
+const MAX_MODEL_INDEX_BYTES = 96;
+const UNKNOWN_MODEL_INDEX = 'unknown';
+
+/**
+ * Bound the Analytics Engine model sampling index to valid model identifiers within
+ * the 96-byte index limit. Invalid or oversized values collapse to a single `unknown`
+ * index; the exported stream keeps the raw value.
+ */
+function normalizeApiMetricsModelIndex(resolvedModel: string): string {
+  const parsed = AlertingModelIdSchema.safeParse(resolvedModel);
+  if (!parsed.success) return UNKNOWN_MODEL_INDEX;
+  if (utf8ByteLength(parsed.data) > MAX_MODEL_INDEX_BYTES) return UNKNOWN_MODEL_INDEX;
+  return parsed.data;
+}
 
 function utf8ByteLength(value: string): number {
   let bytes = 0;
@@ -96,7 +113,7 @@ function serializeToolList(tools: readonly string[]): string {
  * and dual-write a structured event to a Stream for R2/Snowflake export.
  *
  * AE Schema:
- *   index1  = resolvedModel (sampling key — ensures equitable sampling per model)
+ *   index1  = resolvedModel (sampling key, bounded to valid model IDs <= 96 bytes; else "unknown")
  *   blob1   = provider
  *   blob2   = resolvedModel
  *   blob3   = clientName
@@ -134,7 +151,7 @@ export function writeApiMetricsDataPoint(
   const toolsUsedJson = serializeToolList(params.toolsUsed);
 
   env.O11Y_API_METRICS.writeDataPoint({
-    indexes: [params.resolvedModel],
+    indexes: [normalizeApiMetricsModelIndex(params.resolvedModel)],
     blobs: [
       params.provider,
       params.resolvedModel,

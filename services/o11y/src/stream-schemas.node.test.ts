@@ -230,6 +230,61 @@ describe('metrics stream schema contracts', () => {
     expect(parsedUsed[0]).toBe(oversizedTool.slice(0, 256));
   });
 
+  it('bounds the API metrics model sampling index while preserving the raw stream model', async () => {
+    const write = async (resolvedModel: string) => {
+      const baseParams = ApiMetricsParamsSchema.parse({
+        kiloUserId: 'player-1',
+        isAnonymous: false,
+        isStreaming: true,
+        userByok: false,
+        provider: 'anthropic',
+        requestedModel: 'claude',
+        resolvedModel: 'placeholder-model',
+        toolsAvailable: [],
+        toolsUsed: [],
+        ttfbMs: 10,
+        completeRequestMs: 20,
+        statusCode: 200,
+      });
+      const params = { ...baseParams, resolvedModel };
+      const { records, waitUntilPromises, aeDataPoints } = captureStreamRecord((env, waitUntil) =>
+        writeApiMetricsDataPoint(params, 'kilo-gateway', env, waitUntil)
+      );
+      await Promise.all(waitUntilPromises);
+      expect(records).toHaveLength(1);
+      const [record] = records[0] as [Record<string, unknown>];
+      expect(aeDataPoints).toHaveLength(1);
+      return { index: aeDataPoints[0].indexes?.[0], blob: aeDataPoints[0].blobs?.[1], record };
+    };
+
+    for (const valid of ['anthropic/claude-sonnet-4.5', '~vendor/family-latest', 'a'.repeat(96)]) {
+      const { index, blob, record } = await write(valid);
+      expect(index).toBe(valid);
+      expect(blob).toBe(valid);
+      expect(record.resolved_model).toBe(valid);
+    }
+
+    const trimmed = await write('  anthropic/claude-sonnet-4.5  ');
+    expect(trimmed.index).toBe('anthropic/claude-sonnet-4.5');
+    expect(trimmed.record.resolved_model).toBe('  anthropic/claude-sonnet-4.5  ');
+
+    for (const invalid of [
+      '',
+      '   ',
+      'has space',
+      'quote"and\\slash',
+      'non-ascii-é',
+      'a'.repeat(97),
+      'a'.repeat(500),
+    ]) {
+      const { index, blob, record } = await write(invalid);
+      expect(index).toBe('unknown');
+      expect(blob).toBe(invalid);
+      expect(record.resolved_model).toBe(invalid);
+      expect(new TextEncoder().encode(index as string).byteLength).toBeLessThanOrEqual(96);
+    }
+  });
+
   it('emitted session metrics record conforms to the canonical descriptor', async () => {
     const params = SessionMetricsParamsSchema.parse({
       kiloUserId: 'user-1',

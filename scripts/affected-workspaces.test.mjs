@@ -762,14 +762,15 @@ test('a test-only change does not run a reader test that reads other files', () 
   assert.deepEqual(testOnly.dirs, ['apps/mobile']);
   assert.deepEqual(testOnly.test_only_dirs, []);
   assert.deepEqual(testOnly.own_test_only_dirs, ['apps/mobile']);
-  // The workspace-level read rule stays for a change that is not test-only.
+  // A source change outside the read target scopes the same way: the data
+  // the test reads (`en.json`) did not change.
   const source = selectAffected({
     items: dataItems,
     changedFiles: ['apps/mobile/src/app/index.tsx'],
     dependencyDirs: [],
     references,
   });
-  assert.deepEqual(source.test_only_dirs, ['services/leaf']);
+  assert.deepEqual(source.test_only_dirs, []);
 });
 
 test('a test-only change runs a reader test that reads the changed file', () => {
@@ -813,7 +814,8 @@ test('a test that reads another workspace as data runs only its tests', () => {
   const references = [
     ['services/leaf/src/slash-commands.test.ts', 'apps/mobile/src/i18n/en.json', true],
   ];
-  assert.deepEqual(selectData(['apps/mobile/src/app/index.tsx'], references), {
+  // A change to the exact data file runs only the reading test.
+  assert.deepEqual(selectData(['apps/mobile/src/i18n/en.json'], references), {
     full: false,
     reasons: [],
     full_checks: [],
@@ -826,6 +828,9 @@ test('a test that reads another workspace as data runs only its tests', () => {
     // apps/mobile changed a source file, so it is not a test-only workspace.
     own_test_only_dirs: [],
   });
+  // A change elsewhere in the read workspace leaves the data unchanged, so
+  // the reading test does not run.
+  assert.deepEqual(selectData(['apps/mobile/src/app/index.tsx'], references).test_only_dirs, []);
   for (const file of ['services/leaf/src/__tests__/copy.ts', 'services/leaf/src/copy.spec.tsx']) {
     const result = selectData(['apps/mobile/README.md'], [[file, 'apps/mobile/README.md', true]]);
     assert.deepEqual(result.dirs, [], file);
@@ -853,6 +858,77 @@ test('a test that reads a root path as data runs only its tests', () => {
   assert.equal(result.full, false);
   assert.deepEqual(result.dirs, []);
   assert.deepEqual(result.test_only_dirs, ['services/leaf']);
+});
+
+test('test data reads scope by exact file, directory, and code closure', () => {
+  const latencyItems = [...dataItems, workspace('latency-ingest', 'services/latency-ingest')];
+  const references = [
+    ['services/latency-ingest/src/ingest.test.ts', 'apps/mobile/app.config.ts', true],
+    [
+      'services/latency-ingest/src/latency-ingest-config.test.ts',
+      'apps/mobile/.env.local.example',
+      true,
+    ],
+  ];
+  const closures = {
+    'apps/mobile/app.config.ts': {
+      files: ['apps/mobile/app.config.ts', 'apps/mobile/lib/config-base.ts'],
+      workspaces: [],
+    },
+  };
+  const run = changedFiles =>
+    selectAffected({
+      items: latencyItems,
+      changedFiles,
+      dependencyDirs: [],
+      references,
+      targetClosures: closures,
+    });
+  // An unrelated mobile source change selects neither latency-ingest test.
+  assert.deepEqual(
+    run(['apps/mobile/src/components/detail-screen.tsx']).test_only_dirs,
+    [],
+    'detail-screen'
+  );
+  // The exact code target runs only the test that reads it as data.
+  const config = run(['apps/mobile/app.config.ts']);
+  assert.deepEqual(config.test_only_dirs, ['services/latency-ingest'], 'app.config.ts');
+  assert.deepEqual(
+    config.test_only_files,
+    ['services/latency-ingest/src/ingest.test.ts'],
+    'app.config.ts files'
+  );
+  // A sibling the code target's closure imports still runs that test: a test
+  // may execute the target, so closure files stay selected.
+  assert.deepEqual(
+    run(['apps/mobile/lib/config-base.ts']).test_only_files,
+    ['services/latency-ingest/src/ingest.test.ts'],
+    'closure sibling'
+  );
+  // The exact data file runs only the config test.
+  const env = run(['apps/mobile/.env.local.example']);
+  assert.deepEqual(env.test_only_dirs, ['services/latency-ingest'], '.env.local.example');
+  assert.deepEqual(
+    env.test_only_files,
+    ['services/latency-ingest/src/latency-ingest-config.test.ts'],
+    '.env.local.example files'
+  );
+  // Without a collected closure a code target stays workspace-wide, so a test
+  // that executes it through a variable never loses its run.
+  const unscoped = selectAffected({
+    items: latencyItems,
+    changedFiles: ['apps/mobile/src/components/detail-screen.tsx'],
+    dependencyDirs: [],
+    references,
+  });
+  assert.deepEqual(unscoped.test_only_files, ['services/latency-ingest/src/ingest.test.ts']);
+  // A directory target still runs its reader for any file under the directory.
+  const dirRun = changedFiles =>
+    selectData(changedFiles, [['services/leaf/src/a.test.ts', 'apps/mobile/src', true]]);
+  assert.deepEqual(dirRun(['apps/mobile/src/components/detail-screen.tsx']).test_only_dirs, [
+    'services/leaf',
+  ]);
+  assert.deepEqual(dirRun(['apps/mobile/app.config.ts']).test_only_dirs, []);
 });
 
 test('a module import or a non-test path read stays a full edge', () => {

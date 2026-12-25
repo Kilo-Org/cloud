@@ -408,3 +408,48 @@ export const BenchmarkChargesOutputSchema = z.object({
   hasMorePools: z.boolean(),
 });
 export type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;
+
+const ResolvedUserSchema = z.object({
+  id: z.string(),
+  name: z.string().nullable(),
+  email: z.string().nullable(),
+});
+
+/**
+ * One request for every widget in the detailed usage dashboard. The shared
+ * filters authorize once and plan the read once; each widget's dimension and
+ * limit stay explicit so the consolidated response matches the standalone
+ * procedures it replaces.
+ */
+export const DashboardInputSchema = refineTimeseriesSpan(
+  refineUsageWindow(
+    UsageAnalyticsFiltersObjectSchema.omit({ benchmarkProjects: true }).extend({
+      metric: MetricSchema,
+      splitBy: DimensionSchema.optional(),
+      tableGroupBy: z.array(DimensionSchema).max(3),
+      tableLimit: z.number().int().min(1).max(10_000).default(1000),
+      featureLimit: z.number().int().min(1).max(100).default(20),
+      modelLimit: z.number().int().min(1).max(100).default(10),
+      projectLimit: z.number().int().min(1).max(100).default(10),
+      userLimit: z.number().int().min(1).max(100).default(10),
+      includeUserBreakdown: z.boolean().default(false),
+      poolLimit: z.number().int().min(1).max(MAX_BENCHMARK_POOLS).default(MAX_BENCHMARK_POOLS),
+    })
+  )
+);
+export type DashboardInput = z.infer<typeof DashboardInputSchema>;
+
+export const DashboardOutputSchema = z.object({
+  summary: SummaryOutputSchema,
+  timeseries: TimeseriesOutputSchema,
+  featureBreakdown: BreakdownOutputSchema,
+  modelBreakdown: BreakdownOutputSchema,
+  projectBreakdown: BreakdownOutputSchema,
+  /** Present only when the caller asked for the org-wide user breakdown. */
+  userBreakdown: BreakdownOutputSchema.optional(),
+  benchmarkCharges: BenchmarkChargesOutputSchema,
+  table: TableOutputSchema,
+  /** Labels resolved for the user breakdown and any user-grouped/split results. */
+  users: z.array(ResolvedUserSchema),
+});
+export type DashboardOutput = z.infer<typeof DashboardOutputSchema>;

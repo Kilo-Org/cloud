@@ -24,14 +24,9 @@ const mockEmptyFilters = {
 
 type MockFilters = { [K in keyof typeof mockEmptyFilters]: string[] };
 
-const mockRefetchSummary = jest.fn();
-const mockRefetchTimeseries = jest.fn();
-const mockRefetchFeature = jest.fn();
-const mockRefetchModel = jest.fn();
-const mockRefetchProject = jest.fn();
-const mockRefetchUser = jest.fn();
-const mockRefetchBenchmark = jest.fn();
-const mockRefetchTable = jest.fn();
+const mockRefetchDashboard = jest.fn();
+const mockUseUsageDashboard = jest.fn();
+const mockDashboardUsers: { id: string; name: string | null; email: string | null }[] = [];
 const mockScopeQueryOptions = jest.fn();
 const mockResolveOrgUsers = jest.fn();
 const mockLoadUsageExport = jest.fn();
@@ -153,7 +148,6 @@ jest.mock('@tanstack/react-query', () => ({
 
 jest.mock('./hooks', () => {
   const actual = jest.requireActual('./hooks');
-  const query = () => ({ data: undefined, isLoading: false, isError: false });
   const react = jest.requireActual('react');
   return {
     ...actual,
@@ -166,7 +160,8 @@ jest.mock('./hooks', () => {
       const result = mockResolveOrgUsers(organizationIds, userIds, options);
       return result ?? { data: undefined };
     },
-    useUsageSummary: () => {
+    useUsageDashboard: (args: Parameters<typeof actual.useUsageDashboard>[0]) => {
+      mockUseUsageDashboard(args);
       const state = react.useSyncExternalStore(
         (listener: () => void) => {
           mockSummaryListeners.add(listener);
@@ -175,68 +170,29 @@ jest.mock('./hooks', () => {
         () => mockSummaryState,
         () => mockSummaryState
       );
+      const errorKeys = Object.keys(mockErrors) as (keyof typeof mockErrors)[];
+      const failedKey = errorKeys.find(key => mockErrors[key] || state.isError === true);
       return {
-        ...query(),
-        data: state.data,
+        data: failedKey
+          ? undefined
+          : {
+              summary: state.data,
+              timeseries: undefined,
+              featureBreakdown: undefined,
+              modelBreakdown: undefined,
+              projectBreakdown: undefined,
+              userBreakdown: mockUserBreakdown,
+              benchmarkCharges: undefined,
+              table: mockTableData,
+              users: mockDashboardUsers,
+            },
         isLoading: state.isLoading ?? false,
-        isError: mockErrors.summary || state.isError === true,
-        error: mockQueryErrors.summary,
-        refetch: mockRefetchSummary,
+        isError: failedKey !== undefined,
+        error: failedKey ? mockQueryErrors[failedKey] : undefined,
+        refetch: mockRefetchDashboard,
       };
     },
-    useUsageTimeseries: () => ({
-      ...query(),
-      isError: mockErrors.timeseries,
-      error: mockQueryErrors.timeseries,
-      refetch: mockRefetchTimeseries,
-    }),
-    useUsageBreakdown: (args: { dimension: string }) => {
-      if (args.dimension === 'feature') {
-        return {
-          ...query(),
-          isError: mockErrors.feature,
-          error: mockQueryErrors.feature,
-          refetch: mockRefetchFeature,
-        };
-      }
-      if (args.dimension === 'model') {
-        return {
-          ...query(),
-          isError: mockErrors.model,
-          error: mockQueryErrors.model,
-          refetch: mockRefetchModel,
-        };
-      }
-      if (args.dimension === 'project') {
-        return {
-          ...query(),
-          isError: mockErrors.project,
-          error: mockQueryErrors.project,
-          refetch: mockRefetchProject,
-        };
-      }
-      return {
-        ...query(),
-        data: mockUserBreakdown,
-        isError: mockErrors.user,
-        error: mockQueryErrors.user,
-        refetch: mockRefetchUser,
-      };
-    },
-    useBenchmarkCharges: () => ({
-      ...query(),
-      isError: mockErrors.benchmark,
-      error: mockQueryErrors.benchmark,
-      refetch: mockRefetchBenchmark,
-    }),
     useLoadUsageExport: () => mockLoadUsageExport,
-    useUsageTable: () => ({
-      ...query(),
-      data: mockTableData,
-      isError: mockErrors.table,
-      error: mockQueryErrors.table,
-      refetch: mockRefetchTable,
-    }),
   };
 });
 
@@ -415,14 +371,8 @@ beforeEach(() => {
     mockQueryErrors[key] = undefined;
   }
   for (const fn of [
-    mockRefetchSummary,
-    mockRefetchTimeseries,
-    mockRefetchFeature,
-    mockRefetchModel,
-    mockRefetchProject,
-    mockRefetchUser,
-    mockRefetchBenchmark,
-    mockRefetchTable,
+    mockRefetchDashboard,
+    mockUseUsageDashboard,
     mockScopeQueryOptions,
     mockResolveOrgUsers,
   ]) {
@@ -522,18 +472,28 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(html).not.toContain('Try again');
   });
 
-  it('keeps the panels that loaded when one query fails', () => {
+  it('loads the detailed report through one consolidated dashboard query', () => {
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    expect(mockUseUsageDashboard).toHaveBeenCalledTimes(1);
+    expect(mockUseUsageDashboard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        viewAs: 'org-wide',
+        metric: 'cost',
+        tableGroupBy: [],
+        includeUserBreakdown: true,
+        enabled: true,
+      })
+    );
+  });
+
+  it('shows the dashboard error state when the consolidated query fails', () => {
     mockErrors.feature = true;
-    mockErrors.summary = true;
 
     const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
 
-    expect(html).not.toContain('Usage data is unavailable');
-    expect(html).toContain('data-summary-error="true"');
-    expect(mockPanelRenders.features).toBe(1);
-    expect(mockPanelRenders.models).toBe(1);
-    expect(mockPanelRenders.timeseries).toBe(1);
-    expect(mockPanelRenders.table).toBe(1);
+    expect(html).toContain('Usage data is unavailable');
   });
 
   it.each([
@@ -838,9 +798,8 @@ describe('UsageAnalyticsDashboard error state', () => {
     }
   });
 
-  it('refetches only the failed panel when it is retried', async () => {
+  it('refetches the consolidated dashboard query when it is retried', async () => {
     mockErrors.summary = true;
-    mockErrors.timeseries = true;
 
     const { parseHTML } = createRequire(__filename)('linkedom') as {
       parseHTML: (html: string) => { window: typeof globalThis; document: Document };
@@ -867,21 +826,14 @@ describe('UsageAnalyticsDashboard error state', () => {
         root.render(renderDashboard(ORG_PROPS));
       });
       const retryButton = Array.from(document.querySelectorAll('button')).find(
-        button => button.textContent === 'Retry'
+        button => button.textContent === 'Try again'
       );
       if (!retryButton) throw new Error('Retry button missing');
       act(() => {
         retryButton.dispatchEvent(new window.Event('click', { bubbles: true }));
       });
 
-      expect(mockRefetchSummary).toHaveBeenCalledTimes(1);
-      expect(mockRefetchTimeseries).not.toHaveBeenCalled();
-      expect(mockRefetchFeature).not.toHaveBeenCalled();
-      expect(mockRefetchModel).not.toHaveBeenCalled();
-      expect(mockRefetchProject).not.toHaveBeenCalled();
-      expect(mockRefetchUser).not.toHaveBeenCalled();
-      expect(mockRefetchBenchmark).not.toHaveBeenCalled();
-      expect(mockRefetchTable).not.toHaveBeenCalled();
+      expect(mockRefetchDashboard).toHaveBeenCalledTimes(1);
     } finally {
       act(() => root.unmount());
       for (const [key, descriptor] of previous) {

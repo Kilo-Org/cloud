@@ -30,7 +30,14 @@ import {
   type Dimension,
   type FilterDirection,
 } from './types';
-import type { DateRange, PersonalScope, UsageFilters } from './hooks';
+import {
+  USAGE_QUERY_TRPC_OPTIONS,
+  USAGE_STALE_TIME_MS,
+  shouldRetryUsageQuery,
+  type DateRange,
+  type PersonalScope,
+  type UsageFilters,
+} from './hooks';
 import type { Granularity } from './types';
 
 type FilterGeneratorPopoverProps = {
@@ -95,24 +102,29 @@ export function FilterGeneratorPopover({
 
   const trpc = useTRPC();
   const { data: breakdown, isLoading } = useQuery({
-    ...trpc.usageAnalytics.getBreakdown.queryOptions({
-      startDate: dateRange.startDate,
-      endDate: dateRange.endDate,
-      granularity,
-      costSource,
-      // In multi-org aggregate mode the server keys off `organizationIds`.
-      organizationId: scopeOrganizationIds ? undefined : (organizationId ?? undefined),
-      organizationIds: scopeOrganizationIds,
-      personalScope,
-      viewAs,
-      accountType: accountTypeOf(accountFilter),
-      // The dashboard flags missing history itself (UsageHistoryNotice).
-      allowPartialHistory: true,
-      dimension,
-      metric,
-      limit: 100,
-    }),
+    ...trpc.usageAnalytics.getBreakdown.queryOptions(
+      {
+        startDate: dateRange.startDate,
+        endDate: dateRange.endDate,
+        granularity,
+        costSource,
+        // In multi-org aggregate mode the server keys off `organizationIds`.
+        organizationId: scopeOrganizationIds ? undefined : (organizationId ?? undefined),
+        organizationIds: scopeOrganizationIds,
+        personalScope,
+        viewAs,
+        accountType: accountTypeOf(accountFilter),
+        // The dashboard flags missing history itself (UsageHistoryNotice).
+        allowPartialHistory: true,
+        dimension,
+        metric,
+        limit: 100,
+      },
+      USAGE_QUERY_TRPC_OPTIONS
+    ),
     enabled: open,
+    retry: shouldRetryUsageQuery,
+    staleTime: USAGE_STALE_TIME_MS,
   });
 
   const suggestions = useMemo(

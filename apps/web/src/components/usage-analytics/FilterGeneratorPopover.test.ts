@@ -7,6 +7,8 @@ type BreakdownQueryInput = Record<string, unknown>;
 type QueryOptionsCall = {
   enabled?: boolean;
   input?: BreakdownQueryInput;
+  staleTime?: number;
+  retry?: unknown;
 };
 
 const mockQueryOptionsCalls: QueryOptionsCall[] = [];
@@ -26,15 +28,29 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { enabled?: boolean; input?: BreakdownQueryInput }) => {
-    mockQueryOptionsCalls.push({ enabled: options.enabled, input: options.input });
+  useQuery: (options: {
+    enabled?: boolean;
+    input?: BreakdownQueryInput;
+    staleTime?: number;
+    retry?: unknown;
+  }) => {
+    mockQueryOptionsCalls.push({
+      enabled: options.enabled,
+      input: options.input,
+      staleTime: options.staleTime,
+      retry: options.retry,
+    });
     return { data: mockBreakdownData, isLoading: false };
   },
 }));
 
-jest.mock('./hooks', () => ({
-  useResolveOrgUsers: jest.fn(() => ({ data: undefined, isLoading: false })),
-}));
+jest.mock('./hooks', () => {
+  const actual = jest.requireActual('./hooks');
+  return {
+    ...actual,
+    useResolveOrgUsers: jest.fn(() => ({ data: undefined, isLoading: false })),
+  };
+});
 
 jest.mock('lucide-react', () => {
   const mockReact = jest.requireActual('react') as typeof React;
@@ -323,6 +339,14 @@ afterEach(() => {
 });
 
 describe('FilterGeneratorPopover breakdown query scoping', () => {
+  it('reuses cached suggestions across reopens and dimension switches', () => {
+    renderPopover();
+
+    const call = mockQueryOptionsCalls[0];
+    expect(call.staleTime).toBe(5 * 60 * 1000);
+    expect(typeof call.retry).toBe('function');
+  });
+
   it.each([
     ['all', undefined],
     ['people', 'people'],

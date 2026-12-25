@@ -6,6 +6,7 @@ import type { Dimension, Granularity, MetricKey, PeriodOption } from './types';
 import type { DateRange } from './date-range';
 import {
   commonFilters,
+  USAGE_BREAKDOWN_LIMITS,
   USAGE_TABLE_EXPORT_ROWS,
   type UsageQueryCommonArgs,
 } from './usage-query-inputs';
@@ -15,15 +16,13 @@ export { defaultGranularityForPeriod } from './dashboard-state';
 export { EMPTY_FILTERS } from './usage-query-inputs';
 export type { PersonalScope, UsageFilters, ViewAs } from './usage-query-inputs';
 
-const USAGE_STALE_TIME_MS = 5 * 60 * 1000;
+export const USAGE_STALE_TIME_MS = 5 * 60 * 1000;
 
 /**
- * The usage dashboard fires many independent usageAnalytics queries at once.
- * Keeping each query in its own request avoids bundling them into one serverless
- * invocation that executes all of them concurrently against the shared read DB
- * pool.
+ * Usage analytics queries stay out of tRPC batches: each procedure carries its
+ * own bounded read-plan and should not share a request with unrelated calls.
  */
-const USAGE_QUERY_TRPC_OPTIONS = {
+export const USAGE_QUERY_TRPC_OPTIONS = {
   trpc: { context: { skipBatch: true } },
 };
 
@@ -313,6 +312,43 @@ export function useLoadUsageExport(
     });
     return { rows, users };
   }, [trpc, queryClient, args]);
+}
+
+export function useUsageDashboard(
+  args: CommonArgs & {
+    metric: MetricKey;
+    splitBy?: Dimension;
+    tableGroupBy: Dimension[];
+    includeUserBreakdown: boolean;
+    featureLimit?: number;
+    modelLimit?: number;
+    projectLimit?: number;
+    userLimit?: number;
+    tableLimit?: number;
+    enabled?: boolean;
+  }
+) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.usageAnalytics.getDashboard.queryOptions(
+      {
+        ...commonFilters(args),
+        metric: args.metric,
+        splitBy: args.splitBy,
+        tableGroupBy: args.tableGroupBy,
+        includeUserBreakdown: args.includeUserBreakdown,
+        featureLimit: args.featureLimit ?? USAGE_BREAKDOWN_LIMITS.feature,
+        modelLimit: args.modelLimit ?? USAGE_BREAKDOWN_LIMITS.model,
+        projectLimit: args.projectLimit ?? USAGE_BREAKDOWN_LIMITS.project,
+        userLimit: args.userLimit ?? USAGE_BREAKDOWN_LIMITS.user,
+        tableLimit: args.tableLimit ?? USAGE_BREAKDOWN_LIMITS.table,
+      },
+      USAGE_QUERY_TRPC_OPTIONS
+    ),
+    enabled: args.enabled ?? true,
+    retry: shouldRetryUsageQuery,
+    staleTime: USAGE_STALE_TIME_MS,
+  });
 }
 
 export function useBenchmarkCharges(args: CommonArgs & { enabled?: boolean }) {

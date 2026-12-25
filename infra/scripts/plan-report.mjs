@@ -105,7 +105,7 @@ const VERCEL_DISABLED = {
   'Cannot import disabled Project Speed Insights': 'vercel_project_speed_insights',
 };
 
-/** An unknown title stays private; its hash can be compared with the titles in the provider source. */
+/** Prints no text of an unknown title. The hash confirms a guess, such as a fixed title in the provider source. */
 function unknownFailure(stage, output) {
   const title = /^Error: (.+)$/m.exec(output)?.[1].trim();
   if (!title) return `${stage}_failed`;

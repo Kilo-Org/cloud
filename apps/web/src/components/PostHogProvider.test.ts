@@ -21,6 +21,7 @@ jest.mock('posthog-js', () => {
     startSessionRecording: jest.fn(),
     stopSessionRecording: jest.fn(),
     debug: jest.fn(),
+    get_property: jest.fn(),
   };
   return { __esModule: true, default: client };
 });
@@ -69,6 +70,7 @@ const mockPostHog = posthog as unknown as {
   set_config: jest.Mock;
   setPersonProperties: jest.Mock;
   stopSessionRecording: jest.Mock;
+  get_property: jest.Mock;
 };
 
 type LinkedomModule = {
@@ -198,6 +200,7 @@ function initOptions(): Record<string, any> {
 beforeEach(() => {
   jest.clearAllMocks();
   mockPostHog.__loaded = false;
+  mockPostHog.get_property.mockReturnValue(undefined);
   mockPathname = '/pricing';
   mockSearchParams = '';
   mockBrowserViewer = {
@@ -453,7 +456,7 @@ describe('PostHogProvider', () => {
     expect(JSON.stringify(mockPostHog.identify.mock.calls)).not.toContain(nameCanary);
   });
 
-  it('resets analytics identity only on authenticated-to-unauthenticated transitions', () => {
+  it('resets analytics identity on authenticated-to-unauthenticated transitions', () => {
     mockPostHog.__loaded = true;
     mockBrowserViewer = {
       status: 'authenticated',
@@ -479,6 +482,66 @@ describe('PostHogProvider', () => {
     act(() => {
       entry.root.render(createElement(PostHogProvider, null, createElement('div', null, 'child')));
     });
+    expect(mockPostHog.reset).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets persisted identified analytics state when an unauthenticated page mounts', () => {
+    mockPostHog.__loaded = true;
+    mockPostHog.get_property.mockReturnValue('identified');
+
+    mountProvider('/pricing');
+
+    expect(mockPostHog.get_property).toHaveBeenCalledWith('$user_state');
+    expect(mockPostHog.reset).toHaveBeenCalledTimes(1);
+    expect(mockPostHog.identify).not.toHaveBeenCalled();
+  });
+
+  it('leaves anonymous visitors untouched when an unauthenticated page mounts', () => {
+    mockPostHog.__loaded = true;
+    mockPostHog.get_property.mockReturnValue('anonymous');
+
+    mountProvider('/pricing');
+
+    expect(mockPostHog.reset).not.toHaveBeenCalled();
+    expect(mockPostHog.identify).not.toHaveBeenCalled();
+  });
+
+  it('re-runs identification once posthog finishes loading', () => {
+    const opaqueAccountId = 'test-account-opaque-9d4e7b';
+    mockPostHog.__loaded = false;
+    mockBrowserViewer = {
+      status: 'authenticated',
+      kiloUserId: opaqueAccountId,
+      email: 'canary.loading@example.invalid',
+      name: 'Canary Loading Name',
+    };
+
+    mountProvider('/pricing');
+    expect(mockPostHog.identify).not.toHaveBeenCalled();
+
+    mockPostHog.__loaded = true;
+    const options = initOptions();
+    act(() => {
+      options.loaded(mockPostHog);
+    });
+
+    expect(mockPostHog.identify).toHaveBeenCalledTimes(1);
+    expect(mockPostHog.identify).toHaveBeenCalledWith(opaqueAccountId);
+  });
+
+  it('re-runs a persisted identity reset once posthog finishes loading', () => {
+    mockPostHog.__loaded = false;
+    mockPostHog.get_property.mockReturnValue('identified');
+
+    mountProvider('/pricing');
+    expect(mockPostHog.reset).not.toHaveBeenCalled();
+
+    mockPostHog.__loaded = true;
+    const options = initOptions();
+    act(() => {
+      options.loaded(mockPostHog);
+    });
+
     expect(mockPostHog.reset).toHaveBeenCalledTimes(1);
   });
 });

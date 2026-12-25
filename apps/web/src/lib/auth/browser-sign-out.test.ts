@@ -1,5 +1,10 @@
 const mockSignOut = jest.fn(async (_options: { callbackUrl: string }) => undefined);
 const mockToastError = jest.fn();
+const mockPosthogReset = jest.fn();
+const mockPosthog = {
+  __loaded: true,
+  reset: (...args: unknown[]) => mockPosthogReset(...args),
+};
 
 jest.mock('next-auth/react', () => ({
   signOut: (options: { callbackUrl: string }) => mockSignOut(options),
@@ -65,11 +70,15 @@ beforeEach(() => {
   mockSignOut.mockClear();
   mockToastError.mockClear();
   assign.mockClear();
+  mockPosthogReset.mockReset();
+  mockPosthog.__loaded = true;
   setItem.mockReset();
   fetchSpy = jest.spyOn(globalThis, 'fetch');
   // Any request a test did not plan is a defect, not a real network call.
   fetchSpy.mockRejectedValue(new Error('Unexpected fetch'));
-  Object.assign(globalThis, { window: { location: { assign }, localStorage: { setItem } } });
+  Object.assign(globalThis, {
+    window: { location: { assign }, localStorage: { setItem }, posthog: mockPosthog },
+  });
 });
 
 afterEach(() => {
@@ -85,6 +94,30 @@ describe('NextAuth mode keeps the sign-out of before', () => {
     expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/' });
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
+  });
+
+  test('resets browser analytics identity before the NextAuth sign-out', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(200));
+    const signOutStarted = Promise.withResolvers<void>();
+    mockSignOut.mockImplementationOnce(() => {
+      signOutStarted.resolve();
+      return Promise.resolve(undefined);
+    });
+    await signOutBrowser('nextauth', { callbackUrl: '/', revokeAllBrowsers: true });
+    await signOutStarted.promise;
+    expect(mockPosthogReset).toHaveBeenCalledTimes(1);
+    expect(mockPosthogReset.mock.invocationCallOrder[0]!).toBeLessThan(
+      mockSignOut.mock.invocationCallOrder[0]!
+    );
+  });
+
+  test('an unfinished NextAuth sign-out does not reset browser analytics identity', async () => {
+    fetchSpy.mockRejectedValue(new TypeError('network'));
+    await expect(
+      signOutBrowser('nextauth', { callbackUrl: '/', revokeAllBrowsers: true })
+    ).rejects.toBeInstanceOf(SignOutUnfinishedError);
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(mockPosthogReset).not.toHaveBeenCalled();
   });
 
   test('a revocation whose request never answers keeps the cookies and offers a retry', async () => {
@@ -438,6 +471,46 @@ describe('UTS mode signs out only what the server confirmed', () => {
     expect(signOutBodies()).toEqual([{ action: 'prepare', revokeAllBrowsers: false }]);
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
+    expect(mockPosthogReset).not.toHaveBeenCalled();
+  });
+
+  test('a confirmed UTS sign-out resets browser analytics identity before navigating', async () => {
+    fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(confirmed());
+    await signOutBrowser('uts', { callbackUrl: '/users/sign_in' });
+    expect(mockPosthogReset).toHaveBeenCalledTimes(1);
+    expect(mockPosthogReset.mock.invocationCallOrder[0]!).toBeLessThan(
+      assign.mock.invocationCallOrder[0]!
+    );
+    expect(assign).toHaveBeenCalledWith('/users/sign_in');
+  });
+
+  test('a loaded PostHog client is not reset while it is still initializing', async () => {
+    mockPosthog.__loaded = false;
+    try {
+      fetchSpy.mockResolvedValueOnce(answer(200, { 'x-kilo-session-cleared': '1' }));
+      await signOutBrowser('nextauth', { callbackUrl: '/', revokeAllBrowsers: true });
+      expect(mockPosthogReset).not.toHaveBeenCalled();
+    } finally {
+      mockPosthog.__loaded = true;
+    }
+  });
+
+  test('a confirmed sign-out finishes when no browser analytics client is exposed', async () => {
+    delete (globalThis.window as { posthog?: unknown }).posthog;
+    fetchSpy.mockResolvedValueOnce(answer(200, { 'x-kilo-session-cleared': '1' }));
+    await signOutBrowser('nextauth', { callbackUrl: '/', revokeAllBrowsers: true });
+    expect(mockPosthogReset).not.toHaveBeenCalled();
+    expect(assign).toHaveBeenCalledWith('/');
+  });
+  test('an analytics reset failure never blocks a confirmed sign-out', async () => {
+    mockPosthogReset.mockImplementationOnce(() => {
+      throw new Error('analytics unavailable');
+    });
+    fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(confirmed());
+    await signOutBrowser('uts', { callbackUrl: '/users/sign_in' });
+    expect(mockPosthogReset).toHaveBeenCalledTimes(1);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith('/users/sign_in');
   });
 });
 

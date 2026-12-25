@@ -193,11 +193,27 @@ async function finishBrowserEnd(
 }
 
 /**
+ * Clear any loaded browser analytics identity before this page leaves. A confirmed sign-out must
+ * not leave the previous account's persisted analytics identity to attribute later anonymous
+ * activity, and an analytics failure must never block or delay the sign-out itself.
+ */
+function resetBrowserAnalyticsIdentity(): void {
+  try {
+    const client: typeof window.posthog | undefined =
+      typeof window === 'undefined' ? undefined : window.posthog;
+    if (client?.__loaded) client.reset();
+  } catch {
+    // Analytics is best-effort; the confirmed sign-out still leaves the page.
+  }
+}
+
+/**
  * Tell this origin's other tabs, then leave for `callbackUrl`. Every confirmed sign-out ends here:
  * the server has settled the session, so no further request may discard whatever cookie a newer
  * sign-in holds.
  */
 export function finishConfirmedSignOut(callbackUrl: string): void {
+  resetBrowserAnalyticsIdentity();
   notifyPeerTabsOfSignOut();
   window.location.assign(callbackUrl);
 }
@@ -295,6 +311,7 @@ export async function signOutBrowser(
       });
       return;
     }
+    resetBrowserAnalyticsIdentity();
     await signOut({
       callbackUrl:
         !outcome && revokeAllBrowsers ? withLocalSignOutNotice(callbackUrl) : callbackUrl,

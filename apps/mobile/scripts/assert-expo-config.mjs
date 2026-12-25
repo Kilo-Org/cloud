@@ -52,6 +52,10 @@ const TIME_SENSITIVE_ENTITLEMENT = 'com.apple.developer.usernotifications.time-s
 // encryption (SSH transport ciphers and the age export format), so the flag
 // must be present and true in every build profile.
 const NON_EXEMPT_ENCRYPTION_KEY = 'ITSAppUsesNonExemptEncryption';
+// Apple's Documents file-sharing keys. Enabling either exposes the whole iOS
+// Documents directory read-write in Files and Finder, where the app keeps its
+// SQLCipher database and downloaded GGUF models. Neither may be enabled.
+const IOS_DOCUMENTS_SHARING_KEYS = ['UIFileSharingEnabled', 'LSSupportsOpeningDocumentsInPlace'];
 const BLOCKED_PERMISSIONS = [
   'android.permission.READ_MEDIA_IMAGES',
   'android.permission.READ_MEDIA_VIDEO',
@@ -346,6 +350,13 @@ check(
   config.ios?.infoPlist?.[NON_EXEMPT_ENCRYPTION_KEY] === true,
   `ios.infoPlist.${NON_EXEMPT_ENCRYPTION_KEY} must be true`
 );
+for (const key of IOS_DOCUMENTS_SHARING_KEYS) {
+  const value = config.ios?.infoPlist?.[key];
+  check(
+    value === undefined || value === false,
+    `ios.infoPlist.${key} must not be enabled (the app keeps internal files and models in Documents)`
+  );
+}
 
 const blockedPermissions = config.android?.blockedPermissions ?? [];
 check(

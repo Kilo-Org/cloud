@@ -102,6 +102,23 @@ describe('createVerifiedBrowserReadControlToken', () => {
     expect(claims.ssoOrganizationId).toBe('org_workos_verified');
   });
 
+  it('omits ssoOrganizationId when an SSO browser session has a connection without a WorkOS organization', async () => {
+    const ctx = eligibleContext();
+    const baseSession = ctx.utsBrowserSession;
+    if (!baseSession) throw new Error('Expected UTS browser session fixture');
+    const token = await createVerifiedBrowserReadControlToken({
+      ...ctx,
+      utsBrowserSession: {
+        ...baseSession,
+        sso: { connection: 'conn_1', organization: null },
+      },
+    });
+
+    expect(token).toEqual(expect.any(String));
+    const claims = await verifiedClaims(token ?? '');
+    expect(claims.ssoOrganizationId).toBeUndefined();
+  });
+
   it('never outlives the browser session', async () => {
     const ctx = eligibleContext();
     const session = { ...ctx.utsBrowserSession!, expiresAt: nowSeconds() + 20 };

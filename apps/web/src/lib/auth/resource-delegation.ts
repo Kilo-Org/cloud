@@ -559,12 +559,16 @@ export async function createVerifiedBrowserReadControlToken(
   ) {
     return null;
   }
+  const ssoOrganizationId =
+    session.sso !== null && session.sso.organization !== null && session.sso.organization.length > 0
+      ? session.sso.organization
+      : undefined;
   const { token } = await createModernControlToken(
     {
       user: ctx.user,
       credentialKind: 'human-api',
       expiresAt: session.expiresAt,
-      ...(session.sso !== null && { ssoOrganizationId: session.sso.organization }),
+      ...(ssoOrganizationId !== undefined && { ssoOrganizationId }),
       runtimeAdmission: userAdmission(ctx.user),
     },
     { expiresIn: VERIFIED_BROWSER_READ_TOKEN_SECONDS, tokenSource: 'cloud-agent' }

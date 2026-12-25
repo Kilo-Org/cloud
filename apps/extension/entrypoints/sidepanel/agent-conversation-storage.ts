@@ -1022,8 +1022,9 @@ export type SetTransientConversationStore = (
 ) => void;
 const hydrationInFlightKey = (generation: number, conversationId: string): string =>
   `${generation}:${conversationId}`;
-const MAX_HYDRATION_RETRIES = 3;
-const hydrationRetryDelayMs = (attempt: number): number => 50 * attempt;
+const MAX_HYDRATION_RETRY_DELAY_MS = 30_000;
+const hydrationRetryDelayMs = (attempt: number): number =>
+  Math.min(50 * 2 ** Math.min(attempt - 1, 10), MAX_HYDRATION_RETRY_DELAY_MS);
 
 export const useStoredAgentConversations = (): readonly [
   StoredAgentConversationStore,
@@ -1155,16 +1156,10 @@ export const useStoredAgentConversations = (): readonly [
       return;
     }
     const { current } = storeRef;
-    const currentConversationIds = new Set(
-      current.conversations.map(conversation => conversation.id)
+    const conversationsById = new Map(
+      current.conversations.map(conversation => [conversation.id, conversation] as const)
     );
     const retryPrefix = `${scope.generation}:`;
-    for (const retryKey of hydrationRetriesRef.current.keys()) {
-      const conversationId = retryKey.slice(retryPrefix.length);
-      if (!retryKey.startsWith(retryPrefix) || !currentConversationIds.has(conversationId)) {
-        hydrationRetriesRef.current.delete(retryKey);
-      }
-    }
     const openIds = new Set(current.openConversationIds);
     if (openIds.size === 0) {
       for (const conversation of current.conversations) {
@@ -1172,22 +1167,43 @@ export const useStoredAgentConversations = (): readonly [
       }
     }
     openIds.add(current.activeConversationId);
+    const shouldRetainHydrationRetry = (conversationId: string): boolean => {
+      const conversation = conversationsById.get(conversationId);
+      return (
+        conversation !== undefined &&
+        conversation.eventsLoaded === false &&
+        openIds.has(conversationId)
+      );
+    };
+    for (const retryKey of hydrationRetriesRef.current.keys()) {
+      const conversationId = retryKey.slice(retryPrefix.length);
+      if (!retryKey.startsWith(retryPrefix) || !shouldRetainHydrationRetry(conversationId)) {
+        hydrationRetriesRef.current.delete(retryKey);
+      }
+    }
+    for (const [timerKey, timer] of hydrationTimersRef.current) {
+      const conversationId = timerKey.slice(retryPrefix.length);
+      if (!timerKey.startsWith(retryPrefix) || !shouldRetainHydrationRetry(conversationId)) {
+        clearTimeout(timer);
+        hydrationTimersRef.current.delete(timerKey);
+      }
+    }
     const pendingIds = current.conversations
-      .filter(
-        conversation =>
-          conversation.eventsLoaded === false &&
-          openIds.has(conversation.id) &&
-          !hydrationInFlightRef.current.has(hydrationInFlightKey(scope.generation, conversation.id))
-      )
+      .filter(conversation => {
+        if (conversation.eventsLoaded !== false || !openIds.has(conversation.id)) {
+          return false;
+        }
+        const hydrationKey = hydrationInFlightKey(scope.generation, conversation.id);
+        // A scheduled retry owns the next read; do not bypass its backoff on unrelated updates.
+        return (
+          !hydrationInFlightRef.current.has(hydrationKey) &&
+          !hydrationTimersRef.current.has(hydrationKey)
+        );
+      })
       .map(conversation => conversation.id);
 
     for (const conversationId of pendingIds) {
       const hydrationKey = hydrationInFlightKey(scope.generation, conversationId);
-      const pendingTimer = hydrationTimersRef.current.get(hydrationKey);
-      if (pendingTimer !== undefined) {
-        clearTimeout(pendingTimer);
-        hydrationTimersRef.current.delete(hydrationKey);
-      }
       hydrationInFlightRef.current.add(hydrationKey);
       void (async (): Promise<void> => {
         try {
@@ -1304,9 +1320,6 @@ export const useStoredAgentConversations = (): readonly [
             return;
           }
           const attempts = hydrationRetriesRef.current.get(hydrationKey) ?? 0;
-          if (attempts >= MAX_HYDRATION_RETRIES) {
-            return;
-          }
           const nextAttempt = attempts + 1;
           hydrationRetriesRef.current.set(hydrationKey, nextAttempt);
           const timer = setTimeout(() => {

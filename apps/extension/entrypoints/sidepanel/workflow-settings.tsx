@@ -155,10 +155,14 @@ export const WorkflowSettings = (): JSX.Element => {
 
   const handleRun = useCallback(
     (id: string, input?: Record<string, string>) => {
-      setRunRequest({ workflowId: id, ...(input === undefined ? {} : { input }) });
+      setRunRequest({
+        ...(activeConversationId === undefined ? {} : { conversationId: activeConversationId }),
+        workflowId: id,
+        ...(input === undefined ? {} : { input }),
+      });
       setIsSettingsOpen(false);
     },
-    [setRunRequest, setIsSettingsOpen]
+    [activeConversationId, setRunRequest, setIsSettingsOpen]
   );
 
   return (

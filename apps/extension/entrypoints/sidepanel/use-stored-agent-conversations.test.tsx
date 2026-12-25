@@ -841,16 +841,19 @@ describe('useStoredAgentConversations persistence', () => {
     });
     await waitFor(() => {
       expect(hook?.[0].reservedConversationIds).toContain('conversation-2');
+      const storedIndex = storedConversationIndexSchema.parse(storedValues.get(conversationKey));
+      expect(
+        storedIndex.conversations.find(conversation => conversation.id === 'conversation-2')
+      ).toMatchObject({ skipped: true });
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
     });
 
     expect(storedValues.get(itemKey('conversation-2'))).toBe(brokenItem);
     expect(removedKeys()).not.toContain(itemKey('conversation-2'));
     expect(hook?.[0].conversations.some(conversation => conversation.id === 'conversation-2')).toBe(
       false
-    );
-    const storedIndex = storedConversationIndexSchema.parse(storedValues.get(conversationKey));
-    expect(storedIndex.conversations.map(conversation => conversation.id)).toContain(
-      'conversation-2'
     );
   });
 
@@ -1428,6 +1431,134 @@ describe('useStoredAgentConversations persistence', () => {
     expect(bAttempts).toBe(2);
   });
 
+  it('keeps retrying a persistent on-demand hydration read failure with backoff', async () => {
+    storedValues.set(conversationKey, {
+      activeConversationId: 'a',
+      conversations: [
+        { id: 'a', title: 'A', updatedAt: '2026-06-30T00:00:00.000Z' },
+        {
+          displayTitle: 'Second prompt',
+          hasUserMessage: true,
+          id: 'b',
+          title: 'B',
+          updatedAt: '2026-06-29T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['a'],
+      version: 2,
+    });
+    storedValues.set(itemKey('a'), {
+      events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+    });
+    storedValues.set(itemKey('b'), {
+      events: [{ id: 'b-1', role: 'user', text: 'Second prompt', type: 'message' }],
+    });
+    let bAttempts = 0;
+    mockGetItems.mockImplementation(async (keys: readonly string[]) => {
+      if (keys.includes(itemKey('b'))) {
+        bAttempts += 1;
+        if (bAttempts <= 4) {
+          throw new Error('persistent read failure');
+        }
+      }
+      return keys.map(key => ({ key, value: storedValues.get(key) ?? null }));
+    });
+
+    renderHook();
+    await waitForInitialSync();
+    await act(async () => {
+      hook![1](current =>
+        openStoredConversation({
+          conversationId: 'b',
+          isActiveConversationEmpty: false,
+          store: current,
+        })
+      );
+    });
+
+    await waitFor(
+      () => {
+        expect(hook?.[0].conversations.find(conversation => conversation.id === 'b')).toMatchObject(
+          {
+            events: [{ id: 'b-1', role: 'user', text: 'Second prompt', type: 'message' }],
+            eventsLoaded: true,
+          }
+        );
+      },
+      { timeout: 3000 }
+    );
+    expect(bAttempts).toBe(5);
+  });
+
+  it('does not bypass a pending hydration retry on unrelated store updates', async () => {
+    storedValues.set(conversationKey, {
+      activeConversationId: 'a',
+      conversations: [
+        { id: 'a', title: 'A', updatedAt: '2026-06-30T00:00:00.000Z' },
+        {
+          displayTitle: 'Second prompt',
+          hasUserMessage: true,
+          id: 'b',
+          title: 'B',
+          updatedAt: '2026-06-29T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['a'],
+      version: 2,
+    });
+    storedValues.set(itemKey('a'), {
+      events: [{ id: 'a-1', role: 'user', text: 'first', type: 'message' }],
+    });
+    storedValues.set(itemKey('b'), {
+      events: [{ id: 'b-1', role: 'user', text: 'Second prompt', type: 'message' }],
+    });
+    let bAttempts = 0;
+    mockGetItems.mockImplementation(async (keys: readonly string[]) => {
+      if (keys.includes(itemKey('b'))) {
+        bAttempts += 1;
+        if (bAttempts === 1) {
+          throw new Error('transient read failure');
+        }
+      }
+      return keys.map(key => ({ key, value: storedValues.get(key) ?? null }));
+    });
+
+    renderHook();
+    await waitForInitialSync();
+    vi.useFakeTimers({ toFake: ['clearTimeout', 'setTimeout'] });
+    try {
+      await act(async () => {
+        hook![1](current =>
+          openStoredConversation({
+            conversationId: 'b',
+            isActiveConversationEmpty: false,
+            store: current,
+          })
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(bAttempts).toBe(1);
+
+      await act(async () => {
+        hook![1](current => updateStoredConversationSettings(current, 'a', { model: 'model-b' }));
+        await Promise.resolve();
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(bAttempts).toBe(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(bAttempts).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('ignores a hydration read that resolves after unmount', async () => {
     let resolveRead: (() => void) | undefined;
     const readGate = new Promise<void>(resolve => {
@@ -1532,6 +1663,13 @@ describe('useStoredAgentConversations persistence', () => {
     });
     await waitFor(() => {
       expect(hook?.[0].reservedConversationIds).toContain('conversation-2');
+      const storedIndex = storedConversationIndexSchema.parse(storedValues.get(conversationKey));
+      expect(
+        storedIndex.conversations.find(conversation => conversation.id === 'conversation-2')
+      ).toMatchObject({ skipped: true });
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
     });
 
     expect(hook?.[0].openConversationIds).toStrictEqual(['conversation-4']);

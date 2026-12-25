@@ -1310,13 +1310,20 @@ export const AgentChatPanel = ({
     if (workflowRunRequest === undefined) {
       return;
     }
-    const activeConversationForRun = conversationStoreRef.current.conversations.find(
-      candidate => candidate.id === activeConversationId
+    const targetConversationId = workflowRunRequest.conversationId ?? activeConversationId;
+    const targetConversationForRun = conversationStoreRef.current.conversations.find(
+      candidate => candidate.id === targetConversationId
     );
-    if (
-      activeConversationForRun === undefined ||
-      !isStoredConversationHydrated(activeConversationForRun)
-    ) {
+    if (targetConversationForRun === undefined) {
+      // The requested conversation is gone; never let its run spill into the fallback.
+      getDefaultStore().set(workflowRunRequestAtom, undefined);
+      return;
+    }
+    if (targetConversationForRun.id !== activeConversationId) {
+      // Stay armed until the bound conversation is active again.
+      return;
+    }
+    if (!isStoredConversationHydrated(targetConversationForRun)) {
       return;
     }
     const request = workflowRunRequest;

@@ -24,6 +24,9 @@ type OrganizationPrepareSessionInput = PromptPrepareSessionInput<
  * validates the request input itself when it is sent again, so it is preserved
  * verbatim.
  */
+const isObjectInput = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export const localSessionRequestSchema = z.discriminatedUnion('kind', [
   z.looseObject({
     kind: z.literal('worktree-chat'),
@@ -31,11 +34,11 @@ export const localSessionRequestSchema = z.discriminatedUnion('kind', [
   }),
   z.looseObject({
     kind: z.literal('new-session'),
-    input: z.custom<PersonalPrepareSessionInput>(),
+    input: z.custom<PersonalPrepareSessionInput>(isObjectInput),
   }),
   z.looseObject({
     kind: z.literal('new-organization-session'),
-    input: z.custom<OrganizationPrepareSessionInput>(),
+    input: z.custom<OrganizationPrepareSessionInput>(isObjectInput),
   }),
 ]);
 

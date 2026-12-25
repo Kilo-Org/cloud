@@ -12,7 +12,7 @@
 // branches personal vs. org on the tRPC procedure, mirroring
 // use-security-agent.ts.
 
-import { createElement, type ReactNode } from 'react';
+import { createElement, Fragment, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { vi } from 'vitest';
 
@@ -26,6 +26,34 @@ const hoisted = vi.hoisted(() => ({
   useQuery: vi.fn(),
 }));
 
+// FlashList renders through callbacks, so a host-string mock would drop its
+// header, rows and footer. This mirrors the real list's data-driven children.
+const flashListMock = vi.hoisted(
+  () =>
+    (props: {
+      data: readonly unknown[];
+      renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+      keyExtractor?: (item: unknown, index: number) => string;
+      ListHeaderComponent?: ReactNode;
+      ListFooterComponent?: ReactNode;
+    }) => {
+      const rows = props.data.map((item, index) =>
+        createElement(
+          Fragment,
+          { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) },
+          props.renderItem ? props.renderItem({ item, index }) : null
+        )
+      );
+      return createElement(
+        'FlashList',
+        props,
+        props.ListHeaderComponent,
+        ...rows,
+        props.ListFooterComponent
+      );
+    }
+);
+
 export const personalQueryOptions = hoisted.personalQueryOptions;
 export const orgQueryOptions = hoisted.orgQueryOptions;
 const useQuery = hoisted.useQuery;
@@ -34,6 +62,7 @@ vi.mock('react-native', () => ({
   View: 'View',
   ScrollView: 'ScrollView',
 }));
+vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
 vi.mock('@/components/ui/icons', () => ({
   FileText: 'FileText',
   ShieldOff: 'ShieldOff',
@@ -73,10 +102,21 @@ vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/security-agent/collapsible-section', () => ({
   // The real section resolves a function child inside its expanded branch; this
   // suite renders that body (host element kept, so findByType still sees it).
-  CollapsibleSection: (props: { children: ReactNode | (() => ReactNode); title: string }) =>
+  CollapsibleSection: (props: {
+    children: ReactNode | (() => ReactNode);
+    title: string;
+    expanded?: boolean;
+    onToggle?: () => void;
+    animateLayout?: boolean;
+  }) =>
     createElement(
       'CollapsibleSection',
-      { title: props.title },
+      {
+        title: props.title,
+        expanded: props.expanded,
+        onToggle: props.onToggle,
+        animateLayout: props.animateLayout,
+      },
       typeof props.children === 'function' ? props.children() : props.children
     ),
 }));
@@ -84,6 +124,7 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/tab-screen', () => ({
   TabScreenScrollView: 'TabScreenScrollView',
+  useTabBarBottomPadding: () => 0,
 }));
 
 export type R = TestRenderer.ReactTestRenderer;

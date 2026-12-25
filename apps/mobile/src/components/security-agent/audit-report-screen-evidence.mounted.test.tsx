@@ -2,7 +2,7 @@
 // confidence its events recorded, and every summary figure is one accessible
 // element whose label reads the count with what it counts.
 
-import { createElement, type ReactNode } from 'react';
+import { createElement, Fragment, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,6 +14,32 @@ const personalQueryOptions = vi.hoisted(() => vi.fn());
 const orgQueryOptions = vi.hoisted(() => vi.fn());
 const useQuery = vi.hoisted(() => vi.fn());
 
+const flashListMock = vi.hoisted(
+  () =>
+    (props: {
+      data: readonly unknown[];
+      renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+      keyExtractor?: (item: unknown, index: number) => string;
+      ListHeaderComponent?: ReactNode;
+      ListFooterComponent?: ReactNode;
+    }) => {
+      const rows = props.data.map((item, index) =>
+        createElement(
+          Fragment,
+          { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) },
+          props.renderItem ? props.renderItem({ item, index }) : null
+        )
+      );
+      return createElement(
+        'FlashList',
+        props,
+        props.ListHeaderComponent,
+        ...rows,
+        props.ListFooterComponent
+      );
+    }
+);
+
 vi.mock('react-native', () => ({
   View: 'View',
   ScrollView: 'ScrollView',
@@ -22,6 +48,7 @@ vi.mock('@/components/ui/icons', () => ({
   FileText: 'FileText',
   ShieldOff: 'ShieldOff',
 }));
+vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     securityAgent: { getAuditReport: { queryOptions: personalQueryOptions } },
@@ -64,6 +91,7 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/tab-screen', () => ({
   TabScreenScrollView: 'TabScreenScrollView',
+  useTabBarBottomPadding: () => 0,
 }));
 
 type R = TestRenderer.ReactTestRenderer;

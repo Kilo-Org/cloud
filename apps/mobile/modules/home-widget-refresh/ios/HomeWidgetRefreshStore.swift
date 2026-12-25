@@ -102,16 +102,38 @@ enum HomeWidgetRefreshStore {
     try writeProtected(revocationQuery, queue)
   }
 
+  private static let maxConcurrentRevocations = 4
+
   static func revokeRetired(limit: Int = Int.max) async {
-    guard let queue = (try? locked { _ in try protectedJSON(revocationQuery) }) as? [String: [String: Any]] else { return }
-    for (id, grant) in queue.prefix(limit) {
-      guard await HomeWidgetUts.revoke(grant) else { continue }
-      try? locked { _ in
-        guard var remaining = try protectedJSON(revocationQuery) else { return }
-        remaining.removeValue(forKey: id)
-        if remaining.isEmpty { SecItemDelete(revocationQuery as CFDictionary) }
-        else { try writeProtected(revocationQuery, remaining) }
+    guard limit > 0 else { return }
+    guard let queue = (try? locked { _ in try protectedJSON(revocationQuery) }) as? [String: [String: Any]],
+          !queue.isEmpty else { return }
+    let batch: [(id: String, grant: [String: String])] = queue.prefix(limit).map { entry in
+      (id: entry.key, grant: entry.value.compactMapValues { $0 as? String })
+    }
+    var succeeded: [String] = []
+    var candidates = batch.makeIterator()
+    await withTaskGroup(of: String?.self) { group in
+      for _ in 0..<maxConcurrentRevocations {
+        guard let next = candidates.next() else { break }
+        let id = next.id
+        let grant = next.grant
+        group.addTask { await HomeWidgetUts.revoke(grant) ? id : nil }
       }
+      while let revoked = await group.next() {
+        if let id = revoked { succeeded.append(id) }
+        guard let next = candidates.next() else { continue }
+        let id = next.id
+        let grant = next.grant
+        group.addTask { await HomeWidgetUts.revoke(grant) ? id : nil }
+      }
+    }
+    guard !succeeded.isEmpty else { return }
+    try? locked { _ in
+      guard var remaining = try protectedJSON(revocationQuery) else { return }
+      for id in succeeded { remaining.removeValue(forKey: id) }
+      if remaining.isEmpty { SecItemDelete(revocationQuery as CFDictionary) }
+      else { try writeProtected(revocationQuery, remaining) }
     }
   }
 

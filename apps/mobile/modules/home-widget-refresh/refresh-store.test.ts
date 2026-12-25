@@ -34,6 +34,43 @@ const refreshSnapshotBody = swiftBlock(
   STORE_SOURCE,
   'private static func refreshSnapshot() async {'
 );
+const revokeRetiredBody = swiftBlock(
+  STORE_SOURCE,
+  'static func revokeRetired(limit: Int = Int.max) async {'
+);
+
+it('bounds revocations in one task group and rewrites the keychain item once after the batch', () => {
+  expect(revokeRetiredBody).toContain('[String: String]');
+  expect(STORE_SOURCE).toMatch(/(?:private\s+)?static\s+let\s+maxConcurrentRevocations\s*=\s*4/);
+  expect(revokeRetiredBody).toContain('withTaskGroup(of: String?.self)');
+  expect(revokeRetiredBody).toContain('0..<maxConcurrentRevocations');
+  expect(revokeRetiredBody).toContain('var candidates = batch.makeIterator()');
+
+  // No per-item locked keychain rewrite inside the concurrent revocation work.
+  const taskGroupStart = revokeRetiredBody.indexOf('withTaskGroup');
+  const taskGroupEnd = revokeRetiredBody.indexOf('try? locked', taskGroupStart);
+  expect(taskGroupStart).toBeGreaterThanOrEqual(0);
+  expect(taskGroupEnd).toBeGreaterThan(taskGroupStart);
+  const taskGroupBody = revokeRetiredBody.slice(taskGroupStart, taskGroupEnd);
+  expect(taskGroupBody).not.toContain('locked');
+  expect(taskGroupBody).not.toContain('writeProtected');
+  expect(taskGroupBody).not.toContain('SecItemDelete');
+
+  // The single post-batch read-modify-write runs only after the task group and
+  // early-exits when nothing succeeded.
+  expect(revokeRetiredBody).toContain('guard !succeeded.isEmpty else { return }');
+  expect(revokeRetiredBody.indexOf('guard !succeeded.isEmpty')).toBeLessThan(taskGroupEnd);
+  expect(revokeRetiredBody.slice(taskGroupEnd)).toContain('try protectedJSON(revocationQuery)');
+  expect(revokeRetiredBody.slice(taskGroupEnd)).toContain(
+    'writeProtected(revocationQuery, remaining)'
+  );
+  expect(revokeRetiredBody.match(/writeProtected\(revocationQuery/g)).toHaveLength(1);
+  expect(revokeRetiredBody.match(/SecItemDelete\(revocationQuery/g)).toHaveLength(1);
+});
+
+it('skips revocation work when the limit is zero or negative', () => {
+  expect(revokeRetiredBody).toContain('guard limit > 0 else { return }');
+});
 
 it('awaits the bounded revocation batch before refresh returns on every path', () => {
   // No unstructured fire-and-forget task: WidgetKit may suspend the extension

@@ -272,6 +272,12 @@ function fullPrefs(overrides: Record<string, unknown> = {}): Record<string, unkn
   };
 }
 
+function prefPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const payload = fullPrefs(overrides);
+  delete payload.capabilities;
+  return payload;
+}
+
 async function renderScreen() {
   const result = await renderWithProviders(createElement(NotificationsScreen));
   return result;
@@ -359,14 +365,14 @@ describe('NotificationsScreen message-previews row', () => {
 
   it('happy: reflects the server value and persists a change', async () => {
     prefsQueryFn.mockResolvedValue(fullPrefs({ notificationPreviews: 'generic' }));
-    const { renderer } = await renderScreen();
+    setPreferenceMutationFn.mockResolvedValue(prefPayload({ notificationPreviews: 'full' }));
+    const { renderer, queryClient } = await renderScreen();
     await waitForEnabledSwitch(renderer, 'Show full previews');
 
     expect(switchesByLabel(renderer.root, 'Show full previews')[0]?.props.value).toBe(false);
 
-    // A change to "full" must persist through the mutation; the refetch then
-    // returns the new server value.
-    prefsQueryFn.mockResolvedValue(fullPrefs({ notificationPreviews: 'full' }));
+    // A change to "full" persists through the mutation and the returned value
+    // merges into the cached row without refetching the preference query.
     act(() => {
       switchOnValueChange(renderer.root, 'Show full previews')?.(true);
     });
@@ -375,6 +381,11 @@ describe('NotificationsScreen message-previews row', () => {
     await waitFor(
       () => switchesByLabel(renderer.root, 'Show full previews')[0]?.props.value === true
     );
+    expect(prefsQueryFn).toHaveBeenCalledTimes(1);
+    expect(
+      queryClient.getQueryData<Record<string, unknown>>(['getNotificationPreferences'])
+        ?.capabilities
+    ).toEqual(fullCapabilities());
     expect(toastError).not.toHaveBeenCalled();
   });
 
@@ -533,6 +544,133 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
     ]);
     expect(afterNewer?.agentAttention).toBe(true);
     expect(toastError).toHaveBeenCalledTimes(2);
+  });
+
+  it('a stale category success does not overwrite a newer optimistic toggle', async () => {
+    prefsQueryFn.mockResolvedValue(fullPrefs({ agentUpdates: true, agentAttention: true }));
+    const { renderer, queryClient } = await renderScreen();
+    await waitForEnabledSwitch(renderer, 'Agent updates');
+
+    const opts = setPreferenceOptions.mock.calls[0]?.[0] as
+      | {
+          onMutate?: (vars: Record<string, unknown>) => Promise<unknown>;
+          onSuccess?: (
+            data: Record<string, unknown>,
+            vars: Record<string, unknown>,
+            context: unknown
+          ) => void;
+        }
+      | undefined;
+    if (!opts?.onMutate || !opts.onSuccess) {
+      throw new Error('setNotificationPreferences options not captured');
+    }
+
+    const older = await opts.onMutate({ agentUpdates: false });
+    await opts.onMutate({ agentAttention: false });
+
+    opts.onSuccess(
+      prefPayload({ agentUpdates: false, agentAttention: true }),
+      { agentUpdates: false },
+      older
+    );
+    const cached = queryClient.getQueryData<Record<string, unknown>>([
+      'getNotificationPreferences',
+    ]);
+    expect(cached?.agentAttention).toBe(false);
+  });
+
+  it('a preview success keeps a concurrent optimistic category flip', async () => {
+    prefsQueryFn.mockResolvedValue(fullPrefs({ notificationPreviews: 'generic' }));
+    const { renderer, queryClient } = await renderScreen();
+    await waitForEnabledSwitch(renderer, 'Agent updates');
+
+    const opts = setPreferenceOptions.mock.calls[0]?.[0] as
+      | {
+          onMutate?: (vars: Record<string, unknown>) => Promise<unknown>;
+          onSuccess?: (
+            data: Record<string, unknown>,
+            vars: Record<string, unknown>,
+            context: unknown
+          ) => void;
+        }
+      | undefined;
+    if (!opts?.onMutate || !opts.onSuccess) {
+      throw new Error('setNotificationPreferences options not captured');
+    }
+
+    await opts.onMutate({ agentUpdates: false });
+    opts.onSuccess(
+      prefPayload({ agentUpdates: true, notificationPreviews: 'full' }),
+      { notificationPreviews: 'full' },
+      undefined
+    );
+    const cached = queryClient.getQueryData<Record<string, unknown>>([
+      'getNotificationPreferences',
+    ]);
+    expect(cached?.agentUpdates).toBe(false);
+    expect(cached?.notificationPreviews).toBe('full');
+  });
+
+  it('falls back to invalidating preferences when the cached entry is missing', async () => {
+    prefsQueryFn.mockResolvedValue(fullPrefs());
+    const { renderer, queryClient } = await renderScreen();
+    await waitForEnabledSwitch(renderer, 'Agent updates');
+
+    const opts = setPreferenceOptions.mock.calls[0]?.[0] as
+      | { onSuccess?: (data: Record<string, unknown>, vars: Record<string, unknown>) => void }
+      | undefined;
+    if (!opts?.onSuccess) {
+      throw new Error('setNotificationPreferences options not captured');
+    }
+
+    queryClient.removeQueries({ queryKey: ['getNotificationPreferences'] });
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    opts.onSuccess(prefPayload({ agentUpdates: false }), { agentUpdates: false });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['getNotificationPreferences'] });
+    expect(queryClient.getQueryData(['getNotificationPreferences'])).toBeUndefined();
+    invalidateSpy.mockRestore();
+  });
+
+  it('does not refetch preferences after category, preview, or push-token mutations', async () => {
+    prefsQueryFn.mockResolvedValue(fullPrefs({ notificationPreviews: 'generic' }));
+    setPreferenceMutationFn
+      .mockResolvedValueOnce(prefPayload({ agentUpdates: false, agentPushEnabled: false }))
+      .mockResolvedValueOnce(prefPayload({ notificationPreviews: 'full' }));
+    const { renderer, queryClient } = await renderScreen();
+    await waitForEnabledSwitch(renderer, 'Agent updates');
+    expect(prefsQueryFn).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      switchOnValueChange(renderer.root, 'Agent updates')?.(false);
+    });
+    await waitFor(() => switchesByLabel(renderer.root, 'Agent updates')[0]?.props.value === false);
+    expect(prefsQueryFn).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      switchOnValueChange(renderer.root, 'Show full previews')?.(true);
+    });
+    await waitFor(
+      () => switchesByLabel(renderer.root, 'Show full previews')[0]?.props.value === true
+    );
+    expect(prefsQueryFn).toHaveBeenCalledTimes(1);
+    expect(
+      queryClient.getQueryData<Record<string, unknown>>(['getNotificationPreferences'])
+        ?.capabilities
+    ).toEqual(fullCapabilities());
+
+    const registerOpts = registerTokenOptions.mock.calls[0]?.[0] as
+      | { onSettled?: () => void }
+      | undefined;
+    if (!registerOpts?.onSettled) {
+      throw new Error('registerPushToken options not captured');
+    }
+    await act(async () => {
+      registerOpts.onSettled?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => pushTokensQueryFn.mock.calls.length > 1);
+    expect(prefsQueryFn).toHaveBeenCalledTimes(1);
   });
 });
 

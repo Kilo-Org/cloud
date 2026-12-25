@@ -483,11 +483,6 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
     wasActiveRef.current = isActive;
   }, [isActive, queryClient]);
 
-  const invalidateAll = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: pushTokensQueryKey });
-    void queryClient.invalidateQueries({ queryKey: preferencesQueryKey });
-  }, [queryClient, pushTokensQueryKey, preferencesQueryKey]);
-
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
   const registerToken = useMutation(
@@ -518,7 +513,9 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
         }
         toast.error(error.message);
       },
-      onSettled: invalidateAll,
+      onSettled: () => {
+        void queryClient.invalidateQueries({ queryKey: pushTokensQueryKey });
+      },
       // One fixed cache entry, so a single static scope id serializes the
       // network call (rule 2).
       scope: { id: 'push-tokens' },
@@ -569,6 +566,41 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
           setPreviewErrorCode(readTrpcErrorField(error, 'code'));
         }
       },
+      onSuccess: (data, variables, context) => {
+        const cached =
+          queryClient.getQueryData<NotificationPreferencesResponse>(preferencesQueryKey);
+        if (cached === undefined) {
+          void queryClient.invalidateQueries({ queryKey: preferencesQueryKey });
+          return;
+        }
+        if (variables.notificationPreviews !== undefined) {
+          queryClient.setQueryData(preferencesQueryKey, {
+            ...cached,
+            notificationPreviews: data.notificationPreviews,
+          });
+          return;
+        }
+        const category = categoryFromVariables(variables);
+        if (category != null) {
+          if (
+            !context ||
+            !isLatestMutationGeneration(hashKey(preferencesQueryKey), context.generation)
+          ) {
+            return;
+          }
+          // The optimistic write seeded a missing cache entry; refetch so the
+          // server-provided capabilities are loaded.
+          if (context.previous === undefined) {
+            void queryClient.invalidateQueries({ queryKey: preferencesQueryKey });
+            return;
+          }
+        }
+        queryClient.setQueryData(preferencesQueryKey, {
+          ...cached,
+          ...data,
+          capabilities: cached.capabilities,
+        });
+      },
       onSettled: (_data, _error, variables) => {
         const category = categoryFromVariables(variables);
         if (category != null) {
@@ -584,7 +616,6 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
         if (variables.notificationPreviews !== undefined) {
           setIsPreviewPending(false);
         }
-        void queryClient.invalidateQueries({ queryKey: preferencesQueryKey });
       },
       // One fixed cache entry, so a single static scope id serializes the
       // network call (rule 2).

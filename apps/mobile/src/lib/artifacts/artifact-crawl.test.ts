@@ -1,11 +1,10 @@
 /* eslint-disable max-lines -- one suite for the crawl's reads, the size cap, and the mirror-entry assembly */
-/* eslint-disable require-await, @typescript-eslint/require-await -- the injected probe and download seams resolve immediately, so they settle without await */
+/* eslint-disable require-await, @typescript-eslint/require-await -- the injected download seams resolve immediately, so they settle without await */
 import { File } from 'expo-file-system';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   ARTIFACT_DOWNLOAD_TIMEOUT_MS,
-  ARTIFACT_PROBE_TIMEOUT_MS,
   type ArtifactCrawlDeps,
   buildSessionArtifacts,
   extractSessionArtifacts,
@@ -228,12 +227,11 @@ describe('materializeArtifact', () => {
     const { file } = target();
     const presignAttachmentDownload = presignResolving(SIGNED_URL);
     const downloadFile = downloadResolving(42);
-    const probeContentLength = vi.fn<ArtifactCrawlDeps['probeContentLength']>(async () => null);
 
     const sandboxed = await materializeArtifact(
       { id: 'file-1', mime: 'image/png', filename: 'shot.png', url: SANDBOX_URL },
       file,
-      { downloadFile, presignAttachmentDownload, probeContentLength }
+      { downloadFile, presignAttachmentDownload }
     );
 
     expect(presignAttachmentDownload).toHaveBeenCalledWith({
@@ -246,7 +244,7 @@ describe('materializeArtifact', () => {
     const direct = await materializeArtifact(
       { id: 'file-2', mime: 'text/plain', url: ALLOWED_URL },
       file,
-      { downloadFile, presignAttachmentDownload, probeContentLength }
+      { downloadFile, presignAttachmentDownload }
     );
 
     expect(presignAttachmentDownload).toHaveBeenCalledTimes(1);
@@ -282,7 +280,6 @@ describe('materializeArtifact', () => {
     await expect(
       materializeArtifact({ id: 'file-1', mime: 'text/plain', url: ALLOWED_URL }, new File(), {
         downloadFile: offline,
-        probeContentLength: vi.fn(async () => null),
       })
     ).resolves.toEqual({ ok: false, reason: { kind: 'temporary', status: null } });
 
@@ -303,12 +300,11 @@ describe('materializeArtifact', () => {
   it('drops a download larger than the byte cap when no length was declared', async () => {
     const { file, tracked } = target();
     const downloadFile = downloadResolving(MAX_ARTIFACT_BYTES + 1);
-    const probeContentLength = vi.fn<ArtifactCrawlDeps['probeContentLength']>(async () => null);
 
     const result = await materializeArtifact(
       { id: 'file-1', mime: 'text/plain', url: ALLOWED_URL },
       file,
-      { downloadFile, probeContentLength }
+      { downloadFile }
     );
 
     expect(result).toEqual({
@@ -318,101 +314,25 @@ describe('materializeArtifact', () => {
     expect(tracked.deleted).toBe(true);
   });
 
-  it('rejects an oversized artifact from its declared length without downloading it', async () => {
+  it('downloads a presigned artifact in one GET without a Range probe', async () => {
+    probeFetch.mockResolvedValue(new Response('hello', { status: 200 }));
     const { file, tracked } = target();
-    const downloadFile = vi.fn<ArtifactCrawlDeps['downloadFile']>();
-    const probeContentLength = vi.fn<ArtifactCrawlDeps['probeContentLength']>(
-      async () => MAX_ARTIFACT_BYTES + 1
-    );
-
-    const result = await materializeArtifact(
-      { id: 'file-1', mime: 'text/plain', url: ALLOWED_URL },
-      file,
-      { downloadFile, probeContentLength }
-    );
-
-    expect(result).toEqual({
-      ok: false,
-      reason: { cause: 'too-large', kind: 'terminal', status: null },
-    });
-    expect(probeContentLength).toHaveBeenCalledWith(ALLOWED_URL);
-    // The whole point of the pre-check: no byte of body reached the target.
-    expect(downloadFile).not.toHaveBeenCalled();
-    expect(tracked.deleted).toBe(false);
-    expect(tracked.size).toBe(0);
-  });
-
-  it('sizes a GET-presigned attachment from Content-Range before downloading it', async () => {
-    const { file, tracked } = target();
-    const signedUrl = SIGNED_URL;
-    const downloadFile = downloadResolving(MAX_ARTIFACT_BYTES + 1);
-    // SigV4 binds the method: HEAD is forbidden for a GetObject signature.
-    probeFetch.mockImplementation(async (_url, init) =>
-      init?.method === 'GET'
-        ? new Response('x', {
-            status: 206,
-            headers: {
-              'content-length': '1',
-              'content-range': `bytes 0-0/${MAX_ARTIFACT_BYTES + 1}`,
-            },
-          })
-        : new Response(null, { status: 403 })
-    );
 
     expect(
       await materializeArtifact({ id: 'f1', mime: 'image/png', url: SANDBOX_URL }, file, {
-        downloadFile,
-        presignAttachmentDownload: presignResolving(signedUrl),
+        presignAttachmentDownload: presignResolving(SIGNED_URL),
       })
-    ).toEqual({ ok: false, reason: { cause: 'too-large', kind: 'terminal', status: null } });
-    expect(downloadFile).not.toHaveBeenCalled();
-    expect(tracked.writes).toEqual([]);
-    expect(probeFetch).toHaveBeenCalledWith(signedUrl, {
+    ).toEqual({ ok: true, size: 5 });
+    expect(probeFetch).toHaveBeenCalledTimes(1);
+    expect(probeFetch).toHaveBeenCalledWith(SIGNED_URL, {
       method: 'GET',
-      headers: { Range: 'bytes=0-0' },
       redirect: 'manual',
       signal: expect.any(AbortSignal),
     });
-    expect(probeFetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-  });
-
-  it.each([1, MAX_ARTIFACT_BYTES])(
-    'downloads a ranged artifact of %s bytes within the cap',
-    async size => {
-      probeFetch.mockResolvedValue(
-        new Response('x', {
-          status: 206,
-          headers: { 'content-length': '1', 'content-range': `bytes 0-0/${size}` },
-        })
-      );
-      const { file } = target();
-      const downloadFile = downloadResolving(size);
-
-      expect(
-        await materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file, {
-          downloadFile,
-        })
-      ).toEqual({ ok: true, size });
-      expect(downloadFile).toHaveBeenCalledOnce();
-      expect(probeFetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-    }
-  );
-
-  it('rejects a full oversized response and aborts when the server ignores Range', async () => {
-    probeFetch.mockResolvedValue(
-      new Response(null, {
-        status: 200,
-        headers: { 'content-length': String(MAX_ARTIFACT_BYTES + 1) },
-      })
-    );
-    const downloadFile = vi.fn<ArtifactCrawlDeps['downloadFile']>();
-    expect(
-      await materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, new File(), {
-        downloadFile,
-      })
-    ).toEqual({ ok: false, reason: { cause: 'too-large', kind: 'terminal', status: null } });
-    expect(downloadFile).not.toHaveBeenCalled();
-    expect(probeFetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(probeFetch.mock.calls[0]?.[1]?.headers).toBeUndefined();
+    expect(tracked.created).toBe(true);
+    expect(tracked.streamed).toBe(5);
+    expect(tracked.deleted).toBe(false);
   });
 
   it('rejects a stream that overflows the cap without writing the extra chunk', async () => {
@@ -551,17 +471,7 @@ describe('materializeArtifact', () => {
     expect(downloadSignals[0]?.aborted).toBe(true);
   });
 
-  it.each<ResponseInit>([
-    { status: 206, headers: { 'content-length': '1' } },
-    { status: 206, headers: { 'content-range': 'bytes 0-0/*' } },
-    { status: 206, headers: { 'content-range': 'invalid' } },
-    { status: 200, headers: {} },
-    { status: 200, headers: { 'content-length': '-1' } },
-    { status: 200, headers: { 'content-length': 'invalid' } },
-    { status: 403, headers: {} },
-    { status: 416, headers: { 'content-range': 'bytes */0' } },
-  ])('keeps the post-download cap after an unknown length: %j', async init => {
-    probeFetch.mockResolvedValue(new Response(null, init));
+  it('keeps the post-download cap for an injected oversized download', async () => {
     const { file, tracked } = target();
     const downloadFile = downloadResolving(MAX_ARTIFACT_BYTES + 1);
 
@@ -571,18 +481,17 @@ describe('materializeArtifact', () => {
       })
     ).toEqual({ ok: false, reason: { cause: 'too-large', kind: 'terminal', status: null } });
     expect(downloadFile).toHaveBeenCalledOnce();
+    expect(probeFetch).not.toHaveBeenCalled();
     expect(tracked.deleted).toBe(true);
-    expect(probeFetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
   });
 
-  it('still downloads an empty artifact when the probe is unavailable', async () => {
-    probeFetch.mockRejectedValue(new Error('offline'));
+  it('downloads an empty artifact with one GET', async () => {
+    probeFetch.mockResolvedValue(new Response(new Blob([]).stream(), { status: 200 }));
     expect(
-      await materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, new File(), {
-        downloadFile: downloadResolving(0),
-      })
+      await materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, new File())
     ).toEqual({ ok: true, size: 0 });
-    expect(probeFetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(probeFetch).toHaveBeenCalledTimes(1);
+    expect(probeFetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
   });
 
   it.each<[string, string]>([
@@ -613,17 +522,12 @@ describe('materializeArtifact', () => {
 
   it('follows a redirect that stays on the storage origin', async () => {
     const redirected = `https://${R2_ACCOUNT}.r2.cloudflarestorage.com/attachments/real.bin`;
-    probeFetch.mockImplementation(async (url, init) => {
+    probeFetch.mockImplementation(async url => {
       if (url === ALLOWED_URL) {
         return new Response(null, { status: 302, headers: { location: '/attachments/real.bin' } });
       }
       if (url === redirected) {
-        return init?.headers === undefined
-          ? new Response('hello', { status: 200 })
-          : new Response('x', {
-              status: 206,
-              headers: { 'content-length': '1', 'content-range': 'bytes 0-0/5' },
-            });
+        return new Response('hello', { status: 200 });
       }
       throw new Error(`unexpected fetch ${typeof url === 'string' ? url : 'request'}`);
     });
@@ -632,12 +536,7 @@ describe('materializeArtifact', () => {
     expect(
       await materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
     ).toEqual({ ok: true, size: 5 });
-    expect(probeFetch.mock.calls.map(call => call[0])).toEqual([
-      ALLOWED_URL,
-      redirected,
-      ALLOWED_URL,
-      redirected,
-    ]);
+    expect(probeFetch.mock.calls.map(call => call[0])).toEqual([ALLOWED_URL, redirected]);
     expect(tracked.streamed).toBe(5);
   });
 
@@ -645,17 +544,12 @@ describe('materializeArtifact', () => {
     // The served URL is `/attachments/f1.bin`, so `real.bin` names its sibling
     // under `/attachments/`, not the origin root.
     const redirected = `https://${R2_ACCOUNT}.r2.cloudflarestorage.com/attachments/real.bin`;
-    probeFetch.mockImplementation(async (url, init) => {
+    probeFetch.mockImplementation(async url => {
       if (url === ALLOWED_URL) {
         return new Response(null, { status: 302, headers: { location: 'real.bin' } });
       }
       if (url === redirected) {
-        return init?.headers === undefined
-          ? new Response('hello', { status: 200 })
-          : new Response('x', {
-              status: 206,
-              headers: { 'content-length': '1', 'content-range': 'bytes 0-0/5' },
-            });
+        return new Response('hello', { status: 200 });
       }
       throw new Error(`unexpected fetch ${typeof url === 'string' ? url : 'request'}`);
     });
@@ -664,27 +558,17 @@ describe('materializeArtifact', () => {
     expect(
       await materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
     ).toEqual({ ok: true, size: 5 });
-    expect(probeFetch.mock.calls.map(call => call[0])).toEqual([
-      ALLOWED_URL,
-      redirected,
-      ALLOWED_URL,
-      redirected,
-    ]);
+    expect(probeFetch.mock.calls.map(call => call[0])).toEqual([ALLOWED_URL, redirected]);
   });
 
   it('keeps a dot segment of a relative redirect below the origin root', async () => {
     const redirected = `https://${R2_ACCOUNT}.r2.cloudflarestorage.com/real.bin`;
-    probeFetch.mockImplementation(async (url, init) => {
+    probeFetch.mockImplementation(async url => {
       if (url === ALLOWED_URL) {
         return new Response(null, { status: 302, headers: { location: '../../real.bin' } });
       }
       if (url === redirected) {
-        return init?.headers === undefined
-          ? new Response('hello', { status: 200 })
-          : new Response('x', {
-              status: 206,
-              headers: { 'content-length': '1', 'content-range': 'bytes 0-0/5' },
-            });
+        return new Response('hello', { status: 200 });
       }
       throw new Error(`unexpected fetch ${typeof url === 'string' ? url : 'request'}`);
     });
@@ -693,12 +577,7 @@ describe('materializeArtifact', () => {
     expect(
       await materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
     ).toEqual({ ok: true, size: 5 });
-    expect(probeFetch.mock.calls.map(call => call[0])).toEqual([
-      ALLOWED_URL,
-      redirected,
-      ALLOWED_URL,
-      redirected,
-    ]);
+    expect(probeFetch.mock.calls.map(call => call[0])).toEqual([ALLOWED_URL, redirected]);
   });
 
   it('releases the body of a status it does not keep', async () => {
@@ -883,27 +762,6 @@ describe('materializeArtifact', () => {
       // destination's writer (the file handle) and the body it was reading.
       expect(tracked.aborted).toBe(true);
       expect(cancelled).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('downloads anyway when the probe never answers, and aborts the probe', async () => {
-    vi.useFakeTimers();
-    try {
-      // The probe's request never answers, so only the deadline can end it.
-      probeFetch.mockImplementation(() => Promise.withResolvers<Response>().promise);
-      const { file } = target();
-      const downloadFile = downloadResolving(7);
-
-      const result = materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file, {
-        downloadFile,
-      });
-      await vi.advanceTimersByTimeAsync(ARTIFACT_PROBE_TIMEOUT_MS);
-
-      await expect(result).resolves.toEqual({ ok: true, size: 7 });
-      expect(downloadFile).toHaveBeenCalledOnce();
-      expect(probeFetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
     } finally {
       vi.useRealTimers();
     }

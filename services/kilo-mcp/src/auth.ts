@@ -253,6 +253,29 @@ export function clearKiloSessionTokenCache(): void {
   verifiedIdentityCache.clear();
 }
 
+const SAFE_ERROR_CODE = /^[A-Z][A-Z0-9_]{0,40}$/;
+const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+/**
+ * Extract only a bounded machine error code (for example `ECONNREFUSED` from
+ * a fetch `cause.code`) for structured diagnostics. Never returns messages or
+ * arbitrary thrown values, which may contain URLs, tokens, or payload text.
+ */
+function diagnosticErrorCode(error: unknown): string | undefined {
+  const candidates = [error, (error as { cause?: unknown } | null)?.cause];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'object' || candidate === null) continue;
+    const code = (candidate as { code?: unknown }).code;
+    if (typeof code === 'string' && SAFE_ERROR_CODE.test(code)) return code;
+  }
+  return undefined;
+}
+
+function diagnosticErrorName(error: unknown): string {
+  if (error instanceof Error && SAFE_ERROR_NAME.test(error.name)) return error.name;
+  return 'NonError';
+}
+
 /**
  * Verify a Kilo session token the signed-in app already holds — no key pasted
  * and no URL typed — by asking apps/web's `GET /api/user`
@@ -270,8 +293,10 @@ export function clearKiloSessionTokenCache(): void {
  * lives per isolate. Failures are never cached and evict any entry for the key.
  * Expired entries always fall through to a fresh upstream verification.
  *
- * The token is never logged, and the thrown cause is swallowed into `null`
- * rather than put on the wire, so the worker's error responses stay generic.
+ * The token is never logged, and failure details are reduced to bounded
+ * diagnostics (a closed-vocabulary reason, numeric HTTP status, and sanitized
+ * error name/code) rather than put on the wire, so the worker's error responses
+ * stay generic.
  */
 export async function verifyKiloSessionToken(
   options: VerifyKiloSessionTokenOptions
@@ -280,12 +305,36 @@ export async function verifyKiloSessionToken(
   const cached = readCachedIdentity(cacheKey);
   if (cached) return cached;
 
-  const fail = (): null => {
+  type FailureReason =
+    | 'http_error'
+    | 'timeout'
+    | 'fetch_error'
+    | 'invalid_json'
+    | 'invalid_body'
+    | 'invalid_authority'
+    | 'missing_authority';
+
+  const fail = (reason: FailureReason, details?: { status?: number; error?: unknown }): null => {
     // A failed verification must not leave an older cached identity behind.
     verifiedIdentityCache.delete(cacheKey);
+    const errorCode = details?.error === undefined ? undefined : diagnosticErrorCode(details.error);
+    console.error(
+      JSON.stringify({
+        event: 'kilo_mcp.session_token_verify.failed',
+        reason,
+        ...(details?.status !== undefined ? { status: details.status } : {}),
+        ...(details?.error !== undefined
+          ? {
+              errorName: diagnosticErrorName(details.error),
+              ...(errorCode !== undefined ? { errorCode } : {}),
+            }
+          : {}),
+      })
+    );
     return null;
   };
   const doFetch = options.fetchImpl ?? fetch;
+  let stage: 'fetch' | 'parse_json' = 'fetch';
   try {
     const response = await doFetch(`${options.webBaseUrl}/api/user`, {
       method: 'GET',
@@ -298,11 +347,13 @@ export async function verifyKiloSessionToken(
       redirect: 'manual',
       signal: AbortSignal.timeout(VERIFY_TOKEN_TIMEOUT_MS),
     });
-    if (!response.ok) return fail();
+    if (!response.ok) return fail('http_error', { status: response.status });
+    stage = 'parse_json';
     const body: unknown = await response.json();
-    if (typeof body !== 'object' || body === null || Array.isArray(body)) return fail();
+    if (typeof body !== 'object' || body === null || Array.isArray(body))
+      return fail('invalid_body');
     const id = (body as Record<string, unknown>)['id'];
-    if (typeof id !== 'string' || id.length === 0) return fail();
+    if (typeof id !== 'string' || id.length === 0) return fail('invalid_body');
     if ('cloudAgentAuthority' in body) {
       const parsed = CloudAgentAuthoritySchema.safeParse(body.cloudAgentAuthority);
       if (
@@ -310,7 +361,7 @@ export async function verifyKiloSessionToken(
         parsed.data.ownerId !== id ||
         parsed.data.expiresAt <= Math.floor(Date.now() / 1000)
       )
-        return fail();
+        return fail('invalid_authority');
       const identity: VerifiedKiloIdentity = {
         kiloUserId: id,
         cloudAgentAuthority: parsed.data,
@@ -318,13 +369,17 @@ export async function verifyKiloSessionToken(
       writeCachedIdentity(cacheKey, identity);
       return cloneIdentity(identity);
     }
-    if (hasCloudAgentAuthorityClaim(options.token)) return fail();
+    if (hasCloudAgentAuthorityClaim(options.token)) return fail('missing_authority');
     const identity: VerifiedKiloIdentity = { kiloUserId: id };
     writeCachedIdentity(cacheKey, identity);
     return cloneIdentity(identity);
-  } catch {
+  } catch (error) {
     // Non-2xx, malformed body, timeout and transport errors all answer the same
-    // way. Swallow the cause: it could carry the request (and so the bearer).
-    return fail();
+    // way. Log only bounded diagnostics: raw errors could carry the request
+    // (and so the bearer).
+    const errorName = diagnosticErrorName(error);
+    if (errorName === 'AbortError' || errorName === 'TimeoutError')
+      return fail('timeout', { error });
+    return fail(stage === 'parse_json' ? 'invalid_json' : 'fetch_error', { error });
   }
 }

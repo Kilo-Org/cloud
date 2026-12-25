@@ -1,12 +1,12 @@
 /* eslint-disable max-lines -- Comprehensive test suite covering all feature states of the workflow runner; splitting would obscure coverage relationships. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildWorkflowPageCode,
   runWorkflow,
   scriptEnvelopeSchema,
   workflowScriptResultSchema,
 } from './agent-workflow-runner';
-import { hashWorkflowScript } from './agent-workflows';
+import { WORKFLOW_NAVIGATION_TIMEOUT_MS, hashWorkflowScript } from './agent-workflows';
 import type { AgentWorkflow } from './agent-workflows';
 import type { EvalTabResult } from './tab-debugger';
 
@@ -212,6 +212,67 @@ describe('runWorkflow function', () => {
     const result = await runWorkflow(deps, { tabId: 1, workflow });
     expect(result).toStrictEqual({ ok: true, pagesVisited: 1, result: 'ok' });
   }, 10_000);
+
+  it('waits for event-driven navigation during click-navigation recovery', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const waitForNavigation = vi.fn(() => Promise.resolve());
+    const deps = {
+      ...createDeps({
+        evalResponses: [
+          { error: '{"code":-32000,"message":"Execution context was destroyed."}', ok: false },
+          { ok: true, value: { dryRunActions: [], ok: true, value: { done: true, result: 'ok' } } },
+        ],
+        tabUrls: ['https://shop.example.com/search', 'https://shop.example.com/results'],
+      }),
+      waitForNavigation,
+    };
+    const controller = new AbortController();
+
+    const result = await runWorkflow(deps, {
+      signal: controller.signal,
+      tabId: 1,
+      workflow,
+    });
+
+    expect(result).toStrictEqual({ ok: true, pagesVisited: 1, result: 'ok' });
+    expect(waitForNavigation).toHaveBeenCalledExactlyOnceWith(1, {
+      previousUrl: 'https://shop.example.com/search',
+      signal: controller.signal,
+      timeoutMs: WORKFLOW_NAVIGATION_TIMEOUT_MS,
+    });
+  });
+
+  it('stops immediately when aborted during the fallback navigation-recovery wait', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const baseDeps = createDeps({
+      evalResponses: [
+        { error: '{"code":-32000,"message":"Execution context was destroyed."}', ok: false },
+      ],
+    });
+    const { promise: evalStarted, resolve: markEvalStarted } = Promise.withResolvers<void>();
+    const deps = {
+      ...baseDeps,
+      evalInTab: (tabId: number, code: string, expectedOrigin: string) => {
+        markEvalStarted();
+        return baseDeps.evalInTab(tabId, code, expectedOrigin);
+      },
+    };
+    const controller = new AbortController();
+    vi.useFakeTimers();
+    try {
+      const runPromise = runWorkflow(deps, {
+        signal: controller.signal,
+        tabId: 1,
+        workflow,
+      });
+      await evalStarted;
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await expect(runPromise).resolves.toStrictEqual({ error: 'Run stopped.', ok: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('does not treat a destroyed context as navigation in a dry run', async () => {
     const workflow = await buildApprovedWorkflow();

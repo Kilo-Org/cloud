@@ -61,7 +61,13 @@ vi.mock(import('./tab-debugger-transport'), async importOriginal => {
 });
 
 // eslint-disable-next-line import/first
-import { claimTab, evalInTab, getTabUrl, navigateTab } from './agent-workflow-runtime';
+import {
+  claimTab,
+  evalInTab,
+  getTabUrl,
+  navigateTab,
+  waitForNavigation,
+} from './agent-workflow-runtime';
 
 const runCaller = { kind: 'workflow', runId: 'run-1' } as const;
 
@@ -774,5 +780,192 @@ describe('workflow navigateTab redirects', () => {
 
     await expect(navPromise).resolves.toBeUndefined();
     expect(mocks.removeListener).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('workflow waitForNavigation', () => {
+  const resetMocks = (): void => {
+    mocks.tabsGet.mockReset();
+    mocks.tabsUpdate.mockReset();
+    mocks.addListener.mockClear();
+    mocks.removeListener.mockClear();
+    mocks._resetOnUpdated();
+  };
+
+  it('registers the listener before reading the tab and resolves when already complete at a different URL', async () => {
+    resetMocks();
+    mocks.tabsGet.mockResolvedValueOnce({
+      id: 7,
+      status: 'complete',
+      url: 'https://example.com/landed#section',
+    });
+
+    await waitForNavigation(7, { previousUrl: 'https://example.com/start' });
+
+    expect(mocks.addListener).toHaveBeenCalledTimes(1);
+    expect(mocks.tabsGet).toHaveBeenCalledWith(7);
+    const listenerOrder = mocks.addListener.mock.invocationCallOrder?.[0] ?? 0;
+    const getOrder = mocks.tabsGet.mock.invocationCallOrder?.[0] ?? 0;
+    expect(listenerOrder).toBeLessThan(getOrder);
+    expect(mocks.removeListener).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps waiting while a new URL is loading and resolves when the load completes', async () => {
+    resetMocks();
+    mocks.tabsGet.mockResolvedValueOnce({
+      id: 7,
+      status: 'loading',
+      url: 'https://example.com/start#anchor',
+    });
+
+    const navPromise = waitForNavigation(7, { previousUrl: 'https://example.com/start' });
+    await vi.waitFor(() => {
+      expect(mocks.addListener).toHaveBeenCalledTimes(1);
+    });
+    let settled = false;
+    void (async (): Promise<void> => {
+      await navPromise;
+      settled = true;
+    })();
+    mocks._fireOnUpdated(7, { status: 'loading', url: 'https://example.com/results#top' });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(mocks.removeListener).not.toHaveBeenCalled();
+
+    mocks._fireOnUpdated(7, { status: 'complete', url: 'https://example.com/results' });
+    await expect(navPromise).resolves.toBeUndefined();
+    expect(mocks.removeListener).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves on a URL-landing event when no load is in progress', async () => {
+    resetMocks();
+    mocks.tabsGet.mockResolvedValueOnce({
+      id: 7,
+      status: 'complete',
+      url: 'https://example.com/start#anchor',
+    });
+
+    const navPromise = waitForNavigation(7, { previousUrl: 'https://example.com/start' });
+    await vi.waitFor(() => {
+      expect(mocks.addListener).toHaveBeenCalledTimes(1);
+    });
+    await vi.waitFor(() => {
+      expect(mocks.tabsGet).toHaveBeenCalledTimes(1);
+    });
+    await Promise.resolve();
+    mocks._fireOnUpdated(7, { url: 'https://example.com/results#top' });
+
+    await expect(navPromise).resolves.toBeUndefined();
+    expect(mocks.removeListener).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves when a same-URL reload completes after loading', async () => {
+    resetMocks();
+    mocks.tabsGet.mockResolvedValueOnce({
+      id: 7,
+      status: 'complete',
+      url: 'https://example.com/start',
+    });
+
+    const navPromise = waitForNavigation(7, { previousUrl: 'https://example.com/start' });
+    await vi.waitFor(() => {
+      expect(mocks.addListener).toHaveBeenCalledTimes(1);
+    });
+    await vi.waitFor(() => {
+      expect(mocks.tabsGet).toHaveBeenCalledTimes(1);
+    });
+    let settled = false;
+    void (async (): Promise<void> => {
+      await navPromise;
+      settled = true;
+    })();
+    mocks._fireOnUpdated(7, { status: 'loading' });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    mocks._fireOnUpdated(7, { status: 'complete', url: 'https://example.com/start' });
+    await expect(navPromise).resolves.toBeUndefined();
+    expect(mocks.removeListener).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves on a complete event after checking the tab URL', async () => {
+    resetMocks();
+    mocks.tabsGet
+      .mockResolvedValueOnce({
+        id: 7,
+        status: 'complete',
+        url: 'https://example.com/start',
+      })
+      .mockResolvedValueOnce({
+        id: 7,
+        status: 'complete',
+        url: 'https://example.com/results',
+      });
+
+    const navPromise = waitForNavigation(7, { previousUrl: 'https://example.com/start' });
+    await vi.waitFor(() => {
+      expect(mocks.tabsGet).toHaveBeenCalledTimes(1);
+    });
+    mocks._fireOnUpdated(7, { status: 'complete' });
+
+    await expect(navPromise).resolves.toBeUndefined();
+    expect(mocks.tabsGet).toHaveBeenCalledTimes(2);
+    expect(mocks.removeListener).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves and cleans up when reading the tab fails', async () => {
+    resetMocks();
+    mocks.tabsGet.mockRejectedValueOnce(new Error('tab closed'));
+
+    await expect(
+      waitForNavigation(7, { previousUrl: 'https://example.com/start' })
+    ).resolves.toBeUndefined();
+
+    expect(mocks.removeListener).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves on abort and removes the listener', async () => {
+    resetMocks();
+    mocks.tabsGet.mockResolvedValueOnce({
+      id: 7,
+      status: 'loading',
+      url: 'https://example.com/start',
+    });
+    const controller = new AbortController();
+
+    const navPromise = waitForNavigation(7, {
+      previousUrl: 'https://example.com/start',
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => {
+      expect(mocks.addListener).toHaveBeenCalledTimes(1);
+    });
+    controller.abort();
+
+    await expect(navPromise).resolves.toBeUndefined();
+    expect(mocks.removeListener).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves on the bounded fallback timer and removes the listener', async () => {
+    resetMocks();
+    vi.useFakeTimers();
+    try {
+      mocks.tabsGet.mockResolvedValue({
+        id: 7,
+        status: 'loading',
+        url: 'https://example.com/start',
+      });
+
+      const navPromise = waitForNavigation(7, {
+        previousUrl: 'https://example.com/start',
+        timeoutMs: 400,
+      });
+      await vi.advanceTimersByTimeAsync(400);
+
+      await expect(navPromise).resolves.toBeUndefined();
+      expect(mocks.removeListener).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

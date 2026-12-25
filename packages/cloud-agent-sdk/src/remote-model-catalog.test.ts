@@ -256,6 +256,65 @@ describe('remoteModelCatalogV1Schema', () => {
     }
   });
 
+  it('returns fresh mutable model arrays for already-ordered providers across calls', () => {
+    const models = [{ id: 'alpha', name: 'Alpha' }];
+    const providers = [{ id: 'alpha-provider', name: 'Alpha Provider', models }];
+
+    const first = sortRemoteModelCatalogProviders(providers);
+    const second = sortRemoteModelCatalogProviders(providers);
+
+    expect(first[0]?.models).not.toBe(models);
+    expect(second[0]?.models).not.toBe(models);
+    expect(first[0]?.models).not.toBe(second[0]?.models);
+
+    first[0]?.models.push({ id: 'beta', name: 'Beta' });
+    expect(models).toHaveLength(1);
+  });
+
+  it('constructs the collator lazily once and reuses it across catalog sorts', async () => {
+    const collatorSpy = jest.spyOn(Intl, 'Collator');
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const isolated = await import('./remote-model-order');
+        expect(collatorSpy).not.toHaveBeenCalled();
+
+        isolated.sortRemoteModelCatalogProviders([
+          { id: 'z-provider', name: 'Zeta Provider', models: [] },
+          { id: 'a-provider', name: 'Alpha Provider', models: [] },
+        ]);
+        expect(collatorSpy).toHaveBeenCalledTimes(1);
+
+        isolated.sortRemoteModelCatalogProviders([
+          { id: 'a-provider', name: 'Alpha Provider', models: [] },
+          { id: 'z-provider', name: 'Zeta Provider', models: [] },
+        ]);
+        expect(collatorSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      collatorSpy.mockRestore();
+    }
+  });
+
+  it('orders provider and model names without localeCompare', () => {
+    const localeCompareSpy = jest.spyOn(String.prototype, 'localeCompare');
+    try {
+      sortRemoteModelCatalogProviders([
+        {
+          id: 'z-provider',
+          name: 'Zeta Provider',
+          models: [
+            { id: 'beta', name: 'Beta' },
+            { id: 'alpha', name: 'Alpha' },
+          ],
+        },
+        { id: 'a-provider', name: 'Alpha Provider', models: [] },
+      ]);
+      expect(localeCompareSpy).not.toHaveBeenCalled();
+    } finally {
+      localeCompareSpy.mockRestore();
+    }
+  });
+
   it('sorts unsorted catalogs without mutating inputs', () => {
     const models = [
       { id: 'beta', name: 'Beta' },

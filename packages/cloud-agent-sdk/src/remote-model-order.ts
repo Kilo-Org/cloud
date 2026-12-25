@@ -56,7 +56,12 @@ function hasTuiFooter(providerId: string, model: SortableRemoteModel): boolean {
   );
 }
 
-const pickerNameCollator = new Intl.Collator();
+let pickerNameCollator: Intl.Collator | undefined;
+
+function comparePickerNames(left: string, right: string): number {
+  if (pickerNameCollator === undefined) pickerNameCollator = new Intl.Collator();
+  return pickerNameCollator.compare(left, right);
+}
 
 function isSorted<T extends object>(
   items: readonly T[],
@@ -75,8 +80,7 @@ function compareProvider(left: SortableRemoteProvider, right: SortableRemoteProv
   const leftOpenCode = left.id === 'opencode' ? 0 : 1;
   const rightOpenCode = right.id === 'opencode' ? 0 : 1;
   return (
-    leftOpenCode - rightOpenCode ||
-    pickerNameCollator.compare(providerName(left), providerName(right))
+    leftOpenCode - rightOpenCode || comparePickerNames(providerName(left), providerName(right))
   );
 }
 
@@ -89,7 +93,7 @@ function compareModel(
     getRemoteModelRecommendedRank(providerId, left) -
       getRemoteModelRecommendedRank(providerId, right) ||
     Number(!hasTuiFooter(providerId, left)) - Number(!hasTuiFooter(providerId, right)) ||
-    pickerNameCollator.compare(modelName(left), modelName(right))
+    comparePickerNames(modelName(left), modelName(right))
   );
 }
 

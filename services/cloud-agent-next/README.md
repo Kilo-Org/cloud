@@ -73,11 +73,18 @@ project root answers reads only.
 
 ### Session Ingest caller credential
 
-The scoped session proxy and the child history export call Session Ingest over
-the `SESSION_INGEST` binding only. A binding call sends no credential header and
-does not read the internal API secret. The binding declares the logical caller
-`cloud-agent-next` in every environment, and Session Ingest authorizes the call
-on that caller.
+`SessionIngestRPC` calls and the history export
+(`/internal/session/:sessionId/export`, used by child history hydration and the
+bot-runtime root export) require both the binding caller `cloud-agent-next` and
+an STS `session-ingest:rpc.cloud-agent` token. RPC calls pass the token as the
+trailing `auth` argument; the export sends it as
+`x-kilo-service-authorization: Bearer <token>`. Session Ingest refuses a missing
+or invalid token. No internal API secret is sent.
+
+The scoped session proxy (`/internal/cloud-agent/v1/*`) does not use the STS
+token. It forwards the user bearer in `Authorization` and sends no service
+token. Session Ingest authenticates that JWT and, in production, checks the
+binding caller.
 
 ## API Documentation
 
@@ -93,7 +100,7 @@ The preferred flow is the unified `start` / `send` API. The split prepare/initia
 
 - `start` - Create a session and admit its initial turn
 - `send` - Queue a follow-up message
-- `prepareSession` - Create a fully prepared session with workspace, git clone, and configuration
+- `prepareSession` - Register a session and its configuration for lazy preparation
 - `updateSession` - Update a session's callback target
 - `getSession` - Query session metadata (no secrets)
 - `getSessionHealth` - Get sandbox health for a session
@@ -128,7 +135,7 @@ The response includes only safe fields: `cloudAgentSessionId`, `messageId`, life
 | `interrupted` | `interrupted` |
 | Pending-only compatibility row | `queued` |
 
-The query returns `NOT_FOUND` for missing sessions, cross-user session lookups, and unknown message IDs.
+Missing or cross-user sessions return `FORBIDDEN`. `NOT_FOUND` applies to unknown message IDs, and to a session that passes the access check but has no Session DO state.
 
 ## Usage Examples
 
@@ -340,7 +347,7 @@ The preparation endpoints enable pre-creating sessions before execution starts. 
 
 #### `prepareSession`
 
-Creates a session in "prepared" state with all configuration stored in the Durable Object. Note that **you probably don't want to call this directly** SERIOUSLY - and instead call kilocode-backends prepare-session endpoint which will call this endpoint filled out appropriately.
+Registers a session and its configuration in the Durable Object for lazy preparation. It returns before the workspace is ready: clone, checkout, and setup commands run when the first message is delivered, either through `initiateFromKilocodeSessionV2` or queued by `autoInitiate: true`. Note that **you probably don't want to call this directly** SERIOUSLY - and instead call kilocode-backends prepare-session endpoint which will call this endpoint filled out appropriately.
 
 **Example:**
 
@@ -371,7 +378,7 @@ console.log('Session prepared:', result.cloudAgentSessionId);
 **Input:**
 
 - `prompt` (required): Task prompt (max 100KB)
-- `mode` (required): Agent mode (`code`, `architect`, `ask`, `debug`, `orchestrator`)
+- `mode` (required): Lowercase slug matching `^[a-z][a-z0-9-]*$` that is a built-in (`code`, `plan`, `debug`, `orchestrator`, `ask`), a legacy alias (`build`, `architect`), `custom`, or a `runtimeAgents[].slug` from the payload or profile. Webhook and scheduled origin sessions may also name a repository-defined agent.
 - `model` (required): AI model identifier
 - `githubRepo` or `gitUrl` (required): Repository to work on
 - `githubToken` or `gitToken` (optional, deprecated): Pre-generated authentication token for private repos
@@ -649,7 +656,7 @@ if (session.initiatedAt) {
 
   // Execution params
   prompt?: string;                // Task prompt
-  mode?: 'architect' | 'code' | 'ask' | 'debug' | 'orchestrator';
+  mode?: string;                  // Built-in, legacy alias, custom, runtime agent, or repository agent
   model?: string;                 // AI model identifier
   autoCommit?: boolean;           // Auto-commit setting
   upstreamBranch?: string;        // Branch being worked on
@@ -666,7 +673,8 @@ if (session.initiatedAt) {
 
 **Error Cases:**
 
-- `NOT_FOUND`: Session not found (either doesn't exist or belongs to different user)
+- `FORBIDDEN`: Session does not exist or belongs to a different user (or fails organization access checks)
+- `NOT_FOUND`: Session passes the access check but has no stored Session DO state
 
 **Security Notes:**
 
@@ -713,7 +721,7 @@ interface InterruptResult {
 **Notes:**
 
 - Coordinates interruption through the owning Session Durable Object's `stop()` path; the DO handles signal coordination and physical cleanup, and this route does not tear down provider resources directly
-- Returns `{ success: false, message: 'Session not found', processesFound: false }` when the session is missing
+- Returns `{ success: false, message: 'Session not found', processesFound: false }` when the session passes the access check but has no stored metadata. Missing or cross-user sessions fail with `FORBIDDEN`.
 - Returns `{ success: false, message: 'No session work to interrupt', processesFound: false }` when there are no accepted current messages or pending queued messages
 - Returns `{ success: true, message: 'Session interruption accepted', processesFound: false }` when the DO accepts the interrupt
 - Non-destructive: Session remains active and can continue to be used

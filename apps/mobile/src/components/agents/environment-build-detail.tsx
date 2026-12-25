@@ -75,8 +75,15 @@ export function EnvironmentBuildDetail({
     trpc.cloudEnvironments.build.mutationOptions({
       onSuccess: (result, variables) => {
         requestIds.answered(variables.environmentId, variables.expectedRevision);
+        const mutationScope = variables.organizationId
+          ? { organizationId: variables.organizationId }
+          : {};
         void queryClient.invalidateQueries({
-          queryKey: trpc.cloudEnvironments.buildStatus.queryKey(),
+          queryKey: trpc.cloudEnvironments.buildStatus.queryKey({
+            environmentId: variables.environmentId,
+            ...mutationScope,
+          }),
+          exact: true,
         });
         if (result.status === 'accepted') {
           toast.success(t('agentChat.environment.buildStarted'));
@@ -91,12 +98,24 @@ export function EnvironmentBuildDetail({
   );
   const cancelBuild = useMutation(
     trpc.cloudEnvironments.cancelBuild.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (_result, variables) => {
+        const mutationScope = variables.organizationId
+          ? { organizationId: variables.organizationId }
+          : {};
         void queryClient.invalidateQueries({
-          queryKey: trpc.cloudEnvironments.buildStatus.queryKey(),
+          queryKey: trpc.cloudEnvironments.buildStatus.queryKey({
+            environmentId: variables.environmentId,
+            ...mutationScope,
+          }),
+          exact: true,
         });
         void queryClient.invalidateQueries({
-          queryKey: trpc.cloudEnvironments.buildLogs.queryKey(),
+          queryKey: trpc.cloudEnvironments.buildLogs.queryKey({
+            environmentId: variables.environmentId,
+            buildId: variables.buildId,
+            ...mutationScope,
+          }),
+          exact: true,
         });
         toast.success(t('agentChat.environment.buildCanceled'));
       },

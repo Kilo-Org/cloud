@@ -38,6 +38,7 @@ import {
   shippedPolicySources,
 } from './repo';
 import { createProvider, providerFetch, signToken } from '../worker/support';
+import { CLOUD_WORKFLOW_FILES } from '../worker/cloud-workflow-files';
 
 function publicSecretNamesInPolicy(policy: {
   secrets: readonly string[];
@@ -90,6 +91,12 @@ scopes:
 describe('policy files', () => {
   it('lists every file in the policy directory and no other', () => {
     expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
+  });
+
+  it('keeps the workflow list used by carve-out tests in sync with the workflows directory', () => {
+    expect([...CLOUD_WORKFLOW_FILES].sort()).toEqual(
+      readdirSync(join(repoRoot, '.github/workflows')).sort()
+    );
   });
 
   it('matches the compiled policies to the shipped YAML sources', () => {

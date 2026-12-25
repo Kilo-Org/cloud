@@ -8,6 +8,7 @@ import {
   type ArtifactMirrorSyncDeps,
   MAX_ARTIFACT_ATTEMPTS,
   MAX_ARTIFACTS_PER_RUN,
+  MAX_CONCURRENT_ARTIFACT_DOWNLOADS,
   MAX_SESSIONS_PER_RUN,
   MIRROR_BYTE_BUDGET,
   MIRROR_SESSION_LIMIT,
@@ -989,6 +990,149 @@ describe('syncArtifactMirror crawling', () => {
 
     expect(await syncArtifactMirror({ deps: h.deps })).toEqual({ status: 'discarded' });
     expect(h.notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('syncArtifactMirror concurrent materialization', () => {
+  it('downloads a page with bounded concurrency instead of serially', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    const files = Array.from({ length: MAX_CONCURRENT_ARTIFACT_DOWNLOADS + 2 }, (_, index) => ({
+      id: `f${index}`,
+      size: 10,
+      url: `${STORAGE_ORIGIN}/f${index}`,
+    }));
+    setFiles(h, 's1', files);
+    let inFlight = 0;
+    let peak = 0;
+    h.deps.downloadFile = vi.fn(async (_url: string) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+      inFlight -= 1;
+      return downloaded(10);
+    });
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: files.length,
+    });
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(MAX_CONCURRENT_ARTIFACT_DOWNLOADS);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(files.map(file => file.id));
+  });
+
+  it('keeps manifest order when page downloads finish out of order', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [
+      { id: 'f0', size: 10, url: `${STORAGE_ORIGIN}/f0` },
+      { id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` },
+      { id: 'f2', size: 10, url: `${STORAGE_ORIGIN}/f2` },
+    ]);
+    const delayById: Record<string, number> = { f0: 20, f1: 10, f2: 0 };
+    h.deps.downloadFile = vi.fn(async (url: string) => {
+      const id = url.slice(url.lastIndexOf('/') + 1);
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, delayById[id] ?? 0);
+      });
+      return downloaded(10);
+    });
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({ status: 'synced' });
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f0', 'f1', 'f2']);
+  });
+
+  it('deletes completed but unpromoted staging files when sign-out lands mid-page', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [
+      { id: 'f0', size: 10, url: `${STORAGE_ORIGIN}/f0` },
+      { id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` },
+      { id: 'f2', size: 10, url: `${STORAGE_ORIGIN}/f2` },
+    ]);
+    const targets: { deleted: boolean }[] = [];
+    h.deps.downloadFile = vi.fn(async (url: string, target: File) => {
+      const id = url.slice(url.lastIndexOf('/') + 1);
+      targets.push(target as unknown as { deleted: boolean });
+      if (id !== 'f0') {
+        await new Promise<void>(resolve => {
+          setTimeout(resolve, 0);
+        });
+        if (id === 'f1') {
+          setSignOutActive(true);
+        }
+      }
+      return downloaded(10);
+    });
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toEqual({ status: 'discarded' });
+    expect(targets.length).toBeGreaterThan(0);
+    expect(targets.every(target => target.deleted)).toBe(true);
+    expect(fakeFs.created('file:///mirror/sessions/f0')).toBe(false);
+    expect(fakeFs.created('file:///mirror/sessions/f1')).toBe(false);
+    expect(h.applied).toHaveLength(0);
+    expect(h.store.size).toBe(0);
+  });
+
+  it('deduplicates repeated artifact ids in a page before worker dispatch', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [
+      { id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` },
+      { id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` },
+      { id: 'f2', size: 10, url: `${STORAGE_ORIGIN}/f2` },
+    ]);
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: 2,
+      failed: 0,
+    });
+    expect(h.downloadFile).toHaveBeenCalledTimes(2);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f1', 'f2']);
+  });
+
+  it('waits for an in-flight reservation before deferring a pending small artifact', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    const files = [
+      ...Array.from({ length: 6 }, (_, index) => ({
+        id: `full${index}`,
+        size: MAX_ARTIFACT_BYTES,
+        url: `${STORAGE_ORIGIN}/full${index}`,
+      })),
+      ...Array.from({ length: 4 }, (_, index) => ({
+        id: `small${index}`,
+        size: 1,
+        url: `${STORAGE_ORIGIN}/small${index}`,
+      })),
+      { id: 'tail', size: 1, url: `${STORAGE_ORIGIN}/tail` },
+    ];
+    setFiles(h, 's1', files);
+    const downloadFile = vi.fn(async (url: string) => {
+      if (url.includes('/small')) {
+        await new Promise<void>(resolve => {
+          setTimeout(resolve, 0);
+        });
+      }
+      const file = files.find(entry => entry.url === url);
+      if (file === undefined) {
+        throw new Error(`unexpected download: ${url}`);
+      }
+      return downloaded(file.size);
+    });
+    h.deps.downloadFile = downloadFile;
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: files.length,
+      failed: 0,
+    });
+    expect(downloadFile).toHaveBeenCalledTimes(files.length);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(files.map(file => file.id));
   });
 });
 

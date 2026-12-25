@@ -8,6 +8,10 @@ import {
   WORKTREE_MEMBERSHIP_CHANGED,
 } from '@kilocode/session-ingest-contracts';
 import type { RootRouter } from '@/routers/root-router';
+import { createMarkdownParseCache } from './markdown-parse-cache';
+import { transcriptCacheKey, transcriptCacheScope } from './session-transcript-cache';
+import { toolDetailQueryKey } from './tool-part-detail-state';
+import type { ToolPart } from './types';
 import {
   createSessionDeletionFlow,
   getDeletionErrorMessage,
@@ -250,9 +254,53 @@ function createFixture() {
     organization_id: null,
   });
 
+  const transcriptScopes = [
+    transcriptCacheScope('user_alice', null),
+    transcriptCacheScope('user_alice', 'org_1'),
+    transcriptCacheScope('user_bob', null),
+  ];
+  const transcriptKeys = new Map<string, QueryKey[]>();
+  for (const session of sessions) {
+    const keys = transcriptScopes.map(scope => transcriptCacheKey(scope, session.session_id));
+    transcriptKeys.set(session.session_id, keys);
+    for (const key of keys) {
+      queryClient.setQueryData(key, { info: { id: session.session_id }, messages: [] });
+    }
+  }
+
+  const toolScopes = [
+    { userId: 'user_alice', organizationId: null },
+    { userId: 'user_alice', organizationId: 'org_1' },
+    { userId: 'user_bob', organizationId: null },
+  ];
+  const toolDetailKeys = new Map<string, QueryKey[]>();
+  for (const session of sessions) {
+    const part = {
+      id: 'prt_1',
+      messageID: 'msg_1',
+      sessionID: session.session_id,
+      type: 'tool',
+    } as ToolPart;
+    const keys = toolScopes.map(({ userId, organizationId }) =>
+      toolDetailQueryKey(
+        { userId, organizationId, cloudAgentSessionId: `workspace_${session.session_id}` },
+        part,
+        5
+      )
+    );
+    toolDetailKeys.set(session.session_id, keys);
+    for (const key of keys) {
+      queryClient.setQueryData(key, { detail: session.session_id });
+    }
+  }
+
+  const markdownParseCache = createMarkdownParseCache();
+  markdownParseCache.set('deleted session markdown', {} as never);
+
   const context = {
     queryClient,
     trpc,
+    markdownParseCache,
   } satisfies Omit<Parameters<typeof removeDeletedSession>[0], 'sessionId'>;
   return {
     context,
@@ -264,11 +312,34 @@ function createFixture() {
     worktreeDetailsKey,
     worktreeParentKey,
     foldersKey,
+    transcriptKeys,
+    toolDetailKeys,
     seedSessions,
   };
 }
 
 let fixture: ReturnType<typeof createFixture>;
+
+function expectSessionContentCaches(deletedIds: string[], survivingIds: string[]) {
+  const { queryClient, markdownParseCache } = fixture.context;
+  for (const sessionId of deletedIds) {
+    for (const key of fixture.transcriptKeys.get(sessionId) ?? []) {
+      expect(queryClient.getQueryData(key)).toBeUndefined();
+    }
+    for (const key of fixture.toolDetailKeys.get(sessionId) ?? []) {
+      expect(queryClient.getQueryData(key)).toBeUndefined();
+    }
+  }
+  for (const sessionId of survivingIds) {
+    for (const key of fixture.transcriptKeys.get(sessionId) ?? []) {
+      expect(queryClient.getQueryData(key)).toBeDefined();
+    }
+    for (const key of fixture.toolDetailKeys.get(sessionId) ?? []) {
+      expect(queryClient.getQueryData(key)).toBeDefined();
+    }
+  }
+  expect(markdownParseCache.size).toBe(0);
+}
 
 function expectCachedSessions(ids: string[]) {
   const {
@@ -379,6 +450,58 @@ describe('session deletion', () => {
     await removeDeletedSessions({ ...context, sessionIds: ['ses_a', 'ses_c'] });
 
     expectCachedSessions(['ses_b']);
+  });
+
+  it('evicts transcript and tool-detail caches across scopes and clears markdown', async () => {
+    const { context } = fixture;
+    const clearSpy = jest.spyOn(context.markdownParseCache, 'clear');
+
+    await removeDeletedSession({ ...context, sessionId: 'ses_a' });
+
+    expectSessionContentCaches(['ses_a'], ['ses_b', 'ses_c']);
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('evicts every deleted session across scopes for workspace deletion', async () => {
+    const { context } = fixture;
+
+    await removeDeletedSessions({ ...context, sessionIds: ['ses_a', 'ses_c'] });
+
+    expectSessionContentCaches(['ses_a', 'ses_c'], ['ses_b']);
+  });
+
+  it('cancels in-flight transcript and tool-detail queries for the deleted session', async () => {
+    const { context } = fixture;
+    const keys: QueryKey[] = [
+      ...(fixture.transcriptKeys.get('ses_a') ?? []),
+      ...(fixture.toolDetailKeys.get('ses_a') ?? []),
+    ];
+    const survivingKey = fixture.transcriptKeys.get('ses_b')?.[0];
+    expect(survivingKey).toBeDefined();
+    const response = Promise.withResolvers<void>();
+    const requests = keys.map(queryKey => {
+      const staleData = context.queryClient.getQueryData(queryKey);
+      return context.queryClient
+        .query({
+          queryKey,
+          queryFn: async () => {
+            await response.promise;
+            return staleData;
+          },
+        })
+        .catch(error => {
+          if (!isCancelledError(error)) throw error;
+        });
+    });
+
+    await removeDeletedSession({ ...context, sessionId: 'ses_a' });
+    response.resolve();
+    await Promise.all(requests);
+
+    for (const key of keys) {
+      expect(context.queryClient.getQueryData(key)).toBeUndefined();
+    }
+    expect(context.queryClient.getQueryData(survivingKey!)).toBeDefined();
   });
 
   it('cancels stale list, search and active-session responses so they cannot restore a deleted row', async () => {

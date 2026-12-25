@@ -198,6 +198,41 @@ describe('decodeConfigArchive', () => {
     ]);
   });
 
+  test('ignores duplicate and oversized excluded root files under a wrapper', () => {
+    const duplicate = buildStoredZip([
+      { path: 'my-config/package.json', content: '{}' },
+      { path: 'my-config/package.json', content: '{}' },
+      { path: 'my-config/agent/reviewer.md', content: 'Review.' },
+    ]);
+    expect(decodeConfigArchive(duplicate)).toEqual({
+      entries: [{ path: 'agent/reviewer.md', content: 'Review.' }],
+      issues: [],
+    });
+
+    const oversized = buildZip({
+      'my-config/package.json': 'x'.repeat(MAX_IMPORT_ENTRY_EXPANDED_BYTES + 1),
+      'my-config/agent/reviewer.md': 'Review.',
+    });
+    expect(decodeConfigArchive(oversized)).toEqual({
+      entries: [{ path: 'agent/reviewer.md', content: 'Review.' }],
+      issues: [],
+    });
+  });
+
+  test('excludes wrapped root files before aggregate expansion accounting', () => {
+    const oneMiB = new Uint8Array(MAX_IMPORT_ENTRY_EXPANDED_BYTES);
+    const files: Record<string, Uint8Array> = {
+      'my-config/package.json': oneMiB,
+    };
+    const validEntries = MAX_IMPORT_ARCHIVE_EXPANDED_BYTES / MAX_IMPORT_ENTRY_EXPANDED_BYTES;
+    for (let index = 0; index < validEntries; index += 1) {
+      files[`my-config/agent/reviewer-${index}.md`] = oneMiB;
+    }
+    const decoded = decodeConfigArchive(buildZip(files));
+    expect(decoded.issues).toEqual([]);
+    expect(decoded.entries).toHaveLength(validEntries);
+  });
+
   test('keeps root companion files in a skill bundle while skipping metadata and directories', () => {
     const decoded = decodeSkillBundleArchive(
       buildZip({

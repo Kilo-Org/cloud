@@ -337,9 +337,7 @@ function decodeArchive(
   validateCentralDirectoryEntries(zipBytes, central);
 
   const issues: ImportIssue[] = [];
-  const seenPaths = new Set<string>();
-  const inventory: Array<{ path: string; entry: CentralDirectoryEntry }> = [];
-  let expandedTotal = 0;
+  const candidates: Array<{ path: string; entry: CentralDirectoryEntry }> = [];
 
   for (const entry of central.entries) {
     const normalized = normalizeEntryPath(entry.rawName);
@@ -359,6 +357,22 @@ function decodeArchive(
     const path = normalized.path;
     if (isJunkPath(path)) continue;
     if (excludeConfigRootFiles && isExcludedConfigRootFile(path)) continue;
+    candidates.push({ path, entry });
+  }
+
+  // Resolve the wrapper from normalized paths before inventory so files that
+  // become root-level once unwrapped can be excluded before any accounting.
+  const root = resolveRoot(candidates.map(candidate => candidate.path));
+  const unwrap = (path: string) =>
+    root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+
+  const seenPaths = new Set<string>();
+  const inventory: Array<{ path: string; entry: CentralDirectoryEntry }> = [];
+  let expandedTotal = 0;
+
+  for (const candidate of candidates) {
+    const path = unwrap(candidate.path);
+    if (excludeConfigRootFiles && isExcludedConfigRootFile(path)) continue;
 
     // Detect duplicates from the ordered entry inventory before decoding.
     if (seenPaths.has(path)) {
@@ -369,6 +383,7 @@ function decodeArchive(
     }
     seenPaths.add(path);
 
+    const entry = candidate.entry;
     // Stored members are copied using their compressed size, so a member whose
     // declared sizes differ would allocate more than originalSize.
     if (entry.compression === 0 && entry.compressedSize !== entry.originalSize) {
@@ -421,17 +436,11 @@ function decodeArchive(
     }
   }
 
-  const root = resolveRoot(decoded.map(entry => entry.path));
-  const unwrap = (path: string) =>
-    root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
-  const entries = decoded
-    .map(entry => ({ path: unwrap(entry.path), content: entry.content }))
-    .filter(entry => !excludeConfigRootFiles || !isExcludedConfigRootFile(entry.path));
-  if (!root) return { entries, issues };
+  if (!root) return { entries: decoded, issues };
 
   // Issue paths use the same root as entry paths, so callers can match them.
   return {
-    entries,
+    entries: decoded,
     issues: issues.map(issue => (issue.path ? { ...issue, path: unwrap(issue.path) } : issue)),
   };
 }

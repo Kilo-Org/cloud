@@ -120,6 +120,9 @@ export function invalidateSecurityQueryScopes(
     if (scopeSet.has('permissionStatus')) {
       void queryClient.invalidateQueries({ queryKey: agent.getPermissionStatus.queryKey() });
     }
+    if (scopeSet.has('config')) {
+      void queryClient.invalidateQueries({ queryKey: agent.getConfig.queryKey() });
+    }
     return;
   }
 
@@ -152,6 +155,9 @@ export function invalidateSecurityQueryScopes(
     void queryClient.invalidateQueries({
       queryKey: agent.getPermissionStatus.queryKey(ownerInput),
     });
+  }
+  if (scopeSet.has('config')) {
+    void queryClient.invalidateQueries({ queryKey: agent.getConfig.queryKey(ownerInput) });
   }
 }
 

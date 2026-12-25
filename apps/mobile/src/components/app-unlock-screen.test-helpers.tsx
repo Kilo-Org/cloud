@@ -312,6 +312,7 @@ vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
 }));
 vi.mock('@/lib/hooks/use-security-lifecycle-invalidation', () => ({
   useSecurityLifecycleInvalidation: vi.fn(),
+  useSecurityRouteForegroundRefresh: vi.fn(),
 }));
 vi.mock('@/lib/auth/logout-reconciliation', () => ({ attemptLogoutReconciliation: vi.fn() }));
 vi.mock('@/lib/auth/push-registration-reconciliation', () => ({

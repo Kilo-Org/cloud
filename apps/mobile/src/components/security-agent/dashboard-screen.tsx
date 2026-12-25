@@ -5,7 +5,6 @@ import {
   type DashboardMetricTone,
   type DashboardStats,
   getSecurityRepositoriesInScope,
-  isPersonalSecurityScope,
   type SecuritySeverityBreakdown,
 } from '@kilocode/app-shared/security-agent';
 import { useActionSheet } from '@expo/react-native-action-sheet';
@@ -76,7 +75,7 @@ import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet
 import { getSecurityAgentPath } from '@/lib/security-agent';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
 import { cn, parseTimestamp, timeAgo } from '@/lib/utils';
-import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import { useSecurityRouteForegroundRefresh } from '@/lib/hooks/use-security-lifecycle-invalidation';
 
 // The input one sync attempt carries: the repository filter it was started
 // under, and the operation key a reconcile row replays.
@@ -486,10 +485,8 @@ export function DashboardScreen({ scope }: Readonly<{ scope: string }>) {
 
   // A failed repositories fetch disables the filter controls until a refetch
   // succeeds; the same focus/foreground invalidation the findings list mounts
-  // also retries it here, matching the org/personal key split below.
-  useRouteForegroundRefresh(
-    isPersonalSecurityScope(scope) ? [[['securityAgent']]] : [[['organizations', 'securityAgent']]]
-  );
+  // also retries it here.
+  useSecurityRouteForegroundRefresh(scope);
 
   const slaEnabled = config.data?.slaEnabled ?? true;
   const data = dashboardStats.data;

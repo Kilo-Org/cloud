@@ -4,7 +4,7 @@ import type * as OrganizationsModule from '@kilocode/app-shared/organizations';
 import type * as ReactI18nextModule from 'react-i18next';
 import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 
-import { useCancelSecurityRemediation } from './use-security-remediation';
+import * as remediation from './use-security-remediation';
 import { REMEDIATION_UNAVAILABLE_COPY } from '@kilocode/app-shared/security-agent';
 import { i18n } from '@/i18n';
 import { getRemediationUnavailableKey } from '@/lib/security-agent-copy';
@@ -104,7 +104,7 @@ vi.mock('@/lib/trpc', () => ({
           { findingId },
         ],
       },
-      getFinding: { queryKey: () => ['securityAgent', 'getFinding'] },
+      getFinding: { queryKey: (input?: Record<string, unknown>) => ['getFinding', input] },
       getDashboardStats: { queryKey: () => ['securityAgent', 'getDashboardStats'] },
       listFindings: { queryKey: () => ['securityAgent', 'listFindings'] },
     },
@@ -119,7 +119,9 @@ vi.mock('@/lib/trpc', () => ({
             findingId: string;
           }) => ['organizations', 'securityAgent', 'getAnalysis', { organizationId, findingId }],
         },
-        getFinding: { queryKey: () => ['organizations', 'securityAgent', 'getFinding'] },
+        getFinding: {
+          queryKey: (input?: Record<string, unknown>) => ['orgGetFinding', input],
+        },
         getDashboardStats: {
           queryKey: () => ['organizations', 'securityAgent', 'getDashboardStats'],
         },
@@ -140,6 +142,53 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 const ORG_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const { useCancelSecurityRemediation } = remediation;
+const TRIGGER_CANCEL_VARS = { attemptId: 'a-1', findingId: 'f-1' };
+
+function useStartRemediationTrigger(scope: string) {
+  remediation.useStartSecurityRemediation(scope);
+  return lastCapturedOptions?.onSuccess?.({ queued: true }, { findingId: 'f-1' });
+}
+
+function useRetryRemediationTrigger(scope: string) {
+  remediation.useRetrySecurityRemediation(scope);
+  return lastCapturedOptions?.onSuccess?.({ queued: true }, { findingId: 'f-1' });
+}
+
+function useCancelRemediationTrigger(scope: string) {
+  useCancelSecurityRemediation(scope);
+  return lastCapturedOptions?.onSettled?.(undefined, undefined, TRIGGER_CANCEL_VARS);
+}
+
+const remediationTriggers = [
+  ['start', useStartRemediationTrigger],
+  ['retry', useRetryRemediationTrigger],
+  ['cancel', useCancelRemediationTrigger],
+] as const;
+
+describe('remediation cache invalidation targets only the mutated finding', () => {
+  beforeEach(() => {
+    lastCapturedOptions = null;
+    invalidateQueriesMock.mockReset();
+  });
+
+  it.each(remediationTriggers)('%s scopes getFinding invalidation', async (_, run) => {
+    await run('personal');
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['getFinding', { id: 'f-1' }],
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({ queryKey: ['getFinding'] });
+
+    invalidateQueriesMock.mockReset();
+    await run(ORG_ID);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['orgGetFinding', { organizationId: ORG_ID, id: 'f-1' }],
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+      queryKey: ['orgGetFinding', { organizationId: ORG_ID }],
+    });
+  });
+});
 
 describe('useCancelSecurityRemediation (generation guard)', () => {
   beforeEach(() => {

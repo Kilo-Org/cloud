@@ -48,6 +48,7 @@ jest.mock(
 );
 
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
 import { NextRequest, NextResponse } from 'next/server';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
@@ -159,5 +160,45 @@ describe('organization catalog legacy gateway organization gate', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('60');
     expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  test('keeps the gateway refusal shape when organization access denies SSO first', async () => {
+    mockContext = { authViaToken: true, headersList: new Headers() };
+    mockRefuseVerifiedLegacyGatewayOrganization.mockRejectedValue(
+      new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      })
+    );
+
+    const response = await catalogRequest();
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'access_denied',
+      message: 'Sign in again using your organization’s SSO.',
+    });
+  });
+
+  test('keeps the retryable gateway response when the organization SSO policy read fails first', async () => {
+    mockContext = { authViaToken: true, headersList: new Headers() };
+    mockRefuseVerifiedLegacyGatewayOrganization.mockRejectedValue(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+
+    const response = await catalogRequest();
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'temporarily_unavailable',
+    });
   });
 });

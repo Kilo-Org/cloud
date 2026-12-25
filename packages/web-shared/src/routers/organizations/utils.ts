@@ -1016,7 +1016,7 @@ export function assertSignedOrganizationScope(
   assertSignedOrganizationTarget(ctx, organizationId);
 }
 
-export { assertOrganizationSso };
+export { assertOrganizationSso, isLiveOrganization };
 
 /**
  * {@link assertOrganizationSso} for a batch: one read of every named organization's live policy

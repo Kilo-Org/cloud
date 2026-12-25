@@ -1848,6 +1848,14 @@ describe('resolveOrgUsers', () => {
 
     await db.update(organizations).set({ deleted_at: NOW }).where(eq(organizations.id, parent.id));
 
+    await expect(callerFor().resolveOrgUsers(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Detaching the deleted parent resolves the child's policy; the removed child
+    // membership still does not resolve through the parent.
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: null })
+      .where(eq(organizations.id, child.id));
     await expect(callerFor().resolveOrgUsers(input)).resolves.toEqual({ users: [] });
   });
 

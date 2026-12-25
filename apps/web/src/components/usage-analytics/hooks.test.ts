@@ -280,6 +280,7 @@ describe('shouldRetryUsageQuery', () => {
       { data: { code: 'TOO_MANY_REQUESTS' } },
       { data: { httpStatus: 408 } },
       { data: { httpStatus: 503 } },
+      { shape: { data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } } },
       new TypeError('Failed to fetch'),
     ]) {
       expect(shouldRetryUsageQuery(0, error)).toBe(true);
@@ -299,6 +300,9 @@ describe('shouldRetryUsageQuery', () => {
     for (const status of [400, 401, 403, 404]) {
       expect(shouldRetryUsageQuery(0, { meta: { response: { status } } })).toBe(false);
     }
+    expect(
+      shouldRetryUsageQuery(0, { shape: { data: { code: 'UNKNOWN', httpStatus: 400 } } })
+    ).toBe(false);
   });
 
   it('fails fast on auth, client, not-found, and step-up errors', () => {

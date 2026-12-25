@@ -30,6 +30,7 @@ const USAGE_QUERY_TRPC_OPTIONS = {
 
 type UsageQueryErrorData = {
   data?: { code?: string; httpStatus?: number; stepUp?: unknown };
+  shape?: { data?: { code?: string; httpStatus?: number; stepUp?: unknown } };
   meta?: { response?: { status?: unknown } | null } | null;
 };
 
@@ -55,7 +56,11 @@ function usageQueryHttpStatus(
   error: unknown,
   data: UsageQueryErrorData['data']
 ): number | undefined {
-  const dataStatus = data?.httpStatus;
+  const dataStatus =
+    data?.httpStatus ??
+    (typeof error === 'object' && error !== null
+      ? (error as UsageQueryErrorData).shape?.data?.httpStatus
+      : undefined);
   if (typeof dataStatus === 'number' && Number.isFinite(dataStatus)) return dataStatus;
   return usageQueryResponseStatus(error);
 }

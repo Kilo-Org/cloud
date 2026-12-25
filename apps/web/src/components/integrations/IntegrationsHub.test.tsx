@@ -327,7 +327,7 @@ describe('IntegrationsHub error state', () => {
 
     expect(html).toContain('Integrations response could not be loaded');
     expect(html).not.toContain('<button');
-    expect(html).not.toContain('check your connection');
+    expect(html).not.toContain('Check your connection');
   });
 
   test('prefers a non-retryable code over a concurrent retryable failure', () => {

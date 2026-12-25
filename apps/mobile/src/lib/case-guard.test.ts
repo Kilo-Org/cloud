@@ -63,6 +63,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'lib/pr-review/merge/merge-result-banner-store.ts': 'review-key composition',
   'lib/pr-review/viewed-files.ts': 'viewed-file key composition',
   'lib/pr-review/provider-pr-url.ts': 'URL scheme/host comparison',
+  'components/account/blocked-people-screen.tsx': 'login comparison',
   'components/login/idle-auth.tsx': 'email normalization',
   'components/login-screen-state.ts': 'SSO domain hint normalization',
   'components/organization/invite-member-sheet.tsx': 'email normalization',

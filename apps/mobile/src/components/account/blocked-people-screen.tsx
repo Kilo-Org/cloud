@@ -1,4 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+/* eslint-disable max-lines -- blocked people screen keeps both reveal mutations, stale notice reconciliation, and optimistic cache updates together */
+import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -18,6 +20,17 @@ import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import {
+  isListReconciling,
+  markListNeedsReconcile,
+  reconcileList,
+} from '@/lib/hooks/list-reconciliation';
+import {
+  assertCurrentMutationEpoch,
+  isCurrentMutationEpoch,
+  settleCurrentMutation,
+} from '@/lib/hooks/mutation-auth-fence';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
@@ -25,6 +38,12 @@ import { isRetryableTrpcError, trpcErrorVariant, type TrpcErrorVariant } from '@
 import { useTRPC } from '@/lib/trpc';
 
 const SKELETON_ROWS = [0, 1];
+
+type HiddenUsers = inferRouterOutputs<MobileRouter>['moderation']['listHiddenUsers'];
+
+// Keep the epoch beside the original variables, never in the mutation input.
+// Weak keys survive a hook render without retaining completed operations.
+const revealOperationEpochs = new WeakMap<object, number>();
 
 /** One GitHub login the reader has hidden, with the action that reveals it again. */
 function HiddenLoginRow({
@@ -125,31 +144,174 @@ export function BlockedPeopleScreen() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const listKey = trpc.moderation.listHiddenUsers.queryKey();
+  const listHash = hashKey(listKey);
   const hidden = useQuery(trpc.moderation.listHiddenUsers.queryOptions());
   // Reactive: a connectivity commit re-picks the failure notice's variant.
   const committedConnectivity = useCommittedConnectivityStatus();
 
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: listKey });
+  /**
+   * Cancel turns a paused retryer back to idle, after which the pause is
+   * invisible, so callers sample this before cancelling the list read.
+   */
+  const isHiddenListStale = () => {
+    const queryState = queryClient.getQueryState(listKey);
+    return queryState?.status === 'error' || queryState?.fetchStatus === 'paused';
+  };
 
-  const unblock = useMutation(
-    trpc.moderation.unblockUser.mutationOptions({
-      onSuccess: (_result, input) => {
-        refresh();
+  /**
+   * A local edit marks the query successful and clears its error, so when the
+   * cached rows were showing a failed or paused read the notice would vanish
+   * without a successful re-read. Keep the list on the reconciliation path
+   * until the invalidation read settles; only a current list can be patched.
+   */
+  const reconcileHiddenList = () => {
+    reconcileList(queryClient, listHash, listKey);
+  };
+
+  const applyHiddenListUpdate = (update: (data: HiddenUsers) => HiddenUsers) => {
+    queryClient.setQueryData<HiddenUsers>(listKey, data => (data ? update(data) : data));
+  };
+
+  /**
+   * Samples the list before cancellation clears a paused retryer, and skips
+   * cancellation while another operation already owns a reconciliation read.
+   */
+  const prepareReveal = async (
+    authEpoch: number
+  ): Promise<{ authEpoch: number; stale: boolean } | undefined> => {
+    const reconciling = isListReconciling(queryClient, listHash);
+    const stale = reconciling || isHiddenListStale();
+    if (stale) {
+      markListNeedsReconcile(queryClient, listHash);
+    }
+    if (!reconciling) {
+      await queryClient.cancelQueries({ queryKey: listKey });
+      if (!isCurrentMutationEpoch(authEpoch)) {
+        return undefined;
+      }
+    }
+    const stillStale = stale || isHiddenListStale() || isListReconciling(queryClient, listHash);
+    if (stillStale) {
+      markListNeedsReconcile(queryClient, listHash);
+    }
+    return { authEpoch, stale: stillStale };
+  };
+
+  const unblockOptions = trpc.moderation.unblockUser.mutationOptions({
+    onMutate: input => {
+      const authEpoch = revealOperationEpochs.get(input) ?? currentAuthEpoch();
+      revealOperationEpochs.set(input, authEpoch);
+      if (!isCurrentMutationEpoch(authEpoch)) {
+        return undefined;
+      }
+      return prepareReveal(authEpoch);
+    },
+    onSuccess: async (_result, input, context) => {
+      if (context && isCurrentMutationEpoch(context.authEpoch)) {
+        const needsReconcile =
+          context.stale || isHiddenListStale() || isListReconciling(queryClient, listHash);
+        if (needsReconcile) {
+          reconcileHiddenList();
+        } else {
+          await queryClient.cancelQueries({ queryKey: listKey });
+          if (isCurrentMutationEpoch(context.authEpoch)) {
+            if (isHiddenListStale() || isListReconciling(queryClient, listHash)) {
+              reconcileHiddenList();
+            } else {
+              const login = input.githubLogin.toLowerCase();
+              applyHiddenListUpdate(data => ({
+                ...data,
+                blockedLogins: data.blockedLogins.filter(
+                  blocked => blocked.toLowerCase() !== login
+                ),
+              }));
+            }
+          }
+        }
+      }
+      if (context && isCurrentMutationEpoch(context.authEpoch)) {
         announcingToast.success(t('profile.blockedPeople.unblocked', { login: input.githubLogin }));
-      },
-      onError: error => toast.error(error.message),
-    })
-  );
+      }
+    },
+    onError: (error, _input, context) => {
+      if (context && isCurrentMutationEpoch(context.authEpoch)) {
+        if (context.stale || isListReconciling(queryClient, listHash)) {
+          reconcileHiddenList();
+        }
+        toast.error(error.message);
+      }
+    },
+  });
 
-  const unmute = useMutation(
-    trpc.moderation.unmuteUser.mutationOptions({
-      onSuccess: (_result, input) => {
-        refresh();
+  const unblock = useMutation({
+    ...unblockOptions,
+    mutationFn: async (input, context) => {
+      const epoch = revealOperationEpochs.get(input);
+      assertCurrentMutationEpoch(epoch);
+      if (!unblockOptions.mutationFn) {
+        throw new Error('No mutationFn found');
+      }
+      const result = await settleCurrentMutation(epoch, unblockOptions.mutationFn(input, context));
+      return result;
+    },
+  });
+
+  const unmuteOptions = trpc.moderation.unmuteUser.mutationOptions({
+    onMutate: input => {
+      const authEpoch = revealOperationEpochs.get(input) ?? currentAuthEpoch();
+      revealOperationEpochs.set(input, authEpoch);
+      if (!isCurrentMutationEpoch(authEpoch)) {
+        return undefined;
+      }
+      return prepareReveal(authEpoch);
+    },
+    onSuccess: async (_result, input, context) => {
+      if (context && isCurrentMutationEpoch(context.authEpoch)) {
+        const needsReconcile =
+          context.stale || isHiddenListStale() || isListReconciling(queryClient, listHash);
+        if (needsReconcile) {
+          reconcileHiddenList();
+        } else {
+          await queryClient.cancelQueries({ queryKey: listKey });
+          if (isCurrentMutationEpoch(context.authEpoch)) {
+            if (isHiddenListStale() || isListReconciling(queryClient, listHash)) {
+              reconcileHiddenList();
+            } else {
+              const login = input.githubLogin.toLowerCase();
+              applyHiddenListUpdate(data => ({
+                ...data,
+                mutedLogins: data.mutedLogins.filter(muted => muted.toLowerCase() !== login),
+              }));
+            }
+          }
+        }
+      }
+      if (context && isCurrentMutationEpoch(context.authEpoch)) {
         announcingToast.success(t('profile.blockedPeople.unmuted', { login: input.githubLogin }));
-      },
-      onError: error => toast.error(error.message),
-    })
-  );
+      }
+    },
+    onError: (error, _input, context) => {
+      if (context && isCurrentMutationEpoch(context.authEpoch)) {
+        if (context.stale || isListReconciling(queryClient, listHash)) {
+          reconcileHiddenList();
+        }
+        toast.error(error.message);
+      }
+    },
+  });
+
+  const unmute = useMutation({
+    ...unmuteOptions,
+    mutationFn: async (input, context) => {
+      const epoch = revealOperationEpochs.get(input);
+      assertCurrentMutationEpoch(epoch);
+      if (!unmuteOptions.mutationFn) {
+        throw new Error('No mutationFn found');
+      }
+      const result = await settleCurrentMutation(epoch, unmuteOptions.mutationFn(input, context));
+      return result;
+    },
+  });
 
   const hasHiddenPeople =
     hidden.data != null &&
@@ -250,7 +412,9 @@ export function BlockedPeopleScreen() {
           pendingLogin={unblock.isPending ? unblock.variables.githubLogin : null}
           disabled={unblock.isPending}
           onAction={login => {
-            unblock.mutate({ githubLogin: login });
+            const input = { githubLogin: login };
+            revealOperationEpochs.set(input, currentAuthEpoch());
+            unblock.mutate(input);
           }}
         />
         <HiddenLoginsSection
@@ -262,7 +426,9 @@ export function BlockedPeopleScreen() {
           pendingLogin={unmute.isPending ? unmute.variables.githubLogin : null}
           disabled={unmute.isPending}
           onAction={login => {
-            unmute.mutate({ githubLogin: login });
+            const input = { githubLogin: login };
+            revealOperationEpochs.set(input, currentAuthEpoch());
+            unmute.mutate(input);
           }}
         />
       </>

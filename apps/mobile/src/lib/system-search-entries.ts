@@ -112,13 +112,26 @@ type DocumentContent = {
   source?: string;
 };
 
+type DocumentSourceKeys = {
+  id: string;
+  fingerprint: string;
+  /** The source embedded in the fingerprint, `null` when none, undefined until read. */
+  embeddedSource?: string | null;
+  /** The source keys resolved for the current id and fingerprint. */
+  keys?: string[];
+};
+
+// Documents are reused across syncs by the collectors, so their derived source
+// keys are cached by identity and invalidated when `id` or `fingerprint` changes.
+const sourceKeysByDocument = new WeakMap<SystemSearchDocument, DocumentSourceKeys>();
+
 function buildDocument(input: DocumentContent): SystemSearchDocument {
   const keywords = input.keywords.filter(keyword => keyword.length > 0);
   // Every builder hands `buildDocument` the output of the app's own route
   // builder, so `id` is always an id the allowlist knows and the link is
   // always built; the id stays the fallback for the day it is not.
   const route = systemSearchDeeplinkFromId(input.id) ?? input.id;
-  return {
+  const document: SystemSearchDocument = {
     id: input.id,
     title: input.title,
     description: input.description,
@@ -132,6 +145,14 @@ function buildDocument(input: DocumentContent): SystemSearchDocument {
       ...(input.source === undefined ? {} : { source: input.source }),
     }),
   };
+  // The builder already knows whether the fingerprint embeds a source, so
+  // planning does not need to parse it back out.
+  sourceKeysByDocument.set(document, {
+    id: document.id,
+    fingerprint: document.fingerprint,
+    embeddedSource: input.source === undefined || input.source.length === 0 ? null : input.source,
+  });
+  return document;
 }
 
 // ── sessions ───────────────────────────────────────────────────────────────
@@ -533,13 +554,16 @@ export function planSystemSearchUpdate(input: {
   accessibleOrganizations?: ReadonlySet<string> | null;
 }): SystemSearchUpdatePlan {
   const indexedById = indexById(input.indexed);
+  const accessibleOrganizations = input.accessibleOrganizations;
   const documentsById = indexById(
-    input.documents.filter(
-      document =>
-        !sourceKeysOfIndexedDocument(document).some(source =>
-          isClosedOrganizationScope(source, input.accessibleOrganizations)
+    accessibleOrganizations === null || accessibleOrganizations === undefined
+      ? input.documents
+      : input.documents.filter(
+          document =>
+            !sourceKeysOfIndexedDocument(document).some(source =>
+              isClosedOrganizationScope(source, accessibleOrganizations)
+            )
         )
-    )
   );
   const add: SystemSearchDocument[] = [];
   for (const [id, document] of documentsById) {
@@ -572,8 +596,26 @@ export function planSystemSearchUpdate(input: {
  * finding, whose id already carries its scope — falls back to the id.
  */
 function sourceKeysOfIndexedDocument(document: SystemSearchDocument): string[] {
-  const embedded = fingerprintSource(document.fingerprint);
-  return embedded === null ? systemSearchSourceKeysOfId(document.id) : [embedded];
+  let cached = sourceKeysByDocument.get(document);
+  if (
+    cached === undefined ||
+    cached.id !== document.id ||
+    cached.fingerprint !== document.fingerprint
+  ) {
+    cached = { id: document.id, fingerprint: document.fingerprint };
+    sourceKeysByDocument.set(document, cached);
+  }
+  if (cached.keys !== undefined) {
+    return cached.keys;
+  }
+  if (cached.embeddedSource === undefined) {
+    cached.embeddedSource = fingerprintSource(document.fingerprint);
+  }
+  cached.keys =
+    cached.embeddedSource === null
+      ? systemSearchSourceKeysOfId(document.id)
+      : [cached.embeddedSource];
+  return cached.keys;
 }
 
 /**

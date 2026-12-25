@@ -3,6 +3,7 @@ import { internalReadProxyAuditSource, type AuditEvent } from '@kilocode/sts-con
 import pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  executeReadOnlyExplain,
   executeReadOnlyQuery,
   executeReadOnlyQueryEncoded,
   serializeCell,
@@ -318,6 +319,62 @@ async function withFakePg<T>(
     pg.Client = origClient;
   }
 }
+
+function forbidPgClientConstruction(): { constructions: () => number; restore: () => void } {
+  const origClient = pg.Client;
+  let constructions = 0;
+  class ForbiddenClient {
+    constructor() {
+      constructions += 1;
+      throw new Error('pg.Client must not be constructed');
+    }
+  }
+  pg.Client = ForbiddenClient as unknown as typeof pg.Client;
+  return {
+    constructions: () => constructions,
+    restore: () => {
+      pg.Client = origClient;
+    },
+  };
+}
+
+describe('shared query and explain request preparation', () => {
+  const connectionString = 'postgres://localhost/db';
+
+  it('returns invalid_request before connecting when SQL is rejected', async () => {
+    const guard = forbidPgClientConstruction();
+    try {
+      const query = await executeReadOnlyQuery(connectionString, {
+        sql: 'SELECT 1; SELECT 2',
+      });
+      const explain = await executeReadOnlyExplain(connectionString, {
+        sql: 'SELECT 1; SELECT 2',
+      });
+      expect(query).toEqual({ status: 'invalid_request', message: expect.any(String) });
+      expect(explain).toEqual({ status: 'invalid_request', message: expect.any(String) });
+      expect(guard.constructions()).toBe(0);
+    } finally {
+      guard.restore();
+    }
+  });
+
+  it('times out before connecting when hardDeadlineMs has expired', async () => {
+    const now = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const guard = forbidPgClientConstruction();
+    try {
+      const options = { hardDeadlineMs: now - 1 };
+      const query = await executeReadOnlyQuery(connectionString, { sql: 'SELECT 1' }, options);
+      const explain = await executeReadOnlyExplain(connectionString, { sql: 'SELECT 1' }, options);
+      expect(query).toEqual({ status: 'timeout' });
+      expect(explain).toEqual({ status: 'timeout' });
+      expect(guard.constructions()).toBe(0);
+    } finally {
+      guard.restore();
+      vi.restoreAllMocks();
+    }
+  });
+});
 
 describe('executeReadOnlyQueryEncoded byte-identical streaming assembly', () => {
   const fields: FakeField[] = [

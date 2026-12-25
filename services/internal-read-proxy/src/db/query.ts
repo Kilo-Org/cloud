@@ -195,6 +195,7 @@ type PgErrorFlags = {
 };
 
 type DbErrorResult =
+  | { status: 'invalid_request'; message: string }
   | { status: 'timeout' }
   | { status: 'response_too_large' }
   | { status: 'unavailable'; retryAfterSeconds: 10 }
@@ -214,6 +215,8 @@ function pgErrorResult(error: unknown, flags: PgErrorFlags): DbErrorResult {
 type ReadOnlyClientContext = {
   client: pg.Client;
   wireLimit: WireByteLimitHandle;
+  sql: string;
+  startedAt: number;
   remainingMs: () => number | null;
   destroySocket: () => void;
   runWithReadTimeout: <T>(work: () => Promise<T>) => Promise<T>;
@@ -228,19 +231,40 @@ type ReadOnlyClientContext = {
  */
 async function withReadOnlyClient<R>(options: {
   connectionString: string;
-  startedAt: number;
-  timeoutMs: number;
-  hardBudgetMs: number;
+  input: Pick<InternalReadProxyDbQueryRequest, 'sql' | 'timeoutMs'>;
+  executeOptions: ExecuteQueryOptions;
   maxWireBytes: number;
   run: (context: ReadOnlyClientContext) => Promise<R>;
 }): Promise<R | DbErrorResult> {
+  const normalized =
+    options.executeOptions.preNormalized ?? normalizeSingleStatementSql(options.input.sql);
+  if (!normalized.ok) {
+    return { status: 'invalid_request', message: normalized.message };
+  }
+  const requestedTimeoutMs = Math.min(
+    INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
+    Math.max(
+      INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS,
+      options.input.timeoutMs ?? INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS
+    )
+  );
+  const startedAt = Date.now();
+  const defaultHardBudgetMs = requestedTimeoutMs + CONNECT_TIMEOUT_MS + 3_000;
+  const hardBudgetMs =
+    options.executeOptions.hardDeadlineMs !== undefined
+      ? Math.min(defaultHardBudgetMs, options.executeOptions.hardDeadlineMs - startedAt)
+      : defaultHardBudgetMs;
+  if (hardBudgetMs <= 1_000) {
+    return { status: 'timeout' };
+  }
+  const timeoutMs = Math.min(requestedTimeoutMs, Math.max(1_000, hardBudgetMs - 1_000));
   // Deliberately no `query_timeout`: pg wraps `query.callback` when it is set, which makes
   // RowDescription set `_accumulateRows` and retain every raw row. The server-side
   // `statement_timeout` from the preamble, the hard transport deadline below, and (for the
   // bounded SELECT) a per-statement deadline timer enforce the same read deadline instead.
   const client = new pg.Client({
     connectionString: options.connectionString,
-    connectionTimeoutMillis: Math.min(CONNECT_TIMEOUT_MS, options.hardBudgetMs),
+    connectionTimeoutMillis: Math.min(CONNECT_TIMEOUT_MS, hardBudgetMs),
   });
   let wireLimit: WireByteLimitHandle | null = null;
   let inTransaction = false;
@@ -258,8 +282,8 @@ async function withReadOnlyClient<R>(options: {
       // Ignore teardown errors; `client.end()` closes the client in `finally`.
     }
   };
-  const hardDeadline = armHardTransportDeadline(client, options.hardBudgetMs);
-  const deadlineMs = options.startedAt + options.timeoutMs;
+  const hardDeadline = armHardTransportDeadline(client, hardBudgetMs);
+  const deadlineMs = startedAt + timeoutMs;
   const remainingMs = (): number | null => {
     const remaining = deadlineMs - Date.now();
     return remaining > 0 ? remaining : null;
@@ -301,6 +325,8 @@ async function withReadOnlyClient<R>(options: {
     return await options.run({
       client,
       wireLimit,
+      sql: normalized.sql,
+      startedAt,
       remainingMs,
       destroySocket,
       runWithReadTimeout,
@@ -382,46 +408,17 @@ async function executeReadOnlyQueryInternal(
   options: ExecuteQueryOptions,
   assembleEncodedBody: boolean
 ): Promise<ExecutedDbQueryInternal> {
-  const normalized = options.preNormalized ?? normalizeSingleStatementSql(input.sql);
-  if (!normalized.ok) {
-    return {
-      result: {
-        status: 'invalid_request',
-        message: normalized.message,
-      },
-    };
-  }
-
-  const requestedTimeoutMs = Math.min(
-    INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
-    Math.max(
-      INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS,
-      input.timeoutMs ?? INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS
-    )
-  );
   const maxRows = Math.min(
     INTERNAL_READ_PROXY_DB_MAX_ROWS,
     Math.max(1, input.maxRows ?? INTERNAL_READ_PROXY_DB_MAX_ROWS)
   );
 
-  const startedAt = Date.now();
-  const defaultHardBudgetMs = requestedTimeoutMs + CONNECT_TIMEOUT_MS + 3_000;
-  const hardBudgetMs =
-    options.hardDeadlineMs !== undefined
-      ? Math.min(defaultHardBudgetMs, options.hardDeadlineMs - startedAt)
-      : defaultHardBudgetMs;
-  if (hardBudgetMs <= 1_000) {
-    return { result: { status: 'timeout' } };
-  }
-  const timeoutMs = Math.min(requestedTimeoutMs, Math.max(1_000, hardBudgetMs - 1_000));
-
   const ran = await withReadOnlyClient<ExecutedDbQueryInternal>({
     connectionString,
-    startedAt,
-    timeoutMs,
-    hardBudgetMs,
+    input,
+    executeOptions: options,
     maxWireBytes: MAX_QUERY_WIRE_BYTES_IN,
-    run: async ({ client, remainingMs, destroySocket }) => {
+    run: async ({ client, sql, startedAt, remainingMs, destroySocket }) => {
       const deadlineBudgetMs = remainingMs();
       if (deadlineBudgetMs === null) {
         return { result: { status: 'timeout' } };
@@ -456,7 +453,7 @@ async function executeReadOnlyQueryInternal(
         `SELECT ${inner}.*, ` +
         `ROW_NUMBER() OVER () AS ${rnCol}, ` +
         `CASE WHEN ROW_NUMBER() OVER () <= ${maxRows} THEN pg_catalog.octet_length(${inner}::text) ELSE 0 END AS ${lenCol} ` +
-        `FROM (SELECT ${src}.* FROM (\n${normalized.sql}\n) AS ${src} LIMIT ${maxRows + 1}) AS ${inner}` +
+        `FROM (SELECT ${src}.* FROM (\n${sql}\n) AS ${src} LIMIT ${maxRows + 1}) AS ${inner}` +
         `) AS ${sized}` +
         `) AS ${outer} ` +
         `WHERE ${outer}.${rnCol} <= ${maxRows} ` +
@@ -754,42 +751,15 @@ export async function executeReadOnlyExplain(
   input: InternalReadProxyDbExplainRequest,
   options: ExecuteQueryOptions = {}
 ): Promise<InternalReadProxyDbExplainResult> {
-  const normalized = options.preNormalized ?? normalizeSingleStatementSql(input.sql);
-  if (!normalized.ok) {
-    return {
-      status: 'invalid_request',
-      message: normalized.message,
-    };
-  }
-
-  const requestedTimeoutMs = Math.min(
-    INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
-    Math.max(
-      INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS,
-      input.timeoutMs ?? INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS
-    )
-  );
-  const startedAt = Date.now();
-  const defaultHardBudgetMs = requestedTimeoutMs + CONNECT_TIMEOUT_MS + 3_000;
-  const hardBudgetMs =
-    options.hardDeadlineMs !== undefined
-      ? Math.min(defaultHardBudgetMs, options.hardDeadlineMs - startedAt)
-      : defaultHardBudgetMs;
-  if (hardBudgetMs <= 1_000) {
-    return { status: 'timeout' };
-  }
-  const timeoutMs = Math.min(requestedTimeoutMs, Math.max(1_000, hardBudgetMs - 1_000));
-
   return await withReadOnlyClient<InternalReadProxyDbExplainResult>({
     connectionString,
-    startedAt,
-    timeoutMs,
-    hardBudgetMs,
+    input,
+    executeOptions: options,
     maxWireBytes: MAX_EXPLAIN_WIRE_BYTES_IN,
-    run: async ({ client, remainingMs, runWithReadTimeout }) => {
+    run: async ({ client, remainingMs, runWithReadTimeout, sql, startedAt }) => {
       const explained = await runWithReadTimeout(() =>
         client.query<Record<string, unknown>>({
-          text: `EXPLAIN (FORMAT JSON) ${normalized.sql}`,
+          text: `EXPLAIN (FORMAT JSON) ${sql}`,
           values: [...(input.params ?? [])],
           queryMode: 'extended',
         })

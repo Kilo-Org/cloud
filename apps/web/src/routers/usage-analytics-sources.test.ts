@@ -306,6 +306,42 @@ async function snapshot(
   return snapshots;
 }
 
+type UserBreakdownResult = {
+  breakdown: { key: string; label: string; value: number; percentage: number }[];
+  totalValue: number;
+  effectiveGranularity: string;
+};
+
+function userBreakdownOf(result: unknown): UserBreakdownResult {
+  return result as UserBreakdownResult;
+}
+
+/**
+ * User labels follow the organization's sales demo setting: a rollup read of
+ * an ordinary organization labels members by email, while a sales demo's live
+ * read prefers the display name. Drop those labels before comparing a snapshot
+ * taken on each side of the setting, and keep the remaining values ordered by
+ * their content since canonical() sorted the original labels.
+ */
+function withoutUserBreakdownLabels(
+  snapshots: Record<string, Record<string, unknown>>
+): Record<string, Record<string, unknown>> {
+  return Object.fromEntries(
+    Object.entries(snapshots).map(([scope, results]) => [
+      scope,
+      {
+        ...results,
+        'breakdown user': {
+          ...userBreakdownOf(results['breakdown user']),
+          breakdown: userBreakdownOf(results['breakdown user'])
+            .breakdown.map(({ label: _label, ...item }) => item)
+            .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+        },
+      },
+    ])
+  );
+}
+
 function expectSnapshotsEqual(
   actual: Record<string, Record<string, unknown>>,
   expected: Record<string, Record<string, unknown>>
@@ -909,7 +945,26 @@ describe('sales demo organizations', () => {
     await makeDemo(demo);
     await db.execute(sql`DELETE FROM usage_hourly`);
 
-    expectSnapshotsEqual(await snapshot(scopes, windows), fromRollup);
+    const live = await snapshot(scopes, windows);
+    const labelOwners = new Map([
+      [user.id, user],
+      [other.id, other],
+    ]);
+    for (const scope of scopes) {
+      const rollupItems = userBreakdownOf(fromRollup[scope.name]['breakdown user']).breakdown;
+      const liveItems = userBreakdownOf(live[scope.name]['breakdown user']).breakdown;
+      for (const item of rollupItems) {
+        const liveItem = liveItems.find(candidate => candidate.key === item.key);
+        const owner = labelOwners.get(item.key);
+        if (owner) {
+          expect(item.label).toBe(owner.google_user_email);
+          expect(liveItem?.label).toBe(owner.google_user_name);
+        } else {
+          expect(liveItem?.label).toBe(item.label);
+        }
+      }
+    }
+    expectSnapshotsEqual(withoutUserBreakdownLabels(live), withoutUserBreakdownLabels(fromRollup));
   }, 180_000);
 
   test('read feature and mode of metadata without a created_at', async () => {

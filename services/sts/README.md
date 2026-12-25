@@ -2395,9 +2395,11 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
   availability; and without one real entry for a `wrangler deploy`, a check cannot tell a
   script upload from other actions. It is recorded as the stronger option in design Q65.
 
-The minting token's `Workers Scripts Write` covers the script list. Its `Workers Routes Write`
-must be on **every** zone `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists for the environment, so a
-route list of any zone a grant may name can be read: the six production zones for production.
+The minting token's `Workers Scripts Write` covers the script list. Its `Workers Routes` Edit
+must be on the six deploy zones, and `Workers Routes` Read on `pinchbench.com`: the route audit
+calls `GET /zones/{zone_id}/workers/routes` (`DeployTokenDO.#checkWindowsIfDue` and
+`cloudflare/client.ts` `listRoutes`), which accepts `Workers Routes Read`, for every zone a grant
+may name: the seven production zones for production.
 
 **Minting credential.** Only `DeployTokenDO` reads `/ci/minting`, and that read logs in as its own
 `minting` identity (`MINTING_MANAGER_IDENTITY_ID`; subject `sts:<environment>:minting`, audience
@@ -2450,13 +2452,20 @@ production deploy policy (step 5) follows the proof.
    and so obtain a working value; the value itself is shown once, at creation. The tokens act in
    the one account production uses.
 2. **Minting token.** In **Manage account > Account API tokens > Create Token**, create
-   `sts-minting-<env>` (`sts-minting-production`) with exactly these
-   permissions: on the account (`Kilo Code`, `e115e769bcdd4c3d66af59d3332cb394`) `Account API
-   Tokens` Edit, `Workers Scripts` Edit and `Containers` Edit; on every zone the environment's
-   `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists `Workers Routes` Edit (and `Zone` Read):
+    `sts-minting-<env>` (`sts-minting-production`) with these first
+    permissions: on the account (`Kilo Code`, `e115e769bcdd4c3d66af59d3332cb394`) `Account API
+   Tokens` Edit, `Workers Scripts` Edit, `Containers` Edit, `Access: Apps and Policies Read`,
+   `Access: Identity Providers Read`, `D1 Read`, `Hyperdrive Read`, `Queues Read`,
+   `Workers KV Storage Read` and `Workers R2 Storage Read`; on every zone the environment's
+   `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists `Zone Read`, `DNS Read`, `Zone Settings Read`,
+   `Zone WAF Read` and `Dynamic URL Redirects Read`; and `Workers Routes` Edit on
    `kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`, `kilosessions.ai`, `kilousercontent.com` and
-   `kilo-sts.dev` (reserved for `ci-deploy-sts`) for production. No other permission, zone or account; no IP filter (Workers have no fixed egress
-   address); expiry 90 days from creation. The dashboard's Edit is the API's Write. This fixed
+   `kilo-sts.dev` (reserved for `ci-deploy-sts` and pinned `ci-infra-*` read plans), but
+    `Workers Routes` Read (not Edit) on `pinchbench.com` for production. The live production token
+    also holds the write groups that were added for later deploy policies. If a token already
+    exists, add the missing permissions to it and keep every other one; never rebuild it from this
+    list. No permission, zone or account that no policy needs; no IP filter (Workers have no fixed
+    egress address); expiry 90 days from creation. The dashboard's Edit is the API's Write. This fixed
    policy replaces the member role: it is what the deploy rights of every minted token are
    expected to stay within, and setup check 6 confirms Cloudflare enforces it.
 3. **Permission-group ids.** In the same dashboard session (Super Administrator), read `GET
@@ -2466,9 +2475,9 @@ production deploy policy (step 5) follows the proof.
    Write`, `Workers Containers Write` (the dashboard's "Containers"), `Workers Routes Write`) into
    the policy. Fill `CLOUDFLARE_DEPLOY_PINS` (`src/constants.ts`): `allowedGroups` with those three
    ids and their scopes (account, account, zone); `allowedZones` with
-   the six production zone ids (`kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`,
-   `kilosessions.ai`, `kilousercontent.com`, `kilo-sts.dev` — `kilo-sts.dev` reserved for
-   `ci-deploy-sts`); and `forbiddenGroupIds` with the ids of every group
+   the seven production zone ids (`kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`,
+   `kilosessions.ai`, `kilousercontent.com`, `kilo-sts.dev` — reserved for `ci-deploy-sts` and
+   pinned `ci-infra-*` read plans — and `pinchbench.com`); and `forbiddenGroupIds` with the ids of every group
    that reads or writes API tokens, members, roles or account settings (`Account API Tokens Read`
    and `Write`, `Account Settings Read` and `Write`, and from `GET /user/tokens/permission_groups`
    the user-level `API Tokens Read` and `Write` and `Memberships Read` and `Write`). Then deploy.
@@ -2493,7 +2502,7 @@ production deploy policy (step 5) follows the proof.
    both answers in Q65 before setup goes on. If either works, a follow-up switches minting to
    per-Worker scope (the script resource key still to be confirmed) and reopens Q65; until then
    the pins keep the account-wide groups of step 3. Asking Cloudflare
-   with the minting token for a group outside its own policy (for example `DNS Read`) is refused,
+   with the minting token for a group outside its own policy (for example `DNS Write`) is refused,
    so its policy is the ceiling; if it is not, the pinned ids and the returned-grant check are the
    only limit and Q65 is reopened. A minted token cannot create a token (`POST
    /accounts/<account>/tokens` with it answers 403). The minting token cannot list, roll or delete
@@ -2618,15 +2627,17 @@ production deploy policy (step 5) follows the proof.
    script can write its outputs pages from a static message and reads no API history.
 
 **Rotation (every 90 days, or at once on a leak).** A Super Administrator creates the new minting
-token as in step 2, puts it into `/ci/minting`, and waits 5 minutes (STS reads it within 4). Then
+token with the same permissions and zones as the current live token, not from the list in step 2,
+which is shorter. They put it into `/ci/minting`, and wait 5 minutes (STS reads it within 4). Then
 they wait 1 hour and 5 minutes more, so every token the old credential minted has expired and its
 deletion or sweep has run, and look in **Account API tokens** (a Super Administrator sees every
 account token) for any `sts-<env>-` token still there. Setup check 6 found that a minting
 token lists every account token, not only those it created, so its successor very likely deletes
 its predecessor's tokens; if a delete is refused anyway (a 403 fails that deletion alone, which STS
 retries up to hourly), delete each by hand (STS's next retry then finds it gone), then delete the
-old minting token. On a leak of the minting token, delete it at once instead and clear its
-`sts-<env>-` children by hand the same way; on a leak of a minted token, delete it in the
+old minting token. On a leak of the minting token, note the names of its permission groups and
+zones, then delete it at once instead and clear its `sts-<env>-` children by hand the same way. If
+it is already gone, take the groups and zones from the policy files and `src/constants.ts`; on a leak of a minted token, delete it in the
 dashboard; it expires within the hour anyway.
 
 **Cost.** Per deploy (one token for both of bouncer's deploy steps, revoked by the job): 2 STS

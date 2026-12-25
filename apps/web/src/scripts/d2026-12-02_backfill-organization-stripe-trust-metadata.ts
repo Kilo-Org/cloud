@@ -13,10 +13,11 @@
 
 import '../lib/load-env';
 
-import { and, asc, gt, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, asc, gt, isNotNull, isNull } from 'drizzle-orm';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { organizations } from '@kilocode/db/schema';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getOrganizationPaymentTrustMetadata } from '@/lib/organizations/organization-billing';
 
 const DEFAULT_BATCH_SIZE = 50;
 const NO_SUCH_CUSTOMER = 'No such customer';
@@ -47,7 +48,6 @@ function parseArgs(): Options {
 type OrganizationCustomer = {
   organizationId: string;
   stripeCustomerId: string;
-  rootOrganizationId: string;
 };
 
 async function loadPage(
@@ -58,7 +58,6 @@ async function loadPage(
     .select({
       organizationId: organizations.id,
       stripeCustomerId: organizations.stripe_customer_id,
-      rootOrganizationId: sql<string>`coalesce(${organizations.parent_organization_id}, ${organizations.id})`,
     })
     .from(organizations)
     .where(
@@ -77,14 +76,13 @@ async function loadPage(
           {
             organizationId: row.organizationId,
             stripeCustomerId: row.stripeCustomerId,
-            rootOrganizationId: row.rootOrganizationId,
           },
         ]
       : []
   );
 }
 
-async function backfill(options: Options): Promise<void> {
+export async function backfill(options: Options): Promise<void> {
   const client = await getStripeClient();
   let afterOrganizationId: string | null = null;
   let examined = 0;
@@ -105,17 +103,25 @@ async function backfill(options: Options): Promise<void> {
           missing++;
           continue;
         }
-        if (stripeCustomer.metadata?.rootOrganizationId === customer.rootOrganizationId) {
+        const trustMetadata = await getOrganizationPaymentTrustMetadata(customer.organizationId);
+        const metadata = Object.fromEntries(Object.entries(trustMetadata));
+        const alreadyCurrent = Object.entries(metadata).every(
+          ([key, value]) => stripeCustomer.metadata?.[key] === value
+        );
+        if (alreadyCurrent) {
           unchanged++;
           continue;
         }
+        const metadataSummary = Object.entries(metadata)
+          .map(([key, value]) => `${key}=${value}`)
+          .join(', ');
         console.log(
           `${options.execute ? 'Updating' : 'Would update'} ${customer.stripeCustomerId}: ` +
-            `rootOrganizationId=${customer.rootOrganizationId}`
+            metadataSummary
         );
         if (options.execute) {
           await client.customers.update(customer.stripeCustomerId, {
-            metadata: { rootOrganizationId: customer.rootOrganizationId },
+            metadata,
           });
         }
         updated++;
@@ -162,7 +168,9 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

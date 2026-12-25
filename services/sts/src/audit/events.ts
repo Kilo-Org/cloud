@@ -2,6 +2,7 @@ import {
   AuditEventSchema,
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
+  auditProducerStreamPrefix,
   stsSource,
   type AuditEvent,
   type DbMigrationLeaseTarget,
@@ -44,6 +45,16 @@ export { stsSource };
 
 /** The audit event type of one delivered bundle, shared by producers and delete-gate queries. */
 export const BUNDLE_DELIVERED_EVENT_TYPE = 'ai.kilo.sts.bundle.delivered';
+
+/** The canonical `sts:<environment>:bundle:` prefix shared by bundle stream names and delete-gate queries. */
+export function bundleAuditStreamPrefix(environment: StsEnvironment): string {
+  return `${auditProducerStreamPrefix('sts', environment)}bundle:`;
+}
+
+/** The canonical audit stream name of one workload's bundle deliveries. */
+export function bundleAuditStream(environment: StsEnvironment, workload: string): string {
+  return `${bundleAuditStreamPrefix(environment)}${workload}`;
+}
 
 /** The audit `sources[i]` entry for one delivered secret's provenance. */
 export function bundleDeliveredSource(secret: {

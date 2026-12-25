@@ -33,11 +33,15 @@ describe('api metrics wire contract', () => {
 
   it.each([
     ['  Fireworks  ', 'fireworks'],
+    ['Fireworks AI', 'fireworks'],
     ['Anthropic', 'anthropic'],
+    ['Amazon Bedrock', 'bedrock'],
+    ['Weights & Biases', 'wandb'],
     ['   ', ''],
     ['', ''],
     ['a'.repeat(65), ''],
-    ['open router', ''],
+    ['open router', 'open-router'],
+    ['  Open   Router  ', 'open-router'],
     ['custom/public', ''],
     ['-leading', ''],
     ['bad\u0000name', ''],

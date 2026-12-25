@@ -359,12 +359,33 @@ describe('emitApiMetricsForResponse', () => {
   });
 
   test.each([
-    { kind: 'messages', provider: 'openrouter', inferenceProvider: 'Anthropic' },
-    { kind: 'messages', provider: 'vercel', inferenceProvider: 'bedrock' },
-    { kind: 'responses', provider: 'vercel', inferenceProvider: 'anthropic' },
-  ] satisfies { kind: string; provider: ProviderType; inferenceProvider: string }[])(
+    {
+      kind: 'messages',
+      provider: 'openrouter',
+      inferenceProvider: 'Anthropic',
+      expected: 'anthropic',
+    },
+    {
+      kind: 'messages',
+      provider: 'openrouter',
+      inferenceProvider: 'Amazon Bedrock',
+      expected: 'bedrock',
+    },
+    { kind: 'messages', provider: 'vercel', inferenceProvider: 'bedrock', expected: 'bedrock' },
+    {
+      kind: 'responses',
+      provider: 'vercel',
+      inferenceProvider: 'anthropic',
+      expected: 'anthropic',
+    },
+  ] satisfies {
+    kind: string;
+    provider: ProviderType;
+    inferenceProvider: string;
+    expected: string;
+  }[])(
     'reports $kind stream provider from $provider usage parsing without cloning',
-    async ({ kind, provider, inferenceProvider }) => {
+    async ({ kind, provider, inferenceProvider, expected }) => {
       const clone = jest.spyOn(Response.prototype, 'clone');
       const now = jest.spyOn(performance, 'now').mockReturnValue(150);
       const encoder = new TextEncoder();
@@ -436,7 +457,7 @@ describe('emitApiMetricsForResponse', () => {
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-token');
       const body = init?.body as string;
       expect(JSON.parse(body)).toMatchObject({
-        inferenceProvider: inferenceProvider.toLowerCase(),
+        inferenceProvider: expected,
         completeRequestMs: 250,
       });
       expect(JSON.parse(body)).not.toHaveProperty('clientSecret');

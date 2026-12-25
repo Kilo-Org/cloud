@@ -406,6 +406,8 @@ describe('o11y worker', () => {
 
   it.each([
     ['normalizes mixed-case and padded inferenceProvider', '  OpenAI  ', 'openai'],
+    ['maps a provider display name to its canonical key', 'Amazon Bedrock', 'bedrock'],
+    ['normalizes internal whitespace in an unknown provider', 'open router', 'open-router'],
     ['collapses an overlong inferenceProvider to empty', 'a'.repeat(65), ''],
     ['collapses disallowed inferenceProvider characters to empty', 'bad/provider?secret=1', ''],
   ])('%s in AE and Pipeline records', async (_label, inferenceProvider, expected) => {

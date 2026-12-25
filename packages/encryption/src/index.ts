@@ -30,6 +30,7 @@ export {
   parseKeyedEnvelope,
   encryptKeyedEnvelope,
   decryptKeyedEnvelope,
+  hasKeyedEnvelopePrivateKey,
 } from './keyed-envelope';
 
 export type {

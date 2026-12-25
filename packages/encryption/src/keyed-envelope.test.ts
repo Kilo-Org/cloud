@@ -5,6 +5,7 @@ import {
   encryptKeyedEnvelope,
   EncryptionConfigurationError,
   EncryptionFormatError,
+  hasKeyedEnvelopePrivateKey,
   parseKeyedEnvelope,
   serializeKeyedEnvelope,
   type KeyedEnvelope,
@@ -138,5 +139,38 @@ describe('keyed envelopes', () => {
     expect(() =>
       decryptKeyedEnvelope(serialized, scheme, { active: { keyId: 'active-key' } })
     ).toThrow('Private key is not configured');
+  });
+
+  test('reports whether the keyed envelope selects a slot with private-key material', () => {
+    const { privateKey } = generateTestKeyPair();
+    const keys = {
+      active: { keyId: 'active-key', privateKeyPem: privateKey },
+      decrypt: [{ keyId: 'retired-key', privateKeyPem: privateKey }, { keyId: 'missing-key' }],
+    };
+
+    expect(hasKeyedEnvelopePrivateKey('active-key', keys)).toBe(true);
+    expect(hasKeyedEnvelopePrivateKey('retired-key', keys)).toBe(true);
+    expect(hasKeyedEnvelopePrivateKey('missing-key', keys)).toBe(false);
+    expect(hasKeyedEnvelopePrivateKey('unknown-key', keys)).toBe(false);
+    expect(hasKeyedEnvelopePrivateKey('active-key', { active: { keyId: 'active-key' } })).toBe(
+      false
+    );
+  });
+
+  test('does not skip a first matching decrypt slot that lacks private-key material', () => {
+    const { publicKey, privateKey } = generateTestKeyPair();
+    const serialized = encryptKeyedEnvelope('retired token', scheme, {
+      keyId: 'retired-key',
+      publicKeyPem: publicKey,
+    });
+    const keys = {
+      active: { keyId: 'active-key', privateKeyPem: privateKey },
+      decrypt: [{ keyId: 'retired-key' }, { keyId: 'retired-key', privateKeyPem: privateKey }],
+    };
+
+    expect(hasKeyedEnvelopePrivateKey('retired-key', keys)).toBe(false);
+    expect(() => decryptKeyedEnvelope(serialized, scheme, keys)).toThrow(
+      EncryptionConfigurationError
+    );
   });
 });

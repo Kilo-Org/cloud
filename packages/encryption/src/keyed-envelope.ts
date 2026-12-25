@@ -113,15 +113,25 @@ export function decryptKeyedEnvelope<Scheme extends string>(
   return decryptWithPrivateKey(envelope.ciphertext, key.privateKeyPem, aad);
 }
 
-function selectPrivateKey(keyId: string, keys: EnvelopePrivateKeySlots): EnvelopePrivateKeySlot {
+export function hasKeyedEnvelopePrivateKey(keyId: string, keys: EnvelopePrivateKeySlots): boolean {
+  return Boolean(findPrivateKeySlot(keyId, keys)?.privateKeyPem);
+}
+
+function findPrivateKeySlot(
+  keyId: string,
+  keys: EnvelopePrivateKeySlots
+): EnvelopePrivateKeySlot | undefined {
   const decryptSlot = keys.decrypt?.find(slot => slot.keyId === keyId);
   if (keys.active.keyId === keyId) {
     if (keys.active.privateKeyPem) return keys.active;
     return decryptSlot ?? keys.active;
   }
-  if (decryptSlot) {
-    return decryptSlot;
-  }
+  return decryptSlot;
+}
+
+function selectPrivateKey(keyId: string, keys: EnvelopePrivateKeySlots): EnvelopePrivateKeySlot {
+  const slot = findPrivateKeySlot(keyId, keys);
+  if (slot) return slot;
 
   throw new EncryptionFormatError(`Unknown keyed envelope key ID: ${keyId}`);
 }

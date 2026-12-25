@@ -21,6 +21,7 @@ import {
   newGitHubDisconnectReservationId,
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
+import { needsGitHubTokenRefresh } from './lib/github-token-expiry.js';
 import {
   GITHUB_LEASE_COMMIT_WAIT_BUDGET_MS,
   GitHubAppCredentialLifecycle,
@@ -110,7 +111,6 @@ export type GitHubUserAccessTokenResult = GitHubUserAccessTokenResponse;
 
 export type GitHubUserAccessTokenTransientReason = 'temporarily_unavailable';
 
-const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com';
 const DEFAULT_REPO_PUSH_PERMISSION_CACHE_MAX_ENTRIES = 1000;
@@ -270,8 +270,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     try {
       if (
         authorization.credential_source === 'github_app' &&
-        new Date(authorization.access_token_expires_at ?? 0).getTime() - Date.now() <
-          EXPIRY_BUFFER_MS
+        needsGitHubTokenRefresh(authorization.access_token_expires_at)
       ) {
         const refreshResult = await this.refreshAuthorizationWithLock(db, authorization);
         if (refreshResult === 'terminal_rejection') {
@@ -689,9 +688,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
 
     if (
       authorization.credential_source === 'github_app' &&
-      (forceRefresh ||
-        new Date(authorization.access_token_expires_at ?? 0).getTime() - Date.now() <
-          EXPIRY_BUFFER_MS)
+      (forceRefresh || needsGitHubTokenRefresh(authorization.access_token_expires_at))
     ) {
       const refreshResult = await this.refreshAuthorizationWithLock(db, authorization, {
         force: forceRefresh,

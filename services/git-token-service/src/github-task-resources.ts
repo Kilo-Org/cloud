@@ -13,11 +13,11 @@ import {
 import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { SessionRepositoryPermissions } from './github-token-service.js';
+import { hasGitHubTokenSafetyMargin } from './lib/github-token-expiry.js';
 
 const MAX_TASK_RESOURCE_LOOKUPS = 16;
 const SCOPED_USER_TOKEN_CACHE_PREFIX = 'gh-scoped-user-token:v2:';
 const SCOPED_USER_TOKEN_CACHE_TTL_MS = 30 * 60 * 1000;
-const SCOPED_USER_TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const SCOPED_USER_TOKEN_MIN_TTL_SECONDS = 60;
 
 const CachedScopedTokenSchema = z.object({
@@ -263,10 +263,7 @@ export class GitHubTaskResources {
     if (cacheKey && this.env.TOKEN_CACHE) {
       const cached = await this.env.TOKEN_CACHE.get(cacheKey, 'json');
       const parsedCache = CachedScopedTokenSchema.safeParse(cached);
-      if (
-        parsedCache.success &&
-        parsedCache.data.expiresAt - Date.now() >= SCOPED_USER_TOKEN_EXPIRY_BUFFER_MS
-      ) {
+      if (parsedCache.success && hasGitHubTokenSafetyMargin(parsedCache.data.expiresAt)) {
         return parsedCache.data.token;
       }
     }

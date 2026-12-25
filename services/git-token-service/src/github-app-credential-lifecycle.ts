@@ -33,8 +33,8 @@ import {
   newRefreshLeaseAttemptId,
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
+import { hasGitHubTokenSafetyMargin } from './lib/github-token-expiry.js';
 
-const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const RefreshResponseSchema = z.object({
   access_token: z.string().min(1),
   expires_in: z.number().positive(),
@@ -692,11 +692,7 @@ export class GitHubAppCredentialLifecycle {
       // credential rather than failing: the caller re-reads the current row.
       return 'refreshed';
     }
-    if (
-      !options.force &&
-      new Date(authorization.access_token_expires_at ?? 0).getTime() - Date.now() >=
-        EXPIRY_BUFFER_MS
-    ) {
+    if (!options.force && hasGitHubTokenSafetyMargin(authorization.access_token_expires_at)) {
       return 'refreshed';
     }
     return { authorization };

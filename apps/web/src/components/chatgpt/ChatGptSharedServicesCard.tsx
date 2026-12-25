@@ -19,7 +19,12 @@ import {
   ChatGptEnabledSwitch,
 } from '@/components/chatgpt/ChatGptEnabledSwitch';
 import { toast } from 'sonner';
-import { openAiChatGptByokPath, startOpenAiChatGptConnect } from '@/lib/auth/openai/connect';
+import {
+  OPENAI_CHATGPT_SHARED_SERVICES_ERROR_PARAM,
+  openAiChatGptByokPath,
+  startOpenAiChatGptConnect,
+  stripSearchParam,
+} from '@/lib/auth/openai/connect';
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { signInMethodChangeErrorMessage } from '@/lib/auth/sign-in-method-change-codes';
 import {
@@ -275,7 +280,22 @@ export function ChatGptSharedServicesCardView(props: ChatGptSharedServicesCardVi
   );
 }
 
-const AUTH_ERROR_PARAM = 'openai_error';
+/** Reads only the shared-services card's OAuth error parameter. */
+export function chatGptSharedServicesCardErrorCode(searchParams: Pick<URLSearchParams, 'get'>) {
+  return searchParams.get(OPENAI_CHATGPT_SHARED_SERVICES_ERROR_PARAM);
+}
+
+/** Clears only the shared-services card's OAuth error parameter from the URL. */
+export function chatGptSharedServicesCardClearErrorPath(
+  organizationId: string,
+  searchParams: Pick<URLSearchParams, 'toString'>
+): string {
+  return stripSearchParam(
+    openAiChatGptByokPath(organizationId),
+    searchParams,
+    OPENAI_CHATGPT_SHARED_SERVICES_ERROR_PARAM
+  );
+}
 
 type ChatGptSharedServicesCardProps = {
   organizationId: string;
@@ -293,7 +313,7 @@ function ChatGptSharedServicesCardConnected({
   const queryClient = useQueryClient();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const openaiError = searchParams.get(AUTH_ERROR_PARAM);
+  const openaiError = chatGptSharedServicesCardErrorCode(searchParams);
   const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
   const [hasDisconnectError, setHasDisconnectError] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
@@ -308,8 +328,8 @@ function ChatGptSharedServicesCardConnected({
   useEffect(() => {
     if (!openaiError) return;
     setAuthErrorCode(openaiError);
-    router.replace(openAiChatGptByokPath(organizationId));
-  }, [openaiError, organizationId, router]);
+    router.replace(chatGptSharedServicesCardClearErrorPath(organizationId, searchParams));
+  }, [openaiError, organizationId, router, searchParams]);
 
   const statusQuery = useQuery(trpc.openAiChatGpt.status.queryOptions(ownerInput));
   const disconnectMutation = useMutation(

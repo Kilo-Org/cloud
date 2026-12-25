@@ -1,6 +1,16 @@
 const mockNextAuthHttpHandler = jest.fn<Promise<Response>, [NextRequest, unknown]>();
 const mockGetUserFromSession = jest.fn<Promise<{ id: string } | null>, []>();
-const mockGetAccountLinkingSession = jest.fn<Promise<{ organizationId?: string } | null>, []>();
+const mockGetAccountLinkingSession = jest.fn<
+  Promise<{ organizationId?: string; chatGptScope?: 'shared_services' } | null>,
+  []
+>();
+const mockPeekAccountLinkingSession = jest.fn<
+  Promise<{
+    session: { organizationId?: string; chatGptScope?: 'shared_services' };
+    fingerprint: string;
+  } | null>,
+  []
+>();
 
 jest.mock('@/lib/user/next-auth-options', () => ({
   nextAuthHttpHandler: (...args: [NextRequest, unknown]) => mockNextAuthHttpHandler(...args),
@@ -12,6 +22,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 
 jest.mock('@/lib/account-linking-session', () => ({
   getAccountLinkingSession: () => mockGetAccountLinkingSession(),
+  peekAccountLinkingSession: () => mockPeekAccountLinkingSession(),
 }));
 
 jest.mock('@kilocode/web-shared/lib/tokens', () => ({
@@ -58,6 +69,7 @@ beforeEach(() => {
   jest.replaceProperty(process, 'env', { ...process.env, VERCEL_TARGET_ENV: 'preview' });
   mockNextAuthHttpHandler.mockResolvedValue(new Response(null, { status: 200 }));
   mockGetAccountLinkingSession.mockResolvedValue(null);
+  mockPeekAccountLinkingSession.mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -140,6 +152,22 @@ describe('GET /auth/openai/callback', () => {
     const location = new URL(response.headers.get('location') ?? '');
     expect(location.pathname).toBe(`/organizations/${ORG_ID}/byok`);
     expect(location.searchParams.get('openai_error')).toBe('access_denied');
+  });
+
+  test('scopes a shared-services callback error to the shared-services parameter', async () => {
+    mockGetUserFromSession.mockResolvedValue({ id: 'user-1' });
+    mockGetAccountLinkingSession.mockResolvedValue({
+      organizationId: ORG_ID,
+      chatGptScope: 'shared_services',
+    });
+    const request = new NextRequest(`${CALLBACK_URL}?error=access_denied&state=the-state`);
+
+    const response = await GET(request, {});
+
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.pathname).toBe(`/organizations/${ORG_ID}/byok`);
+    expect(location.searchParams.get('openai_shared_services_error')).toBe('access_denied');
+    expect(location.searchParams.get('openai_error')).toBeNull();
   });
 
   test('falls through to next-auth on a callback error without a session', async () => {

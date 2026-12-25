@@ -23,7 +23,12 @@ import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseHTML } from 'linkedom';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { OpenAiChatGptCardView, type OpenAiChatGptCardViewProps } from './OpenAiChatGptCard';
+import {
+  OpenAiChatGptCardView,
+  openAiChatGptCardClearErrorPath,
+  openAiChatGptCardErrorCode,
+  type OpenAiChatGptCardViewProps,
+} from './OpenAiChatGptCard';
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { CHATGPT_USAGE_SETTINGS_URL } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 
@@ -118,6 +123,31 @@ const STATES: Array<{ label: string; html: string }> = [
     }),
   },
 ];
+
+describe('OpenAiChatGptCard OAuth error query parameter', () => {
+  it('reads the legacy unscoped openai_error and ignores the shared-services parameter', () => {
+    expect(openAiChatGptCardErrorCode(new URLSearchParams('openai_error=access_denied'))).toBe(
+      'access_denied'
+    );
+    expect(
+      openAiChatGptCardErrorCode(new URLSearchParams('openai_shared_services_error=access_denied'))
+    ).toBeNull();
+  });
+
+  it('clears only its own parameter and preserves unrelated query parameters', () => {
+    expect(
+      openAiChatGptCardClearErrorPath(
+        undefined,
+        new URLSearchParams(
+          'openai_error=access_denied&openai_shared_services_error=other&tab=connection'
+        )
+      )
+    ).toBe('/byok?openai_shared_services_error=other&tab=connection');
+    expect(
+      openAiChatGptCardClearErrorPath('org-1', new URLSearchParams('openai_error=access_denied'))
+    ).toBe('/organizations/org-1/byok');
+  });
+});
 
 describe('OpenAiChatGptCard title', () => {
   it('names the ChatGPT connection so it never reads as the pasted OpenAI API key entry below it', () => {

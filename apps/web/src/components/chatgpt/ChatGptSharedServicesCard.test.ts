@@ -22,6 +22,8 @@ import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { CHATGPT_USAGE_SETTINGS_URL } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import {
   canManageSharedServices,
+  chatGptSharedServicesCardClearErrorPath,
+  chatGptSharedServicesCardErrorCode,
   type ChatGptSharedServicesCardViewProps,
 } from './ChatGptSharedServicesCard';
 
@@ -51,6 +53,36 @@ function connectedStatus(overrides: Partial<OpenAiChatGptStatus> = {}): OpenAiCh
     ...overrides,
   } as OpenAiChatGptStatus;
 }
+
+describe('ChatGptSharedServicesCard OAuth error query parameter', () => {
+  it('reads only the shared-services parameter and ignores the personal or legacy one', () => {
+    expect(
+      chatGptSharedServicesCardErrorCode(
+        new URLSearchParams('openai_shared_services_error=access_denied')
+      )
+    ).toBe('access_denied');
+    expect(
+      chatGptSharedServicesCardErrorCode(new URLSearchParams('openai_error=access_denied'))
+    ).toBeNull();
+  });
+
+  it('clears only its own parameter and preserves unrelated query parameters', () => {
+    expect(
+      chatGptSharedServicesCardClearErrorPath(
+        'org-1',
+        new URLSearchParams(
+          'openai_shared_services_error=access_denied&openai_error=other&tab=connection'
+        )
+      )
+    ).toBe('/organizations/org-1/byok?openai_error=other&tab=connection');
+    expect(
+      chatGptSharedServicesCardClearErrorPath(
+        'org-1',
+        new URLSearchParams('openai_shared_services_error=access_denied')
+      )
+    ).toBe('/organizations/org-1/byok');
+  });
+});
 
 describe('ChatGptSharedServicesCardView', () => {
   it('offers the connect action while no account is connected', async () => {

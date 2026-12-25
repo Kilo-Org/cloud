@@ -758,8 +758,15 @@ test.each([
     });
   const response = await finish(started);
   expect(response.status).toBe(302);
+  // When the linking session itself is gone or changed, its scope is unavailable
+  // and the legacy personal error parameter remains the backward-compatible default.
+  // Every other refusal still has the scoped linking session and reports there.
+  const errorParam =
+    fault === 'changed linking cookie' || fault === 'expired or absent linking cookie'
+      ? 'openai_error'
+      : 'openai_shared_services_error';
   expect(response.headers.get('location')).toMatch(
-    new RegExp(`^/organizations/${org}/byok\\?openai_error=`)
+    new RegExp(`^/organizations/${org}/byok\\?${errorParam}=`)
   );
   expect(response.headers.getSetCookie()).toEqual([]);
   expect(accounts.createOrUpdateUser).not.toHaveBeenCalled();
@@ -821,7 +828,7 @@ test.each(['browser end', 'legacy session expiry'] as const)(
       await finishing;
     }
     expect((await finishing).headers.get('location')).toBe(
-      `/organizations/${org}/byok?openai_error=LINKING-FAILED`
+      `/organizations/${org}/byok?openai_shared_services_error=LINKING-FAILED`
     );
     expect(sessions.getUserFromSessionForCredentialIssuance.mock.calls).toEqual(
       refusal === 'legacy session expiry' ? [[{ includeVerifiedExpiry: true }]] : [[]]
@@ -885,7 +892,7 @@ test.each([false, true])(
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe(
       connect
-        ? `/organizations/${org}/byok?openai_error=OAuthCallback`
+        ? `/organizations/${org}/byok?openai_shared_services_error=OAuthCallback`
         : '/api/auth/error?error=OAuthCallback'
     );
     expect(browser.replaceOAuthStartWithVerification).not.toHaveBeenCalled();

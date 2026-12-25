@@ -1,7 +1,7 @@
 import { nextAuthHttpHandler } from '@/lib/user/next-auth-options';
 import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { getUserFromSession } from '@kilocode/web-shared/lib/user/server';
-import { getAccountLinkingSession } from '@/lib/account-linking-session';
+import { getAccountLinkingSession, peekAccountLinkingSession } from '@/lib/account-linking-session';
 import { SSO_SIGNIN_PATH } from '@kilocode/web-shared/lib/auth/constants';
 import {
   legacyOAuthAttemptOptions,
@@ -98,10 +98,15 @@ async function scopedCallback(request: NextRequest): Promise<Response> {
           failure.pathname !== SSO_SIGNIN_PATH
         )
           return response;
+        const chatGptScope = (await peekAccountLinkingSession())?.session.chatGptScope;
         const headers = new Headers(response.headers);
         headers.set(
           'location',
-          openAiChatGptConnectErrorUrl(attempt.returnPath, DEFAULT_CALLBACK_FAILURE_CODE)
+          openAiChatGptConnectErrorUrl(
+            attempt.returnPath,
+            DEFAULT_CALLBACK_FAILURE_CODE,
+            chatGptScope
+          )
         );
         return new Response(response.body, {
           status: response.status,
@@ -118,9 +123,13 @@ async function redirectToByok(request: NextRequest, errorCode: string): Promise<
   // An organization connect returns to the organization's BYOK page. The
   // linking session still holds the organization on the declined/failed path,
   // where NextAuth has not consumed it.
-  const organizationId = (await getAccountLinkingSession())?.organizationId;
+  const linkingSession = await getAccountLinkingSession();
   const redirectUrl = new URL(
-    openAiChatGptConnectErrorUrl(openAiChatGptByokPath(organizationId), errorCode),
+    openAiChatGptConnectErrorUrl(
+      openAiChatGptByokPath(linkingSession?.organizationId),
+      errorCode,
+      linkingSession?.chatGptScope
+    ),
     request.nextUrl.origin
   );
   return NextResponse.redirect(redirectUrl);

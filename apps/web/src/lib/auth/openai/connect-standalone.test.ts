@@ -554,6 +554,32 @@ describe('standalone OpenAI BYOK connect flow', () => {
     expect(connections.saveOpenAiChatGptConnection).not.toHaveBeenCalled();
   });
 
+  it('returns shared-services authorization failures on the shared-services error parameter', async () => {
+    await authorizeConnect({ organizationId: ORG_ID, chatGptScope: 'shared_services' });
+
+    const startRes = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    const state = new URL(((await startRes.json()) as { url: string }).url).searchParams.get(
+      'state'
+    )!;
+    const binder = extractBinderCookie(startRes);
+
+    const declined = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?error=access_denied&state=${state}`, {
+        headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+      }),
+      {}
+    );
+    expect(declined.status).toBe(302);
+    expect(declined.headers.get('location')).toBe(
+      `${APP_ORIGIN}/organizations/${ORG_ID}/byok?openai_shared_services_error=access_denied`
+    );
+  });
+
   it('persists organization credential even on no-op relink when OpenAI identity is already linked', async () => {
     await authorizeConnect({ organizationId: ORG_ID, chatGptScope: 'shared_services' });
     accounts.linkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: USER });

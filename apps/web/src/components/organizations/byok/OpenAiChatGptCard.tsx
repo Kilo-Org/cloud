@@ -9,7 +9,12 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
-import { openAiChatGptByokPath, startOpenAiChatGptConnect } from '@/lib/auth/openai/connect';
+import {
+  OPENAI_CHATGPT_ERROR_PARAM,
+  openAiChatGptByokPath,
+  startOpenAiChatGptConnect,
+  stripSearchParam,
+} from '@/lib/auth/openai/connect';
 import { formatByokDate } from '@/lib/byok/format-date';
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { ChatGptUsageLinkView } from '@/components/chatgpt/ChatGptUsageLinkView';
@@ -31,11 +36,22 @@ import {
  * click, and the state is always visible on the card itself.
  */
 
-/**
- * The query parameter the OpenAI callback route appends when an authorization
- * is declined or fails (see `apps/web/src/app/auth/openai/callback/route.ts`).
- */
-const AUTH_ERROR_PARAM = 'openai_error';
+/** Reads only the personal card's OAuth error parameter (legacy fallback). */
+export function openAiChatGptCardErrorCode(searchParams: Pick<URLSearchParams, 'get'>) {
+  return searchParams.get(OPENAI_CHATGPT_ERROR_PARAM);
+}
+
+/** Clears only the personal card's OAuth error parameter from the URL. */
+export function openAiChatGptCardClearErrorPath(
+  organizationId: string | undefined,
+  searchParams: Pick<URLSearchParams, 'toString'>
+): string {
+  return stripSearchParam(
+    openAiChatGptByokPath(organizationId),
+    searchParams,
+    OPENAI_CHATGPT_ERROR_PARAM
+  );
+}
 
 /**
  * The card title names the connection, not the provider: the BYOK key list
@@ -382,7 +398,7 @@ function OpenAiChatGptCardConnected({
   const queryClient = useQueryClient();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const openaiError = searchParams.get(AUTH_ERROR_PARAM);
+  const openaiError = openAiChatGptCardErrorCode(searchParams);
   const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
   const [hasDisconnectError, setHasDisconnectError] = useState(false);
   // Held from the connect click until the browser leaves for OpenAI. The
@@ -404,8 +420,8 @@ function OpenAiChatGptCardConnected({
   useEffect(() => {
     if (!openaiError) return;
     setAuthErrorCode(openaiError);
-    router.replace(openAiChatGptByokPath(organizationId));
-  }, [openaiError, organizationId, router]);
+    router.replace(openAiChatGptCardClearErrorPath(organizationId, searchParams));
+  }, [openaiError, organizationId, router, searchParams]);
 
   const statusQuery = useQuery(trpc.openAiChatGpt.status.queryOptions(ownerInput));
   const disconnectMutation = useMutation(

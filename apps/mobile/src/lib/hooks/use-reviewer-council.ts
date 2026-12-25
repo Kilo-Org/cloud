@@ -1,7 +1,3 @@
-import {
-  COUNCIL_SPECIALIST_PRESETS,
-  DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
-} from '@kilocode/app-shared/code-review';
 import { CODE_REVIEW_COUNCIL_FLAG } from '@kilocode/app-shared/feature-flags';
 import { useQuery } from '@tanstack/react-query';
 
@@ -10,26 +6,7 @@ import { type CouncilConfig } from '@/lib/code-reviewer-config';
 import { isPersonal } from '@/lib/hooks/use-code-reviewer';
 import { useTRPC } from '@/lib/trpc';
 
-/**
- * The council config a first visit edits: every preset enabled on the default
- * governance mode, which is the web form's initial picker state. It is a draft,
- * not an activation: the switch starts off because no council is stored, and
- * the draft's `enabled` follows that until the user turns it on.
- */
-export function defaultCouncilConfig(): CouncilConfig {
-  return {
-    enabled: false,
-    aggregation_strategy: DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
-    specialists: COUNCIL_SPECIALIST_PRESETS.map(preset => ({
-      id: preset.id,
-      role: preset.role,
-      name: preset.name,
-      enabled: true,
-      required: false,
-      lens: preset.lens,
-    })),
-  };
-}
+export { defaultCouncilConfig } from '@/lib/code-reviewer-council';
 
 /** How many specialists would actually vote under this config. */
 export function enabledSpecialistCount(council: CouncilConfig): number {

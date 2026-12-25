@@ -1,14 +1,13 @@
 import {
   COUNCIL_AGGREGATION_STRATEGIES,
-  COUNCIL_MAX_REQUIRED_LABELS,
   COUNCIL_MIN_SPECIALISTS,
-  COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
 } from '@kilocode/app-shared/code-review';
 import { type Href } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { CouncilLabelsSection } from '@/components/code-reviewer/council-labels-section';
 import { CouncilRefusalScreen } from '@/components/code-reviewer/council-refusal-screen';
 import { CouncilSpecialistsSection } from '@/components/code-reviewer/council-specialists-section';
 import { ReviewerErrorScreen } from '@/components/code-reviewer/reviewer-error-screen';
@@ -16,7 +15,6 @@ import { ReviewerHeader } from '@/components/code-reviewer/reviewer-header';
 import { InvalidRouteState } from '@/components/invalid-route-state';
 import { ChoiceRow } from '@/components/ui/choice-row';
 import { Users } from '@/components/ui/icons';
-import { Input } from '@/components/ui/input';
 import { PreferenceRow } from '@/components/ui/preference-row';
 import { RadioGroup } from '@/components/ui/radio-group';
 import { RowGroup } from '@/components/ui/row-group';
@@ -25,15 +23,9 @@ import { Section } from '@/components/ui/section';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
-import { announcingToast } from '@/lib/a11y/announcing-toast';
-import {
-  type CouncilConfig,
-  PLATFORM_CAPABILITIES,
-  type ReviewerPlatform,
-} from '@/lib/code-reviewer-config';
+import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import {
   councilSurface,
-  parseRequiredLabels,
   STRATEGY_DESCRIPTION_KEYS,
   STRATEGY_LABEL_KEYS,
 } from '@/lib/code-reviewer-council';
@@ -43,8 +35,8 @@ import {
   useGitHubRepositories,
   useGitLabRepositories,
   useReviewConfig,
-  useSaveReviewConfig,
 } from '@/lib/hooks/use-code-reviewer';
+import { useCouncilConfigSave } from '@/lib/hooks/use-council-config-save';
 import { queryBodyFailure, useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import {
@@ -55,7 +47,8 @@ import {
 import { useReviewerRouteParams } from '@/lib/hooks/use-reviewer-route-params';
 import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
-import { REWRITTEN_INPUT_AUTO_CORRECT } from '@/lib/input-suggestions';
+
+const EMPTY_REPOSITORY_IDS: (number | string)[] = [];
 
 export default function CouncilRoute() {
   const params = useReviewerRouteParams();
@@ -95,40 +88,33 @@ function CouncilScreen({
   const councilUiEnabled = surface === 'editor';
   const config = useReviewConfig(scope, platform, { enabled: councilUiEnabled });
   const configBody = useQueryBodyState(config, { restartable: councilUiEnabled });
-  const save = useSaveReviewConfig(scope, platform);
+  const councilSave = useCouncilConfigSave(scope, platform);
   const githubRepos = useGitHubRepositories(scope, councilUiEnabled && platform === 'github');
   const gitlabRepos = useGitLabRepositories(scope, councilUiEnabled && platform === 'gitlab');
-  // Both scopes' repository reads carry the same `repositories` list; only the
-  // id/name pair is needed here, so each is narrowed to that shape once.
-  const githubRows = githubRepos.data?.repositories ?? [];
-  const gitlabRows = gitlabRepos.data?.repositories ?? [];
-  const repositories = (platform === 'github' ? githubRows : gitlabRows).map(repository => ({
-    id: repository.id,
-    fullName: repository.fullName,
-  }));
   const stored = config.data?.council ?? null;
   // The switch reads the stored state: an organization that never saved a
   // council has none switched on, so a first visit starts from the default
   // draft with the council off rather than from an implicit "on".
   const council = stored ?? defaultCouncilConfig();
-  const selectedIds = config.data?.selectedRepositoryIds ?? [];
-  const councilRepoIds = config.data?.councilEnabledRepositoryIds ?? [];
+  const selectedIds = config.data?.selectedRepositoryIds ?? EMPTY_REPOSITORY_IDS;
+  const councilRepoIds = config.data?.councilEnabledRepositoryIds ?? EMPTY_REPOSITORY_IDS;
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const councilRepoIdSet = useMemo(() => new Set(councilRepoIds), [councilRepoIds]);
+  const githubRows = githubRepos.data?.repositories;
+  const gitlabRows = gitlabRepos.data?.repositories;
+  // Both scopes' repository reads carry the same `repositories` list; only the
+  // id/name pair is needed here. Filtering before mapping skips allocating the
+  // unselected rows, and the memo keeps the projection stable across renders
+  // that do not touch the list or the selection.
+  const selectedRepositories = useMemo(() => {
+    const rows = (platform === 'github' ? githubRows : gitlabRows) ?? [];
+    return rows
+      .filter(repository => selectedIdSet.has(repository.id))
+      .map(repository => ({ id: repository.id, fullName: repository.fullName }));
+  }, [githubRows, gitlabRows, platform, selectedIdSet]);
   const specialists = enabledSpecialistCount(council);
   const belowMinimum = specialists < COUNCIL_MIN_SPECIALISTS;
-
-  // The labels field is a draft with an explicit commit (its own field, unlike
-  // the switches), so it starts from the saved list and only follows the server
-  // when a save changes it — a background refetch must not overwrite typing.
   const savedLabels = (config.data?.council?.required_labels ?? []).join(', ');
-  const [labelsText, setLabelsText] = useState(savedLabels);
-  const [labelsBaseline, setLabelsBaseline] = useState(savedLabels);
-  useEffect(() => {
-    if (labelsBaseline === savedLabels) {
-      return;
-    }
-    setLabelsBaseline(savedLabels);
-    setLabelsText(savedLabels);
-  }, [labelsBaseline, savedLabels]);
 
   if (surface !== 'editor') {
     // An in-flight entitlement read keeps the surface blank rather than telling
@@ -178,52 +164,10 @@ function CouncilScreen({
     );
   }
 
-  const disabled = save.isPending || configBody.body.status !== 'ready';
+  const disabled = configBody.body.status !== 'ready';
   const councilOn = council.enabled && !belowMinimum;
-  const selectedRepositories = repositories.filter(repository =>
-    selectedIds.includes(repository.id)
-  );
-
-  const writeCouncil = (next: CouncilConfig) => {
-    save.mutate({ council: next });
-  };
-
-  const commitLabels = () => {
-    const parsed = parseRequiredLabels(labelsText);
-    if (!parsed.ok) {
-      // The draft stays as typed: a partial save would gate on a list the user
-      // never wrote. Both messages carry the server's own cap.
-      announcingToast.error(
-        parsed.problem === 'tooMany'
-          ? t('codeReviewer.council.tooManyLabels', {
-              maximum: formatNumber(COUNCIL_MAX_REQUIRED_LABELS, i18n.language),
-            })
-          : t('codeReviewer.council.labelTooLong', {
-              maximum: formatNumber(COUNCIL_REQUIRED_LABEL_MAX_LENGTH, i18n.language),
-            })
-      );
-      return;
-    }
-    if (parsed.labels.join(', ') === (config.data?.council?.required_labels ?? []).join(', ')) {
-      return;
-    }
-    writeCouncil({ ...council, required_labels: parsed.labels });
-  };
-
-  const setRepositoryEnabled = (repositoryId: number | string, value: boolean) => {
-    const next = value
-      ? [...new Set([...councilRepoIds, repositoryId])]
-      : councilRepoIds.filter(existing => existing !== repositoryId);
-    // An opt-in only runs against a stored council (`isCouncilActive`), and the
-    // org PATCH writes a council only when the patch carries one. An opt-in
-    // sent alone would therefore persist ids that never run, so the write that
-    // adds one also carries the council — the web form's unit of write.
-    save.mutate(
-      stored
-        ? { councilEnabledRepositoryIds: next }
-        : { council: { ...council, enabled: true }, councilEnabledRepositoryIds: next }
-    );
-  };
+  const writeCouncil = councilSave.writeCouncil;
+  const setRepositoryEnabled = councilSave.setRepositoryEnabled;
 
   return (
     <View className="flex-1 bg-background">
@@ -238,17 +182,7 @@ function CouncilScreen({
               value={council.enabled}
               disabled={disabled || (belowMinimum && !council.enabled)}
               onValueChange={value => {
-                // Turning council off clears the opt-in list in the same save:
-                // keeping the ids would reactivate every repository the user had
-                // opted in, unreviewed, the moment the switch went back on.
-                save.mutate(
-                  value
-                    ? { council: { ...council, enabled: true } }
-                    : {
-                        council: { ...council, enabled: false },
-                        councilEnabledRepositoryIds: [],
-                      }
-                );
+                councilSave.setCouncilEnabled(value);
               }}
             />
           </RowGroup>
@@ -274,10 +208,10 @@ function CouncilScreen({
                   key={repository.id}
                   multi
                   label={repository.fullName}
-                  selected={councilRepoIds.includes(repository.id)}
+                  selected={councilRepoIdSet.has(repository.id)}
                   disabled={disabled || !councilOn}
                   onPress={() => {
-                    setRepositoryEnabled(repository.id, !councilRepoIds.includes(repository.id));
+                    setRepositoryEnabled(repository.id, !councilRepoIdSet.has(repository.id));
                   }}
                 />
               ))}
@@ -306,24 +240,13 @@ function CouncilScreen({
           </RadioGroup>
         </Section>
 
-        <Section label={t('codeReviewer.council.labels')}>
-          <Input
-            value={labelsText}
-            // A save/refetch rewrites the field's controlled value, so the
-            // framework suggestion popup stays off — it crashes against
-            // rewritten text (see REWRITTEN_INPUT_AUTO_CORRECT).
-            autoCorrect={REWRITTEN_INPUT_AUTO_CORRECT}
-            editable={!disabled}
-            accessibilityLabel={t('codeReviewer.council.labels')}
-            placeholder={t('codeReviewer.council.labelsPlaceholder')}
-            onChangeText={setLabelsText}
-            onEndEditing={commitLabels}
-            onSubmitEditing={commitLabels}
-          />
-          <Text variant="muted" className="text-xs">
-            {t('codeReviewer.council.labelsDescription')}
-          </Text>
-        </Section>
+        <CouncilLabelsSection
+          savedLabels={savedLabels}
+          disabled={disabled}
+          onWrite={labels => {
+            writeCouncil({ ...council, required_labels: labels });
+          }}
+        />
       </TabScreenScrollView>
     </View>
   );

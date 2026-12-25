@@ -23,6 +23,7 @@ import {
 } from '@/lib/chat/settings-tools-switch';
 import { clearScopeNames, waitForScopeNamesClear } from '@/lib/code-reviewer-scope-name';
 import { clearFormDrafts } from '@/lib/form-draft';
+import { clearCouncilSaveSenders } from '@/lib/hooks/council-save-senders';
 import { clearRepoSelectionSenders } from '@/lib/hooks/repo-selection-senders';
 import { clearCodeReviewerAnalyticsFilters } from '@/lib/hooks/use-code-reviewer-analytics-filters';
 import {
@@ -243,6 +244,9 @@ export async function clearSessionScopedState(): Promise<void> {
     // the server baseline it diffs against, so the account boundary drops them
     // with the other account-scoped members.
     clearRepoSelectionSenders,
+    // The debounced council save keeps the same pending intent, timer, and
+    // server baseline, so the account boundary drops them too.
+    clearCouncilSaveSenders,
     clearUserSessionTitles,
     clearSessionGoalCollapseState,
     // The analytics platform and period are a per-organization choice held in

@@ -64,10 +64,32 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     );
   }
 
+  let result: Awaited<ReturnType<typeof sendUserDataExportReadyEmail>>;
   try {
-    const result = await sendUserDataExportReadyEmail(claimed.email, {
+    result = await sendUserDataExportReadyEmail(claimed.email, {
       expiresAt: new Date(claimed.expires_at),
     });
+  } catch (error) {
+    const safeError = sanitizeErrorForTelemetry(error, [claimed.email]);
+    console.error('[user-data-exports/ready] email send failed', {
+      exportId: claimed.id,
+      errorName: safeError.name,
+      errorMessage: safeError.message,
+    });
+    captureException(safeError, {
+      tags: { operation: 'user_data_exports_ready_email' },
+      extra: { exportId: claimed.id },
+    });
+    const retainedLease = await markRetryableDelivery(
+      executeDeliveryState,
+      claimed.id,
+      claimed.email_lease_token
+    );
+    if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
+    return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
+  }
+
+  try {
     if (result.sent) {
       const retainedLease = await markDelivery(
         executeDeliveryState,
@@ -87,21 +109,15 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
   } catch (error) {
     const safeError = sanitizeErrorForTelemetry(error, [claimed.email]);
-    console.error('[user-data-exports/ready] email send failed', {
+    console.error('[user-data-exports/ready] delivery state update failed', {
       exportId: claimed.id,
       errorName: safeError.name,
       errorMessage: safeError.message,
     });
     captureException(safeError, {
-      tags: { operation: 'user_data_exports_ready_email' },
+      tags: { operation: 'user_data_exports_ready_delivery_state' },
       extra: { exportId: claimed.id },
     });
-    const retainedLease = await markRetryableDelivery(
-      executeDeliveryState,
-      claimed.id,
-      claimed.email_lease_token
-    );
-    if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
-    return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
+    throw error;
   }
 }

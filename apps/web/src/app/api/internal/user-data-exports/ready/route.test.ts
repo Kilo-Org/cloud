@@ -114,6 +114,51 @@ describe('POST /api/internal/user-data-exports/ready', () => {
     expect(capturedError.message).not.toContain(EMAIL);
   });
 
+  it('attributes a post-send lease update failure without blaming the email send', async () => {
+    mockExecute
+      .mockResolvedValueOnce({ rows: [claimedRow()] })
+      .mockRejectedValueOnce(new Error(`lease update failed for ${EMAIL}`));
+    mockSendEmail.mockResolvedValue({ sent: true });
+
+    await expect(POST(readyRequest())).rejects.toThrow('lease update failed');
+
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+    const [message, context] = consoleErrorSpy.mock.calls[0];
+    expect(message).toBe('[user-data-exports/ready] delivery state update failed');
+    expect(context).toMatchObject({ exportId: EXPORT_ID, errorName: 'Error' });
+    expect(context.errorMessage).not.toContain(EMAIL);
+    expect(context.errorMessage).toContain('[redacted]');
+
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    const [capturedError, options] = mockCaptureException.mock.calls[0];
+    expect(capturedError).toBeInstanceOf(Error);
+    expect(capturedError.message).not.toContain(EMAIL);
+    expect(capturedError.message).toContain('[redacted]');
+    expect(options).toEqual({
+      tags: { operation: 'user_data_exports_ready_delivery_state' },
+      extra: { exportId: EXPORT_ID },
+    });
+  });
+
+  it('attributes a retryable lease update failure after an unsent email without blaming the send', async () => {
+    mockExecute
+      .mockResolvedValueOnce({ rows: [claimedRow()] })
+      .mockRejectedValueOnce(new Error('lease release failed'));
+    mockSendEmail.mockResolvedValue({ sent: false });
+
+    await expect(POST(readyRequest())).rejects.toThrow('lease release failed');
+
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+    expect(consoleErrorSpy.mock.calls[0][0]).toBe(
+      '[user-data-exports/ready] delivery state update failed'
+    );
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException.mock.calls[0][1]).toEqual({
+      tags: { operation: 'user_data_exports_ready_delivery_state' },
+      extra: { exportId: EXPORT_ID },
+    });
+  });
+
   it('does not emit error telemetry when the email is sent', async () => {
     mockExecute
       .mockResolvedValueOnce({ rows: [claimedRow()] })

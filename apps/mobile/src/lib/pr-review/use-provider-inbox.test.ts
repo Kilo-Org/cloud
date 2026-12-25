@@ -127,17 +127,26 @@ describe('inbox rows', () => {
 });
 
 describe('mergeProviderInboxSources', () => {
-  it('merges every enabled provider newest-first, parsing each timestamp once', () => {
-    // The comparator used to call `parseTimestamp` on BOTH operands of every
-    // comparison, so a three-provider merge re-parsed its timestamps O(n log n)
-    // times. The merge decorates once, so the count equals the row count.
+  it('precomputes the numeric sort key once per row and never re-parses during merge', () => {
     const spy = vi.mocked(parseTimestampSpy).mockClear();
+    const rows = toGitHubInboxRows([
+      {
+        owner: 'octocat',
+        repo: 'hello',
+        number: 8,
+        title: 'New row',
+        isDraft: false,
+        updatedAt: '2026-01-04T00:00:00Z',
+      },
+    ]);
+    expect(rows[0]?.updatedAtMs).toBe(Date.parse('2026-01-04T00:00:00Z'));
+    expect(spy).toHaveBeenCalledTimes(1);
     const merged = mergeProviderInboxSources([
       source({ platform: 'github', rows: githubRows }),
       source({ platform: 'gitlab', rows: gitlabRows }),
       source({ platform: 'bitbucket', rows: bitbucketRows }),
     ]);
-    expect(spy).toHaveBeenCalledTimes(3);
+    expect(spy).toHaveBeenCalledTimes(1);
     expect(merged.items.map(row => row.title)).toEqual(['GitLab MR', 'GitHub PR', 'Bitbucket PR']);
   });
 

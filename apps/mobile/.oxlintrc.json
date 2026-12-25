@@ -575,6 +575,25 @@
       }
     },
     {
+      // The provider-aware inbox owns the three-provider merge, sort keys,
+      // cursor pagination and retry contracts in one pure-testable module.
+      "files": ["src/lib/pr-review/use-provider-inbox.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The inbox suites share the provider-status, query and inbox-list mocks
+      // across the parallel-start, cached-page, pagination and reconnect matrix.
+      "files": [
+        "src/lib/pr-review/use-provider-inbox.test.ts",
+        "src/lib/pr-review/use-provider-inbox.mounted.test.tsx"
+      ],
+      "rules": {
+        "max-lines": ["error", { "max": 460, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The remote MCP module owns the discovery, revocation fence and open
       // bridge lifecycle together so a server's active-attempt check cannot
       // drift from the state that fences it.

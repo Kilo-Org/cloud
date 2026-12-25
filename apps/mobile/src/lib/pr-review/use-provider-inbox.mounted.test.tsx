@@ -3,7 +3,7 @@ import { act, createElement, useState } from 'react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { PrReviewInboxList } from '@/components/pr-review/pr-review-inbox-list';
-import { renderWithProviders, waitFor } from '@/test/render-with-providers';
+import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { useProviderInbox } from './use-provider-inbox';
 
 const mocks = vi.hoisted(() => ({
@@ -11,14 +11,23 @@ const mocks = vi.hoisted(() => ({
   githubPage: vi.fn(),
   providerPage: vi.fn(),
   gitlabConnected: true,
+  gitlabPending: false,
+  bitbucketConnected: false,
+  bitbucketPending: false,
   organizationId: null as string | null,
 }));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: mocks.organizationId }),
 }));
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
-  useGitLabStatus: () => ({ data: { connected: mocks.gitlabConnected } }),
-  useBitbucketReadiness: () => ({ data: { connected: false } }),
+  useGitLabStatus: () =>
+    mocks.gitlabPending
+      ? { data: undefined, isPending: true }
+      : { data: { connected: mocks.gitlabConnected }, isPending: false },
+  useBitbucketReadiness: () =>
+    mocks.bitbucketPending
+      ? { data: undefined, isPending: true }
+      : { data: { connected: mocks.bitbucketConnected }, isPending: false },
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -42,7 +51,7 @@ vi.mock('@/lib/trpc', () => ({
       listInbox: {
         infiniteQueryOptions: (input: { platform: string }, options: object) => ({
           queryKey: ['provider-inbox', input],
-          queryFn: mocks.providerPage,
+          queryFn: () => mocks.providerPage(input),
           initialPageParam: undefined,
           ...options,
         }),
@@ -65,18 +74,27 @@ const gitlabItem = {
   draft: false,
   updatedAt: '',
 };
+const bitbucketItem = {
+  ref: { platform: 'bitbucket', workspace: 'acme', repoSlug: 'repo', prId: 1 },
+  title: 'Bitbucket PR',
+  draft: false,
+  updatedAt: '',
+};
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.clearAllMocks();
   mocks.organizationId = null;
   mocks.gitlabConnected = true;
+  mocks.gitlabPending = false;
+  mocks.bitbucketConnected = false;
+  mocks.bitbucketPending = false;
   mocks.authorization.mockResolvedValue({ connected: false });
   mocks.githubPage.mockResolvedValue({ items: [githubItem], nextCursor: null });
   mocks.providerPage.mockResolvedValue({ items: [gitlabItem], nextCursor: null });
 });
 
-async function mountInbox(enabled = true) {
+async function mountInbox(enabled = true, queryClient?: ReturnType<typeof createTestQueryClient>) {
   let inbox: ReturnType<typeof useProviderInbox> | undefined = undefined;
   let bump: (() => void) | undefined = undefined;
   function Harness() {
@@ -87,7 +105,7 @@ async function mountInbox(enabled = true) {
     inbox = useProviderInbox(enabled);
     return null;
   }
-  const mounted = await renderWithProviders(createElement(Harness));
+  const mounted = await renderWithProviders(createElement(Harness), { queryClient });
   onTestFinished(mounted.unmount);
   return {
     ...mounted,
@@ -112,12 +130,12 @@ function hosts(mounted: Awaited<ReturnType<typeof renderWithProviders>>, type: s
 }
 
 describe('GitHub inbox authorization', () => {
-  it('keeps an empty inbox loading while authorization is pending', async () => {
+  it('starts the GitHub first page while authorization is pending and stays pending', async () => {
     mocks.gitlabConnected = false;
     mocks.authorization.mockReturnValue(Promise.withResolvers().promise);
     const mounted = await mountInbox();
+    await waitFor(() => mocks.githubPage.mock.calls.length === 1);
     expect(mounted.inbox().isPending).toBe(true);
-    expect(mocks.githubPage).not.toHaveBeenCalled();
   });
 
   it.each([true, false])(
@@ -130,7 +148,7 @@ describe('GitHub inbox authorization', () => {
         () => mounted.inbox().laterPageError || mounted.inbox().firstPageErrorState !== null
       );
       expect(mounted.inbox().isPending).toBe(false);
-      expect(mocks.githubPage).not.toHaveBeenCalled();
+      expect(mocks.githubPage).toHaveBeenCalledTimes(1);
       mocks.authorization.mockResolvedValue({ connected: true });
       act(() => {
         if (gitlabConnected) {
@@ -139,12 +157,13 @@ describe('GitHub inbox authorization', () => {
           mounted.inbox().refetch();
         }
       });
-      await waitFor(() => mocks.githubPage.mock.calls.length === 1);
+      await waitFor(() => mounted.inbox().items.some(row => row.title === 'GitHub PR'));
+      expect(mocks.githubPage).toHaveBeenCalledTimes(1);
     }
   );
 
   it.each([undefined, { connected: false }, { connected: false, revoked: true }])(
-    'does not query or retry GitHub without user authorization (%j)',
+    'does not retry or paginate GitHub after authorization settles without access (%j)',
     async authorization => {
       if (authorization === undefined) {
         mocks.authorization.mockReturnValue(Promise.withResolvers().promise);
@@ -153,7 +172,14 @@ describe('GitHub inbox authorization', () => {
       }
       const mounted = await mountInbox();
       await waitFor(() => mounted.inbox().items.length > 0);
+      if (authorization !== undefined) {
+        await waitFor(
+          () => mounted.queryClient.getQueryState(['authorization'])?.status === 'success'
+        );
+      }
+      await waitFor(() => mocks.githubPage.mock.calls.length === 1);
       expect(mounted.inbox().items.map(row => row.title)).toEqual(['GitLab MR']);
+      mocks.githubPage.mockClear();
       act(() => {
         mounted.inbox().refetch();
         mounted.inbox().fetchNextPage();
@@ -165,12 +191,14 @@ describe('GitHub inbox authorization', () => {
     }
   );
 
-  it('loads GitHub after authorization resolves, including in organization context', async () => {
+  it('starts the GitHub first page while authorization is pending, then exposes it on connect', async () => {
     mocks.organizationId = 'org-1';
     const authorization = Promise.withResolvers<{ connected: boolean }>();
     mocks.authorization.mockReturnValue(authorization.promise);
     const mounted = await mountInbox();
-    expect(mocks.githubPage).not.toHaveBeenCalled();
+    await waitFor(() => mocks.githubPage.mock.calls.length === 1);
+    await waitFor(() => mounted.inbox().items.length === 1);
+    expect(mounted.inbox().items.map(row => row.title)).toEqual(['GitLab MR']);
     act(() => {
       authorization.resolve({ connected: true });
     });
@@ -215,7 +243,9 @@ describe('GitHub inbox authorization', () => {
 
   it('stays empty without an inbox error when no provider is connected', async () => {
     mocks.gitlabConnected = false;
-    const mounted = await mountInbox();
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(['authorization'], { connected: false });
+    const mounted = await mountInbox(true, queryClient);
     await waitFor(() => !mounted.inbox().isPending);
     expect(mounted.inbox().items).toEqual([]);
     expect(mounted.inbox().isPending).toBe(false);
@@ -232,18 +262,123 @@ describe('GitHub inbox authorization', () => {
     expect(mocks.githubPage).not.toHaveBeenCalled();
     expect(mocks.providerPage).not.toHaveBeenCalled();
   });
+
+  it('starts org GitLab and Bitbucket first pages while statuses and authorization are pending', async () => {
+    mocks.organizationId = 'org-1';
+    mocks.gitlabPending = true;
+    mocks.bitbucketPending = true;
+    mocks.authorization.mockReturnValue(Promise.withResolvers().promise);
+    const mounted = await mountInbox();
+    await waitFor(() => mocks.providerPage.mock.calls.length === 2);
+    expect(mocks.providerPage.mock.calls.map(call => call[0])).toEqual(
+      expect.arrayContaining([
+        { platform: 'gitlab', organizationId: 'org-1' },
+        { platform: 'bitbucket', organizationId: 'org-1' },
+      ])
+    );
+    await waitFor(() => mocks.githubPage.mock.calls.length === 1);
+    expect(mounted.inbox().isPending).toBe(true);
+  });
+
+  it('keeps a failed speculative GitHub first page pending while authorization is pending', async () => {
+    mocks.gitlabConnected = false;
+    mocks.authorization.mockReturnValue(Promise.withResolvers().promise);
+    mocks.githubPage.mockRejectedValue(new Error('GitHub unavailable'));
+    const mounted = await mountInbox();
+    await waitFor(() => mounted.queryClient.getQueryState(['github-inbox'])?.status === 'error');
+    expect(mounted.inbox().isPending).toBe(true);
+    expect(mounted.inbox().firstPageErrorState).toBeNull();
+    expect(mounted.inbox().laterPageError).toBe(false);
+  });
+
+  it.each(['github', 'gitlab', 'bitbucket'] as const)(
+    'suppresses a speculative %s error while its connection status is pending with cached pages',
+    async provider => {
+      const queryClient = createTestQueryClient();
+      const cachedPage: {
+        pages: { items: unknown[]; nextCursor: string | null }[];
+        pageParams: (string | undefined)[];
+      } = { pages: [{ items: [], nextCursor: null }], pageParams: [undefined] };
+      const queryKey = (
+        {
+          github: ['github-inbox'],
+          gitlab: ['provider-inbox', { platform: 'gitlab' }],
+          bitbucket: ['provider-inbox', { platform: 'bitbucket', organizationId: 'org-1' }],
+        } as const
+      )[provider];
+      if (provider === 'github') {
+        mocks.gitlabConnected = false;
+        mocks.authorization.mockReturnValue(Promise.withResolvers().promise);
+        cachedPage.pages[0]?.items.push(githubItem);
+      } else if (provider === 'gitlab') {
+        mocks.gitlabPending = true;
+        queryClient.setQueryData(['authorization'], { connected: false });
+        cachedPage.pages[0]?.items.push(gitlabItem);
+      } else {
+        mocks.organizationId = 'org-1';
+        mocks.gitlabConnected = false;
+        mocks.bitbucketPending = true;
+        queryClient.setQueryData(['authorization'], { connected: false });
+        cachedPage.pages[0]?.items.push(bitbucketItem);
+      }
+      queryClient.setQueryData(queryKey, cachedPage);
+      const pageMock = provider === 'github' ? mocks.githubPage : mocks.providerPage;
+      pageMock.mockRejectedValue(new Error('Unauthorized'));
+      const mounted = await mountInbox(true, queryClient);
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey, exact: true });
+      });
+      await waitFor(() => queryClient.getQueryState(queryKey)?.status === 'error');
+      expect(mounted.inbox().isPending).toBe(true);
+      expect(mounted.inbox().firstPageErrorState).toBeNull();
+      expect(mounted.inbox().laterPageError).toBe(false);
+      expect(mounted.inbox().items).toEqual([]);
+      pageMock.mockClear();
+      act(() => {
+        mounted.inbox().retryFailedPages();
+      });
+      expect(pageMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the merged items array and parse count stable while fetching the next page', async () => {
+    mocks.authorization.mockResolvedValue({ connected: false });
+    const nextPage = Promise.withResolvers<{
+      items: (typeof gitlabItem)[];
+      nextCursor: string | null;
+    }>();
+    mocks.providerPage
+      .mockResolvedValueOnce({ items: [gitlabItem], nextCursor: 'page-2' })
+      .mockReturnValueOnce(nextPage.promise);
+    const mounted = await mountInbox();
+    await waitFor(() => mounted.inbox().items.length === 1);
+    const itemsBefore = mounted.inbox().items;
+    const parsesBefore = parseTimestampSpy.mock.calls.length;
+    act(() => {
+      mounted.inbox().fetchNextPage();
+    });
+    await waitFor(() => mounted.inbox().isFetchingNextPage);
+    expect(mounted.inbox().items).toBe(itemsBefore);
+    expect(parseTimestampSpy.mock.calls.length).toBe(parsesBefore);
+    nextPage.resolve({ items: [], nextCursor: null });
+    await waitFor(() => !mounted.inbox().isFetchingNextPage);
+  });
 });
 
 describe('revoked GitHub inbox recovery', () => {
   it('keeps a failed empty GitLab refresh retryable alongside GitHub reconnection', async () => {
     mocks.authorization.mockResolvedValue({ connected: false, revoked: true });
     mocks.providerPage.mockResolvedValue({ items: [], nextCursor: null });
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(['authorization'], { connected: false, revoked: true });
     const mounted = await renderWithProviders(
-      createElement(PrReviewInboxList, { header: null, recents: null })
+      createElement(PrReviewInboxList, { header: null, recents: null }),
+      { queryClient }
     );
     onTestFinished(mounted.unmount);
     const buttons = () => hosts(mounted, 'Button');
     await waitFor(() => buttons().length === 1);
+    const githubCallsAfterRevoked = mocks.githubPage.mock.calls.length;
     mocks.providerPage.mockRejectedValue(new Error('GitLab unavailable'));
     await act(async () => {
       await mounted.queryClient.refetchQueries({ queryKey: ['provider-inbox'] });
@@ -256,7 +391,7 @@ describe('revoked GitHub inbox recovery', () => {
     });
     await waitFor(() => hosts(mounted, 'Row').length === 1);
     expect(buttons()).toHaveLength(1);
-    expect(mocks.githubPage).not.toHaveBeenCalled();
+    expect(mocks.githubPage).toHaveBeenCalledTimes(githubCallsAfterRevoked);
   });
 
   it.each(['disconnected', 'empty', 'rows'] as const)(
@@ -268,8 +403,11 @@ describe('revoked GitHub inbox recovery', () => {
         mocks.providerPage.mockResolvedValue({ items: [], nextCursor: null });
       }
       mocks.authorization.mockResolvedValue({ connected: false, revoked: true });
+      const queryClient = createTestQueryClient();
+      queryClient.setQueryData(['authorization'], { connected: false, revoked: true });
       const mounted = await renderWithProviders(
-        createElement(PrReviewInboxList, { header: null, recents: null })
+        createElement(PrReviewInboxList, { header: null, recents: null }),
+        { queryClient }
       );
       onTestFinished(mounted.unmount);
       const buttons = () => hosts(mounted, 'Button');
@@ -278,14 +416,14 @@ describe('revoked GitHub inbox recovery', () => {
       const check = mounted.renderer.root.findByProps({ accessibilityLabel: 'Check connection' });
       expect(hosts(mounted, 'EmptyState')).toHaveLength(0);
       expect(hosts(mounted, 'Row')).toHaveLength(gitlabRowCount);
-      expect(mocks.githubPage).not.toHaveBeenCalled();
+      const githubCallsAfterRevoked = mocks.githubPage.mock.calls.length;
       mocks.providerPage.mockClear();
       act(() => {
         (check.props.onPress as () => void)();
       });
       await waitFor(() => mounted.queryClient.isMutating() === 0);
       expect(buttons()).toHaveLength(1);
-      expect(mocks.githubPage).not.toHaveBeenCalled();
+      expect(mocks.githubPage).toHaveBeenCalledTimes(githubCallsAfterRevoked);
       mocks.authorization.mockResolvedValue({ connected: true, revoked: false });
       act(() => {
         (check.props.onPress as () => void)();

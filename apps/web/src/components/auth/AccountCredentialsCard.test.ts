@@ -386,6 +386,58 @@ describe('AccountCredentialsCard server-rendered list', () => {
       mounted.cleanup();
     }
   });
+
+  it('refetches on mount when seeded keys are older than the freshness window', async () => {
+    mockFetch.mockResolvedValue(Response.json({ keys: [ROW] }));
+    const mounted = mountWithQueryClient({
+      initialKeys: [ROW],
+      initialKeysFetchedAt: Date.now() - 60_000,
+    });
+    try {
+      await flush();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0]?.[0]).toBe('/api/account/pats');
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('refetches on remount after a mutation invalidates the same seeded prop reference', async () => {
+    const seeded = [ROW];
+    mockFetch
+      .mockResolvedValueOnce(Response.json({ token: 'kilo_pat_secret' }))
+      .mockResolvedValue(Response.json({ keys: [ROW] }));
+    const first = mountWithQueryClient({
+      initialKeys: seeded,
+      initialKeysFetchedAt: Date.now(),
+    });
+    try {
+      await flush();
+      expect(mockFetch).not.toHaveBeenCalled();
+
+      act(() => button(first.container, 'New token').click());
+      const nameInput = first.container.querySelector<HTMLInputElement>('input[name="name"]');
+      act(() => reactProps(nameInput!).onChange?.({ target: { value: 'CI' } }));
+      const form = first.container.querySelector('form');
+      act(() => reactProps(form!).onSubmit?.({ preventDefault() {} }));
+      await flush();
+    } finally {
+      first.cleanup();
+    }
+
+    mockFetch.mockClear();
+    const remounted = mountWithQueryClient({
+      initialKeys: seeded,
+      initialKeysFetchedAt: Date.now(),
+    });
+    try {
+      await flush();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0]?.[0]).toBe('/api/account/pats');
+    } finally {
+      remounted.cleanup();
+    }
+  });
 });
 
 describe('credentialSignInPath', () => {

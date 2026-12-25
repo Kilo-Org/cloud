@@ -156,18 +156,23 @@ export function credentialSignInPath(
   });
 }
 
+const INITIAL_KEYS_STALE_TIME_MS = 15_000;
+const invalidatedInitialKeys = new WeakSet<readonly CredentialRow[]>();
+
 export function AccountCredentialsCard({
   orgId,
   sessionRef,
   canSignIn,
   sandboxAccess,
   initialKeys,
+  initialKeysFetchedAt,
 }: {
   orgId?: string;
   sessionRef: string | null;
   canSignIn: boolean;
   sandboxAccess?: SandboxCredentialAccess;
   initialKeys?: CredentialRow[];
+  initialKeysFetchedAt?: number;
 }) {
   const organization = orgId !== undefined;
   const memberOrganizations = sandboxAccess?.organizations ?? [];
@@ -239,13 +244,15 @@ export function AccountCredentialsCard({
     setChangeState({ status: 'idle' });
   }, []);
   const { retired, retire, lifetime } = useUtsCardLifecycle(queryKey, reset);
+  const seedUsable = initialKeys !== undefined && !invalidatedInitialKeys.has(initialKeys);
   const keys = useQuery({
     queryKey,
     enabled: !retired && sessionRef !== null,
     gcTime: 0,
     retry: false,
-    initialData: initialKeys ? { status: 'ready' as const, keys: initialKeys } : undefined,
-    refetchOnMount: initialKeys === undefined,
+    initialData: seedUsable ? { status: 'ready' as const, keys: initialKeys } : undefined,
+    initialDataUpdatedAt: seedUsable ? (initialKeysFetchedAt ?? Date.now()) : undefined,
+    staleTime: seedUsable ? INITIAL_KEYS_STALE_TIME_MS : 0,
     queryFn: async ({
       signal,
     }): Promise<{ status: 'stale' } | Extract<Load, { status: 'ready' }>> => {
@@ -409,6 +416,7 @@ export function AccountCredentialsCard({
         setName('');
         setSecret(created.token);
       }
+      if (initialKeys !== undefined) invalidatedInitialKeys.add(initialKeys);
       await keys.refetch();
     } catch {
       if (!signal.aborted)

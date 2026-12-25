@@ -263,6 +263,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         canSignIn={servesUtsBrowserSignIn()}
         sandboxAccess={sandboxAccess}
         initialKeys={initialKeys ?? undefined}
+        initialKeysFetchedAt={initialKeys ? Date.now() : undefined}
       />
 
       <HydrationBoundary state={dehydrate(devicesQueryClient)}>

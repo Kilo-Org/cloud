@@ -6,8 +6,10 @@ import {
   mergeSessionMessages,
   mergeSpectatorRows,
   readSessionMessagesCursor,
+  readSessionMessagesStreamInfo,
   resolveReviewSpectatorMode,
   retainPolledSpectatorRows,
+  type ReviewSpectatorStreamInfo,
   reviewSpectatorStreamInfoInterval,
 } from './review-spectator-behavior';
 import { type GetSessionMessagesResult, spectatorRowsFromEntries } from './review-spectator-rows';
@@ -29,6 +31,14 @@ function transcript(
 
 function entry(message: string, timestamp = 't'): TranscriptEntry {
   return { timestamp, message, eventType: 'text' };
+}
+
+function withStreamInfo(
+  result: GetSessionMessagesResult,
+  streamInfo: ReviewSpectatorStreamInfo
+): GetSessionMessagesResult {
+  const carrier: { streamInfo: ReviewSpectatorStreamInfo } = { streamInfo };
+  return { ...result, ...carrier };
 }
 
 describe('getCodeReviewDisplayBehavior', () => {
@@ -76,7 +86,7 @@ describe('getCodeReviewDisplayBehavior', () => {
         isTerminal: false,
         shouldLoadMessages: true,
         shouldPollMessages: true,
-        shouldPollStatus: true,
+        shouldPollStatus: false,
       });
     }
   );
@@ -183,6 +193,39 @@ describe('mergeSessionMessages', () => {
     const initial = transcript([entry('a')], { nextCursor: 'v1:1:new' });
 
     expect(mergeSessionMessages(undefined, initial)).toBe(initial);
+  });
+
+  it('preserves the latest stream metadata across transcript merges and failures', () => {
+    const streamInfo = {
+      agentVersion: 'v2',
+      status: 'running',
+      organizationId: 'org-1',
+      cloudAgentSessionId: 'agent-1',
+    };
+    const terminalStreamInfo = { ...streamInfo, status: 'completed' };
+    const previous = withStreamInfo(
+      transcript([entry('a')], { nextCursor: 'v1:1:old' }),
+      streamInfo
+    );
+    const next = withStreamInfo(
+      transcript([entry('b')], { nextCursor: 'v1:2:new', incremental: true, fromIndex: 1 }),
+      terminalStreamInfo
+    );
+
+    const merged = mergeSessionMessages(previous, next);
+    expect(readSessionMessagesStreamInfo(merged)).toEqual(terminalStreamInfo);
+
+    const failed: GetSessionMessagesResult = { success: false, error: 'failed' };
+    const failedWithStreamInfo = withStreamInfo(failed, terminalStreamInfo);
+    expect(
+      readSessionMessagesStreamInfo(mergeSessionMessages(previous, failedWithStreamInfo))
+    ).toEqual(terminalStreamInfo);
+
+    const idle = mergeSessionMessages(
+      previous,
+      transcript([], { nextCursor: 'v1:1:old', incremental: true, fromIndex: 1 })
+    );
+    expect(readSessionMessagesStreamInfo(idle)).toEqual(streamInfo);
   });
 });
 

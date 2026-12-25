@@ -6,10 +6,11 @@ import { View } from 'react-native';
 
 import { GroupMemberPicker } from '@/components/organization/group-member-picker';
 import {
-  filterOrgGroupMembers,
   isOrgGroupFormDirty,
   isOrgGroupFormDraft,
+  normalizeOrgGroupMemberSearchQuery,
   ORG_GROUP_DESCRIPTION_MAX_LENGTH,
+  ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS,
   ORG_GROUP_NAME_MAX_LENGTH,
   type OrgGroupFormDraft,
   orgGroupFormExit,
@@ -30,16 +31,16 @@ import { SearchField } from '@/components/ui/search-field';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useFormFieldScroll } from '@/lib/hooks/use-form-field-scroll';
-import { type OrgGroup, useOrgGroupMutations } from '@/lib/hooks/use-org-groups-queries';
-import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {
-  type ActiveOrgMember,
-  isActiveOrgMember,
-  useOrgWithMembers,
-} from '@/lib/hooks/use-organization-queries';
+  type OrgGroup,
+  useOrgGroupMemberSearch,
+  useOrgGroupMutations,
+} from '@/lib/hooks/use-org-groups-queries';
+import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { usePopOnce } from '@/lib/navigation/pop-once';
 import { armLeaveSettle } from '@/lib/navigation/leave-settle';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
+import { dedupeById } from '@/lib/query/dedupe-by-id';
 import { orgGroupFormDraftKey } from '@/lib/persist/drafts';
 import { type FormDraftState, useFormDraft } from '@/lib/persist/use-form-draft';
 
@@ -158,7 +159,6 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   const stackSafeReplace = useStackSafeReplace();
   const { t } = useTranslation();
   const mutations = useOrgGroupMutations(organizationId, canManageBilling);
-  const orgWithMembers = useOrgWithMembers(organizationId);
   const initial = useMemo(
     () =>
       group === undefined
@@ -185,6 +185,10 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   const [memberIds, setMemberIds] = useState<readonly string[]>(seed.memberIds);
   const memberIdsRef = useRef(memberIds);
   const [memberQuery, setMemberQuery] = useState(seed.memberQuery);
+  const [searchQuery, setSearchQuery] = useState(
+    normalizeOrgGroupMemberSearchQuery(seed.memberQuery)
+  );
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [nameError, setNameError] = useState<'required' | 'tooLong' | null>(null);
   const [dirty, setDirty] = useState(false);
   // A restored draft that arrived after this body mounted re-seeds the
@@ -202,6 +206,11 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   const guard = useMetadataLeaveGuard({ enabled: true, saving: busy, onDiscard: draft.clear });
   const handleDirtyChange = guard.handleDirtyChange;
   const { confirm, dialog } = useConfirmDialog();
+  const memberSearch = useOrgGroupMemberSearch({
+    organizationId,
+    query: searchQuery,
+    enabled: group !== undefined,
+  });
 
   const syncDirty = useCallback(
     (nextMemberIds: readonly string[] = memberIdsRef.current) => {
@@ -251,6 +260,35 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
     [saveDraftValues, syncDirty]
   );
 
+  const cancelPendingSearch = useCallback(() => {
+    if (searchTimerRef.current !== null) {
+      clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cancelPendingSearch, [cancelPendingSearch]);
+
+  /**
+   * Commit the member search after a pause; an empty or restored query commits
+   * at once so clearing the field or reopening a draft never waits on a timer.
+   */
+  const commitMemberSearch = useCallback(
+    (rawQuery: string, immediate: boolean) => {
+      cancelPendingSearch();
+      const normalized = normalizeOrgGroupMemberSearchQuery(rawQuery);
+      if (immediate || normalized.length === 0) {
+        setSearchQuery(normalized);
+        return;
+      }
+      searchTimerRef.current = setTimeout(() => {
+        searchTimerRef.current = null;
+        setSearchQuery(normalized);
+      }, ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS);
+    },
+    [cancelPendingSearch]
+  );
+
   // The guard arms from the mount, not from the first keystroke: a body that
   // opened on a restored draft (the reload this draft exists for) would
   // otherwise let a Back leave without asking.
@@ -274,6 +312,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
     memberIdsRef.current = arrivedMemberIds;
     setMemberIds(arrivedMemberIds);
     setMemberQuery(arrived.memberQuery);
+    commitMemberSearch(arrived.memberQuery, true);
     setApplyGeneration(generation => generation + 1);
     syncDirty(arrivedMemberIds);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the restored value: the refs are one mutable object and the setters are stable
@@ -323,13 +362,9 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
     leaveToList();
   };
 
-  const activeMembers: readonly ActiveOrgMember[] = useMemo(
-    () => (orgWithMembers.data?.members ?? []).filter(member => isActiveOrgMember(member)),
-    [orgWithMembers.data]
-  );
   const visibleMembers = useMemo(
-    () => filterOrgGroupMembers(activeMembers, memberQuery),
-    [activeMembers, memberQuery]
+    () => dedupeById((memberSearch.data?.pages ?? []).flatMap(page => page.members)),
+    [memberSearch.data]
   );
   const visibleMemberIds = useMemo(() => visibleMembers.map(member => member.id), [visibleMembers]);
   const selectedMemberIds = useMemo(() => new Set(memberIds), [memberIds]);
@@ -341,13 +376,13 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
     () =>
       selectOrgGroupMemberPickerState(
         {
-          isPending: orgWithMembers.isPending,
-          isError: orgWithMembers.isError,
-          hasData: orgWithMembers.data !== undefined,
+          isPending: memberSearch.isPending,
+          isError: memberSearch.isError,
+          hasData: memberSearch.data !== undefined,
         },
         visibleMembers.length
       ),
-    [orgWithMembers.data, orgWithMembers.isError, orgWithMembers.isPending, visibleMembers.length]
+    [memberSearch.data, memberSearch.isError, memberSearch.isPending, visibleMembers.length]
   );
   const onToggleAll = useCallback(
     (selected: boolean) => {
@@ -367,6 +402,13 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
     },
     [editValues]
   );
+  const { fetchNextPage, isFetchingNextPage } = memberSearch;
+  const onLoadMore = useCallback(() => {
+    if (isFetchingNextPage) {
+      return;
+    }
+    void fetchNextPage();
+  }, [fetchNextPage, isFetchingNextPage]);
   const save = () => {
     const name = nameRef.current.trim();
     const description = descriptionRef.current.trim();
@@ -480,6 +522,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
                 onChangeText={value => {
                   memberSearchRef.current = value;
                   setMemberQuery(value);
+                  commitMemberSearch(value, false);
                   // The search is not a saved field, so the guard's verdict stays
                   // the metadata's; the draft still records it, because a reload
                   // that lost the filter would look like a different list.
@@ -488,13 +531,18 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
               />
               <GroupMemberPicker
                 picker={memberPicker}
-                error={orgWithMembers.error}
-                isRetrying={orgWithMembers.isFetching}
-                onRetry={() => void orgWithMembers.refetch()}
+                error={memberSearch.error}
+                isRetrying={memberSearch.isFetching}
+                onRetry={() => void memberSearch.refetch()}
+                searchQuery={searchQuery}
                 visibleMembers={visibleMembers}
                 memberIds={memberIds}
                 allVisibleSelected={allVisibleSelected}
                 busy={busy}
+                hasMore={memberSearch.hasNextPage}
+                isLoadingMore={memberSearch.isFetchingNextPage}
+                loadMoreFailed={memberSearch.isFetchNextPageError}
+                onLoadMore={onLoadMore}
                 onToggleAll={onToggleAll}
                 onToggleMember={onToggleMember}
               />

@@ -387,8 +387,9 @@ const DOWNLOAD_SETTLE_POLLS = 20;
 /**
  * How long an act call looks for the download its own command started. The
  * browser creates the item a moment after the command returns, so a guard that
- * only listened would leave a file nobody was told about. The call pays this
- * only when it saw nothing, and it stops at the first item it finds.
+ * only listened would leave a file nobody was told about. A call pays the full
+ * bounded poll window only when it saw a sign of a download; a call that saw no
+ * sign spends one search, and observation stops at the first item it finds.
  */
 const DOWNLOAD_OBSERVE_POLL_MS = 10;
 const DOWNLOAD_OBSERVE_POLLS = 10;
@@ -734,8 +735,9 @@ const fileNameOf = (item: BrowserDownloadItem): string => {
 
 /**
  * The item's terminal state: `complete` or `interrupted`, or the item as the
- * browser still reports it when the bounded wait runs out. A missing item is
- * gone from the history, which means no file survived.
+ * browser still reports it when the bounded wait runs out. A missing item may
+ * mean no item was reported or no usable search; `finishDownload` still asks
+ * the browser to remove any file by id.
  */
 const settledDownload = async (
   api: BrowserDownloadsApi,
@@ -4367,9 +4369,10 @@ export const createBrowserRuntime = ({
   };
 
   /**
-   * The guard one guarded call runs: the download stream, read at call time so
-   * a grant or revoke is seen. `undefined` when the optional permission is
-   * missing — the caller then refuses the call rather than run it unguarded.
+   * The guard one guarded call runs: always returns a `DownloadGuard` for the
+   * supplied API and does not read the optional permission itself. The caller
+   * chooses the download tier and only arms the guard when the permission and
+   * a guard tab are present.
    */
   const armGuard = (
     api: BrowserDownloadsApi,
@@ -5853,9 +5856,10 @@ export const createBrowserRuntime = ({
               );
 
         // Without an item guard nothing can hold or cancel a download: the pause on the tab's own session fails
-        // The response that would become a file, and every other response is continued untouched. Decided here,
-        // After the permission was read for the item guard, so a revoke mid-call falls back to the pause.
-        // The Documents the tab already had are not this call's, so the settle reads only what it starts.
+        // The response that would become a file, and every other response is continued untouched. The download
+        // Tier is chosen once from the permission read at call start, so a revoke mid-call does not fall back to
+        // Response interception. The Documents the tab already had are not this call's, so the settle reads only
+        // What it starts.
         const interceptBefore = new Set(
           interceptGuards ? runSession.networkRequests().map(request => request.requestId) : []
         );

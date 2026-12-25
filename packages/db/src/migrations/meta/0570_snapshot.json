@@ -14640,27 +14640,6 @@
         }
       },
       "indexes": {
-        "IDX_container_usage_segment_interval_received": {
-          "name": "IDX_container_usage_segment_interval_received",
-          "columns": [
-            {
-              "expression": "interval_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "received_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_container_usage_segment_received": {
           "name": "IDX_container_usage_segment_received",
           "columns": [
@@ -33612,6 +33591,56 @@
             }
           ],
           "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_organization_seats_org_ended_expires_at": {
+          "name": "IDX_organization_seats_org_ended_expires_at",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"organization_seats_purchases\".\"subscription_status\" = 'ended'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_organization_seats_org_sub_active_created_at": {
+          "name": "IDX_organization_seats_org_sub_active_created_at",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "subscription_stripe_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"organization_seats_purchases\".\"subscription_status\" <> 'ended'",
           "concurrently": true,
           "method": "btree",
           "with": {}

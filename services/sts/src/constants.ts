@@ -549,9 +549,9 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
  * Per environment, at most this many Cloudflare tokens STS may hold at once against the account's
  * cap of 500 account tokens: unexpired ones, ones being made, ones whose deletion is owed, and ones
  * a lost creation may have made that the sweep has not cleared. Two environments then hold at most
- * 200, so the account keeps room for every other account token.
+ * 220, so the account keeps room for every other account token.
  */
-export const DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING = 100;
+export const DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING = 110;
 
 /** A mint refused at that share is told to wait this long before it asks again. */
 export const DEPLOY_TOKEN_ACCOUNT_LIMIT_RETRY_AFTER_SECONDS = 300;

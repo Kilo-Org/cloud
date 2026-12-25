@@ -58,6 +58,10 @@ export type OrgBinding = {
   primaryEmail?: string | null;
   /** The delegated service account a third-party code or grant family acts as, if any. */
   serviceAccountId?: string | null;
+  /** The WorkOS organization the binding's stored SSO proof names, if any. */
+  ssoOrganizationId?: string | null;
+  /** The grant (or authorization code) id the binding row carries, when it has one. */
+  grantId?: string | null;
 };
 
 /** Whether a grant's scope always carries the selected organization's WorkOS proof. */
@@ -84,6 +88,8 @@ export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgB
       ssoConnectionId: authorizationCodes.selectedSsoConnection,
       primaryEmail: accounts.primaryEmail,
       serviceAccountId: authorizationCodes.serviceAccountId,
+      ssoOrganizationId: authorizationCodes.selectedSsoOrganization,
+      grantId: authorizationCodes.grantId,
     })
     .from(authorizationCodes)
     .innerJoin(accounts, eq(accounts.id, authorizationCodes.accountId))
@@ -97,6 +103,8 @@ export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgB
         ssoConnectionId: row.ssoConnectionId,
         primaryEmail: row.primaryEmail,
         serviceAccountId: row.serviceAccountId,
+        ssoOrganizationId: row.ssoOrganizationId,
+        grantId: row.grantId,
       };
 }
 
@@ -363,6 +371,8 @@ export async function grantBinding(db: UtsDb, grantId: string): Promise<OrgBindi
       scopes: refreshGrants.allowedScopes,
       ssoConnectionId: refreshGrants.selectedSsoConnection,
       primaryEmail: accounts.primaryEmail,
+      ssoOrganizationId: refreshGrants.selectedSsoOrganization,
+      grantId: refreshGrants.id,
     })
     .from(refreshGrants)
     .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
@@ -375,6 +385,8 @@ export async function grantBinding(db: UtsDb, grantId: string): Promise<OrgBindi
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
         ssoConnectionId: row.ssoConnectionId,
         primaryEmail: row.primaryEmail,
+        ssoOrganizationId: row.ssoOrganizationId,
+        grantId: row.grantId,
       };
 }
 
@@ -390,6 +402,8 @@ export async function grantBindingByToken(
       scopes: refreshGrants.allowedScopes,
       ssoConnectionId: refreshGrants.selectedSsoConnection,
       primaryEmail: accounts.primaryEmail,
+      ssoOrganizationId: refreshGrants.selectedSsoOrganization,
+      grantId: refreshGrants.id,
     })
     .from(refreshGrants)
     .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
@@ -402,6 +416,8 @@ export async function grantBindingByToken(
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
         ssoConnectionId: row.ssoConnectionId,
         primaryEmail: row.primaryEmail,
+        ssoOrganizationId: row.ssoOrganizationId,
+        grantId: row.grantId,
       };
 }
 
@@ -417,6 +433,8 @@ export async function thirdPartyFamilyBinding(
       scopes: thirdPartyGrantFamilies.scopes,
       ssoConnectionId: thirdPartyGrantFamilies.selectedSsoConnection,
       primaryEmail: accounts.primaryEmail,
+      ssoOrganizationId: thirdPartyGrantFamilies.selectedSsoOrganization,
+      grantId: thirdPartyGrantFamilies.id,
     })
     .from(thirdPartyGrantFamilies)
     .innerJoin(accounts, eq(accounts.id, thirdPartyGrantFamilies.accountId))
@@ -429,6 +447,8 @@ export async function thirdPartyFamilyBinding(
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
         ssoConnectionId: row.ssoConnectionId,
         primaryEmail: row.primaryEmail,
+        ssoOrganizationId: row.ssoOrganizationId,
+        grantId: row.grantId,
       };
 }
 
@@ -445,6 +465,8 @@ export async function thirdPartyBindingByToken(
       ssoConnectionId: thirdPartyGrantFamilies.selectedSsoConnection,
       primaryEmail: accounts.primaryEmail,
       serviceAccountId: thirdPartyGrantFamilies.serviceAccountId,
+      ssoOrganizationId: thirdPartyGrantFamilies.selectedSsoOrganization,
+      grantId: thirdPartyGrantFamilies.id,
     })
     .from(thirdPartyRefreshTokens)
     .innerJoin(
@@ -462,6 +484,8 @@ export async function thirdPartyBindingByToken(
         ssoConnectionId: row.ssoConnectionId,
         primaryEmail: row.primaryEmail,
         serviceAccountId: row.serviceAccountId,
+        ssoOrganizationId: row.ssoOrganizationId,
+        grantId: row.grantId,
       };
 }
 

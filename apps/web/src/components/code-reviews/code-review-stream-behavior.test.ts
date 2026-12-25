@@ -1,6 +1,6 @@
+import { getCodeReviewDisplayBehavior } from '@kilocode/app-shared/code-review';
 import {
   getCodeReviewDetailPollInterval,
-  getCodeReviewDisplayBehavior,
   getCodeReviewTranscriptPollInterval,
 } from './code-review-stream-behavior';
 

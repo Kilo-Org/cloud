@@ -21,11 +21,12 @@ import {
 } from '@/lib/cloud-agent-next/websocket-manager';
 import type { CloudAgentEvent, StreamError } from '@/lib/cloud-agent-next/event-types';
 import { CLOUD_AGENT_NEXT_WS_URL } from '@kilocode/web-shared/lib/constants';
-import { isInFlightReviewStatus, isTerminalReviewStatus } from '@kilocode/app-shared/code-review';
 import {
   getCodeReviewDisplayBehavior,
   getCodeReviewTranscriptPollInterval,
-} from './code-review-stream-behavior';
+  isInFlightReviewStatus,
+  isTerminalReviewStatus,
+} from '@kilocode/app-shared/code-review';
 import { fetchStreamTicket } from './fetch-stream-ticket';
 import {
   createCodeReviewEventBuffer,

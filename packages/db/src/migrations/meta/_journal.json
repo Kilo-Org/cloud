@@ -3995,8 +3995,15 @@
     {
       "idx": 570,
       "version": "7",
-      "when": 1798210400000,
-      "tag": "0570_cloud_usage_segment_interval_received_index",
+      "when": 1798214000000,
+      "tag": "0570_organization_seats_purchases_lookup_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 571,
+      "version": "7",
+      "when": 1798214400000,
+      "tag": "0571_cloud_usage_segment_interval_received_index",
       "breakpoints": true
     }
   ]

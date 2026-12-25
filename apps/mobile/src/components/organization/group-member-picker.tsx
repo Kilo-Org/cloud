@@ -1,11 +1,15 @@
 import { FlashList, type FlashListRef, type ListRenderItemInfo } from '@shopify/flash-list';
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
-import { type ViewStyle } from 'react-native';
+import { View, type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
-import { type OrgGroupMemberPickerState } from '@/components/organization/org-group-form-model';
+import {
+  type OrgGroupMemberOption,
+  type OrgGroupMemberPickerState,
+} from '@/components/organization/org-group-form-model';
 import { selectOrgListErrorView } from '@/components/organization/org-list-error-view';
 import { QueryError } from '@/components/query-error';
+import { Button } from '@/components/ui/button';
 import { ChoiceRow } from '@/components/ui/choice-row';
 import {
   RowGroup,
@@ -15,7 +19,6 @@ import {
 } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
-import { type ActiveOrgMember } from '@/lib/hooks/use-organization-queries';
 
 /** A member row is a 48pt row with a one-line caption; 68pt keeps the caption in view. */
 const MEMBER_ROW_HEIGHT = 68;
@@ -42,11 +45,18 @@ type GroupMemberPickerProps = Readonly<{
   error: unknown;
   isRetrying: boolean;
   onRetry: () => void;
+  /** The committed search query; a new query resets the list scroll. */
+  searchQuery: string;
   /** The members the search leaves visible, in the order the server sent them. */
-  visibleMembers: readonly ActiveOrgMember[];
+  visibleMembers: readonly OrgGroupMemberOption[];
   memberIds: readonly string[];
   allVisibleSelected: boolean;
   busy: boolean;
+  /** Whether the server has another page after the loaded members. */
+  hasMore: boolean;
+  isLoadingMore: boolean;
+  loadMoreFailed: boolean;
+  onLoadMore: () => void;
   onToggleAll: (selected: boolean) => void;
   onToggleMember: (memberId: string, selected: boolean) => void;
 }>;
@@ -83,7 +93,7 @@ const SelectAllVisibleRow = memo(function SelectAllVisibleRow({
 });
 
 type MemberPickerRowProps = Readonly<{
-  member: ActiveOrgMember;
+  member: OrgGroupMemberOption;
   selected: boolean;
   disabled: boolean;
   position: RowGroupPosition;
@@ -123,22 +133,30 @@ export function GroupMemberPicker({
   error,
   isRetrying,
   onRetry,
+  searchQuery,
   visibleMembers,
   memberIds,
   allVisibleSelected,
   busy,
+  hasMore,
+  isLoadingMore,
+  loadMoreFailed,
+  onLoadMore,
   onToggleAll,
   onToggleMember,
 }: GroupMemberPickerProps) {
   const { t } = useTranslation();
-  const listRef = useRef<FlashListRef<ActiveOrgMember>>(null);
+  const listRef = useRef<FlashListRef<OrgGroupMemberOption>>(null);
   const selectedMemberIds = useMemo(() => new Set(memberIds), [memberIds]);
 
-  // A narrowed search draws a shorter list under the current offset, so a deep
-  // scroll would leave the matching members above the 320pt viewport.
+  // A new search draws a new result set under the current offset, so a deep
+  // scroll would leave the matching members above the 320pt viewport. Keying
+  // on the committed query resets even when a cached query happens to share
+  // the old first member id; appending another page keeps the query and the
+  // scroll position.
   useEffect(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [visibleMembers]);
+  }, [searchQuery]);
 
   const listStyle = useMemo(
     () => memberListStyle(visibleMembers.length + 1),
@@ -146,14 +164,14 @@ export function GroupMemberPicker({
   );
 
   const keyExtractor = useCallback(
-    (member: ActiveOrgMember | undefined, index: number) => member?.id ?? String(index),
+    (member: OrgGroupMemberOption | undefined, index: number) => member?.id ?? String(index),
     []
   );
 
   // FlashList can ask for an index past the end of a shorter rows array from a
   // render React discarded; the row is then undefined and renders nothing.
   const renderItem = useCallback(
-    ({ item, index }: ListRenderItemInfo<ActiveOrgMember | undefined>) => {
+    ({ item, index }: ListRenderItemInfo<OrgGroupMemberOption | undefined>) => {
       if (!item) {
         return null;
       }
@@ -193,25 +211,71 @@ export function GroupMemberPicker({
   if (picker.kind === 'empty') {
     return <Text variant="muted">{t('organization.groups.membersEmpty')}</Text>;
   }
+  const loadMoreActionVisible = hasMore || loadMoreFailed;
+  const loadMoreActionLabel = t(loadMoreFailed ? 'common.retry' : 'common.loadMore');
   return (
-    <FlashList<ActiveOrgMember>
-      ref={listRef}
-      nestedScrollEnabled
-      keyboardShouldPersistTaps="handled"
-      style={listStyle}
-      data={visibleMembers}
-      keyExtractor={keyExtractor}
-      maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
-      ListHeaderComponent={
-        <SelectAllVisibleRow
-          label={t('organization.groups.selectAllVisible')}
-          selected={allVisibleSelected}
-          disabled={busy}
-          position={rowGroupPosition({ first: true, last: visibleMembers.length === 0 })}
-          onToggleAll={onToggleAll}
-        />
-      }
-      renderItem={renderItem}
-    />
+    <>
+      <FlashList<OrgGroupMemberOption>
+        ref={listRef}
+        nestedScrollEnabled
+        keyboardShouldPersistTaps="handled"
+        style={listStyle}
+        data={visibleMembers}
+        keyExtractor={keyExtractor}
+        maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
+        ListHeaderComponent={
+          <SelectAllVisibleRow
+            label={t('organization.groups.selectAllVisible')}
+            selected={allVisibleSelected}
+            disabled={busy}
+            position={rowGroupPosition({ first: true, last: visibleMembers.length === 0 })}
+            onToggleAll={onToggleAll}
+          />
+        }
+        renderItem={renderItem}
+      />
+      {/* The caption slot and the action slot stay mounted in every list
+          state, so a failure caption, a retry label or the last page arriving
+          never moves the form actions below the picker. */}
+      <View className="items-center gap-2 py-2">
+        <View className="w-full">
+          <Text
+            variant="caption"
+            className="text-center opacity-0"
+            numberOfLines={1}
+            accessibilityElementsHidden
+            importantForAccessibility="no"
+          >
+            {'\u00A0'}
+          </Text>
+          {loadMoreFailed ? (
+            <Text
+              variant="caption"
+              className="absolute inset-x-0 top-0 text-center"
+              numberOfLines={1}
+            >
+              {t('common.couldNotLoadMore')}
+            </Text>
+          ) : null}
+        </View>
+        <Button
+          variant="outline"
+          size="sm"
+          onPress={onLoadMore}
+          loading={isLoadingMore}
+          disabled={!loadMoreActionVisible}
+          pointerEvents={loadMoreActionVisible ? 'auto' : 'none'}
+          className={loadMoreActionVisible ? undefined : 'opacity-0'}
+          {...(loadMoreActionVisible
+            ? { accessibilityLabel: loadMoreActionLabel }
+            : {
+                accessibilityElementsHidden: true,
+                importantForAccessibility: 'no-hide-descendants' as const,
+              })}
+        >
+          <Text>{loadMoreActionVisible ? loadMoreActionLabel : '\u00A0'}</Text>
+        </Button>
+      </View>
+    </>
   );
 }

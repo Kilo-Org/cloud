@@ -1,6 +1,10 @@
 'use client';
 
-import { type CodeReviewPlatform } from '@kilocode/app-shared/code-review';
+import {
+  CODE_REVIEW_PLATFORMS,
+  codeReviewPlatformLabel,
+  type CodeReviewPlatform,
+} from '@kilocode/app-shared/code-review';
 import { useRef, useState } from 'react';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -33,6 +37,27 @@ export type RepositoryOption = {
   platformAccountLogin?: string;
   githubAppType?: GitHubAppType;
 };
+
+export type RepositoryGroup = {
+  platform?: RepositoryPlatform;
+  heading: string;
+  repositories: RepositoryOption[];
+};
+
+export function groupRepositoriesByPlatform(repositories: RepositoryOption[]): RepositoryGroup[] {
+  const groups: RepositoryGroup[] = CODE_REVIEW_PLATFORMS.map(platform => ({
+    platform,
+    heading: codeReviewPlatformLabel(platform),
+    repositories: repositories.filter(repo => repo.platform === platform),
+  })).filter(group => group.repositories.length > 0);
+
+  const otherRepositories = repositories.filter(repo => !repo.platform);
+  if (otherRepositories.length > 0) {
+    groups.push({ heading: 'Other', repositories: otherRepositories });
+  }
+
+  return groups;
+}
 
 export type RepositoryComboboxProps = {
   label?: string;
@@ -194,16 +219,11 @@ export function RepositoryCombobox({
   };
 
   // Group repositories by platform when groupByPlatform is enabled
-  const githubRepos = repositories.filter(r => r.platform === 'github');
-  const gitlabRepos = repositories.filter(r => r.platform === 'gitlab');
-  const bitbucketRepos = repositories.filter(r => r.platform === 'bitbucket');
-  const otherRepos = repositories.filter(r => !r.platform);
-
   const renderGroupedList = () => (
     <>
-      {githubRepos.length > 0 && (
-        <CommandGroup heading="GitHub">
-          {githubRepos.map(repo => (
+      {groupRepositoriesByPlatform(repositories).map(group => (
+        <CommandGroup key={group.platform ?? 'other'} heading={group.heading}>
+          {group.repositories.map(repo => (
             <RepositoryItem
               key={repo.id}
               repo={repo}
@@ -213,46 +233,7 @@ export function RepositoryCombobox({
             />
           ))}
         </CommandGroup>
-      )}
-      {gitlabRepos.length > 0 && (
-        <CommandGroup heading="GitLab">
-          {gitlabRepos.map(repo => (
-            <RepositoryItem
-              key={repo.id}
-              repo={repo}
-              value={value}
-              onSelect={handleSelect}
-              showPlatformIcon={false}
-            />
-          ))}
-        </CommandGroup>
-      )}
-      {bitbucketRepos.length > 0 && (
-        <CommandGroup heading="Bitbucket">
-          {bitbucketRepos.map(repo => (
-            <RepositoryItem
-              key={repo.id}
-              repo={repo}
-              value={value}
-              onSelect={handleSelect}
-              showPlatformIcon={false}
-            />
-          ))}
-        </CommandGroup>
-      )}
-      {otherRepos.length > 0 && (
-        <CommandGroup heading="Other">
-          {otherRepos.map(repo => (
-            <RepositoryItem
-              key={repo.id}
-              repo={repo}
-              value={value}
-              onSelect={handleSelect}
-              showPlatformIcon={false}
-            />
-          ))}
-        </CommandGroup>
-      )}
+      ))}
     </>
   );
 

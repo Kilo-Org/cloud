@@ -314,6 +314,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'organizations.bitbucket.getStatus',
       'organizations.groups.get',
       'organizations.groups.list',
+      'organizations.groups.searchMembers',
       'organizations.guardrails.get',
       'organizations.list',
       'organizations.members.listPublic',

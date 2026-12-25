@@ -1,18 +1,48 @@
-import { isTerminalReviewStatus } from '@kilocode/app-shared/code-review';
+import {
+  getCodeReviewDisplayBehavior,
+  isTerminalReviewStatus,
+} from '@kilocode/app-shared/code-review';
 import {
   type GetSessionMessagesResult,
   type SpectatorRow,
   spectatorRowsFromEntries,
 } from '@/components/code-reviewer/review-spectator-rows';
 
+export { getCodeReviewDisplayBehavior } from '@kilocode/app-shared/code-review';
+
 type SessionMessageEntry = Extract<GetSessionMessagesResult, { success: true }>['entries'][number];
+
+export type ReviewSpectatorStreamInfo = {
+  agentVersion: string;
+  status: string;
+  organizationId?: string;
+  cloudAgentSessionId: string | null;
+};
 
 type SessionMessagesWithCursor = Extract<GetSessionMessagesResult, { success: true }> & {
   entries: SessionMessageEntry[];
   nextCursor?: string;
   incremental?: boolean;
   fromIndex?: number;
+  streamInfo?: ReviewSpectatorStreamInfo;
 };
+
+type SessionMessagesStreamInfoCarrier = {
+  streamInfo?: ReviewSpectatorStreamInfo;
+};
+
+function readStreamInfo(
+  data: GetSessionMessagesResult | undefined
+): ReviewSpectatorStreamInfo | undefined {
+  return data === undefined ? undefined : (data as SessionMessagesStreamInfoCarrier).streamInfo;
+}
+
+/** Extract the latest stream metadata from a transcript success or failure. */
+export function readSessionMessagesStreamInfo(
+  data: GetSessionMessagesResult | undefined
+): ReviewSpectatorStreamInfo | undefined {
+  return readStreamInfo(data);
+}
 
 function clampFromIndex(fromIndex: number | undefined, length: number): number {
   if (fromIndex === undefined || !Number.isFinite(fromIndex)) {
@@ -53,12 +83,20 @@ export function mergeSessionMessages(
   previous: GetSessionMessagesResult | undefined,
   response: GetSessionMessagesResult
 ): GetSessionMessagesResult {
+  const streamInfo = readStreamInfo(response) ?? readStreamInfo(previous);
+  const preserveStreamInfo = (result: GetSessionMessagesResult): GetSessionMessagesResult => {
+    if (streamInfo === undefined || readStreamInfo(result) === streamInfo) {
+      return result;
+    }
+    const carrier: SessionMessagesStreamInfoCarrier = { streamInfo };
+    return { ...result, ...carrier };
+  };
   if (!response.success) {
-    return response;
+    return preserveStreamInfo(response);
   }
   const next = response as SessionMessagesWithCursor;
   if (previous === undefined || !previous.success) {
-    return response;
+    return preserveStreamInfo(response);
   }
   const cached = previous as SessionMessagesWithCursor;
   if (next.incremental === true) {
@@ -66,24 +104,24 @@ export function mergeSessionMessages(
     const fromIndex = clampFromIndex(next.fromIndex, cachedLength);
     if (next.entries.length === 0) {
       if (next.fromIndex === cachedLength && next.nextCursor === cached.nextCursor) {
-        return previous;
+        return preserveStreamInfo(previous);
       }
       if (cachedLength > 0) {
         const retained: SessionMessagesWithCursor = { ...next, entries: cached.entries };
-        return retained;
+        return preserveStreamInfo(retained);
       }
-      return response;
+      return preserveStreamInfo(response);
     }
     const merged: SessionMessagesWithCursor = {
       ...next,
       entries: [...cached.entries.slice(0, fromIndex), ...next.entries],
     };
-    return merged;
+    return preserveStreamInfo(merged);
   }
   if (next.entries.length === 0 && cached.entries.length > 0) {
-    return previous;
+    return preserveStreamInfo(previous);
   }
-  return response;
+  return preserveStreamInfo(response);
 }
 
 /**
@@ -118,42 +156,6 @@ export function mergeSpectatorRows(
   return spectatorRowsFromEntries(next.entries);
 }
 
-type CodeReviewStreamSnapshot = {
-  agentVersion: string;
-  status: string;
-  organizationId?: string;
-};
-
-type CodeReviewDisplayBehavior = {
-  isHistorical: boolean;
-  isTerminal: boolean;
-  shouldLoadMessages: boolean;
-  shouldPollMessages: boolean;
-  shouldPollStatus: boolean;
-};
-
-/**
- * Same gates as apps/web `getCodeReviewDisplayBehavior`. Org reviews run as
- * bot-owned sessions, so a stream ticket is creator-only (web #5781). In-flight
- * org transcripts must poll `getSessionMessages` instead of opening a socket.
- */
-export function getCodeReviewDisplayBehavior(
-  snapshot: CodeReviewStreamSnapshot
-): CodeReviewDisplayBehavior {
-  const isHistorical = snapshot.agentVersion !== 'v2';
-  const isTerminal = isTerminalReviewStatus(snapshot.status);
-  const shouldPollStatus = !isHistorical && !isTerminal;
-  const shouldPollMessages = shouldPollStatus && Boolean(snapshot.organizationId);
-
-  return {
-    isHistorical,
-    isTerminal,
-    shouldLoadMessages: isHistorical || isTerminal || shouldPollMessages,
-    shouldPollMessages,
-    shouldPollStatus,
-  };
-}
-
 /** Keep the last non-empty poll so an empty ingest snapshot cannot blank the log. */
 export function retainPolledSpectatorRows<T>(
   latest: readonly T[],
@@ -166,15 +168,8 @@ export function retainPolledSpectatorRows<T>(
   return latest;
 }
 
-type StreamInfo = {
-  agentVersion: string;
-  status: string;
-  organizationId?: string;
-  cloudAgentSessionId: string | null;
-};
-
 export function reviewSpectatorStreamInfoInterval(
-  data: ({ success?: boolean } & Partial<StreamInfo>) | undefined
+  data: ({ success?: boolean } & Partial<ReviewSpectatorStreamInfo>) | undefined
 ): number | false {
   if (!data?.success || data.agentVersion === undefined || data.status === undefined) {
     return 2000;
@@ -196,7 +191,7 @@ type ReviewSpectatorMode = {
 };
 
 export function resolveReviewSpectatorMode(
-  info: StreamInfo | null,
+  info: ReviewSpectatorStreamInfo | null,
   parentStatus: string,
   liveRowCount: number
 ): ReviewSpectatorMode {
@@ -214,13 +209,14 @@ export function resolveReviewSpectatorMode(
     status: parentIsTerminal ? parentStatus : info.status,
     organizationId: info.organizationId,
   });
+  const cloudAgentSessionId = info.cloudAgentSessionId ?? null;
   return {
     isTerminal: displayBehavior.isTerminal,
     shouldPollMessages: displayBehavior.shouldPollMessages,
     shouldLoadHistory: displayBehavior.shouldLoadMessages && liveRowCount === 0,
     liveCloudId:
-      displayBehavior.shouldLoadMessages || info.cloudAgentSessionId === null
+      displayBehavior.shouldLoadMessages || cloudAgentSessionId === null
         ? null
-        : info.cloudAgentSessionId,
+        : cloudAgentSessionId,
   };
 }

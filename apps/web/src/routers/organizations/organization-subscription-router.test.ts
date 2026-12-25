@@ -1072,6 +1072,77 @@ describe('seat count updates', () => {
   });
 });
 
+describe('resubscribe defaults of an organization', () => {
+  it('ignores non-ended seat purchases from another organization sharing the Stripe subscription', async () => {
+    const resubscribeOrgId = randomUUID();
+    const otherOrgId = randomUUID();
+    const sharedSubscriptionId = `sub_resubscribe_${randomUUID()}`;
+    const now = Date.now();
+
+    await db.insert(organizations).values([
+      {
+        id: resubscribeOrgId,
+        name: 'Resubscribe defaults organization',
+        created_by_kilo_user_id: user.id,
+      },
+      {
+        id: otherOrgId,
+        name: 'Other resubscribe defaults organization',
+        created_by_kilo_user_id: user.id,
+      },
+    ]);
+    await db.insert(organization_memberships).values({
+      organization_id: resubscribeOrgId,
+      kilo_user_id: user.id,
+      role: 'owner',
+    });
+    await db.insert(organization_seats_purchases).values([
+      {
+        organization_id: resubscribeOrgId,
+        subscription_stripe_id: sharedSubscriptionId,
+        subscription_status: 'ended',
+        seat_count: 0,
+        amount_usd: 0,
+        billing_cycle: 'yearly',
+        starts_at: new Date(now - 90 * 86_400_000).toISOString(),
+        expires_at: new Date(now - 86_400_000).toISOString(),
+      },
+      {
+        organization_id: resubscribeOrgId,
+        subscription_stripe_id: sharedSubscriptionId,
+        subscription_status: 'active',
+        seat_count: 5,
+        amount_usd: 90,
+        billing_cycle: 'monthly',
+        created_at: new Date(now - 60 * 86_400_000).toISOString(),
+        starts_at: new Date(now - 60 * 86_400_000).toISOString(),
+        expires_at: new Date(now + 30 * 86_400_000).toISOString(),
+      },
+      {
+        organization_id: otherOrgId,
+        subscription_stripe_id: sharedSubscriptionId,
+        subscription_status: 'active',
+        seat_count: 50,
+        amount_usd: 900,
+        billing_cycle: 'yearly',
+        created_at: new Date(now - 1000).toISOString(),
+        starts_at: new Date(now - 1000).toISOString(),
+        expires_at: new Date(now + 365 * 86_400_000).toISOString(),
+      },
+    ]);
+    jest.mocked(retrieveSubscription).mockReset();
+    jest.mocked(retrieveSubscription).mockRejectedValueOnce(new Error('Stripe unavailable'));
+    const caller = organizationsSubscriptionRouter.createCaller({
+      user,
+      headersList: new Headers(),
+    });
+
+    await expect(
+      caller.getResubscribeDefaults({ organizationId: resubscribeOrgId })
+    ).resolves.toEqual({ defaultSeatCount: 5, billingCycle: 'monthly' });
+  });
+});
+
 describe('billing history of an organization', () => {
   it('reads an empty history without creating a Stripe customer', async () => {
     await db.insert(organization_seats_purchases).values({

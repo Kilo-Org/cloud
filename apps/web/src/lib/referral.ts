@@ -56,6 +56,17 @@ export async function getReferralCodeUsages(kiloUserId: string) {
 const redeemingReferralPromoCode = referralRedeemingBonus.credit_category;
 const referringReferralPromoCode = referralReferringBonus.credit_category;
 
+export function formatReferralRedeemingBonusDescription(code: string): string {
+  return `Referral bonus for redeeming code ${code}`;
+}
+
+export function formatReferralReferringBonusDescription(
+  redeemingKiloUserId: string,
+  code: string
+): string {
+  return `Referral bonus for referring user ${redeemingKiloUserId} with code ${code}`;
+}
+
 export async function processReferralTopUp(redeemingKiloUserId: string) {
   const [impactGovernedReferralConversion] = await db
     .select({ id: impact_referral_conversions.id })
@@ -142,7 +153,7 @@ export async function processReferralTopUp(redeemingKiloUserId: string) {
     { user: redeemingUser, organization: null },
     {
       ...redeemingPromo,
-      description: `Referral bonus for redeeming code ${code}`,
+      description: formatReferralRedeemingBonusDescription(code),
       counts_as_selfservice: false,
     },
     redeemingPromo
@@ -152,7 +163,7 @@ export async function processReferralTopUp(redeemingKiloUserId: string) {
     { user: referringUser, organization: null },
     {
       ...referringPromo,
-      description: `Referral bonus for referring user ${redeemingKiloUserId} with code ${code}`,
+      description: formatReferralReferringBonusDescription(redeemingKiloUserId, code),
       counts_as_selfservice: false,
     },
     referringPromo

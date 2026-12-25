@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteMcpError } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
-import { DISCOVERY_COOLDOWN_MS } from './remote-mcp-cache';
+import { DISCOVERY_COOLDOWN_MS, isCoolingDown } from './remote-mcp-cache';
 import { place, server, stateOf, tool } from './remote-mcp.test-helpers';
 import {
   discovery,
@@ -142,6 +142,48 @@ describe('the discovery cooldown', () => {
     now = 1000 + DISCOVERY_COOLDOWN_MS;
     await ensureRemoteMcp(place);
     expect(world.calls).toHaveLength(3);
+  });
+
+  it('never lets a superseded same-config call failure overwrite a successful Retry', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    let now = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+
+    await ensureRemoteMcp(place);
+    const first = world.calls[0]?.deps;
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'ready', toolCount: 1, retryable: false }),
+    ]);
+
+    /* One call from the first attempt fails and marks the row failed. */
+    first?.onCallFailure?.(
+      new RemoteMcpError({ serverId: 'alpha', kind: 'unreachable', cause: 'gone' })
+    );
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'failed', toolCount: 0, retryable: true }),
+    ]);
+
+    /* A Retry for the same config succeeds and clears the cooldown. */
+    now = 20_000;
+    await ensureRemoteMcp(place, { retry: true });
+    expect(world.calls).toHaveLength(2);
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'ready', toolCount: 1, retryable: false }),
+    ]);
+
+    /* Another call from the superseded attempt fails late: the fresh ready
+       state and the cleared cooldown stand. */
+    first?.onCallFailure?.(
+      new RemoteMcpError({ serverId: 'alpha', kind: 'unreachable', cause: 'gone' })
+    );
+
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'ready', toolCount: 1, retryable: false }),
+    ]);
+    expect(isCoolingDown('alpha', now)).toBe(false);
+    await ensureRemoteMcp(place);
+    expect(world.calls).toHaveLength(2);
   });
 
   it('reconnects automatically once connectivity returns after an offline ask', async () => {

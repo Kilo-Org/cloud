@@ -18,6 +18,7 @@ import { forgetCallResults, rememberCallResult } from './remote-mcp-call-results
 import {
   armCooldown,
   attempts,
+  beginAttempt,
   clearCooldown,
   configOf,
   type DiscoveryAttempt,
@@ -393,7 +394,7 @@ async function ensurePass(
     const attempt = { generation: started, config: configOf(server) };
     discovered.delete(server.id);
     clearCooldown(server.id);
-    attempts.set(server.id, attempt);
+    beginAttempt(server.id, attempt);
     return { server, attempt };
   });
   publish();

@@ -11,7 +11,11 @@ export type DiscoveryAttempt = { readonly generation: number; readonly config: s
 /** The config each server's answer and attempt were made for, keyed by id. */
 export const observedConfigs = new Map<string, string>();
 
-/** The monotonic revision of each server, bumped every time its config becomes stale. */
+/**
+ * The monotonic revision of each server, bumped whenever its config moves on or
+ * a new discovery attempt supersedes earlier ones, so deps from earlier
+ * attempts stay fenced.
+ */
 const revisions = new Map<string, number>();
 
 /** How long a failed or empty discovery is reused before the server is asked again. */
@@ -77,6 +81,17 @@ function bumpRevision(id: string): void {
 
 /** The discoveries running now, which is what `connecting` means for a server. */
 export const attempts = new Map<string, DiscoveryAttempt>();
+
+/**
+ * Records a server's running discovery as the current attempt, moving its
+ * revision on: deps made for an earlier attempt — even one for the same config
+ * whose calls outlive it — can then neither publish nor arm a cooldown over
+ * what this attempt answers.
+ */
+export function beginAttempt(id: string, attempt: DiscoveryAttempt): void {
+  bumpRevision(id);
+  attempts.set(id, attempt);
+}
 
 /**
  * What one server's answer is valid for: its endpoint, its auth type and whether

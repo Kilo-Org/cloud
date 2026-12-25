@@ -80,6 +80,11 @@ export function DeletionQueueContent() {
   const tab = parseDeletionQueueTab(searchParams.get('tab'));
   const searchEmail = searchParams.get('email')?.trim() || undefined;
   const [searchDraft, setSearchDraft] = useState(searchEmail ?? '');
+  const [prevSearchEmail, setPrevSearchEmail] = useState(searchEmail);
+  if (searchEmail !== prevSearchEmail) {
+    setPrevSearchEmail(searchEmail);
+    setSearchDraft(searchEmail ?? '');
+  }
   const [addOpen, setAddOpen] = useState(false);
   const [bulkRetryOpen, setBulkRetryOpen] = useState(false);
   const [credentialOpen, setCredentialOpen] = useState(false);
@@ -119,6 +124,12 @@ export function DeletionQueueContent() {
     },
     [pathname, router, searchEmail, searchParams, tab]
   );
+
+  const applySearchEmail = useCallback(() => {
+    const nextEmail = searchDraft.trim() || undefined;
+    if (nextEmail === searchEmail) return;
+    setParams({ email: nextEmail ?? null });
+  }, [searchDraft, searchEmail, setParams]);
 
   const rows = listQuery.data?.rows ?? [];
   const asOf = listQuery.data?.asOf;
@@ -185,7 +196,7 @@ export function DeletionQueueContent() {
           className="flex items-center gap-1"
           onSubmit={event => {
             event.preventDefault();
-            setParams({ email: searchDraft.trim() || null });
+            applySearchEmail();
           }}
         >
           <Label htmlFor="deletion-queue-search" className="sr-only">
@@ -197,7 +208,7 @@ export function DeletionQueueContent() {
               id="deletion-queue-search"
               value={searchDraft}
               onChange={event => setSearchDraft(event.target.value)}
-              onBlur={() => setParams({ email: searchDraft.trim() || null })}
+              onBlur={applySearchEmail}
               placeholder="Filter email"
               className="h-8 w-44 pl-7 font-mono text-xs"
               maxLength={320}

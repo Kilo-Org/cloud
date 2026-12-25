@@ -1,10 +1,10 @@
+import { FlashList } from '@shopify/flash-list';
 import { useRouter } from 'expo-router';
-import { type ReactNode, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
 
-import { DetailScreenScrollView } from '@/components/detail-screen';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
 import { HostListRow } from '@/components/ssh/host-list-row';
@@ -29,8 +29,13 @@ import {
 } from '@/lib/ssh/routes';
 import { openSession } from '@/lib/ssh/session/manager';
 import { useSshHostMutations, useSshHosts } from '@/lib/ssh/use-ssh';
+import { useDetailScreenBottomPadding, useSideInsetStyle } from '@/lib/screen-insets';
 
 const SKELETON_ROWS = [0, 1, 2];
+
+function keyExtractor(host: SshHost): string {
+  return host.id;
+}
 
 /** The stored hosts, and the way to add, edit, delete or trust one. */
 export function SshHostsScreen() {
@@ -40,6 +45,8 @@ export function SshHostsScreen() {
   const hosts = useSshHosts();
   const activeSessions = useActiveSessions();
   const { remove } = useSshHostMutations();
+  const bottomClearance = useDetailScreenBottomPadding();
+  const sideInsetStyle = useSideInsetStyle();
   const [menuHost, setMenuHost] = useState<SshHost | null>(null);
 
   // A menu row's action runs once the sheet is gone: an edit pushes a route and
@@ -119,6 +126,29 @@ export function SshHostsScreen() {
     return null;
   }
 
+  const openHostSession = useCallback(
+    (host: SshHost) => {
+      router.push(sshSessionPath(openSession(host)));
+    },
+    [router]
+  );
+  const openHostMenu = useCallback((host: SshHost) => {
+    setMenuHost(host);
+  }, []);
+  const renderHostItem = useCallback(
+    ({ item }: { item: SshHost }) => (
+      <View className="px-4 pb-2">
+        <HostListRow
+          host={item}
+          jumpHost={item.jumpHostId === null ? null : (hostsById.get(item.jumpHostId) ?? null)}
+          onPress={openHostSession}
+          onLongPress={openHostMenu}
+        />
+      </View>
+    ),
+    [hostsById, openHostSession, openHostMenu]
+  );
+
   const showAdd = (hosts.data?.length ?? 0) > 0 || sandboxes.length > 0;
   let body: ReactNode = null;
   if (hosts.isPending) {
@@ -166,69 +196,62 @@ export function SshHostsScreen() {
     );
   } else {
     body = (
-      <DetailScreenScrollView
-        className="flex-1"
-        contentContainerClassName="gap-2 px-4 pt-4"
-        showsVerticalScrollIndicator={false}
-      >
-        {sandboxes.length > 0 ? (
-          <View className="gap-2 pb-2">
-            <Eyebrow>{t('ssh.sandboxes.title')}</Eyebrow>
-            {sandboxes.map(({ session, cloudAgentSessionId }) => {
-              const title = session.title.length > 0 ? session.title : session.id;
-              return (
-                <SandboxListRow
-                  key={session.id}
-                  session={session}
-                  accessibilityLabel={t('ssh.sandboxes.open', { title })}
-                  onPress={() => {
-                    router.push(
-                      sshSandboxPath({
-                        cloudAgentSessionId,
-                        title,
-                        ...(session.organizationId == null
-                          ? {}
-                          : { organizationId: session.organizationId }),
-                      })
-                    );
-                  }}
-                />
-              );
-            })}
-          </View>
-        ) : null}
-        {hosts.data.length === 0 ? (
-          <EmptyState
-            placement="top"
-            icon={Server}
-            title={t('ssh.hosts.emptyTitle')}
-            description={t('ssh.hosts.emptyDescription')}
-            action={
-              <StateAction
-                label={t('ssh.hosts.addHost')}
-                icon={Plus}
-                onPress={() => {
-                  router.push(SSH_HOST_NEW_ROUTE);
-                }}
+      // FlashList cannot take className, so the side insets wrap the list and
+      // the gutter and bottom clearance live in its content style.
+      <View className="flex-1" style={sideInsetStyle}>
+        <FlashList
+          data={hosts.data}
+          keyExtractor={keyExtractor}
+          renderItem={renderHostItem}
+          contentContainerStyle={{ paddingBottom: bottomClearance }}
+          showsVerticalScrollIndicator={false}
+          ListHeaderComponent={
+            <View className={sandboxes.length > 0 ? 'gap-2 px-4 pt-4 pb-4' : 'pt-4'}>
+              {sandboxes.length > 0 ? <Eyebrow>{t('ssh.sandboxes.title')}</Eyebrow> : null}
+              {sandboxes.map(({ session, cloudAgentSessionId }) => {
+                const title = session.title.length > 0 ? session.title : session.id;
+                return (
+                  <SandboxListRow
+                    key={session.id}
+                    session={session}
+                    accessibilityLabel={t('ssh.sandboxes.open', { title })}
+                    onPress={() => {
+                      router.push(
+                        sshSandboxPath({
+                          cloudAgentSessionId,
+                          title,
+                          ...(session.organizationId == null
+                            ? {}
+                            : { organizationId: session.organizationId }),
+                        })
+                      );
+                    }}
+                  />
+                );
+              })}
+            </View>
+          }
+          ListEmptyComponent={
+            <View className="px-4">
+              <EmptyState
+                placement="top"
+                icon={Server}
+                title={t('ssh.hosts.emptyTitle')}
+                description={t('ssh.hosts.emptyDescription')}
+                action={
+                  <StateAction
+                    label={t('ssh.hosts.addHost')}
+                    icon={Plus}
+                    onPress={() => {
+                      router.push(SSH_HOST_NEW_ROUTE);
+                    }}
+                  />
+                }
               />
-            }
-          />
-        ) : (
-          hosts.data.map(host => (
-            <HostListRow
-              key={host.id}
-              host={host}
-              jumpHost={host.jumpHostId === null ? null : (hostsById.get(host.jumpHostId) ?? null)}
-              onPress={() => {
-                router.push(sshSessionPath(openSession(host)));
-              }}
-              onLongPress={() => {
-                setMenuHost(host);
-              }}
-            />
-          ))
-        )}
-      </DetailScreenScrollView>
+            </View>
+          }
+        />
+      </View>
     );
   }
 

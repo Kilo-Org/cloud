@@ -3224,25 +3224,61 @@ describe('SessionIngestDO integration', () => {
       const raceSessionId = 'ses_sdk_page_cinfo_race_0000001';
       const raceStub = getStub(kiloUserId, raceSessionId);
       const raceInfo = messageFor(raceSessionId, 'msg_cinfo_race', 100);
-      const raceMissingKey = `items/${raceSessionId}/missing-old-message`;
-      const raceCurrentKey = `items/${raceSessionId}/missing-new-message`;
+      const racePrefetchKey = `items/${raceSessionId}/missing-prefetch-message`;
+      const raceFirstKey = `items/${raceSessionId}/missing-first-message`;
+      const raceSecondKey = `items/${raceSessionId}/missing-second-message`;
       await raceStub.ingest(
         [{ type: 'message' as const, data: raceInfo }],
         kiloUserId,
         raceSessionId,
         1,
         1000,
-        { [`message/${raceInfo.id}`]: raceMissingKey }
+        { [`message/${raceInfo.id}`]: racePrefetchKey }
       );
-      const race = await readWithHeadHook(raceStub, 1, (state, key) => {
-        if (key !== raceMissingKey) throw new Error('Expected the stale R2 reference head');
-        state.storage.sql.exec(
-          'UPDATE ingest_items SET item_data_r2_key = ? WHERE item_id = ?',
-          raceCurrentKey,
-          `message/${raceInfo.id}`
-        );
+      const race = await runInDurableObject(raceStub, async (instance, state) => {
+        const originalEnv: unknown = Reflect.get(instance, 'env');
+        if (typeof originalEnv !== 'object' || originalEnv === null) {
+          throw new Error('Expected Durable Object env binding');
+        }
+        const bucket = env.SESSION_INGEST_R2;
+        const headKeys: string[] = [];
+        Object.defineProperty(instance, 'env', {
+          value: {
+            ...originalEnv,
+            SESSION_INGEST_R2: {
+              head: async (key: string) => {
+                headKeys.push(key);
+                if (key === racePrefetchKey) {
+                  state.storage.sql.exec(
+                    'UPDATE ingest_items SET item_data_r2_key = ? WHERE item_id = ?',
+                    raceFirstKey,
+                    `message/${raceInfo.id}`
+                  );
+                } else if (key === raceFirstKey) {
+                  state.storage.sql.exec(
+                    'UPDATE ingest_items SET item_data_r2_key = ? WHERE item_id = ?',
+                    raceSecondKey,
+                    `message/${raceInfo.id}`
+                  );
+                }
+                return bucket.head(key);
+              },
+              get: (key: string) => bucket.get(key),
+            },
+          },
+          configurable: true,
+        });
+        try {
+          const result = await instance.readKiloSdkMessages({ limit: 1 });
+          return { result, headKeys };
+        } finally {
+          Object.defineProperty(instance, 'env', {
+            value: originalEnv,
+            configurable: true,
+          });
+        }
       });
-      expect(race.hooked).toBe(true);
+      expect(race.headKeys).toEqual([racePrefetchKey, raceFirstKey, raceSecondKey]);
       expect(race.result).toEqual({
         kind: 'retryable_failure',
         phase: 'message_scan',

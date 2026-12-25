@@ -23,10 +23,7 @@ type SecurityRefreshState = {
   deps?: SecurityRefreshDeps;
 };
 
-type RefreshExclusions = {
-  personal: boolean;
-  organizations: ReadonlySet<string>;
-};
+type RefreshExclusions = { personal: boolean; organizations: ReadonlySet<string> };
 
 const refreshStates = new WeakMap<QueryClient, SecurityRefreshState>();
 
@@ -99,6 +96,7 @@ function personalMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonly unkno
     agent.getDashboardStats.queryKey(),
     agent.getLastSyncTime.queryKey(),
     agent.getRepositories.queryKey(),
+    agent.getRepositoryCount.queryKey(),
     agent.getPermissionStatus.queryKey(),
     agent.getConfig.queryKey(),
     agent.getCommandStatuses.queryKey(),
@@ -121,6 +119,7 @@ function organizationMetadataKeys(
     agent.getDashboardStats.queryKey(ownerInput),
     agent.getLastSyncTime.queryKey(ownerInput),
     agent.getRepositories.queryKey(ownerInput),
+    agent.getRepositoryCount.queryKey(ownerInput),
     agent.getPermissionStatus.queryKey(ownerInput),
     agent.getConfig.queryKey(ownerInput),
     agent.getCommandStatuses.queryKey(ownerInput),
@@ -140,6 +139,7 @@ function organizationPrefixMetadataKeys(trpc: ReturnType<typeof useTRPC>): (read
     agent.getDashboardStats.queryKey(),
     agent.getLastSyncTime.queryKey(),
     agent.getRepositories.queryKey(),
+    agent.getRepositoryCount.queryKey(),
     agent.getPermissionStatus.queryKey(),
     agent.getConfig.queryKey(),
     agent.getCommandStatuses.queryKey(),

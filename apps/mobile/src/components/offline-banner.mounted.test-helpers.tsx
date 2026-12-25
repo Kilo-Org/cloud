@@ -80,6 +80,7 @@ export function settingsResponse(procedure: string): unknown {
   const data: Record<string, unknown> = {
     getConfig: settingsData,
     getRepositories: [{ id: 1, full_name: 'kilo/repo' }],
+    getRepositoryCount: { count: 1, isSynced: true },
     list: [{ organizationId: 'org_123', role: 'owner' }],
   };
   return { result: { data: data[procedure] } };

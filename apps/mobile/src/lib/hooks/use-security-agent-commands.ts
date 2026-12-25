@@ -114,6 +114,7 @@ export function invalidateSecurityQueryScopes(
       ['dashboardStats', () => agent.getDashboardStats.queryKey()],
       ['lastSyncTime', () => agent.getLastSyncTime.queryKey()],
       ['repositories', () => agent.getRepositories.queryKey()],
+      ['repositories', () => agent.getRepositoryCount.queryKey()],
       ['permissionStatus', () => agent.getPermissionStatus.queryKey()],
     ]);
     return;
@@ -132,6 +133,7 @@ export function invalidateSecurityQueryScopes(
     ['dashboardStats', () => agent.getDashboardStats.queryKey(ownerInput)],
     ['lastSyncTime', () => agent.getLastSyncTime.queryKey(ownerInput)],
     ['repositories', () => agent.getRepositories.queryKey(ownerInput)],
+    ['repositories', () => agent.getRepositoryCount.queryKey(ownerInput)],
     ['permissionStatus', () => agent.getPermissionStatus.queryKey(ownerInput)],
   ]);
 }

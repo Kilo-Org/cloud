@@ -219,7 +219,10 @@ beforeEach(() => {
     const data: Record<string, unknown> = {
       getPermissionStatus: permissionData,
       getConfig: configData,
-      getRepositories: repositoriesData,
+      getRepositoryCount: {
+        count: repositoriesData.length,
+        isSynced: true,
+      },
       list: roles,
     };
     return Response.json({ result: { data: data[procedureFor(input)] } });
@@ -315,7 +318,7 @@ describe('ScopeEntryScreen names the scope it acts on', () => {
   });
 
   it('names the organization on the no-access view', async () => {
-    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositories']);
+    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositoryCount']);
     const root = await mount('org_123');
     const denied = host(root, 'ScopeAccessDeniedScreen')[0];
     expect(denied?.props.title).toBe('Security Agent');
@@ -436,7 +439,7 @@ describe('ScopeEntryScreen organization access', () => {
     // The organization still appears in the cached membership list — the state
     // the old build rendered as the personal first-run setup.
     permissionData = { hasIntegration: false, hasPermissions: false, reauthorizeUrl: null };
-    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositories']);
+    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositoryCount']);
     const root = await mount('org_123');
     expect(host(root, 'ScopeAccessDeniedScreen')).toHaveLength(1);
     expect(host(root, 'ScopeAccessDeniedScreen')[0]?.props.kind).toBe('denied');
@@ -473,7 +476,7 @@ describe('ScopeEntryScreen organization access', () => {
   it('shows the organization landing again when Retry finds access restored', async () => {
     permissionData = { hasIntegration: true, hasPermissions: true, reauthorizeUrl: null };
     configData.isEnabled = true;
-    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositories']);
+    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositoryCount']);
     const root = await mount('org_123');
     expect(host(root, 'ScopeAccessDeniedScreen')).toHaveLength(1);
 
@@ -502,7 +505,7 @@ describe('ScopeEntryScreen organization access', () => {
   });
 
   it('keeps the load-error screen for the personal scope when its procedures fail', async () => {
-    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositories']);
+    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositoryCount']);
     const root = await mount('personal');
     expect(host(root, 'ScopeAccessDeniedScreen')).toHaveLength(0);
     expect(host(root, 'PlatformErrorScreen')).toHaveLength(1);
@@ -510,7 +513,7 @@ describe('ScopeEntryScreen organization access', () => {
 
   it('treats a session-level unauthorized response as a load failure, not as lost access', async () => {
     sessionAuthRequired = true;
-    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositories']);
+    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositoryCount']);
     const root = await mount('org_123');
     expect(host(root, 'ScopeAccessDeniedScreen')).toHaveLength(0);
     expect(host(root, 'PlatformErrorScreen')).toHaveLength(1);

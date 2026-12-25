@@ -496,6 +496,101 @@ describe('getRepositories', () => {
   });
 });
 
+describe('getRepositoryCount', () => {
+  it('reads the stored snapshot without syncing or probing Dependabot availability', async () => {
+    mockFetchGitHubRepositories.mockResolvedValue([{ id: 2, full_name: 'kilo/fetched' }]);
+    mockUpdateRepositoriesForIntegration.mockResolvedValue();
+
+    const handlers = createHandlersWithIntegrationFields({
+      id: 'integration-123',
+      integration_status: 'active',
+      platform_installation_id: 'installation-123',
+      repositories: [{ id: 1, full_name: 'kilo/repo', name: 'repo', private: true }],
+      repositories_synced_at: null,
+    });
+
+    await expect(handlers.getRepositoryCount({ ctx: context, input: {} })).resolves.toEqual({
+      count: 1,
+      isSynced: true,
+    });
+    expect(mockFetchGitHubRepositories).not.toHaveBeenCalled();
+    expect(mockUpdateRepositoriesForIntegration).not.toHaveBeenCalled();
+    expect(mockCheckDependabotAlertsAvailability).not.toHaveBeenCalled();
+  });
+
+  it('treats a never-synchronized snapshot as unsettled', async () => {
+    const handlers = createHandlersWithIntegrationFields({
+      id: 'integration-123',
+      integration_status: 'active',
+      platform_installation_id: 'installation-123',
+      repositories: null,
+      repositories_synced_at: null,
+    });
+
+    await expect(handlers.getRepositoryCount({ ctx: context, input: {} })).resolves.toEqual({
+      count: 0,
+      isSynced: false,
+    });
+    expect(mockFetchGitHubRepositories).not.toHaveBeenCalled();
+    expect(mockUpdateRepositoriesForIntegration).not.toHaveBeenCalled();
+    expect(mockCheckDependabotAlertsAvailability).not.toHaveBeenCalled();
+  });
+
+  it('counts only readable entries and reports unreadable ones as unsettled until synced', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const handlers = createHandlersWithIntegrationFields({
+        id: 'integration-123',
+        integration_status: 'active',
+        platform_installation_id: 'installation-123',
+        repositories: [
+          { id: 1, full_name: 'kilo/repo', name: 'repo', private: true },
+          { id: 'not-a-number', full_name: 'kilo/bad', name: 'bad', private: true },
+        ],
+        repositories_synced_at: null,
+      });
+
+      await expect(handlers.getRepositoryCount({ ctx: context, input: {} })).resolves.toEqual({
+        count: 1,
+        isSynced: false,
+      });
+      expect(mockFetchGitHubRepositories).not.toHaveBeenCalled();
+      expect(mockUpdateRepositoriesForIntegration).not.toHaveBeenCalled();
+      expect(mockCheckDependabotAlertsAvailability).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('returns an empty settled count when the integration is missing or inactive', async () => {
+    const missingHandlers = createSecurityAgentHandlers({
+      resolveOwner: () => ({
+        type: 'org',
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        userId: 'user-123',
+      }),
+      resolveSecurityOwner: () => ({ organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }),
+      resolveResourceId: () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      verifyFindingOwnership: () => true,
+      getIntegration: async () => null,
+      trackingExtras: () => ({}),
+    });
+    await expect(missingHandlers.getRepositoryCount({ ctx: context, input: {} })).resolves.toEqual({
+      count: 0,
+      isSynced: true,
+    });
+
+    const inactiveHandlers = createHandlersWithIntegrationFields({
+      id: 'integration-123',
+      integration_status: 'inactive',
+      repositories: [{ id: 1, full_name: 'kilo/repo', name: 'repo', private: true }],
+    });
+    await expect(inactiveHandlers.getRepositoryCount({ ctx: context, input: {} })).resolves.toEqual(
+      { count: 0, isSynced: true }
+    );
+  });
+});
+
 describe('getConfig', () => {
   it('marks new owners without config as setup state', async () => {
     await expect(createHandlers().getConfig({ ctx: context, input: {} })).resolves.toMatchObject({

@@ -1690,6 +1690,28 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
       }));
     },
 
+    getRepositoryCount: async ({ ctx, input }: { ctx: TRPCContext; input: unknown }) => {
+      const extra = toExtra(input);
+      const owner = deps.resolveOwner(ctx, extra);
+      const integration = await deps.getIntegration(ctx, extra);
+
+      if (!integration || integration.integration_status !== 'active') {
+        return { count: 0, isSynced: true };
+      }
+
+      // A never-synchronized integration has no stored snapshot to prove the
+      // grant empty; keep the callers' unsettled-empty state until a sync runs.
+      if (!integration.repositories && integration.repositories_synced_at == null) {
+        return { count: 0, isSynced: false };
+      }
+
+      const snapshot = readRepositorySnapshot(owner, integration);
+      return {
+        count: snapshot.repositories.length,
+        isSynced: snapshot.unreadableCount === 0 || integration.repositories_synced_at != null,
+      };
+    },
+
     listFindings: {
       inputSchema: ListFindingsInputSchema,
       handler: async ({

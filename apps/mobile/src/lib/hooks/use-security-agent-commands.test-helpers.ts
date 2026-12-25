@@ -28,7 +28,10 @@ export function trpcError(code: string, message: string): unknown {
 }
 
 type QueryKeyStub = { queryKey: (input?: unknown) => readonly unknown[] };
-type SecurityAgentQueryKeyStub = Record<'getCommandStatuses' | 'listActiveCommands', QueryKeyStub>;
+type SecurityAgentQueryKeyStub = Record<
+  'getCommandStatuses' | 'listActiveCommands' | 'getRepositories' | 'getRepositoryCount',
+  QueryKeyStub
+>;
 type InvalidationTrpcStub = {
   securityAgent: SecurityAgentQueryKeyStub;
   organizations: { securityAgent: SecurityAgentQueryKeyStub };
@@ -43,11 +46,15 @@ export function makeTrpcStub(): InvalidationTrpcStub {
     securityAgent: {
       getCommandStatuses: makeStub(['securityAgent', 'getCommandStatuses']),
       listActiveCommands: makeStub(['securityAgent', 'listActiveCommands']),
+      getRepositories: makeStub(['securityAgent', 'getRepositories']),
+      getRepositoryCount: makeStub(['securityAgent', 'getRepositoryCount']),
     },
     organizations: {
       securityAgent: {
         getCommandStatuses: makeStub(['organizations', 'securityAgent', 'getCommandStatuses']),
         listActiveCommands: makeStub(['organizations', 'securityAgent', 'listActiveCommands']),
+        getRepositories: makeStub(['organizations', 'securityAgent', 'getRepositories']),
+        getRepositoryCount: makeStub(['organizations', 'securityAgent', 'getRepositoryCount']),
       },
     },
   };

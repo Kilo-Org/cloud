@@ -255,6 +255,7 @@ const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.securityAgent.getPermissionStatus'],
   ['organizations.securityAgent.getConfig'],
   ['organizations.securityAgent.getRepositories'],
+  ['organizations.securityAgent.getRepositoryCount'],
   ['organizations.securityAgent.listFindings'],
   ['organizations.securityAgent.getFinding'],
   ['organizations.securityAgent.getFindingStatuses'],

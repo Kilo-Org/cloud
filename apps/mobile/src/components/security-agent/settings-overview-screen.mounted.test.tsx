@@ -21,6 +21,7 @@ const failures = new Set<string>();
 const gates = new Map<string, Promise<undefined>>();
 let configData: Record<string, unknown> = {};
 let repositoriesData: { id: number }[] = [];
+let repositoriesSynced = true;
 let roles: { organizationId: string; role: string }[] = [];
 let queryClient = new QueryClient();
 let renderer: ReactTestRenderer | undefined = undefined;
@@ -112,6 +113,12 @@ function host(root: ReactTestInstance, type: string) {
 function texts(root: ReactTestInstance) {
   return host(root, 'Text').map(node => node.props.children);
 }
+function requestedProcedures() {
+  return transport.mock.calls.map(
+    ([input]) =>
+      new URL(input instanceof Request ? input.url : input).pathname.split('.').at(-1) ?? ''
+  );
+}
 async function advanceBy(ms = 10) {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -134,8 +141,8 @@ const failureCases = [
   ['personal', 'getConfig', 'Could not load Security Agent settings'],
   ['org_123', 'getConfig', 'Could not load Security Agent settings'],
   ['org_123', 'list', 'Could not load permissions'],
-  ['personal', 'getRepositories', 'Could not load repositories'],
-  ['org_123', 'getRepositories', 'Could not load repositories'],
+  ['personal', 'getRepositoryCount', 'Could not load repositories'],
+  ['org_123', 'getRepositoryCount', 'Could not load repositories'],
   ['personal', 'getPermissionStatus', 'Could not load permissions'],
   ['org_123', 'getPermissionStatus', 'Could not load permissions'],
 ] as const;
@@ -150,6 +157,7 @@ beforeEach(() => {
   committedConnectivity.status = 'online';
   configData = structuredClone(securityConfigFixture);
   repositoriesData = [{ id: 1 }];
+  repositoriesSynced = true;
   roles = [{ organizationId: 'org_123', role: 'owner' }];
   failures.clear();
   gates.clear();
@@ -163,7 +171,10 @@ beforeEach(() => {
     const data: Record<string, unknown> = {
       getPermissionStatus: { hasIntegration: true, hasPermissions: true },
       getConfig: configData,
-      getRepositories: repositoriesData,
+      getRepositoryCount: {
+        count: repositoriesData.length,
+        isSynced: repositoriesSynced,
+      },
       list: roles,
       mintHandoff: { path: '/app-shell/handoff?token=handoff-token' },
     };
@@ -195,7 +206,7 @@ describe.each([
   }
 
   it.each([
-    ['personal', 'getRepositories', 'Select repositories'],
+    ['personal', 'getRepositoryCount', 'Select repositories'],
     ['org_123', 'list', undefined],
   ] as const)(
     'keeps unresolved %s %s distinct from empty or denied',
@@ -226,7 +237,7 @@ describe.each([
       gates.set(procedure, response.promise);
       const root = await mount(scope);
       await retry(root);
-      if (procedure === 'getRepositories') {
+      if (procedure === 'getRepositoryCount') {
         const progress = presentation === 'inline' ? 'Skeleton' : 'ActivityIndicator';
         expect(host(root, progress).length).toBeGreaterThan(0);
       } else if (presentation === 'inline') {
@@ -245,7 +256,7 @@ describe.each([
       await advanceBy();
       const error = host(root, 'PlatformErrorScreen')[0];
       expect([error?.props.message, error?.props.errorTitle, ...texts(root)]).toContain(
-        presentation === 'inline' && procedure !== 'getRepositories'
+        presentation === 'inline' && procedure !== 'getRepositoryCount'
           ? 'Could not load Security Agent'
           : message
       );
@@ -281,7 +292,7 @@ describe.each([
     async ({ scope, procedure, message, connectivity }) => {
       committedConnectivity.status = connectivity;
       const root = await mount(scope);
-      failures.add('getRepositories');
+      failures.add('getRepositoryCount');
       act(() => {
         void queryClient.refetchQueries({ type: 'active' });
       });
@@ -296,7 +307,7 @@ describe.each([
       const response = Promise.withResolvers<undefined>();
       const failedProcedures =
         procedure === 'all'
-          ? ['getConfig', 'getPermissionStatus', 'getRepositories', 'list']
+          ? ['getConfig', 'getPermissionStatus', 'getRepositoryCount', 'list']
           : [procedure];
       for (const failed of failedProcedures) {
         failures.add(failed);
@@ -463,7 +474,7 @@ describe.each([
     }
     configData.isEnabled = true;
     configData.repositorySelectionMode = 'all';
-    gates.set('getRepositories', Promise.withResolvers<undefined>().promise);
+    gates.set('getRepositoryCount', Promise.withResolvers<undefined>().promise);
     const root = await mount('personal');
     const row = host(root, 'ConfigureRow').find(node => node.props.title === 'Repositories');
     expect(row?.props.subtitle).toBe('All repositories');
@@ -476,12 +487,30 @@ describe.each([
     }
     configData.isEnabled = true;
     configData.repositorySelectionMode = 'all';
-    failures.add('getRepositories');
+    failures.add('getRepositoryCount');
     const root = await mount('personal');
     await advanceBy(60_000);
     expect(texts(root)).toContain('Could not load repositories');
     const row = host(root, 'ConfigureRow').find(node => node.props.title === 'Repositories');
     expect(row?.props.subtitle).toBe('All repositories');
+  });
+
+  it('loads the stored repository count without requesting full repositories', async () => {
+    const root = await mount('personal');
+    expect(requestedProcedures()).toContain('getRepositoryCount');
+    expect(requestedProcedures()).not.toContain('getRepositories');
+    expect(host(root, 'Switch')[0]?.props.disabled).toBe(false);
+  });
+
+  it('keeps an unsettled empty snapshot from naming the grant settled empty', async () => {
+    configData.isEnabled = false;
+    configData.repositorySelectionMode = 'all';
+    configData.selectedRepositoryIds = [];
+    repositoriesData = [];
+    repositoriesSynced = false;
+    const root = await mount('personal');
+    const cta = host(root, 'ConfigureRow').find(node => node.props.title === 'Select repositories');
+    expect(cta?.props.subtitle).toBeUndefined();
   });
 
   // The header is not part of the body's loading state: a ⋯ that appeared only

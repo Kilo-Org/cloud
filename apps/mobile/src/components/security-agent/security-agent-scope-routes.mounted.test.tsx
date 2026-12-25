@@ -102,6 +102,7 @@ vi.mock('@/components/security-agent/finding-filter-modal', () => ({
 vi.mock('@/lib/hooks/use-security-agent', () => ({
   useSecurityAgentConfig: () => ({ data: undefined }),
   useSecurityAgentRepositories: () => ({ data: undefined }),
+  useSecurityAgentRepositoryCount: () => ({ data: undefined }),
 }));
 
 type RouteModule = ComponentType;

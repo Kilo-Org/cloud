@@ -27,7 +27,7 @@ import {
   useSecurityAgentCapability,
   useSecurityAgentConfig,
   useSecurityAgentPermissionStatus,
-  useSecurityAgentRepositories,
+  useSecurityAgentRepositoryCount,
 } from '@/lib/hooks/use-security-agent';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { useSecurityScopeTitle } from '@/lib/hooks/use-security-scope-title';
@@ -77,7 +77,7 @@ export function ScopeEntryScreen({ scope }: Readonly<{ scope: string }>) {
   const scopeTitle = useSecurityScopeTitle(scope);
   const permission = useSecurityAgentPermissionStatus(scope);
   const config = useSecurityAgentConfig(scope);
-  const repositories = useSecurityAgentRepositories(scope);
+  const repositories = useSecurityAgentRepositoryCount(scope);
   const capability = useSecurityAgentCapability(scope);
   const recovery = useRetrySecurityAgentSettings(scope);
   const connectivity = useCommittedConnectivityStatus();

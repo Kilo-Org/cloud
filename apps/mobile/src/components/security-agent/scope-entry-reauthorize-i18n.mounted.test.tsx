@@ -142,6 +142,7 @@ beforeEach(() => {
       },
       getConfig: structuredClone(securityConfigFixture),
       getRepositories: [],
+      getRepositoryCount: { count: 0, isSynced: true },
       list: [],
       mintHandoff: { path: '/app-shell/handoff?token=handoff-token' },
     };

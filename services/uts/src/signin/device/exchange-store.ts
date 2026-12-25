@@ -10,6 +10,7 @@ import { auditClientId } from '../../audit/write';
 import { IdentityStoreError, type UtsDb } from '../../db/client';
 import {
   accounts,
+  authMethod,
   browserSessions,
   deviceCodes,
   deviceSessions,
@@ -63,7 +64,7 @@ const grant = refreshGrants;
 const DeviceAuthoritySchema = z.object({
   accountId: z.string(),
   authTime: z.string(),
-  amr: z.array(z.string()).min(1),
+  amr: z.array(z.enum(authMethod.enumValues)).min(1),
 });
 
 type GatePassOrigin = {
@@ -584,7 +585,7 @@ export async function exchangeDeviceCode(
     deviceSessionId: session.id,
     parentGrantId: null,
     dpopJkt: jkt,
-    amr: amr as typeof deviceSessions.$inferSelect.amr,
+    amr,
     clientClass,
     deviceLabel: device.label,
     platform: device.platform,

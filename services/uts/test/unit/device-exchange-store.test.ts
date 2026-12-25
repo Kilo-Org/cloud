@@ -332,7 +332,7 @@ function lockedRows(row: LockedState = {}) {
       row.selectedSsoActivation ?? null,
       row.authTime ?? '2026-01-01T00:00:00.000Z',
       row.provenAuthTime ?? null,
-      row.amr ?? ['pwd'],
+      row.amr ?? ['oauth'],
       row.grantId ?? null,
       state.jkt,
       state.live,
@@ -581,6 +581,26 @@ describe('device code exchange store', () => {
     const proofAt = queries.findIndex(isProofInsert);
     expect(lockedAt).toBeLessThan(proofAt);
     expect(queries.some(isAdvisoryShared)).toBe(false);
+  });
+
+  it('rejects an approved exchange whose stored amr contains an unknown authentication method', async () => {
+    const { db, queries } = database(query => {
+      if (isDevicePoll(query))
+        return pollRows({ status: 'approved', accountId: 'acct-1', jkt: Buffer.from(JKT) });
+      if (isAdvisoryShared(query)) return [];
+      if (isDeviceLockedSelect(query))
+        return lockedRows({
+          status: 'approved',
+          accountId: 'acct-1',
+          jkt: Buffer.from(JKT),
+          amr: ['password'],
+        });
+      if (isProofInsert(query)) return [['proof-1']];
+      return undefined;
+    });
+    await expect(exchangeDeviceCode(db, { ...input, firstParty }, null)).rejects.toThrow();
+    expect(queries.some(isSubjectUnrevokedSelect)).toBe(false);
+    expect(queries.some(isDeviceUpdate)).toBe(false);
   });
 
   it('completes a first-party approval race after the fallback with one proof consumption', async () => {

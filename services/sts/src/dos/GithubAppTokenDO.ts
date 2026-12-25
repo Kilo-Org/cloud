@@ -47,27 +47,9 @@ import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
 import { mintPolicyIdentityDigest, policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
-  GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
-  GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
-  isPinnedKwfGhRunnerIdentity,
-  isPinnedKwfPublisherIdentity,
-  isPinnedKwfReadonlyFleetIdentity,
-  KWF_GH_RUNNER_ALLOWED_PERMISSIONS,
-  KWF_GH_RUNNER_MAX_PER_HOUR_CEILING,
-  KWF_GH_RUNNER_REPOSITORY,
-  KWF_GH_RUNNER_WORKLOAD,
-  KWF_PUBLISHER_MAX_PER_HOUR_CEILING,
-  KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING,
   GithubAppTokenGrantSchema,
-  KILOCODE_RELEASE_COMMITTER_REPOSITORY,
-  KILOCODE_RELEASE_COMMITTER_WORKLOAD,
-  KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING,
-  KWF_DEPS_BUMP_REPOSITORY,
-  KWF_DEPS_BUMP_WORKLOAD,
-  KWF_PUBLISHER_PERMISSION_CAPS,
-  KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS,
-  KWF_PUBLISHER_WORKLOAD,
   githubAppTokenGrants,
+  githubAppTokenProblems,
   type GithubAppInstallationName,
   type GithubAppTokenGrant,
   type Policy,
@@ -419,50 +401,30 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }
     const callStartedAt = Date.now();
-    // The policy loader enforces these too; a stub caller can skip it, so the object repeats them.
+    // The policy loader enforces these too, and the object repeats them through the same canonical
+    // validator the loader uses.
+    const expectedIdentityKind =
+      caller.identity === 'github'
+        ? 'github-oidc'
+        : caller.identity === 'vercel'
+          ? 'vercel-oidc'
+          : 'gcp-oidc';
+    if (bundledPolicy.identity.kind !== expectedIdentityKind) {
+      return { status: 'denied', reason: 'request_exceeds_grant' };
+    }
     if (caller.run === null && grant.maxPerRun !== undefined) {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }
-    const isKwfPublisherGrant =
-      caller.identity === 'gcp' &&
-      caller.workload === KWF_PUBLISHER_WORKLOAD &&
-      grant.installation === 'kwf-publisher';
-    const isKwfDepsBumpGrant =
-      caller.identity === 'github' &&
-      caller.workload === KWF_DEPS_BUMP_WORKLOAD &&
-      grant.installation === 'kwf-publisher';
-    if (grant.installation === 'kwf-publisher' && !isKwfPublisherGrant && !isKwfDepsBumpGrant) {
-      return { status: 'denied', reason: 'request_exceeds_grant' };
-    }
-    const isKilocodeReleaseCommitterGrant =
-      caller.identity === 'github' &&
-      caller.workload === KILOCODE_RELEASE_COMMITTER_WORKLOAD &&
-      grant.installation === 'kilo-release-committer';
-    if (grant.installation === 'kilo-release-committer') {
-      const invalidRepo = [grant.repositories, asked].some(repos =>
-        repos.some(repo => repo !== KILOCODE_RELEASE_COMMITTER_REPOSITORY)
-      );
-      const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
-        Object.keys(grantPermissions).some(name => name !== 'contents')
-      );
-      if (!isKilocodeReleaseCommitterGrant || invalidRepo || invalidPerm) {
-        return { status: 'denied', reason: 'request_exceeds_grant' };
-      }
-    }
-    if (grant.installation === 'kilo-env-sync') {
-      const invalidRepoCount = grant.repositories.length !== 1 || asked.length !== 1;
-      const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
-        Object.keys(grantPermissions).some(name => name !== 'actions_variables')
-      );
-      if (caller.identity !== 'github' || invalidRepoCount || invalidPerm) {
-        return { status: 'denied', reason: 'request_exceeds_grant' };
-      }
-    }
-    const isKwfGhRunnerGrant =
-      caller.identity === 'gcp' &&
-      caller.workload === KWF_GH_RUNNER_WORKLOAD &&
-      grant.installation === 'kilo-kwf-gh-runner';
-    if (grant.installation === 'kilo-kwf-gh-runner' && !isKwfGhRunnerGrant) {
+    // Check both the compiled grant and the narrowed request: a narrower request must not hide a
+    // restriction the grant carries, and the request must not exceed what the grant allows.
+    if (
+      githubAppTokenProblems(bundledPolicy, grant).length > 0 ||
+      githubAppTokenProblems(bundledPolicy, {
+        ...grant,
+        repositories: asked,
+        permissions,
+      }).length > 0
+    ) {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }
     if (caller.identity === 'github') {
@@ -476,90 +438,6 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         )
       ) {
         return { status: 'denied', reason: 'identity_rejected' };
-      }
-      if (grant.maxPerHour > GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING) {
-        return { status: 'denied', reason: 'request_exceeds_grant' };
-      }
-      if (isKwfDepsBumpGrant) {
-        const invalidRepo = [grant.repositories, asked].some(repos =>
-          repos.some(repo => repo !== KWF_DEPS_BUMP_REPOSITORY)
-        );
-        const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
-          Object.keys(grantPermissions).some(
-            name => name !== 'contents' && name !== 'pull_requests'
-          )
-        );
-        if (
-          invalidRepo ||
-          invalidPerm ||
-          grant.maxPerRun !== undefined ||
-          grant.maxPerHour > KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING
-        ) {
-          return { status: 'denied', reason: 'request_exceeds_grant' };
-        }
-      }
-    } else if (isKwfPublisherGrant) {
-      const exceedsPublisherCap = [grant.permissions, permissions].some(grantPermissions =>
-        Object.entries(grantPermissions).some(([name, level]) => {
-          const cap = KWF_PUBLISHER_PERMISSION_CAPS[name];
-          return cap === undefined || (level === 'write' && cap !== 'write');
-        })
-      );
-      const workflowsWriteDisallowedRepo =
-        [grant.permissions, permissions].some(
-          grantPermissions => grantPermissions.workflows === 'write'
-        ) &&
-        [grant.repositories, asked].some(repos =>
-          repos.some(repo => !KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS.includes(repo))
-        );
-      // The raised ceiling holds only for the exact pinned identity, as for the readonly fleet.
-      const maxPerHourCeiling = isPinnedKwfPublisherIdentity(bundledPolicy)
-        ? KWF_PUBLISHER_MAX_PER_HOUR_CEILING
-        : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
-      if (
-        grant.maxPerHour > maxPerHourCeiling ||
-        exceedsPublisherCap ||
-        workflowsWriteDisallowedRepo
-      ) {
-        return { status: 'denied', reason: 'request_exceeds_grant' };
-      }
-    } else if (isKwfGhRunnerGrant) {
-      const invalidIdentity =
-        bundledPolicy.environments.length !== 1 ||
-        bundledPolicy.environments[0] !== 'production' ||
-        !isPinnedKwfGhRunnerIdentity(bundledPolicy);
-      const invalidRepo =
-        grant.repositories.length !== 1 ||
-        grant.repositories[0] !== KWF_GH_RUNNER_REPOSITORY ||
-        asked.length !== 1 ||
-        asked[0] !== KWF_GH_RUNNER_REPOSITORY;
-      const invalidPerm = [grant.permissions, permissions].some(grantPermissions =>
-        Object.keys(grantPermissions).some(
-          name => !KWF_GH_RUNNER_ALLOWED_PERMISSIONS.includes(name)
-        )
-      );
-      if (
-        invalidIdentity ||
-        invalidRepo ||
-        invalidPerm ||
-        grant.maxPerHour > KWF_GH_RUNNER_MAX_PER_HOUR_CEILING
-      ) {
-        return { status: 'denied', reason: 'request_exceeds_grant' };
-      }
-    } else {
-      // Each list on its own: a narrower request must not hide a write the grant carries.
-      const holdsWrite = [grant.permissions, permissions].some(grantPermissions =>
-        Object.values(grantPermissions).some(level => level !== 'read')
-      );
-      const isKwfReadonlyFleetGrant =
-        caller.identity === 'gcp' &&
-        grant.installation === 'kwf-readonly' &&
-        isPinnedKwfReadonlyFleetIdentity(bundledPolicy);
-      const maxPerHourCeiling = isKwfReadonlyFleetGrant
-        ? KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING
-        : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
-      if (grant.maxPerHour > maxPerHourCeiling || holdsWrite) {
-        return { status: 'denied', reason: 'request_exceeds_grant' };
       }
     }
     const deadline = Math.min(input.requestedAt, callStartedAt) + GITHUB_APP_TOKEN_MINT_BUDGET_MS;

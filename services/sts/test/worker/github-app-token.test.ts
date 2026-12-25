@@ -5041,6 +5041,214 @@ dynamic:
     });
     expect(result).toMatchObject({ status: 'limited', reason: 'rate_limited' });
   });
+
+  it('enforces the canonical grant restrictions when minting tokens', async () => {
+    const pinnedIndex = loadPolicies({
+      'ci-kilocode-release-push.yaml': `
+workload: ci-kilocode-release-push
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  legacySubject: true
+  environment: release-commit-push
+  requireRefProtected: true
+  jobWorkflowRefs:
+    - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
+  events:
+    - workflow_dispatch
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-release-committer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: write
+    maxPerHour: 6
+    maxPerRun: 2
+`,
+      'ci-env-sync-github.yaml': `
+workload: ci-env-sync-github
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production-env-sync
+  refs: [refs/heads/main]
+  requireRefProtected: true
+  jobWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main
+  callerWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/sync-env-vars.yml@refs/heads/main
+  events:
+    - push
+    - schedule
+    - workflow_dispatch
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-env-sync
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      actions_variables: write
+    maxPerHour: 12
+    maxPerRun: 2
+`,
+    });
+    const release = pinnedIndex.get('production', 'ci-kilocode-release-push');
+    const envSync = pinnedIndex.get('production', 'ci-env-sync-github');
+    if (release === null || envSync === null) {
+      throw new Error('missing fixture policy');
+    }
+    if (release.identity.kind !== 'github-oidc') throw new Error('unexpected fixture identity');
+    if (envSync.identity.kind !== 'github-oidc') throw new Error('unexpected fixture identity');
+    const releaseGrant = githubAppTokenGrant(release);
+    const envSyncGrant = githubAppTokenGrant(envSync);
+    if (releaseGrant === undefined || envSyncGrant === undefined) {
+      throw new Error('missing fixture grant');
+    }
+    const installed = fake();
+    const stub = getGithubAppTokenStub(env, config);
+    const withPolicy = (
+      base: PolicyIndex,
+      workload: string,
+      policy: NonNullable<ReturnType<PolicyIndex['get']>>
+    ): PolicyIndex => ({
+      ...base,
+      get: (_environment, name) => (name === workload ? policy : base.get('production', name)),
+    });
+    const mintDirect = async (
+      index: PolicyIndex,
+      caller: GithubAppTokenMintRequest['caller'],
+      grant: GithubAppTokenGrant,
+      repositories: string[],
+      permissions: Record<string, 'read' | 'write'>
+    ) => {
+      GithubAppTokenDO.policyIndexOverride = index;
+      return await stub.mint({
+        environment: config.environment,
+        caller,
+        grant,
+        repositories,
+        permissions,
+        requestedAt: Date.now(),
+      });
+    };
+
+    // Unpinned kilo-release-committer identity is denied at the boundary.
+    expect(
+      await mintDirect(
+        withPolicy(pinnedIndex, 'ci-kilocode-release-push', {
+          ...release,
+          identity: { ...release.identity, environment: 'other-env' },
+        }),
+        {
+          workload: 'ci-kilocode-release-push',
+          identity: 'github',
+          channel: 'http',
+          run: {
+            jobWorkflowRef: 'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',
+            runId: '4002',
+          },
+        },
+        releaseGrant,
+        ['Kilo-Org/kilocode'],
+        { contents: 'write' }
+      )
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // kilo-env-sync requires its pinned policy and its own repository.
+    const envSyncCaller = {
+      workload: 'ci-env-sync-github',
+      identity: 'github' as const,
+      channel: 'http' as const,
+      run: {
+        jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main',
+        runId: '4003',
+      },
+    };
+    expect(
+      await mintDirect(
+        withPolicy(pinnedIndex, 'ci-env-sync-github', {
+          ...envSync,
+          identity: { ...envSync.identity, environment: 'other-env' },
+        }),
+        envSyncCaller,
+        envSyncGrant,
+        ['Kilo-Org/cloud'],
+        { actions_variables: 'write' }
+      )
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    const otherRepoGrant: GithubAppTokenGrant = {
+      ...envSyncGrant,
+      repositories: ['Kilo-Org/widgets'],
+    };
+    expect(
+      await mintDirect(
+        withPolicy(pinnedIndex, 'ci-env-sync-github', {
+          ...envSync,
+          dynamic: [otherRepoGrant],
+        }),
+        envSyncCaller,
+        otherRepoGrant,
+        ['Kilo-Org/widgets'],
+        { actions_variables: 'write' }
+      )
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Forbidden write permissions and unpinned workflows:write are denied at the boundary.
+    const appPolicy = authority.policies.get('development', 'ci-app-token');
+    const appGrant = appPolicy === null ? undefined : githubAppTokenGrant(appPolicy);
+    if (appGrant === undefined) throw new Error('missing app grant');
+    const appCaller = {
+      workload: 'ci-app-token',
+      identity: 'github' as const,
+      channel: 'http' as const,
+      run: { jobWorkflowRef: WORKFLOW, runId: '4004' },
+    };
+    const forbiddenWriteGrant: GithubAppTokenGrant = {
+      ...appGrant,
+      permissions: { administration: 'write' },
+    };
+    expect(
+      await mintDirect(
+        grantIndex('ci-app-token', forbiddenWriteGrant),
+        appCaller,
+        forbiddenWriteGrant,
+        ['Kilo-Org/widgets'],
+        { administration: 'write' }
+      )
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    const unpinnedWorkflowsWriteGrant: GithubAppTokenGrant = {
+      ...appGrant,
+      permissions: { workflows: 'write' },
+    };
+    expect(
+      await mintDirect(
+        grantIndex('ci-app-token', unpinnedWorkflowsWriteGrant),
+        appCaller,
+        unpinnedWorkflowsWriteGrant,
+        ['Kilo-Org/widgets'],
+        { workflows: 'write' }
+      )
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // The caller identity kind must agree with the compiled policy identity kind.
+    expect(
+      await mintDirect(
+        authority.policies,
+        { workload: 'ci-app-token', identity: 'vercel', channel: 'http', run: null },
+        appGrant,
+        ['Kilo-Org/widgets'],
+        { contents: 'read' }
+      )
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    expect(installed.calls).toEqual([]);
+  });
 });
 
 describe('the Vercel route', () => {

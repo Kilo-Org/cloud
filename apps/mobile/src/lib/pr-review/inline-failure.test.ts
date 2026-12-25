@@ -181,6 +181,9 @@ describe('classifyPrInlineFailure', () => {
       { surface: 'composer', announce: 'toast' }
     );
     expect(outcome).toEqual({ kind: 'abandoned' });
+    // A server terms-required rejection must bypass and invalidate cached
+    // acceptance so a server-side version bump cannot loop on a stale entry.
+    expect(gate.ensureTermsAcceptedOutcome).toHaveBeenCalledWith({ forceRefresh: true });
   });
 
   it('reports a stale terms version as a terminal bad-request', async () => {

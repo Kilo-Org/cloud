@@ -19,6 +19,7 @@ import {
   unmountAll,
 } from './reply-input.test-helpers';
 import { type useReplyToCommentMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
+import { clearTermsAcceptanceCache } from '@/lib/pr-review/terms-acceptance-cache';
 
 type ReplyMutation = ReturnType<typeof useReplyToCommentMutation>;
 
@@ -98,6 +99,7 @@ function makeReply(mutateAsync: (input: unknown) => Promise<unknown>): ReplyMuta
 
 beforeEach(() => {
   connectivity.value = 'online';
+  clearTermsAcceptanceCache();
   gate.status.mockReset();
   gate.status.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
 });

@@ -14,6 +14,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import type * as ReactI18next from 'react-i18next';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import {
+  clearTermsAcceptanceCache,
+  hasAcceptedTermsCached,
+} from '@/lib/pr-review/terms-acceptance-cache';
 import { ensureTermsAcceptedOutcome } from './reply-input';
 
 type AlertButton = { text: string; style?: string; onPress?: () => void };
@@ -125,6 +131,8 @@ describe('ensureTermsAcceptedOutcome', () => {
     legalNavigation.push.mockClear();
     getTermsStatusMock.mockReset();
     acceptTermsMock.mockReset();
+    clearTermsAcceptanceCache();
+    setSignOutActive(false);
   });
 
   it('happy: resolves accepted when the user accepts now', async () => {
@@ -226,5 +234,124 @@ describe('ensureTermsAcceptedOutcome', () => {
 
     await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'unknown' });
     expect(alertCalls).toHaveLength(0);
+  });
+
+  it('reuses a confirmed acceptance for the same user and version without re-querying', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+
+    await expect(ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' })).resolves.toEqual(
+      { kind: 'accepted' }
+    );
+    await expect(ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' })).resolves.toEqual(
+      { kind: 'accepted' }
+    );
+
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(1);
+    expect(alertCalls).toHaveLength(0);
+  });
+
+  it('caches a successful acceptTerms confirmation', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: false, currentVersion: 'v1' });
+    acceptTermsMock.mockResolvedValue({ ok: true });
+
+    const promise = ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' });
+    await flush();
+    pressButton('Accept');
+    await flush();
+    await expect(promise).resolves.toEqual({ kind: 'accepted' });
+
+    await expect(ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' })).resolves.toEqual(
+      { kind: 'accepted' }
+    );
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(1);
+    expect(acceptTermsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not cache missing-user, dismissed, outdated, or unknown outcomes', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+    await ensureTermsAcceptedOutcome({ termsVersion: 'v1' });
+    await ensureTermsAcceptedOutcome({ termsVersion: 'v1' });
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
+
+    getTermsStatusMock.mockResolvedValue({ accepted: false, currentVersion: 'v1' });
+    const dismissed = ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' });
+    await flush();
+    pressButton('Cancel');
+    await flush();
+    await expect(dismissed).resolves.toEqual({ kind: 'dismissed' });
+    expect(hasAcceptedTermsCached('u1', 'v1')).toBe(false);
+
+    const outdated = ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' });
+    await flush();
+    acceptTermsMock.mockRejectedValueOnce(staleVersionError());
+    pressButton('Accept');
+    await flush();
+    await expect(outdated).resolves.toEqual({ kind: 'outdated' });
+    expect(hasAcceptedTermsCached('u1', 'v1')).toBe(false);
+
+    getTermsStatusMock.mockRejectedValueOnce(new Error('Network request failed'));
+    await expect(ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' })).resolves.toEqual(
+      { kind: 'unknown' }
+    );
+    expect(hasAcceptedTermsCached('u1', 'v1')).toBe(false);
+  });
+
+  it('force-refreshes by invalidating the cached acceptance before re-querying', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+    await expect(ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' })).resolves.toEqual(
+      { kind: 'accepted' }
+    );
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(1);
+
+    getTermsStatusMock.mockRejectedValueOnce(new Error('Network request failed'));
+    await expect(
+      ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1', forceRefresh: true })
+    ).resolves.toEqual({ kind: 'unknown' });
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
+    expect(hasAcceptedTermsCached('u1', 'v1')).toBe(false);
+
+    // A later ordinary check must query again rather than reading the stale
+    // pre-refresh entry.
+    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+    await expect(ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' })).resolves.toEqual(
+      { kind: 'accepted' }
+    );
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not populate the cache when a clear invalidates the in-flight read', async () => {
+    const status = Promise.withResolvers<{ accepted: boolean; currentVersion: string }>();
+    getTermsStatusMock.mockReturnValueOnce(status.promise);
+
+    const pending = ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' });
+    clearTermsAcceptanceCache();
+    status.resolve({ accepted: true, currentVersion: 'v1' });
+
+    await expect(pending).resolves.toEqual({ kind: 'accepted' });
+    expect(hasAcceptedTermsCached('u1', 'v1')).toBe(false);
+  });
+
+  it('does not populate the cache when the auth epoch advances in flight', async () => {
+    const status = Promise.withResolvers<{ accepted: boolean; currentVersion: string }>();
+    getTermsStatusMock.mockReturnValueOnce(status.promise);
+
+    const pending = ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' });
+    bumpAuthEpoch();
+    status.resolve({ accepted: true, currentVersion: 'v1' });
+
+    await expect(pending).resolves.toEqual({ kind: 'accepted' });
+    expect(hasAcceptedTermsCached('u1', 'v1')).toBe(false);
+  });
+
+  it('does not populate the cache when sign-out becomes active in flight', async () => {
+    const status = Promise.withResolvers<{ accepted: boolean; currentVersion: string }>();
+    getTermsStatusMock.mockReturnValueOnce(status.promise);
+
+    const pending = ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' });
+    setSignOutActive(true);
+    status.resolve({ accepted: true, currentVersion: 'v1' });
+
+    await expect(pending).resolves.toEqual({ kind: 'accepted' });
+    expect(hasAcceptedTermsCached('u1', 'v1')).toBe(false);
   });
 });

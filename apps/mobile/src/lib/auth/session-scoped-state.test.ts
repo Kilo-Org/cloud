@@ -202,6 +202,11 @@ import {
 } from '@/lib/pr-review/diff/pr-diff-file-slice-cache';
 import { prLinkDraft } from '@/lib/pr-review/pr-link-draft';
 import {
+  cacheAcceptedTerms,
+  clearTermsAcceptanceCache,
+  hasAcceptedTermsCached,
+} from '@/lib/pr-review/terms-acceptance-cache';
+import {
   clearAllMergePartialSuccess,
   consumeMergePartialSuccess,
   setMergePartialSuccess,
@@ -431,6 +436,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   clearDiffFileSliceCache();
   clearHighlightCacheForTests();
+  clearTermsAcceptanceCache();
   _resetNeedsInputReplyDraftForTests();
   resetSelectedBranchOverrides();
   clearAllMergePartialSuccess();
@@ -547,6 +553,15 @@ describe('clearSessionScopedState', () => {
     expect(getSelectedBranchOverride(repository)).toBeNull();
     expect(prDiffSelectionSlot.get('acme/private#1')).toBeUndefined();
     expect(consumeMergePartialSuccess({ owner: 'acme', repo: 'private', number: 1 })).toBeNull();
+  });
+
+  it('clears cached UGC terms acceptance at the account boundary', () => {
+    cacheAcceptedTerms('user-a', 'v1');
+    expect(hasAcceptedTermsCached('user-a', 'v1')).toBe(true);
+
+    void clearSessionScopedState();
+
+    expect(hasAcceptedTermsCached('user-a', 'v1')).toBe(false);
   });
 
   it('clears cached diff file slices', () => {

@@ -7,12 +7,13 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert, TextInput, View } from 'react-native';
 
-import { UGC_AGE_POSTURE } from '@kilocode/app-shared/moderation';
+import { CURRENT_UGC_TERMS_VERSION, UGC_AGE_POSTURE } from '@kilocode/app-shared/moderation';
 
 import { ComposerInlineError } from '@/components/pr-review/composer-inline-error';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
+import { getAuthenticatedOwner } from '@/lib/context-scope';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
@@ -24,6 +25,14 @@ import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-revie
 import { type useReplyToCommentMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
 import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
+import {
+  captureTermsAcceptanceFence,
+  clearTermsAcceptanceCache,
+  hasAcceptedTermsCached,
+  rememberAcceptedTermsIfFenced,
+  type TermsAcceptanceFence,
+  type TermsGateOptions,
+} from '@/lib/pr-review/terms-acceptance-cache';
 import { trpcClient } from '@/lib/trpc';
 
 /**
@@ -42,25 +51,48 @@ export type TermsGateOutcome =
 
 /**
  * Best-effort UGC Terms gate. Returns `accepted` when the current version is
- * already accepted, or when the user accepts now. A transient accept failure
- * re-prompts with a Retry CTA; an outdated-version reject returns `outdated`
- * (terminal). A `getTermsStatus` failure returns `unknown`: the write may still
- * be attempted (the server enforces Terms), but a pending Terms error must stay
- * visible instead of being cleared as if acceptance was confirmed.
+ * already accepted (or cached for this account), or when the user accepts now.
+ * A transient accept failure re-prompts with a Retry CTA; an outdated-version
+ * reject returns `outdated` (terminal). A `getTermsStatus` failure returns
+ * `unknown`: the write may still be attempted (the server enforces Terms), but
+ * a pending Terms error must stay visible instead of being cleared as if
+ * acceptance was confirmed.
  */
-export async function ensureTermsAcceptedOutcome(): Promise<TermsGateOutcome> {
+export async function ensureTermsAcceptedOutcome(
+  options: TermsGateOptions = {}
+): Promise<TermsGateOutcome> {
+  const userId = options.userId !== undefined ? options.userId : getAuthenticatedOwner().userId;
+  const termsVersion = options.termsVersion ?? CURRENT_UGC_TERMS_VERSION;
+  if (options.forceRefresh) {
+    clearTermsAcceptanceCache();
+  } else if (hasAcceptedTermsCached(userId, termsVersion)) {
+    return { kind: 'accepted' };
+  }
+  const fence: TermsAcceptanceFence = captureTermsAcceptanceFence();
   try {
     const status = await trpcClient.moderation.getTermsStatus.query();
     if (status.accepted) {
+      rememberAcceptedTermsIfFenced(userId, termsVersion, fence);
       return { kind: 'accepted' };
     }
-    return await promptTermsAcceptance(status.currentVersion);
+    return await promptTermsAcceptance(status.currentVersion, {
+      userId,
+      termsVersion,
+      fence,
+    });
   } catch {
     return { kind: 'unknown' };
   }
 }
 
-async function promptTermsAcceptance(version: string): Promise<TermsGateOutcome> {
+async function promptTermsAcceptance(
+  version: string,
+  context: {
+    readonly userId: string | null;
+    readonly termsVersion: string;
+    readonly fence: TermsAcceptanceFence;
+  }
+): Promise<TermsGateOutcome> {
   const outcome = await new Promise<TermsGateOutcome>(resolve => {
     async function accept() {
       try {
@@ -68,6 +100,7 @@ async function promptTermsAcceptance(version: string): Promise<TermsGateOutcome>
           version,
           agePosture: UGC_AGE_POSTURE,
         });
+        rememberAcceptedTermsIfFenced(context.userId, context.termsVersion, context.fence);
         resolve({ kind: 'accepted' });
       } catch (error) {
         // A BAD_REQUEST reject is the server's stale-version marker: terminal.
@@ -248,7 +281,7 @@ export function ReplyInput({
       });
       return;
     }
-    const outcome = await ensureTermsAcceptedOutcome();
+    const outcome = await ensureTermsAcceptedOutcome({ userId });
     if (!attempt.owns()) {
       // The thread unmounted while the gate ran: this token no longer owns the
       // phase, so nothing may be posted.

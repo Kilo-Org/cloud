@@ -47,6 +47,7 @@ import { clearAllMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-
 import { clearMergeOperationKeys } from '@/lib/pr-review/merge/pr-merge-operation-key';
 import { clearPrLinkDraft } from '@/lib/pr-review/pr-link-draft';
 import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
+import { clearTermsAcceptanceCache } from '@/lib/pr-review/terms-acceptance-cache';
 import { clearViewedFiles } from '@/lib/pr-review/viewed-files';
 import { clearAllRouteSlots } from '@/lib/route-registry';
 import { clearAccountStagedShareNavigation } from '@/lib/share-navigation';
@@ -245,6 +246,9 @@ export async function clearSessionScopedState(): Promise<void> {
     // list slices also hold private patch text and must not cross the boundary.
     clearHighlightCache,
     clearDiffFileSliceCache,
+    // Cached UGC Terms acceptance is keyed by account and must never carry
+    // across an account boundary; the next account re-confirms its own status.
+    clearTermsAcceptanceCache,
     clearAllNeedsInputReplyDrafts,
     resetSelectedBranchOverrides,
     clearAllRouteSlots,

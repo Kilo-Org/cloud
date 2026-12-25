@@ -20,6 +20,7 @@ import {
 } from './reply-input.test-helpers';
 import { type useReplyToCommentMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 import { providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
+import { clearTermsAcceptanceCache } from '@/lib/pr-review/terms-acceptance-cache';
 import { clearDraft, clearDraftIfStill } from '@/lib/persist/drafts';
 
 type ReplyMutation = ReturnType<typeof useReplyToCommentMutation>;
@@ -107,6 +108,7 @@ function makeReply(mutateAsync: (input: unknown) => Promise<unknown>): ReplyMuta
 beforeEach(() => {
   draftLoad.value = { settled: true, value: null };
   connectivity.value = 'online';
+  clearTermsAcceptanceCache();
   gate.status.mockReset();
   gate.status.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
   termsStatus.accept.mockReset();

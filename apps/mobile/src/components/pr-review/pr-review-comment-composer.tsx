@@ -253,7 +253,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
     }
     setAwaitingGate(true);
     gateAttemptRef.current = attempt;
-    const outcome = await ensureTermsAcceptedOutcome();
+    const outcome = await ensureTermsAcceptedOutcome({ userId });
     // A newer attempt may own the slot by now (the user cancelled this one and
     // started another while this gate was pending): only the owner clears it.
     if (gateAttemptRef.current === attempt) {

@@ -22,6 +22,7 @@ import {
   unmountAll,
 } from './pr-review-comment-composer.test-helpers';
 import { PR_OPERATION_PERSISTENCE_FAILED_MESSAGE } from '@/lib/pr-review/merge/pr-operation-ledger';
+import { clearTermsAcceptanceCache } from '@/lib/pr-review/terms-acceptance-cache';
 import { clearDraft } from '@/lib/persist/drafts';
 
 // The Expo modules below read the build-time `__DEV__` global at import time
@@ -195,6 +196,7 @@ beforeEach(() => {
   draftLoad.value = { settled: true, value: null };
   keyboard.visible = false;
   connectivity.value = 'online';
+  clearTermsAcceptanceCache();
   createComment.mutateAsync.mockReset();
   gate.status.mockReset();
   gate.status.mockResolvedValue({ accepted: true, currentVersion: 'v1' });

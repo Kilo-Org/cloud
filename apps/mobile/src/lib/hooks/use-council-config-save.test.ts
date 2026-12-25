@@ -12,7 +12,11 @@ import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 import {
   clearCouncilSaveSenders,
   COUNCIL_SAVE_DEBOUNCE_MS,
+  COUNCIL_SAVE_SENDER_IDLE_TTL_MS,
+  COUNCIL_SAVE_SENDERS_MAX,
+  councilSaveSenderCount,
   type CouncilSaveVars,
+  getCouncilSaveSender,
 } from './council-save-senders';
 import { useCouncilConfigSave } from './use-council-config-save';
 
@@ -374,6 +378,41 @@ describe('useCouncilConfigSave coalesced sender', () => {
     expect(mutateMock).not.toHaveBeenCalled();
   });
 
+  it('evicts idle senders past the TTL while keeping active ones', () => {
+    vi.useFakeTimers();
+    const epoch = currentAuthEpoch();
+    const idle = getCouncilSaveSender('idle:github', epoch);
+    const active = getCouncilSaveSender('active:github', epoch);
+    active.pendingState = { council: baseCouncil(), councilEnabledRepositoryIds: [] };
+
+    vi.advanceTimersByTime(COUNCIL_SAVE_SENDER_IDLE_TTL_MS);
+    getCouncilSaveSender('next:github', epoch);
+
+    expect(councilSaveSenderCount()).toBe(2);
+    expect(getCouncilSaveSender('active:github', epoch)).toBe(active);
+    expect(getCouncilSaveSender('idle:github', epoch)).not.toBe(idle);
+  });
+
+  it('bounds retained senders by evicting the least recently used idle entry', () => {
+    vi.useFakeTimers();
+    const epoch = currentAuthEpoch();
+    const senders: ReturnType<typeof getCouncilSaveSender>[] = [];
+    for (let index = 0; index < COUNCIL_SAVE_SENDERS_MAX; index += 1) {
+      senders.push(getCouncilSaveSender(`org-${index}:github`, epoch));
+      vi.advanceTimersByTime(1);
+    }
+    expect(councilSaveSenderCount()).toBe(COUNCIL_SAVE_SENDERS_MAX);
+
+    getCouncilSaveSender('org-extra:github', epoch);
+    expect(councilSaveSenderCount()).toBe(COUNCIL_SAVE_SENDERS_MAX);
+
+    const oldest = senders[0];
+    if (oldest === undefined) {
+      throw new Error('expected the oldest sender');
+    }
+    expect(getCouncilSaveSender('org-0:github', epoch)).not.toBe(oldest);
+  });
+
   it('sends a revert toggle whose debounce fires while the earlier save is still pending', () => {
     vi.useFakeTimers();
     const council = baseCouncil();
@@ -448,6 +487,73 @@ describe('useCouncilConfigSave coalesced sender', () => {
     options.onSuccess?.({ success: true }, third);
     fireRefetch({ council, councilEnabledRepositoryIds: [1, 2] });
     expect(queryState.cache?.councilEnabledRepositoryIds).toEqual([1, 2]);
+  });
+
+  it('resends a field from a failed earlier save that the next in-flight save omitted', () => {
+    vi.useFakeTimers();
+    const council = baseCouncil({ enabled: false });
+    seedCache({ council, councilEnabledRepositoryIds: [] });
+    const { save, options } = getSave();
+
+    save.setCouncilEnabled(true);
+    vi.advanceTimersByTime(COUNCIL_SAVE_DEBOUNCE_MS);
+    const enable = sentVars(0);
+    expect(enable.patch).toEqual({ council: { ...council, enabled: true } });
+
+    save.setRepositoryEnabled(7, true);
+    vi.advanceTimersByTime(COUNCIL_SAVE_DEBOUNCE_MS);
+    const optIn = sentVars(1);
+    expect(optIn.patch).toEqual({ councilEnabledRepositoryIds: [7] });
+
+    // The enable fails while the opt-in is already queued behind it.
+    options.onError?.(new Error('save failed'), enable);
+    expect(queryState.cache?.council?.enabled).toBe(true);
+
+    // The opt-in carries only the ids, so it cannot restore the failed enable.
+    options.onSuccess?.({ success: true }, optIn);
+    expect(queryState.cache?.council?.enabled).toBe(true);
+    expect(queryState.cache?.councilEnabledRepositoryIds).toEqual([7]);
+
+    vi.advanceTimersByTime(COUNCIL_SAVE_DEBOUNCE_MS);
+    expect(mutateMock).toHaveBeenCalledTimes(3);
+    const repair = sentVars(2);
+    expect(repair.patch).toEqual({ council: { ...council, enabled: true } });
+
+    options.onSuccess?.({ success: true }, repair);
+    vi.advanceTimersByTime(COUNCIL_SAVE_DEBOUNCE_MS);
+    expect(mutateMock).toHaveBeenCalledTimes(3);
+    expect(announceFailureMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('detects a council change confined to specialist instructions, model, or effort', () => {
+    vi.useFakeTimers();
+    const council = baseCouncil();
+    seedCache({ council, councilEnabledRepositoryIds: [] });
+    const { save } = getSave();
+
+    const [first, ...rest] = council.specialists;
+    if (first === undefined) {
+      throw new Error('expected a default specialist');
+    }
+    save.writeCouncil({
+      ...council,
+      specialists: [
+        {
+          ...first,
+          instructions: 'Focus on authentication',
+          model_slug: 'openai/gpt-5',
+          thinking_effort: 'high',
+        },
+        ...rest,
+      ],
+    });
+    vi.advanceTimersByTime(COUNCIL_SAVE_DEBOUNCE_MS);
+
+    expect(mutateMock).toHaveBeenCalledTimes(1);
+    const specialist = sentPatch().council?.specialists[0];
+    expect(specialist?.instructions).toBe('Focus on authentication');
+    expect(specialist?.model_slug).toBe('openai/gpt-5');
+    expect(specialist?.thinking_effort).toBe('high');
   });
 
   it('keeps a toggle that returns to the in-flight state for rollback on failure', () => {

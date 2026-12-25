@@ -15,6 +15,9 @@ import {
   type CouncilSaveVars,
   getCouncilSaveSender,
   isCouncilSaveEpochCurrent,
+  projectedCouncilState,
+  reconcilePendingCouncilSave,
+  releaseCouncilSave,
   sameCouncilState,
   scheduleCouncilSend,
 } from '@/lib/hooks/council-save-senders';
@@ -60,16 +63,13 @@ function useSaveCouncilConfig(scope: string, platform: ReviewerPlatform) {
         return;
       }
       const sender = getCouncilSaveSender(senderKey, vars.authEpoch);
-      const inFlightIndex = sender.inFlightStates.indexOf(vars.optimisticState);
-      if (inFlightIndex !== -1) {
-        sender.inFlightStates.splice(inFlightIndex, 1);
-      }
+      releaseCouncilSave(sender, vars, false);
       // Roll back only when no newer toggle superseded this failed save and no
-      // later save is still in flight. A newer toggle's own debounced send
-      // reconciles against the unchanged server state, so clobbering it here
-      // would lose that intent.
+      // later save is still in flight. Otherwise keep the pending intent and
+      // let it fill in any field the failed patch carried that a later in-flight
+      // save did not resend, so the mutation chain can reach the intended state.
       if (
-        sender.inFlightStates.length === 0 &&
+        sender.inFlight.length === 0 &&
         sender.pendingState !== null &&
         sameCouncilState(sender.pendingState, vars.optimisticState)
       ) {
@@ -86,6 +86,8 @@ function useSaveCouncilConfig(scope: string, platform: ReviewerPlatform) {
           );
         }
         sender.pendingState = null;
+      } else {
+        reconcilePendingCouncilSave(sender);
       }
       // Same reason as the full config save: the server's sentence is English
       // and may name a refusal the app explains itself.
@@ -96,25 +98,12 @@ function useSaveCouncilConfig(scope: string, platform: ReviewerPlatform) {
         return;
       }
       const sender = getCouncilSaveSender(senderKey, vars.authEpoch);
-      const inFlightIndex = sender.inFlightStates.indexOf(vars.optimisticState);
-      if (inFlightIndex !== -1) {
-        sender.inFlightStates.splice(inFlightIndex, 1);
-      }
-      sender.serverState = {
-        council: vars.optimisticState.council,
-        storedCouncil: vars.optimisticState.council,
-        councilEnabledRepositoryIds: vars.optimisticState.councilEnabledRepositoryIds,
-      };
-      // Clear the pending intent only when it matches what this save just
-      // confirmed and no later save is still in flight; a newer toggle (or an
-      // older in-flight response) keeps its own pending send alive.
-      if (
-        sender.inFlightStates.length === 0 &&
-        sender.pendingState !== null &&
-        sameCouncilState(sender.pendingState, vars.optimisticState)
-      ) {
-        sender.pendingState = null;
-      }
+      releaseCouncilSave(sender, vars, true);
+      // Clear the pending intent only when the confirmed server state matches
+      // it and no later save is still in flight; a newer toggle, an earlier
+      // failed field the later save did not resend, or an older in-flight
+      // response keeps its own pending send alive.
+      reconcilePendingCouncilSave(sender);
     },
     onSettled: async (_data, _error, vars) => {
       if (!isCouncilSaveEpochCurrent(vars.authEpoch)) {
@@ -195,17 +184,16 @@ export function useCouncilConfigSave(scope: string, platform: ReviewerPlatform) 
             : old
         );
       }
-      const inFlight = sender.inFlightStates;
       // A refetch is a confirmed snapshot, but in-flight saves will move the
-      // server past it; compare the intent against that latest target so a
+      // server past it; compare the intent against that projected target so a
       // revert made while a save is pending is not cleared against the old
       // snapshot.
-      const expected = inFlight.at(-1) ?? fetchedState;
+      const expected = projectedCouncilState(sender) ?? fetchedState;
       if (!sameCouncilState(pending, expected)) {
-        // The latest target differs from the intent; reschedule the send so the
-        // edit reaches the server after the in-flight saves settle.
+        // The projected target differs from the intent; reschedule the send so
+        // the edit reaches the server after the in-flight saves settle.
         scheduleCouncilSend(sender);
-      } else if (inFlight.length === 0) {
+      } else if (sender.inFlight.length === 0) {
         // The intent now matches the confirmed snapshot and nothing is in
         // flight, so clear it rather than mistaking it for live user intent.
         sender.pendingState = null;

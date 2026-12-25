@@ -6,8 +6,6 @@ import { type CouncilConfig } from '@/lib/code-reviewer-config';
 import { isPersonal } from '@/lib/hooks/use-code-reviewer';
 import { useTRPC } from '@/lib/trpc';
 
-export { defaultCouncilConfig } from '@/lib/code-reviewer-council';
-
 /** How many specialists would actually vote under this config. */
 export function enabledSpecialistCount(council: CouncilConfig): number {
   return council.specialists.filter(specialist => specialist.enabled).length;

@@ -141,14 +141,22 @@ vi.mock('@/lib/hooks/use-reviewer-council', () => ({
     retryEntitlement: state.retryEntitlement,
     entitlementFetching: state.entitlementFetching,
   }),
-  defaultCouncilConfig: () => ({
-    enabled: false,
-    aggregation_strategy: 'advisory',
-    specialists: [...specialists],
-  }),
   enabledSpecialistCount: (council: { specialists: { enabled: boolean }[] }) =>
     council.specialists.filter(entry => entry.enabled).length,
 }));
+// The screen and the save hook both read the default council from this module;
+// mocking it here keeps the rendered roster and the saved roster identical.
+vi.mock('@/lib/code-reviewer-council', async importOriginal => {
+  const actual = await importOriginal<object>();
+  return {
+    ...actual,
+    defaultCouncilConfig: () => ({
+      enabled: false,
+      aggregation_strategy: 'advisory',
+      specialists: [...specialists],
+    }),
+  };
+});
 // The refusal reads the reader's billing role from the shared membership list;
 // the suite holds that answer in state so one case can be the role that may
 // change the plan and the next the member who cannot. `billingHrefFor` stays
@@ -749,7 +757,7 @@ describe('council unit of write', () => {
 
     expect(state.patches).toHaveLength(1);
     expect(state.patches[0]?.council?.enabled).toBe(true);
-    expect(state.patches[0]?.council?.specialists.length).toBeGreaterThan(0);
+    expect(state.patches[0]?.council?.specialists).toHaveLength(specialists.length);
 
     mounted.unmount();
   });

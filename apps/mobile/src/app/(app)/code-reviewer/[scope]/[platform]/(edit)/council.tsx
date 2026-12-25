@@ -26,6 +26,7 @@ import { i18n } from '@/i18n';
 import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import {
   councilSurface,
+  defaultCouncilConfig,
   STRATEGY_DESCRIPTION_KEYS,
   STRATEGY_LABEL_KEYS,
 } from '@/lib/code-reviewer-council';
@@ -39,11 +40,7 @@ import {
 import { useCouncilConfigSave } from '@/lib/hooks/use-council-config-save';
 import { queryBodyFailure, useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
-import {
-  defaultCouncilConfig,
-  enabledSpecialistCount,
-  useCouncilGate,
-} from '@/lib/hooks/use-reviewer-council';
+import { enabledSpecialistCount, useCouncilGate } from '@/lib/hooks/use-reviewer-council';
 import { useReviewerRouteParams } from '@/lib/hooks/use-reviewer-route-params';
 import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';

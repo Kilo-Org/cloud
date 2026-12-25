@@ -4,8 +4,14 @@ import { type CouncilConfig } from '@/lib/code-reviewer-config';
 
 export const COUNCIL_SAVE_DEBOUNCE_MS = 500;
 
+/** Upper bound on remembered scope+platform senders before idle ones are evicted. */
+export const COUNCIL_SAVE_SENDERS_MAX = 32;
+
+/** How long an idle sender (no timer, intent, or in-flight save) is kept. */
+export const COUNCIL_SAVE_SENDER_IDLE_TTL_MS = 10 * 60 * 1000;
+
 /** The council fields one coalesced write touches. */
-export type CouncilSavePatch = {
+type CouncilSavePatch = {
   council?: CouncilConfig;
   councilEnabledRepositoryIds?: (number | string)[];
 };
@@ -17,8 +23,14 @@ export type CouncilSaveState = {
 };
 
 /** The last server-confirmed snapshot, keeping `null` for an unstored council. */
-export type CouncilSaveServerState = CouncilSaveState & {
+type CouncilSaveServerState = CouncilSaveState & {
   storedCouncil: CouncilConfig | null;
+};
+
+/** One dispatched save and the delta it sends to the server. */
+type CouncilSaveInFlight = {
+  patch: CouncilSavePatch;
+  optimisticState: CouncilSaveState;
 };
 
 export type CouncilSaveVars = {
@@ -29,22 +41,24 @@ export type CouncilSaveVars = {
   authEpoch: number;
 };
 
-export type CouncilSaveSender = {
+type CouncilSaveSender = {
   timer: ReturnType<typeof setTimeout> | null;
   // The latest user-intended council state. Null means no toggle is pending.
   pendingState: CouncilSaveState | null;
   // The last server-confirmed council state. Null means the server state is not
   // yet known (no toggle and no refetch have synced it).
   serverState: CouncilSaveServerState | null;
-  // Optimistic states of dispatched saves that have not settled yet, in the
-  // order they were sent. The account save chain applies them in that order,
-  // so the last entry is where the server lands once every in-flight save
-  // succeeds.
-  inFlightStates: CouncilSaveState[];
+  // Dispatched saves that have not settled yet, in the order they were sent.
+  // The account save chain applies their patches in that order, so folding
+  // them over the confirmed server state projects where the server lands once
+  // every in-flight save succeeds (or where it lands when one fails).
+  inFlight: CouncilSaveInFlight[];
   // The mutation trigger of the hook instance that currently owns this key.
   mutate: ((vars: CouncilSaveVars) => void) | null;
   // The auth epoch this sender's state belongs to.
   epoch: number;
+  // Last read/write time, used to bound the idle sender cache.
+  touchedAt: number;
 };
 
 // One pending debounced send per scope+platform. The timer closes over the
@@ -62,19 +76,53 @@ export function isCouncilSaveEpochCurrent(epoch: number): boolean {
   return isCurrentAuthEpoch(epoch) && !isSignOutActive();
 }
 
+function isIdleCouncilSaveSender(sender: CouncilSaveSender): boolean {
+  return sender.timer === null && sender.pendingState === null && sender.inFlight.length === 0;
+}
+
+function pruneCouncilSaveSenders(now: number): void {
+  for (const [key, sender] of councilSaveSenders) {
+    if (
+      isIdleCouncilSaveSender(sender) &&
+      now - sender.touchedAt >= COUNCIL_SAVE_SENDER_IDLE_TTL_MS
+    ) {
+      councilSaveSenders.delete(key);
+    }
+  }
+  if (councilSaveSenders.size < COUNCIL_SAVE_SENDERS_MAX) {
+    return;
+  }
+  const idle = [...councilSaveSenders.entries()]
+    .filter(([, sender]) => isIdleCouncilSaveSender(sender))
+    .sort((a, b) => a[1].touchedAt - b[1].touchedAt);
+  for (const [key] of idle) {
+    if (councilSaveSenders.size < COUNCIL_SAVE_SENDERS_MAX) {
+      break;
+    }
+    councilSaveSenders.delete(key);
+  }
+}
+
 export function getCouncilSaveSender(key: string, epoch: number): CouncilSaveSender {
+  const now = Date.now();
   const existing = councilSaveSenders.get(key);
   if (existing?.epoch === epoch) {
+    existing.touchedAt = now;
     return existing;
   }
   clearTimeout(existing?.timer ?? undefined);
+  if (existing !== undefined) {
+    councilSaveSenders.delete(key);
+  }
+  pruneCouncilSaveSenders(now);
   const sender: CouncilSaveSender = {
     timer: null,
     pendingState: null,
     serverState: null,
-    inFlightStates: [],
+    inFlight: [],
     mutate: null,
     epoch,
+    touchedAt: now,
   };
   councilSaveSenders.set(key, sender);
   return sender;
@@ -89,6 +137,11 @@ export function clearCouncilSaveSenders(): void {
     clearTimeout(sender.timer ?? undefined);
   }
   councilSaveSenders.clear();
+}
+
+/** Test-only: how many scope+platform senders are currently retained. */
+export function councilSaveSenderCount(): number {
+  return councilSaveSenders.size;
 }
 
 function sameIds(a: readonly (number | string)[], b: readonly (number | string)[]): boolean {
@@ -106,7 +159,7 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.every((value, index) => value === b[index]);
 }
 
-export function sameCouncil(a: CouncilConfig, b: CouncilConfig): boolean {
+function sameCouncil(a: CouncilConfig, b: CouncilConfig): boolean {
   if (
     a.enabled !== b.enabled ||
     a.aggregation_strategy !== b.aggregation_strategy ||
@@ -124,7 +177,10 @@ export function sameCouncil(a: CouncilConfig, b: CouncilConfig): boolean {
       specialist.name === other.name &&
       specialist.enabled === other.enabled &&
       specialist.required === other.required &&
-      specialist.lens === other.lens
+      specialist.lens === other.lens &&
+      (specialist.instructions ?? null) === (other.instructions ?? null) &&
+      (specialist.model_slug ?? null) === (other.model_slug ?? null) &&
+      (specialist.thinking_effort ?? null) === (other.thinking_effort ?? null)
     );
   });
 }
@@ -136,6 +192,83 @@ export function sameCouncilState(a: CouncilSaveState, b: CouncilSaveState): bool
   );
 }
 
+function applyPatch(
+  server: CouncilSaveServerState,
+  patch: CouncilSavePatch
+): CouncilSaveServerState {
+  return {
+    council: patch.council ?? server.council,
+    storedCouncil: patch.council ?? server.storedCouncil,
+    councilEnabledRepositoryIds:
+      patch.councilEnabledRepositoryIds ?? server.councilEnabledRepositoryIds,
+  };
+}
+
+/**
+ * Where the server will land once every in-flight save succeeds: the confirmed
+ * server snapshot with the in-flight patches folded over it in send order.
+ */
+export function projectedCouncilState(sender: CouncilSaveSender): CouncilSaveState | null {
+  if (sender.serverState === null) {
+    return null;
+  }
+  let projected: CouncilSaveServerState = sender.serverState;
+  for (const entry of sender.inFlight) {
+    projected = applyPatch(projected, entry.patch);
+  }
+  return {
+    council: projected.council,
+    councilEnabledRepositoryIds: projected.councilEnabledRepositoryIds,
+  };
+}
+
+/**
+ * Removes a settled save from the in-flight queue. A successful save advances
+ * the confirmed server state by its own patch only, so an earlier failed patch
+ * the save did not resend is never mistaken for persisted state.
+ */
+export function releaseCouncilSave(
+  sender: CouncilSaveSender,
+  vars: CouncilSaveVars,
+  applied: boolean
+): void {
+  const index = sender.inFlight.findIndex(
+    entry => entry.optimisticState === vars.optimisticState && entry.patch === vars.patch
+  );
+  if (index === -1) {
+    return;
+  }
+  const [entry] = sender.inFlight.splice(index, 1);
+  sender.touchedAt = Date.now();
+  if (!applied || entry === undefined || sender.serverState === null) {
+    return;
+  }
+  sender.serverState = applyPatch(sender.serverState, entry.patch);
+}
+
+/**
+ * Keeps the pending intent alive whenever the projected server state does not
+ * match it, rescheduling a send that carries the missing fields (for example a
+ * field whose earlier save failed while a newer save was already in flight).
+ */
+export function reconcilePendingCouncilSave(sender: CouncilSaveSender): void {
+  const pending = sender.pendingState;
+  if (pending === null) {
+    return;
+  }
+  const projected = projectedCouncilState(sender);
+  if (projected === null) {
+    return;
+  }
+  if (!sameCouncilState(pending, projected)) {
+    scheduleCouncilSend(sender);
+    return;
+  }
+  if (sender.inFlight.length === 0) {
+    sender.pendingState = null;
+  }
+}
+
 /**
  * Schedules a trailing-edge debounced send. The patch is computed at fire time
  * from the pending intent and where the server will land once the saves already
@@ -144,11 +277,13 @@ export function sameCouncilState(a: CouncilSaveState, b: CouncilSaveState): bool
  * in-flight save is still sent.
  */
 export function scheduleCouncilSend(sender: CouncilSaveSender): void {
+  sender.touchedAt = Date.now();
   if (sender.timer) {
     clearTimeout(sender.timer);
   }
   sender.timer = setTimeout(() => {
     sender.timer = null;
+    sender.touchedAt = Date.now();
     if (!isCouncilSaveEpochCurrent(sender.epoch)) {
       sender.pendingState = null;
       return;
@@ -158,12 +293,13 @@ export function scheduleCouncilSend(sender: CouncilSaveSender): void {
     if (pending === null || server === null) {
       return;
     }
-    const inFlight = sender.inFlightStates;
+    const inFlight = sender.inFlight;
     // The server will move past `serverState` as the dispatched saves settle,
-    // so compare the intent against the last of those targets. Comparing only
-    // against the last confirmed snapshot would drop a revert made while an
-    // earlier save is still in flight (or after it moved the target).
-    const baseline = inFlight.at(-1) ?? server;
+    // so compare the intent against the state those patches project.
+    // Comparing only against the last confirmed snapshot would drop a revert
+    // made while an earlier save is still in flight (or after it moved the
+    // target).
+    const baseline = projectedCouncilState(sender) ?? server;
     const councilChanged = !sameCouncil(pending.council, baseline.council);
     const idsChanged = !sameIds(
       pending.councilEnabledRepositoryIds,
@@ -200,7 +336,7 @@ export function scheduleCouncilSend(sender: CouncilSaveSender): void {
       council: pending.council,
       councilEnabledRepositoryIds: pending.councilEnabledRepositoryIds,
     };
-    sender.inFlightStates.push(optimisticState);
+    sender.inFlight.push({ patch, optimisticState });
     mutate({
       patch,
       optimisticState,

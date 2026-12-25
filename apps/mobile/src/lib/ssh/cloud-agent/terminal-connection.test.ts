@@ -181,7 +181,7 @@ describe('TerminalConnection', () => {
     expect(harness.data).toEqual([]);
   });
 
-  it('sends the geometry the view holds when the socket opens and on every later change', async () => {
+  it('sends the geometry the view holds when the socket opens and coalesces later changes', async () => {
     const harness = createHarness();
 
     harness.connection.setSize(80, 24);
@@ -192,13 +192,11 @@ describe('TerminalConnection', () => {
     expect(harness.operations.resize).not.toHaveBeenCalled();
 
     harness.sockets.at(-1)?.open();
-    expect(harness.operations.resize).toHaveBeenLastCalledWith({
-      ptyId: 'pty_1',
-      cols: 80,
-      rows: 24,
-    });
+    expect(harness.operations.resize).not.toHaveBeenCalled();
 
     harness.connection.setSize(120, 40);
+    expect(harness.operations.resize).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(150);
     expect(harness.operations.resize).toHaveBeenLastCalledWith({
       ptyId: 'pty_1',
       cols: 120,

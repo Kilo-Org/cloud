@@ -195,6 +195,11 @@ import {
   highlightCacheStatsForTests,
   highlightLine,
 } from '@/lib/pr-review/diff/highlight';
+import {
+  clearDiffFileSliceCache,
+  diffFileSliceCacheStatsForTests,
+  getOrBuildDiffFileSlice,
+} from '@/lib/pr-review/diff/pr-diff-file-slice-cache';
 import { prLinkDraft } from '@/lib/pr-review/pr-link-draft';
 import {
   clearAllMergePartialSuccess,
@@ -424,6 +429,7 @@ async function flushMicrotasks(turns: number): Promise<void> {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  clearDiffFileSliceCache();
   clearHighlightCacheForTests();
   _resetNeedsInputReplyDraftForTests();
   resetSelectedBranchOverrides();
@@ -541,6 +547,41 @@ describe('clearSessionScopedState', () => {
     expect(getSelectedBranchOverride(repository)).toBeNull();
     expect(prDiffSelectionSlot.get('acme/private#1')).toBeUndefined();
     expect(consumeMergePartialSuccess({ owner: 'acme', repo: 'private', number: 1 })).toBeNull();
+  });
+
+  it('clears cached diff file slices', () => {
+    const file = {
+      path: 'a.ts',
+      previousPath: null,
+      status: 'modified',
+      additions: 1,
+      deletions: 1,
+      patch: null,
+      patchMissing: true,
+    };
+    getOrBuildDiffFileSlice({
+      file,
+      expanded: false,
+      viewed: null,
+      viewMode: 'unified',
+      source: { kind: 'session' },
+      now: Date.now(),
+      build: () => [
+        {
+          kind: 'file-header',
+          key: 'file-header:a.ts',
+          file,
+          expanded: false,
+          hasDiff: false,
+          viewed: null,
+        },
+      ],
+    });
+    expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 1, items: 1 });
+
+    void clearSessionScopedState();
+
+    expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 0, items: 0 });
   });
 
   it('awaits every durable SecureStore clear scheduled at the boundary', async () => {

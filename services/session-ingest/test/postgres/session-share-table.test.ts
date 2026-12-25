@@ -129,6 +129,7 @@ beforeEach(async () => {
 
 afterAll(async () => {
   vi.clearAllMocks();
+  await client.pool.end();
 });
 
 describe('shared_cloud_agent_sessions share lookup', () => {

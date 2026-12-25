@@ -672,6 +672,14 @@ export async function getIsolatedGatewayUserFromAuth(headers: Headers, bearer: G
 export async function getGatewayCatalogAuth(headers: Headers, bearer?: GatewayBearer) {
   const decision = bearer ?? (await resolveGatewayBearer(headers));
   if (decision.kind !== 'legacy') return authorizePresentedBearer(decision, headers);
+  // Without a bearer or a cookie the account check can only refuse: serve the public catalog.
+  const authorization = headers.get('authorization');
+  if (
+    (authorization === null || extractBearerToken(authorization) === 'anonymous') &&
+    !headers.get('cookie')
+  ) {
+    return null;
+  }
   try {
     const auth = await getGatewayLegacyAuth(headers);
     return auth.user || auth.utsRefusal ? auth : null;

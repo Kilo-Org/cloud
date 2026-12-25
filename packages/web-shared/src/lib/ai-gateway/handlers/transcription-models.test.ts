@@ -118,7 +118,7 @@ describe('GET /api/gateway/transcription-models', () => {
       allowed: modelId === 'openai/whisper-1',
     }));
 
-    const response = await handleTranscriptionModelsRequest(new Request('https://example.test'));
+    const response = await handleTranscriptionModelsRequest(request({ cookie: 'session=fixture' }));
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');

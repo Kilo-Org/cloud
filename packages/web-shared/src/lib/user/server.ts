@@ -4,6 +4,7 @@ import type { AccountBlockedRefusalReason } from '@kilocode/app-shared/auth';
 import {
   validateAuthorizationHeader,
   isRejectedCredentialReason,
+  presentedBearerToken,
   readKiloBearerSecret,
   readNextAuthSecret,
 } from '@kilocode/web-shared/lib/tokens';
@@ -2542,6 +2543,16 @@ async function resolveUserFromAuth(
       });
     }
     const bearer = extractBearerToken(rawAuthorization);
+    // A header that presents no credential has nothing to decode or verify: answer it as
+    // `validateAuthorizationHeader` would, without the decode and the secret read.
+    if (
+      (bearer === null || bearer === 'anonymous') &&
+      presentedBearerToken(rawAuthorization) === null
+    ) {
+      return authError(401, 'Unauthorized - authentication required', '?', {
+        credentialsRejected: false,
+      });
+    }
     let decoded: ReturnType<typeof jwt.decode>;
     try {
       decoded = bearer ? jwt.decode(bearer) : null;

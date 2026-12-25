@@ -160,6 +160,20 @@ export function isRejectedCredentialReason(reason: string | undefined): boolean 
   return reason !== ANONYMOUS_FALL_THROUGH_REASON;
 }
 
+/**
+ * The token an `Authorization` header presents for verification, or null when it presents none:
+ * no `Bearer ` scheme, or exactly the anonymous sentinel. `validateAuthorizationHeader` answers a
+ * null `missing_credentials`.
+ */
+export function presentedBearerToken(authHeader: string | null): string | null {
+  if (!authHeader || !authHeader.toLowerCase().startsWith('bearer ')) {
+    warnExceptInTest('Authorization header missing or invalid');
+    return null;
+  }
+  const token = authHeader.substring(7);
+  return token === ANONYMOUS_BEARER_SENTINEL ? null : token;
+}
+
 type AuthorizationHeaderOptions = {
   secret?: string;
   expectedAudience?: string;
@@ -172,18 +186,8 @@ export async function validateAuthorizationHeader(
   headers: Headers,
   options?: AuthorizationHeaderOptions
 ) {
-  const authHeader = headers.get('authorization');
-  if (!authHeader || !authHeader.toLowerCase().startsWith('bearer ')) {
-    warnExceptInTest('Authorization header missing or invalid');
-    return {
-      error: 'Unauthorized - authentication required',
-      reason: ANONYMOUS_FALL_THROUGH_REASON,
-    };
-  }
-
-  const token = authHeader.substring(7);
-
-  if (token === ANONYMOUS_BEARER_SENTINEL) {
+  const token = presentedBearerToken(headers.get('authorization'));
+  if (token === null) {
     return {
       error: 'Unauthorized - authentication required',
       reason: ANONYMOUS_FALL_THROUGH_REASON,

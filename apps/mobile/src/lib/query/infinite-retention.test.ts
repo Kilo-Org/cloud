@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   hasRetentionBudget,
   INFINITE_QUERY_MAX_PAGES,
+  isReconcilableInfiniteQuery,
   reconcileFirstPage,
   stoppedAtRetentionBound,
   withInfiniteRetention,
@@ -162,6 +163,8 @@ describe('reconcileFirstPage', () => {
     // `maxPages: 2` evicts page one, so index 0 is now page two's cursor.
     await observer.fetchNextPage();
     expect(observer.getCurrentResult().data?.pageParams).toEqual([1, 2]);
+    const retained = queryClient.getQueryCache().find({ queryKey: fullKey, exact: true });
+    expect(retained && isReconcilableInfiniteQuery(retained)).toBe(true);
 
     calls.length = 0;
     await reconcileFirstPage(queryClient, prefix);
@@ -308,6 +311,8 @@ describe('reconcileFirstPage', () => {
     // The rows stay for the screen that is about to show them.
     expect(queryClient.getQueryData(fullKey)).toEqual(seeded);
     expect(queryClient.getQueryState(otherKey)?.isInvalidated).toBe(false);
+    const plain = queryClient.getQueryCache().find({ queryKey: otherKey, exact: true });
+    expect(plain && isReconcilableInfiniteQuery(plain)).toBe(false);
 
     unsubscribe();
   });

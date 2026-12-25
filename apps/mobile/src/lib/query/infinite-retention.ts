@@ -93,6 +93,39 @@ function readInitialPageParam(query: Query): InitialPageParamProbe {
   return { present: true, value: options.data.initialPageParam };
 }
 
+type ReconcilableInfiniteQuery = {
+  data: { pages: unknown[]; pageParams: unknown[] };
+  initialPageParam: { present: true; value: unknown };
+};
+
+/**
+ * The cached entry's infinite-query parts, or null when the entry is not an
+ * infinite query with retained pages. Shared by `isReconcilableInfiniteQuery`
+ * and `reconcileEntry` so recovery partitions entries by the same rule the
+ * reconcile uses.
+ */
+function readReconcilableInfiniteQuery(query: Query): ReconcilableInfiniteQuery | null {
+  const data = infiniteQueryDataSchema.safeParse(query.state.data);
+  const initialPageParam = readInitialPageParam(query);
+  if (!data.success || !initialPageParam.present) {
+    return null;
+  }
+  return { data: data.data, initialPageParam };
+}
+
+/**
+ * Whether a cached entry is an infinite query with retained pages that
+ * `reconcileFirstPage` can refresh from page one.
+ *
+ * Render-error recovery uses this to partition active entries: reconcilable
+ * infinite queries are handed to `reconcileFirstPage`, while every other
+ * active read takes the plain refetch path. Sharing the detection avoids
+ * fetching a reconcilable infinite query twice.
+ */
+export function isReconcilableInfiniteQuery(query: Query): boolean {
+  return readReconcilableInfiniteQuery(query) !== null;
+}
+
 async function refetchFirstPage(query: Query): Promise<void> {
   try {
     await query.fetch({ ...query.options, ...FIRST_PAGE_ONLY });
@@ -110,11 +143,11 @@ async function refetchFirstPage(query: Query): Promise<void> {
  * infinite query, or when nothing may fetch it.
  */
 function reconcileEntry(queryClient: QueryClient, query: Query): Promise<void> | null {
-  const data = infiniteQueryDataSchema.safeParse(query.state.data);
-  const initialPageParam = readInitialPageParam(query);
-  if (!data.success || !initialPageParam.present) {
+  const reconcilable = readReconcilableInfiniteQuery(query);
+  if (reconcilable === null) {
     return null;
   }
+  const { data, initialPageParam } = reconcilable;
   if (query.observers.length === 0) {
     // Nothing renders these rows, so the entry goes rather than keeping pages
     // whose next mount would fan out over all of them. Dropping it, instead of
@@ -124,13 +157,13 @@ function reconcileEntry(queryClient: QueryClient, query: Query): Promise<void> |
     queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
     return null;
   }
-  if (data.data.pageParams.length > 0 && data.data.pageParams[0] !== initialPageParam.value) {
+  if (data.pageParams.length > 0 && data.pageParams[0] !== initialPageParam.value) {
     // Cursor-only rewrite: the rows and their update stamp stay as they are, so
     // nothing reads this as a delivery.
     query.setState({
       data: {
-        pages: data.data.pages,
-        pageParams: [initialPageParam.value, ...data.data.pageParams.slice(1)],
+        pages: data.pages,
+        pageParams: [initialPageParam.value, ...data.pageParams.slice(1)],
       },
     });
   }

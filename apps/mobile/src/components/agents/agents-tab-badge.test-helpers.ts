@@ -16,6 +16,8 @@ const organization = vi.hoisted(() => ({
 
 const fetchSessions = vi.hoisted(() => vi.fn<() => Promise<{ sessions: ActiveSession[] }>>());
 const attentionKv = vi.hoisted(() => ({
+  getItem: vi.fn<() => Promise<string | null>>().mockResolvedValue(null),
+  setItem: vi.fn().mockResolvedValue(undefined),
   listEntryValues: vi
     .fn<() => Promise<{ k: string; v: string; updatedAt: number }[]>>()
     .mockResolvedValue([]),

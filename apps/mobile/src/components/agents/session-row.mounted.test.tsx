@@ -63,6 +63,8 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ mutedSoft: '#999999', mutedForeground: '#999999' }),
 }));
 vi.mock('@/lib/persist/encrypted-kv', () => ({
+  getItem: vi.fn().mockResolvedValue(null),
+  setItem: vi.fn().mockResolvedValue(undefined),
   listEntryValues: vi.fn().mockResolvedValue([]),
   setItems: vi.fn().mockResolvedValue(undefined),
   removeItems: vi.fn().mockResolvedValue(undefined),

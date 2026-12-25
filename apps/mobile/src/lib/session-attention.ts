@@ -287,13 +287,10 @@ let pendingPersist: object | null = null;
 
 // Session ids changed since the last write snapshot. Only these rows are
 // serialized or removed on the next flush, so mutating one session never
-// rewrites every tracked session.
+// rewrites every tracked session. Hydration adds rows it wants cleaned up
+// (expired or unbound per-session rows, migrated legacy entries) so the first
+// flush removes or migrates them without waiting for an unrelated mutation.
 const dirtySessions = new Set<string>();
-
-// Every session id whose row is known to exist (or have existed) in this
-// scope, so sign-out's fallback cleanup removes rows even if they were never
-// applied to the in-memory map (for example expired rows).
-const knownSessionIds = new Set<string>();
 
 // Set when hydration read a legacy single-blob row that still needs its
 // surviving entries migrated to per-session rows and the blob removed.
@@ -305,7 +302,6 @@ let writeGeneration = 0;
 
 function markSessionDirty(sessionId: string): void {
   dirtySessions.add(sessionId);
-  knownSessionIds.add(sessionId);
 }
 
 function requeueFailedChanges(dirty: ReadonlySet<string>, removeLegacy: boolean): void {
@@ -404,14 +400,14 @@ function applyHydratedRows(
         return 'invalid';
       }
       const sessionId = row.k.slice(SESSION_ATTENTION_ENTRY_PREFIX.length);
-      knownSessionIds.add(sessionId);
       perSessionEntries.set(sessionId, { ...value, sessionId });
     }
   }
   const now = Date.now();
   let appliedCount = 0;
   const appliedLegacySessions = new Set<string>();
-  const applyEntry = (entry: PersistedAttentionEntry): boolean => {
+  const droppedSessions = new Set<string>();
+  const applyEntry = (entry: PersistedAttentionEntry, fromLegacy: boolean): boolean => {
     const raiseId = entry.raiseId;
     const live = entry.expiresAt === null || entry.expiresAt > now;
     /* A mutation that landed after hydration began must win over the stale
@@ -424,24 +420,33 @@ function applyHydratedRows(
       appliedCount += 1;
       return true;
     }
+    if (!fromLegacy && !store.entries.has(entry.sessionId)) {
+      // An expired or unbound per-session row is dead storage: queue it for
+      // removal on hydration's cleanup flush so stale session ids do not
+      // outlive their expiry in the scope.
+      droppedSessions.add(entry.sessionId);
+    }
     return false;
   };
   if (legacyEntries !== null) {
     legacyCleanupPending = true;
     for (const entry of legacyEntries) {
       // Per-session rows take precedence over the legacy blob.
-      if (!perSessionEntries.has(entry.sessionId) && applyEntry(entry)) {
+      if (!perSessionEntries.has(entry.sessionId) && applyEntry(entry, true)) {
         appliedLegacySessions.add(entry.sessionId);
       }
     }
   }
   for (const entry of perSessionEntries.values()) {
-    applyEntry(entry);
+    applyEntry(entry, false);
   }
   // Surviving legacy entries must be written as per-session rows on the first
-  // flush; removing the legacy row in the same flush prevents deleted entries
-  // from resurrecting on a restart.
+  // flush; that flush also removes the legacy row and any per-session row
+  // hydration found dead, without waiting for an unrelated mutation.
   for (const sessionId of appliedLegacySessions) {
+    markSessionDirty(sessionId);
+  }
+  for (const sessionId of droppedSessions) {
     markSessionDirty(sessionId);
   }
   return appliedCount > 0 ? 'applied' : 'unchanged';
@@ -556,6 +561,14 @@ async function hydrate(): Promise<void> {
       return;
     }
     settleHydration('ready', applied === 'applied');
+    // Hydration may have found work to persist on its own: migrated legacy
+    // entries, their now-obsolete legacy blob, or dead per-session rows. A
+    // mutation during the hydration window already queued its own write, which
+    // awaits this same hydration promise, so persistEntries folds the cleanup
+    // into that write instead of queueing another.
+    if (dirtySessions.size > 0 || legacyCleanupPending) {
+      persistEntries();
+    }
   })();
   return hydrationPromise;
 }
@@ -832,7 +845,7 @@ export function reconcileSessionAttention(
  * the teardown — the next account hydrating this scope would both read the
  * previous user's ids and let a stale ack suppress its own badge. The delete
  * is chained through the same FIFO as the writes so a queued bump cannot
- * re-persist the blob afterwards, and hydration is re-armed so the next
+ * re-persist the rows afterwards, and hydration is re-armed so the next
  * signed-in account starts from an empty store.
  *
  * The hydration phase settles to `ready`, never back to `loading`: the store is
@@ -844,9 +857,6 @@ export function reconcileSessionAttention(
  */
 export async function clearSessionAttentionForSignOut(): Promise<void> {
   const knownKeys = new Set<string>([SESSION_ATTENTION_LEGACY_KEY]);
-  for (const sessionId of knownSessionIds) {
-    knownKeys.add(sessionEntryKey(sessionId));
-  }
   for (const sessionId of store.entries.keys()) {
     knownKeys.add(sessionEntryKey(sessionId));
   }
@@ -856,7 +866,6 @@ export async function clearSessionAttentionForSignOut(): Promise<void> {
   writeGeneration += 1;
   store.entries.clear();
   dirtySessions.clear();
-  knownSessionIds.clear();
   legacyCleanupPending = false;
   // One bump, through the settle helper: the phase moves to `ready` (or, when it
   // already is, the cleared entries are the change). Nothing re-runs hydrate for
@@ -874,8 +883,18 @@ export async function clearSessionAttentionForSignOut(): Promise<void> {
       await kv.clearScope(SESSION_ATTENTION_KEY);
     } catch {
       // A failed scope clear must not leave the signed-out account's rows
-      // readable. Remove every known per-session row and the legacy blob; a
+      // readable. Enumerate the scope's current keys so rows never hydrated
+      // into memory (or dropped on a failed read) are removed too, falling
+      // back to the keys this run already knows if enumeration fails. Any
       // failure here is still swallowed because sign-out must not abort.
+      try {
+        const rows = await kv.listEntryValues(SESSION_ATTENTION_KEY);
+        for (const row of rows) {
+          knownKeys.add(row.k);
+        }
+      } catch {
+        // Best effort: still remove the keys this run knows about.
+      }
       try {
         await kv.removeItems(SESSION_ATTENTION_KEY, [...knownKeys]);
       } catch {
@@ -1027,7 +1046,6 @@ export function __resetSessionAttentionForTests(): void {
   lastWrite = null;
   pendingPersist = null;
   dirtySessions.clear();
-  knownSessionIds.clear();
   legacyCleanupPending = false;
   batchDepth = 0;
   batchDirty = false;

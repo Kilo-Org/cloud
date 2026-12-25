@@ -932,11 +932,25 @@ describe('per-session persistence', () => {
     });
     __resetSessionAttentionForTests();
     await __hydrateSessionAttentionForTests();
+    await __flushSessionAttentionWritesForTests();
 
     expect(getHydrationSnapshot()).toBe('ready');
     expect(__peekSessionAttentionForTests('legacy-survives')).toEqual({ raiseId: 'R1' });
     expect(__peekSessionAttentionForTests('per-session-wins')).toEqual({ raiseId: 'R-new' });
     expect(__peekSessionAttentionForTests('legacy-expired')).toBeUndefined();
+    // Hydration's own cleanup flush migrates the surviving legacy row and
+    // removes the legacy blob without waiting for an unrelated mutation.
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
+    const migrated = kvMock.setItems.mock.calls[0]?.[1] ?? [];
+    expect(migrated.map(item => item.k)).toEqual(['entry:legacy-survives']);
+    expect(kvMock.removeItems).toHaveBeenCalledWith(SESSION_ATTENTION_KEY, [ATTENTION_ENTRY_KEY]);
+    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY))).toBeUndefined();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('legacy-survives')))
+    ).toBeDefined();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('legacy-expired')))
+    ).toBeUndefined();
     kvMock.setItems.mockClear();
     kvMock.removeItems.mockClear();
 
@@ -944,15 +958,49 @@ describe('per-session persistence', () => {
     await __flushSessionAttentionWritesForTests();
 
     const written = kvMock.setItems.mock.calls.flatMap(call => call[1]);
-    expect(written.map(item => item.k).toSorted()).toEqual([
-      'entry:fresh',
-      'entry:legacy-survives',
-    ]);
-    expect(kvMock.removeItems).toHaveBeenCalledWith(SESSION_ATTENTION_KEY, [ATTENTION_ENTRY_KEY]);
-    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY))).toBeUndefined();
+    expect(written.map(item => item.k)).toEqual(['entry:fresh']);
+    expect(kvMock.removeItems).not.toHaveBeenCalled();
+  });
+
+  it('removes expired and unbound per-session rows on hydration cleanup flush', async () => {
+    const now = Date.now();
+    seedPerSessionAttentionKv('expired-row', {
+      raiseId: 'R-old',
+      status: 'question',
+      ackedAt: now - 8 * DAY_MS,
+      expiresAt: now - DAY_MS,
+    });
+    seedPerSessionAttentionKv('unbound-row', {
+      raiseId: null,
+      status: null,
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    seedPerSessionAttentionKv('live-row', {
+      raiseId: 'R-live',
+      status: 'question',
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    __resetSessionAttentionForTests();
+    await __hydrateSessionAttentionForTests();
+    await __flushSessionAttentionWritesForTests();
+
+    expect(__peekSessionAttentionForTests('expired-row')).toBeUndefined();
+    expect(__peekSessionAttentionForTests('unbound-row')).toBeUndefined();
+    expect(__peekSessionAttentionForTests('live-row')).toEqual({ raiseId: 'R-live' });
+    expect(kvMock.setItems).not.toHaveBeenCalled();
+    const removed = kvMock.removeItems.mock.calls.flatMap(call => [...call[1]]);
+    expect(removed.toSorted()).toEqual(['entry:expired-row', 'entry:unbound-row']);
     expect(
-      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('legacy-expired')))
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('expired-row')))
     ).toBeUndefined();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('unbound-row')))
+    ).toBeUndefined();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('live-row')))
+    ).toBeDefined();
   });
 });
 
@@ -1537,6 +1585,49 @@ describe('sign-out cleanup', () => {
     );
     expect(
       kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('session-a')))
+    ).toBeUndefined();
+  });
+
+  it('removes rows never hydrated when the scope clear fails', async () => {
+    const now = Date.now();
+    seedPerSessionAttentionKv('never-hydrated-a', {
+      raiseId: 'R-a',
+      status: 'question',
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    seedPerSessionAttentionKv('never-hydrated-b', {
+      raiseId: 'R-b',
+      status: 'permission',
+      ackedAt: now,
+      expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+    });
+    // A failed hydration read leaves the store empty, so these rows exist only
+    // in the scope when sign-out runs.
+    kvMock.listEntryValues.mockRejectedValueOnce(new Error('read failed'));
+    __resetSessionAttentionForTests();
+    await __hydrateSessionAttentionForTests();
+    expect(getHydrationSnapshot()).toBe('failed');
+    expect(__peekSessionAttentionForTests('never-hydrated-a')).toBeUndefined();
+    kvMock.clearScope.mockRejectedValueOnce(new Error('storage unavailable'));
+
+    await clearSessionAttentionForSignOut();
+
+    // The fallback enumerates the scope's current keys instead of relying on
+    // what this run hydrated, so the signed-out account's rows are removed.
+    expect(kvMock.removeItems).toHaveBeenCalledWith(
+      SESSION_ATTENTION_KEY,
+      expect.arrayContaining([
+        attentionEntryKey('never-hydrated-a'),
+        attentionEntryKey('never-hydrated-b'),
+        ATTENTION_ENTRY_KEY,
+      ])
+    );
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('never-hydrated-a')))
+    ).toBeUndefined();
+    expect(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, attentionEntryKey('never-hydrated-b')))
     ).toBeUndefined();
   });
 });

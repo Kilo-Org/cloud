@@ -722,6 +722,29 @@ describe('organization SSO policy', () => {
     ).rejects.toMatchObject({ cause: { code: '23505' } });
   });
 
+  test('resolves a legacy non-ASCII claim from a request whose canonical form is plain ASCII', async () => {
+    const suffix = randomUUID();
+    const rawDomain = `idn-${suffix}-ｅｘａｍｐｌｅ.com`;
+    const canonicalDomain = `idn-${suffix}-example.com`;
+    const organization = await createOrganization({ name: 'Compatibility Domain Organization' }, [
+      rawDomain,
+    ]);
+
+    await expect(resolveSsoAuthorityForDomain(rawDomain)).resolves.toEqual({
+      status: 'required',
+      domain: canonicalDomain,
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
+    });
+    await expect(resolveEffectiveOrganizationSsoPolicy(organization.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: [canonicalDomain],
+    });
+  });
+
   test('keeps a claim matched by the database lowercase authoritative over JavaScript folding', async () => {
     const organization = await createOrganization({ name: 'Greek Case Organization' }, [
       'example.οσ',

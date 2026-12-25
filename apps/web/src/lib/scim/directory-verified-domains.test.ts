@@ -46,6 +46,14 @@ describe('dnsVerifiedDomains', () => {
 });
 
 describe('verifiedDomainsOf', () => {
+  test('canonicalizes verified IDN domains to their ASCII form', () => {
+    const organization = {
+      domains: [domain('MÜNCHEN.DE', 'verified', 'manual')],
+    } as Organization;
+
+    expect(verifiedDomainsOf(organization)).toEqual(['xn--mnchen-3ya.de']);
+  });
+
   test('returns lowercased verified domains from an already-fetched organization without calling WorkOS', () => {
     getOrganization.mockClear();
     const organization = {

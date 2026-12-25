@@ -310,6 +310,23 @@ describe('the shared organization SSO domain helpers', () => {
     expect(idnPredicate).toMatch(/\[\^\[:ascii:\]\]/i);
   });
 
+  it('routes a non-ASCII request with an ASCII canonical form through stored non-ASCII rows', () => {
+    const collected = collectOrganizationSsoDomains([
+      {
+        domains: ['idn-1-ｅｘａｍｐｌｅ.com'],
+        parentDomains: [],
+      },
+    ]);
+    expect([...collected.normalizedDomains]).toEqual(['idn-1-example.com']);
+    expect([...collected.edgeNormalizedDomains]).toEqual(['idn-1-example.com']);
+    expect(collected.hasNonAsciiStoredDomain).toBe(true);
+
+    const asciiPredicate = compiledSql(
+      liveSsoDomainClaimPredicate(['idn-1-example.com'], { includeNonAsciiLegacy: true })!
+    );
+    expect(asciiPredicate).toMatch(/\[\^\[:ascii:\]\]/i);
+  });
+
   it('canonicalizes matched legacy U-label authorities under the requested A-label', () => {
     const legacy = {
       id: 'id-legacy-unmatched',

@@ -13,7 +13,10 @@ import {
   type SsoAuthorityRow,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  hasNonAsciiCodePoint,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import { and, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -39,14 +42,27 @@ export function ssoDomainClaimProjection() {
   };
 }
 
+export type LiveSsoDomainClaimOptions = {
+  /**
+   * Also read stored non-ASCII rows when a raw request domain contains non-ASCII characters, so a
+   * legacy stored value whose canonical form is ASCII (for example a fullwidth spelling) is found.
+   */
+  includeNonAsciiLegacy?: boolean;
+};
+
 /**
  * Matches stored domains directly while excluding claims from soft-deleted organizations.
- * A query containing an A-label also reads stored non-ASCII rows so a legacy U-label claim
- * for the same IDN is still found.
+ * A query whose canonical domain is an A-label, or whose raw input contained non-ASCII characters,
+ * also reads stored non-ASCII rows so a legacy U-label claim for the same domain is still found.
  */
-export function liveSsoDomainClaimPredicate(domains: readonly string[]) {
+export function liveSsoDomainClaimPredicate(
+  domains: readonly string[],
+  options: LiveSsoDomainClaimOptions = {}
+) {
   const requested = inArray(organization_sso_domains.domain, [...domains]);
-  const match = domains.some(domain => domain.toLowerCase().includes('xn--'))
+  const includeNonAscii =
+    options.includeNonAsciiLegacy || domains.some(domain => domain.toLowerCase().includes('xn--'));
+  const match = includeNonAscii
     ? or(requested, sql`${organization_sso_domains.domain} ~ '[^[:ascii:]]'`)
     : requested;
   return and(match, isNull(organizations.deleted_at));
@@ -58,7 +74,8 @@ export function liveSsoDomainClaimPredicate(domains: readonly string[]) {
  */
 export async function loadLiveDomainAuthorities(
   db: OrganizationSsoDb,
-  domains: readonly string[]
+  domains: readonly string[],
+  options: LiveSsoDomainClaimOptions = {}
 ): Promise<SsoAuthorityRow[]> {
   if (domains.length === 0) return [];
 
@@ -66,7 +83,7 @@ export async function loadLiveDomainAuthorities(
     .select(ssoDomainClaimProjection())
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
-    .where(liveSsoDomainClaimPredicate(domains));
+    .where(liveSsoDomainClaimPredicate(domains, options));
   return rows.map(row => ({
     ...row,
     matchedDomain: normalizeSsoDomain(row.matchedDomain) ?? row.matchedDomain,
@@ -145,8 +162,10 @@ export function collectOrganizationSsoDomains(
 ) {
   const normalizedDomains = new Set<string>();
   const edgeNormalizedDomains = new Set<string>();
+  let hasNonAsciiStoredDomain = false;
   for (const organization of rows) {
     for (const rawDomain of [...organization.domains, ...organization.parentDomains]) {
+      if (hasNonAsciiCodePoint(rawDomain)) hasNonAsciiStoredDomain = true;
       const domain = normalizeSsoDomain(rawDomain);
       if (!domain) continue;
       normalizedDomains.add(domain);
@@ -158,7 +177,7 @@ export function collectOrganizationSsoDomains(
       if (domain !== rawDomain || domain.includes('xn--')) edgeNormalizedDomains.add(domain);
     }
   }
-  return { normalizedDomains, edgeNormalizedDomains };
+  return { normalizedDomains, edgeNormalizedDomains, hasNonAsciiStoredDomain };
 }
 
 /** Builds deduplicated authorities per matched domain from inline and fallback rows. */
@@ -203,11 +222,15 @@ async function effectivePolicyForRows(
   for (const organization of organizationRows) {
     if (organization.domainAuthorities === undefined) preloadedAuthorities = false;
   }
-  const { normalizedDomains, edgeNormalizedDomains } =
+  const { normalizedDomains, edgeNormalizedDomains, hasNonAsciiStoredDomain } =
     collectOrganizationSsoDomains(organizationRows);
   const fallbackDomains = preloadedAuthorities ? edgeNormalizedDomains : normalizedDomains;
   const fallbackRows =
-    fallbackDomains.size > 0 ? await loadLiveDomainAuthorities(db, [...fallbackDomains]) : [];
+    fallbackDomains.size > 0
+      ? await loadLiveDomainAuthorities(db, [...fallbackDomains], {
+          includeNonAsciiLegacy: hasNonAsciiStoredDomain,
+        })
+      : [];
   const authoritiesByDomain = buildSsoAuthoritiesByDomain(
     preloadedAuthorities ? organizationRows : [],
     normalizedDomains,

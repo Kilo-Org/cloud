@@ -172,8 +172,8 @@ export async function authenticateUtsHomeWidget(
       // this refusal branch so a resolver failure cannot mask a blacklist refusal.
       const domain = getLowerDomainFromEmail(user.google_user_email);
       const normalizedDomain = domain !== null ? normalizeSsoDomain(domain) : null;
-      if (normalizedDomain !== null && !isGmailDomain(normalizedDomain)) {
-        authority = await resolveSsoAuthorityForDomain(normalizedDomain);
+      if (normalizedDomain !== null && domain !== null && !isGmailDomain(normalizedDomain)) {
+        authority = await resolveSsoAuthorityForDomain(domain);
       }
     }
     const ssoProven =

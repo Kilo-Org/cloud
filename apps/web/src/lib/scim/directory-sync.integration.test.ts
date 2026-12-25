@@ -34,6 +34,7 @@ import {
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { advanceOrganizationAuthorityVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { WORKOS_PROOF_ISSUER } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   deleteTransactionalEmailLogForUsers,
   insertTestUser,
@@ -514,6 +515,35 @@ describe('upsertDirectoryOrganization', () => {
     expect(row).toEqual({ external_org_id: workOSOrganizationId, directory_id: directoryId });
   });
 
+  test('adopts an unbound root whose legacy IDN claim matches a verified canonical domain', async () => {
+    const rawDomain = `adopt-idn-${suffix}-münchen.example`;
+    const canonicalDomain = normalizeSsoDomain(rawDomain);
+    if (canonicalDomain === null) throw new Error('expected canonical IDN domain');
+    const existing = await createOrganization(`IDN Adopted ${suffix}`, null);
+    trackOrganization(existing.id);
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: existing.id, domain: rawDomain });
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [
+        {
+          domain: canonicalDomain,
+          state: 'verified',
+          verificationStrategy: 'dns',
+        },
+      ],
+    });
+
+    const adopted = await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `Ignored ${suffix}`,
+    });
+
+    expect(adopted).toEqual({ id: existing.id, created: false });
+  });
+
   test('does not adopt a root whose matching domain was verified manually', async () => {
     const manuallyVerifiedDomain = `adopt-manual-${suffix}.test`;
     const existing = await createOrganization(`Manual Domain ${suffix}`, null);
@@ -828,6 +858,29 @@ describe('upsertDirectoryOrganization', () => {
       .from(organization_audit_logs)
       .where(eq(organization_audit_logs.organization_id, organizationId));
     expect(auditsAfterReplay).toHaveLength(1);
+  });
+
+  test('canonicalizes an IDN verified domain when capturing SSO authority', async () => {
+    const rawDomain = `idn-${suffix}-münchen.example`;
+    const canonicalDomain = normalizeSsoDomain(rawDomain);
+    if (canonicalDomain === null) throw new Error('expected canonical IDN domain');
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [{ domain: rawDomain, state: 'verified', verificationStrategy: 'dns' }],
+    });
+
+    const organizationId = trackOrganization(
+      (
+        await upsertDirectoryOrganization(directoryId, {
+          workOSOrganizationId,
+          name: `IDN Capture Org ${suffix}`,
+          capturedDomains: [rawDomain],
+        })
+      ).id
+    );
+
+    await expect(readSsoDomains(organizationId)).resolves.toEqual([canonicalDomain]);
   });
 
   test('does not capture unverified domains from dsync.activated as SSO authority', async () => {
@@ -1697,6 +1750,24 @@ describe('upsertDirectoryUser', () => {
     expect(row.google_user_email).toBe(email);
     // The lookup is what authorized this bind, so it must have happened.
     expect(verifiedDomains.listVerifiedDomains).toHaveBeenCalledWith(workOSOrganizationId);
+  });
+
+  test('creates a user when the organization records a legacy IDN SSO domain', async () => {
+    const rawDomain = `idn-bind-${suffix}-münchen.example`;
+    await seedOrganizationWithDomain(rawDomain);
+    const idnEmail = `idn-user-${suffix}@${rawDomain}`;
+
+    const created = await upsertDirectoryUser(externalId, {
+      directoryId,
+      email: idnEmail,
+      firstName: 'Ida',
+      lastName: 'Nster',
+    });
+    createdUserIds.push(created.id);
+
+    const [row] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, created.id));
+    expect(row.external_id).toBe(externalId);
+    expect(row.google_user_email).toBe(idnEmail);
   });
 
   test('creates a user at a verified domain when the organization has no SSO domain', async () => {

@@ -80,7 +80,10 @@ import {
   hasPendingDeletionRequest,
   isBlockedAccount,
 } from '@kilocode/web-shared/lib/user/account-status';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  hasNonAsciiCodePoint,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { ssoClaimsJsonAgg } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
@@ -553,6 +556,11 @@ async function enrollMailbox(
 
 type WorkosSignIn = Extract<UtsSignInResolveRequest, { provider: 'workos' }>;
 
+function canonicalDomainFromEmail(email: string): string | null {
+  const domain = getLowerDomainFromEmail(email);
+  return domain === null ? null : normalizeSsoDomain(domain);
+}
+
 type ExistingAccount = {
   id: string;
   google_user_email: string;
@@ -564,16 +572,27 @@ type ExistingAccount = {
 
 /** The proof of the WorkOS identity UTS authenticated, when WorkOS still ties it to this org. */
 async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
-  if (getLowerDomainFromEmail(getDeliveredEmailAddress(input.email)) !== input.domain) return null;
-  const policy = await resolveSsoAuthorityForDomain(input.domain);
+  const deliveredEmail = getDeliveredEmailAddress(input.email);
+  const rawEmailDomain = getLowerDomainFromEmail(deliveredEmail);
+  const emailDomain = rawEmailDomain === null ? null : normalizeSsoDomain(rawEmailDomain);
+  const inputDomain = normalizeSsoDomain(input.domain);
+  if (emailDomain === null || inputDomain === null || emailDomain !== inputDomain) return null;
+  const policy = await resolveSsoAuthorityForDomain(input.domain, undefined, {
+    includeNonAsciiLegacy: rawEmailDomain !== null && hasNonAsciiCodePoint(rawEmailDomain),
+  });
   if (policy.status !== 'required' || policy.sourceOrganizationId !== input.appOrganizationId)
     return null;
   const workos = await lookupWorkosConnection(input.appOrganizationId, input.connection);
+  const verifiedDomains = new Set(
+    (workos?.verifiedDomains ?? []).map(
+      domain => normalizeSsoDomain(domain) ?? domain.trim().toLowerCase()
+    )
+  );
   if (
     !workos ||
     workos.id !== input.organization ||
     !workos.connectionIds.includes(input.connection) ||
-    !workos.verifiedDomains.includes(input.domain)
+    !verifiedDomains.has(inputDomain)
   )
     return null;
   return utsAuthMethodProofSchema.parse({
@@ -592,6 +611,8 @@ async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['e
 
 async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
   const email = getDeliveredEmailAddress(input.email);
+  const hostedDomain = normalizeSsoDomain(input.domain) ?? input.domain.trim().toLowerCase();
+  const ssoDomain = getLowerDomainFromEmail(email) ?? input.domain;
   const [blacklistedResult, blockedTldResult] = await Promise.allSettled([
     isEmailBlacklisted(email),
     isBlockedTLD(email),
@@ -615,7 +636,7 @@ async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
       google_user_email: email,
       google_user_name: provisionedName,
       google_user_image_url: input.imageUrl ?? '',
-      hosted_domain: input.domain,
+      hosted_domain: hostedDomain,
     },
     undefined,
     false,
@@ -626,7 +647,7 @@ async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
     undefined,
     {
       newAccountOnly: true,
-      ssoSignup: { organizationId: input.appOrganizationId, domain: input.domain, proof },
+      ssoSignup: { organizationId: input.appOrganizationId, domain: ssoDomain, proof },
     }
   );
   if (result.success) return { outcome: 'created', id: result.user.id } as const;
@@ -684,7 +705,11 @@ function workosIdentityRefusal(account: ExistingAccount, input: WorkosSignIn) {
   if (isGoneOrDeletingBlockedReason(account.blocked_reason)) return 'account_deleted';
   if (isBlockedAccount(account)) return 'account_blocked';
   if (hasPendingDeletionRequest(account)) return 'account_deletion_requested';
-  if (getLowerDomainFromEmail(account.google_user_email) !== input.domain) return 'domain_mismatch';
+  const accountDomain = canonicalDomainFromEmail(account.google_user_email);
+  const inputDomain = normalizeSsoDomain(input.domain);
+  if (accountDomain === null || inputDomain === null || accountDomain !== inputDomain) {
+    return 'domain_mismatch';
+  }
   return null;
 }
 
@@ -714,6 +739,8 @@ async function reconcileWorkosSignIn(
   | typeof emailInUse
 > {
   const deliveredEmail = getDeliveredEmailAddress(input.email);
+  const rawEmailDomain = getLowerDomainFromEmail(deliveredEmail);
+  const includeNonAsciiLegacy = rawEmailDomain !== null && hasNonAsciiCodePoint(rawEmailDomain);
   let accountId: string;
   if (exactId !== undefined) {
     const existing = await db.query.kilocode_users.findFirst({
@@ -778,6 +805,7 @@ async function reconcileWorkosSignIn(
         const authorityOn = webAuthorityEnabled();
         const normalizedInputDomain = normalizeSsoDomain(input.domain);
         const inlineSsoDomain =
+          !includeNonAsciiLegacy &&
           normalizedInputDomain !== null &&
           normalizedInputDomain === input.domain &&
           ASCII_SSO_DOMAIN.test(normalizedInputDomain) &&
@@ -886,7 +914,7 @@ async function reconcileWorkosSignIn(
                 inlineSsoDomain,
                 (check.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
               )
-            : await resolveSsoAuthorityForDomain(input.domain, tx);
+            : await resolveSsoAuthorityForDomain(input.domain, tx, { includeNonAsciiLegacy });
         if (
           authority.status !== 'required' ||
           authority.sourceOrganizationId !== input.appOrganizationId
@@ -969,7 +997,8 @@ async function reconcileWorkosSignIn(
                 google_user_email: locked.google_user_email,
                 google_user_name: input.name ?? '',
                 google_user_image_url: input.imageUrl ?? '',
-                hosted_domain: input.domain,
+                hosted_domain:
+                  normalizeSsoDomain(input.domain) ?? input.domain.trim().toLowerCase(),
                 display_name: null,
               },
               { proof, workosConnectionId: proof.workosConnectionId ?? null }
@@ -1363,12 +1392,16 @@ async function resolve(
       if (!exact) return refuse('method_not_in_snapshot');
       const sso = snapshot.sso_authority;
       if (input.provider === 'workos') {
+        const snapshotDomain = canonicalDomainFromEmail(snapshot.primary_email);
+        const inputDomain = normalizeSsoDomain(input.domain);
         if (
           sso === null ||
           sso.app_organization_id !== input.appOrganizationId ||
           sso.workos_connection_id !== input.connection ||
           sso.workos_organization_id !== input.organization ||
-          getLowerDomainFromEmail(snapshot.primary_email) !== input.domain
+          snapshotDomain === null ||
+          inputDomain === null ||
+          snapshotDomain !== inputDomain
         )
           return refuse('sso_authority_mismatch');
       } else if (sso !== null) return ssoRequired;

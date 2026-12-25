@@ -23,6 +23,12 @@ describe('normalizeSsoDomain', () => {
   it('rejects malformed Punycode labels', () => {
     expect(normalizeSsoDomain('xn--a.com')).toBeNull();
     expect(normalizeSsoDomain('xn--9999999999.com')).toBeNull();
+    expect(normalizeSsoDomain('xn---tda.com')).toBeNull();
+    expect(normalizeSsoDomain('xn--tda.com')).toBe('xn--tda.com');
+  });
+
+  it('canonicalizes compatibility characters whose mapping is plain ASCII', () => {
+    expect(normalizeSsoDomain('ｅｘａｍｐｌｅ.com')).toBe('example.com');
   });
 
   it('rejects a label that exceeds 63 characters after Punycode encoding', () => {

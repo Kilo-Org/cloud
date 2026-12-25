@@ -375,6 +375,36 @@ describe('Device Auth', () => {
         }
       });
 
+      test.each([
+        { label: 'U-label', domain: (suffix: string) => `sso-${suffix}-münchen.example` },
+        { label: 'fullwidth', domain: (suffix: string) => `sso-${suffix}-ｅｘａｍｐｌｅ.com` },
+      ])('treats a legacy $label SSO claim created after approval as enforced', async testCase => {
+        const rawDomain = testCase.domain(crypto.randomUUID());
+        const created = await initiate();
+        await db
+          .update(kilocode_users)
+          .set({ google_user_email: `redeem@${rawDomain}` })
+          .where(eq(kilocode_users.id, testUserId));
+        await approveDeviceAuthRequest(created.userCode, testUserId);
+        const [organization] = await db
+          .insert(organizations)
+          .values({ name: 'Legacy IDN SSO redemption' })
+          .returning({ id: organizations.id });
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: rawDomain,
+          created_at: new Date(Date.now() + 60_000).toISOString(),
+        });
+        try {
+          await expect(pollDeviceAuthRequest(created.code)).resolves.toMatchObject({
+            status: 'denied',
+            userId: testUserId,
+          });
+        } finally {
+          await db.delete(organizations).where(eq(organizations.id, organization.id));
+        }
+      });
+
       test('stores only the poll digest and lets the same client poll through approval', async () => {
         const request = await initiate();
         const digest = crypto.createHash('sha256').update(request.code).digest('hex');

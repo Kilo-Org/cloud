@@ -997,6 +997,7 @@ function buildSnapshot(
   const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
   const domain = getLowerDomainFromEmail(primaryEmail);
   if (domain === null) return { outcome: 'unsupported_snapshot', reason: 'invalid_primary_email' };
+  const normalizedDomain = normalizeSsoDomain(domain) ?? domain;
   const sso = rows.sso;
   if (sso === undefined) throw new Error('Missing SSO authority');
   if (sso.status !== 'not_required' && (!mirror || sso.status === 'misconfigured')) {
@@ -1026,6 +1027,9 @@ function buildSnapshot(
       continue;
     if (mirror && row.provider === 'workos' && sso.status === 'required') {
       const proof = utsAuthMethodProofSchema.safeParse(row.uts_import_proof).data;
+      const methodDomain = getLowerDomainFromEmail(row.email);
+      const normalizedMethodDomain =
+        methodDomain === null ? null : (normalizeSsoDomain(methodDomain) ?? methodDomain);
       if (
         proof?.provider !== 'workos' ||
         proof.providerAccountId !== row.provider_account_id ||
@@ -1034,7 +1038,7 @@ function buildSnapshot(
         !proof.workosOrganizationId ||
         (continuity.sourceEnvironment === 'production' &&
           proof.sourceEnvironment !== 'production') ||
-        getLowerDomainFromEmail(row.email) !== domain ||
+        normalizedMethodDomain !== normalizedDomain ||
         (company !== null &&
           (company.workos_connection_id !== proof.workosConnectionId ||
             company.workos_organization_id !== proof.workosOrganizationId))

@@ -19,6 +19,14 @@ export function isValidDomain(domain: string): boolean {
 
 const ASCII_SSO_DOMAIN = /^[a-z0-9.-]+$/;
 
+/** Whether the string contains any non-ASCII code point. */
+export function hasNonAsciiCodePoint(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    if (value.charCodeAt(index) > 0x7f) return true;
+  }
+  return false;
+}
+
 function decodePunycodeDigit(code: number): number {
   if (code >= 0x30 && code <= 0x39) return code - 0x16;
   if (code >= 0x41 && code <= 0x5a) return code - 0x41;
@@ -42,7 +50,9 @@ function decodePunycode(input: string): string | null {
   if (input.length === 0) return null;
   const output: number[] = [];
   const delimiter = input.lastIndexOf('-');
-  const basicEnd = delimiter === -1 ? 0 : delimiter;
+  // RFC 3492 only separates basic code points with a delimiter when at least one precedes it.
+  const hasDelimiter = delimiter > 0;
+  const basicEnd = hasDelimiter ? delimiter : 0;
   for (let i = 0; i < basicEnd; i += 1) {
     const code = input.charCodeAt(i);
     if (code >= 0x80) return null;
@@ -51,7 +61,7 @@ function decodePunycode(input: string): string | null {
   let n = 128;
   let bias = 72;
   let i = 0;
-  for (let position = delimiter === -1 ? 0 : delimiter + 1; position < input.length;) {
+  for (let position = hasDelimiter ? delimiter + 1 : 0; position < input.length;) {
     const oldI = i;
     let w = 1;
     for (let k = 36; ; k += 36) {

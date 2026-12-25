@@ -36,7 +36,7 @@ public class HomeWidgetRefreshModule: Module {
       let config = HomeWidgetRefreshStore.context()
       let detached = HomeWidgetUts.grant(config) != nil
       if detached {
-        try? HomeWidgetRefreshStore.retireLocked(defaults, config)
+        try? HomeWidgetRefreshStore.retireLocked(defaults, config, holdUnregister: true)
         pendingClearEpoch = nil
       }
       return (config, defaults.string(forKey: "homeWidgetPushToken"), detached,
@@ -113,7 +113,10 @@ public class HomeWidgetRefreshModule: Module {
         if let config = captured.config, let token = captured.token, captured.sequence > 0 {
           await HomeWidgetRefreshStore.unregisterPushToken(token, config: config, sequence: captured.sequence)
         }
-        if captured.detached { await HomeWidgetRefreshStore.revokeRetired() }
+        if captured.detached {
+          HomeWidgetRefreshStore.releaseRevocationHold(captured.config)
+          await HomeWidgetRefreshStore.revokeRetired()
+        }
       }
     }
     AsyncFunction("setFixtureMode") { (enabled: Bool) in HomeWidgetRefreshStore.fixture(enabled) }

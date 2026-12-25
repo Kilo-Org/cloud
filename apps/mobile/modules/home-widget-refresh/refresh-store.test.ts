@@ -155,11 +155,43 @@ it('finishes local clear synchronously and detaches unregister before revocation
   expect(taskBody).not.toMatch(/\bself\b/);
   expect(clearBody).toContain('Task.detached { [captured] in');
 
-  // The captured access token is used before revoking the retired grant.
+  // The captured access token is used before revoking the retired grant, and the
+  // cleared grant's revocation hold is released only once unregister finishes.
   const unregisterIndex = taskBody.indexOf('await HomeWidgetRefreshStore.unregisterPushToken(');
+  const releaseIndex = taskBody.indexOf('HomeWidgetRefreshStore.releaseRevocationHold(');
   const revokeIndex = taskBody.indexOf('await HomeWidgetRefreshStore.revokeRetired()');
   expect(unregisterIndex).toBeGreaterThanOrEqual(0);
-  expect(revokeIndex).toBeGreaterThan(unregisterIndex);
+  expect(releaseIndex).toBeGreaterThan(unregisterIndex);
+  expect(revokeIndex).toBeGreaterThan(releaseIndex);
+});
+
+it('holds a cleared grant revocation until its push-token unregister finishes', () => {
+  const admitBody = swiftBlock(MODULE_SOURCE, 'private func admitClear(');
+  const queueBody = swiftBlock(STORE_SOURCE, 'private static func queueRevocationLocked(');
+  const releaseBody = swiftBlock(STORE_SOURCE, 'static func releaseRevocationHold(');
+  const revokeBody = swiftBlock(STORE_SOURCE, 'static func revokeRetired(');
+  const retireBody = swiftBlock(STORE_SOURCE, 'static func retireLocked(');
+
+  // Clear admits the retirement with a hold so a detached configure revocation
+  // cannot revoke the grant while clear is still unregistering its push token.
+  expect(admitBody).toContain('retireLocked(defaults, config, holdUnregister: true)');
+  expect(retireBody).toContain(
+    'queueRevocationLocked(HomeWidgetUts.grant(config), holdUnregister: holdUnregister)'
+  );
+
+  // The hold is persisted in the shared revocation queue with a bounded TTL and
+  // skipped by any drain (app configure or widget refresh) while still active.
+  expect(STORE_SOURCE).toMatch(/static let unregisterHoldTTL: Double = [0-9_]+/);
+  expect(queueBody).toContain('entry["heldUntil"] = HomeWidgetUts.now + unregisterHoldTTL');
+  const holdIndex = revokeBody.indexOf('heldUntil');
+  const revokeIndex = revokeBody.indexOf('HomeWidgetUts.revoke(grant)');
+  expect(holdIndex).toBeGreaterThanOrEqual(0);
+  expect(revokeIndex).toBeGreaterThan(holdIndex);
+  expect(revokeBody).toContain('continue');
+
+  // Unregister completion explicitly invalidates the hold before revoking.
+  expect(releaseBody).toContain('removeValue(forKey: "heldUntil")');
+  expect(releaseBody).toContain('writeProtected(revocationQuery, queue)');
 });
 
 it('invalidates persisted DPoP nonces on clear, retirement and background disable', () => {

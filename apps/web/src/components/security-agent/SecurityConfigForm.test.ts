@@ -8,6 +8,8 @@ import {
   buildSecurityConfigFormState,
   buildSecurityConfigSaveMutationInput,
   buildSecurityConfigSavePayload,
+  getSecurityConfigFingerprint,
+  normalizeSecurityAgentConfigData,
   type SecurityConfigFormState,
 } from './security-config-types';
 
@@ -68,6 +70,56 @@ describe('SecurityConfigForm config round-trip', () => {
     const formState = buildSecurityConfigFormState(undefined);
 
     expect(formState.autoRemediationRequireApproval).toBe(true);
+  });
+});
+
+describe('Security Agent config normalization', () => {
+  it('shares model fallback and non-string safety across hydration and context', () => {
+    const source = {
+      modelSlug: 'legacy-model',
+      triageModelSlug: 42 as unknown as string,
+    };
+    const formState = buildSecurityConfigFormState(source);
+    const agentConfig = normalizeSecurityAgentConfigData(source);
+
+    expect(formState.triageModelSlug).toBe('legacy-model');
+    expect(formState.analysisModelSlug).toBe('legacy-model');
+    expect(formState.remediationModelSlug).toBe('legacy-model');
+    expect(agentConfig.triageModelSlug).toBe(formState.triageModelSlug);
+    expect(agentConfig.analysisModelSlug).toBe(formState.analysisModelSlug);
+    expect(agentConfig.remediationModelSlug).toBe(formState.remediationModelSlug);
+    expect(agentConfig.repositorySelectionMode).toBe('selected');
+    expect(agentConfig.slaEnabled).toBe(true);
+    expect(agentConfig.autoRemediationRequireApproval).toBe(true);
+    expect(agentConfig.autoRemediationEnabledAt).toBeNull();
+  });
+
+  it('prefers role-specific model slugs before legacy modelSlug and defaults', () => {
+    const formState = buildSecurityConfigFormState({
+      triageModelSlug: 'triage-model',
+      analysisModelSlug: 'analysis-model',
+      remediationModelSlug: 'remediation-model',
+      modelSlug: 'legacy-model',
+    });
+
+    expect(formState.triageModelSlug).toBe('triage-model');
+    expect(formState.analysisModelSlug).toBe('analysis-model');
+    expect(formState.remediationModelSlug).toBe('remediation-model');
+  });
+
+  it('derives the fingerprint from all config fields and ignores repository id order', () => {
+    const base = buildSecurityConfigFormState(undefined);
+    const flippedApproval = {
+      ...base,
+      autoRemediationRequireApproval: !base.autoRemediationRequireApproval,
+    };
+
+    expect(getSecurityConfigFingerprint(flippedApproval)).not.toBe(
+      getSecurityConfigFingerprint(base)
+    );
+    expect(getSecurityConfigFingerprint({ ...base, selectedRepositoryIds: [2, 1] })).toBe(
+      getSecurityConfigFingerprint({ ...base, selectedRepositoryIds: [1, 2] })
+    );
   });
 });
 

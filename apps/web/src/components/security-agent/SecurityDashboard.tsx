@@ -43,6 +43,7 @@ import {
   SecurityAgentQueryErrorState,
   SecurityAgentQueryLoadingState,
 } from './SecurityAgentQueryState';
+import { DEFAULT_SECURITY_CONFIG_VALUES } from './security-config-types';
 
 const emptyDashboardStats: DashboardStats = {
   sla: {
@@ -178,7 +179,7 @@ export function SecurityDashboard() {
   const trpc = useTRPC();
   const [repoFullName, setRepoFullName] = useState<string | undefined>(undefined);
   const basePath = isOrg ? `/organizations/${organizationId}/security-agent` : '/security-agent';
-  const slaEnabled = configData?.slaEnabled ?? true;
+  const slaEnabled = configData?.slaEnabled ?? DEFAULT_SECURITY_CONFIG_VALUES.slaEnabled;
 
   const {
     data: dashboardData,

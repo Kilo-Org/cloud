@@ -1,6 +1,7 @@
 import type { Repository } from '@/components/code-reviews/RepositoryMultiSelect';
 import {
   DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
+  DEFAULT_SECURITY_AGENT_CONFIG,
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
 } from '@/lib/security-agent/core/constants';
@@ -104,46 +105,151 @@ export type SecurityConfigFormSource = {
   newFindingNotificationMinSeverity?: NotificationMinSeverity;
 };
 
+/**
+ * Canonical default values for Security Agent UI config fields.
+ *
+ * Shared defaults come from DEFAULT_SECURITY_AGENT_CONFIG. The two UI-specific
+ * overrides preserve historical defaults: repository selection starts on
+ * 'selected' and auto-remediation requires approval by default.
+ */
+export const DEFAULT_SECURITY_CONFIG_VALUES = {
+  slaCriticalDays: DEFAULT_SECURITY_AGENT_CONFIG.sla_critical_days,
+  slaHighDays: DEFAULT_SECURITY_AGENT_CONFIG.sla_high_days,
+  slaMediumDays: DEFAULT_SECURITY_AGENT_CONFIG.sla_medium_days,
+  slaLowDays: DEFAULT_SECURITY_AGENT_CONFIG.sla_low_days,
+  slaEnabled: DEFAULT_SECURITY_AGENT_CONFIG.sla_enabled,
+  repositorySelectionMode: 'selected',
+  triageModelSlug:
+    DEFAULT_SECURITY_AGENT_CONFIG.triage_model_slug ?? DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
+  analysisModelSlug:
+    DEFAULT_SECURITY_AGENT_CONFIG.analysis_model_slug ?? DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
+  analysisMode: DEFAULT_SECURITY_AGENT_CONFIG.analysis_mode,
+  autoDismissEnabled: DEFAULT_SECURITY_AGENT_CONFIG.auto_dismiss_enabled,
+  autoDismissConfidenceThreshold: DEFAULT_SECURITY_AGENT_CONFIG.auto_dismiss_confidence_threshold,
+  autoAnalysisEnabled: DEFAULT_SECURITY_AGENT_CONFIG.auto_analysis_enabled,
+  autoAnalysisMinSeverity: DEFAULT_SECURITY_AGENT_CONFIG.auto_analysis_min_severity,
+  autoAnalysisIncludeExisting: DEFAULT_SECURITY_AGENT_CONFIG.auto_analysis_include_existing,
+  autoRemediationEnabled: DEFAULT_SECURITY_AGENT_CONFIG.auto_remediation_enabled,
+  autoRemediationMinSeverity: DEFAULT_SECURITY_AGENT_CONFIG.auto_remediation_min_severity,
+  autoRemediationIncludeExisting: DEFAULT_SECURITY_AGENT_CONFIG.auto_remediation_include_existing,
+  autoRemediationRequireApproval: true,
+  remediationModelSlug:
+    DEFAULT_SECURITY_AGENT_CONFIG.remediation_model_slug ??
+    DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
+  slaNotificationsEnabled: DEFAULT_SECURITY_AGENT_CONFIG.sla_notifications_enabled,
+  slaNotificationMinSeverity: DEFAULT_SECURITY_AGENT_CONFIG.sla_notification_min_severity,
+  slaNotificationWarningDays: DEFAULT_SECURITY_AGENT_CONFIG.sla_notification_warning_days,
+  newFindingNotificationsEnabled: DEFAULT_SECURITY_AGENT_CONFIG.new_finding_notifications_enabled,
+  newFindingNotificationMinSeverity:
+    DEFAULT_SECURITY_AGENT_CONFIG.new_finding_notification_min_severity,
+} as const;
+
+function getOptionalStringField(source: unknown, key: string): string | undefined {
+  if (typeof source !== 'object' || source === null) {
+    return undefined;
+  }
+  const value = Reflect.get(source, key);
+  return typeof value === 'string' ? value : undefined;
+}
+
+export function normalizeSecurityConfigFields(
+  configData: SecurityConfigFormSource | undefined
+): SecurityConfigFormState {
+  const defaults = DEFAULT_SECURITY_CONFIG_VALUES;
+  const modelSlug = getOptionalStringField(configData, 'modelSlug');
+  return {
+    slaConfig: {
+      critical: configData?.slaCriticalDays ?? defaults.slaCriticalDays,
+      high: configData?.slaHighDays ?? defaults.slaHighDays,
+      medium: configData?.slaMediumDays ?? defaults.slaMediumDays,
+      low: configData?.slaLowDays ?? defaults.slaLowDays,
+    },
+    slaEnabled: configData?.slaEnabled ?? defaults.slaEnabled,
+    repositorySelectionMode:
+      configData?.repositorySelectionMode ?? defaults.repositorySelectionMode,
+    selectedRepositoryIds: configData?.selectedRepositoryIds ?? [],
+    triageModelSlug:
+      getOptionalStringField(configData, 'triageModelSlug') ??
+      modelSlug ??
+      defaults.triageModelSlug,
+    analysisModelSlug:
+      getOptionalStringField(configData, 'analysisModelSlug') ??
+      modelSlug ??
+      defaults.analysisModelSlug,
+    analysisMode: configData?.analysisMode ?? defaults.analysisMode,
+    autoDismissEnabled: configData?.autoDismissEnabled ?? defaults.autoDismissEnabled,
+    autoDismissConfidenceThreshold:
+      configData?.autoDismissConfidenceThreshold ?? defaults.autoDismissConfidenceThreshold,
+    autoAnalysisEnabled: configData?.autoAnalysisEnabled ?? defaults.autoAnalysisEnabled,
+    autoAnalysisMinSeverity:
+      configData?.autoAnalysisMinSeverity ?? defaults.autoAnalysisMinSeverity,
+    autoAnalysisIncludeExisting:
+      configData?.autoAnalysisIncludeExisting ?? defaults.autoAnalysisIncludeExisting,
+    autoRemediationEnabled: configData?.autoRemediationEnabled ?? defaults.autoRemediationEnabled,
+    autoRemediationMinSeverity:
+      configData?.autoRemediationMinSeverity ?? defaults.autoRemediationMinSeverity,
+    autoRemediationIncludeExisting:
+      configData?.autoRemediationIncludeExisting ?? defaults.autoRemediationIncludeExisting,
+    autoRemediationRequireApproval:
+      configData?.autoRemediationRequireApproval ?? defaults.autoRemediationRequireApproval,
+    remediationModelSlug:
+      getOptionalStringField(configData, 'remediationModelSlug') ??
+      getOptionalStringField(configData, 'analysisModelSlug') ??
+      modelSlug ??
+      defaults.remediationModelSlug,
+    slaNotificationsEnabled:
+      configData?.slaNotificationsEnabled ?? defaults.slaNotificationsEnabled,
+    slaNotificationMinSeverity:
+      configData?.slaNotificationMinSeverity ?? defaults.slaNotificationMinSeverity,
+    slaNotificationWarningDays:
+      configData?.slaNotificationWarningDays ?? defaults.slaNotificationWarningDays,
+    newFindingNotificationsEnabled:
+      configData?.newFindingNotificationsEnabled ?? defaults.newFindingNotificationsEnabled,
+    newFindingNotificationMinSeverity:
+      configData?.newFindingNotificationMinSeverity ?? defaults.newFindingNotificationMinSeverity,
+  };
+}
+
+type NormalizedSecurityAgentConfigData = Omit<SecurityConfigFormState, 'slaConfig'> & {
+  slaCriticalDays: number;
+  slaHighDays: number;
+  slaMediumDays: number;
+  slaLowDays: number;
+  autoRemediationEnabledAt: string | null;
+};
+
+export function normalizeSecurityAgentConfigData<
+  T extends SecurityConfigFormSource & { autoRemediationEnabledAt?: string | null },
+>(configData: T): T & NormalizedSecurityAgentConfigData {
+  const { slaConfig, ...fields } = normalizeSecurityConfigFields(configData);
+  return {
+    ...configData,
+    ...fields,
+    slaCriticalDays: slaConfig.critical,
+    slaHighDays: slaConfig.high,
+    slaMediumDays: slaConfig.medium,
+    slaLowDays: slaConfig.low,
+    autoRemediationEnabledAt: configData.autoRemediationEnabledAt ?? null,
+  };
+}
+
 export function buildSecurityConfigFormState(
   configData: SecurityConfigFormSource | undefined
 ): SecurityConfigFormState {
-  return {
-    slaConfig: {
-      critical: configData?.slaCriticalDays ?? 15,
-      high: configData?.slaHighDays ?? 30,
-      medium: configData?.slaMediumDays ?? 45,
-      low: configData?.slaLowDays ?? 90,
-    },
-    slaEnabled: configData?.slaEnabled ?? true,
-    repositorySelectionMode: configData?.repositorySelectionMode ?? 'selected',
-    selectedRepositoryIds: configData?.selectedRepositoryIds ?? [],
-    triageModelSlug:
-      configData?.triageModelSlug ?? configData?.modelSlug ?? DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
-    analysisModelSlug:
-      configData?.analysisModelSlug ??
-      configData?.modelSlug ??
-      DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
-    analysisMode: configData?.analysisMode ?? 'auto',
-    autoDismissEnabled: configData?.autoDismissEnabled ?? false,
-    autoDismissConfidenceThreshold: configData?.autoDismissConfidenceThreshold ?? 'high',
-    autoAnalysisEnabled: configData?.autoAnalysisEnabled ?? false,
-    autoAnalysisMinSeverity: configData?.autoAnalysisMinSeverity ?? 'high',
-    autoAnalysisIncludeExisting: configData?.autoAnalysisIncludeExisting ?? false,
-    autoRemediationEnabled: configData?.autoRemediationEnabled ?? false,
-    autoRemediationMinSeverity: configData?.autoRemediationMinSeverity ?? 'high',
-    autoRemediationIncludeExisting: configData?.autoRemediationIncludeExisting ?? false,
-    autoRemediationRequireApproval: configData?.autoRemediationRequireApproval ?? true,
-    remediationModelSlug:
-      configData?.remediationModelSlug ??
-      configData?.analysisModelSlug ??
-      configData?.modelSlug ??
-      DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
-    slaNotificationsEnabled: configData?.slaNotificationsEnabled ?? false,
-    slaNotificationMinSeverity: configData?.slaNotificationMinSeverity ?? 'high',
-    slaNotificationWarningDays: configData?.slaNotificationWarningDays ?? 3,
-    newFindingNotificationsEnabled: configData?.newFindingNotificationsEnabled ?? false,
-    newFindingNotificationMinSeverity: configData?.newFindingNotificationMinSeverity ?? 'high',
-  };
+  return normalizeSecurityConfigFields(configData);
+}
+
+export function getSecurityConfigFingerprint(config: SecurityConfigFormState): string {
+  return JSON.stringify(
+    Object.keys(config)
+      .sort()
+      .map(key => {
+        if (key === 'selectedRepositoryIds') {
+          return [key, config.selectedRepositoryIds.toSorted((left, right) => left - right)];
+        }
+        return [key, config[key as keyof SecurityConfigFormState]];
+      })
+  );
 }
 
 export function buildSecurityConfigSavePayload(

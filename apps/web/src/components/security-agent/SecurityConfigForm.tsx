@@ -49,6 +49,7 @@ import type {
 import {
   buildSecurityConfigFormState,
   buildSecurityConfigSavePayload,
+  getSecurityConfigFingerprint,
 } from './security-config-types';
 import { useSecurityAgent } from './SecurityAgentContext';
 import { SecurityAgentActionBar } from './SecurityAgentActionBar';
@@ -76,42 +77,8 @@ type SecurityConfigFormProps = {
   ) => void;
 };
 
-function sortedIds(ids: number[]) {
-  return ids.toSorted((left, right) => left - right);
-}
-
-function configFingerprint(config: SecurityConfigFormState) {
-  return JSON.stringify([
-    config.slaConfig.critical,
-    config.slaConfig.high,
-    config.slaConfig.medium,
-    config.slaConfig.low,
-    config.slaEnabled,
-    config.repositorySelectionMode,
-    sortedIds(config.selectedRepositoryIds),
-    config.triageModelSlug,
-    config.analysisModelSlug,
-    config.analysisMode,
-    config.autoDismissEnabled,
-    config.autoDismissConfidenceThreshold,
-    config.autoAnalysisEnabled,
-    config.autoAnalysisMinSeverity,
-    config.autoAnalysisIncludeExisting,
-    config.autoRemediationEnabled,
-    config.autoRemediationMinSeverity,
-    config.autoRemediationIncludeExisting,
-    config.autoRemediationRequireApproval,
-    config.remediationModelSlug,
-    config.slaNotificationsEnabled,
-    config.slaNotificationMinSeverity,
-    config.slaNotificationWarningDays,
-    config.newFindingNotificationsEnabled,
-    config.newFindingNotificationMinSeverity,
-  ]);
-}
-
 function configsMatch(left: SecurityConfigFormState, right: SecurityConfigFormState) {
-  return configFingerprint(left) === configFingerprint(right);
+  return getSecurityConfigFingerprint(left) === getSecurityConfigFingerprint(right);
 }
 
 const SETTINGS_TAB_TRIGGER_CLASS =
@@ -172,7 +139,7 @@ export function SecurityConfigForm({
   const searchParams = useSearchParams();
   const defaultSettingsTab = enabled ? settingsTabFromParam(searchParams.get('tab')) : 'config';
   const handleSettingsTabChange = useSettingsTabTracking(enabled, defaultSettingsTab);
-  const initialConfigFingerprint = configFingerprint(initialConfig);
+  const initialConfigFingerprint = getSecurityConfigFingerprint(initialConfig);
   const [pendingNavigationHref, setPendingNavigationHref] = useState<string | null>(null);
   const [savingBeforeNavigation, setSavingBeforeNavigation] = useState(false);
   const [localConfig, setLocalConfig] = useState<LocalConfigState>(() => ({

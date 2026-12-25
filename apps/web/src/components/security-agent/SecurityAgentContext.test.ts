@@ -46,6 +46,7 @@ function createTrpcProcedure(path: string[]): unknown {
 
 const mockTrpc = createTrpcProcedure([]);
 let mockActiveCommands: SecurityAgentCommand[] = [];
+let mockConfigData: Record<string, unknown> | undefined;
 const mockRefetch = jest.fn(async () => undefined);
 const mockUseQuery = jest.fn((options: { queryKey?: unknown[] }) => {
   const queryKey = options.queryKey ?? [];
@@ -55,7 +56,9 @@ const mockUseQuery = jest.fn((options: { queryKey?: unknown[] }) => {
     data:
       procedureName === 'listActiveCommands'
         ? mockActiveCommands.map(activeCommand => ({ ...activeCommand }))
-        : undefined,
+        : procedureName === 'getConfig'
+          ? mockConfigData
+          : undefined,
     error: null,
     isLoading: false,
     isFetching: false,
@@ -513,6 +516,7 @@ describe('SecurityAgentProvider context stability', () => {
 
   beforeEach(() => {
     mockActiveCommands = [];
+    mockConfigData = undefined;
     mockUseQuery.mockClear();
     mockUseQueries.mockClear();
     mockRefetch.mockClear();
@@ -546,6 +550,35 @@ describe('SecurityAgentProvider context stability', () => {
     await rerender();
     return rerender;
   }
+
+  it('normalizes loaded config with shared defaults and model fallback', async () => {
+    mockConfigData = {
+      hasConfig: true,
+      isEnabled: true,
+      slaCriticalDays: 7,
+      modelSlug: 'legacy-model',
+      triageModelSlug: 42,
+    };
+
+    await mountProvider('org-1');
+
+    expect(latestContext?.configData).toMatchObject({
+      slaCriticalDays: 7,
+      slaHighDays: 30,
+      slaMediumDays: 45,
+      slaLowDays: 90,
+      slaEnabled: true,
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+      triageModelSlug: 'legacy-model',
+      analysisModelSlug: 'legacy-model',
+      analysisMode: 'auto',
+      autoRemediationRequireApproval: true,
+      autoRemediationEnabledAt: null,
+      remediationModelSlug: 'legacy-model',
+      slaNotificationWarningDays: 3,
+    });
+  });
 
   it('keeps context and startingAnalysisIds stable across command poll updates', async () => {
     mockActiveCommands = [command({ id: 'sync-command', commandType: 'sync', status: 'accepted' })];

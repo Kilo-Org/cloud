@@ -30,6 +30,7 @@ import {
   getActiveVisibleFindingIds,
   useScopedFindingStatusPolling,
 } from './security-findings-polling';
+import { DEFAULT_SECURITY_CONFIG_VALUES } from './security-config-types';
 
 const PAGE_SIZE = 10;
 const CAPACITY_POLL_INTERVAL_MS = 5000;
@@ -170,7 +171,7 @@ export function SecurityFindingsPage() {
   const [state, dispatch] = useReducer(pageReducer, searchParams, createInitialPageState);
   const localAnalysisReservationIdsRef = useRef<Set<string> | null>(null);
   const findingsEnabled = isEnabled === true;
-  const slaEnabled = configData?.slaEnabled ?? true;
+  const slaEnabled = configData?.slaEnabled ?? DEFAULT_SECURITY_CONFIG_VALUES.slaEnabled;
   const effectiveSortBy = slaEnabled ? state.sortBy : 'severity_desc';
 
   const findingIdParam = searchParams.get('findingId');

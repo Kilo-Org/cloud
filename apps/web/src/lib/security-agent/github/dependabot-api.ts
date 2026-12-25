@@ -23,6 +23,7 @@ import {
   sentryLogger,
   warnExceptInTest,
 } from '@kilocode/web-shared/lib/utils.server';
+import { truncateDismissComment } from '@kilocode/app-shared/security-agent';
 
 const log = sentryLogger('security-agent:dependabot-api', 'info');
 const warn = sentryLogger('security-agent:dependabot-api', 'warning');
@@ -774,12 +775,8 @@ export async function dismissDependabotAlert(
   dismissedReason: DismissReason,
   dismissedComment?: string
 ): Promise<void> {
-  // GitHub API limits dismissed_comment to 280 characters
-  const MAX_COMMENT_LENGTH = 280;
   const truncatedComment =
-    dismissedComment && dismissedComment.length > MAX_COMMENT_LENGTH
-      ? dismissedComment.slice(0, MAX_COMMENT_LENGTH - 1) + '\u2026'
-      : dismissedComment;
+    dismissedComment === undefined ? undefined : truncateDismissComment(dismissedComment);
 
   await withDependabotDismissClient(installationId, undefined, octokit =>
     octokit.rest.dependabot.updateAlert({
@@ -804,11 +801,8 @@ export async function dismissDependabotAlertByRepositoryId(
   dismissedReason: DismissReason,
   dismissedComment?: string
 ): Promise<void> {
-  const MAX_COMMENT_LENGTH = 280;
   const truncatedComment =
-    dismissedComment && dismissedComment.length > MAX_COMMENT_LENGTH
-      ? dismissedComment.slice(0, MAX_COMMENT_LENGTH - 1) + '\u2026'
-      : dismissedComment;
+    dismissedComment === undefined ? undefined : truncateDismissComment(dismissedComment);
 
   await withDependabotDismissClient(installationId, repositoryId, octokit =>
     octokit.request('PATCH /repositories/{repository_id}/dependabot/alerts/{alert_number}', {

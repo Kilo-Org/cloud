@@ -168,7 +168,10 @@ limits for task and profile consumers are documented in
 [kfactory-documents-api.md](kfactory-documents-api.md), task message routes in
 [kfactory-messages-api.md](kfactory-messages-api.md), task/unit transition and assertion routes in
 [kfactory-transitions-api.md](kfactory-transitions-api.md), and artifact, handoff, discovery and
-context-link routes in [kfactory-handoffs-api.md](kfactory-handoffs-api.md).
+context-link routes in [kfactory-handoffs-api.md](kfactory-handoffs-api.md). The versioned local
+planning skill, editable starter prompt and reproducible local workflow examples are published in
+[kfactory-skills/README.md](kfactory-skills/README.md) and
+[kfactory-local-planning.md](kfactory-local-planning.md).
 
 Example authenticated content read using a device-session personal bearer credential (replace the
 placeholder and keep tokens out of prompts, logs, repository files and shell history):

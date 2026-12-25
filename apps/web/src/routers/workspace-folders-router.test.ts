@@ -915,8 +915,9 @@ describe('workspaceFolders authorization', () => {
         folders: [organization],
       });
       expect(transaction).not.toHaveBeenCalled();
-      expect(select).toHaveBeenCalledTimes(4);
-      expect(statements).toHaveLength(4);
+      // Two list procedures, their readability checks, and the organization's SSO policy read.
+      expect(select).toHaveBeenCalledTimes(5);
+      expect(statements).toHaveLength(5);
       expect(
         statements.filter(text => /\bfor\s+(?:key\s+)?(?:share|update)\b/i.test(text))
       ).toEqual([]);

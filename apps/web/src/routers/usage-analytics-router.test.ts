@@ -1803,6 +1803,42 @@ describe('getBreakdown user labels', () => {
       personal.breakdown.map(item => ({ key: item.key, label: item.label, value: item.value }))
     ).toEqual([{ key: user.id, label: user.id, value: 1 }]);
   });
+
+  test('hides other members’ labels from an admin breakdown caller', async () => {
+    const org = await createTestOrganization('Admin labels org', user.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: other.id,
+      role: 'admin',
+    });
+    await usage({
+      userNumericId: numericId(user),
+      organizationNumericId: org.organization_numeric_id ?? null,
+      requestCount: 2,
+    });
+    await usage({
+      userNumericId: numericId(other),
+      organizationNumericId: org.organization_numeric_id ?? null,
+      requestCount: 3,
+    });
+
+    for (const scope of [
+      { organizationId: org.id, viewAs: 'org-wide' as const },
+      { organizationIds: [org.id] },
+    ]) {
+      const breakdown = await callerFor(other).getBreakdown({
+        ...baseInput,
+        ...scope,
+        dimension: 'user',
+        metric: 'requests',
+        limit: 100,
+      });
+      expect(Object.fromEntries(breakdown.breakdown.map(item => [item.key, item.label]))).toEqual({
+        [user.id]: user.id,
+        [other.id]: other.google_user_email,
+      });
+    }
+  });
 });
 
 describe('resolveOrgUsers', () => {

@@ -345,8 +345,29 @@ class PartKeysOverlayMap implements ReadonlyMap<string, string> {
     }
   }
 
+  /** Replays the overlay chain in iteration order onto a mutable map. */
+  applyEntriesTo(target: Map<string, string>): void {
+    if (this.base instanceof PartKeysOverlayMap) {
+      this.base.applyEntriesTo(target);
+    } else {
+      for (const [key, value] of this.base) {
+        target.set(key, value);
+      }
+    }
+    for (const [key, value] of this.overrides) {
+      target.delete(key);
+      if (value !== undefined) {
+        target.set(key, value);
+      }
+    }
+  }
+
+  private *iterBaseEntries(): Generator<[string, string], void, unknown> {
+    yield* this.base instanceof PartKeysOverlayMap ? this.base.iterEntries() : this.base;
+  }
+
   private *iterEntries(): Generator<[string, string], void, unknown> {
-    for (const [key, value] of this.base) {
+    for (const [key, value] of this.iterBaseEntries()) {
       if (!this.overrides.has(key)) {
         yield [key, value];
       }
@@ -358,16 +379,28 @@ class PartKeysOverlayMap implements ReadonlyMap<string, string> {
     }
   }
 
+  private *iterKeys(): Generator<string, void, unknown> {
+    for (const [key] of this.iterEntries()) {
+      yield key;
+    }
+  }
+
+  private *iterValues(): Generator<string, void, unknown> {
+    for (const [, value] of this.iterEntries()) {
+      yield value;
+    }
+  }
+
   entries(): MapIterator<[string, string]> {
-    return new Map(this.iterEntries()).entries();
+    return this.iterEntries() as MapIterator<[string, string]>;
   }
 
   keys(): MapIterator<string> {
-    return new Map(this.iterEntries()).keys();
+    return this.iterKeys() as MapIterator<string>;
   }
 
   values(): MapIterator<string> {
-    return new Map(this.iterEntries()).values();
+    return this.iterValues() as MapIterator<string>;
   }
 
   [Symbol.iterator](): MapIterator<[string, string]> {
@@ -482,7 +515,14 @@ function flattenPartKeys(
   prefixMap: TranscriptItemKeysByPart,
   overrides: ReadonlyMap<string, string | undefined>
 ): TranscriptItemKeysByPart {
-  const flat = new Map<string, string>(prefixMap);
+  const flat = new Map<string, string>();
+  if (prefixMap instanceof PartKeysOverlayMap) {
+    prefixMap.applyEntriesTo(flat);
+  } else {
+    for (const [partId, key] of prefixMap) {
+      flat.set(partId, key);
+    }
+  }
   for (const [partId, key] of overrides) {
     if (key === undefined) {
       flat.delete(partId);

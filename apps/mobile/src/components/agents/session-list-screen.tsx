@@ -45,6 +45,7 @@ import { getRevisionSnapshot } from '@/lib/session-attention';
 import { holdSessionListTouch } from '@/lib/session-list-touch-gate';
 import { useEffectiveTabBarHeight } from '@/lib/tab-bar-clearance';
 import { type ActiveSession, useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
+import { useSessionMutations } from '@/lib/hooks/use-session-mutations';
 
 import {
   type Href,
@@ -61,6 +62,7 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
   const navigation = useNavigation();
   const { t } = useTranslation();
   const colors = useThemeColors();
+  const { renameSession } = useSessionMutations();
   const { left, right } = useStyleSideInsets();
   // The tabs layout's width-aware label decision rides along, so this screen's
   // clearance (list frame, FAB and state-surface insets) tracks the bar height.
@@ -267,9 +269,9 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
 
   const renderItem = useCallback(
     ({ item }: { item: ActiveSession }) => (
-      <RemoteSessionRow session={item} onPress={handleRowPress} />
+      <RemoteSessionRow session={item} onPress={handleRowPress} onRename={renameSession} />
     ),
-    [handleRowPress]
+    [handleRowPress, renameSession]
   );
 
   // The FAB style, the side padding, the body measurement, and the centered

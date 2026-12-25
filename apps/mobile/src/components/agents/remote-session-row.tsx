@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- The live row keeps its metadata, accessibility label, and long-press actions together. */
 import { useQueryClient } from '@tanstack/react-query';
 import { memo, useEffect, useMemo, useRef } from 'react';
 
@@ -15,8 +16,7 @@ import { SessionRow } from '@/components/ui/session-row';
 import { refreshActiveSessionsNow } from '@/lib/active-sessions-live-sync';
 import { prefetchSessionTranscript } from '@/lib/agent-session-cache';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
-import { useNowTicker } from '@/lib/hooks/use-now-ticker';
-import { useSessionMutations } from '@/lib/hooks/use-session-mutations';
+import { useRelativeTimeBucketNow } from '@/lib/hooks/use-now-ticker';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
   isAttentionAcked,
@@ -56,6 +56,8 @@ import { useUserWebConnection } from './user-web-connection-provider';
 type RemoteSessionRowProps = {
   session: ActiveSession;
   onPress: (session: ActiveSession) => void;
+  /** Renames a session from the long-press preview; hoisted by the list. */
+  onRename?: (sessionId: string, title: string) => void;
   /** Container shape: see `RowVariant`. Defaults to `'list'`. */
   variant?: RowVariant;
   /** See `StoredSessionRowProps.interactive`. Defaults to `true`. */
@@ -82,12 +84,12 @@ async function openSessionPr(url: string | null | undefined, label: string): Pro
 export const RemoteSessionRow = memo(function RemoteSessionRow({
   session,
   onPress,
+  onRename,
   variant = 'list',
   interactive = true,
 }: Readonly<RemoteSessionRowProps>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
-  const { renameSession } = useSessionMutations();
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const connection = useUserWebConnection();
@@ -131,13 +133,15 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
 
   const revision = useSessionAttentionRevision();
   const hydration = useSessionAttentionHydration();
-  // A live row's timestamp is minute-bucketed, so the clock is sampled at
-  // least twice per bucket. The tick re-renders this row from the inside:
-  // `memo` keeps the row out of a parent poll that changes no prop, so an
-  // unchanged session would otherwise keep the label it drew when its payload
-  // last changed. The shared interval means every row that reads the clock
-  // shares one timer (see `lib/hooks/now-ticker-store`).
-  const now = useNowTicker(10_000);
+  const isScheduled = session.status === 'scheduled';
+  const metaTimestamp = activeSessionMetaTimestamp(session);
+  // Snap the shared 10s ticker to this row's active relative-time unit so an
+  // unchanged label does not re-render it; a missing timestamp does not subscribe.
+  // A scheduled row also draws a clock time from the device time zone and
+  // 12/24-hour setting, so keep its clock live on every tick to re-derive the
+  // wake label when either device setting changes.
+  const refreshScheduledWake = isScheduled && Boolean(session.scheduledAt);
+  const now = useRelativeTimeBucketNow(metaTimestamp, { refreshOnTick: refreshScheduledWake });
   // The ack store is the one input to the row that is not `session`: an ack
   // bumps the shared revision, so the flag re-derives when it ticks. A parent
   // re-render with an unchanged payload and no ack reuses this result.
@@ -172,10 +176,8 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
         });
   const { title, agentLabel, agentState, spokenPrNumber, scheduledWake, spokenMeta } =
     useMemo(() => {
-      const isScheduled = session.status === 'scheduled';
       const scheduledWakeValue =
         isScheduled && session.scheduledAt ? formatScheduledWake(session.scheduledAt) : null;
-      const metaTimestamp = activeSessionMetaTimestamp(session);
       const timeSpoken = metaTimestamp ? formatSpokenTimeAgo(metaTimestamp, now) : null;
       return {
         title: namedSessionTitle(session.title, session.id) ?? t('agents.sessionRow.untitled'),
@@ -291,9 +293,11 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
             void openSessionPr(session.associatedPr?.url, t('common.pullRequest'));
           }
         : undefined,
-      onRename: newTitle => {
-        renameSession(session.id, newTitle);
-      },
+      onRename: onRename
+        ? newTitle => {
+            onRename(session.id, newTitle);
+          }
+        : undefined,
       onExit: canExit ? handleExit : undefined,
     });
   };

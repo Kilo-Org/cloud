@@ -211,8 +211,10 @@ describe('o11y worker', () => {
       'build',
       '1',
       '0',
+      '["function:get_weather","function:searchDocs"]',
+      '["function:searchDocs"]',
     ]);
-    expect(call.doubles).toEqual([45, 123, 200]);
+    expect(call.doubles).toEqual([45, 123, 200, 2, 1, 10, 20, 0, 3, 30]);
 
     expect(pipelineSpy.send).toHaveBeenCalledOnce();
     expect(pipelineSpy.send.mock.calls[0][0]).toEqual([
@@ -234,6 +236,15 @@ describe('o11y worker', () => {
         is_streaming: true,
         is_anonymous: false,
         stream_outcome: undefined,
+        tools_available: '["function:get_weather","function:searchDocs"]',
+        tools_used: '["function:searchDocs"]',
+        tools_available_count: 2,
+        tools_used_count: 1,
+        input_tokens: 10,
+        output_tokens: 20,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 3,
+        total_tokens: 30,
       },
     ]);
   });
@@ -248,6 +259,7 @@ describe('o11y worker', () => {
     const {
       organizationId: _organizationId,
       mode: _mode,
+      tokens: _tokens,
       ...body
     } = makeValidApiMetricsBody({ isStreaming: false, isAnonymous: true });
     const request = new IncomingRequest('https://example.com/ingest/api-metrics', {
@@ -279,8 +291,10 @@ describe('o11y worker', () => {
       '',
       '0',
       '1',
+      '["function:get_weather","function:searchDocs"]',
+      '["function:searchDocs"]',
     ]);
-    expect(call.doubles).toEqual([45, 123, 200]);
+    expect(call.doubles).toEqual([45, 123, 200, 2, 1, -1, -1, -1, -1, -1]);
 
     expect(pipelineSpy.send).toHaveBeenCalledOnce();
     const [record] = pipelineSpy.send.mock.calls[0][0];
@@ -288,10 +302,19 @@ describe('o11y worker', () => {
       requested_model: 'kilo-auto/frontier',
       is_streaming: false,
       is_anonymous: true,
+      tools_available: '["function:get_weather","function:searchDocs"]',
+      tools_used: '["function:searchDocs"]',
+      tools_available_count: 2,
+      tools_used_count: 1,
     });
     expect(record.organization_id).toBeUndefined();
     expect(record.mode).toBeUndefined();
     expect(record.stream_outcome).toBeUndefined();
+    expect(record.input_tokens).toBeUndefined();
+    expect(record.output_tokens).toBeUndefined();
+    expect(record.cache_write_tokens).toBeUndefined();
+    expect(record.cache_hit_tokens).toBeUndefined();
+    expect(record.total_tokens).toBeUndefined();
   });
 
   it('returns 204 and logs a rejected Pipeline send for api metrics', async () => {
@@ -399,8 +422,10 @@ describe('o11y worker', () => {
       'build',
       '1',
       '0',
+      '["function:get_weather","function:searchDocs"]',
+      '["function:searchDocs"]',
     ]);
-    expect(call.doubles).toEqual([45, 123, 502]);
+    expect(call.doubles).toEqual([45, 123, 502, 2, 1, 10, 20, 0, 3, 30]);
   });
 
   it('rejects an unknown streamOutcome', async () => {

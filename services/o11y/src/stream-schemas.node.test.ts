@@ -106,6 +106,15 @@ describe('metrics stream schema contracts', () => {
     expect(record.is_streaming).toBe(true);
     expect(record.is_anonymous).toBe(false);
     expect(record.stream_outcome).toBeUndefined();
+    expect(record.tools_available).toBe('[]');
+    expect(record.tools_used).toBe('[]');
+    expect(record.tools_available_count).toBe(0);
+    expect(record.tools_used_count).toBe(0);
+    expect(record.input_tokens).toBeUndefined();
+    expect(record.output_tokens).toBeUndefined();
+    expect(record.cache_write_tokens).toBeUndefined();
+    expect(record.cache_hit_tokens).toBeUndefined();
+    expect(record.total_tokens).toBeUndefined();
   });
 
   it('emitted API metrics record preserves populated optional attributes', async () => {
@@ -120,12 +129,19 @@ describe('metrics stream schema contracts', () => {
       inferenceProvider: 'anthropic',
       requestedModel: 'claude',
       resolvedModel: 'claude-sonnet',
-      toolsAvailable: [],
-      toolsUsed: [],
+      toolsAvailable: ['function:get_weather', 'function:searchDocs'],
+      toolsUsed: ['function:searchDocs'],
       ttfbMs: 50,
       completeRequestMs: 200,
       statusCode: 502,
       streamOutcome: 'upstream_error',
+      tokens: {
+        inputTokens: 10,
+        outputTokens: 20,
+        cacheWriteTokens: 0,
+        cacheHitTokens: 3,
+        totalTokens: 30,
+      },
     });
     const { records, waitUntilPromises } = captureStreamRecord((env, waitUntil) =>
       writeApiMetricsDataPoint(params, 'kilo-gateway', env, waitUntil)
@@ -142,6 +158,15 @@ describe('metrics stream schema contracts', () => {
       is_streaming: false,
       is_anonymous: false,
       stream_outcome: 'upstream_error',
+      tools_available: '["function:get_weather","function:searchDocs"]',
+      tools_used: '["function:searchDocs"]',
+      tools_available_count: 2,
+      tools_used_count: 1,
+      input_tokens: 10,
+      output_tokens: 20,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 3,
+      total_tokens: 30,
     });
   });
 

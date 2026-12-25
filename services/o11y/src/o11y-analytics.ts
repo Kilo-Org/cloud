@@ -24,9 +24,18 @@ type ApiMetricsParams = z.infer<typeof ApiMetricsParamsSchema>;
  *   blob11  = mode ("" when omitted)
  *   blob12  = "1" if isStreaming, "0" otherwise
  *   blob13  = "1" if isAnonymous, "0" otherwise
+ *   blob14  = toolsAvailable as a JSON array string
+ *   blob15  = toolsUsed as a JSON array string
  *   double1 = ttfbMs
  *   double2 = completeRequestMs
  *   double3 = statusCode
+ *   double4 = toolsAvailable.length
+ *   double5 = toolsUsed.length
+ *   double6 = inputTokens (-1 when omitted)
+ *   double7 = outputTokens (-1 when omitted)
+ *   double8 = cacheWriteTokens (-1 when omitted)
+ *   double9 = cacheHitTokens (-1 when omitted)
+ *   double10 = totalTokens (-1 when omitted)
  */
 export function writeApiMetricsDataPoint(
   params: ApiMetricsParams,
@@ -52,8 +61,21 @@ export function writeApiMetricsDataPoint(
       params.mode ?? '',
       params.isStreaming ? '1' : '0',
       params.isAnonymous ? '1' : '0',
+      JSON.stringify(params.toolsAvailable),
+      JSON.stringify(params.toolsUsed),
     ],
-    doubles: [params.ttfbMs, params.completeRequestMs, params.statusCode],
+    doubles: [
+      params.ttfbMs,
+      params.completeRequestMs,
+      params.statusCode,
+      params.toolsAvailable.length,
+      params.toolsUsed.length,
+      params.tokens?.inputTokens ?? -1,
+      params.tokens?.outputTokens ?? -1,
+      params.tokens?.cacheWriteTokens ?? -1,
+      params.tokens?.cacheHitTokens ?? -1,
+      params.tokens?.totalTokens ?? -1,
+    ],
   });
 
   // Changing this schema? Stream schemas are immutable — run:
@@ -77,6 +99,15 @@ export function writeApiMetricsDataPoint(
     is_streaming: params.isStreaming,
     is_anonymous: params.isAnonymous,
     stream_outcome: params.streamOutcome,
+    tools_available: JSON.stringify(params.toolsAvailable),
+    tools_used: JSON.stringify(params.toolsUsed),
+    tools_available_count: params.toolsAvailable.length,
+    tools_used_count: params.toolsUsed.length,
+    input_tokens: params.tokens?.inputTokens,
+    output_tokens: params.tokens?.outputTokens,
+    cache_write_tokens: params.tokens?.cacheWriteTokens,
+    cache_hit_tokens: params.tokens?.cacheHitTokens,
+    total_tokens: params.tokens?.totalTokens,
   };
   scheduleStreamSend(env.API_METRICS_STREAM, 'api_metrics', record, waitUntil);
 }

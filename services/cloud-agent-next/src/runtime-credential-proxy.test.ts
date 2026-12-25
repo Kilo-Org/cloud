@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import jwt from 'jsonwebtoken';
 import { RuntimeHandleClaimsSchema } from '@kilocode/uts-contracts';
 import * as localCredentials from './uts-local-credentials.js';
+import { logger } from './logger.js';
 import {
   backingTokenGrantScope,
   createRuntimeProxyGrant,
@@ -1094,6 +1095,152 @@ describe('UTS runtime handle verification cache', () => {
     await expect(Promise.all([third, fourth])).resolves.toEqual([
       sameContextClaims,
       sameContextClaims,
+    ]);
+  });
+});
+
+describe('legacy runtime handle secret read failures', () => {
+  async function legacyHandle(): Promise<string> {
+    const grant = createRuntimeProxyGrant({
+      plane: 'control',
+      authorizationId: '11111111-1111-4111-8111-111111111111',
+      sessionId: 'agent_secret_read',
+      kiloSessionId: 'kilo_secret_read',
+      userId: 'user_secret_read',
+      mode: 'contained',
+      allocationId: 'allocation_secret_read',
+      providerInstanceId: 'provider_secret_read',
+      connectionId: 'connection_secret_read',
+      wrapperInstanceId: 'wrapper_secret_read',
+      leaseExpiresAt: Date.now() + 60_000,
+      state: 'active',
+    });
+    return issueRuntimeCredentialProxyHandle(
+      { NEXTAUTH_SECRET: 'fixture-runtime-signing-key' } as never,
+      grant
+    );
+  }
+
+  function captureRuntimeHandleLogs() {
+    const fields: Record<string, unknown>[] = [];
+    const warnings: string[] = [];
+    vi.spyOn(logger, 'withFields').mockImplementation(record => {
+      fields.push(record as Record<string, unknown>);
+      return logger;
+    });
+    vi.spyOn(logger, 'warn').mockImplementation(() => {
+      warnings.push('warn');
+    });
+    return { fields, warnings };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('attributes an unclassified secret read failure without logging the handle', async () => {
+    const handle = await legacyHandle();
+    const { fields, warnings } = captureRuntimeHandleLogs();
+    const env = {
+      ENVIRONMENT: 'development',
+      NEXTAUTH_SECRET: {
+        get: vi.fn(async () => {
+          throw new Error('secret store unavailable');
+        }),
+      },
+    } as never;
+
+    await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toBeNull();
+    expect(fields).toEqual([
+      expect.objectContaining({
+        logTag: 'runtime_handle_secret_read_failed',
+        operation: 'verify',
+        secretReason: 'unclassified',
+        retryable: false,
+        errorClass: 'Error',
+        error: expect.stringContaining('secret store unavailable'),
+      }),
+    ]);
+    expect(warnings).toHaveLength(1);
+    expect(JSON.stringify({ fields, warnings })).not.toContain(handle);
+  });
+
+  it('attributes a non-retryable missing secret for verify and expiry without throwing', async () => {
+    const handle = await legacyHandle();
+    const { fields } = captureRuntimeHandleLogs();
+    const env = {
+      ENVIRONMENT: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      STS: {
+        getBundle: vi.fn(async () => ({
+          status: 'ok',
+          workload: 'cloud-agent-next',
+          environment: 'production',
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: '2026-11-27T00:00:00.000Z',
+          secrets: {},
+          missing: ['NEXTAUTH_SECRET'],
+        })),
+      },
+    } as never;
+
+    await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toBeNull();
+    await expect(verifyRuntimeCredentialProxyHandleExpiresAt(env, handle)).resolves.toBeNull();
+    expect(fields).toEqual([
+      expect.objectContaining({
+        logTag: 'runtime_handle_secret_read_failed',
+        operation: 'verify',
+        secretReason: 'missing',
+        retryable: false,
+        errorClass: 'SecretUnavailableError',
+      }),
+      expect.objectContaining({
+        logTag: 'runtime_handle_secret_read_failed',
+        operation: 'verify_expiry',
+        secretReason: 'missing',
+        retryable: false,
+        errorClass: 'SecretUnavailableError',
+      }),
+    ]);
+  });
+
+  it('surfaces retryable secret store outages as RuntimeHandleVerificationUnavailable', async () => {
+    const handle = await legacyHandle();
+    const { fields } = captureRuntimeHandleLogs();
+    const env = {
+      ENVIRONMENT: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      STS: {
+        getBundle: vi.fn(async () => ({
+          status: 'unavailable',
+          reason: 'internal',
+          retryAfterSeconds: 30,
+        })),
+      },
+    } as never;
+
+    await expect(verifyRuntimeCredentialProxyHandle(env, handle)).rejects.toThrow(
+      RuntimeHandleVerificationUnavailable
+    );
+    await expect(verifyRuntimeCredentialProxyHandleExpiresAt(env, handle)).rejects.toThrow(
+      RuntimeHandleVerificationUnavailable
+    );
+    expect(fields).toEqual([
+      expect.objectContaining({
+        logTag: 'runtime_handle_secret_read_failed',
+        operation: 'verify',
+        secretReason: 'unavailable',
+        retryable: true,
+        errorClass: 'SecretUnavailableError',
+      }),
+      expect.objectContaining({
+        logTag: 'runtime_handle_secret_read_failed',
+        operation: 'verify_expiry',
+        secretReason: 'unavailable',
+        retryable: true,
+        errorClass: 'SecretUnavailableError',
+      }),
     ]);
   });
 });

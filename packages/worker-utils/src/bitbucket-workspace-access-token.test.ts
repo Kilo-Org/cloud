@@ -7,7 +7,9 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
+  formatBitbucketWorkspaceAccessTokenRequiredPermissions,
   BitbucketIntegrationMetadataSchema,
   BitbucketCachedRepositoryListResultSchema,
   BitbucketOAuthCredentialRowSchema,
@@ -331,6 +333,21 @@ describe('Bitbucket Workspace Access Token contract', () => {
       pullrequest: 'Pull request Read',
       webhook: 'Webhooks Read and Write',
     });
+    expect(BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS).toEqual(
+      BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES.map(
+        scope => BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS[scope]
+      )
+    );
+    expect(BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS).toEqual([
+      'Account Read',
+      'Repository Read',
+      'Repository Write',
+      'Pull request Read',
+      'Webhooks Read and Write',
+    ]);
+    expect(formatBitbucketWorkspaceAccessTokenRequiredPermissions()).toBe(
+      'Account Read, Repository Read, Repository Write, Pull request Read, and Webhooks Read and Write'
+    );
     expect(hasRequiredBitbucketWorkspaceAccessTokenScopes(['account', 'repository:write'])).toBe(
       false
     );

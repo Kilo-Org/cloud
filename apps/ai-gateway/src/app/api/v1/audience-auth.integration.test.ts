@@ -94,8 +94,8 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { PatLookupBinding } from '@kilocode/uts-contracts';
+import { GET as organizationModels } from './[...path]/route';
 import { GET as models, HEAD as modelsHead } from './models/route';
-import { GET as organizationModels } from './organizations/[id]/models/route';
 import { POST as validateOrganizationModel } from './organizations/[id]/models/validate/route';
 import { GET as modelsByProvider } from './models-by-provider/route';
 import { POST as validateModel } from './models/validate/route';
@@ -518,8 +518,7 @@ describe('gateway models audience authentication', () => {
       const response = await organizationModels(
         new NextRequest(`http://localhost/api/v1/organizations/${organizationId}/models`, {
           headers,
-        }),
-        { params: Promise.resolve({ id: organizationId }) }
+        })
       );
 
       expect(response.status).toBe(401);
@@ -614,11 +613,11 @@ describe('gateway models audience authentication', () => {
   });
 
   test.each([
-    { method: 'GET', suffix: '', handler: organizationModels },
-    { method: 'POST', suffix: '/validate', handler: validateOrganizationModel },
+    { method: 'GET', suffix: '' },
+    { method: 'POST', suffix: '/validate' },
   ])(
     '$method applies the legacy org-header policy after minimum version and membership',
-    async ({ method, suffix, handler }) => {
+    async ({ method, suffix }) => {
       jest.replaceProperty(process, 'env', {
         ...process.env,
         LEGACY_GATEWAY_ORG_HEADER_POLICY: 'reject_all',
@@ -631,15 +630,19 @@ describe('gateway models audience authentication', () => {
         .values({ organization_id: organizationId, kilo_user_id: user.id, role: 'member' });
       const token = signToken(user.id, user.api_token_pepper);
       const headers = new Headers({ authorization: `Bearer ${token}` });
-      const loadCatalog = (target = organizationId) =>
-        handler(
-          new NextRequest(`https://example.test/api/v1/organizations/${target}/models${suffix}`, {
+      const loadCatalog = (target = organizationId) => {
+        const request = new NextRequest(
+          `https://example.test/api/v1/organizations/${target}/models${suffix}`,
+          {
             headers,
             method,
             body: method === 'POST' ? JSON.stringify({ modelId: 'organization/model' }) : undefined,
-          }),
-          { params: Promise.resolve({ id: target }) }
+          }
         );
+        return method === 'GET'
+          ? organizationModels(request)
+          : validateOrganizationModel(request, { params: Promise.resolve({ id: target }) });
+      };
       const expectLegacyRefusal = async (response: Response) => {
         expect(response.status).toBe(403);
         expect(response.headers.get('cache-control')).toBe('no-store');
@@ -703,11 +706,11 @@ describe('gateway models audience authentication', () => {
   );
 
   test.each([
-    { method: 'GET', suffix: '', handler: organizationModels },
-    { method: 'POST', suffix: '/validate', handler: validateOrganizationModel },
+    { method: 'GET', suffix: '' },
+    { method: 'POST', suffix: '/validate' },
   ])(
     '$method enforces reject_sso_orgs without an organization header and admits non-SSO orgs',
-    async ({ method, suffix, handler }) => {
+    async ({ method, suffix }) => {
       jest.replaceProperty(process, 'env', {
         ...process.env,
         LEGACY_GATEWAY_ORG_HEADER_POLICY: 'reject_sso_orgs',
@@ -735,15 +738,19 @@ describe('gateway models audience authentication', () => {
       });
       const token = signToken(user.id, user.api_token_pepper);
       const headers = new Headers({ authorization: `Bearer ${token}` });
-      const loadCatalog = (target: string) =>
-        handler(
-          new NextRequest(`https://example.test/api/v1/organizations/${target}/models${suffix}`, {
+      const loadCatalog = (target: string) => {
+        const request = new NextRequest(
+          `https://example.test/api/v1/organizations/${target}/models${suffix}`,
+          {
             headers,
             method,
             body: method === 'POST' ? JSON.stringify({ modelId: 'organization/model' }) : undefined,
-          }),
-          { params: Promise.resolve({ id: target }) }
+          }
         );
+        return method === 'GET'
+          ? organizationModels(request)
+          : validateOrganizationModel(request, { params: Promise.resolve({ id: target }) });
+      };
       const expectSsoRefusal = async (response: Response) => {
         expect(response.status).toBe(403);
         expect(response.headers.get('cache-control')).toBe('no-store');
@@ -1305,8 +1312,7 @@ describe('gateway models audience authentication', () => {
       organizationModels(
         new NextRequest(`http://localhost/api/v1/organizations/${id}/models${search}`, {
           headers: { authorization: `Bearer ${token}`, 'x-kilocode-organizationid': id },
-        }),
-        { params: Promise.resolve({ id }) }
+        })
       );
 
     const replicaSelect = jest.fn(() => {
@@ -1463,8 +1469,7 @@ describe('gateway models audience authentication', () => {
       organizationModels(
         new NextRequest(`http://localhost/api/v1/organizations/${id}/models`, {
           headers: { authorization: `Bearer ${token}` },
-        }),
-        { params: Promise.resolve({ id }) }
+        })
       );
     const catalogResponse = await orgRequest(catalog);
     expect(catalogResponse.status).toBe(200);
@@ -1640,8 +1645,7 @@ describe('gateway models audience authentication', () => {
             authorization: `Bearer ${token}`,
             'x-kilocode-organizationid': organizationId,
           },
-        }),
-        { params: Promise.resolve({ id: organizationId }) }
+        })
       );
     const gatewayRequest = (token: string) =>
       models(

@@ -700,6 +700,42 @@ describe('POST /admin/api/users/add-credit', () => {
     ]);
   });
 
+  it('refuses a recipient blocked only by blocked_at and records a failure row', async () => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    const recipient = await insertTestUser({
+      blocked_at: '2025-01-01T00:00:00.000Z',
+      blocked_reason: null,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+    const response = await POST(
+      request({ email: recipient.google_user_email, credit_category: 'custom', amount_usd: 7 })
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: `User with email ${recipient.google_user_email} is blocked`,
+    });
+    const creditRows = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, recipient.id));
+    expect(creditRows).toEqual([]);
+    const rows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, admin.id));
+    expect(rows).toEqual([
+      expect.objectContaining({
+        action: 'user.credit.grant',
+        outcome: 'failure',
+        target_type: 'user',
+        target_id: recipient.id,
+        metadata: { adjustment: 'user.credit.grant', errorCode: '400' },
+      }),
+    ]);
+  });
+
   it('records a debit failure row when a debit is refused with a 400', async () => {
     const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
     const recipient = await insertTestUser();

@@ -734,11 +734,14 @@ describe('runWidgetApprove', () => {
         release();
       }
     }, 1);
-    for (const release of releases.splice(0)) {
-      release();
+    try {
+      for (const release of releases.splice(0)) {
+        release();
+      }
+      await expect(run).resolves.toEqual({ kind: 'approved' });
+    } finally {
+      clearInterval(drain);
     }
-    await expect(run).resolves.toEqual({ kind: 'approved' });
-    clearInterval(drain);
 
     expect(startedConcurrently).toBe(3);
     expect(concurrent).toBe(true);
@@ -789,11 +792,14 @@ describe('runWidgetApprove', () => {
           release();
         }
       }, 1);
-      for (const release of releases.splice(0)) {
-        release();
+      try {
+        for (const release of releases.splice(0)) {
+          release();
+        }
+        await expect(run).resolves.toEqual({ kind: 'approved' });
+      } finally {
+        clearInterval(drain);
       }
-      await expect(run).resolves.toEqual({ kind: 'approved' });
-      clearInterval(drain);
 
       expect(startedConcurrently).toBe(3);
       expect(concurrent).toBe(true);
@@ -807,6 +813,49 @@ describe('runWidgetApprove', () => {
         digest.mockImplementation(defaultImpl);
       }
     }
+  });
+
+  it('answers the first matching candidate without waiting for a slower later one', async () => {
+    const rpc = wireTrpc({
+      sessions: [
+        { id: 'c1', status: 'permission', statusUpdatedAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'c2', status: 'permission', statusUpdatedAt: '2026-01-02T00:00:00.000Z' },
+      ],
+      permissions: [{ id: 'perm-1' }],
+    });
+    rpc.cliSessionsV2.get.query.mockImplementation(({ session_id }: { session_id: string }) =>
+      Promise.resolve({
+        cloud_agent_session_id: session_id === 'c1' ? 'agent_c1' : 'agent_c2',
+      })
+    );
+    const releases: (() => void)[] = [];
+    rpc.getPendingInteractions.query.mockImplementation(
+      ({ cloudAgentSessionId }: { cloudAgentSessionId: string }) => {
+        if (cloudAgentSessionId === 'agent_c2') {
+          return new Promise(resolve => {
+            releases.push(() => {
+              resolve({ questions: [], permissions: [] });
+            });
+          });
+        }
+        return Promise.resolve({ questions: [], permissions: [{ id: 'perm-1' }] });
+      }
+    );
+    const run = runWidgetApprove(keyFor('c1', 'perm-1'));
+    try {
+      await vi.waitFor(() => {
+        expect(rpc.answerPermission.mutate).toHaveBeenCalledExactlyOnceWith({
+          sessionId: 'agent_c1',
+          permissionId: 'perm-1',
+          response: 'once',
+        });
+      });
+    } finally {
+      for (const release of releases.splice(0)) {
+        release();
+      }
+    }
+    await expect(run).resolves.toEqual({ kind: 'approved' });
   });
 
   it('keeps a candidate match ahead of a later candidate rejection', async () => {

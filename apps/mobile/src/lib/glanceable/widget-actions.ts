@@ -291,9 +291,10 @@ async function readPendingInteractions(
  * withdrawn, or replaced matches nothing and answers nothing.
  *
  * Each ranked candidate is inspected (session lookup, pending read, digest
- * match) in parallel, and the settled results are evaluated in candidate rank
- * order so the first match, open-app, stale, or rejection keeps the same
- * precedence a sequential scan had.
+ * match) in parallel, and the results are consumed in candidate rank order so
+ * the first match, open-app, stale, or rejection keeps the same precedence a
+ * sequential scan had, while a first match acts without waiting for slower
+ * later candidates.
  */
 async function approveVisiblePermission(
   organizationId: string | null,
@@ -367,9 +368,22 @@ async function approveVisiblePermission(
     return { kind: 'match', cloudAgentSessionId, permissionId };
   };
 
-  const settled = await Promise.allSettled(candidates.map(row => inspectCandidate(row)));
-  // A fence that tripped during any candidate's parallel inspection owns the
-  // surface: nothing may be mutated, acked, dismissed, or republished.
+  // Start every inspection in parallel, but consume them in rank order so the
+  // first match acts without waiting for slower later candidates. Settling each
+  // promise immediately attaches a rejection handler, so a later candidate's
+  // rejection is contained once an earlier match returns.
+  const settleInspection = async (
+    inspection: Promise<CandidateInspection>
+  ): Promise<{ ok: true; inspection: CandidateInspection } | { ok: false; error: unknown }> => {
+    try {
+      return { ok: true, inspection: await inspection };
+    } catch (error) {
+      return { ok: false, error };
+    }
+  };
+  const inspections = candidates.map(row => settleInspection(inspectCandidate(row)));
+  // A fence that tripped while the candidates were starting owns the surface:
+  // nothing may be mutated, acked, dismissed, or republished.
   if (isApproveFenceActive(fence)) {
     return STALE_APPROVAL;
   }
@@ -378,11 +392,13 @@ async function approveVisiblePermission(
     cloudAgentSessionId: string;
     permissionId: string;
   } | null = null;
-  for (const [index, outcome] of settled.entries()) {
-    if (outcome.status === 'rejected') {
-      throw outcome.reason;
+  for (const [index, outcomePromise] of inspections.entries()) {
+    // eslint-disable-next-line no-await-in-loop -- consume candidates in rank order
+    const outcome = await outcomePromise;
+    if (!outcome.ok) {
+      throw outcome.error;
     }
-    const inspection = outcome.value;
+    const inspection = outcome.inspection;
     if (inspection.kind === 'fence') {
       return STALE_APPROVAL;
     }

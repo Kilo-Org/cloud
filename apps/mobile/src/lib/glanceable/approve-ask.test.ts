@@ -642,6 +642,18 @@ describe('runGlanceableApprove', () => {
     expect(recordWaitingAsk).toHaveBeenCalledWith(null);
   });
 
+  it('resolves the cloud-agent session when the mirrored bound id is empty', async () => {
+    readWaitingAsk.mockResolvedValue({ ...PERMISSION_ASK, boundCloudAgentSessionId: '' });
+    answerPermissionMutate.mockResolvedValue({ success: true });
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'approved' });
+    expect(getSessionQuery).toHaveBeenCalledWith({ session_id: 'ses_1' });
+    expect(answerPermissionMutate).toHaveBeenCalledWith(
+      { sessionId: 'agent_1', permissionId: 'perm_1', response: 'once' },
+      { context: { skipBatch: true } }
+    );
+    expect(recordWaitingAsk).toHaveBeenCalledWith(null);
+  });
+
   it('answers the drawn request when another request is pending ahead of it', async () => {
     // The projection keeps requests in arrival order, so the request the ask
     // names can sit behind one that is still pending. The tap answers the drawn

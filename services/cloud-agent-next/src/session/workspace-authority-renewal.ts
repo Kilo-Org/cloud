@@ -5,7 +5,7 @@ import {
   sealRuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import { readCloudAgentNextSecret, secretReadFailure } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { logger } from '../logger.js';
@@ -302,12 +302,34 @@ async function performWorkspaceAuthorityRenewal(
         if (status.authorizationId === null) return;
         deleteWorkspaceStatusCacheEntry(key, generation);
         const expectedAuthorizationId = status.authorizationId;
-        const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(
-          () => null
-        );
+        let secret: string;
+        try {
+          secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
+        } catch (error) {
+          if (isCancelled()) return;
+          deleteWorkspaceStatusCacheEntry(key, generation);
+          const failure = secretReadFailure(error);
+          logger
+            .withFields({
+              workspaceSessionId,
+              secretReason: failure?.reason ?? 'unclassified',
+              retryable: failure?.retryable ?? false,
+              error: error instanceof Error ? error.name : 'unknown',
+            })
+            .warn('Workspace Cloud Agent authority renewal signing secret unavailable');
+          return;
+        }
         if (isCancelled()) return;
         if (!secret) {
           deleteWorkspaceStatusCacheEntry(key, generation);
+          logger
+            .withFields({
+              workspaceSessionId,
+              secretReason: 'empty',
+              retryable: false,
+              error: 'EmptySecret',
+            })
+            .warn('Workspace Cloud Agent authority renewal signing secret unavailable');
           return;
         }
         const created = await createRuntimeAuthorization({

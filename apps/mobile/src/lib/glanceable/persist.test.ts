@@ -1127,17 +1127,82 @@ describe('mirror writes', () => {
     }
   });
 
-  it('clears the Home widget mirror once and skips redundant empty clears', async () => {
-    clearHomeWidgetData();
-    await _flushHomeWidgetMirrorForTests();
-    clearHomeWidgetData();
-    await _flushHomeWidgetMirrorForTests();
+  it('clears the Home widget mirror once and still notifies on redundant empty clears', async () => {
+    let notifications = 0;
+    const unsubscribe = subscribeHomeWidgetData(() => {
+      notifications += 1;
+    });
 
+    try {
+      clearHomeWidgetData();
+      await _flushHomeWidgetMirrorForTests();
+      clearHomeWidgetData();
+      await _flushHomeWidgetMirrorForTests();
+    } finally {
+      unsubscribe();
+    }
+
+    expect(notifications).toBe(2);
     expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
     expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(
       HOME_WIDGET_DATA_KEY,
       JSON.stringify(null)
     );
+  });
+
+  it('coalesces a burst of Home widget records to the latest record', async () => {
+    const gate = deferred();
+    let writes = 0;
+    secureStoreMock.setItemAsync.mockImplementation(async (key: string, value: string) => {
+      writes += 1;
+      if (writes === 1) {
+        await gate.promise;
+      }
+      store.set(key, value);
+    });
+
+    const first = snapshotFor([{ status: 'busy' }]);
+    const middle = snapshotFor([{ status: 'idle' }]);
+    const last = snapshotFor([{ status: 'idle' }, { status: 'busy' }]);
+
+    rememberHomeWidgetData({ snapshot: first, details });
+    rememberHomeWidgetData({ snapshot: middle, details });
+    rememberHomeWidgetData({ snapshot: last, details });
+    gate.resolve();
+    await _flushHomeWidgetMirrorForTests();
+
+    expect(writes).toBe(2);
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual({
+      snapshot: last,
+      details,
+    });
+  });
+
+  it('skips the second Home write when a burst returns to the in-flight record', async () => {
+    const gate = deferred();
+    let writes = 0;
+    secureStoreMock.setItemAsync.mockImplementation(async (key: string, value: string) => {
+      writes += 1;
+      if (writes === 1) {
+        await gate.promise;
+      }
+      store.set(key, value);
+    });
+
+    const first = snapshotFor([{ status: 'busy' }]);
+    const other = snapshotFor([{ status: 'idle' }]);
+
+    rememberHomeWidgetData({ snapshot: first, details });
+    rememberHomeWidgetData({ snapshot: other, details });
+    rememberHomeWidgetData({ snapshot: first, details });
+    gate.resolve();
+    await _flushHomeWidgetMirrorForTests();
+
+    expect(writes).toBe(1);
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual({
+      snapshot: first,
+      details,
+    });
   });
 
   it('retries a matching Home widget clear accepted while a failing write is still in flight', async () => {

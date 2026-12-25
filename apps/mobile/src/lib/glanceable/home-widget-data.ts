@@ -92,6 +92,9 @@ function sameDetails(a: HomeWidgetDetails, b: HomeWidgetDetails): boolean {
 
 function sameSnapshot(a: GlanceableAgentsSnapshot, b: GlanceableAgentsSnapshot): boolean {
   return (
+    // Widen the literal schema version so a future bump is compared instead of
+    // being elided as an unnecessary literal-to-literal check.
+    (a.schemaVersion as number) === (b.schemaVersion as number) &&
     a.revision === b.revision &&
     a.updatedAt === b.updatedAt &&
     a.expiresAt === b.expiresAt &&
@@ -227,22 +230,19 @@ export function clearHomeWidgetData(): void {
     // disk record even when nothing is in memory yet.
     writtenInProcess = true;
     epoch += 1;
-    if (alreadyEmpty) {
-      mirror(null);
-      return;
-    }
-  } else if (alreadyEmpty) {
-    // Mirroring is a no-op when the clear already landed, and retries a clear
-    // that failed instead of leaving a stale record behind.
-    mirror(null);
-    return;
-  } else {
+  } else if (!alreadyEmpty) {
     epoch += 1;
   }
-  version += 1;
-  lastData = null;
-  details = emptyHomeWidgetDetails();
-  confirmedAt = null;
+  if (!alreadyEmpty) {
+    version += 1;
+    lastData = null;
+    details = emptyHomeWidgetDetails();
+    confirmedAt = null;
+  }
+  // Mirroring is a no-op when the clear already landed, and retries a clear
+  // that failed instead of leaving a stale record behind. Subscribers are
+  // notified even for an already-empty record: a cold signed-out, lost-org,
+  // or org-switch clear must still drop the native refresh grant and wakes.
   mirror(null);
   changed();
 }

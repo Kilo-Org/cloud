@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} elementos; {{last}}",
       "condensedLabel_one": "{{itemCount}} elemento; {{last}}",
       "condensedLabel_other": "{{itemCount}} elementos; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Resultado truncado."
     }
   },
   "bootstrap": {

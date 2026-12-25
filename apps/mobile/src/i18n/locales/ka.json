@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} ელემენტი; {{last}}",
       "condensedLabel_one": "{{itemCount}} ელემენტი; {{last}}",
       "condensedLabel_other": "{{itemCount}} ელემენტი; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "შედეგი შეკვეცილია."
     }
   },
   "bootstrap": {

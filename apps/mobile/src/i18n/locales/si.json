@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} අයිතම; {{last}}",
       "condensedLabel_one": "{{itemCount}} අයිතම; {{last}}",
       "condensedLabel_other": "{{itemCount}} අයිතම; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "ප්‍රතිඵලය කෙටි කරන ලදී."
     }
   },
   "bootstrap": {

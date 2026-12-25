@@ -2522,6 +2522,9 @@
       "condensedLabel": "{{itemCount}} mục; {{last}}",
       "condensedLabel_one": "{{itemCount}} mục; {{last}}",
       "condensedLabel_other": "{{itemCount}} mục; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Kết quả đã bị cắt ngắn."
     }
   },
   "bootstrap": {

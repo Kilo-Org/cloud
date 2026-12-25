@@ -2662,6 +2662,9 @@
       "condensedLabel_two": "{{itemCount}} عنصران؛ {{last}}",
       "condensedLabel_few": "{{itemCount}} عناصر؛ {{last}}",
       "condensedLabel_many": "{{itemCount}} عنصرًا؛ {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "تم اقتطاع النتيجة."
     }
   },
   "bootstrap": {

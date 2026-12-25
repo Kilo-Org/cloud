@@ -2522,6 +2522,9 @@
       "condensedLabel": "{{itemCount}} आइटम; {{last}}",
       "condensedLabel_one": "{{itemCount}} आइटम; {{last}}",
       "condensedLabel_other": "{{itemCount}} आइटम; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "परिणाम छोटा कर दिया गया।"
     }
   },
   "bootstrap": {

@@ -2491,6 +2491,9 @@
       "condensedLabel": "{{itemCount}} item; {{last}}",
       "condensedLabel_other": "{{itemCount}} item; {{last}}",
       "condensedLabel_one": "{{itemCount}} elemen; item {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Hasil dipotong."
     }
   },
   "bootstrap": {

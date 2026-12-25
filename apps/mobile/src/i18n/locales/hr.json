@@ -3145,6 +3145,9 @@
       "condensedLabel_one": "{{itemCount}} stavka; {{last}}",
       "condensedLabel_other": "{{itemCount}} stavki; {{last}}",
       "condensedLabel_few": "{{itemCount}} stavke; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Rezultat je skraćen."
     }
   },
   "bootstrap": {

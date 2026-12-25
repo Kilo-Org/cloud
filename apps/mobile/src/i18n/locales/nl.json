@@ -2522,6 +2522,9 @@
       "condensedLabel": "{{itemCount}} onderdelen; {{last}}",
       "condensedLabel_one": "{{itemCount}} onderdeel; {{last}}",
       "condensedLabel_other": "{{itemCount}} onderdelen; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Resultaat afgekapt."
     }
   },
   "bootstrap": {

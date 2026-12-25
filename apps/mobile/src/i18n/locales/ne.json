@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} सामग्री; {{last}}",
       "condensedLabel_one": "{{itemCount}} सामग्री; {{last}}",
       "condensedLabel_other": "{{itemCount}} सामग्री; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "नतिजा छोट्याइयो।"
     }
   },
   "bootstrap": {

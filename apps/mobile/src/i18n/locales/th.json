@@ -3030,6 +3030,9 @@
       "sheetTitle": "การเรียกเครื่องมือ",
       "condensedLabel": "{{itemCount}} รายการ; {{last}}",
       "condensedLabel_other": "{{itemCount}} รายการ; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "ผลลัพธ์ถูกตัดทอน"
     }
   },
   "bootstrap": {

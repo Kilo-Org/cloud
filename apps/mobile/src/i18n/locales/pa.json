@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} ਆਈਟਮਾਂ; {{last}}",
       "condensedLabel_one": "{{itemCount}} ਆਈਟਮ; {{last}}",
       "condensedLabel_other": "{{itemCount}} ਆਈਟਮਾਂ; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "ਨਤੀਜਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।"
     }
   },
   "bootstrap": {

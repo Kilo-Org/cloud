@@ -53,6 +53,9 @@ vi.mock('./chat-markdown-text', () => ({ ChatMarkdownText: 'ChatMarkdownText' })
 vi.mock('./compaction-separator', () => ({ CompactionSeparator: 'CompactionSeparator' }));
 vi.mock('./file-part-renderer', () => ({ FilePartRenderer: 'FilePartRenderer' }));
 vi.mock('./part-renderer', () => ({ PartRenderer: 'PartRenderer' }));
+vi.mock('./child-session-callback-card', () => ({
+  ChildSessionCallbackCard: 'ChildSessionCallbackCard',
+}));
 vi.mock('./preparation-group', () => ({ PreparationGroup: 'PreparationGroup' }));
 // The condensed-row module pulls `fixed-part-row` → `activity-indicator` →
 // `a11y/motion` → `expo-battery`, which the pure project cannot load. The a11y

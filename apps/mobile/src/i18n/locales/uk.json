@@ -2592,6 +2592,9 @@
       "condensedLabel_other": "{{itemCount}} елементів; {{last}}",
       "condensedLabel_few": "{{itemCount}} елементи; {{last}}",
       "condensedLabel_many": "{{itemCount}} елементів; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Результат обрізано."
     }
   },
   "bootstrap": {

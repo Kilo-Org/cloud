@@ -2557,6 +2557,9 @@
       "condensedLabel_one": "{{itemCount}} פריט; {{last}}",
       "condensedLabel_other": "{{itemCount}} פריטים; {{last}}",
       "condensedLabel_two": "{{itemCount}} פריטים; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "התוצאה קוצרה."
     }
   },
   "bootstrap": {

@@ -259,8 +259,9 @@ export async function getAvailableModelsForOrganization(
 
 /**
  * The subset of `candidateModelIds` that `getAvailableModelsForOrganization` lists for the same
- * organization, subject, audience, country and read client. It narrows the catalog and lazily
- * loads provider keys, connections and catalog lookups only when a candidate needs them.
+ * organization, subject, audience, country, read client and provider scoping. It narrows the
+ * catalog and lazily loads provider keys, connections and catalog lookups only when a candidate
+ * needs them.
  */
 export async function filterAvailableModelIdsForOrganization(
   organizationId: string,
@@ -271,12 +272,13 @@ export async function filterAvailableModelIdsForOrganization(
     countryCode,
     audience = 'member',
     organizationBot = false,
+    scopeProvidersToMember = false,
   }: {
     fromDb?: typeof db;
     countryCode: string | null;
     audience?: OrganizationModelAudience;
     organizationBot?: boolean;
-    /** Accepted for parity with the catalog reader; membership does not depend on provider scoping. */
+    /** Scope inference_provider_ids to the member's policy, as the catalog reader does. */
     scopeProvidersToMember?: boolean;
   }
 ): Promise<Set<string>> {
@@ -312,6 +314,9 @@ export async function filterAvailableModelIdsForOrganization(
   let directByokModelsPromise: Promise<OpenRouterCatalogModel[]> | undefined;
   const getDirectByokModelsForOrganization = () =>
     (directByokModelsPromise ??= getByokKeys().then(keys => getDirectByokModels(keys)));
+  let scopedDirectByokCatalogServingPromise: Promise<DirectByokCatalogServing> | undefined;
+  const getScopedDirectByokCatalogServing = () =>
+    (scopedDirectByokCatalogServingPromise ??= getDirectByokCatalogServing());
 
   const responseData = await getEnhancedOpenRouterModels({
     countryCode,
@@ -328,11 +333,22 @@ export async function filterAvailableModelIdsForOrganization(
 
   const filteredCatalog: OpenRouterCatalogModel[] = [];
   const allowedProvidersByModel = new Map<string, ReadonlySet<string>>();
+  const scopedServingPromise =
+    scopeProvidersToMember && catalogCandidates.length > 0
+      ? getScopedDirectByokCatalogServing()
+      : undefined;
   if (policy.memberGrant.mode === 'unrestricted') {
     // Parity with `applyModelPolicyToCatalog`: an unrestricted grant admits
     // every catalog model and records no provider routes, so skip the walk.
-    filteredCatalog.push(...catalogCandidates);
+    const scopedServing = scopedServingPromise ? await scopedServingPromise : undefined;
+    const serving = scopedServing && scopedServing.size > 0 ? scopedServing : undefined;
+    for (const model of catalogCandidates) {
+      filteredCatalog.push(
+        serving ? withMemberProviders(model, { allowed: true }, serving) : model
+      );
+    }
   } else {
+    const scopedServing = scopedServingPromise ? await scopedServingPromise : undefined;
     for (const model of catalogCandidates) {
       const decision: EffectiveModelDecision = await getEffectiveModelDecision(policy, model.id);
       if (!decision.allowed) {
@@ -343,7 +359,9 @@ export async function filterAvailableModelIdsForOrganization(
           if (!(await hasInferenceProviderUserByokForModel(model.id, byokProviderIds))) continue;
         }
       }
-      filteredCatalog.push(model);
+      filteredCatalog.push(
+        scopedServing ? withMemberProviders(model, decision, scopedServing) : model
+      );
       if (decision.eligibleProviderRoutes) {
         allowedProvidersByModel.set(model.id, decision.eligibleProviderRoutes);
       }

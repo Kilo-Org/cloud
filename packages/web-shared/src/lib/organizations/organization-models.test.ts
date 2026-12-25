@@ -1549,6 +1549,33 @@ describe('filterAvailableModelIdsForOrganization', () => {
     expect([...result]).toEqual(['provider/allowed']);
   });
 
+  it('matches the catalog reader when scoping providers to the member', async () => {
+    const publicKey = { ...CHAT_COMPLETIONS_KEYS[0], providerSlug: 'synthetic' };
+    const serving = new Map([['openai/gpt-5.5', [publicKey]]]);
+    mockDirectByokCatalogServing.mockResolvedValueOnce(serving).mockResolvedValueOnce(serving);
+    mockProviderRoutes = {};
+    mockCatalog = {
+      ...mockCatalog,
+      data: [catalogModel('openai/gpt-5.5', { inference_provider_ids: ['amazon-bedrock'] })],
+    };
+
+    const catalog = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      { countryCode: null, includeEnkrypt: false, scopeProvidersToMember: true }
+    );
+    const result = await producer.filterAvailableModelIdsForOrganization(
+      'fixture-org',
+      subject,
+      ['openai/gpt-5.5'],
+      { countryCode: null, scopeProvidersToMember: true }
+    );
+
+    expect(catalog.data.map(model => model.id)).toContain('openai/gpt-5.5');
+    expect([...result]).toEqual(['openai/gpt-5.5']);
+  });
+
   it('matches the catalog reader under an unrestricted grant and skips per-model access lookups', async () => {
     const candidateIds = ['provider/allowed', 'provider/blocked'];
     mockEvaluatePolicy.mockReturnValueOnce({

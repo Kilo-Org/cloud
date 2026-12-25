@@ -22,7 +22,7 @@ import {
   toolsOfSession,
   wipeChats,
 } from './store';
-import { DERIVED_CHAT_TEXT_MAX_LENGTH } from './title';
+import { DERIVED_CHAT_TEXT_MAX_LENGTH, DERIVED_CHAT_TEXT_SOURCE_WINDOW } from './title';
 
 /**
  * The list and the delete run against the real schema of both owners: the SDK's
@@ -221,6 +221,25 @@ describe('listChats', () => {
     expect(row?.title.endsWith('…')).toBe(true);
     expect(row?.title.startsWith('tell me about the composer')).toBe(true);
     expect(row?.preview).toBe(row?.title);
+  });
+
+  it('bounds both message-body subqueries to the derived-text window', () => {
+    const recording = recordingDatabase(database);
+
+    listChats(recording.db, 'me:personal');
+
+    expect(recording.queries).toHaveLength(1);
+    const query = recording.queries[0];
+    if (!query) {
+      throw new Error('the list did not query the database');
+    }
+    expect(query.source.match(/substr\(parts\.body, 1, \?\)/g)).toHaveLength(2);
+    expect(query.source).toMatch(/case when chats\.title is null then/i);
+    expect(query.params).toEqual([
+      DERIVED_CHAT_TEXT_SOURCE_WINDOW,
+      DERIVED_CHAT_TEXT_SOURCE_WINDOW,
+      'me:personal',
+    ]);
   });
 
   it('shows a name the person gave a long chat exactly as it was typed', async () => {

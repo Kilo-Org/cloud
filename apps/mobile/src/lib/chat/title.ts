@@ -1,6 +1,9 @@
 import { type MarkedToken, type Token } from 'marked';
 
-import { lexMarkdown } from '@/components/agents/markdown-parse-cache';
+import {
+  lexMarkdown,
+  registerMarkdownParseCacheClearer,
+} from '@/components/agents/markdown-parse-cache';
 import { i18n } from '@/i18n';
 import { boundedOneLineExcerpt } from '@/lib/format';
 
@@ -27,6 +30,64 @@ export const DERIVED_CHAT_TEXT_MAX_LENGTH = 80;
  * when the cut falls inside a surrogate pair (see {@link windowStart}).
  */
 export const DERIVED_CHAT_TEXT_SOURCE_WINDOW = 4096;
+
+/** Bounded module-level cache for derived chat labels. */
+export const DERIVED_CHAT_TEXT_CACHE_MAX_ENTRIES = 64;
+export const DERIVED_CHAT_TEXT_CACHE_MAX_CHARACTERS = 100_000;
+export const DERIVED_CHAT_TEXT_CACHE_TTL_MS = 60_000;
+
+type CachedDerivedChatText = { readonly text: string; readonly storedAt: number };
+
+const derivedChatTextCache = new Map<string, CachedDerivedChatText>();
+let derivedChatTextCacheWeight = 0;
+
+/** Drop every cached derived label, for tests and explicit invalidation. */
+export function clearDerivedChatTextCache(): void {
+  derivedChatTextCache.clear();
+  derivedChatTextCacheWeight = 0;
+}
+
+registerMarkdownParseCacheClearer(clearDerivedChatTextCache);
+
+function cachedDerivedChatText(key: string): string | undefined {
+  const entry = derivedChatTextCache.get(key);
+  if (entry === undefined) {
+    return undefined;
+  }
+  if (Date.now() - entry.storedAt > DERIVED_CHAT_TEXT_CACHE_TTL_MS) {
+    derivedChatTextCache.delete(key);
+    derivedChatTextCacheWeight -= key.length;
+    return undefined;
+  }
+  // Refresh LRU order.
+  derivedChatTextCache.delete(key);
+  derivedChatTextCache.set(key, entry);
+  return entry.text;
+}
+
+function cacheDerivedChatText(key: string, text: string): void {
+  if (key.length > DERIVED_CHAT_TEXT_CACHE_MAX_CHARACTERS) {
+    return;
+  }
+  const existing = derivedChatTextCache.get(key);
+  if (existing !== undefined) {
+    derivedChatTextCache.delete(key);
+    derivedChatTextCacheWeight -= key.length;
+  }
+  derivedChatTextCache.set(key, { text, storedAt: Date.now() });
+  derivedChatTextCacheWeight += key.length;
+  while (
+    derivedChatTextCache.size > DERIVED_CHAT_TEXT_CACHE_MAX_ENTRIES ||
+    derivedChatTextCacheWeight > DERIVED_CHAT_TEXT_CACHE_MAX_CHARACTERS
+  ) {
+    const oldest = derivedChatTextCache.keys().next();
+    if (oldest.done === true) {
+      break;
+    }
+    derivedChatTextCache.delete(oldest.value);
+    derivedChatTextCacheWeight -= oldest.value.length;
+  }
+}
 
 /**
  * The start of `text`, cut at the window.
@@ -156,9 +217,20 @@ function markedTokenText(token: MarkedToken): string {
  * means a cut happened, never that the cap was counted in a different unit.
  */
 export function derivedChatText(text: string): string {
-  return boundedOneLineExcerpt(
-    chatPlainText(windowStart(text)),
+  if (text.length === 0) {
+    return '';
+  }
+  const source = windowStart(text);
+  const key = `${i18n.language}\u0000${source}`;
+  const cached = cachedDerivedChatText(key);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const derived = boundedOneLineExcerpt(
+    chatPlainText(source),
     DERIVED_CHAT_TEXT_MAX_LENGTH,
     i18n.language
   );
+  cacheDerivedChatText(key, derived);
+  return derived;
 }

@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearMarkdownParseCachesForTests } from '@/components/agents/markdown-parse-cache';
 import type * as MarkdownParseCache from '@/components/agents/markdown-parse-cache';
 import {
+  clearDerivedChatTextCache,
+  DERIVED_CHAT_TEXT_CACHE_MAX_CHARACTERS,
+  DERIVED_CHAT_TEXT_CACHE_MAX_ENTRIES,
+  DERIVED_CHAT_TEXT_CACHE_TTL_MS,
   DERIVED_CHAT_TEXT_MAX_LENGTH,
   DERIVED_CHAT_TEXT_SOURCE_WINDOW,
   derivedChatText,
@@ -12,6 +16,15 @@ import {
 // are hoisted above this file's imports, so the recorder lives in a hoisted
 // object the factory can reach.
 const lexedLengths = vi.hoisted(() => [] as number[]);
+const activeLanguage = vi.hoisted(() => ({ value: 'en' }));
+
+vi.mock('@/i18n', () => ({
+  i18n: {
+    get language() {
+      return activeLanguage.value;
+    },
+  },
+}));
 
 vi.mock('@/components/agents/markdown-parse-cache', async () => {
   const actual = await vi.importActual<typeof MarkdownParseCache>(
@@ -30,6 +43,7 @@ vi.mock('@/components/agents/markdown-parse-cache', async () => {
 const cutTo = (grapheme: string, count: number) => `${grapheme.repeat(count)}…`;
 
 beforeEach(() => {
+  activeLanguage.value = 'en';
   lexedLengths.length = 0;
   clearMarkdownParseCachesForTests();
 });
@@ -228,5 +242,97 @@ describe('derivedChatText with inline markdown', () => {
 
   it('keeps the items of a nested list apart', () => {
     expect(derivedChatText('- parent\n  - child\n- second')).toBe('parent child second');
+  });
+});
+
+describe('derivedChatText cache', () => {
+  it('short-circuits an empty body without lexing or caching it', () => {
+    expect(derivedChatText('')).toBe('');
+    expect(lexedLengths).toEqual([]);
+  });
+
+  it('reuses the label for the same windowed source', () => {
+    const body = 'tell me about the composer '.repeat(200);
+    const first = derivedChatText(body);
+    expect(lexedLengths).toHaveLength(1);
+
+    expect(derivedChatText(body)).toBe(first);
+    expect(derivedChatText(`${body}and a tail past the window`)).toBe(first);
+    expect(lexedLengths).toHaveLength(1);
+  });
+
+  it('keys cached labels by the active language', () => {
+    const body = 'hello world';
+    derivedChatText(body);
+    expect(lexedLengths).toHaveLength(1);
+
+    activeLanguage.value = 'ar';
+    derivedChatText(body);
+    expect(lexedLengths).toHaveLength(2);
+
+    activeLanguage.value = 'en';
+    derivedChatText(body);
+    expect(lexedLengths).toHaveLength(2);
+  });
+
+  it('expires entries after the TTL and clears explicitly and through the parse-cache clearer', () => {
+    vi.useFakeTimers();
+    try {
+      derivedChatText('same body');
+      expect(lexedLengths).toHaveLength(1);
+      derivedChatText('same body');
+      expect(lexedLengths).toHaveLength(1);
+
+      vi.advanceTimersByTime(DERIVED_CHAT_TEXT_CACHE_TTL_MS + 1);
+      derivedChatText('same body');
+      expect(lexedLengths).toHaveLength(2);
+
+      clearDerivedChatTextCache();
+      derivedChatText('same body');
+      expect(lexedLengths).toHaveLength(3);
+
+      clearMarkdownParseCachesForTests();
+      derivedChatText('same body');
+      expect(lexedLengths).toHaveLength(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds the number of cached labels and evicts the least recently used', () => {
+    const bodies = Array.from(
+      { length: DERIVED_CHAT_TEXT_CACHE_MAX_ENTRIES + 2 },
+      (_, index) => `message ${index}`
+    );
+    for (const body of bodies) {
+      derivedChatText(body);
+    }
+    expect(lexedLengths).toHaveLength(bodies.length);
+
+    derivedChatText(bodies[0] ?? '');
+    expect(lexedLengths).toHaveLength(bodies.length + 1);
+
+    derivedChatText(bodies.at(-1) ?? '');
+    expect(lexedLengths).toHaveLength(bodies.length + 1);
+  });
+
+  it('bounds the cached source weight, evicting older long sources', () => {
+    const bodies = Array.from(
+      {
+        length:
+          Math.ceil(DERIVED_CHAT_TEXT_CACHE_MAX_CHARACTERS / DERIVED_CHAT_TEXT_SOURCE_WINDOW) + 2,
+      },
+      (_, index) => {
+        const prefix = `${index}:`;
+        return `${prefix}${'a'.repeat(DERIVED_CHAT_TEXT_SOURCE_WINDOW - prefix.length)}`;
+      }
+    );
+    for (const body of bodies) {
+      derivedChatText(body);
+    }
+    expect(lexedLengths).toHaveLength(bodies.length);
+
+    derivedChatText(bodies[0] ?? '');
+    expect(lexedLengths).toHaveLength(bodies.length + 1);
   });
 });

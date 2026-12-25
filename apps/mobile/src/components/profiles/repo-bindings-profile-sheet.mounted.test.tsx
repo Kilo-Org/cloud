@@ -5,7 +5,7 @@ import '@/i18n';
 import { ProfilePickerSheet } from './repo-bindings-profile-sheet';
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
-import { type AgentProfileListItem } from '@/lib/hooks/agent-profile-types';
+import { type AgentProfileMetadataItem } from '@/lib/hooks/agent-profile-types';
 
 vi.mock('expo-haptics', () => ({
   selectionAsync: vi.fn(),
@@ -72,20 +72,13 @@ describe('binding profile picker', () => {
       const onSelect = vi.fn<(id: string) => void>();
       const onClose = vi.fn<() => void>();
       const onCreateProfile = vi.fn<() => void>();
-      const profile: AgentProfileListItem = {
+      const profile: AgentProfileMetadataItem = {
         id: 'p1',
         name: 'Profile',
         isDefault: true,
         description: null,
         createdAt: '',
         updatedAt: '',
-        varCount: 0,
-        commandCount: 0,
-        mcpServerCount: 0,
-        skillCount: 0,
-        agentCount: 0,
-        kiloCommandCount: 0,
-        instructionCount: 0,
       };
       const { renderer, unmount } = await renderWithProviders(
         createElement(ProfilePickerSheet, {

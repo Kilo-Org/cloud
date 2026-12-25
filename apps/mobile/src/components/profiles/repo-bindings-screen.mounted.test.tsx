@@ -60,15 +60,14 @@ const h = vi.hoisted(() => ({
     refetch: vi.fn(),
   },
   profileList: {
-    orgProfiles: [] as TestProfile[],
-    personalProfiles: [] as TestProfile[],
-    effectiveDefaultId: null as string | null,
+    profiles: [] as TestProfile[],
     isLoading: false,
     isError: false,
     error: undefined,
     isRefetching: false,
     refetch: vi.fn(),
   },
+  profileListCalls: [] as { organizationId?: string; enabled?: boolean }[],
 }));
 
 vi.mock('@/lib/hooks/use-repo-bindings', () => ({
@@ -81,7 +80,10 @@ vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
   useOrganizationProfilePermission: () => h.permission,
 }));
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfileList: () => h.profileList,
+  useAgentProfileMetadataList: (organizationId?: string, enabled?: boolean) => {
+    h.profileListCalls.push({ organizationId, enabled });
+    return h.profileList;
+  },
 }));
 vi.mock('sonner-native', () => ({ toast: { success: h.success, error: h.error } }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
@@ -168,13 +170,26 @@ describe('RepoBindingsScreen', () => {
       isRefetching: false,
     });
     Object.assign(h.profileList, {
-      orgProfiles: [],
-      personalProfiles: [PROFILE],
-      effectiveDefaultId: null,
+      profiles: [PROFILE],
       isLoading: false,
       isError: false,
       isRefetching: false,
     });
+    h.profileListCalls = [];
+  });
+
+  it('stays disabled until Add opens, then scopes the profile query to the context', async () => {
+    Object.assign(h.bindingsQuery, { isLoading: false });
+    const { renderer, unmount } = await mountScreen('org-1');
+
+    expect(h.profileListCalls.length).toBeGreaterThan(0);
+    expect(h.profileListCalls.every(call => call.enabled === false)).toBe(true);
+    expect(h.profileListCalls.at(-1)).toEqual({ organizationId: 'org-1', enabled: false });
+
+    pressButton(renderer.root, 'Add default');
+    expect(h.profileListCalls.at(-1)).toEqual({ organizationId: 'org-1', enabled: true });
+
+    unmount();
   });
 
   it('loading: renders skeletons and no binding rows', async () => {

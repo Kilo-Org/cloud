@@ -69,13 +69,11 @@ type VoiceLanguageOption = {
   searchTerms: readonly string[];
 };
 
-function automaticOption(t: TFunction): VoiceLanguageOption {
+function automaticOption(t: TFunction, description: string): VoiceLanguageOption {
   return {
     tag: null,
     label: t('voiceLanguage.automatic'),
-    // Automatic resolves from the active app language and the device's
-    // locales, so the device wording names what the row actually does.
-    description: t('language.deviceLanguage'),
+    description,
     searchTerms: [],
   };
 }
@@ -195,7 +193,9 @@ function DeviceVoiceLanguages({
   const uiLanguage = getResolvedLanguage();
   const options = useMemo<VoiceLanguageOption[]>(
     () => [
-      automaticOption(t),
+      // Device Automatic resolves from the app language and the device's
+      // locales, so the device wording names what the row actually does.
+      automaticOption(t, t('language.deviceLanguage')),
       ...languages.map(tag => {
         const englishName = voiceInputLanguageEnglishName(tag);
         const localizedName = voiceInputLanguageLocalizedName(tag, uiLanguage);
@@ -283,7 +283,15 @@ export function VoiceLanguagePickerSheet() {
   const uiLanguage = getResolvedLanguage();
   const gatewayOptions = useMemo<VoiceLanguageOption[]>(
     () => [
-      automaticOption(t),
+      // Gateway Automatic resolves to the in-app language without consulting
+      // the device's locales, so name that language instead of "Device
+      // language", localized in the active app language. The search-name table
+      // omits a language's own name, so fall back to its endonym.
+      automaticOption(
+        t,
+        voiceInputLanguageLocalizedName(uiLanguage, uiLanguage) ??
+          voiceInputLanguageDisplayName(uiLanguage)
+      ),
       ...languageRows('', uiLanguage).map(row => ({
         tag: row.tag,
         label: row.endonym,

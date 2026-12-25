@@ -67,6 +67,26 @@ describe('resolveVoiceInputSessionLanguageTag', () => {
     expect(getSupportedLocalesMock).not.toHaveBeenCalled();
   });
 
+  it('resolves automatic gateway language to the app language without fetching device locales', async () => {
+    getSupportedLocalesMock.mockResolvedValue({
+      locales: ['en-US', 'de-DE'],
+      installedLocales: [],
+    });
+
+    expect(await resolveVoiceInputSessionLanguageTag(null, 'gateway', 'en')).toBe('en');
+    expect(getSupportedLocalesMock).not.toHaveBeenCalled();
+  });
+
+  it('resolves an unmatched gateway tag to the app language without fetching device locales', async () => {
+    getSupportedLocalesMock.mockResolvedValue({
+      locales: ['en-US', 'de-DE'],
+      installedLocales: [],
+    });
+
+    expect(await resolveVoiceInputSessionLanguageTag('tl-PH', 'gateway', 'de')).toBe('de');
+    expect(getSupportedLocalesMock).not.toHaveBeenCalled();
+  });
+
   it('reconciles a gateway tag onto the device locale in device mode (zh-Hans → zh-CN)', async () => {
     getSupportedLocalesMock.mockResolvedValue({
       locales: ['zh-CN', 'de-DE'],

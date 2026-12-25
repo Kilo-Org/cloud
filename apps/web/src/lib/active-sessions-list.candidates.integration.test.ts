@@ -33,6 +33,12 @@ type SeededSession = {
   cloudAgentSessionId?: string | null;
   organizationId?: string | null;
   parentSessionId?: string | null;
+  cloudAgentWorktreeId?: string | null;
+  gitUrl?: string | null;
+  gitBranch?: string | null;
+  prUrl?: string | null;
+  prNumber?: number | null;
+  prLinkVerifiedAt?: string | null;
   status?: string | null;
   lastActivityAt?: string | null;
   statusUpdatedAt?: string | null;
@@ -47,12 +53,56 @@ async function insertCliSession(
   await db.execute(sql`
     INSERT INTO cli_sessions_v2 (
       session_id, kilo_user_id, version, cloud_agent_session_id, organization_id,
-      parent_session_id, status, status_updated_at, last_activity_at, created_at, updated_at
+      parent_session_id, cloud_agent_worktree_id, git_url, git_branch,
+      pr_url, pr_number, pr_link_verified_at,
+      status, status_updated_at, last_activity_at, created_at, updated_at
     ) VALUES (
       ${session.sessionId}, ${userId}, ${version}, ${session.cloudAgentSessionId ?? null},
-      ${session.organizationId ?? null}, ${session.parentSessionId ?? null}, ${session.status ?? null},
+      ${session.organizationId ?? null}, ${session.parentSessionId ?? null},
+      ${session.cloudAgentWorktreeId ?? null}, ${session.gitUrl ?? null}, ${session.gitBranch ?? null},
+      ${session.prUrl ?? null}, ${session.prNumber ?? null}, ${session.prLinkVerifiedAt ?? null},
+      ${session.status ?? null},
       ${session.statusUpdatedAt ?? null}, ${session.lastActivityAt ?? null}, ${session.createdAt},
       ${session.createdAt}
+    )
+  `);
+}
+
+async function insertWorktree(input: {
+  worktreeId: string;
+  userId: string;
+  organizationId?: string | null;
+  gitUrl: string;
+  gitBranch: string;
+  deletionStartedAt?: string | null;
+}): Promise<void> {
+  await db.execute(sql`
+    INSERT INTO cloud_agent_worktrees (
+      worktree_id, kilo_user_id, organization_id, git_url, git_branch, deletion_started_at
+    ) VALUES (
+      ${input.worktreeId}, ${input.userId}, ${input.organizationId ?? null},
+      ${input.gitUrl}, ${input.gitBranch}, ${input.deletionStartedAt ?? null}
+    )
+  `);
+}
+
+async function insertPullRequest(input: {
+  gitUrl: string;
+  gitBranch: string;
+  ownedByUserId?: string | null;
+  ownedByOrganizationId?: string | null;
+  prNumber: number;
+  prState?: string;
+}): Promise<void> {
+  const prUrl = `${input.gitUrl}/pull/${input.prNumber}`;
+  await db.execute(sql`
+    INSERT INTO github_branch_pull_requests (
+      git_url, git_branch, owned_by_organization_id, owned_by_user_id,
+      pr_url, pr_number, pr_state, pr_title, pr_last_synced_at
+    ) VALUES (
+      ${input.gitUrl}, ${input.gitBranch},
+      ${input.ownedByOrganizationId ?? null}, ${input.ownedByUserId ?? null},
+      ${prUrl}, ${input.prNumber}, ${input.prState ?? 'open'}, ${`PR ${input.prNumber}`}, now()
     )
   `);
 }
@@ -97,11 +147,18 @@ function trackCleanup(prefix: string, userIds: string[], orgIds: string[]): void
       sql`, `
     );
     await db.execute(sql`DELETE FROM cli_sessions_v2 WHERE kilo_user_id IN (${userList})`);
+    await db.execute(sql`DELETE FROM cloud_agent_worktrees WHERE kilo_user_id IN (${userList})`);
+    await db.execute(
+      sql`DELETE FROM github_branch_pull_requests WHERE owned_by_user_id IN (${userList})`
+    );
     await db.execute(sql`DELETE FROM organization_memberships WHERE kilo_user_id IN (${userList})`);
     if (orgIds.length > 0) {
       const orgList = sql.join(
         orgIds.map(id => sql`${id}`),
         sql`, `
+      );
+      await db.execute(
+        sql`DELETE FROM github_branch_pull_requests WHERE owned_by_organization_id IN (${orgList})`
       );
       await db.execute(sql`DELETE FROM organizations WHERE id IN (${orgList})`);
     }
@@ -365,5 +422,326 @@ describe('cloudCandidateQuery', () => {
         0
       );
     expect(openRunScanRows).toBe(0);
+  });
+
+  it('joins the worktree once with the tenant predicate matching the scope', async () => {
+    const prefix = `it-${crypto.randomUUID()}`;
+    const user = await insertTestUser();
+    const org = await createTestOrganization(`${prefix}-org`, user.id, 0);
+    trackCleanup(prefix, [user.id], [org.id]);
+
+    const now = new Date().toISOString();
+    const gitUrl = `https://github.com/acme/${prefix}`;
+    const personalWorktree = `${prefix}-wt-personal`;
+    const orgWorktree = `${prefix}-wt-org`;
+    await insertWorktree({
+      worktreeId: personalWorktree,
+      userId: user.id,
+      gitUrl,
+      gitBranch: 'personal-branch',
+    });
+    await insertWorktree({
+      worktreeId: orgWorktree,
+      userId: user.id,
+      organizationId: org.id,
+      gitUrl,
+      gitBranch: 'org-branch',
+    });
+    await insertPullRequest({
+      gitUrl,
+      gitBranch: 'personal-branch',
+      ownedByUserId: user.id,
+      prNumber: 11,
+    });
+    await insertPullRequest({
+      gitUrl,
+      gitBranch: 'org-branch',
+      ownedByOrganizationId: org.id,
+      prNumber: 31,
+    });
+    await insertCliSession(user.id, {
+      sessionId: `${prefix}-personal`,
+      cloudAgentSessionId: `${prefix}-cloud-personal`,
+      organizationId: null,
+      cloudAgentWorktreeId: personalWorktree,
+      gitUrl,
+      gitBranch: 'personal-branch',
+      status: 'busy',
+      lastActivityAt: now,
+      createdAt: now,
+    });
+    await insertCliSession(user.id, {
+      sessionId: `${prefix}-org`,
+      cloudAgentSessionId: `${prefix}-cloud-org`,
+      organizationId: org.id,
+      cloudAgentWorktreeId: orgWorktree,
+      gitUrl,
+      gitBranch: 'org-branch',
+      status: 'busy',
+      lastActivityAt: now,
+      createdAt: now,
+    });
+    await db.execute(sql`ANALYZE cli_sessions_v2`);
+    await db.execute(sql`ANALYZE cloud_agent_worktrees`);
+    await db.execute(sql`ANALYZE github_branch_pull_requests`);
+
+    const explain = async (compiled: { sql: string; params: unknown[] }) => {
+      const { rows } = await pool.query<{ 'QUERY PLAN': unknown }>(
+        `EXPLAIN (ANALYZE, FORMAT JSON) ${compiled.sql}`,
+        compiled.params
+      );
+      return parsePlan(rows);
+    };
+
+    const personalCompiled = cloudCandidateQuery({
+      userId: user.id,
+      organizationId: null,
+    }).toSQL();
+    expect(personalCompiled.sql).toMatch(/left join "cloud_agent_worktrees"/i);
+    expect(personalCompiled.sql).not.toMatch(/from\s+"cloud_agent_worktrees"/i);
+    expect(personalCompiled.sql).toContain('"github_branch_pull_requests"."owned_by_user_id"');
+    expect(personalCompiled.sql).not.toContain(
+      '"github_branch_pull_requests"."owned_by_organization_id"'
+    );
+
+    const orgCompiled = cloudCandidateQuery({
+      userId: user.id,
+      organizationId: org.id,
+    }).toSQL();
+    expect(orgCompiled.sql).toMatch(/left join "cloud_agent_worktrees"/i);
+    expect(orgCompiled.sql).not.toMatch(/from\s+"cloud_agent_worktrees"/i);
+    expect(orgCompiled.sql).toContain('"github_branch_pull_requests"."owned_by_organization_id"');
+    expect(orgCompiled.sql).not.toContain('"github_branch_pull_requests"."owned_by_user_id"');
+
+    for (const compiled of [personalCompiled, orgCompiled]) {
+      const nodes = collectPlanNodes(await explain(compiled));
+      expect(nodes.filter(node => node['Node Type'] === 'InitPlan')).toEqual([]);
+      expect(nodes.filter(node => node['Relation Name'] === 'cloud_agent_worktrees')).toHaveLength(
+        1
+      );
+    }
+  });
+
+  it('resolves workspace and verified-link pull requests identically across scopes', async () => {
+    const prefix = `it-${crypto.randomUUID()}`;
+    const user = await insertTestUser();
+    const org = await createTestOrganization(`${prefix}-org`, user.id, 0);
+    trackCleanup(prefix, [user.id], [org.id]);
+
+    const now = new Date().toISOString();
+    const gitUrl = `https://github.com/acme/${prefix}`;
+    const personalLiveWorktree = `${prefix}-wt-personal-live`;
+    const personalDeletedWorktree = `${prefix}-wt-personal-deleted`;
+    const orgLiveWorktree = `${prefix}-wt-org-live`;
+
+    await insertWorktree({
+      worktreeId: personalLiveWorktree,
+      userId: user.id,
+      gitUrl,
+      gitBranch: 'personal-live',
+    });
+    await insertWorktree({
+      worktreeId: personalDeletedWorktree,
+      userId: user.id,
+      gitUrl,
+      gitBranch: 'personal-deleted',
+      deletionStartedAt: now,
+    });
+    await insertWorktree({
+      worktreeId: orgLiveWorktree,
+      userId: user.id,
+      organizationId: org.id,
+      gitUrl,
+      gitBranch: 'org-live',
+    });
+
+    // Personal tenant rows, plus an organization decoy on the same branch.
+    await insertPullRequest({
+      gitUrl,
+      gitBranch: 'personal-live',
+      ownedByUserId: user.id,
+      prNumber: 11,
+    });
+    await insertPullRequest({
+      gitUrl,
+      gitBranch: 'personal-live',
+      ownedByOrganizationId: org.id,
+      prNumber: 99,
+    });
+    await insertPullRequest({
+      gitUrl,
+      gitBranch: 'personal-deleted',
+      ownedByUserId: user.id,
+      prNumber: 12,
+    });
+    await insertPullRequest({
+      gitUrl,
+      gitBranch: 'link-13',
+      ownedByUserId: user.id,
+      prNumber: 13,
+    });
+    await insertPullRequest({
+      gitUrl,
+      gitBranch: 'link-14',
+      ownedByUserId: user.id,
+      prNumber: 14,
+    });
+
+    // Organization tenant rows, plus a personal decoy on the same branch.
+    await insertPullRequest({
+      gitUrl,
+      gitBranch: 'org-live',
+      ownedByOrganizationId: org.id,
+      prNumber: 31,
+    });
+    await insertPullRequest({
+      gitUrl,
+      gitBranch: 'org-live',
+      ownedByUserId: user.id,
+      prNumber: 98,
+    });
+    await insertPullRequest({
+      gitUrl,
+      gitBranch: 'link-30',
+      ownedByOrganizationId: org.id,
+      prNumber: 30,
+    });
+    await insertPullRequest({
+      gitUrl,
+      gitBranch: 'link-32',
+      ownedByOrganizationId: org.id,
+      prNumber: 32,
+    });
+
+    const personalLive = `${prefix}-personal-live`;
+    const personalDeleted = `${prefix}-personal-deleted`;
+    const personalUnverified = `${prefix}-personal-unverified`;
+    const orgLive = `${prefix}-org-live`;
+    const orgLinkOnly = `${prefix}-org-link-only`;
+
+    await insertCliSession(user.id, {
+      sessionId: personalLive,
+      cloudAgentSessionId: `${prefix}-cloud-personal-live`,
+      organizationId: null,
+      cloudAgentWorktreeId: personalLiveWorktree,
+      gitUrl,
+      gitBranch: 'personal-live',
+      status: 'busy',
+      lastActivityAt: now,
+      createdAt: now,
+    });
+    await insertCliSession(user.id, {
+      sessionId: personalDeleted,
+      cloudAgentSessionId: `${prefix}-cloud-personal-deleted`,
+      organizationId: null,
+      cloudAgentWorktreeId: personalDeletedWorktree,
+      gitUrl,
+      gitBranch: 'personal-deleted',
+      prUrl: `${gitUrl}/pull/13`,
+      prNumber: 13,
+      prLinkVerifiedAt: now,
+      status: 'busy',
+      lastActivityAt: now,
+      createdAt: now,
+    });
+    await insertCliSession(user.id, {
+      sessionId: personalUnverified,
+      cloudAgentSessionId: `${prefix}-cloud-personal-unverified`,
+      organizationId: null,
+      gitUrl,
+      prUrl: `${gitUrl}/pull/14`,
+      prNumber: 14,
+      prLinkVerifiedAt: null,
+      status: 'busy',
+      lastActivityAt: now,
+      createdAt: now,
+    });
+    await insertCliSession(user.id, {
+      sessionId: orgLive,
+      cloudAgentSessionId: `${prefix}-cloud-org-live`,
+      organizationId: org.id,
+      cloudAgentWorktreeId: orgLiveWorktree,
+      gitUrl,
+      gitBranch: 'org-live',
+      prUrl: `${gitUrl}/pull/30`,
+      prNumber: 30,
+      prLinkVerifiedAt: now,
+      status: 'busy',
+      lastActivityAt: now,
+      createdAt: now,
+    });
+    await insertCliSession(user.id, {
+      sessionId: orgLinkOnly,
+      cloudAgentSessionId: `${prefix}-cloud-org-link-only`,
+      organizationId: org.id,
+      gitUrl,
+      prUrl: `${gitUrl}/pull/32`,
+      prNumber: 32,
+      prLinkVerifiedAt: now,
+      status: 'busy',
+      lastActivityAt: now,
+      createdAt: now,
+    });
+
+    type PrSummary = {
+      pr_number: number | null;
+      pr_url: string | null;
+      pr_from_workspace: boolean | null;
+    };
+    const summariesFor = async (organizationId: string | null | undefined) => {
+      const rows = await cloudCandidateQuery({ userId: user.id, organizationId });
+      return new Map<string, PrSummary>(
+        rows.map(row => [
+          row.session_id,
+          {
+            pr_number: row.pr_number,
+            pr_url: row.pr_url,
+            pr_from_workspace: row.pr_from_workspace,
+          },
+        ])
+      );
+    };
+
+    const expectPersonal = (summaries: Map<string, PrSummary>) => {
+      expect(summaries.get(personalLive)).toEqual({
+        pr_number: 11,
+        pr_url: `${gitUrl}/pull/11`,
+        pr_from_workspace: true,
+      });
+      expect(summaries.get(personalDeleted)).toEqual({
+        pr_number: 13,
+        pr_url: `${gitUrl}/pull/13`,
+        pr_from_workspace: false,
+      });
+      expect(summaries.get(personalUnverified)).toEqual({
+        pr_number: null,
+        pr_url: null,
+        pr_from_workspace: null,
+      });
+    };
+    const expectOrg = (summaries: Map<string, PrSummary>) => {
+      expect(summaries.get(orgLive)).toEqual({
+        pr_number: 31,
+        pr_url: `${gitUrl}/pull/31`,
+        pr_from_workspace: true,
+      });
+      expect(summaries.get(orgLinkOnly)).toEqual({
+        pr_number: 32,
+        pr_url: `${gitUrl}/pull/32`,
+        pr_from_workspace: false,
+      });
+    };
+
+    const personal = await summariesFor(null);
+    expectPersonal(personal);
+    expect(personal.has(orgLive)).toBe(false);
+
+    const organization = await summariesFor(org.id);
+    expectOrg(organization);
+    expect(organization.has(personalLive)).toBe(false);
+
+    const unfiltered = await summariesFor(undefined);
+    expectPersonal(unfiltered);
+    expectOrg(unfiltered);
   });
 });

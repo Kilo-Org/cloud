@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as RunModule from './run';
 import type * as PaidBenchmarkModule from './paid-benchmark';
-import { reconcilePaidBenchmarkRequests } from './paid-benchmark';
+import { reconcilePaidBenchmarkRequests, reconcilePaidUsageReceipts } from './paid-benchmark';
 
 // The scheduled handler's paid tick needs a real D1 handle; these tests exercise router
 // draining, so it runs over an empty in-memory database exactly as a quiet tick would.
@@ -14,6 +14,7 @@ vi.mock('./paid-benchmark', async importOriginal => {
       completed: [],
       failed: [],
       closed: [],
+      receipts: { recorded: 0, pending: 0, mismatched: 0 },
     })),
     reconcilePaidUsageReceipts: vi.fn(async () => ({ recorded: 0, pending: 0, mismatched: 0 })),
   };
@@ -232,6 +233,7 @@ describe('scheduled router queues', () => {
     expect(continueDailyReconcile).toHaveBeenCalledWith(env, 'efficient', { ctx: executionCtx });
     expect(continueDailyReconcile).toHaveBeenCalledWith(env, 'frontier', { ctx: executionCtx });
     expect(dailyReconcileSubscriptions).not.toHaveBeenCalled();
+    expect(reconcilePaidUsageReceipts).not.toHaveBeenCalled();
   });
 
   it('reconciles, drains, and republishes both routers at the platform cadence', async () => {

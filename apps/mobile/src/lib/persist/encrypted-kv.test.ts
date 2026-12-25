@@ -329,6 +329,7 @@ import {
   isValidDbKey,
   listBlankStringCandidates,
   listEntries,
+  listEntryValues,
   listOldestKeys,
   listValues,
   MissingSQLCipherError,
@@ -1837,6 +1838,27 @@ describe('kv behavior', () => {
 
   it('listEntries returns an empty array for an absent scope', async () => {
     await expect(listEntries('nope')).resolves.toEqual([]);
+  });
+
+  it('listEntryValues returns k and v ordered oldest-first for the requested scope', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(2000);
+      await setItem('s', 'newer', 'new');
+      clock.mockReturnValue(1000);
+      await setItem('s', 'older', 'old');
+      await setItem('other', 'older', 'private');
+
+      const entries = await listEntryValues('s');
+      expect(entries.map(entry => ({ k: entry.k, v: entry.v }))).toEqual([
+        { k: 'older', v: 'old' },
+        { k: 'newer', v: 'new' },
+      ]);
+      expect(typeof entries[0]?.updatedAt).toBe('number');
+      await expect(listEntryValues('missing')).resolves.toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('listValues reads only the requested scope oldest-first with one statement', async () => {

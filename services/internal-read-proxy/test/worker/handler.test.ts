@@ -180,8 +180,8 @@ describe('internal-read-proxy HTTP handler', () => {
           aud: 'internal-read-proxy',
           scope: 'internal-read-proxy:staff.manage',
           client_id: 'kilo-web',
-          sid: 'sid-1',
-          jti: 'jti-1',
+          sid: '00000000-0000-4000-8000-000000000003',
+          jti: '00000000-0000-4000-8000-000000000004',
           iat: now,
           exp: now + 300,
           env: 'development' as const,
@@ -322,8 +322,8 @@ describe('internal-read-proxy HTTP handler', () => {
           aud: 'internal-read-proxy',
           scope: 'internal-read-proxy:staff.manage',
           client_id: 'kilo-web',
-          sid: 'sid-real',
-          jti: 'jti-real',
+          sid: '00000000-0000-4000-8000-000000000005',
+          jti: '00000000-0000-4000-8000-000000000006',
           iat: now,
           exp: now + 300,
           env: 'development' as const,
@@ -524,8 +524,8 @@ describe('internal-read-proxy HTTP handler', () => {
           aud: 'internal-read-proxy',
           scope: 'internal-read-proxy:staff.manage',
           client_id: 'kilo-web',
-          sid: 'sid-conc',
-          jti: 'jti-conc',
+          sid: '00000000-0000-4000-8000-000000000007',
+          jti: '00000000-0000-4000-8000-000000000008',
           iat: now,
           exp: now + 300,
           env: 'development' as const,
@@ -2782,7 +2782,7 @@ describe('read_proxy_mint staff token decision_binding', () => {
       expect(warn).toHaveBeenCalledWith(
         JSON.stringify({
           event: 'internal_read_proxy.mint.decision_binding_mismatch',
-          staffSessionId: 'sid-1',
+          staffSessionId: '00000000-0000-4000-8000-000000000001',
           requestedService: 'db',
           requestedTtlDays: 7,
           boundService: null,
@@ -2810,6 +2810,79 @@ describe('read_proxy_mint staff token decision_binding', () => {
       expect(await res.json()).toEqual({ status: 'identity_rejected' });
       expect(auth.checkWebEligibility).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('staff token canonical claim validation', () => {
+  function authDepsWithClaimOverrides(overrides: Record<string, unknown>) {
+    const base = fakeAuthDeps({}, 'admin-claims');
+    const verify = vi.mocked(base.verifier.verify);
+    const orig = verify.getMockImplementation();
+    verify.mockImplementation(async (input, route, ctx) => {
+      if (orig === undefined) throw new Error('expected fake verify implementation');
+      const res = await orig(input, route, ctx);
+      if (res.ok && route.issuer === 'uts' && res.credential === 'access_token') {
+        const decision_binding = {
+          action: 'read_proxy_mint' as const,
+          ...(await internalReadProxyMintBindingTarget({ service: 'db', ttlDays: 7 })),
+        };
+        return {
+          ...res,
+          claims: { ...res.claims, decision_binding, ...overrides },
+        };
+      }
+      return res;
+    });
+    return base;
+  }
+
+  async function postMint(authDeps: AuthDeps, name: string): Promise<Response> {
+    const ctx = createExecutionContext();
+    const res = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          service: 'db',
+          name,
+          ttlDays: 7,
+          permissionGeneration: 1,
+        }),
+      }),
+      env,
+      ctx,
+      { authDeps: () => authDeps }
+    );
+    await waitOnExecutionContext(ctx);
+    return res;
+  }
+
+  it('rejects malformed canonical UTS access-token claims with 401 identity_rejected before Web eligibility', async () => {
+    const malformedClaims: Array<[string, Record<string, unknown>]> = [
+      ['non-UUID sid', { sid: 'not-a-uuid' }],
+      ['non-UUID jti', { jti: 'not-a-uuid' }],
+      ['sub exceeding 255 characters', { sub: 'a'.repeat(256) }],
+      ['non-positive auth_time', { auth_time: 0 }],
+      ['exp not after iat', { exp: 1 }],
+    ];
+    for (const [label, overrides] of malformedClaims) {
+      const auth = authDepsWithClaimOverrides(overrides);
+      const res = await postMint(auth, `Malformed ${label}`);
+      expect(res.status, label).toBe(401);
+      expect(await res.json(), label).toEqual({ status: 'identity_rejected' });
+      expect(auth.checkWebEligibility, label).not.toHaveBeenCalled();
+    }
+  });
+
+  it('accepts unknown future UTS access-token claims', async () => {
+    const auth = authDepsWithClaimOverrides({ future_claim: 'accepted' });
+    const res = await postMint(auth, 'Unknown future claim');
+    expect(res.status).toBe(201);
+    expect(auth.checkWebEligibility).toHaveBeenCalled();
   });
 });
 

@@ -192,6 +192,33 @@ describe('OrganizationBillingScreen parent link lookups', () => {
     unmount();
   });
 
+  it('reconciles a stale cached list null through membership before firing Kilo Pass', async () => {
+    boundary.parentOrganizationId = null;
+    boundary.isListFresh = false;
+
+    const { renderer, unmount } = await mount();
+
+    expect(hookCalls.parentLink).toEqual([
+      { organizationId: 'org-1', listParentLink: null, enabled: true },
+    ]);
+    expect(hookCalls.kiloPass.every(call => !call.enabled)).toBe(true);
+    expect(kiloPassSection(renderer)).toBeDefined();
+    unmount();
+  });
+
+  it('fires Kilo Pass once membership confirms a stale cached list null is top-level', async () => {
+    boundary.parentOrganizationId = null;
+    boundary.isListFresh = false;
+    parentLinkQuery.hasData = true;
+    parentLinkQuery.dataParentLink = null;
+
+    const { unmount } = await mount();
+
+    expect(hookCalls.parentLink[0]?.enabled).toBe(true);
+    expect(hookCalls.kiloPass).toContainEqual({ organizationId: 'org-1', enabled: true });
+    unmount();
+  });
+
   it('skips both the member roster and Kilo Pass summary for a child organization', async () => {
     boundary.parentOrganizationId = 'parent-1';
 
@@ -239,6 +266,26 @@ describe('OrganizationBillingScreen parent link lookups', () => {
       { organizationId: 'org-1', listParentLink: undefined, enabled: true },
     ]);
     expect(hookCalls.kiloPass).toContainEqual({ organizationId: 'org-1', enabled: true });
+    unmount();
+  });
+
+  it('retries the membership fallback instead of Kilo Pass for a failed stale list null', async () => {
+    boundary.parentOrganizationId = null;
+    boundary.isListFresh = false;
+    parentLinkQuery.isError = true;
+
+    const { renderer, unmount } = await mount();
+
+    expect(hookCalls.parentLink[0]?.enabled).toBe(true);
+    expect(hookCalls.kiloPass.every(call => !call.enabled)).toBe(true);
+    const retry = onlyButton(renderer);
+
+    await act(() => {
+      handlerOf(retry, 'onPress')?.();
+    });
+
+    expect(parentLinkQuery.refetch).toHaveBeenCalledTimes(1);
+    expect(queries.kiloPass.refetch).not.toHaveBeenCalled();
     unmount();
   });
 

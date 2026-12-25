@@ -25,7 +25,7 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 function useOrgRole(organizationIdOverride?: string) {
   const { organizationId: contextOrganizationId } = useOrganization();
   const organizationId = organizationIdOverride ?? contextOrganizationId;
-  const { data: orgs, isLoading, isError, isFetching, refetch } = useOrganizationsList();
+  const { data: orgs, isLoading, isError, isFetching, isStale, refetch } = useOrganizationsList();
   const org = orgs?.find(entry => entry.organizationId === organizationId);
   return {
     organizationId,
@@ -33,6 +33,9 @@ function useOrgRole(organizationIdOverride?: string) {
     role: org?.role,
     org,
     orgs,
+    // Freshness of the shared list entry: a restored or expired entry still
+    // paints, but its `parentOrganizationId` may predate an admin change.
+    isListFresh: orgs != null && !isStale,
     isLoading,
     isError,
     isFetching,
@@ -67,6 +70,7 @@ export function useOrgBoundary(organizationIdOverride?: string) {
     role,
     org,
     orgs,
+    isListFresh,
     isLoading,
     isError,
     isFetching,
@@ -79,6 +83,7 @@ export function useOrgBoundary(organizationIdOverride?: string) {
     role,
     org,
     orgs,
+    isListFresh,
     isResolving,
     isLoading,
     isError,
@@ -153,9 +158,9 @@ export function isInvitedOrgMember(member: OrgMember): member is InvitedOrgMembe
  * the parent agreement owner (`organizationParentBillingProcedure` rejects
  * child orgs and non-billing roles), so `enabled` must only be true when the
  * user has a billing-capable role AND no payload reports a parent id. Callers
- * with a current `organizations.list` entry can trust its `null`
+ * with a fresh `organizations.list` entry can trust its `null`
  * `parentOrganizationId` and fire in parallel with the other billing reads;
- * callers relying on `useOrgParentLink`'s legacy fallback must wait for the
+ * callers relying on a persisted or legacy list entry must wait for the
  * membership payload to confirm the organization is top-level. A child
  * organization — from either payload — and one whose parent link is still
  * unknown must never fire this query.

@@ -50,6 +50,8 @@ const boundary = vi.hoisted(() => ({
   trialEndsAt: null as string | null,
   role: 'owner' as string,
   parentOrganizationId: null as string | null | undefined,
+  /** Whether the shared organizations list entry is inside its freshness window. */
+  isListFresh: true,
 }));
 
 /** The membership read behind the parent-link fallback. */
@@ -105,6 +107,7 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
         parentOrganizationId: boundary.parentOrganizationId,
       },
       isResolving: boundary.isResolving,
+      isListFresh: boundary.isListFresh,
     };
   },
   useOrgParentLink: (
@@ -316,6 +319,7 @@ export function resetBillingQueries() {
   boundary.trialEndsAt = null;
   boundary.role = 'owner';
   boundary.parentOrganizationId = null;
+  boundary.isListFresh = true;
   parentLinkQuery.hasData = false;
   parentLinkQuery.dataParentLink = undefined;
   parentLinkQuery.isError = false;

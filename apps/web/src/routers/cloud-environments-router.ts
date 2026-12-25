@@ -85,6 +85,18 @@ const environmentBuildScopeSchema = z.object({
   environmentId: z.uuid(),
 });
 
+const environmentBuildStatusesInputSchema = z.object({
+  organizationId: z.uuid().optional(),
+  environmentIds: z.array(z.uuid()),
+});
+
+const environmentBuildStatusResultSchema = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), status: environmentBuildStatusSchema }).strict(),
+  z.object({ ok: z.literal(false) }).strict(),
+]);
+
+const environmentBuildStatusesSchema = z.record(z.uuid(), environmentBuildStatusResultSchema);
+
 async function listRepositoryIdentity(
   repository: z.infer<typeof listRepositorySchema>,
   userId: string,
@@ -397,6 +409,44 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
         environmentId: input.environmentId,
         ...(input.organizationId ? { kilocodeOrganizationId: input.organizationId } : {}),
       });
+    }),
+
+  /**
+   * Snapshot build statuses for a batch of environments. Members may read them;
+   * the response carries no values or handles. Each environment's read is
+   * isolated, so one failure does not hide the others' statuses.
+   */
+  buildStatuses: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .input(environmentBuildStatusesInputSchema)
+    .output(environmentBuildStatusesSchema)
+    .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const environmentIds = [...new Set(input.environmentIds)];
+      if (environmentIds.length === 0) return {};
+      const builds = await environmentBuildClientFor(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId,
+        ctx
+      );
+      const entries = await Promise.all(
+        environmentIds.map(async environmentId => {
+          try {
+            const status = await builds.status({
+              environmentId,
+              ...(input.organizationId ? { kilocodeOrganizationId: input.organizationId } : {}),
+            });
+            return [environmentId, { ok: true as const, status }] as const;
+          } catch {
+            return [environmentId, { ok: false as const }] as const;
+          }
+        })
+      );
+      return Object.fromEntries(entries);
     }),
 
   /**

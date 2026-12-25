@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { type NewSessionRepository } from '@/components/agents/new-session-repository-state';
 import {
@@ -99,32 +99,54 @@ export function useSessionEnvironment({
   const selection: EnvironmentSelection =
     wire === null ? { status: 'idle' } : selectEnvironment(matches, chosenId, list.isLoading);
 
-  // One build status per match, so the picker shows every environment's state
-  // instead of only the selected one. Only a running build polls.
-  const buildStatus = useQueries({
-    queries: (matches ?? []).map(environment =>
-      trpc.cloudEnvironments.buildStatus.queryOptions(
-        { environmentId: environment.id, ...scope },
-        {
-          staleTime: 0,
-          refetchInterval: query =>
-            isBuildActive(query.state.data?.activeBuild) ? BUILD_POLL_MS : false,
-        }
-      )
-    ),
-  });
+  // One batched build status read for every match, so the picker shows each
+  // environment's state with a single request and a single poll timer. Only a
+  // running build polls.
+  const buildStatus = useQuery(
+    trpc.cloudEnvironments.buildStatuses.queryOptions(
+      {
+        environmentIds: (matches ?? []).map(environment => environment.id),
+        ...scope,
+      },
+      {
+        enabled: matches !== undefined && matches.length > 0,
+        staleTime: 0,
+        refetchInterval: query => {
+          const statuses = query.state.data;
+          if (statuses === undefined) {
+            return false;
+          }
+          return Object.values(statuses).some(
+            entry => entry.ok && isBuildActive(entry.status.activeBuild)
+          )
+            ? BUILD_POLL_MS
+            : false;
+        },
+      }
+    )
+  );
 
   const buildStatusIndex = useMemo(() => {
     const byId = new Map<string, EnvironmentBuildStatusRow | undefined>();
     const failed = new Set<string>();
-    for (const [index, environment] of (matches ?? []).entries()) {
-      byId.set(environment.id, buildStatus[index]?.data);
-      if (buildStatus[index]?.isError) {
+    if (buildStatus.isError) {
+      for (const environment of matches ?? []) {
         failed.add(environment.id);
+      }
+    } else if (buildStatus.data !== undefined) {
+      for (const environment of matches ?? []) {
+        const entry = buildStatus.data[environment.id];
+        if (entry !== undefined) {
+          if (entry.ok) {
+            byId.set(environment.id, entry.status);
+          } else {
+            failed.add(environment.id);
+          }
+        }
       }
     }
     return { byId, failed };
-  }, [matches, buildStatus]);
+  }, [matches, buildStatus.data, buildStatus.isError]);
 
   return {
     matches,
@@ -138,7 +160,7 @@ export function useSessionEnvironment({
     buildStatusFailedFor: (environmentId: string) => buildStatusIndex.failed.has(environmentId),
     retryBuildStatus: () => {
       void queryClient.refetchQueries({
-        queryKey: trpc.cloudEnvironments.buildStatus.queryKey(),
+        queryKey: trpc.cloudEnvironments.buildStatuses.queryKey(),
       });
     },
     chooseEnvironment: (environmentId: string) => {

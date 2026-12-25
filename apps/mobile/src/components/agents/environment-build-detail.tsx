@@ -76,7 +76,7 @@ export function EnvironmentBuildDetail({
       onSuccess: (result, variables) => {
         requestIds.answered(variables.environmentId, variables.expectedRevision);
         void queryClient.invalidateQueries({
-          queryKey: trpc.cloudEnvironments.buildStatus.queryKey(),
+          queryKey: trpc.cloudEnvironments.buildStatuses.queryKey(),
         });
         if (result.status === 'accepted') {
           toast.success(t('agentChat.environment.buildStarted'));
@@ -93,7 +93,7 @@ export function EnvironmentBuildDetail({
     trpc.cloudEnvironments.cancelBuild.mutationOptions({
       onSuccess: () => {
         void queryClient.invalidateQueries({
-          queryKey: trpc.cloudEnvironments.buildStatus.queryKey(),
+          queryKey: trpc.cloudEnvironments.buildStatuses.queryKey(),
         });
         void queryClient.invalidateQueries({
           queryKey: trpc.cloudEnvironments.buildLogs.queryKey(),

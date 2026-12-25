@@ -13,6 +13,10 @@ const PROVIDER_SOURCE = readFileSync(
   new URL('ios/WidgetExtension/HomeWidgetTimelineProvider.swift', import.meta.url),
   'utf8'
 );
+const MODULE_SOURCE = readFileSync(
+  new URL('ios/HomeWidgetRefreshModule.swift', import.meta.url),
+  'utf8'
+);
 
 /** The body of the braced block `declaration` opens in `source`, braces balanced. */
 function swiftBlock(source: string, declaration: string): string {
@@ -31,6 +35,36 @@ function swiftBlock(source: string, declaration: string): string {
     }
   }
   throw new Error(`${declaration} is never closed`);
+}
+
+/** `body` with every balanced `Task.detached ... { ... }` block removed. */
+function withoutDetachedTasks(body: string): string {
+  let result = '';
+  let cursor = 0;
+  for (;;) {
+    const start = body.indexOf('Task.detached', cursor);
+    if (start === -1) {
+      result += body.slice(cursor);
+      return result;
+    }
+    const open = body.indexOf('{', start);
+    expect(open).toBeGreaterThanOrEqual(0);
+    let depth = 0;
+    let end = open;
+    for (; end < body.length; end += 1) {
+      if (body[end] === '{') {
+        depth += 1;
+      } else if (body[end] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          break;
+        }
+      }
+    }
+    expect(depth).toBe(0);
+    result += body.slice(cursor, start);
+    cursor = end + 1;
+  }
 }
 
 const refreshBody = swiftBlock(STORE_SOURCE, 'static func refresh() async {');
@@ -92,4 +126,60 @@ it('removes the superseded timeline policy helpers', () => {
   expect(STORE_SOURCE).not.toContain('static func refreshable()');
   expect(STORE_SOURCE).not.toContain('static func hasPendingRevocations()');
   expect(STORE_SOURCE).not.toContain('enum RefreshCredential');
+});
+
+it('detaches push-token and revocation network work from configure and clear', () => {
+  const configureBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("configure")');
+  const clearBody = swiftBlock(MODULE_SOURCE, 'AsyncFunction("clear")');
+
+  expect(withoutDetachedTasks(configureBody)).not.toMatch(/\bawait\b/);
+  expect(withoutDetachedTasks(clearBody)).not.toMatch(/\bawait\b/);
+
+  const configureTask = swiftBlock(configureBody, 'Task.detached(priority: .utility)');
+  expect(configureTask).not.toContain('self');
+  expect(configureTask).toContain('await previous?.value');
+  expect(configureTask).toContain('await HomeWidgetRefreshStore.registerStoredPushToken()');
+  expect(configureTask).toContain('await HomeWidgetRefreshStore.revokeRetired()');
+  expect(configureTask.indexOf('previous?.value')).toBeLessThan(
+    configureTask.indexOf('registerStoredPushToken')
+  );
+  expect(configureTask.indexOf('registerStoredPushToken')).toBeLessThan(
+    configureTask.indexOf('revokeRetired')
+  );
+
+  const clearTask = swiftBlock(clearBody, 'Task.detached(priority: .utility)');
+  expect(clearTask).not.toContain('self');
+  expect(clearTask).toContain('await previous?.value');
+  expect(clearTask).toContain('await HomeWidgetRefreshStore.unregisterPushToken(');
+  expect(clearTask).toContain('await HomeWidgetRefreshStore.revokeRetired()');
+  expect(clearTask.indexOf('previous?.value')).toBeLessThan(
+    clearTask.indexOf('unregisterPushToken')
+  );
+  expect(clearTask.indexOf('unregisterPushToken')).toBeLessThan(clearTask.indexOf('revokeRetired'));
+  expect(clearBody.indexOf('WidgetCenter.shared.reloadTimelines')).toBeLessThan(
+    clearBody.indexOf('Task.detached')
+  );
+  expect(clearBody.indexOf('if captured.detached')).toBeLessThan(
+    clearBody.indexOf('Task.detached')
+  );
+
+  expect(MODULE_SOURCE).toContain('private var backgroundTask: Task<Void, Never>?');
+  expect(swiftBlock(MODULE_SOURCE, 'private func performOperation(')).toContain(
+    'backgroundTask = schedule(backgroundTask)'
+  );
+  expect(clearBody).toContain('let previous = self.backgroundTask');
+  expect(clearBody).toContain('self.backgroundTask = task');
+});
+
+it('completes local clear atomically inside admitClear and removes deferred clear state', () => {
+  const admitClearBody = swiftBlock(MODULE_SOURCE, 'private func admitClear(');
+  expect(admitClearBody).toContain('HomeWidgetRefreshStore.retireLocked(defaults, config)');
+  expect(admitClearBody).toContain('HomeWidgetRefreshStore.clearLocked(defaults)');
+  expect(admitClearBody).toContain('HomeWidgetRefreshStore.clear()');
+  expect(admitClearBody.indexOf('homeWidgetPushToken')).toBeLessThan(
+    admitClearBody.indexOf('HomeWidgetRefreshStore.clearLocked(defaults)')
+  );
+  expect(withoutDetachedTasks(admitClearBody)).not.toMatch(/\bawait\b/);
+  expect(MODULE_SOURCE).not.toContain('pendingClearEpoch');
+  expect(MODULE_SOURCE).not.toContain('finishClear');
 });

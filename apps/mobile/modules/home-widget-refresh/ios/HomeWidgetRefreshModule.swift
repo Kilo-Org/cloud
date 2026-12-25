@@ -3,19 +3,23 @@ import WidgetKit
 import Foundation
 
 public class HomeWidgetRefreshModule: Module {
-  private let operationLock = NSLock()
+  private let operationLock = NSRecursiveLock()
   private var operationEpoch = 0
   private var destroyed = false
-  private var pendingClearEpoch: Int?
+  private var backgroundTask: Task<Void, Never>?
 
-  private func performOperation(_ epoch: Int, _ body: () throws -> Void) rethrows -> Bool {
+  private func performOperation(
+    _ epoch: Int,
+    _ body: () throws -> Void,
+    schedule: (Task<Void, Never>?) -> Task<Void, Never>
+  ) rethrows -> Bool {
     operationLock.lock()
     defer { operationLock.unlock() }
     guard !destroyed, epoch > operationEpoch else { return false }
     operationEpoch = epoch
     try body()
-    // Only a successful configure replaces the scope an admitted clear retires.
-    pendingClearEpoch = nil
+    // Chain best-effort network work behind every previously admitted operation.
+    backgroundTask = schedule(backgroundTask)
     return true
   }
 
@@ -25,23 +29,29 @@ public class HomeWidgetRefreshModule: Module {
     return operationEpoch
   }
 
-  /// Admits a clear and captures the still-stored credential for unregister before it is removed.
+  /// Admits a clear, captures the still-stored credential for unregister, and completes all
+  /// local credential and widget-data removal atomically while holding the operation lock.
   private func admitClear(_ epoch: Int) -> (config: [String: Any]?, token: String?, detached: Bool, sequence: Int)? {
     operationLock.lock()
     defer { operationLock.unlock() }
     guard !destroyed, epoch > operationEpoch else { return nil }
     operationEpoch = epoch
-    pendingClearEpoch = epoch
-    return HomeWidgetRefreshStore.locked { defaults in
+    let captured = HomeWidgetRefreshStore.locked { defaults -> ([String: Any]?, String?, Bool, Int) in
       let config = HomeWidgetRefreshStore.context()
+      let token = defaults.string(forKey: "homeWidgetPushToken")
       let detached = HomeWidgetUts.grant(config) != nil
       if detached {
         try? HomeWidgetRefreshStore.retireLocked(defaults, config)
-        pendingClearEpoch = nil
+      } else {
+        HomeWidgetRefreshStore.clearLocked(defaults)
       }
-      return (config, defaults.string(forKey: "homeWidgetPushToken"), detached,
-              HomeWidgetRefreshStore.nextPushSequenceLocked(defaults))
-    } ?? (nil, nil, false, 0)
+      return (config, token, detached, HomeWidgetRefreshStore.nextPushSequenceLocked(defaults))
+    }
+    guard let captured else {
+      HomeWidgetRefreshStore.clear()
+      return (nil, nil, false, 0)
+    }
+    return (captured.0, captured.1, captured.2, captured.3)
   }
 
   private func prepareUtsGrant(_ id: String, _ scope: String, _ epoch: Int) throws -> String {
@@ -51,13 +61,6 @@ public class HomeWidgetRefreshModule: Module {
     return try HomeWidgetRefreshStore.prepareUtsGrant(id, scope)
   }
 
-  private func finishClear(_ epoch: Int) {
-    operationLock.lock()
-    defer { operationLock.unlock() }
-    guard pendingClearEpoch == epoch else { return }
-    pendingClearEpoch = nil
-    HomeWidgetRefreshStore.clear()
-  }
   public func definition() -> ModuleDefinition {
     Name("HomeWidgetRefresh")
     Function("getOperationEpoch") { self.currentOperationEpoch() }
@@ -89,12 +92,15 @@ public class HomeWidgetRefreshModule: Module {
         throw NSError(domain: HomeWidgetRefreshStore.service, code: 2, userInfo: [NSLocalizedDescriptionKey: "Missing widget operation epoch"])
       }
       do {
-        let applied = try self.performOperation(epoch) { try HomeWidgetRefreshStore.configure(config) }
-        if applied {
-          await HomeWidgetRefreshStore.registerStoredPushToken()
-          await HomeWidgetRefreshStore.revokeRetired()
-        }
-        return applied
+        return try self.performOperation(epoch, {
+          try HomeWidgetRefreshStore.configure(config)
+        }, schedule: { previous in
+          Task.detached(priority: .utility) {
+            await previous?.value
+            await HomeWidgetRefreshStore.registerStoredPushToken()
+            await HomeWidgetRefreshStore.revokeRetired()
+          }
+        })
       } catch let error as HomeWidgetRefreshStore.KeychainError {
         throw Exception(
           name: "HomeWidgetKeychainException",
@@ -104,13 +110,24 @@ public class HomeWidgetRefreshModule: Module {
       }
     }
     AsyncFunction("clear") { (epoch: Int) in
+      self.operationLock.lock()
+      defer { self.operationLock.unlock() }
       guard let captured = self.admitClear(epoch) else { return }
-      if captured.detached { WidgetCenter.shared.reloadTimelines(ofKind: HomeWidgetRefreshStore.widgetName) }
-      if let config = captured.config, let token = captured.token, captured.sequence > 0 {
-        await HomeWidgetRefreshStore.unregisterPushToken(token, config: config, sequence: captured.sequence)
+      WidgetCenter.shared.reloadTimelines(ofKind: HomeWidgetRefreshStore.widgetName)
+      if captured.detached {
+        let config = captured.config
+        let token = captured.token
+        let sequence = captured.sequence
+        let previous = self.backgroundTask
+        let task = Task.detached(priority: .utility) {
+          await previous?.value
+          if let config = config, let token = token, sequence > 0 {
+            await HomeWidgetRefreshStore.unregisterPushToken(token, config: config, sequence: sequence)
+          }
+          await HomeWidgetRefreshStore.revokeRetired()
+        }
+        self.backgroundTask = task
       }
-      self.finishClear(epoch)
-      if captured.detached { await HomeWidgetRefreshStore.revokeRetired() }
     }
     AsyncFunction("setFixtureMode") { (enabled: Bool) in HomeWidgetRefreshStore.fixture(enabled) }
     AsyncFunction("disableBackground") { HomeWidgetRefreshStore.disableBackground() }
@@ -134,11 +151,7 @@ public class HomeWidgetRefreshModule: Module {
       self.operationLock.lock()
       self.destroyed = true
       self.operationEpoch += 1
-      let clearPending = self.pendingClearEpoch != nil
-      self.pendingClearEpoch = nil
       self.operationLock.unlock()
-      // An admitted sign-out clear must still complete when its unregister is interrupted by teardown.
-      if clearPending { HomeWidgetRefreshStore.clear() }
     }
   }
 }

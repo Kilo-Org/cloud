@@ -303,11 +303,6 @@ describe('environmentSnapshotDecision', () => {
       'This environment was deleted. Choose another environment.',
     ],
     [
-      'scope_mismatch',
-      'environment_snapshot_unavailable',
-      'This session cannot use the environment snapshot. Start a new session.',
-    ],
-    [
       'newer_than_session',
       'environment_snapshot_unavailable',
       'This session cannot use the environment snapshot. Start a new session.',
@@ -336,6 +331,35 @@ describe('environmentSnapshotDecision', () => {
       });
     }
   );
+
+  it.each([
+    { status: 'not_needed' as const },
+    { status: 'skipped' as const, reason: 'revision_superseded' as const },
+    { status: 'skipped' as const, reason: 'build_in_progress' as const },
+  ])('asks for a new session on scope_mismatch when admission is $status', admission => {
+    expect(
+      environmentSnapshotDecision(
+        { ...CANDIDATE, buildCommands: 1 },
+        {
+          kind: 'resolved',
+          resolution: {
+            ...RESOLVED,
+            snapshot: null,
+            reason: 'scope_mismatch',
+            admission,
+          },
+        }
+      )
+    ).toEqual({
+      kind: 'blocked',
+      block: {
+        reason: 'environment_snapshot_unavailable',
+        detail: 'This session cannot use the environment snapshot. Start a new session.',
+        environmentId: REFERENCE.environmentId,
+        buildId: BUILD_ID,
+      },
+    });
+  });
 
   it.each([
     [
@@ -381,6 +405,8 @@ describe('environmentSnapshotDecision', () => {
     ['expired', 'active'],
     ['incompatible', 'admitted'],
     ['incompatible', 'active'],
+    ['scope_mismatch', 'admitted'],
+    ['scope_mismatch', 'active'],
   ] as const)(
     'reports building when a %s snapshot has a %s replacement build',
     (reason, status) => {

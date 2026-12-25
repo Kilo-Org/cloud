@@ -251,6 +251,20 @@ function blockedEnvironment(
         buildId,
       };
     case 'scope_mismatch':
+      if (resolution.admission.status === 'admitted' || resolution.admission.status === 'active') {
+        return {
+          reason: 'environment_building',
+          detail: 'Environment is building. Retry when it finishes.',
+          environmentId,
+          buildId,
+        };
+      }
+      return {
+        reason: 'environment_snapshot_unavailable',
+        detail: ENVIRONMENT_SNAPSHOT_MESSAGES.newSession,
+        environmentId,
+        buildId,
+      };
     case 'newer_than_session':
       return {
         reason: 'environment_snapshot_unavailable',

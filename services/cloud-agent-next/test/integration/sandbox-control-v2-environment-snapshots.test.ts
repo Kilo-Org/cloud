@@ -808,6 +808,7 @@ describe('environment snapshot launch', () => {
     { reason: 'incompatible' as const, status: 'admitted' as const },
     { reason: 'incompatible' as const, status: 'active' as const },
     { reason: 'expired' as const, status: 'admitted' as const },
+    { reason: 'scope_mismatch' as const, status: 'admitted' as const },
   ])(
     'reports building when a $reason snapshot already has a $status replacement build',
     async ({ reason, status }) => {

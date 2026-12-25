@@ -12,7 +12,14 @@ import { z } from 'zod';
 import migrations from '../../drizzle.signer/migrations';
 import { AlarmTracker } from '../audit/log';
 import * as schema from '../db/signer-schema';
-import { readConfig, type Env, type ManagerLoginClaims, type ManagerPrincipal } from '../env';
+import {
+  MANAGER_PRINCIPALS,
+  managerConfigFor,
+  readConfig,
+  type Env,
+  type ManagerLoginClaims,
+  type StsConfig,
+} from '../env';
 import {
   ManagerKeyRingSchema,
   adoptLegacyManagerKey,
@@ -37,7 +44,7 @@ const ManagerAssertionIdentitySchema = z.strictObject({
   jti: z.uuid(),
   issuedAt: z.int().nonnegative(),
   /** The identity whose login claims the JWT carries; absent means the refresher's. */
-  principal: z.enum(['refresher', 'minting', 'crud', 'dev-crud']).default('refresher'),
+  principal: z.enum(MANAGER_PRINCIPALS).default('refresher'),
 });
 /** Callers may omit `principal`; the schema supplies the refresher's. */
 type ManagerAssertionIdentity = z.input<typeof ManagerAssertionIdentitySchema>;
@@ -76,7 +83,7 @@ export class SignerDO extends DurableObject<Env> {
     /* oxlint-enable typescript/unbound-method */
   }
 
-  readonly #logins: Partial<Record<ManagerPrincipal, ManagerLoginClaims>>;
+  readonly #config: StsConfig;
   readonly #db: SignerDatabase;
   readonly #alarm: AlarmTracker;
   readonly #environment: string;
@@ -87,14 +94,9 @@ export class SignerDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const config = readConfig(env);
+    this.#config = config;
     this.#environment = config.environment;
     this.#alarm = new AlarmTracker(ctx.storage);
-    this.#logins = {
-      refresher: config.manager.login,
-      minting: config.minting.login,
-      ...(config.crud === null ? {} : { crud: config.crud.login }),
-      ...(config.devCrud === null ? {} : { 'dev-crud': config.devCrud.login }),
-    };
     this.#db = drizzle(ctx.storage, { schema });
     void ctx.blockConcurrencyWhile(async () => {
       await Promise.all([this.#loadOrMigrateRing(), this.#ensureSchema()]);
@@ -124,7 +126,7 @@ export class SignerDO extends DurableObject<Env> {
     }
     await this.#advanceIfDue();
     const signing = this.#requireSigning();
-    const login = this.#logins[principal];
+    const login = managerConfigFor(this.#config, principal)?.login;
     if (login === undefined) throw new Error('manager principal is not configured');
     return await this.#managerJwt(signing, login)
       .setJti(jti)

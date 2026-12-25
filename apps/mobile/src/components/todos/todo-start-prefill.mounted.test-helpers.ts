@@ -211,6 +211,7 @@ export const savedList = {
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z',
   openCount: 1,
+  totalCount: 1,
 } satisfies TodoList;
 
 export const todo = {

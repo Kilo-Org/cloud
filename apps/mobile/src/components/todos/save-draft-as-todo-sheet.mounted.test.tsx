@@ -115,6 +115,7 @@ const LIST: TodoList = {
   createdAt: new Date(2026, 0, 1).toISOString(),
   updatedAt: new Date(2026, 0, 1).toISOString(),
   openCount: 0,
+  totalCount: 0,
 };
 
 type ControlProps = {

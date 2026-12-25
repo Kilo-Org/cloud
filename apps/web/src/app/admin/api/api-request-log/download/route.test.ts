@@ -223,7 +223,7 @@ describe('GET /admin/api/api-request-log/download', () => {
     expect(mockedRecordAdminAction).not.toHaveBeenCalled();
   });
 
-  it('does not audit an export when the initial row count fails', async () => {
+  it('does not audit an export when the initial batch fetch fails', async () => {
     const error = new Error('Database unavailable');
     jest.spyOn(db, 'select').mockImplementationOnce(() => {
       throw error;
@@ -290,7 +290,6 @@ describe('GET /admin/api/api-request-log/download', () => {
           hasOrganizationFilter: true,
           hasModelPrefixFilter: true,
           hasSessionFilter: true,
-          matchingRows: 1,
         },
       }
     );
@@ -672,6 +671,24 @@ describe('GET /admin/api/api-request-log/download', () => {
     });
   });
 
+  it('fetches 100-row keyset batches without a pre-stream count query', async () => {
+    const rows = [];
+    for (let index = 0; index < 61; index++) {
+      rows.push(
+        await insertLog({ created_at: new Date(Date.UTC(2026, 7, 1, 12, 0, index)).toISOString() })
+      );
+    }
+    const select = jest.spyOn(db, 'select');
+
+    // Omit the user filter so parsing the request does not run a separate user
+    // lookup; the spy then counts only queries made by the export itself.
+    const entries = await downloadEntries({ userId: '' });
+
+    expect(exportedIds(entries)).toEqual(rows.map(row => row.id).sort());
+    // One first-batch fetch plus one empty-batch fetch, with no COUNT(*) before streaming.
+    expect(select).toHaveBeenCalledTimes(2);
+  });
+
   it('caps concurrent R2 blob reads per batch', async () => {
     for (let index = 0; index < 5; index++) {
       await insertLog({ created_at: `2026-08-01T12:00:0${index}.000Z` });
@@ -1048,14 +1065,16 @@ describe('GET /admin/api/api-request-log/download', () => {
   });
 
   describe('when the export reaches its time budget', () => {
-    const ROUTE_BATCH_SIZE = 10;
+    const ROUTE_BATCH_SIZE = 100;
     const INCOMPLETE_NOTICE_NAME = 'INCOMPLETE_EXPORT_README.txt';
 
     async function insertRows(length: number) {
       const rows = [];
       for (let index = 0; index < length; index++) {
         rows.push(
-          await insertLog({ created_at: `2026-08-01T12:00:${String(index).padStart(2, '0')}.000Z` })
+          await insertLog({
+            created_at: new Date(Date.UTC(2026, 7, 1, 12, 0, index)).toISOString(),
+          })
         );
       }
       return rows;

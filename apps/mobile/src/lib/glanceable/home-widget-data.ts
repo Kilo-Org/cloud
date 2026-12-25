@@ -24,6 +24,7 @@ let lastData: HomeWidgetData | null = null;
 let details: HomeWidgetDetails = emptyHomeWidgetDetails();
 let confirmedAt: number | null = null;
 let epoch = 0;
+let version = 0;
 // True once this process wrote or cleared the record itself, so a stale
 // persisted mirror cannot resurrect private details afterwards.
 let writtenInProcess = false;
@@ -62,6 +63,12 @@ export function setHomeWidgetDetails(
 ): void {
   details = next;
   confirmedAt = checkedAt;
+  version += 1;
+}
+
+/** Monotonic counter over every in-memory Home widget data mutation. */
+export function getHomeWidgetDataVersion(): number {
+  return version;
 }
 
 export function getLastHomeWidgetData(): HomeWidgetData | null {
@@ -78,6 +85,7 @@ export function subscribeHomeWidgetData(listener: () => void): () => void {
 export function clearHomeWidgetData(): void {
   writtenInProcess = true;
   epoch += 1;
+  version += 1;
   lastData = null;
   details = emptyHomeWidgetDetails();
   confirmedAt = null;
@@ -91,6 +99,7 @@ export function rememberHomeWidgetData(data: HomeWidgetData): boolean {
   if (isTerminalGlanceableStatus(snapshot.status)) {
     writtenInProcess = true;
     epoch += 1;
+    version += 1;
     details = emptyHomeWidgetDetails();
     lastData = { snapshot, details };
     mirror(lastData);
@@ -108,6 +117,7 @@ export function rememberHomeWidgetData(data: HomeWidgetData): boolean {
   }
   writtenInProcess = true;
   epoch += 1;
+  version += 1;
   lastData = data;
   details = data.details;
   mirror(data);
@@ -202,6 +212,7 @@ export async function restoreHomeWidgetData(scopeKey: string | null): Promise<vo
   }
   lastData = stored;
   details = stored.details;
+  version += 1;
   changed();
 }
 
@@ -232,6 +243,7 @@ export async function _flushHomeWidgetMirrorForTests(): Promise<void> {
 
 export function _resetHomeWidgetDataForTests(): void {
   epoch += 1;
+  version += 1;
   writtenInProcess = false;
   lastData = null;
   details = emptyHomeWidgetDetails();

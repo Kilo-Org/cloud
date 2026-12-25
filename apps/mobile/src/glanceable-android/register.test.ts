@@ -6,8 +6,10 @@ import { type JSX } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { GLANCEABLE_SNAPSHOT_KEY } from '@/lib/glanceable/widget-store';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 
+import type * as LiveUpdateModule from './live-update';
 import {
   collectControls,
   collectText,
@@ -18,10 +20,39 @@ import {
   snapshotFor,
   store,
 } from './register.test-helpers';
+import type * as WidgetPropsModule from './widget-props';
+
 vi.mock('expo-localization', () => ({
   getLocales: () => [{ languageTag: 'en-US' }],
   getCalendars: () => [{ uses24hourClock: false }],
 }));
+
+const workCounts = vi.hoisted(() => ({
+  getStoredWidgetSnapshot: 0,
+  buildCurrentWidgetProps: 0,
+}));
+
+vi.mock('./live-update', async importOriginal => {
+  const actual = await importOriginal<typeof LiveUpdateModule>();
+  return {
+    ...actual,
+    getStoredWidgetSnapshot: () => {
+      workCounts.getStoredWidgetSnapshot += 1;
+      return actual.getStoredWidgetSnapshot();
+    },
+  };
+});
+
+vi.mock('./widget-props', async importOriginal => {
+  const actual = await importOriginal<typeof WidgetPropsModule>();
+  return {
+    ...actual,
+    buildCurrentWidgetProps: (...args: Parameters<typeof actual.buildCurrentWidgetProps>) => {
+      workCounts.buildCurrentWidgetProps += 1;
+      return actual.buildCurrentWidgetProps(...args);
+    },
+  };
+});
 
 const mocks = vi.hoisted(() => {
   let snapshot: string | null = null;
@@ -123,6 +154,8 @@ beforeEach(() => {
   mocks.requestById.mockReset().mockResolvedValue(undefined);
   mocks.runWidgetApprove.mockReset();
   mocks.native.isDeviceLocked.mockReset().mockReturnValue(false);
+  workCounts.getStoredWidgetSnapshot = 0;
+  workCounts.buildCurrentWidgetProps = 0;
   // eslint-disable-next-line require-await -- mock returning a resolved promise
   secureStore.getItemAsync.mockReset().mockImplementation(async key => store.get(key) ?? null);
   // The class upgrade has run: an absent record is absent, not unreadable.
@@ -220,6 +253,45 @@ describe.each([172, 360])('headless Home widget at %d dp', width => {
     expect(renders).toHaveLength(1);
     expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
   });
+});
+
+it('reuses the resolved native snapshot and props for a task draw', async () => {
+  const stored = snapshotFor();
+  mocks.native.setWidgetSnapshot(JSON.stringify(stored), Date.parse(stored.expiresAt));
+  const { handleWidgetTask } = await registerAfterRestart(stored);
+  workCounts.getStoredWidgetSnapshot = 0;
+  workCounts.buildCurrentWidgetProps = 0;
+  await runWidgetTask(handleWidgetTask, 172);
+  expect(workCounts.getStoredWidgetSnapshot).toBe(2);
+  expect(workCounts.buildCurrentWidgetProps).toBe(1);
+});
+
+it('builds Home-only widget props once without re-reading empty native storage', async () => {
+  const { handleWidgetTask } = await registerAfterRestart(null);
+  const home = await import('@/lib/glanceable/home-widget-data');
+  home.rememberHomeWidgetData({
+    snapshot: snapshotFor([{ status: 'busy' }]),
+    details: emptyHomeWidgetDetails(),
+  });
+  workCounts.getStoredWidgetSnapshot = 0;
+  workCounts.buildCurrentWidgetProps = 0;
+  const rendered = await runWidgetTask(handleWidgetTask, 172);
+  expect(collectText(rendered.light)).toEqual(expect.arrayContaining(['1', 'Working']));
+  expect(workCounts.getStoredWidgetSnapshot).toBe(1);
+  expect(workCounts.buildCurrentWidgetProps).toBe(1);
+});
+
+it('migrates the persisted mirror without re-reading the snapshot it just wrote', async () => {
+  const stored = snapshotFor();
+  store.set(ACTIVE_USER_ID_KEY, 'u1');
+  store.set(GLANCEABLE_SNAPSHOT_KEY, JSON.stringify(stored));
+  const { handleWidgetTask } = await registerAfterRestart(null);
+  workCounts.getStoredWidgetSnapshot = 0;
+  workCounts.buildCurrentWidgetProps = 0;
+  const rendered = await runWidgetTask(handleWidgetTask, 172);
+  expect(collectText(rendered.light)).toEqual(expect.arrayContaining(['2', 'Needs input']));
+  expect(workCounts.getStoredWidgetSnapshot).toBe(2);
+  expect(workCounts.buildCurrentWidgetProps).toBe(1);
 });
 
 it('applies the selected language before a headless render', async () => {

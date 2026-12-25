@@ -215,26 +215,48 @@ describe('runWorkflow function', () => {
 
   it('waits for event-driven navigation during click-navigation recovery', async () => {
     const workflow = await buildApprovedWorkflow();
-    const waitForNavigation = vi.fn(() => Promise.resolve());
+    const { promise: navigationDone, resolve: finishNavigation } = Promise.withResolvers<void>();
+    const waitForNavigation = vi.fn(() => navigationDone);
+    let evalCalls = 0;
+    const baseDeps = createDeps({
+      evalResponses: [
+        { error: '{"code":-32000,"message":"Execution context was destroyed."}', ok: false },
+        { ok: true, value: { dryRunActions: [], ok: true, value: { done: true, result: 'ok' } } },
+      ],
+      tabUrls: ['https://shop.example.com/search', 'https://shop.example.com/results'],
+    });
     const deps = {
-      ...createDeps({
-        evalResponses: [
-          { error: '{"code":-32000,"message":"Execution context was destroyed."}', ok: false },
-          { ok: true, value: { dryRunActions: [], ok: true, value: { done: true, result: 'ok' } } },
-        ],
-        tabUrls: ['https://shop.example.com/search', 'https://shop.example.com/results'],
-      }),
+      ...baseDeps,
+      evalInTab: (tabId: number, code: string, expectedOrigin: string): Promise<EvalTabResult> => {
+        evalCalls += 1;
+        return baseDeps.evalInTab(tabId, code, expectedOrigin);
+      },
       waitForNavigation,
     };
     const controller = new AbortController();
 
-    const result = await runWorkflow(deps, {
+    let settled = false;
+    const runPromise = runWorkflow(deps, {
       signal: controller.signal,
       tabId: 1,
       workflow,
     });
+    void (async (): Promise<void> => {
+      await runPromise;
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-times -- current linter also requires CalledOnce.
+      expect(waitForNavigation).toHaveBeenCalledOnce();
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(evalCalls).toBe(1);
 
-    expect(result).toStrictEqual({ ok: true, pagesVisited: 1, result: 'ok' });
+    finishNavigation();
+
+    await expect(runPromise).resolves.toStrictEqual({ ok: true, pagesVisited: 1, result: 'ok' });
+    expect(evalCalls).toBe(2);
     expect(waitForNavigation).toHaveBeenCalledExactlyOnceWith(1, {
       previousUrl: 'https://shop.example.com/search',
       signal: controller.signal,

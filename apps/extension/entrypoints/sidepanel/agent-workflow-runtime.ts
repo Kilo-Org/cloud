@@ -306,10 +306,13 @@ export const navigateTab = async (tabId: number, url: string): Promise<void> => 
 /**
  * Wait for a click-triggered navigation to finish loading.
  *
- * Resolves immediately when the tab is already complete at a different URL
- * (ignoring hash). A navigation that starts loading (from the initial tabs.get
- * or from an onUpdated event) only resolves once a completed load is reported,
- * including a same-URL reload back to the previous page. A bare URL-landing
+ * This wait only runs after a navigation destroyed the previous eval context,
+ * so an already-complete tab has finished loading even when it sits at the
+ * previous URL (for example a fast same-URL reload that completed before the
+ * initial read). A navigation still loading (from the initial tabs.get or an
+ * onUpdated event) resolves once a completed load is reported, including a
+ * same-URL reload back to the previous page. A complete event resolves unless
+ * the tab snapshot shows a newer load already in progress. A bare URL-landing
  * event resolves when no load is in progress. Resolves on abort, on tabs.get
  * failure, and when the bounded fallback timer expires so recovery can continue
  * with the workflow's next scope check. Listener, abort handler, and timer are
@@ -356,9 +359,8 @@ export const waitForNavigation = async (
 
   const isLandedUrl = (candidate: string | undefined): boolean =>
     candidate !== undefined && (previousUrl === undefined || !urlMatches(candidate, previousUrl));
-  // A same-URL reload (for example a form submit) passes through loading and
-  // Then completes at previousUrl, so a completed load only satisfies this wait
-  // While one is in progress; otherwise the previous page would resolve it at once.
+  // Loading events that fire before this listener is registered are missed.
+  // A complete event still ends the wait regardless of the URL it reports.
   let loadStarted = false;
 
   try {
@@ -381,23 +383,13 @@ export const waitForNavigation = async (
         loadStarted = true;
       }
 
-      const knownUrl = changeInfo.url ?? tabInfo.url;
       if (changeInfo.status === 'complete') {
-        if (isLandedUrl(knownUrl) || loadStarted) {
+        // A complete status is authoritative for the load it describes.
+        // It may be a same-URL reload whose loading event fired before registration.
+        // Skip only when the tab snapshot shows a newer load in progress.
+        if (tabInfo.status !== 'loading') {
           finish();
-          return;
         }
-
-        void (async (): Promise<void> => {
-          try {
-            const currentTab = await browser.tabs.get(tabId);
-            if (isLandedUrl(currentTab.url)) {
-              finish();
-            }
-          } catch {
-            finish();
-          }
-        })();
         return;
       }
 
@@ -420,9 +412,12 @@ export const waitForNavigation = async (
     void (async (): Promise<void> => {
       try {
         const tab = await browser.tabs.get(tabId);
+        if (settled) {
+          return;
+        }
         if (tab.status === 'loading') {
           loadStarted = true;
-        } else if (tab.status === 'complete' && isLandedUrl(tab.url)) {
+        } else if (!loadStarted && tab.status === 'complete') {
           finish();
         }
       } catch {

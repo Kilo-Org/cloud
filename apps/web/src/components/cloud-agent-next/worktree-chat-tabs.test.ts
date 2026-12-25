@@ -22,6 +22,7 @@ import {
 } from './worktree-chat-tabs';
 import {
   workspaceTabImportLimits,
+  workspaceTabImportPayloadSchema,
   workspaceTabSessionIdMaxLength,
 } from '@/lib/cloud-agent/workspace-tab-contract';
 import type { StoredSession } from './types';
@@ -184,6 +185,28 @@ describe('legacy workspace tab import', () => {
         JSON.stringify({ closedSessionIds: [maxId, `${maxId}s`], sessionOrderByWorktree: {} })
       ).closedSessionIds
     ).toEqual([maxId]);
+  });
+
+  it('drops non-bindable session IDs so emitted batches satisfy the shared payload schema', () => {
+    const invalidIds = ['bad\u0000id', 'lone\ud800surrogate'];
+    const rawValue = JSON.stringify({
+      closedSessionIds: [...invalidIds, 'valid-closed'],
+      sessionOrderByWorktree: { [validWorktree]: [...invalidIds, 'valid-open'] },
+    });
+    const batches = legacyWorkspaceTabImportBatches(rawValue);
+    expect(batches).toEqual([
+      {
+        closedSessionIds: ['valid-closed'],
+        sessionOrderByWorktree: { [validWorktree]: ['valid-open'] },
+      },
+    ]);
+    for (const batch of batches) {
+      expect(workspaceTabImportPayloadSchema.safeParse(batch).success).toBe(true);
+    }
+    expect(legacyWorkspaceTabImport(rawValue)).toEqual({
+      closedSessionIds: ['valid-closed'],
+      sessionOrderByWorktree: { [validWorktree]: ['valid-open'] },
+    });
   });
 
   it('handles compact summaries without openChats or closedChats during rolling deploys', () => {

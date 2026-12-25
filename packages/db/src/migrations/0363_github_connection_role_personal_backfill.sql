@@ -13,15 +13,18 @@
 -- backfill in 0322 so only an unambiguous, healthy, user-owned installation is
 -- reclassified:
 --
---   * one candidate per installation identity (oldest created_at), so the role
---     cannot collide with UQ_platform_integrations_github_workflow_identity;
---   * no other row already claims the workflow role for the identity or for the
---     same canonical installation, so UQ_platform_integrations_github_workflow_canonical
+--   * exactly one eligible candidate per installation identity; when multiple
+--     eligible rows share an identity none is promoted, so the role cannot
+--     collide with UQ_platform_integrations_github_workflow_identity;
+--   * no other row already claims the workflow or agent_only role for the
+--     identity or for the same canonical installation, so UQ_platform_integrations_github_workflow_canonical
 --     and existing ownership stay untouched;
---   * the installation is real: bound to a live canonical
---     github_app_installations row, or provably not canonicalized yet;
---   * the association is active and carries no suspension, reauthentication or
---     local-disconnect marker.
+--   * no active live organization association competes for the identity, and a
+--     completed_installation has no competing association;
+--   * the installation is real: bound to a live, exclusive, unsuspended
+--     canonical github_app_installations row, or provably not canonicalized yet;
+--   * the owner is not blocked and the association is active and carries no
+--     suspension, reauthentication or local-disconnect marker.
 --
 -- Organization-owned rows, pending rows, deduplicated rows, unhealthy rows and
 -- shadowed identities are left exactly as they are.

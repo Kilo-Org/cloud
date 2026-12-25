@@ -399,13 +399,18 @@ describe('personal GitHub installation role backfill', () => {
         })
       )
       .returning();
-    const [validWorkflow] = await db
-      .insert(platform_integrations)
-      .values(personalIntegration('890022', { github_connection_role: 'workflow' }))
-      .returning();
     const [workflowCanonical] = await db
       .insert(github_app_installations)
       .values(installation('890022'))
+      .returning();
+    const [validWorkflow] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890022', {
+          github_connection_role: 'workflow',
+          github_installation_id: workflowCanonical.id,
+        })
+      )
       .returning();
     const [agentOnlySibling] = await db
       .insert(platform_integrations)
@@ -464,6 +469,15 @@ describe('personal GitHub installation role backfill', () => {
         })
       )
       .returning();
+    await db.insert(github_app_installations).values({
+      ...installation('890028'),
+      lifecycle_state: 'deleted' as const,
+      deleted_at: new Date().toISOString(),
+    });
+    const [withUnlinkedDeletedCanonical] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890028', { github_connection_role: 'workflow' }))
+      .returning();
 
     // The check constraint forbids inserting dual-owned rows, so drop it
     // briefly to model legacy malformed data and restore it afterwards.
@@ -495,6 +509,7 @@ describe('personal GitHub installation role backfill', () => {
       expect(await readRole(pending.id)).toBeNull();
       expect(await readRole(blocked.id)).toBeNull();
       expect(await readRole(withDeletedCanonical.id)).toBeNull();
+      expect(await readRole(withUnlinkedDeletedCanonical.id)).toBeNull();
     } finally {
       if (dualOwned) {
         await db.delete(platform_integrations).where(eq(platform_integrations.id, dualOwned.id));
@@ -509,5 +524,103 @@ describe('personal GitHub installation role backfill', () => {
         `)
       );
     }
+  });
+
+  test('demotes promoted personal workflow rows that violate the hardened guards', async () => {
+    const organization = await createTestOrganization('Role cleanup hardened org', otherUserId, 0);
+
+    const [sharedCanonical] = await db
+      .insert(github_app_installations)
+      .values({ ...installation('890040'), sharing_mode: 'web_cloud_agent' as const })
+      .returning();
+    const [sharedWorkflow] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890040', {
+          github_connection_role: 'workflow',
+          github_installation_id: sharedCanonical.id,
+        })
+      )
+      .returning();
+
+    const [mismatchedCanonical] = await db
+      .insert(github_app_installations)
+      .values(installation('890041'))
+      .returning();
+    const [mismatchedWorkflow] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890042', {
+          github_connection_role: 'workflow',
+          github_installation_id: mismatchedCanonical.id,
+        })
+      )
+      .returning();
+
+    await db.insert(github_app_installations).values(installation('890043'));
+    const [unboundLiveCanonicalWorkflow] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890043', { github_connection_role: 'workflow' }))
+      .returning();
+
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      created_by_user_id: otherUserId,
+      platform: 'github',
+      integration_type: 'app',
+      integration_status: 'active',
+      platform_installation_id: '890044',
+      platform_account_login: 'acme',
+      github_app_type: 'standard',
+      repositories: REPOSITORIES,
+      repositories_synced_at: new Date('2026-01-01T00:00:00.000Z').toISOString(),
+    });
+    const [competingOrgWorkflow] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890044', { github_connection_role: 'workflow' }))
+      .returning();
+
+    const [competingCompletedWorkflow] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890045', {
+          github_connection_role: 'workflow',
+          metadata: { completed_installation: true },
+          created_at: '2026-01-01T00:00:00.000Z',
+        })
+      )
+      .returning();
+    await db.insert(platform_integrations).values(
+      personalIntegration('890045', {
+        owned_by_user_id: otherUserId,
+        created_by_user_id: otherUserId,
+        suspended_at: new Date().toISOString(),
+        created_at: '2026-02-01T00:00:00.000Z',
+      })
+    );
+
+    const [sharedCandidateWorkflow] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890046', { github_connection_role: 'workflow' }))
+      .returning();
+    const [sharedCandidateSibling] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890046', {
+          owned_by_user_id: otherUserId,
+          created_by_user_id: otherUserId,
+        })
+      )
+      .returning();
+
+    await applyPersonalWorkflowCleanup();
+
+    expect(await readRole(sharedWorkflow.id)).toBeNull();
+    expect(await readRole(mismatchedWorkflow.id)).toBeNull();
+    expect(await readRole(unboundLiveCanonicalWorkflow.id)).toBeNull();
+    expect(await readRole(competingOrgWorkflow.id)).toBeNull();
+    expect(await readRole(competingCompletedWorkflow.id)).toBeNull();
+    expect(await readRole(sharedCandidateWorkflow.id)).toBeNull();
+    expect(await readRole(sharedCandidateSibling.id)).toBeNull();
   });
 });

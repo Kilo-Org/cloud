@@ -822,6 +822,13 @@ describe('Cloud Agent session scope v2 routes', () => {
       : `("cli_sessions_v2"."session_id" = $1 and ("cli_sessions_v2"."kilo_user_id" = $2 and "cli_sessions_v2"."organization_id" = $3 and "cli_sessions_v2"."cloud_agent_worktree_id" = $4) and "cli_sessions_v2"."parent_session_id" is null)`;
   }
 
+  const serviceAccountExclusion = (membershipTable: string) => `NOT EXISTS (
+    SELECT 1 FROM "organization_service_accounts"
+    WHERE "organization_service_accounts"."kilo_user_id" = "${membershipTable}"."kilo_user_id"
+      AND ("organization_service_accounts"."status" <> 'active'
+        OR "organization_service_accounts"."deleted_at" IS NOT NULL)
+  )`;
+
   const expectedOrganizationAccessSql = `(
     "cli_sessions_v2"."organization_id" IS NULL
     OR EXISTS (
@@ -829,7 +836,7 @@ describe('Cloud Agent session scope v2 routes', () => {
       FROM "organization_memberships" AS "active_member_membership"
       INNER JOIN "organizations" AS "active_member_organization"
         ON ("active_member_organization"."id" = "active_member_membership"."organization_id" and "active_member_organization"."deleted_at" is null)
-      WHERE ("active_member_membership"."organization_id" = "cli_sessions_v2"."organization_id" and "active_member_membership"."kilo_user_id" = $3)
+      WHERE ("active_member_membership"."organization_id" = "cli_sessions_v2"."organization_id" and "active_member_membership"."kilo_user_id" = $3 and ${serviceAccountExclusion('active_member_membership')})
     )
     OR EXISTS (
       SELECT 1
@@ -837,7 +844,7 @@ describe('Cloud Agent session scope v2 routes', () => {
       INNER JOIN "organizations" AS "active_parent_organization"
         ON ("active_parent_organization"."id" = "active_target_organization"."parent_organization_id" and "active_parent_organization"."deleted_at" is null)
       INNER JOIN "organization_memberships" AS "active_parent_membership"
-        ON ("active_parent_membership"."organization_id" = "active_target_organization"."parent_organization_id" and "active_parent_membership"."kilo_user_id" = $4 and "active_parent_membership"."role" in ($5, $6, $7))
+        ON ("active_parent_membership"."organization_id" = "active_target_organization"."parent_organization_id" and "active_parent_membership"."kilo_user_id" = $4 and "active_parent_membership"."role" in ($5, $6, $7) and ${serviceAccountExclusion('active_parent_membership')})
       WHERE ("active_target_organization"."id" = "cli_sessions_v2"."organization_id" and "active_target_organization"."deleted_at" is null)
     )
   )`;

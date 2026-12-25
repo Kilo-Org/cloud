@@ -331,6 +331,7 @@ export type {
 } from './security-finding-audit.js';
 
 export {
+  activeMembershipAccountCondition,
   activeOrganizationAccessSql,
   activeOrganizationJoinCondition,
   findEffectiveOrganizationMemberRole,

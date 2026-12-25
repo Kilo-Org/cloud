@@ -122,7 +122,7 @@ export function prepareModelPickerCatalog(
     entries.push({
       model,
       rowKey: `model:${model.id}`,
-      searchableText: searchableText(model),
+      searchableText: searchableText(model, language),
       favoriteKeys: favoriteKeysForOption(model),
       group: preparedGroupForModel(model, language, groups),
     });
@@ -131,7 +131,7 @@ export function prepareModelPickerCatalog(
   return {
     models,
     language,
-    favoritesTitle: i18n.t('agentChat.modelPicker.favorites'),
+    favoritesTitle: i18n.t('agentChat.modelPicker.favorites', { lng: language }),
     entries,
     groups,
   };
@@ -217,7 +217,7 @@ function matchesCatalog(
   return catalog?.models === models && catalog.language === language;
 }
 
-function searchableText(model: SessionModelOption): string {
+function searchableText(model: SessionModelOption, language: string): string {
   const joined = [
     model.name,
     // The row renders an auto model's catalog name (`Auto Efficiente` in
@@ -227,7 +227,7 @@ function searchableText(model: SessionModelOption): string {
     model.displayId,
     model.provider?.name,
     model.provider?.id,
-    autoModelLabel(model.displayId, model.name),
+    autoModelLabel(model.displayId, model.name, language),
   ]
     .filter(Boolean)
     .join(' ');
@@ -265,7 +265,9 @@ function preparedGroupForModel(
   const group: PreparedModelGroup = {
     key,
     namesProvider: false,
-    title: i18n.t(model.isPreferred ? 'common.recommended' : 'common.allModels'),
+    title: i18n.t(model.isPreferred ? 'common.recommended' : 'common.allModels', {
+      lng: language,
+    }),
   };
   groups.set(key, group);
   return group;

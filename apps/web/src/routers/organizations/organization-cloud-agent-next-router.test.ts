@@ -157,7 +157,7 @@ const mockDeleteWorkspaceArtifact = jest.fn<CloudAgentNextClient['deleteWorkspac
 const mockCreateTerminal = jest.fn<CloudAgentNextClient['createTerminal']>();
 const mockCloseTerminal = jest.fn<CloudAgentNextClient['closeTerminal']>();
 const mockInterruptSession = jest.fn<CloudAgentNextClient['interruptSession']>();
-const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
+const mockCreateCloudAgentNextClient = jest.fn((_authToken: string, _options?: unknown) => ({
   interruptSession: mockInterruptSession,
   getSandboxSelectionOptions: mockGetSandboxSelectionOptions,
   listPreviewServices: mockListPreviewServices,
@@ -450,6 +450,7 @@ let createCaller: (
     scopedUtsBrowserSession?: true;
     utsVerifiedScope?: KiloApiUtsScope;
     signedOrganizationId?: string;
+    userBearerFamily?: 'uts';
     cloudAgentAuthority?: CloudAgentAuthority;
   },
   opts?: { signal?: AbortSignal }
@@ -723,6 +724,19 @@ describe('organizationCloudAgentNextRouter.getSessionMessagesPage', () => {
     expect(mockQueryScopedOrganizationSessionMessagesPage).not.toHaveBeenCalled();
     expect(mockRequireActiveSubscription).not.toHaveBeenCalled();
     expect(mockComputeCloudAgentNextBalanceCheckEligibility).not.toHaveBeenCalled();
+  });
+
+  it('uses the forwarded-bearer client for a forwarded UTS grant', async () => {
+    await expect(
+      createCaller({ user, userBearerFamily: 'uts' }).getSessionMessagesPage(input)
+    ).resolves.toEqual(page);
+    expect(mockCreateCloudAgentNextClient).toHaveBeenCalledWith('cloud-agent-token', {
+      forwardedUtsBearer: true,
+    });
+    expect(mockGetSessionMessagesPage).toHaveBeenCalledWith(
+      { sessionId, cursor: 'older', limit: 25 },
+      ORGANIZATION_ID
+    );
   });
 
   it('reads a scoped browser session under its organization hydration grant and request organization', async () => {

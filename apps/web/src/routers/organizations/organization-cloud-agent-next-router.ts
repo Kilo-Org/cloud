@@ -654,7 +654,11 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
           ctx.headersList,
           input.organizationId
         );
-        const client = createCloudAgentNextClient(authToken);
+        // A forwarded UTS bearer goes only to the canonical Worker, with no internal key.
+        const client =
+          ctx.userBearerFamily === 'uts'
+            ? createCloudAgentNextClient(authToken, { forwardedUtsBearer: true })
+            : createCloudAgentNextClient(authToken);
         const request = {
           sessionId: input.sessionId,
           kiloSessionId: input.kiloSessionId,

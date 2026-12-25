@@ -884,6 +884,8 @@ describe('/api/trpc managed organization history', () => {
     const [input, init] = upstream.mock.calls[0]!;
     const request = new Request(input, init);
     expect(request.headers.get('authorization')).toBe(`Bearer ${bearer}`);
+    expect(request.headers.has('x-internal-api-key')).toBe(false);
+    expect(request.redirect).toBe('error');
     const url = new URL(request.url);
     expect(url.origin + url.pathname).toBe(`${origin}/trpc/getSessionMessagesPage`);
     const forwarded = JSON.parse(url.searchParams.get('input') ?? '{}') as Record<string, unknown>;

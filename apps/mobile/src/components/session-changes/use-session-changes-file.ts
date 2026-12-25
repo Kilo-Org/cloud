@@ -71,7 +71,7 @@ export function useSessionChangesFile({
     },
     enabled: cloudAgentSessionId !== null && openFile !== null && fileRevision !== undefined,
   });
-  const patchState = sessionChangesFilePatch(fileQuery.data);
+  const patchState = useMemo(() => sessionChangesFilePatch(fileQuery.data), [fileQuery.data]);
 
   const capture = useMemo(() => {
     if (

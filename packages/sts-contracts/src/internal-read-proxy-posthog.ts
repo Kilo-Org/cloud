@@ -9,6 +9,8 @@ import internalReadProxyCliContract from './internal-read-proxy-cli';
  * free-text status reasons.
  */
 
+export const POSTHOG_MAX_OFFSET = internalReadProxyCliContract.bounds.posthog.maxOffset;
+
 export const PosthogFlagIdSchema = z
   .number()
   .int()
@@ -32,7 +34,7 @@ export const PosthogFlagsListRequestSchema = z.strictObject({
     .number()
     .int()
     .min(internalReadProxyCliContract.bounds.posthog.minOffset)
-    .max(internalReadProxyCliContract.bounds.posthog.maxOffset)
+    .max(POSTHOG_MAX_OFFSET)
     .optional(),
 });
 export type PosthogFlagsListRequest = z.infer<typeof PosthogFlagsListRequestSchema>;

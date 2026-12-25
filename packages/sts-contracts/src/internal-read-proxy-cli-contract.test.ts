@@ -10,6 +10,7 @@ import {
   INTERNAL_READ_PROXY_PATHS,
   INTERNAL_READ_PROXY_R2_BUCKETS,
   INTERNAL_READ_PROXY_SQL_MAX_BYTES,
+  POSTHOG_MAX_OFFSET,
   InternalReadProxyAxiomAplRequestSchema,
   InternalReadProxyAeSqlRequestSchema,
   InternalReadProxyDbQueryRequestSchema,
@@ -176,6 +177,7 @@ describe('internal-read-proxy CLI shared contract', () => {
   });
 
   it('enforces the shared PostHog flag id and list bounds', () => {
+    expect(POSTHOG_MAX_OFFSET).toBe(bounds.posthog.maxOffset);
     expect(PosthogFlagIdSchema.safeParse(bounds.posthog.maxFlagId).success).toBe(true);
     expect(PosthogFlagIdSchema.safeParse(bounds.posthog.maxFlagId + 1).success).toBe(false);
     expect(PosthogFlagIdSchema.safeParse(bounds.posthog.minFlagId - 1).success).toBe(false);

@@ -3,7 +3,7 @@
 // own field and Add-button contract lives in
 // `repo-bindings-screen.add-form.mounted.test.tsx`.
 
-import { createElement, type ReactNode } from 'react';
+import { createElement, Fragment, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
@@ -53,6 +53,24 @@ const h = vi.hoisted(() => ({
 }));
 const routerPush = vi.hoisted(() => vi.fn<(href: string) => void>());
 
+vi.mock('@shopify/flash-list', () => ({
+  FlashList: (props: {
+    data?: unknown[];
+    keyExtractor?: (item: unknown, index: number) => string;
+    renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+  }) =>
+    createElement(
+      'FlashList',
+      { ...props, ref: undefined },
+      (props.data ?? []).map((item, index) =>
+        createElement(
+          Fragment,
+          { key: props.keyExtractor?.(item, index) ?? index },
+          props.renderItem?.({ item, index }) ?? null
+        )
+      )
+    ),
+}));
 vi.mock('@/lib/hooks/use-repo-bindings', () => ({
   useRepoBindings: () => h.bindingsQuery,
   useRepoBindingMutations: () => h.mutations,

@@ -1,8 +1,10 @@
+/* eslint-disable max-lines -- the sheet's empty, error, loading, and virtualized list contracts share one mount harness */
 /* eslint-disable typescript-eslint/no-deprecated -- the DOM-free `test-renderer` mounts React/RN trees under vitest (see src/test/renderer.ts) */
-import { createElement, type ReactNode } from 'react';
+import { createElement, Fragment, type ReactNode } from 'react';
 import { type Href } from 'expo-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { type RepoOption } from '@/components/profiles/repo-bindings-model';
 import { i18n } from '@/i18n';
 import { connectedServicesHref } from '@/lib/profile-navigation';
 import { act, TestRenderer } from '@/test/renderer';
@@ -21,8 +23,46 @@ import { RepoPickerSheet } from './repo-picker-sheet';
  */
 
 const router = vi.hoisted(() => ({ push: vi.fn<(href: Href) => void>() }));
+const themeColors = vi.hoisted(() => ({ calls: 0 }));
+const FLASH_LIST_VIEWPORT_ROWS = 12;
+const flashListHandle = vi.hoisted(() => ({ scrollToOffset: vi.fn() }));
+const flashListMock = vi.hoisted(
+  () =>
+    (props: {
+      data?: ({ fullName?: string; platform?: string } | undefined)[];
+      renderItem?: (info: {
+        item: { fullName?: string; platform?: string; private?: boolean } | undefined;
+        index: number;
+      }) => ReactNode;
+      keyExtractor?: (
+        item: { fullName?: string; platform?: string } | undefined,
+        index: number
+      ) => string;
+      ref?: { current: unknown } | ((ref: unknown) => void);
+    }) => {
+      const handle = { scrollToOffset: flashListHandle.scrollToOffset };
+      if (typeof props.ref === 'function') {
+        props.ref(handle);
+      } else if (props.ref && typeof props.ref === 'object') {
+        props.ref.current = handle;
+      }
+      const visible = (props.data ?? []).slice(0, FLASH_LIST_VIEWPORT_ROWS);
+      return createElement(
+        'FlashList',
+        { ...props, ref: undefined },
+        ...visible.map((item, index) =>
+          createElement(
+            Fragment,
+            { key: props.keyExtractor?.(item, index) ?? index },
+            props.renderItem?.({ item, index }) ?? null
+          )
+        )
+      );
+    }
+);
 
 vi.mock('expo-router', () => ({ useRouter: () => router }));
+vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
 vi.mock('react-native', () => ({
   Keyboard: { dismiss: vi.fn() },
   ScrollView: 'ScrollView',
@@ -32,7 +72,10 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ mutedForeground: '#888', foreground: '#000' }),
+  useThemeColors: () => {
+    themeColors.calls += 1;
+    return { mutedForeground: '#888', foreground: '#000' };
+  },
 }));
 // The selector reads the committed connectivity to separate a coded verdict
 // from a connectivity failure; this suite exercises the coded states online.
@@ -117,19 +160,27 @@ function queryErrorProps(): {
 
 function mountSheet(
   href: Href,
-  options: { isLoading?: boolean; isError?: boolean; error?: unknown; onRetry?: () => void } = {}
+  options: {
+    isLoading?: boolean;
+    isError?: boolean;
+    error?: unknown;
+    onRetry?: () => void;
+    repositories?: readonly RepoOption[];
+    selectedKey?: string | null;
+    onSelect?: (repo: RepoOption) => void;
+  } = {}
 ) {
   const onClose = vi.fn<() => void>();
   act(() => {
     renderer = TestRenderer.create(
       createElement(RepoPickerSheet, {
-        repositories: [],
+        repositories: options.repositories ?? [],
         isLoading: options.isLoading ?? false,
         isError: options.isError ?? false,
         error: options.error,
         onRetry: options.onRetry ?? vi.fn<() => void>(),
-        selectedKey: null,
-        onSelect: vi.fn<() => void>(),
+        selectedKey: options.selectedKey ?? null,
+        onSelect: options.onSelect ?? vi.fn<(repo: RepoOption) => void>(),
         onClose,
         connectedServicesHref: href,
       })
@@ -141,6 +192,8 @@ function mountSheet(
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   router.push.mockReset();
+  flashListHandle.scrollToOffset.mockReset();
+  themeColors.calls = 0;
 });
 afterEach(() => {
   act(() => renderer?.unmount());
@@ -272,5 +325,86 @@ describe('RepoPickerSheet empty state', () => {
     // The sheet names its own list on a load failure, not the profiles one.
     expect(props.title).toBe(i18n.t('common.couldNotLoadRepositories'));
     expect(props.onRetry).toBe(onRetry);
+  });
+});
+
+describe('RepoPickerSheet repository list', () => {
+  const repositories: RepoOption[] = [
+    { platform: 'github', fullName: 'acme/api', private: true },
+    { platform: 'gitlab', fullName: 'acme/infra', private: false },
+  ];
+
+  it('renders populated rows through a FlashList instead of a ScrollView', () => {
+    mountSheet(connectedServicesHref(), { repositories });
+
+    const [list] = nodesOfType('FlashList');
+    if (!list) {
+      throw new Error('the repository list did not render a FlashList');
+    }
+    expect(nodesOfType('ScrollView')).toHaveLength(0);
+    expect(nodesOfType('ChoiceRow')).toHaveLength(2);
+    expect(list.props.keyboardShouldPersistTaps).toBe('always');
+    expect(list.props.keyboardDismissMode).toBe('on-drag');
+    expect(list.props.showsVerticalScrollIndicator).toBe(false);
+    expect(list.props.maintainVisibleContentPosition).toEqual({ disabled: true });
+  });
+
+  it('mounts only the visible viewport of a large repository list', () => {
+    const large: RepoOption[] = Array.from({ length: 200 }, (_, index) => ({
+      platform: 'github',
+      fullName: `acme/repo-${index}`,
+      private: false,
+    }));
+    mountSheet(connectedServicesHref(), { repositories: large });
+
+    const mountedRows = nodesOfType('ChoiceRow');
+    expect(mountedRows.length).toBeGreaterThan(0);
+    expect(mountedRows.length).toBeLessThanOrEqual(FLASH_LIST_VIEWPORT_ROWS);
+    expect(mountedRows.length).toBeLessThan(large.length);
+  });
+
+  it('guards undefined rows in keyExtractor and renderItem', () => {
+    mountSheet(connectedServicesHref(), { repositories });
+    const [list] = nodesOfType('FlashList');
+    if (!list) {
+      throw new Error('the repository list did not render a FlashList');
+    }
+    const keyExtractor = list.props.keyExtractor as (
+      item: RepoOption | undefined,
+      index: number
+    ) => string;
+    const renderItem = list.props.renderItem as (info: {
+      item: RepoOption | undefined;
+      index: number;
+    }) => ReactNode;
+    expect(keyExtractor(undefined, 4)).toBe('4');
+    expect(renderItem({ item: undefined, index: 4 })).toBeNull();
+  });
+
+  it('scrolls back to the top and keeps row props stable when the search changes', async () => {
+    mountSheet(connectedServicesHref(), { repositories });
+
+    const [before] = nodesOfType('FlashList');
+    const renderItemBefore = before?.props.renderItem;
+    const rowRendersBeforeSearch = themeColors.calls;
+    flashListHandle.scrollToOffset.mockClear();
+
+    const [field] = nodesOfType('SearchField');
+    if (!field) {
+      throw new Error('the search field did not render');
+    }
+    const { onChangeText } = field.props as SearchFieldProps;
+    await act(async () => {
+      onChangeText?.('acme');
+      await Promise.resolve();
+    });
+
+    const [after] = nodesOfType('FlashList');
+    expect(after?.props.renderItem).toBe(renderItemBefore);
+    expect(flashListHandle.scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: false });
+    expect(nodesOfType('ChoiceRow')).toHaveLength(2);
+    // Memoized rows receive the same repo objects and selection state, so the
+    // filtered array change does not re-render them.
+    expect(themeColors.calls).toBe(rowRendersBeforeSearch);
   });
 });

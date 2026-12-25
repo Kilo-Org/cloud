@@ -273,7 +273,86 @@ describe('runCloudAgentOpenStockCollection emission', () => {
       collector: AGENT_OPEN_METRIC,
       observedAt,
       status: 'failed',
+      errorName: 'Error',
     });
+  });
+
+  it('attributes a PostgreSQL SQLSTATE from the query failure cause chain', async () => {
+    class DatabaseError extends Error {
+      readonly code: string;
+
+      constructor(code: string) {
+        super('private database detail');
+        this.name = 'error';
+        this.code = code;
+      }
+    }
+
+    class DrizzleQueryError extends Error {
+      constructor(cause: unknown) {
+        super('private query detail');
+        this.cause = cause;
+      }
+    }
+
+    getPgDbMock.mockReturnValue(makeDb(new DrizzleQueryError(new DatabaseError('23505'))).db);
+
+    await expect(
+      runCloudAgentOpenStockCollection({} as never, new Date(observedAt))
+    ).resolves.toBeUndefined();
+
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_OPEN_METRIC,
+      observedAt,
+      status: 'failed',
+      errorName: 'DrizzleQueryError',
+      sqlState: '23505',
+    });
+    expect(JSON.stringify(record)).not.toContain('private');
+  });
+
+  it.each(['not a class name!', 'A'.repeat(65)])(
+    'falls back to a bounded error name for malformed name %s',
+    async name => {
+      getPgDbMock.mockReturnValue(makeDb(Object.assign(new Error('private detail'), { name })).db);
+
+      await runCloudAgentOpenStockCollection({} as never, new Date(observedAt));
+
+      expect(loggerMock.error).toHaveBeenCalledTimes(1);
+      const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(record).toEqual({
+        metric: COLLECTION_METRIC,
+        collector: AGENT_OPEN_METRIC,
+        observedAt,
+        status: 'failed',
+        errorName: 'Error',
+      });
+      expect(JSON.stringify(record)).not.toContain(name);
+      expect(JSON.stringify(record)).not.toContain('private detail');
+    }
+  );
+
+  it('omits sqlState for non-PostgreSQL socket codes in the cause chain', async () => {
+    const cause = Object.assign(new Error('socket secret'), { code: 'EPIPE' });
+    const failure = Object.assign(new Error('private query detail'), { cause });
+    getPgDbMock.mockReturnValue(makeDb(failure).db);
+
+    await runCloudAgentOpenStockCollection({} as never, new Date(observedAt));
+
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+    const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(record).toEqual({
+      metric: COLLECTION_METRIC,
+      collector: AGENT_OPEN_METRIC,
+      observedAt,
+      status: 'failed',
+      errorName: 'Error',
+    });
+    expect(JSON.stringify(record)).not.toContain('socket secret');
+    expect(JSON.stringify(record)).not.toContain('private query detail');
   });
 
   it('logs one agent_open collection row when the database binding throws', async () => {
@@ -290,5 +369,6 @@ describe('runCloudAgentOpenStockCollection emission', () => {
     const record = loggerMock.withFields.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(record.metric).toBe(COLLECTION_METRIC);
     expect(record.collector).toBe(AGENT_OPEN_METRIC);
+    expect(record.errorName).toBe('Error');
   });
 });

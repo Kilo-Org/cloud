@@ -510,9 +510,11 @@ A hosted Cloud Agent session is created before its sandbox exists. The Cloud Age
 control plane call to `POST /internal/sessions/:id/precreate` reserves the tenant
 quota and the creator's summary index entry first, then writes the session with
 `source_id = null`, `producer_epoch` 0 or 1, `retention_policy = 'hosted_explicit'`,
-and its Cloud Agent binding. An identical replay is a no-op; a different creator,
-tenant, allocation, or Cloud Agent session ID fails with `source_conflict`, and a
-tombstone returns `session_deleted`.
+and its Cloud Agent binding. An identical replay is a no-op. A different tenant
+routes to a different session object and never sees this row. For the same tenant,
+visibility is checked first: another creator fails with `creator_mismatch`, a
+tombstone returns `session_deleted`, and a visible live non-identical row fails with
+`source_conflict` unless it is adoptable.
 
 A precreate with `adoptExisting: true` upgrades an eligible live local session in
 place when it has the same creator and tenant, no Cloud Agent session ID, no hosted
@@ -522,7 +524,8 @@ revision, lifetime batch count, and creation time. It changes retention to
 `allocationID` becomes the lease owner at epoch 1; otherwise the row stays fenced
 until `advance-lease`. An existing title override is not replaced, and the response
 reports `created: false` with `adopted: true`. Without `adoptExisting`, or when the
-row is not adoptable, a non-identical precreate still fails with `source_conflict`.
+row is not adoptable, a non-identical precreate on a visible live row still fails
+with `source_conflict`.
 
 Hosted write authority is the authenticated runtime allocation, never a null
 `source_id`. The Cloud Agent upload credential carries an optional `allocationID`

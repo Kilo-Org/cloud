@@ -36,8 +36,8 @@ export function invalidateAxiomIngestBillingCache(key?: string): void {
 }
 
 // Server-owned aggregate query only; never exposes raw audit events or caller-supplied APL.
-const AXIOM_INGEST_APL =
-  "['axiom-audit'] | where action == 'usageCalculated' | extend ingest_bytes = tolong(['properties.hourlyIngestBytes']), dataset = tostring(['properties.dataset']) | summarize totalBytes = sum(ingest_bytes), hours = count() by dataset | top 501 by totalBytes desc";
+const BILLING_UPSTREAM_ROW_LIMIT = INTERNAL_READ_PROXY_BILLING_MAX_ROWS + 1;
+const AXIOM_INGEST_APL = `['axiom-audit'] | where action == 'usageCalculated' | extend ingest_bytes = tolong(['properties.hourlyIngestBytes']), dataset = tostring(['properties.dataset']) | summarize totalBytes = sum(ingest_bytes), hours = count() by dataset | top ${BILLING_UPSTREAM_ROW_LIMIT} by totalBytes desc`;
 
 const UpstreamTableSchema = z.object({
   name: z.string().optional(),

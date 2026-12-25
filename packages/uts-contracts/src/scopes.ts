@@ -313,11 +313,15 @@ export const KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE = 'kilo-api:cloud-agent.se
 export const CLOUD_AGENT_STREAM_TICKET_SCOPE = 'cloud-agent-next:stream';
 export const CLOUD_AGENT_TERMINAL_TICKET_SCOPE = 'cloud-agent-next:terminal';
 
-/** The exact scopes of an extension grant for one selected organization's Cloud Agents. */
+/**
+ * The exact scopes of an extension grant for one selected organization's Cloud Agents. Kept in
+ * lexicographic order because `authorize` sorts requested scopes before `issueCode` checks the
+ * canonical list positionally.
+ */
 export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
+  'kilo-api:cloud-agent.org-session-history.hydrate',
   KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
   'kilo-api:cloud-agent.sessions.write',
-  'kilo-api:cloud-agent.org-session-history.hydrate',
 ] as const;
 
 /** The audience of Kilo MCP (`services/kilo-mcp`), the resource server of MCP clients. */

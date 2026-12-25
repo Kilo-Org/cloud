@@ -8,7 +8,14 @@ import {
 import { env, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it } from 'vitest';
-import { buildTokenHistoryBatchQuery, readAllowedGrants, sha256Hex } from '../../src/token-ledger';
+import { DB_MAX_HARD_BUDGET_MS } from '../../src/db/query';
+import {
+  buildTokenHistoryBatchQuery,
+  IN_FLIGHT_LEASE_TTL_MS,
+  LEASE_HARD_DEADLINE_MARGIN_MS,
+  readAllowedGrants,
+  sha256Hex,
+} from '../../src/token-ledger';
 import * as tokenLedgerSchema from '../../src/token-ledger/sqlite-schema';
 
 function ledgerStub(name: string) {
@@ -1591,5 +1598,14 @@ describe('TokenLedgerDO', () => {
         expect(detail).toContain('(created_at,token_id)<(?,?)');
       }
     }
+  });
+});
+
+describe('in-flight DB lease TTL', () => {
+  it('strictly exceeds the worst-case DB hard budget plus deadline margin', () => {
+    expect(IN_FLIGHT_LEASE_TTL_MS).toBe(45_000);
+    expect(IN_FLIGHT_LEASE_TTL_MS).toBeGreaterThan(
+      DB_MAX_HARD_BUDGET_MS + LEASE_HARD_DEADLINE_MARGIN_MS
+    );
   });
 });

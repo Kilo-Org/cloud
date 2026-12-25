@@ -10,6 +10,9 @@ import type { Env, ProxyConfig } from '../../src/env';
 import {
   UPSTREAM_UNAVAILABLE,
   assignRedactedProperty,
+  createMemoizedRedactor,
+  fetchBoundedJson,
+  fetchBoundedUpstream,
   hasCredentialPrefix,
   isSensitiveFieldKey,
   mapUpstreamStatus,
@@ -178,6 +181,67 @@ describe('isSensitiveFieldKey', () => {
       expect(isSensitiveFieldKey(key)).toBe(false);
     }
   );
+
+  it('classifies bare session keys only when includeSession is requested', () => {
+    expect(isSensitiveFieldKey('session')).toBe(false);
+    expect(isSensitiveFieldKey('session', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('user_session', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('req.session', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('userSession', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('appSession', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('sessionValue', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('session_count', { includeSession: true })).toBe(false);
+    expect(isSensitiveFieldKey('sessionTotal', { includeSession: true })).toBe(false);
+    expect(isSensitiveFieldKey('session_key')).toBe(true);
+  });
+
+  it.each([
+    'auth.bearer',
+    'auth.pat',
+    'req.session',
+    'api.key',
+    'private.key',
+    'encryption.key',
+    'auth.header',
+    'set.cookie',
+    'connection.string',
+    'database.url',
+  ])('treats dotted key %s as sensitive for Sentry projections', key => {
+    expect(isSensitiveFieldKey(key, { includeSession: true })).toBe(true);
+  });
+
+  it.each([
+    'passphraseCount',
+    'apiKeyTotal',
+    'APIKEYTotal',
+    'api_key_total',
+    'apikey_total',
+    'APIKEY_TOTAL',
+    'apikeyCount',
+    'apikey.total',
+    'privateKeySum',
+    'privatekey_sum',
+    'authHeaderCount',
+    'authheader_count',
+    'authheaderCount',
+    'connectionStringTotal',
+    'databaseUrlTotal',
+    'sessionKeyTotal',
+    'sessionkey_count',
+    'secretCount',
+    'sessionIdCount',
+    'session_id_count',
+    'sessionid_count',
+    'pat_count',
+    'bearer_total',
+    'bearer_token_count',
+  ])('does not exempt secret-bearing metric key %s', key => {
+    expect(isSensitiveFieldKey(key)).toBe(true);
+  });
+
+  it.each(['tokenCount', 'sessionTotal'])('keeps benign camelCase metric key %s visible', key => {
+    expect(isSensitiveFieldKey(key, { includeSession: true })).toBe(false);
+  });
 });
 
 describe('redactSensitive', () => {
@@ -999,5 +1063,96 @@ describe('fetchWebEligibility', () => {
     expect(redactSensitive('Bearer\fsecretToken123')).toBe('Bearer [secret]');
     expect(redactSensitive('Basic\vYWxpY2U6c2VjcmV0')).toBe('Basic [secret]');
     expect(redactSensitive('Basic\u3000YWxpY2U6c2VjcmV0')).toBe('Basic [secret]');
+  });
+});
+
+describe('fetchBoundedUpstream', () => {
+  const baseOptions = {
+    url: 'https://example.invalid/upstream',
+    init: {},
+    maxBytes: 1024,
+  };
+  const options = () => ({ ...baseOptions, deadlineMs: Date.now() + 5_000 });
+
+  it('classifies a fetch rejection after abort as timeout', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      throw new TypeError('aborted');
+    });
+    await expect(
+      fetchBoundedUpstream({ ...options(), fetchImpl, signal: controller.signal })
+    ).resolves.toEqual({ ok: false, error: { status: 'timeout' } });
+  });
+
+  it('classifies a bounded read failure after abort as timeout', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const broken = new ReadableStream<Uint8Array>({
+      pull(stream) {
+        stream.error(new Error('stream broken'));
+      },
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(broken));
+    await expect(
+      fetchBoundedUpstream({ ...options(), fetchImpl, signal: controller.signal })
+    ).resolves.toEqual({ ok: false, error: { status: 'timeout' } });
+  });
+
+  it('maps non-2xx responses with the fallback retry-after header', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response('limited', {
+          status: 429,
+          headers: { 'x-querylimit-retry-after': '42' },
+        })
+    );
+    await expect(
+      fetchBoundedUpstream({
+        ...options(),
+        fetchImpl,
+        signal: new AbortController().signal,
+        retryAfterFallbackHeader: 'x-querylimit-retry-after',
+      })
+    ).resolves.toEqual({
+      ok: false,
+      error: { status: 'unavailable', retryAfterSeconds: 42 },
+    });
+  });
+
+  it('parses JSON and reports contract mismatches as unavailable', async () => {
+    const encode = (body: string) =>
+      vi.fn<typeof fetch>(async () => new Response(body, { status: 200 }));
+    await expect(
+      fetchBoundedJson(
+        { ...options(), fetchImpl: encode('{"ok":true}'), signal: new AbortController().signal },
+        value => (typeof value === 'object' && value !== null ? value : null)
+      )
+    ).resolves.toEqual({ ok: true, data: { ok: true } });
+    await expect(
+      fetchBoundedJson(
+        { ...options(), fetchImpl: encode('not-json'), signal: new AbortController().signal },
+        value => value as { ok: boolean }
+      )
+    ).resolves.toEqual({ ok: false, error: UPSTREAM_UNAVAILABLE });
+    await expect(
+      fetchBoundedJson(
+        { ...options(), fetchImpl: encode('{"ok":true}'), signal: new AbortController().signal },
+        () => null
+      )
+    ).resolves.toEqual({ ok: false, error: UPSTREAM_UNAVAILABLE });
+  });
+
+  it('applies a memoized redactor to deep redaction with identical collision handling', () => {
+    expect(
+      redactSensitiveDeep(
+        { 'a@example.com': ['a@example.com'], token: { nested: 'Bearer abc' } },
+        0,
+        createMemoizedRedactor()
+      )
+    ).toEqual({
+      '[email]': ['[email]'],
+      token: '[secret]',
+    });
   });
 });

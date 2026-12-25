@@ -118,6 +118,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'usageAnalytics.getTable',
       'usageAnalytics.getTimeseries',
       'user.getCreditBlocks',
+      'user.getCreditDeductionHistory',
       'user.getCreditGrantHistory',
       'user.getCreditPurchaseHistory',
       'user.getCreditPurchaseReceipt',

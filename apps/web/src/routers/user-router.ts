@@ -196,6 +196,7 @@ import {
   getCreditBlocks,
   computeExpiringCreditGroups,
   creditGrantReasonOf,
+  deductionOf,
   CreditGrantReasonSchema,
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
@@ -227,6 +228,7 @@ import {
 
 const ACCOUNT_DELETION_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
 const CREDIT_PURCHASE_HISTORY_PAGE_SIZE = 25;
+const CREDIT_DEDUCTION_HISTORY_PAGE_SIZE = 25;
 const CREDIT_GRANT_HISTORY_LIMIT = 100;
 /** The description a Stripe automatic top-up writes on its own grant row. */
 const AUTO_TOP_UP_DESCRIPTION = 'Auto top-up via stripe';
@@ -476,6 +478,54 @@ const GetCreditBlocksOutputSchema = z.object({
   totalBalance_mUsd: z.number(),
   isFirstPurchase: z.boolean(),
   autoTopUpEnabled: z.boolean(),
+});
+
+/**
+ * Normalize a cursor timestamp to ISO 8601 without losing precision.
+ *
+ * A cursor carries either an ISO timestamp a client echoed back or the raw
+ * PostgreSQL `timestamptz` text (`2026-03-16 15:21:40.957123+00`) the last row
+ * came from. PostgreSQL casts accept only a bounded timestamp grammar, so
+ * validate after normalizing while preserving fractional seconds and offset.
+ */
+function normalizeCursorTimestamp(value: string): string {
+  const postgres = value.match(
+    /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)([+-])(\d{2})(?::?(\d{2}))?$/
+  );
+  if (!postgres) {
+    return value;
+  }
+  const [, date, time, sign, hours, minutes = '00'] = postgres;
+  return `${date}T${time}${sign}${hours}:${minutes}`;
+}
+
+function isPostgresSupportedOffset(value: string): boolean {
+  const match = /([+-])(\d{2}):?(\d{2})?$/.exec(value);
+  if (!match) return true;
+  const hours = Number(match[2]);
+  const minutes = Number(match[3] ?? '0');
+  return hours < 15 || (hours === 15 && minutes <= 59);
+}
+
+const CreditDeductionHistoryCursorSchema = z.object({
+  createdAt: z
+    .string()
+    .min(1)
+    .max(64)
+    .transform(normalizeCursorTimestamp)
+    .pipe(z.iso.datetime({ offset: true }))
+    .refine(isPostgresSupportedOffset, 'Cursor timestamp offset must be within ±15:59'),
+  id: z.guid(),
+});
+
+const CreditDeductionHistoryInputSchema = z.object({
+  cursor: CreditDeductionHistoryCursorSchema.optional(),
+});
+
+const CreditDeductionHistoryOutputSchema = z.object({
+  deductions: z.array(CreditDeductionSchema),
+  hasMore: z.boolean(),
+  nextCursor: CreditDeductionHistoryCursorSchema.nullable(),
 });
 
 const ExpiringCreditGroupSchema = z.object({
@@ -1887,6 +1937,142 @@ export const userRouter = createTRPCRouter({
         ...result,
         deductions: enrichedDeductions,
         autoTopUpEnabled: ctx.user.auto_top_up_enabled,
+      };
+    }),
+
+  getCreditDeductionHistory: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(CreditDeductionHistoryInputSchema)
+    .output(CreditDeductionHistoryOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const cursorCondition = input.cursor
+        ? sql`(${credit_transactions.created_at}, ${credit_transactions.id}) < (${input.cursor.createdAt}::timestamptz, ${input.cursor.id}::uuid)`
+        : undefined;
+      const rows = await db
+        .select({
+          id: credit_transactions.id,
+          created_at: credit_transactions.created_at,
+          description: credit_transactions.description,
+          credit_category: credit_transactions.credit_category,
+          amount_microdollars: credit_transactions.amount_microdollars,
+          original_transaction_id: credit_transactions.original_transaction_id,
+          // Timestamps are read through the text conversion so the keyset
+          // cursor keeps PostgreSQL's microsecond precision; the mapped
+          // column above stays the display value the credit blocks return.
+          cursor_created_at: sql<string>`to_char(${credit_transactions.created_at} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+        })
+        .from(credit_transactions)
+        .where(
+          and(
+            eq(credit_transactions.kilo_user_id, ctx.user.id),
+            isNull(credit_transactions.organization_id),
+            sql`${credit_transactions.amount_microdollars} < 0`,
+            ...(cursorCondition ? [cursorCondition] : [])
+          )
+        )
+        .orderBy(desc(credit_transactions.created_at), desc(credit_transactions.id))
+        .limit(CREDIT_DEDUCTION_HISTORY_PAGE_SIZE + 1);
+
+      const hasMore = rows.length > CREDIT_DEDUCTION_HISTORY_PAGE_SIZE;
+      const pageRows = rows.slice(0, CREDIT_DEDUCTION_HISTORY_PAGE_SIZE);
+
+      // Source grants are enriched only for the current page's rows. The owner
+      // predicates keep a stray link from ever reading another account's grant.
+      const sourceIds = new Set<string>();
+      for (const row of pageRows) {
+        if (row.original_transaction_id) sourceIds.add(row.original_transaction_id);
+      }
+      const sourceById = new Map<
+        string,
+        {
+          id: string;
+          created_at: string;
+          description: string | null;
+          credit_category: string | null;
+          amount_microdollars: number;
+          is_free: boolean;
+          credit_source: string | null;
+        }
+      >();
+      if (sourceIds.size > 0) {
+        const sourceRows = await db
+          .select({
+            id: credit_transactions.id,
+            created_at: credit_transactions.created_at,
+            description: credit_transactions.description,
+            credit_category: credit_transactions.credit_category,
+            amount_microdollars: credit_transactions.amount_microdollars,
+            is_free: credit_transactions.is_free,
+            credit_source: credit_transactions.credit_source,
+          })
+          .from(credit_transactions)
+          .where(
+            and(
+              eq(credit_transactions.kilo_user_id, ctx.user.id),
+              isNull(credit_transactions.organization_id),
+              inArray(credit_transactions.id, [...sourceIds])
+            )
+          );
+        for (const row of sourceRows) sourceById.set(row.id, row);
+      }
+
+      const codingPlanNamesBySubscription = await getCodingPlanNamesBySubscription(
+        ctx.user.id,
+        pageRows
+      );
+      const lookupPromoCategory =
+        sourceById.size > 0 ? createPromoCreditCategoryDisplayLookup() : undefined;
+
+      const rawDeductions: RawDeduction[] = await Promise.all(
+        pageRows.map(async tx => {
+          const source = tx.original_transaction_id
+            ? sourceById.get(tx.original_transaction_id)
+            : undefined;
+          const expiry: RawDeduction['expiry'] =
+            tx.credit_category === 'credits_expired' || tx.credit_category === 'orb_credit_expired'
+              ? 'expired'
+              : tx.credit_category === 'orb_credit_voided'
+                ? 'voided'
+                : null;
+          const { reason, planName } = deductionOf(
+            tx.credit_category,
+            codingPlanNamesBySubscription
+          );
+          return {
+            id: tx.id,
+            date: tx.created_at,
+            description: tx.description ?? tx.credit_category ?? 'Credit deduction',
+            credit_category: tx.credit_category,
+            amount_mUsd: tx.amount_microdollars,
+            expiry,
+            reason,
+            planName,
+            purchase:
+              source && source.amount_microdollars > 0
+                ? {
+                    id: source.id,
+                    date: source.created_at,
+                    description: source.description ?? source.credit_category ?? 'Credit grant',
+                    amount_mUsd: source.amount_microdollars,
+                    is_free: source.is_free,
+                    credit_source: source.credit_source ?? null,
+                    kind: await creditGrantReasonOf(
+                      source.credit_category ?? null,
+                      lookupPromoCategory
+                    ),
+                  }
+                : null,
+          };
+        })
+      );
+
+      const deductions = await enrichDeductionsWithInstanceNames(ctx.user.id, rawDeductions);
+      const lastRow = pageRows.at(-1);
+      return {
+        deductions,
+        hasMore,
+        nextCursor:
+          hasMore && lastRow ? { createdAt: lastRow.cursor_created_at, id: lastRow.id } : null,
       };
     }),
 

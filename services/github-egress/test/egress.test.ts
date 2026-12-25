@@ -471,6 +471,22 @@ describe('caller authentication', () => {
     expect(lines[1]).toMatchObject({ reason: 'egress_auth_rejected', code: 'caller_mismatch' });
   });
 
+  it('selects the verifier by destination audience regardless of verifier order', async () => {
+    const reversed = [...verifiersFor(issuer)].reverse();
+    const { egress } = setup({ verifiers: reversed });
+
+    const restResponse = await egress(request({ token: restToken }));
+    const gitResponse = await egress(
+      request({
+        token: gitToken,
+        target: `/${CALLER}/github.com/o/r.git/info/refs?service=git-upload-pack`,
+      })
+    );
+
+    expect(restResponse.status).toBe(200);
+    expect(gitResponse.status).toBe(200);
+  });
+
   it('refuses a token signed by an unknown issuer', async () => {
     const other = await testIssuer('https://sts-other.test');
     const foreign = await serviceToken(other, {

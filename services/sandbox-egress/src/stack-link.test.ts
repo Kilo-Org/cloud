@@ -2102,6 +2102,52 @@ describe('stack proxy link fault injection', () => {
     await f.stop();
   });
 
+  it('rejects a snapshot while proving is in flight, aborts the proof and recovers on reconnect', async () => {
+    const lines: string[] = [];
+    const onReady = vi.fn();
+    let proveSignal: AbortSignal | undefined;
+    let resolveProof = (_value: typeof proof) => {};
+    let proveCalls = 0;
+    const f = link({
+      log: line => lines.push(line),
+      onReady,
+      prove: (_nonce: string, signal: AbortSignal) => {
+        proveCalls += 1;
+        if (proveCalls > 1) return Promise.resolve(proof);
+        proveSignal = signal;
+        return new Promise<typeof proof>(resolve => {
+          resolveProof = resolve;
+        });
+      },
+    });
+    const [first] = f.sockets;
+    if (!first) throw new Error('Missing socket');
+    first.receive({ type: 'challenge', nonce });
+    expect(proveSignal?.aborted).toBe(false);
+    first.receive({ type: 'snapshot', grants: [grant], freshForMs: 30_000 });
+    expect(first.closed).toBe(4400);
+    expect(proveSignal?.aborted).toBe(true);
+    expect(parseFailureLog(lines[0])).toMatchObject({
+      reason: 'protocol_error',
+      detail: 'unexpected_message',
+    });
+    expect(onReady).not.toHaveBeenCalled();
+    expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+    resolveProof(proof);
+    await flushMicrotasks();
+    expect(first.sent.some(message => message.type === 'proof')).toBe(false);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(f.stack.grants.lookup(grant.address)).toBeUndefined();
+
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    const second = f.sockets[1];
+    if (!second) throw new Error('Missing reconnected socket');
+    await handshake(second);
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(f.stack.grants.lookup(grant.address)?.sandboxId).toBe(grant.sandboxId);
+    await f.stop();
+  });
+
   it('rejects already-aborted RPCs without sending a frame or holding a slot', async () => {
     vi.useFakeTimers();
     const f = link({ maxPendingRequests: 1 });

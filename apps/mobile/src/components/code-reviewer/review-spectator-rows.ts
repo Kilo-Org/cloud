@@ -6,7 +6,7 @@ import { dateTimeFormat } from '@/lib/intl-cache';
 import { parseTimestamp } from '@/lib/utils';
 import { type TFunction } from 'i18next';
 
-type GetSessionMessagesResult =
+export type GetSessionMessagesResult =
   inferRouterOutputs<MobileRouter>['codeReviews']['getSessionMessages'];
 type SessionMessageEntry = Extract<GetSessionMessagesResult, { success: true }>['entries'][number];
 
@@ -303,13 +303,13 @@ export function toSpectatorRow(event: CloudAgentEvent, t: TFunction): SpectatorR
  * Map `getSessionMessages` entries 1:1 to transcript rows, deriving a key from
  * timestamp + message + index (the entries carry no key of their own).
  */
-export function spectatorRowsFromEntries(entries: readonly SessionMessageEntry[]): SpectatorRow[] {
+export function spectatorRowsFromEntries(
+  entries: readonly SessionMessageEntry[],
+  startIndex = 0
+): SpectatorRow[] {
   return entries.map((entry, index) => ({
-    timestamp: entry.timestamp,
-    message: entry.message,
-    content: entry.content,
-    eventType: entry.eventType,
-    key: `${entry.timestamp}${entry.message}${index}`,
+    ...entry,
+    key: `${entry.timestamp}${entry.message}${startIndex + index}`,
   }));
 }
 

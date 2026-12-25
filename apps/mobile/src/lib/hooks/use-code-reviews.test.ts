@@ -23,6 +23,7 @@ import {
   useRetriggerReview,
   useReviewDetail,
 } from './use-code-reviews';
+import { reconcileReviewListFirstPage } from './use-review-list-first-page-refresh';
 
 type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
@@ -47,12 +48,18 @@ const invalidateQueriesMock = vi.fn();
 const cancelQueriesMock = vi.fn();
 const getQueryDataMock = vi.fn();
 const setQueryDataMock = vi.fn();
+const refetchQueriesMock = vi.fn();
+const queryMock = vi.fn();
+const findQueryMock = vi.fn();
+const setOptionsMock = vi.fn();
+const onlineManagerMock = vi.hoisted(() => ({ isOnline: vi.fn(() => true) }));
 const toastErrorMock = vi.fn();
 
 let lastCapturedOptions: MutationOptions | null = null;
 let lastCapturedQueryOptions: QueryOptions | null = null;
 
 vi.mock('@tanstack/react-query', () => ({
+  onlineManager: onlineManagerMock,
   useMutation: (opts: MutationOptions) => {
     lastCapturedOptions = opts;
     return { mutate: vi.fn() };
@@ -67,6 +74,9 @@ vi.mock('@tanstack/react-query', () => ({
     getQueryData: getQueryDataMock,
     setQueryData: setQueryDataMock,
     invalidateQueries: invalidateQueriesMock,
+    refetchQueries: refetchQueriesMock,
+    query: queryMock,
+    getQueryCache: () => ({ find: findQueryMock }),
   }),
 }));
 
@@ -190,6 +200,12 @@ beforeEach(() => {
   cancelQueriesMock.mockReset();
   getQueryDataMock.mockReset();
   setQueryDataMock.mockReset();
+  refetchQueriesMock.mockReset();
+  queryMock.mockReset();
+  findQueryMock.mockReset();
+  setOptionsMock.mockReset();
+  onlineManagerMock.isOnline.mockReset();
+  onlineManagerMock.isOnline.mockReturnValue(true);
   toastErrorMock.mockReset();
 });
 
@@ -930,5 +946,250 @@ describe('selectReviewFirstPageAction', () => {
         asReviewPage({ success: false, reviews: [], error: 'boom' })
       )
     ).toBe('merge');
+  });
+});
+
+describe('reconcileReviewListFirstPage', () => {
+  const LIST_KEY = ['codeReviews', 'listForUser'];
+  const fakeQuery = {
+    options: { queryKey: LIST_KEY, marker: 'previous-options' },
+    state: { fetchStatus: 'idle' },
+    setOptions: setOptionsMock,
+  };
+
+  function queryClientStub(): Parameters<typeof reconcileReviewListFirstPage>[0] {
+    findQueryMock.mockReturnValue(fakeQuery);
+    queryMock.mockImplementation(({ queryFn }: { queryFn: () => Promise<unknown> }) => queryFn());
+    return {
+      getQueryData: getQueryDataMock,
+      setQueryData: setQueryDataMock,
+      refetchQueries: refetchQueriesMock,
+      cancelQueries: cancelQueriesMock,
+      query: queryMock,
+      getQueryCache: () => ({ find: findQueryMock }),
+    } as unknown as Parameters<typeof reconcileReviewListFirstPage>[0];
+  }
+
+  it('fetches only offset 0 and merges page one when the boundary is unchanged', async () => {
+    const first = makePageWithIds(['a', 'b'], true);
+    const second = makePageWithIds(['c']);
+    const existing = asListCache([first, second], [0, 2]);
+    const fresh = asReviewPage({ ...makePageWithIds(['a', 'b'], true), total: 99 });
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock.mockResolvedValueOnce(fresh);
+    const captured: { updated: ReviewListCacheParam } = { updated: undefined };
+    setQueryDataMock.mockImplementation(
+      (_key: unknown, updater: (cache: ReviewListCacheParam) => ReviewListCacheParam) => {
+        captured.updated = updater(existing);
+      }
+    );
+
+    await reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal');
+
+    expect(listForUserQueryMock).toHaveBeenCalledTimes(1);
+    expect(listForUserQueryMock).toHaveBeenCalledWith({ limit: REVIEW_PAGE_SIZE, offset: 0 });
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+    expect(captured.updated?.pages[0]).toBe(fresh);
+    expect(captured.updated?.pages).toEqual([fresh, second]);
+    expect(captured.updated?.pageParams).toEqual([0, 2]);
+  });
+
+  it('refetches the exact active list query when the page-one boundary shifted', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock.mockResolvedValueOnce(makePageWithIds(['new', 'a'], true));
+
+    await reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal');
+
+    expect(refetchQueriesMock).toHaveBeenCalledWith({ queryKey: LIST_KEY, exact: true });
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('refetches the exact active list query with zero or one retained page', async () => {
+    const cases = [
+      undefined,
+      asListCache([makePageWithIds(['a'])], [0]),
+      asListCache([makePageWithIds(['a', 'b']), makePageWithIds(['c'])], [50, 100]),
+    ];
+    for (const existing of cases) {
+      refetchQueriesMock.mockReset();
+      getQueryDataMock.mockReturnValue(existing);
+
+      // eslint-disable-next-line no-await-in-loop -- each cache shape is checked in sequence
+      await reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal');
+
+      expect(refetchQueriesMock).toHaveBeenCalledWith({ queryKey: LIST_KEY, exact: true });
+      expect(listForUserQueryMock).not.toHaveBeenCalled();
+      expect(setQueryDataMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it('publishes a network failure on the list query while keeping the cached pages', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock.mockRejectedValueOnce(new Error('network down'));
+
+    await expect(
+      reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal')
+    ).resolves.toBeUndefined();
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    expect(queryMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: LIST_KEY,
+        networkMode: 'always',
+        retry: false,
+        staleTime: 0,
+      })
+    );
+    const published = queryMock.mock.calls[0]?.[0] as { queryFn: () => Promise<unknown> };
+    await expect(published.queryFn()).rejects.toThrow('network down');
+    expect(setOptionsMock).toHaveBeenCalledWith(fakeQuery.options);
+  });
+
+  it('publishes a reported page failure on the list query while keeping the cached pages', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock.mockResolvedValueOnce({ success: false, reviews: [], error: 'boom' });
+
+    await expect(
+      reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal')
+    ).resolves.toBeUndefined();
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    const published = queryMock.mock.calls[0]?.[0] as { queryFn: () => Promise<unknown> };
+    await expect(published.queryFn()).rejects.toThrow('boom');
+  });
+
+  it('routes an offline refresh through the list query so React Query holds it paused', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    getQueryDataMock.mockReturnValue(existing);
+    onlineManagerMock.isOnline.mockReturnValueOnce(false);
+    refetchQueriesMock.mockReturnValueOnce(new Promise(() => undefined));
+
+    await expect(
+      reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal')
+    ).resolves.toBeUndefined();
+
+    expect(listForUserQueryMock).not.toHaveBeenCalled();
+    expect(refetchQueriesMock).toHaveBeenCalledWith({ queryKey: LIST_KEY, exact: true });
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('ignores a superseded attempt when refreshes overlap', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    const older = Promise.withResolvers<ReviewPage>();
+    const newer = Promise.withResolvers<ReviewPage>();
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock.mockImplementationOnce(() => older.promise);
+    listForUserQueryMock.mockImplementationOnce(() => newer.promise);
+    const updated: ReviewListCacheParam[] = [];
+    setQueryDataMock.mockImplementation(
+      (_key: unknown, updater: (cache: ReviewListCacheParam) => ReviewListCacheParam) => {
+        updated.push(updater(existing));
+      }
+    );
+
+    const queryClient = queryClientStub();
+    const first = reconcileReviewListFirstPage(queryClient, LIST_KEY, 'personal');
+    const second = reconcileReviewListFirstPage(queryClient, LIST_KEY, 'personal');
+    const freshNewer = { ...makePageWithIds(['a', 'b'], true), total: 2 };
+    const freshOlder = { ...makePageWithIds(['a', 'b'], true), total: 1 };
+    newer.resolve(freshNewer);
+    await second;
+    older.resolve(freshOlder);
+    await first;
+
+    expect(updated).toHaveLength(1);
+    expect(updated[0]?.pages[0]).toBe(freshNewer);
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite a newer cache write such as a page-one probe merge', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    const probeMerged = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    const fresh = asReviewPage(makePageWithIds(['a', 'b'], true));
+    getQueryDataMock.mockReturnValueOnce(existing).mockReturnValue(probeMerged);
+    listForUserQueryMock.mockResolvedValueOnce(fresh);
+
+    await reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal');
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+  });
+
+  it('publishes a network refusal even when a newer cache write landed during the fetch', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    const probeMerged = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    const refusal = new Error('UNAUTHORIZED');
+    const pending = Promise.withResolvers<ReviewPage>();
+    getQueryDataMock.mockReturnValueOnce(existing).mockReturnValue(probeMerged);
+    listForUserQueryMock.mockImplementationOnce(() => pending.promise);
+    // The page-one probe writes its merge into the same key while the
+    // refresh request is in flight, then the request fails with a refusal.
+    const reconcile = reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal');
+    pending.reject(refusal);
+    await reconcile;
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    const published = queryMock.mock.calls[0]?.[0] as { queryFn: () => Promise<unknown> };
+    await expect(published.queryFn()).rejects.toBe(refusal);
+    expect(setOptionsMock).toHaveBeenCalledWith(fakeQuery.options);
+  });
+
+  it('publishes a reported page refusal even when a newer cache write landed during the fetch', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    const probeMerged = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    const pending = Promise.withResolvers<ReviewPage>();
+    getQueryDataMock.mockReturnValueOnce(existing).mockReturnValue(probeMerged);
+    listForUserQueryMock.mockImplementationOnce(() => pending.promise);
+    const reconcile = reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal');
+    pending.resolve({ success: false, reviews: [], error: 'forbidden' });
+    await reconcile;
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    const published = queryMock.mock.calls[0]?.[0] as { queryFn: () => Promise<unknown> };
+    await expect(published.queryFn()).rejects.toThrow('forbidden');
   });
 });

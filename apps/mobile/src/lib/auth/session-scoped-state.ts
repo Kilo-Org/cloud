@@ -48,6 +48,7 @@ import { clearAllMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-
 import { clearMergeOperationKeys } from '@/lib/pr-review/merge/pr-merge-operation-key';
 import { clearPrLinkDraft } from '@/lib/pr-review/pr-link-draft';
 import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
+import { clearUgcTermsAcceptanceCache } from '@/lib/pr-review/ugc-terms-cache';
 import { clearViewedFiles } from '@/lib/pr-review/viewed-files';
 import { clearAllRouteSlots } from '@/lib/route-registry';
 import { clearAccountStagedShareNavigation } from '@/lib/share-navigation';
@@ -299,6 +300,10 @@ export async function clearSessionScopedState(): Promise<void> {
     // account-scoped members. Within one account, the organization component of
     // `conversationRetentionKey` separates organizations' reads of the same PR.
     clearConversationRetention,
+    // The accepted UGC Terms status is account-scoped; the next account must
+    // not inherit it, and fencing prevents an in-flight status read from
+    // repopulating it after the boundary.
+    clearUgcTermsAcceptanceCache,
     // Staged share deliveries are account-scoped: the boundary drops the payloads
     // and queued destinations stamped with a signed-in account, together with
     // their cache copies. A delivery staged before an account resolves stays in

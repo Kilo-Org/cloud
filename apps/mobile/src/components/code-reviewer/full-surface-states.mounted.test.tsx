@@ -293,7 +293,12 @@ vi.mock('@/lib/hooks/use-bitbucket', () => ({
 vi.mock('@/lib/hooks/use-code-reviewer-repo-sync', () => ({
   useReviewerRepositoriesResync: () => ({ resync: state.resync, resyncing: false }),
 }));
-vi.mock('@/lib/hooks/use-code-reviews', () => ({ useReviewList: () => state.reviews }));
+vi.mock('@/lib/hooks/use-code-reviews', () => ({
+  useReviewList: () => state.reviews,
+}));
+vi.mock('@/lib/hooks/use-review-list-first-page-refresh', () => ({
+  useReviewListFirstPageRefresh: () => vi.fn(),
+}));
 // The screen reads the role from this module directly. The real hook is a thin
 // react-query wrapper, so the mock answers from the same membership rows and the
 // real classifier, and `permissionOverride` stands in for a read that has not

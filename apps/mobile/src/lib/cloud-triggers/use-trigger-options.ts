@@ -12,7 +12,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
-import { type RepoOption } from '@/components/profiles/repo-bindings-model';
+import { mergeRepositoryOptions, type RepoOption } from '@/components/profiles/repo-bindings-model';
 import { type EnvironmentSummaryRow } from '@/lib/cloud-environments/environment-selection';
 import { useTRPC } from '@/lib/trpc';
 
@@ -29,12 +29,7 @@ export function useTriggerRepositories(organizationId: string | undefined, enabl
     enabled,
   });
   const repositories = useMemo<RepoOption[]>(
-    () =>
-      (query.data?.repositories ?? []).map(repository => ({
-        platform: 'github' as const,
-        fullName: repository.fullName,
-        private: repository.private,
-      })),
+    () => mergeRepositoryOptions(query.data?.repositories ?? [], []),
     [query.data]
   );
   return {

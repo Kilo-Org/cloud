@@ -30,6 +30,8 @@ export async function GET(
 
   const creditCategoriesWithCounts: GuiCreditCategoryStatistics[] = creditCategoryStats.map(
     stats => {
+      // Shared sentinel for paid credits (credit_transactions.credit_category IS NULL), which
+      // have no promo category config.
       const credit_category = stats.credit_category ?? '<null:paid>';
       const config = promoCreditCategoriesByKey.get(credit_category);
 

@@ -2,6 +2,7 @@
 
 import { selectionHaptic } from '@/lib/haptics';
 import { ChevronDown, ChevronUp, Eye, EyeOff, File, Link2 } from '@/components/ui/icons';
+import { useMemo, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -17,6 +18,12 @@ import { isolateLtrBidiText } from '@/lib/bidi';
 import { openExternalUrl } from '@/lib/external-link';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
+import {
+  applyViewedFilesToggle,
+  isViewedFileSnapshot,
+  subscribeViewedFiles,
+} from '@/lib/pr-review/diff/viewed-files-store';
+import { viewedFilesKey, type ViewedFilesRef } from '@/lib/pr-review/viewed-files';
 import { cn } from '@/lib/utils';
 
 function ExpandChevron({ hasDiff, expanded }: { hasDiff: boolean; expanded: boolean }) {
@@ -82,8 +89,58 @@ export function TruncationBannerRow({ text }: { text: string }) {
   );
 }
 
-/** A file's mark-viewed state and its toggle; `null` renders no toggle. */
-export type FileViewedToggle = { viewed: boolean; handleToggle: () => void } | null;
+/**
+ * A PR's viewed-files scope and post-toggle hook for one row; `null` renders no
+ * toggle (a session diff) and creates no viewed-files subscription.
+ */
+export type FileViewedToggle = {
+  ref: ViewedFilesRef;
+  headSha: string;
+  onToggleViewed?: (currentlyViewed: boolean) => void;
+} | null;
+
+/**
+ * Per-row viewed toggle. Only this component subscribes to the viewed-files
+ * store for its path, so a toggle re-renders the affected row's toggle and not
+ * the whole diff list. The subscription is keyed by the PR identity and head
+ * SHA, so FlashList cell recycling (a changed path) updates the snapshot
+ * synchronously without unsubscribing.
+ */
+export function ScopedMarkViewedToggle({
+  viewRef,
+  headSha,
+  path,
+  onToggleViewed,
+}: {
+  viewRef: ViewedFilesRef;
+  headSha: string;
+  path: string;
+  onToggleViewed?: (currentlyViewed: boolean) => void;
+}) {
+  const identity = viewedFilesKey(viewRef);
+  const subscribe = useMemo(
+    () => (listener: () => void) => subscribeViewedFiles(viewRef, headSha, listener),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- identity keys the subscription; the ref object may be fresh each render
+    [identity, headSha]
+  );
+  const getSnapshot = useMemo(
+    () => () => isViewedFileSnapshot(viewRef, headSha, path),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- identity + path key the snapshot; viewRef may be fresh each render for the same PR
+    [identity, headSha, path]
+  );
+  const viewed = useSyncExternalStore(subscribe, getSnapshot);
+  return (
+    <MarkViewedToggle
+      path={path}
+      viewed={viewed}
+      onToggle={() => {
+        const currentlyViewed = isViewedFileSnapshot(viewRef, headSha, path);
+        void applyViewedFilesToggle(viewRef, headSha, path);
+        onToggleViewed?.(currentlyViewed);
+      }}
+    />
+  );
+}
 
 export function FileHeaderRow({
   file,
@@ -100,6 +157,7 @@ export function FileHeaderRow({
 }) {
   const colors = useThemeColors();
   const { t } = useTranslation();
+  const handleToggleViewed = viewedToggle?.onToggleViewed;
   const StatusIcon = fileStatusIcon(file.status);
   const isRename = Boolean(file.previousPath) && file.previousPath !== file.path;
   const pathLine = isRename ? `${file.previousPath} → ${file.path}` : file.path;
@@ -150,10 +208,11 @@ export function FileHeaderRow({
           </View>
         </Pressable>
         {viewedToggle ? (
-          <MarkViewedToggle
+          <ScopedMarkViewedToggle
+            viewRef={viewedToggle.ref}
+            headSha={viewedToggle.headSha}
             path={file.path}
-            viewed={viewedToggle.viewed}
-            onToggle={viewedToggle.handleToggle}
+            onToggleViewed={handleToggleViewed}
           />
         ) : null}
       </View>
@@ -177,6 +236,7 @@ export function PatchMissingRow({
 }) {
   const colors = useThemeColors();
   const { t } = useTranslation();
+  const handleToggleViewed = viewedToggle?.onToggleViewed;
   return (
     <View className="border-b-[0.5px] border-hair-soft bg-secondary px-4 py-3">
       {/* The row spans 7 dp of the padding around it and cancels it again, so
@@ -193,10 +253,11 @@ export function PatchMissingRow({
           </Text>
         </View>
         {viewedToggle ? (
-          <MarkViewedToggle
+          <ScopedMarkViewedToggle
+            viewRef={viewedToggle.ref}
+            headSha={viewedToggle.headSha}
             path={file.path}
-            viewed={viewedToggle.viewed}
-            onToggle={viewedToggle.handleToggle}
+            onToggleViewed={handleToggleViewed}
           />
         ) : null}
       </View>

@@ -5,7 +5,9 @@
   Union of the exclusions that expo-secure-store and the AppsFlyer SDK would
   otherwise each try to declare on <application>:
     - shared preferences are included wholesale,
-    - the SecureStore and native Home widget shared-preference files are excluded,
+    - the SecureStore, native Home widget, and system-search preference files
+      are excluded (the system-search file mirrors an AppSearch index that is
+      neither backed up nor transferred),
     - the AppsFlyer capture files (appsflyer-data, appsflyer-purchase-data,
       afpurchases.db) are excluded.
 -->
@@ -15,6 +17,8 @@
   <exclude domain="sharedpref" path="SecureStore.xml.bak"/>
   <exclude domain="sharedpref" path="home-widget-refresh.xml"/>
   <exclude domain="sharedpref" path="home-widget-refresh.xml.bak"/>
+  <exclude domain="sharedpref" path="kilo-system-search.xml"/>
+  <exclude domain="sharedpref" path="kilo-system-search.xml.bak"/>
   <exclude domain="sharedpref" path="appsflyer-data.xml"/>
   <exclude domain="sharedpref" path="appsflyer-data.xml.bak"/>
   <exclude domain="sharedpref" path="appsflyer-purchase-data.xml"/>

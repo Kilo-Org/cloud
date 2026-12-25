@@ -1,6 +1,8 @@
 import {
   BenchmarkCatalogVariantsSchema,
+  getBenchmarkEffortVariants,
   getReasoningVariantKeys,
+  resolveConcreteCatalogModel,
   type BenchmarkConfig,
   type CandidatePricing,
 } from '@kilocode/auto-routing-contracts';
@@ -169,16 +171,6 @@ export function benchmarkPairUnavailability(
     : null;
 }
 
-function resolveCatalogModel(
-  modelId: string,
-  modelsById: ReadonlyMap<string, CatalogModel>
-): CatalogModel | undefined {
-  const model = modelsById.get(modelId);
-  return model?.id.startsWith('~') && model.alias_target
-    ? (modelsById.get(model.alias_target) ?? model)
-    : model;
-}
-
 /** Expand only current catalog-supported reasoning controls, never saved effort aliases. */
 export function platformRegistryEntries(
   config: Pick<BenchmarkConfig, 'deciderModels'>,
@@ -188,13 +180,9 @@ export function platformRegistryEntries(
   const entries: RunModelEntry[] = [];
   const seen = new Set<string>();
   for (const selected of config.deciderModels) {
-    const selectedModel = modelsById.get(selected.id);
-    const model = selectedModel?.id.startsWith('~')
-      ? modelsById.get(selectedModel.alias_target ?? '')
-      : selectedModel;
-    if (!model || model.id.startsWith('~') || !catalogModelIsBenchmarkEligible(model)) continue;
-    const variants = getReasoningVariantKeys(model.opencode?.variants);
-    for (const variant of variants.length > 0 ? variants : [null]) {
+    const model = resolveConcreteCatalogModel(selected.id, modelsById);
+    if (!model || !catalogModelIsBenchmarkEligible(model)) continue;
+    for (const variant of getBenchmarkEffortVariants(model)) {
       const key = exactPairKey(model.id, variant);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -209,10 +197,10 @@ export function catalogModelVariants(
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
   modelId: string
 ): { model: string; variants: (string | null)[] } | null {
-  const model = resolveCatalogModel(modelId, new Map(catalog.data.map(m => [m.id, m])));
+  const modelsById = new Map(catalog.data.map(m => [m.id, m]));
+  const model = resolveConcreteCatalogModel(modelId, modelsById);
   if (!model) return null;
-  const variants = getReasoningVariantKeys(model.opencode?.variants);
-  return { model: model.id, variants: variants.length > 0 ? variants : [null] };
+  return { model: model.id, variants: getBenchmarkEffortVariants(model) };
 }
 
 export function catalogCandidatePrices(

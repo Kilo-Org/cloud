@@ -6,6 +6,7 @@ import {
   type WorkloadIdentity,
 } from './control-plane/workload-identity.js';
 import { gitCredentialRecordPath } from './control/git-credentials.js';
+import { MAX_SIGNED_COMMIT_GRAPHQL_BYTES } from './github-signed-commit-limits.js';
 import { git, type ExecResult, type GitOptions } from './utils.js';
 
 /**
@@ -37,7 +38,7 @@ const GITHUB_NETWORK_TIMEOUT_MS = 60_000;
 export const MAX_SIGNED_COMMIT_FILES = 1_000;
 export const MAX_SIGNED_COMMIT_FILE_BYTES = 4 * 1024 * 1024;
 export const MAX_SIGNED_COMMIT_TOTAL_BYTES = 4 * 1024 * 1024;
-export const MAX_SIGNED_COMMIT_GRAPHQL_BYTES = 6 * 1024 * 1024;
+export { MAX_SIGNED_COMMIT_GRAPHQL_BYTES };
 const MAX_SIGNED_COMMIT_MESSAGE_BYTES = 64 * 1024;
 const MAX_DIFF_BYTES = 8 * 1024 * 1024;
 const MAX_ERROR_DETAIL_CHARS = 300;

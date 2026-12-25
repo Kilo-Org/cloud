@@ -38,12 +38,12 @@ export function OrganizationAdminCreditNullify({ organizationId }: { organizatio
     if (!canManageCredits) return;
 
     try {
-      await nullifyCreditsMutation.mutateAsync({
+      const result = await nullifyCreditsMutation.mutateAsync({
         organizationId,
         description: description.trim() || undefined,
       });
 
-      toast.success(`Successfully nullified $${currentBalanceUsd.toFixed(2)} credits`);
+      toast.success(`Successfully nullified $${result.amount_usd_nullified.toFixed(2)} credits`);
       setDescription('');
       setIsOpen(false);
     } catch (error) {
@@ -90,8 +90,9 @@ export function OrganizationAdminCreditNullify({ organizationId }: { organizatio
                 <DialogTitle>Confirm Credit Nullification</DialogTitle>
                 <DialogDescription>
                   Are you sure you want to nullify all credits for this organization? This will
-                  remove <span className="font-medium">${currentBalanceUsd.toFixed(2)}</span> from
-                  their balance. This action cannot be undone.
+                  remove all remaining credits from their balance (last loaded balance:{' '}
+                  <span className="font-medium">${currentBalanceUsd.toFixed(2)}</span>). This action
+                  cannot be undone.
                 </DialogDescription>
               </DialogHeader>
 

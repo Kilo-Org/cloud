@@ -3,7 +3,11 @@ import { createStore, Provider as JotaiProvider } from 'jotai';
 import { type KiloSessionId, type SessionManager } from '@kilocode/cloud-agent-sdk';
 import { useLocalSearchParams } from 'expo-router';
 import { parseParam } from '@/lib/route-params';
-import { createMobileAgentSessionManager } from '@/components/agents/mobile-session-manager';
+import {
+  createMobileAgentSessionManager,
+  type InitialCatalogSession,
+  type MobileAgentSessionManager,
+} from '@/components/agents/mobile-session-manager';
 import {
   registerLiveSessionManager,
   unregisterLiveSessionManager,
@@ -28,6 +32,8 @@ type AgentSessionProviderProps = {
   restoredUserId?: string;
   /** Set when the route opens a session just cloned onto a remote CLI. */
   clonedSessionId?: KiloSessionId;
+  /** Route-level metadata already fetched for this session, if fresh. */
+  initialCatalogSession?: InitialCatalogSession;
 };
 
 export function AgentSessionProvider({
@@ -35,10 +41,15 @@ export function AgentSessionProvider({
   organizationId,
   restoredUserId,
   clonedSessionId,
+  initialCatalogSession,
 }: Readonly<AgentSessionProviderProps>) {
   const userWebConnection = useUserWebConnection();
   const storeRef = useRef(createStore());
-  const managerRef = useRef<SessionManager | null>(null);
+  const managerRef = useRef<MobileAgentSessionManager | null>(null);
+  // Route metadata that has already been handed to the manager. Compared by
+  // value because the route recomputes the object on every render, so only a
+  // genuinely new observation is seeded into the mounted manager.
+  const seededCatalogSession = useRef<InitialCatalogSession | undefined>(undefined);
   // Capture the owner before the manager is created so its resolved-delivery
   // failure memory is scoped to this account. The route keys the provider on
   // the owner, so a new account gets a new manager; the scope falls back to the
@@ -46,13 +57,27 @@ export function AgentSessionProvider({
   // manager skip the memory if neither is known.
   const owner = useRef(getAuthenticatedOwner()).current;
   const scopeUserId = owner.userId ?? restoredUserId ?? '';
-  managerRef.current ??= createMobileAgentSessionManager({
-    store: storeRef.current,
-    userWebConnection,
-    organizationId,
-    userId: scopeUserId,
-    clonedSessionId,
-  });
+  const previousSeed = seededCatalogSession.current;
+  if (managerRef.current === null) {
+    managerRef.current = createMobileAgentSessionManager({
+      store: storeRef.current,
+      userWebConnection,
+      organizationId,
+      userId: scopeUserId,
+      clonedSessionId,
+      initialCatalogSession,
+    });
+    seededCatalogSession.current = initialCatalogSession;
+  } else if (
+    initialCatalogSession !== undefined &&
+    (previousSeed === undefined ||
+      previousSeed.sessionId !== initialCatalogSession.sessionId ||
+      previousSeed.row !== initialCatalogSession.row ||
+      previousSeed.updatedAt !== initialCatalogSession.updatedAt)
+  ) {
+    managerRef.current.seedCatalogSession(initialCatalogSession);
+    seededCatalogSession.current = initialCatalogSession;
+  }
 
   // The provider only mounts on the agent-chat route, so the route's session id
   // is the session this manager owns. Publishing it lets the front-approval

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useState, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
 import {
@@ -94,6 +94,45 @@ export async function restackStackTargets(
   return { results, stopped: null };
 }
 
+export type PendingStore = {
+  getSnapshot: () => boolean;
+  subscribe: (listener: () => void) => () => void;
+  set: (pending: boolean) => void;
+};
+
+export function createPendingStore(): PendingStore {
+  let pending = false;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => pending,
+    subscribe: listener => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set: next => {
+      if (pending === next) return;
+      pending = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+export async function runExclusive<T>(
+  pendingStore: PendingStore,
+  onBusy: () => T,
+  operation: () => Promise<T>
+): Promise<T> {
+  if (pendingStore.getSnapshot()) return onBusy();
+  pendingStore.set(true);
+  try {
+    return await operation();
+  } finally {
+    pendingStore.set(false);
+  }
+}
+
 export function useWorktreeBranchOperations({
   organizationId,
   currentCloudAgentSessionId,
@@ -105,8 +144,12 @@ export function useWorktreeBranchOperations({
 }) {
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
-  const [isPending, setIsPending] = useState(false);
-  const pendingRef = useRef(false);
+  const [pendingStore] = useState(createPendingStore);
+  const isPending = useSyncExternalStore(
+    pendingStore.subscribe,
+    pendingStore.getSnapshot,
+    pendingStore.getSnapshot
+  );
   const [lastResult, setLastResult] = useState<WorktreeBranchOperationResult | null>(null);
 
   const run = useCallback(
@@ -148,52 +191,35 @@ export function useWorktreeBranchOperations({
     [onCompleted, organizationId, queryClient, trpcClient]
   );
 
-  const runOne = useCallback(
-    async (target: WorktreeBranchOperationTargetInput): Promise<WorktreeBranchOperationResult> => {
-      if (pendingRef.current) {
-        return refused('turn_running', 'Another branch operation is already running.');
-      }
-      pendingRef.current = true;
-      setIsPending(true);
-      try {
-        return await run(target);
-      } finally {
-        pendingRef.current = false;
-        setIsPending(false);
-      }
-    },
-    [run]
-  );
-
   const restack = useCallback(
-    (target: WorktreeBranchOperationTargetInput) => runOne(target),
-    [runOne]
+    (target: WorktreeBranchOperationTargetInput) =>
+      runExclusive(
+        pendingStore,
+        () => refused('turn_running', 'Another branch operation is already running.'),
+        () => run(target)
+      ),
+    [pendingStore, run]
   );
 
   const restackStack = useCallback(
-    async (targets: readonly WorktreeBranchOperationTarget[]): Promise<RestackStackResult> => {
-      if (pendingRef.current) {
-        const target = orderRestackTargets(targets)[0];
-        return {
-          results: [],
-          stopped: target
-            ? {
-                target,
-                result: refused('turn_running', 'Another branch operation is already running.'),
-              }
-            : null,
-        };
-      }
-      pendingRef.current = true;
-      setIsPending(true);
-      try {
-        return await restackStackTargets(targets, target => run(target));
-      } finally {
-        pendingRef.current = false;
-        setIsPending(false);
-      }
-    },
-    [run]
+    (targets: readonly WorktreeBranchOperationTarget[]) =>
+      runExclusive(
+        pendingStore,
+        () => {
+          const target = orderRestackTargets(targets)[0];
+          return {
+            results: [],
+            stopped: target
+              ? {
+                  target,
+                  result: refused('turn_running', 'Another branch operation is already running.'),
+                }
+              : null,
+          };
+        },
+        () => restackStackTargets(targets, target => run(target))
+      ),
+    [pendingStore, run]
   );
 
   return {

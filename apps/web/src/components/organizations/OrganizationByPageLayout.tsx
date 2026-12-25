@@ -4,21 +4,13 @@ import {
   getAuthorizedOrgContextOrSupport,
   type AuthorizedOrgData,
 } from '@/lib/organizations/organization-auth';
-import { AdminStepUpGate } from '@/lib/admin/require-admin-page';
-
-import { AdminAccessDenied } from '@/app/admin/components/AdminAccessDenied';
-import { adminNetworkRefusalFor } from '@kilocode/web-shared/lib/admin/admin-network';
-import { signInUrlWithCallbackPath } from '@kilocode/web-shared/lib/user/server';
 import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { Organization } from '@kilocode/db/schema';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
 import * as Sentry from '@sentry/nextjs';
-import { redirect } from 'next/navigation';
 import type { JSX } from 'react';
-import { getLiveOrganizationName } from '@/lib/organizations/organization-name';
-import { supportAccessNeededContent } from '@/lib/organizations/support-access-needed-content';
 import {
   ORGANIZATION_TRIAL_STATUS_SSR_TIMEOUT_MS,
   organizationTrialStatusQueryKey,
@@ -26,7 +18,7 @@ import {
 } from '@/lib/organizations/organization-trial-status';
 import { OrganizationTrialWrapper } from './OrganizationTrialWrapper';
 import { SupportAccessBanner } from './SupportAccessBanner';
-import { SupportAccessNeeded } from './SupportAccessNeeded';
+import { renderOrgAuthFailure } from './render-org-auth-failure';
 
 function isExpectedTrialStatusPrefetchError(error: unknown): boolean {
   return (
@@ -73,41 +65,11 @@ export async function OrganizationByPageLayout({
         resolvedAuth: auth,
       });
   if (!result.success) {
-    if (result.nextResponse.status === 401) {
-      redirect(await signInUrlWithCallbackPath());
-    }
-    // A staff grant that needs a fresh proof renders the ceremony, not a redirect.
-    if (result.stepUp) {
-      return <AdminStepUpGate requirement={result.stepUp} />;
-    }
-    // Staff off the admin network get the admin refusal, not a generic redirect.
-    if (result.adminNetworkDenial) {
-      return (
-        <AdminAccessDenied message={adminNetworkRefusalFor(result.adminNetworkDenial).message} />
-      );
-    }
-    const denial = result.denial;
-    if (
-      denial !== undefined &&
-      denial.isPlatformAdmin &&
-      (denial.status === 403 || denial.status === 503)
-    ) {
-      const organizationName = await getLiveOrganizationName(organizationId);
-      const content = supportAccessNeededContent({
-        organizationId,
-        organizationName,
-        reason: denial.reason,
-        dashboardIsCurrent: supportRead === '/organizations/[id]',
-      });
-      return (
-        <SupportAccessNeeded
-          organizationId={organizationId}
-          organizationName={organizationName}
-          content={content}
-        />
-      );
-    }
-    redirect('/profile');
+    return renderOrgAuthFailure({
+      organizationId,
+      result,
+      dashboardIsCurrent: supportRead === '/organizations/[id]',
+    });
   }
   const { user, organization, access } = result.data;
   const isSupport = access.kind === 'support';

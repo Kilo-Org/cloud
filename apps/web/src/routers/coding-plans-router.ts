@@ -53,6 +53,7 @@ import {
   CODING_PLAN_INSIGHTS_RANGE_DAYS,
   CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX,
   CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN,
+  CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES,
   type InsightsRangeDays,
 } from '@/lib/coding-plans/admin-contract';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
@@ -85,12 +86,7 @@ const BillingHistoryInputSchema = z.object({
   cursor: z.string().optional(),
 });
 const ADMIN_SUBSCRIPTION_PAGE_SIZE = 20;
-const AdminSubscriptionDisplayStatusSchema = z.enum([
-  'active',
-  'pending_cancellation',
-  'past_due',
-  'canceled',
-]);
+const AdminSubscriptionDisplayStatusSchema = z.enum(CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES);
 const AdminListSubscriptionsInputSchema = z.object({
   page: z.number().int().min(1).max(10_000).default(1),
   search: z

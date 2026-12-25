@@ -822,7 +822,9 @@ describe('Cloud Agent report consumer', () => {
 
       await vi.advanceTimersByTimeAsync(GLANCEABLE_REFRESH_TIMEOUT_MS);
       expect(warn).toHaveBeenCalledExactlyOnceWith('Cloud Agent glanceable refresh failed', {
+        stage: 'notification_refresh',
         cloudAgentSessionId,
+        errorName: 'Error',
       });
       await consuming;
       expect(message.ack).toHaveBeenCalledOnce();
@@ -900,13 +902,34 @@ describe('Cloud Agent report consumer', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(refresh).toHaveBeenCalledTimes(3);
       expect(warn.mock.calls).toEqual([
-        ['Cloud Agent glanceable refresh failed', { cloudAgentSessionId: firstSessionId }],
+        [
+          'Cloud Agent glanceable refresh failed',
+          {
+            stage: 'notification_refresh',
+            cloudAgentSessionId: firstSessionId,
+            errorName: 'Error',
+          },
+        ],
       ]);
 
       await vi.advanceTimersByTimeAsync(GLANCEABLE_REFRESH_TIMEOUT_MS);
       expect(warn.mock.calls).toEqual([
-        ['Cloud Agent glanceable refresh failed', { cloudAgentSessionId: firstSessionId }],
-        ['Cloud Agent glanceable refresh failed', { cloudAgentSessionId: secondSessionId }],
+        [
+          'Cloud Agent glanceable refresh failed',
+          {
+            stage: 'notification_refresh',
+            cloudAgentSessionId: firstSessionId,
+            errorName: 'Error',
+          },
+        ],
+        [
+          'Cloud Agent glanceable refresh failed',
+          {
+            stage: 'notification_refresh',
+            cloudAgentSessionId: secondSessionId,
+            errorName: 'Error',
+          },
+        ],
       ]);
       await consuming;
       for (const message of messages) {
@@ -952,7 +975,9 @@ describe('Cloud Agent report consumer', () => {
       expect(warn).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(warn).toHaveBeenCalledExactlyOnceWith('Cloud Agent glanceable refresh failed', {
+        stage: 'notification_refresh',
         cloudAgentSessionId,
+        errorName: 'Error',
       });
       await consuming;
       expect(message.ack).toHaveBeenCalledOnce();
@@ -984,7 +1009,9 @@ describe('Cloud Agent report consumer', () => {
       await vi.advanceTimersByTimeAsync(GLANCEABLE_REFRESH_TIMEOUT_MS);
       expect(refresh).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledExactlyOnceWith('Cloud Agent glanceable refresh failed', {
+        stage: 'session_lookup',
         cloudAgentSessionId,
+        errorName: 'Error',
       });
       await consuming;
       expect(message.ack).toHaveBeenCalledOnce();
@@ -993,6 +1020,65 @@ describe('Cloud Agent report consumer', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('attributes wrapped PostgreSQL SQLSTATE on per-user refresh failure without logging secrets', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const cloudAgentSessionId = report.session.cloudAgentSessionId;
+    const kiloSessionId = 'ses_11111111111111111111111111';
+    const saveReport = vi.fn(async () => ({ outcome: 'applied' as const, kiloSessionId }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    stubSessionLookup(async () => [{ userId: 'user-a', cliSessionId: kiloSessionId }]);
+    const refresh = vi.fn(() => Promise.reject(new DrizzleQueryError(new DatabaseError('23505'))));
+    const message = makeMessage(report);
+    const envWithNotifications = {
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    await consumeCloudAgentReportBatch(
+      { messages: [message] } as unknown as MessageBatch<unknown>,
+      envWithNotifications
+    );
+
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Cloud Agent glanceable refresh failed', {
+      stage: 'notification_refresh',
+      cloudAgentSessionId,
+      errorName: 'DrizzleQueryError',
+      sqlState: '23505',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(message.retry).not.toHaveBeenCalled();
+  });
+
+  it('attributes wrapped PostgreSQL SQLSTATE on glanceable lookup failure without logging secrets', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const cloudAgentSessionId = report.session.cloudAgentSessionId;
+    const kiloSessionId = 'ses_11111111111111111111111111';
+    const saveReport = vi.fn(async () => ({ outcome: 'applied' as const, kiloSessionId }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    stubSessionLookup(() => Promise.reject(new DrizzleQueryError(new DatabaseError('42P01'))));
+    const refresh = vi.fn(async () => undefined);
+    const message = makeMessage(report);
+    const envWithNotifications = {
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    await consumeCloudAgentReportBatch(
+      { messages: [message] } as unknown as MessageBatch<unknown>,
+      envWithNotifications
+    );
+
+    expect(refresh).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Cloud Agent glanceable refresh failed', {
+      stage: 'session_lookup',
+      cloudAgentSessionId,
+      errorName: 'DrizzleQueryError',
+      sqlState: '42P01',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(message.retry).not.toHaveBeenCalled();
   });
 
   it('clears refresh timers immediately after fast completions', async () => {

@@ -150,7 +150,7 @@ export function BriefingCard({
             // nothing at all; the outline treatment gives it an edge.
             'shrink-0 rounded-full border border-border bg-card'
           )}
-          disabled={dismissals.save.isPending}
+          disabled={!dismissals.isSuccess || dismissals.save.isPending}
           onPress={() => {
             dismissals.dismiss(report);
           }}

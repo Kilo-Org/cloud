@@ -1,3 +1,5 @@
+import { BitbucketWorkspaceSlugSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+
 export type BitbucketCloneUrlResult =
   | {
       success: true;
@@ -25,7 +27,7 @@ function normalizePathSegment(value: string): string | null {
     return null;
   }
 
-  if (!/^[A-Za-z0-9_.-]+$/.test(decoded) || decoded === '.' || decoded === '..') {
+  if (!BitbucketWorkspaceSlugSchema.safeParse(decoded).success) {
     return null;
   }
   return decoded;

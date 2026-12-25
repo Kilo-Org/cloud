@@ -7295,40 +7295,6 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
-        },
-        "IDX_cli_sessions_v2_user_org_cloud_agent_repo_usage": {
-          "name": "IDX_cli_sessions_v2_user_org_cloud_agent_repo_usage",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "git_url",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cli_sessions_v2\".\"parent_session_id\" IS NULL AND \"cli_sessions_v2\".\"cloud_agent_session_id\" IS NOT NULL AND \"cli_sessions_v2\".\"git_url\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -14708,6 +14674,27 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_container_usage_segment_interval_received": {
+          "name": "IDX_container_usage_segment_interval_received",
+          "columns": [
+            {
+              "expression": "interval_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "received_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }

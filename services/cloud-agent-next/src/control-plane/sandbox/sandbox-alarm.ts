@@ -74,12 +74,41 @@ import {
   type TeardownOwners,
 } from './workspace-teardown.js';
 import { providerDeadline } from './provider-lifecycle.js';
+import type { ProviderDeadline } from '../../sandbox-control/provider.js';
 import { reconcileLaunch, type LaunchOwners } from './launch.js';
 import { failPendingWorkspaceRestore } from './snapshot-start.js';
 import { isStalePastAlarm } from '@kilocode/worker-utils';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 
 type AlarmDatabase = ReturnType<typeof drizzle>;
+
+type PrefetchedProviderDeadline = {
+  allocationId: string;
+  providerRef: string;
+  outcome: { ok: true; deadline: ProviderDeadline | undefined } | { ok: false; error: unknown };
+};
+
+function obligationBackedOff(
+  backoff: SandboxAlarmBackoff,
+  obligation: SandboxAlarmObligation,
+  now = Date.now()
+): boolean {
+  const retryAt = backoff.get(obligation);
+  return retryAt !== undefined && now < retryAt;
+}
+
+function providerDeadlineStillCurrent(
+  prefetched: PrefetchedProviderDeadline,
+  state: AllocationState
+): boolean {
+  return (
+    prefetched.allocationId === state.allocationId &&
+    prefetched.providerRef === state.providerRef &&
+    state.kind !== 'stopped' &&
+    state.kind !== 'stopping' &&
+    state.providerRef !== null
+  );
+}
 
 /**
  * Retry instants for obligations that failed and have not succeeded since. Only the alarm reads or
@@ -109,7 +138,7 @@ export type SandboxAlarmOwners = TeardownOwners &
       ): Promise<void>;
     };
     credentials: {
-      /** Renews the route grants that are due; call it on the serial queue. */
+      /** Renews the route grants that are due; call it off the serial queue. */
       renewDue(state: AllocationState): Promise<void>;
       /** When the next route grant renewal or renewal retry is due, or null. */
       nextRenewalAt(routes: readonly RouteRecord[]): number | null;
@@ -147,22 +176,54 @@ export async function runSandboxAlarm(
     return;
   }
   try {
-    await runAlarmObligation(
-      platform,
-      backoff,
-      SANDBOX_ALARM_OBLIGATIONS.reconcileProviderLaunch,
-      () => reconcileLaunch(platform, storage, db, owners)
-    );
-    // Off the serial queue: the broker call must not hold it. The renewal writes on the queue.
-    await runAlarmObligation(
-      platform,
-      backoff,
-      SANDBOX_ALARM_OBLIGATIONS.workspaceScmGrant,
-      async () => owners.workspaceScm.renewDue(await owners.allocation.read())
-    );
-    await platform.enqueue(async () => {
+    const renewalAt = owners.credentials.nextRenewalAt(await listRoutes(db));
+    const renewalDue =
+      !obligationBackedOff(backoff, SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants) &&
+      renewalAt !== null &&
+      renewalAt <= Date.now();
+    const initial = await owners.allocation.read();
+    const canPrefetchDeadline =
+      !obligationBackedOff(backoff, SANDBOX_ALARM_OBLIGATIONS.providerDeadline) &&
+      initial.kind !== 'stopped' &&
+      initial.kind !== 'stopping' &&
+      initial.allocationId !== null &&
+      initial.providerRef !== null;
+    let prefetchPromise: Promise<PrefetchedProviderDeadline | undefined> =
+      Promise.resolve(undefined);
+    if (canPrefetchDeadline && initial.allocationId !== null && initial.providerRef !== null) {
+      const allocationId = initial.allocationId;
+      const providerRef = initial.providerRef;
+      prefetchPromise = providerDeadline(owners.provider.adapter(), initial).then(
+        deadline => ({
+          allocationId,
+          providerRef,
+          outcome: { ok: true as const, deadline },
+        }),
+        (error: unknown) => ({
+          allocationId,
+          providerRef,
+          outcome: { ok: false as const, error },
+        })
+      );
+    }
+    const statusFailure = { failed: false, error: undefined as unknown };
+    await Promise.all([
+      runAlarmObligation(platform, backoff, SANDBOX_ALARM_OBLIGATIONS.reconcileProviderLaunch, () =>
+        reconcileLaunch(platform, storage, db, owners)
+      ),
+      // Off the serial queue: the broker call must not hold it. The renewal writes on the queue.
+      runAlarmObligation(platform, backoff, SANDBOX_ALARM_OBLIGATIONS.workspaceScmGrant, async () =>
+        owners.workspaceScm.renewDue(await owners.allocation.read())
+      ),
+      owners.status.recheck().catch(error => {
+        statusFailure.failed = true;
+        statusFailure.error = error;
+      }),
+    ]);
+    const prefetchedDeadline = await prefetchPromise;
+    const deferredArm = renewalDue;
+    const maintenance = platform.enqueue(async () => {
       try {
-        await owners.status.recheck();
         await runAlarmObligation(
           platform,
           backoff,
@@ -203,7 +264,16 @@ export async function runSandboxAlarm(
           backoff,
           SANDBOX_ALARM_OBLIGATIONS.providerDeadline,
           async () => {
-            const deadline = await providerDeadline(owners.provider.adapter(), state);
+            let deadline: ProviderDeadline | undefined;
+            if (
+              prefetchedDeadline !== undefined &&
+              providerDeadlineStillCurrent(prefetchedDeadline, state)
+            ) {
+              if (!prefetchedDeadline.outcome.ok) throw prefetchedDeadline.outcome.error;
+              deadline = prefetchedDeadline.outcome.deadline;
+            } else {
+              deadline = await providerDeadline(owners.provider.adapter(), state);
+            }
             if (deadline !== undefined && Date.now() >= deadline.at) {
               await platform.dispatch({
                 type: 'provider-failed',
@@ -243,12 +313,6 @@ export async function runSandboxAlarm(
           backoff,
           SANDBOX_ALARM_OBLIGATIONS.expiredRoutes,
           async () => failExpiredRoutes(owners.routes.context(state))
-        );
-        await runAlarmObligation(
-          platform,
-          backoff,
-          SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants,
-          async () => owners.credentials.renewDue(state)
         );
         await runAlarmObligation(
           platform,
@@ -355,17 +419,58 @@ export async function runSandboxAlarm(
           async () => expireWorkspacePrepareGrant(platform, db)
         );
       } finally {
-        owners.teardown.postponeDueRetry();
-        await armSandboxAlarm(
-          platform,
-          storage,
-          db,
-          owners,
-          backoff,
-          await owners.allocation.read()
-        );
+        try {
+          owners.teardown.postponeDueRetry();
+        } finally {
+          if (!deferredArm) {
+            await armSandboxAlarm(
+              platform,
+              storage,
+              db,
+              owners,
+              backoff,
+              await owners.allocation.read(),
+              prefetchedDeadline
+            );
+          }
+        }
       }
     });
+    try {
+      await maintenance;
+    } finally {
+      if (deferredArm) {
+        try {
+          await runAlarmObligation(
+            platform,
+            backoff,
+            SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants,
+            async () => owners.credentials.renewDue(await owners.allocation.read())
+          );
+        } finally {
+          await platform.enqueue(async () => {
+            try {
+              // Renewal outcomes are committed; re-arm from the updated grants.
+            } finally {
+              try {
+                owners.teardown.postponeDueRetry();
+              } finally {
+                await armSandboxAlarm(
+                  platform,
+                  storage,
+                  db,
+                  owners,
+                  backoff,
+                  await owners.allocation.read(),
+                  prefetchedDeadline
+                );
+              }
+            }
+          });
+        }
+      }
+    }
+    if (statusFailure.failed) throw statusFailure.error;
   } finally {
     platform.waitUntil(
       sweepWorkspaceArtifactOrphans(platform, storage, owners).catch(error =>
@@ -532,13 +637,19 @@ async function alarmCandidates(
   storage: DurableObjectStorage,
   db: AlarmDatabase,
   owners: SandboxAlarmOwners,
-  state: AllocationState
+  state: AllocationState,
+  prefetchedDeadline?: PrefetchedProviderDeadline
 ): Promise<AlarmCandidate<SandboxAlarmObligation>[]> {
   // The one alarm is the earliest of the allocation timers and the route
   // preparation deadlines, so a hung wrapper's route cannot outlive its
   // preparation attempt.
   const allocationAt = allocationAlarmAt(platform, db, owners, state);
-  const deadline = await providerDeadline(owners.provider.adapter(), state);
+  const deadline =
+    prefetchedDeadline !== undefined && providerDeadlineStillCurrent(prefetchedDeadline, state)
+      ? prefetchedDeadline.outcome.ok
+        ? prefetchedDeadline.outcome.deadline
+        : undefined
+      : await providerDeadline(owners.provider.adapter(), state);
   const routeAt = await earliestRouteDeadlineAt(db);
   const renewalAt = owners.credentials.nextRenewalAt(await listRoutes(db));
   // Pending work must survive loss of the in-memory launch continuation.
@@ -709,10 +820,11 @@ async function maintenanceAlarmAt(
   owners: SandboxAlarmOwners,
   state: AllocationState,
   backoff: SandboxAlarmBackoff,
-  now = Date.now()
+  now = Date.now(),
+  prefetchedDeadline?: PrefetchedProviderDeadline
 ): Promise<number | null> {
   return nextAlarmAfterFailure(
-    await alarmCandidates(platform, storage, db, owners, state),
+    await alarmCandidates(platform, storage, db, owners, state, prefetchedDeadline),
     backoff,
     now
   );
@@ -725,7 +837,8 @@ export async function armSandboxAlarm(
   db: AlarmDatabase,
   owners: SandboxAlarmOwners,
   backoff: SandboxAlarmBackoff,
-  state: AllocationState
+  state: AllocationState,
+  prefetchedDeadline?: PrefetchedProviderDeadline
 ): Promise<void> {
   const now = Date.now();
   pruneExpiredBackoff(backoff, now);
@@ -736,7 +849,8 @@ export async function armSandboxAlarm(
     owners,
     state,
     backoff,
-    now
+    now,
+    prefetchedDeadline
   );
   const target = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
   // The runtime clamps a scheduled past instant to now. Clamp the computed

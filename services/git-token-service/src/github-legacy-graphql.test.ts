@@ -1,8 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
+import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { authorizeLegacyGitHubGraphql } from './github-legacy-graphql.js';
+import {
+  authorizeLegacyGitHubGraphql,
+  MAX_LEGACY_GRAPHQL_BODY_BYTES,
+} from './github-legacy-graphql.js';
 
 const repository = { owner: 'acme', repo: 'repo' };
 const encode = (body: unknown) => new TextEncoder().encode(JSON.stringify(body));
@@ -266,9 +270,13 @@ describe('legacy kgh2 repository-binding GraphQL filter', () => {
       allowed: false,
       reason: 'missing_graphql_body',
     });
+    expect(MAX_LEGACY_GRAPHQL_BODY_BYTES).toBe(MAX_GITHUB_LEGACY_GRAPHQL_BYTES);
     expect(
       authorizeLegacyGitHubGraphql(
-        { contentType: 'application/json', body: new Uint8Array(6 * 1024 * 1024 + 1) },
+        {
+          contentType: 'application/json',
+          body: new Uint8Array(MAX_GITHUB_LEGACY_GRAPHQL_BYTES + 1),
+        },
         repository
       )
     ).toEqual({ allowed: false, reason: 'invalid_upstream_request' });

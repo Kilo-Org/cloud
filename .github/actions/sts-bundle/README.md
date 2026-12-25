@@ -16,6 +16,7 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml` | `sync` | `ci-community-dashboard-cron` | `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY`, `COMMUNITY_CONTRIBUTIONS_CRON_SECRET` |
 | `Kilo-Org/bouncer/.github/workflows/infra-apply.yml` | `apply` | `ci-infra-bouncer-apply` | one per run: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY` or `BOUNCER_INFRA_SUPABASE_TOKEN` |
 | `Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml` | `notify` | `ci-infra-byok-apply` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
+| `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` | `drift` | `ci-infra-bouncer-drift` | one per step: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` |
 | `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` | `notify` | `ci-infra-bouncer-drift` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 
 These callers are outside this repository:
@@ -41,10 +42,13 @@ These callers are outside this repository:
   `ci-infra-byok-apply` pins `refs/heads/main`, the GitHub environment `production` and the
   `schedule` event only; it reads the webhook from `/shared` and grants no Cloudflare token.
 - `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` pins this action from `Kilo-Org/cloud` at a
-  `main` SHA in its `notify` job and requests `KWF_SLACK_ALERT_WEBHOOK_URL`. Its policy
-  `ci-infra-bouncer-drift` pins `refs/heads/main`, the GitHub environment `infra-drift` (no reviewer,
-  so scheduled runs never wait) and the `schedule` event only; it reads the webhook from `/shared`
-  and grants no Cloudflare token. The drift plan signs in to Google Cloud via WIF, not STS.
+  `main` SHA. Its `drift` job reads each of the three `BOUNCER_INFRA_*` keys in a step of its own,
+  so a missing key leaves only its root unchecked; its `notify` job requests
+  `KWF_SLACK_ALERT_WEBHOOK_URL`. The policy `ci-infra-bouncer-drift` pins `refs/heads/main`, the
+  GitHub environment `infra-drift` (no reviewer, so scheduled runs never wait) and the `schedule`
+  event only. The three keys live only in `/ci/ci-infra-bouncer-drift` and are separate from those
+  of `ci-infra-bouncer-apply`; the webhook comes from `/shared`. The drift job mints its read-only
+  Cloudflare token directly from STS and signs in to Google Cloud via WIF.
 
 Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/main`, the GitHub
 environment and events it runs on; values live in Infisical production under `/ci/<workload>`

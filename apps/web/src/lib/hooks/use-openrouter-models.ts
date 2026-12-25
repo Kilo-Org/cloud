@@ -128,9 +128,10 @@ export function useCloudAgentModelSelectorList({
   };
 }
 
-export function useOpenRouterModelsAndProviders() {
+export function useOpenRouterModelsAndProviders(enabled = true) {
   const query = useQuery({
     queryKey: ['openrouter-models-and-providers'],
+    enabled,
     queryFn: async (): Promise<NormalizedOpenRouterResponse> => {
       const response = await fetch('/api/openrouter/models-by-provider');
       if (!response.ok) {

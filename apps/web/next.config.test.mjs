@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import { buildAiGatewayRewrites } from './ai-gateway-rewrites.mjs';
+import { FOREIGN_RSC_REWRITE } from './foreign-rsc-rewrite.mjs';
+
 const stubs = {
   fs: [
     'data:text/javascript,',
@@ -28,33 +31,45 @@ const ENV_KEYS = [
   'NODE_ENV',
   'VERCEL',
   'VERCEL_ENV',
+  'VERCEL_TARGET_ENV',
   'ANALYZE',
   'APP_URL_OVERRIDE',
   'CI_SKIP_NEXT_TYPECHECK',
   'CI_SKIP_SENTRY',
   'SENTRY_AUTH_TOKEN',
   'CI_VERIFY_LFS_POINTER',
+  'AI_GATEWAY_URL',
+  'KILO_PORT_OFFSET',
 ];
 const configURL = pathToFileURL(join(import.meta.dirname, 'next.config.mjs')).href;
 
 let caseIndex = 0;
 
-async function loadConfig(env, lfs) {
+async function withIsolatedEnv(env, run) {
   const saved = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
-  const hadLfs = Object.hasOwn(globalThis, '__nextConfigLfs');
-  const savedLfs = globalThis.__nextConfigLfs;
   for (const key of ENV_KEYS) delete process.env[key];
   Object.assign(process.env, env);
-  if (lfs === undefined) delete globalThis.__nextConfigLfs;
-  else globalThis.__nextConfigLfs = lfs;
   try {
-    const { default: nextConfig } = await import(`${configURL}?case=${caseIndex++}`);
-    return nextConfig;
+    return await run();
   } finally {
     for (const key of ENV_KEYS) {
       if (saved[key] === undefined) delete process.env[key];
       else process.env[key] = saved[key];
     }
+  }
+}
+
+async function loadConfig(env, lfs) {
+  const hadLfs = Object.hasOwn(globalThis, '__nextConfigLfs');
+  const savedLfs = globalThis.__nextConfigLfs;
+  if (lfs === undefined) delete globalThis.__nextConfigLfs;
+  else globalThis.__nextConfigLfs = lfs;
+  try {
+    return await withIsolatedEnv(env, async () => {
+      const { default: nextConfig } = await import(`${configURL}?case=${caseIndex++}`);
+      return nextConfig;
+    });
+  } finally {
     if (hadLfs) globalThis.__nextConfigLfs = savedLfs;
     else delete globalThis.__nextConfigLfs;
   }
@@ -161,6 +176,38 @@ test('serves /.well-known/atproto-did as text/plain', async () => {
   assert.ok(rule, 'missing header rule for /.well-known/atproto-did');
   const contentType = rule.headers.find(header => header.key.toLowerCase() === 'content-type');
   assert.equal(contentType?.value, 'text/plain; charset=utf-8');
+});
+
+test('rewrites foreign RSC requests to /api/foreign-rsc after gateway rewrites', async () => {
+  const env = { NODE_ENV: 'production' };
+  const nextConfig = await loadConfig(env);
+  const { beforeFiles } = await withIsolatedEnv(env, () => nextConfig.rewrites());
+  const expectedGateway = buildAiGatewayRewrites(env);
+
+  assert.equal(beforeFiles.length, expectedGateway.length + 1);
+  assert.deepEqual(beforeFiles.slice(0, expectedGateway.length), expectedGateway);
+  assert.deepEqual(beforeFiles[expectedGateway.length], FOREIGN_RSC_REWRITE);
+});
+
+test('no static Cache-Control header rule can override /api/foreign-rsc no-store', async () => {
+  const rscHas = FOREIGN_RSC_REWRITE.has.find(
+    entry => entry.type === 'header' && entry.key.toLowerCase() === 'rsc'
+  );
+  assert.ok(rscHas, 'FOREIGN_RSC_REWRITE must match an rsc header');
+  const nextConfig = await loadConfig({ NODE_ENV: 'production' });
+  const rules = await nextConfig.headers();
+  for (const rule of rules) {
+    const cacheControl = rule.headers.find(header => header.key.toLowerCase() === 'cache-control');
+    if (!cacheControl || cacheControl.value.toLowerCase().includes('no-store')) continue;
+    const excludesRsc = (rule.missing ?? []).some(
+      entry =>
+        entry.type === 'header' && entry.key.toLowerCase() === 'rsc' && entry.value === rscHas.value
+    );
+    assert.ok(
+      excludesRsc,
+      `headers() rule for ${rule.source} sets Cache-Control without excluding RSC: ${rscHas.value}`
+    );
+  }
 });
 
 test('redirects /organizations/:id/usage to /organizations/:id/usage-details', async () => {

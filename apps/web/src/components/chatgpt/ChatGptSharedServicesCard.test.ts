@@ -197,6 +197,68 @@ describe('ChatGptSharedServicesCardView', () => {
     expect(html).toContain('load the shared services connection. Try again.');
     expect(html).toContain('Try again');
   });
+
+  it('reports the live connection when a declined attempt is returned late', async () => {
+    const html = await render({
+      status: connectedStatus(),
+      authErrorCode: 'access_denied',
+    });
+
+    expect(html).not.toContain('data-slot="alert"');
+    expect(html).toContain('Connected as shared@example.com');
+    expect(html).toContain('Disconnect');
+    expect(html).not.toContain('ChatGPT was not connected');
+  });
+
+  it('renders a returned authorization error as a destructive alert with the specific declined copy', async () => {
+    const html = await render({
+      status: { state: 'disconnected' },
+      authErrorCode: 'access_denied',
+    });
+
+    expect(html).toContain('data-slot="alert"');
+    expect(html).toContain('ChatGPT was not connected. Try again.');
+    expect(html.match(/>Try again</g)).toHaveLength(1);
+  });
+
+  it('names the expired linking session for a returned TURNSTILE_REQUIRED code', async () => {
+    const html = await render({
+      status: { state: 'disconnected' },
+      authErrorCode: 'TURNSTILE_REQUIRED',
+    });
+
+    expect(html).toContain('ChatGPT was not connected in time. Try again.');
+  });
+
+  it('keeps the stored reconnect and disconnect actions beside a returned authorization error', async () => {
+    const html = await render({
+      status: {
+        state: 'reconnect_required',
+        email: 'shared@example.com',
+        subject: 'subject-1',
+        connectedAt: CONNECTED_AT,
+      },
+      authErrorCode: 'access_denied',
+    });
+
+    expect(html).toContain('data-slot="alert"');
+    expect(html).toContain('ChatGPT was not connected. Try again.');
+    expect(html).toContain('Needs reconnect');
+    expect(html).toContain('Reconnect');
+    expect(html).toContain('Disconnect');
+  });
+
+  it('prioritizes a failed disconnect over a returned authorization error', async () => {
+    const html = await render({
+      status: connectedStatus(),
+      hasDisconnectError: true,
+      authErrorCode: 'access_denied',
+    });
+
+    expect(html).toContain('disconnect the shared services connection. Try again.');
+    expect(html).not.toContain('ChatGPT was not connected');
+    expect(html).not.toContain('data-slot="alert"');
+  });
 });
 
 describe('canManageSharedServices', () => {

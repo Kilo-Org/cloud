@@ -157,26 +157,15 @@ export function personalUsageQueryInputs(args: PersonalUsageQueryInputArgs) {
   const splitBy = args.groupBy === 'none' ? undefined : args.groupBy;
   const tableGroupBy = args.groupBy === 'none' ? [] : [args.groupBy];
   return {
-    summary: common,
+    dashboard: {
+      ...common,
+      includeUserBreakdown: false,
+      featureLimit: USAGE_BREAKDOWN_LIMITS.feature,
+      modelLimit: USAGE_BREAKDOWN_LIMITS.model,
+      projectLimit: USAGE_BREAKDOWN_LIMITS.project,
+      userLimit: USAGE_BREAKDOWN_LIMITS.user,
+    },
     timeseries: { ...common, metric: args.chartMetric, splitBy },
-    featureBreakdown: {
-      ...common,
-      dimension: 'feature' as const,
-      metric: 'cost' as const,
-      limit: USAGE_BREAKDOWN_LIMITS.feature,
-    },
-    modelBreakdown: {
-      ...common,
-      dimension: 'model' as const,
-      metric: 'cost' as const,
-      limit: USAGE_BREAKDOWN_LIMITS.model,
-    },
-    projectBreakdown: {
-      ...common,
-      dimension: 'project' as const,
-      metric: 'cost' as const,
-      limit: USAGE_BREAKDOWN_LIMITS.project,
-    },
     table: { ...common, groupBy: tableGroupBy, limit: USAGE_BREAKDOWN_LIMITS.table },
   };
 }

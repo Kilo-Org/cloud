@@ -151,6 +151,9 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('githubApps.generateUserSigningKey')).toBe(true);
       expect(isDenylistedPath('githubApps.removeUserSigningKey')).toBe(true);
       expect(isDenylistedPath('agentBriefing.estimateSummary')).toBe(false);
+      // The consolidated web dashboard fans out every shared widget; MCP uses the
+      // individual published usageAnalytics reads.
+      expect(isDenylistedPath('usageAnalytics.getDashboard')).toBe(true);
       expect(isDenylistedPath('agentBriefing.dismiss')).toBe(false);
       expect(isDenylistedPath('activeSessions.getToken')).toBe(true);
       expect(isDenylistedPath('appShell.mintHandoff')).toBe(true);

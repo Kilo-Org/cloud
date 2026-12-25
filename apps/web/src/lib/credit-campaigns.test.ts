@@ -8,8 +8,10 @@
  */
 
 import {
+  CREDIT_CAMPAIGN_LIMITS,
   CREDIT_CAMPAIGN_SLUG_FORMAT,
   createCampaignInputSchema,
+  createCreditCampaignFieldSchemas,
   credit_categoryForSlug,
   grantCreditCampaignBonus,
   isCampaignEligible,
@@ -65,6 +67,27 @@ describe('CREDIT_CAMPAIGN_SLUG_FORMAT', () => {
     expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('my.slug')).toBe(false);
     expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('my slug')).toBe(false);
     expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('my/slug')).toBe(false);
+  });
+
+  it('derives its bounds from CREDIT_CAMPAIGN_LIMITS', () => {
+    expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('a'.repeat(CREDIT_CAMPAIGN_LIMITS.slugMin - 1))).toBe(
+      false
+    );
+    expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('a'.repeat(CREDIT_CAMPAIGN_LIMITS.slugMin))).toBe(true);
+    expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('a'.repeat(CREDIT_CAMPAIGN_LIMITS.slugMax))).toBe(true);
+    expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('a'.repeat(CREDIT_CAMPAIGN_LIMITS.slugMax + 1))).toBe(
+      false
+    );
+
+    const result = createCreditCampaignFieldSchemas().slug.safeParse(
+      'a'.repeat(CREDIT_CAMPAIGN_LIMITS.slugMax + 1)
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toContain(
+        `${CREDIT_CAMPAIGN_LIMITS.slugMin}-${CREDIT_CAMPAIGN_LIMITS.slugMax}`
+      );
+    }
   });
 });
 

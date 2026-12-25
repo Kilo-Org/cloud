@@ -1073,6 +1073,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
     }
 
     const interactiveLegacyCredential = isInteractiveLegacyCredential(result);
+    const legacySsoProof =
+      result.ssoOrganizationId !== undefined
+        ? { amr: ['sso'] as const, ssoOrganizationId: result.ssoOrganizationId }
+        : { amr: undefined };
     if (interactiveLegacyCredential && result.organizationId !== undefined) {
       let admitted: boolean;
       try {
@@ -1080,7 +1084,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           interactiveOrganizationSsoDb(c.env.HYPERDRIVE.connectionString),
           {
             organizationId: result.organizationId,
-            amr: undefined,
+            ...legacySsoProof,
             tokenOrganizationId: result.organizationId,
           }
         );
@@ -1115,7 +1119,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
     }
     return withInteractiveSessionSso(
       {
-        amr: undefined,
+        ...legacySsoProof,
         ...(result.organizationId !== undefined && {
           tokenOrganizationId: result.organizationId,
           admittedOrganizationId: result.organizationId,

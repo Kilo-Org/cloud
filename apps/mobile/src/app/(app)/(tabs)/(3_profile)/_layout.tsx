@@ -48,11 +48,15 @@ const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
 ];
 
 export default function ProfileLayout() {
+  // The security lifecycle owns coalesced securityAgent refreshes, so they are
+  // not refreshed here. The user and organizations prefixes stay: the profile
+  // tree renders reads under them (auth providers, credits, profile links,
+  // passkeys, notification preferences and organization screens) that declare
+  // no foreground refresh of their own.
   useRouteForegroundRefresh([
     [['user']],
     [['organizations']],
     [['personalReviewAgent']],
-    [['securityAgent']],
     [['kiloPass']],
     [['agentProfiles']],
   ]);

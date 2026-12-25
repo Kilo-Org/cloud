@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
-import { captureMessage } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
   commitSignInCode,
@@ -20,6 +20,8 @@ import {
 } from '@/lib/auth/native-admission-gate';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { passkeyManagementRateLimitRefusal } from '@/lib/auth/passkey-management-rate-limit';
+import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import {
   admitPasskeyManagementCaller,
   discardPasskeyManagementAuthorization,
@@ -31,6 +33,39 @@ const AUTHORIZE_PATH = '/api/auth/passkey/management/authorize';
 const MAX_AUTHORIZE_BODY_BYTES = 64 * 1024;
 
 const operationSchema = z.enum(['enroll', 'rename', 'remove']);
+
+type CleanupOperation = 'discard_authorization' | 'release_sign_in_code';
+type CleanupReason =
+  | 'email_commit_lapsed'
+  | 'email_settlement_error'
+  | 'passkey_ticket_lost_race'
+  | 'passkey_redemption_error';
+
+/**
+ * Best-effort cleanup failures must stay observable without leaking the email,
+ * sign-in code, challenge id, or minted grant id that triggered them.
+ */
+function reportCleanupError(
+  operation: CleanupOperation,
+  reason: CleanupReason,
+  error: unknown,
+  secrets: readonly string[]
+) {
+  const { errorName, code } = safeDbErrorLog(error);
+  console.error(
+    JSON.stringify({
+      event: 'passkey_management_authorize.cleanup_failed',
+      route: AUTHORIZE_PATH,
+      operation,
+      reason,
+      errorName,
+      ...(code ? { code } : {}),
+    })
+  );
+  captureException(sanitizeErrorForTelemetry(error, secrets), {
+    tags: { route: AUTHORIZE_PATH, operation, reason },
+  });
+}
 
 /**
  * The primary proof behind one management grant. Both proofs are existing
@@ -179,6 +214,7 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
         binding,
         operation: data.operation,
       });
+      const mintedId = minted.id;
       const committed = await commitSignInCode(
         data.email,
         data.code,
@@ -188,7 +224,9 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
       if (!committed) {
         // The reservation lapsed before settlement: the code is spent, so the
         // grant minted from it must not survive.
-        await discardPasskeyManagementAuthorization(minted.id).catch(() => undefined);
+        await discardPasskeyManagementAuthorization(mintedId).catch(error =>
+          reportCleanupError('discard_authorization', 'email_commit_lapsed', error, [mintedId])
+        );
         return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
       }
 
@@ -205,10 +243,18 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
       // must not cost the user an attempt) and drop any grant minted for it, so
       // a failed settlement never leaves a usable authorization behind.
       await releaseSignInCode(data.email, data.code, data.challengeId, emailCodePurpose).catch(
-        () => undefined
+        error =>
+          reportCleanupError('release_sign_in_code', 'email_settlement_error', error, [
+            data.email,
+            data.code,
+            data.challengeId,
+          ])
       );
       if (minted) {
-        await discardPasskeyManagementAuthorization(minted.id).catch(() => undefined);
+        const mintedId = minted.id;
+        await discardPasskeyManagementAuthorization(mintedId).catch(error =>
+          reportCleanupError('discard_authorization', 'email_settlement_error', error, [mintedId])
+        );
       }
       throw error;
     }
@@ -221,13 +267,16 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
       binding,
       operation: data.operation,
     });
+    const mintedId = minted.id;
 
     // Redeem the ticket the account check above read. A concurrent request can
     // win the single redemption between the read and here; that request mints
     // its own grant, so this one is dropped.
     const redeemed = await consumeSignInTicket(data.ticket);
     if (!redeemed || redeemed.kilo_user_id !== user.id) {
-      await discardPasskeyManagementAuthorization(minted.id).catch(() => undefined);
+      await discardPasskeyManagementAuthorization(mintedId).catch(error =>
+        reportCleanupError('discard_authorization', 'passkey_ticket_lost_race', error, [mintedId])
+      );
       return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
     }
 
@@ -244,7 +293,10 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
     // the request unanswered, so the grant minted for it must not survive. The
     // email branch above keeps the same symmetry.
     if (minted) {
-      await discardPasskeyManagementAuthorization(minted.id).catch(() => undefined);
+      const mintedId = minted.id;
+      await discardPasskeyManagementAuthorization(mintedId).catch(error =>
+        reportCleanupError('discard_authorization', 'passkey_redemption_error', error, [mintedId])
+      );
     }
     throw error;
   }

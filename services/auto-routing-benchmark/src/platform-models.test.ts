@@ -264,6 +264,21 @@ describe('platform catalog expansion', () => {
       model: 'vendor/current',
       variants: [null],
     });
+    expect(catalogModelVariants(parsed, '~vendor/object')).toBeNull();
+    expect(catalogModelVariants(parsed, '~vendor/blank')).toBeNull();
+  });
+
+  it('returns null for dangling and alias-to-alias catalog entries', () => {
+    const parsed = BenchmarkModelCatalogSchema.parse({
+      data: [
+        { id: '~vendor/dangling', alias_target: 'vendor/missing' },
+        { id: '~vendor/latest', alias_target: 'vendor/current' },
+        { id: '~vendor/chain', alias_target: '~vendor/latest' },
+        { id: 'vendor/current' },
+      ],
+    });
+    expect(catalogModelVariants(parsed, '~vendor/dangling')).toBeNull();
+    expect(catalogModelVariants(parsed, '~vendor/chain')).toBeNull();
   });
 
   it('expands manual and auto models into all and only explicit reasoning configurations', () => {

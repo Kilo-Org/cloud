@@ -147,6 +147,7 @@ import {
 import {
   KILO_EXCHANGE_SAFE_CLAIM_NAMES,
   isKiloCredentialExchangeEligible,
+  readVerifiedControlTokenSsoOrganizationId,
   verifyKiloTokenForPolicy,
   type KiloCredentialExchangeEligibilityPolicy,
   type KiloResourceAudiencePolicy,
@@ -1086,6 +1087,7 @@ export type GetAuthResponse =
       /** Never set on a refusal: both are facts of a verified credential. */
       utsInteractiveSso?: undefined;
       signedOrganizationId?: undefined;
+      controlTokenSsoOrganizationId?: undefined;
       utsPersonalScopeOnly?: undefined;
       orgPendingInteractionsGrant?: undefined;
       userBearerSid?: undefined;
@@ -1160,6 +1162,11 @@ export type GetAuthResponse =
       utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
       /** The organization the credential itself signs, in canonical spelling. */
       signedOrganizationId?: string;
+      /**
+       * Verified WorkOS organization provenance on a non-exchangeable control token bound to
+       * `opts.expectedAudience`. Absent on legacy bearers, API keys, and device tokens.
+       */
+      controlTokenSsoOrganizationId?: string;
       /**
        * Set only for a delegated MCP call token (`kilo-api:mcp.call`) whose signed tenant is
        * personal (`org: null`): the grant consented to the caller's personal namespace only, so
@@ -2501,9 +2508,14 @@ async function resolveUserFromVerifiedBearerPolicy(
       });
     }
     if (!result.user) return result;
+    const controlTokenSsoOrganizationId =
+      opts.expectedAudience !== undefined
+        ? readVerifiedControlTokenSsoOrganizationId(claims, opts.expectedAudience)
+        : undefined;
     return {
       ...result,
       ...(signedOrganizationId === undefined ? {} : { signedOrganizationId }),
+      ...(controlTokenSsoOrganizationId === undefined ? {} : { controlTokenSsoOrganizationId }),
       verifiedBearer: verified,
     };
   });
@@ -2686,8 +2698,19 @@ async function resolveUserFromAuth(
           cloudAgentAuthority: scope,
         });
       }
-      if (signedOrganizationId === undefined || !result.user) return result;
-      return { ...result, signedOrganizationId };
+      if (!result.user) return result;
+      const controlTokenSsoOrganizationId =
+        opts.expectedAudience !== undefined && decodedPayload !== null
+          ? readVerifiedControlTokenSsoOrganizationId(decodedPayload, opts.expectedAudience)
+          : undefined;
+      if (signedOrganizationId === undefined && controlTokenSsoOrganizationId === undefined) {
+        return result;
+      }
+      return {
+        ...result,
+        ...(signedOrganizationId === undefined ? {} : { signedOrganizationId }),
+        ...(controlTokenSsoOrganizationId === undefined ? {} : { controlTokenSsoOrganizationId }),
+      };
     });
   }
 

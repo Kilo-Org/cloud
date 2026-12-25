@@ -1981,6 +1981,82 @@ export async function updateCodeReviewStatusIfNonTerminalForCompletion(
   return committedUsage ? { updated: true, committedUsage } : { updated: false };
 }
 
+/**
+ * Applies a probed worker status to both the review and one attempt in a single
+ * transaction, locking the parent row first. The review CAS requires a
+ * non-terminal review still holding the dispatch reservation; when it changes
+ * the claim, neither row is touched. Terminal attempts are never overwritten.
+ */
+export async function updateCodeReviewAttemptAndStatusIfNonTerminal(params: {
+  codeReviewId: string;
+  attemptId: string;
+  status: CodeReviewStatus;
+  updates: CodeReviewStatusUpdates;
+  dispatchReservationId: string;
+  captureOperation?: string;
+}): Promise<boolean> {
+  try {
+    return await db.transaction(async tx => {
+      await tx
+        .select({ id: cloud_agent_code_reviews.id })
+        .from(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.id, params.codeReviewId))
+        .for('update')
+        .limit(1);
+
+      const [parent] = await tx
+        .update(cloud_agent_code_reviews)
+        .set(buildCodeReviewStatusUpdateData(params.status, params.updates))
+        .where(
+          and(
+            eq(cloud_agent_code_reviews.id, params.codeReviewId),
+            inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES]),
+            eq(cloud_agent_code_reviews.dispatch_reservation_id, params.dispatchReservationId)
+          )
+        )
+        .returning({ id: cloud_agent_code_reviews.id });
+
+      if (!parent) return false;
+
+      await tx
+        .update(cloud_agent_code_review_attempts)
+        .set(
+          buildAttemptUpdateData({
+            status: params.status,
+            sessionId: params.updates.sessionId,
+            cliSessionId: params.updates.cliSessionId,
+            errorMessage: params.updates.errorMessage,
+            terminalReason: params.updates.terminalReason,
+            startedAt: params.updates.startedAt,
+            completedAt: params.updates.completedAt,
+          })
+        )
+        .where(
+          and(
+            eq(cloud_agent_code_review_attempts.id, params.attemptId),
+            eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId),
+            notInArray(cloud_agent_code_review_attempts.status, [...TERMINAL_CODE_REVIEW_STATUSES])
+          )
+        );
+
+      return true;
+    });
+  } catch (error) {
+    captureException(error, {
+      tags: {
+        operation: params.captureOperation ?? 'updateCodeReviewAttemptAndStatusIfNonTerminal',
+      },
+      extra: {
+        reviewId: params.codeReviewId,
+        attemptId: params.attemptId,
+        status: params.status,
+        terminalReason: params.updates.terminalReason,
+      },
+    });
+    throw error;
+  }
+}
+
 export async function releaseQueuedReviewClaim(
   reviewId: string,
   dispatchReservationId: string,
@@ -2018,33 +2094,85 @@ export async function failReservedQueuedReview(
   reviewId: string,
   dispatchReservationId: string,
   errorMessage: string,
-  terminalReason?: CodeReviewTerminalReason
+  terminalReason?: CodeReviewTerminalReason,
+  options: { createAttemptIfMissing?: boolean } = {}
 ): Promise<boolean> {
   try {
-    const updateData: Partial<typeof cloud_agent_code_reviews.$inferInsert> = {
-      status: 'failed',
-      error_message: sanitizePostgresString(errorMessage),
-      dispatch_reservation_id: null,
-      completed_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-    if (terminalReason !== undefined) {
-      updateData.terminal_reason = terminalReason;
-    }
+    return await db.transaction(async tx => {
+      await tx
+        .select({ id: cloud_agent_code_reviews.id })
+        .from(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.id, reviewId))
+        .for('update')
+        .limit(1);
 
-    const failed = await db
-      .update(cloud_agent_code_reviews)
-      .set(updateData)
-      .where(
-        and(
-          eq(cloud_agent_code_reviews.id, reviewId),
-          eq(cloud_agent_code_reviews.status, 'queued'),
-          eq(cloud_agent_code_reviews.dispatch_reservation_id, dispatchReservationId)
+      const now = new Date().toISOString();
+      const sanitizedErrorMessage = sanitizePostgresString(errorMessage);
+      const updateData: Partial<typeof cloud_agent_code_reviews.$inferInsert> = {
+        status: 'failed',
+        error_message: sanitizedErrorMessage,
+        dispatch_reservation_id: null,
+        completed_at: now,
+        updated_at: now,
+      };
+      if (terminalReason !== undefined) {
+        updateData.terminal_reason = terminalReason;
+      }
+
+      const failed = await tx
+        .update(cloud_agent_code_reviews)
+        .set(updateData)
+        .where(
+          and(
+            eq(cloud_agent_code_reviews.id, reviewId),
+            eq(cloud_agent_code_reviews.status, 'queued'),
+            eq(cloud_agent_code_reviews.dispatch_reservation_id, dispatchReservationId)
+          )
         )
-      )
-      .returning({ id: cloud_agent_code_reviews.id });
+        .returning({ id: cloud_agent_code_reviews.id });
 
-    return failed.length > 0;
+      if (failed.length === 0) return false;
+
+      const attemptUpdateData: Partial<typeof cloud_agent_code_review_attempts.$inferInsert> = {
+        status: 'failed',
+        error_message: sanitizedErrorMessage,
+        completed_at: now,
+        updated_at: now,
+      };
+      if (terminalReason !== undefined) {
+        attemptUpdateData.terminal_reason = terminalReason;
+      }
+      await tx
+        .update(cloud_agent_code_review_attempts)
+        .set(attemptUpdateData)
+        .where(
+          and(
+            eq(cloud_agent_code_review_attempts.code_review_id, reviewId),
+            notInArray(cloud_agent_code_review_attempts.status, [...TERMINAL_CODE_REVIEW_STATUSES])
+          )
+        );
+
+      if (options.createAttemptIfMissing) {
+        const [existingAttempt] = await tx
+          .select({ id: cloud_agent_code_review_attempts.id })
+          .from(cloud_agent_code_review_attempts)
+          .where(eq(cloud_agent_code_review_attempts.code_review_id, reviewId))
+          .limit(1);
+        if (!existingAttempt) {
+          await tx.insert(cloud_agent_code_review_attempts).values({
+            code_review_id: reviewId,
+            attempt_number: 1,
+            status: 'failed',
+            error_message: sanitizedErrorMessage,
+            terminal_reason: terminalReason ?? null,
+            completed_at: now,
+            updated_at: now,
+          });
+        }
+      }
+
+      return true;
+    });
   } catch (error) {
     captureException(error, {
       tags: { operation: 'failReservedQueuedReview' },

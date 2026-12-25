@@ -1,4 +1,6 @@
 import {
+  PERF_PROFILE_MAX_DURATION_MS,
+  PERF_PROFILE_MAX_LINE,
   PERF_PROFILE_MAX_SPAN_ID_CHARS,
   PERF_PROFILE_MAX_SPANS,
   PERF_PROFILE_MAX_SYMBOL_CHARS,
@@ -11,7 +13,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { createMemoizedRedactor } from '../upstream';
-import { MAX_LINE, normalizeRepositoryFile, truncate } from './paths';
+import { normalizeRepositoryFile, truncate } from './paths';
 
 /**
  * Projects Sentry Discover span rows (Sentry/OTel trace data) into the bounded trace-waterfall
@@ -22,7 +24,6 @@ import { MAX_LINE, normalizeRepositoryFile, truncate } from './paths';
  */
 
 const MAX_UPSTREAM_ROWS = 2_000;
-const MAX_DURATION_MS = 86_400_000;
 const SentrySpansResponseSchema = z.object({
   data: z.array(z.unknown()).max(MAX_UPSTREAM_ROWS),
 });
@@ -78,7 +79,7 @@ function projectSpan(
   if (traceId === undefined || rawSpanId === undefined || durationMs === undefined) {
     return 'incomplete';
   }
-  if (!(durationMs >= 0 && durationMs <= MAX_DURATION_MS)) return 'incomplete';
+  if (!(durationMs >= 0 && durationMs <= PERF_PROFILE_MAX_DURATION_MS)) return 'incomplete';
 
   const projectMarkers = ['project', 'project.name', 'project.slug']
     .map(key => {
@@ -137,7 +138,7 @@ function projectSpan(
     parsedLine !== undefined &&
     Number.isInteger(parsedLine) &&
     parsedLine > 0 &&
-    parsedLine <= MAX_LINE
+    parsedLine <= PERF_PROFILE_MAX_LINE
       ? parsedLine
       : undefined;
 

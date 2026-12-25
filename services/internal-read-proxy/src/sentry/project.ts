@@ -1,4 +1,11 @@
-import { isAllowedSentryProjectSlug, SentryTagKeySchema } from '@kilocode/sts-contracts';
+import {
+  isAllowedSentryProjectSlug,
+  SentryEventProjectionSchema,
+  SentryIssueProjectionSchema,
+  SentryProjectProjectionSchema,
+  SentryReleaseProjectionSchema,
+  SentryTagKeySchema,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
   COOKIE_HEADER_RE,
@@ -407,39 +414,40 @@ export function createSentryProjections() {
   const Text = z.string().transform(memoText);
   const ReleaseVersionText = z.string().transform(memoReleaseVersion);
   const OptionalText = Text.nullish().catch(undefined);
-  const OptionalInt = z.number().int().nullish().catch(undefined);
 
-  const buildProjectRef = () => z.object({ id: Text, slug: Text, name: OptionalText });
-  const buildProject = () =>
-    buildProjectRef().extend({
-      platform: OptionalText,
-      status: OptionalText,
-      dateCreated: OptionalText,
-    });
-  const buildIssue = () =>
-    z.object({
-      id: Text,
-      shortId: Text,
-      title: OptionalText,
-      culprit: OptionalText,
-      level: OptionalText,
-      status: OptionalText,
-      project: buildProjectRef().optional().catch(undefined),
-      count: OptionalText,
-      userCount: OptionalInt,
-      firstSeen: OptionalText,
-      lastSeen: OptionalText,
-      permalink: OptionalText,
-      metadata: z
-        .object({
-          type: OptionalText,
-          value: OptionalText,
-          filename: OptionalText,
-          function: OptionalText,
-        })
-        .optional()
-        .catch(undefined),
-    });
+  type DeriveOptions = {
+    overrides?: Readonly<Record<string, z.ZodTypeAny>>;
+    extras?: Readonly<Record<string, z.ZodTypeAny>>;
+  };
+
+  // Derives each upstream parser from its canonical sts-contracts projection schema: strict
+  // contracts strip unknown keys, strings redact per response, and optional fields catch.
+  const deriveSchema = (schema: z.ZodTypeAny, options: DeriveOptions = {}): z.ZodTypeAny => {
+    if (schema instanceof z.ZodOptional || schema instanceof z.ZodNullable) {
+      const inner = deriveSchema(schema.unwrap() as unknown as z.ZodTypeAny);
+      return schema instanceof z.ZodNullable
+        ? inner.nullable().catch(undefined)
+        : inner.optional().catch(undefined);
+    }
+    if (schema instanceof z.ZodString) return Text;
+    if (schema instanceof z.ZodNumber) return z.number().int();
+    if (schema instanceof z.ZodBoolean) return z.boolean();
+    if (schema instanceof z.ZodEnum) return schema;
+    if (schema instanceof z.ZodArray) return z.array(deriveSchema(schema.element as z.ZodTypeAny));
+    if (schema instanceof z.ZodObject) {
+      const shape: Record<string, z.ZodTypeAny> = {};
+      for (const [key, field] of Object.entries(schema.shape as Record<string, z.ZodTypeAny>)) {
+        shape[key] = options.overrides?.[key] ?? deriveSchema(field);
+      }
+      return z.object({ ...shape, ...options.extras });
+    }
+    throw new Error('unsupported Sentry projection contract field');
+  };
+  const deriveTyped = <S extends z.ZodTypeAny>(schema: S, options?: DeriveOptions) =>
+    deriveSchema(schema, options) as unknown as z.ZodType<z.output<S>>;
+
+  const buildProject = () => deriveTyped(SentryProjectProjectionSchema);
+  const buildIssue = () => deriveTyped(SentryIssueProjectionSchema);
 
   // Raw-scope filter for `issues.list`: runs on the unredacted element, before projection.
   // The resolved issue's own project slug must be server-allowlisted even when the caller
@@ -457,118 +465,96 @@ export function createSentryProjections() {
       isAllowedSentryProjectSlug(issue.project.slug) &&
       (project === undefined || issue.project.slug === project);
 
-  const buildRelease = () =>
-    z
-      .object({
-        version: ReleaseVersionText,
-        dateCreated: OptionalText,
-        lastCommit: z.object({ id: Text }).nullish().catch(undefined),
-        // Raw upstream release scope, checked then stripped: a release is visible only when
-        // at least one of its projects is server-allowlisted. Missing scope fails closed.
-        projects: z
-          .array(z.object({ slug: z.string() }))
-          .optional()
-          .catch(undefined),
-      })
-      .transform(({ projects, ...release }) => {
-        const inScope =
-          projects?.some(project => isAllowedSentryProjectSlug(project.slug)) ?? false;
-        const mixedScope =
-          projects?.some(project => !isAllowedSentryProjectSlug(project.slug)) ?? false;
-        return {
-          ...release,
-          // Commit metadata is not project-scoped, so retaining it on a mixed-scope release
-          // could expose a commit belonging to an out-of-scope project.
-          lastCommit: mixedScope ? undefined : release.lastCommit,
-          inScope,
-        };
-      });
-
-  const buildEvent = () => {
-    const Frame = z.object({
-      filename: OptionalText,
-      function: OptionalText,
-      module: OptionalText,
-      lineNo: OptionalInt,
-      colNo: OptionalInt,
-      inApp: z.boolean().nullish().catch(undefined),
-    });
-
-    const Exception = z.object({
-      values: z.array(
-        z.object({
-          type: OptionalText,
-          value: OptionalText,
-          module: OptionalText,
-          stacktrace: z
-            .object({ frames: z.array(Frame) })
+  const buildRelease = () => {
+    type RawRelease = z.output<typeof SentryReleaseProjectionSchema> & {
+      projects?: Array<{ slug: string }>;
+    };
+    return (
+      deriveSchema(SentryReleaseProjectionSchema, {
+        overrides: { version: ReleaseVersionText },
+        extras: {
+          // Raw upstream release scope, checked then stripped: a release is visible only when
+          // at least one of its projects is server-allowlisted. Missing scope fails closed.
+          projects: z
+            .array(z.object({ slug: z.string() }))
             .optional()
             .catch(undefined),
-        })
-      ),
-    });
+        },
+      }) as unknown as z.ZodType<RawRelease>
+    ).transform(({ projects, ...release }) => {
+      const inScope = projects?.some(project => isAllowedSentryProjectSlug(project.slug)) ?? false;
+      const mixedScope =
+        projects?.some(project => !isAllowedSentryProjectSlug(project.slug)) ?? false;
+      return {
+        ...release,
+        // Commit metadata is not project-scoped, so retaining it on a mixed-scope release
+        // could expose a commit belonging to an out-of-scope project.
+        lastCommit: mixedScope ? undefined : release.lastCommit,
+        inScope,
+      };
+    }) as unknown as z.ZodType<
+      z.output<typeof SentryReleaseProjectionSchema> & { inScope: boolean }
+    >;
+  };
 
-    const Stacktrace = z.object({ frames: z.array(Frame) });
-    const Threads = z.object({
-      values: z.array(
-        z.object({
-          crashed: z.boolean().nullish().catch(undefined),
-          current: z.boolean().nullish().catch(undefined),
-          stacktrace: z.unknown().optional(),
-        })
-      ),
-    });
+  const buildEvent = () => {
+    const { exception, stacktrace, breadcrumbs, threads } = SentryEventProjectionSchema.shape;
+    const Exception = deriveSchema(exception.unwrap());
+    const Stacktrace = deriveSchema(stacktrace.unwrap());
+    const Breadcrumbs = z.object({ values: z.array(deriveSchema(breadcrumbs.unwrap().element)) });
+    type ThreadValue = NonNullable<z.output<typeof SentryEventProjectionSchema>['threads']>[number];
+    const RawThread = deriveSchema(threads.unwrap().element, {
+      overrides: { stacktrace: z.unknown().optional() },
+    }) as unknown as z.ZodType<ThreadValue>;
+    const Threads = z.object({ values: z.array(RawThread) });
     // Sentry reports ids as strings on some endpoints and numbers on others; project both as text.
     const OptionalIdText = z
-      .union([
-        Text,
-        z
-          .number()
-          .int()
-          .transform(value => String(value)),
-      ])
+      .union([Text, z.number().int().transform(String)])
       .nullish()
       .catch(undefined);
 
-    const Breadcrumbs = z.object({
-      values: z.array(
-        z.object({
-          category: OptionalText,
-          level: OptionalText,
-          message: OptionalText,
-          timestamp: OptionalText,
-          type: OptionalText,
-        })
-      ),
-    });
-
     const Message = z.object({ formatted: OptionalText, message: OptionalText });
+    // Raw upstream fields validated and transformed below; entry-level subtrees override these.
+    const RawUnknown = z.unknown().optional().catch(undefined);
 
-    return z
-      .object({
-        eventID: Text,
-        dateCreated: OptionalText,
-        title: OptionalText,
-        message: OptionalText,
-        platform: OptionalText,
-        release: z
-          .union([
-            ReleaseVersionText,
-            z.object({ version: ReleaseVersionText }).transform(release => release.version),
-          ])
-          .nullish()
-          .catch(undefined),
-        environment: OptionalText,
-        groupID: OptionalIdText,
-        projectID: OptionalIdText,
-        // Raw tags: allowed keys are checked before any projection of tag values (see above).
-        tags: z.unknown().optional().catch(undefined),
-        entries: z
-          .array(z.object({ type: z.string(), data: z.unknown() }).nullable().catch(null))
-          .optional()
-          .catch(undefined),
-      })
-      .transform(({ entries, tags: rawTags, ...event }) => {
+    type RawEvent = z.output<typeof SentryEventProjectionSchema> & {
+      entries?: Array<{ type: string; data: unknown } | null>;
+    };
+    return (
+      deriveSchema(SentryEventProjectionSchema, {
+        overrides: {
+          release: z
+            .union([
+              ReleaseVersionText,
+              z.object({ version: ReleaseVersionText }).transform(release => release.version),
+            ])
+            .nullish()
+            .catch(undefined),
+          groupID: OptionalIdText,
+          projectID: OptionalIdText,
+          tags: RawUnknown,
+          exception: RawUnknown,
+          breadcrumbs: RawUnknown,
+          stacktrace: RawUnknown,
+          threads: RawUnknown,
+        },
+        extras: {
+          entries: z
+            .array(z.object({ type: z.string(), data: z.unknown() }).nullable().catch(null))
+            .optional()
+            .catch(undefined),
+        },
+      }) as unknown as z.ZodType<RawEvent>
+    ).transform(
+      ({
+        entries,
+        tags: rawTags,
+        exception: _rawException,
+        breadcrumbs: _rawBreadcrumbs,
+        stacktrace: _rawStacktrace,
+        threads: _rawThreads,
+        ...event
+      }) => {
         let tags: Array<{ key: SentryTagKey; value: string }> | undefined;
         if (Array.isArray(rawTags)) {
           tags = [];
@@ -589,15 +575,13 @@ export function createSentryProjections() {
           tags?.find(item => item.key === key)?.value;
         // One scan into a first-match map; only present subtrees are parsed below.
         const firstEntry = new Map<string, unknown>();
-        if (entries !== undefined) {
-          for (const item of entries) {
-            if (item !== null && !firstEntry.has(item.type)) firstEntry.set(item.type, item.data);
-          }
+        for (const item of entries ?? []) {
+          if (item !== null && !firstEntry.has(item.type)) firstEntry.set(item.type, item.data);
         }
-        let message: z.infer<typeof Message> | undefined;
-        if (!event.message && firstEntry.has('message')) {
-          message = Message.safeParse(firstEntry.get('message')).data;
-        }
+        const message =
+          !event.message && firstEntry.has('message')
+            ? Message.safeParse(firstEntry.get('message')).data
+            : undefined;
         const threadValues = firstEntry.has('threads')
           ? Threads.safeParse(firstEntry.get('threads')).data?.values
           : undefined;
@@ -625,7 +609,8 @@ export function createSentryProjections() {
             : undefined,
           threads,
         };
-      });
+      }
+    ) as unknown as z.ZodType<z.output<typeof SentryEventProjectionSchema>>;
   };
 
   // Construct only the projection family requested by this route, keeping memos response-local.

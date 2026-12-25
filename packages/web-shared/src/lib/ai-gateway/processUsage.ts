@@ -1023,24 +1023,30 @@ function organizationUsageMutationTask(
   };
 }
 
-function scheduleUsageAutoTopUp(usage: CoreUsage, result: UsageStatementResult): void {
-  if (usage.cost <= 0) return;
+function scheduleUsageAutoTopUp(usage: CoreUsage, result: UsageStatementResult): boolean {
+  if (usage.cost <= 0) return false;
   // A benchmark case never initiates a purchase for its payer. The reserved project prefix is
   // stripped from a caller-supplied header (`extractFraudAndProjectHeaders`), so only the
   // authenticated benchmark assignment can produce a row under it.
-  if (!usageMayAutoTopUp(usage)) return;
+  if (!usageMayAutoTopUp(usage)) return false;
   try {
     if (result.organizationUsage) {
+      if (result.organizationUsage.autoTopUpOrganization == null) return false;
       scheduleOrganizationUsageAutoTopUp(result.organizationUsage);
-    } else if (result.autoTopUpUser) {
+      return true;
+    }
+    if (result.autoTopUpUser) {
       const user = result.autoTopUpUser;
       after(() => maybePerformAutoTopUp(user));
+      return true;
     }
+    return false;
   } catch {
     console.warn('usage auto-top-up unavailable', {
       usageId: usage.id,
       reason: 'registration_failed',
     });
+    return false;
   }
 }
 
@@ -1076,12 +1082,15 @@ function scheduleBouncerUsageEventDelivery(
 async function runPostCommitUsageWork(
   usage: CoreUsage,
   result: UsageStatementResult,
-  bouncerUsageEvent: BouncerUsageEventEnqueue | null
+  bouncerUsageEvent: BouncerUsageEventEnqueue | null,
+  options: { skipAutoTopUp?: boolean; onAutoTopUpScheduled?: () => void } = {}
 ): Promise<void> {
   if (bouncerUsageEvent) scheduleBouncerUsageEventDelivery(usage, bouncerUsageEvent);
   const tasks = [organizationUsageMutationTask(usage, result)].filter(task => task !== null);
   await runBestEffortPostCommitTasks(tasks);
-  scheduleUsageAutoTopUp(usage, result);
+  if (!options.skipAutoTopUp && scheduleUsageAutoTopUp(usage, result)) {
+    options.onAutoTopUpScheduled?.();
+  }
 }
 
 function scheduleKiloPassBonusIfNeeded(usage: CoreUsage, result: UsageStatementResult): boolean {
@@ -1169,7 +1178,12 @@ export async function insertUsageRecord(
   metadataFields: UsageMetaData,
   bouncerUsageEvent: BouncerUsageEventEnqueue | null = null,
   priorMicrodollarUsage: number | null = null,
-  options: { throwOnDependencyUnavailable?: boolean; onCommit?: () => void } = {}
+  options: {
+    throwOnDependencyUnavailable?: boolean;
+    onCommit?: () => void;
+    skipAutoTopUp?: boolean;
+    onAutoTopUpScheduled?: () => void;
+  } = {}
 ): Promise<UsageRecordWriteOutcome | null> {
   try {
     const result = await startSpan(
@@ -1223,7 +1237,10 @@ export async function insertUsageRecord(
         coreUsageFields.id
       );
     }
-    await runPostCommitUsageWork(coreUsageFields, result.inserted, bouncerUsageEvent);
+    await runPostCommitUsageWork(coreUsageFields, result.inserted, bouncerUsageEvent, {
+      skipAutoTopUp: options.skipAutoTopUp,
+      onAutoTopUpScheduled: options.onAutoTopUpScheduled,
+    });
     scheduleKiloPassBonusIfNeeded(coreUsageFields, result.inserted);
     return {
       usageId: result.inserted.usageId,
@@ -1802,8 +1819,8 @@ async function insertUsageBatchTransaction(items: UsageRecordBatchInput[]): Prom
           item.core.cost !== 0
       )
       .sort((left, right) => {
-        const leftOrg = left.core.organization_id ?? '';
-        const rightOrg = right.core.organization_id ?? '';
+        const leftOrg = (left.core.organization_id ?? '').toLowerCase();
+        const rightOrg = (right.core.organization_id ?? '').toLowerCase();
         if (leftOrg !== rightOrg) return leftOrg < rightOrg ? -1 : 1;
         if (left.core.kilo_user_id !== right.core.kilo_user_id) {
           return left.core.kilo_user_id < right.core.kilo_user_id ? -1 : 1;
@@ -1816,12 +1833,13 @@ async function insertUsageBatchTransaction(items: UsageRecordBatchInput[]): Prom
     const seenOrganizationIds = new Set<string>();
     for (const item of organizationItems) {
       const organizationId = item.core.organization_id as string;
-      if (seenOrganizationIds.has(organizationId)) {
+      const organizationKey = organizationId.toLowerCase();
+      if (seenOrganizationIds.has(organizationKey)) {
         throw new Error(
           'insertUsageBatchTransaction requires at most one org-charged item per organization'
         );
       }
-      seenOrganizationIds.add(organizationId);
+      seenOrganizationIds.add(organizationKey);
       const organizationUsage =
         item.core.cost > 0
           ? (
@@ -1874,8 +1892,8 @@ export async function insertUsageRecordBatch(
   const organizationChargedSorted = unique
     .filter(item => item.core.organization_id != null && item.core.cost !== 0)
     .sort((left, right) => {
-      const leftOrg = left.core.organization_id ?? '';
-      const rightOrg = right.core.organization_id ?? '';
+      const leftOrg = (left.core.organization_id ?? '').toLowerCase();
+      const rightOrg = (right.core.organization_id ?? '').toLowerCase();
       if (leftOrg !== rightOrg) return leftOrg < rightOrg ? -1 : 1;
       if (left.core.kilo_user_id !== right.core.kilo_user_id) {
         return left.core.kilo_user_id < right.core.kilo_user_id ? -1 : 1;
@@ -1888,9 +1906,9 @@ export async function insertUsageRecordBatch(
   const batchedOrganizationIds = new Set<string>();
   const batchedOrganizationItemIds = new Set<string>();
   for (const item of organizationChargedSorted) {
-    const organizationId = item.core.organization_id as string;
-    if (batchedOrganizationIds.has(organizationId)) continue;
-    batchedOrganizationIds.add(organizationId);
+    const organizationKey = (item.core.organization_id as string).toLowerCase();
+    if (batchedOrganizationIds.has(organizationKey)) continue;
+    batchedOrganizationIds.add(organizationKey);
     batchedOrganizationItemIds.add(batchItemId(item));
   }
   const batched = unique.filter(
@@ -1978,7 +1996,7 @@ export async function insertUsageRecordBatch(
     if (!inserted) continue;
     const core = item.core;
     const autoTopUpKey = core.organization_id
-      ? `organization:${core.organization_id}`
+      ? `organization:${core.organization_id.toLowerCase()}`
       : `user:${core.kilo_user_id}`;
     const hasAutoTopUpSnapshot = core.organization_id
       ? inserted.organizationUsage?.autoTopUpOrganization != null
@@ -2044,9 +2062,14 @@ export async function insertUsageRecordBatch(
   };
   for (let index = 0; index < deferred.length; index++) {
     const item = deferred[index];
+    const autoTopUpKey = `organization:${(item.core.organization_id as string).toLowerCase()}`;
     const outcome = await writeSingleBatchUsageRecord(item, {
       throwOnDependencyUnavailable: options.throwOnDependencyUnavailable,
       onCommit: index === deferred.length - 1 ? fireDeferredOnCommit : undefined,
+      skipAutoTopUp: autoTopUpScheduled.has(autoTopUpKey),
+      onAutoTopUpScheduled: () => {
+        autoTopUpScheduled.add(autoTopUpKey);
+      },
     });
     deferredOutcomes.set(batchItemId(item), outcome);
   }
@@ -2072,11 +2095,15 @@ export async function insertUsageRecordBatch(
       if (!outcome) return null;
       if (!reportedInserted.has(id)) {
         reportedInserted.add(id);
-        return outcome;
+        return {
+          ...outcome,
+          usageId: item.core.id,
+          createdAt: item.core.created_at,
+        };
       }
       return {
-        usageId: outcome.usageId,
-        createdAt: outcome.createdAt,
+        usageId: item.core.id,
+        createdAt: item.core.created_at,
         newMicrodollarsUsed: null,
         wasRedelivery: true,
         isFirstUsage: false,
@@ -2105,7 +2132,12 @@ export async function insertUsageRecordBatch(
 
 async function writeSingleBatchUsageRecord(
   item: UsageRecordBatchInput,
-  options: { throwOnDependencyUnavailable?: boolean; onCommit?: () => void }
+  options: {
+    throwOnDependencyUnavailable?: boolean;
+    onCommit?: () => void;
+    skipAutoTopUp?: boolean;
+    onAutoTopUpScheduled?: () => void;
+  }
 ): Promise<UsageRecordWriteOutcome | null> {
   const outcome = await insertUsageRecord(
     item.core,

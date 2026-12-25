@@ -13,7 +13,10 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { defineMicrodollarUsage } from '@kilocode/web-shared/tests/helpers/microdollar-usage.helper';
 import { captureException } from '@sentry/nextjs';
-import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
+import {
+  maybePerformAutoTopUp,
+  maybePerformOrganizationAutoTopUp,
+} from '@kilocode/web-shared/lib/autoTopUp';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import * as organizationUsageScheduling from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
@@ -592,6 +595,7 @@ describe('insertUsageRecordBatch', () => {
       error => ({ status: 'rejected' as const, error })
     );
 
+    (captureException as jest.Mock).mockClear();
     const holderPid = await memberLockHeld;
     const batchItemA = makeItem('00000000-0000-4000-8000-000000000122', userA.id, 200);
     const batchItemB = makeItem('00000000-0000-4000-8000-000000000123', userB.id, 300);
@@ -616,6 +620,7 @@ describe('insertUsageRecordBatch', () => {
     }
 
     const [holderResult, batchResult] = await Promise.all([holderOutcome, batchOutcome]);
+    expect(captureException).not.toHaveBeenCalled();
     expect(waitingPid).not.toBeNull();
     expect(holderResult.status).toBe('fulfilled');
     expect(batchResult.status).toBe('fulfilled');
@@ -662,6 +667,10 @@ describe('insertUsageRecordBatch', () => {
       userA.id,
       10_000
     );
+    await db
+      .update(organizations)
+      .set({ auto_top_up_enabled: true })
+      .where(eq(organizations.id, organization.id));
     await db.insert(organization_memberships).values({
       organization_id: organization.id,
       kilo_user_id: userB.id,
@@ -681,15 +690,22 @@ describe('insertUsageRecordBatch', () => {
       posthog_distinct_id: null,
     });
 
+    const uppercaseDeferredId = '00000000-0000-4000-8000-00000000013B';
     const items = [
       makeItem('00000000-0000-4000-8000-000000000131', userA.id, organization.id, 200),
-      makeItem('00000000-0000-4000-8000-000000000132', userB.id, organization.id, 300),
+      makeItem(uppercaseDeferredId, userB.id, organization.id.toUpperCase(), 300),
       makeItem('00000000-0000-4000-8000-000000000133', userA.id, organization.id, 400),
       makeItem('00000000-0000-4000-8000-000000000134', userA.id, null, 100),
     ];
 
+    (captureException as jest.Mock).mockClear();
+    (maybePerformOrganizationAutoTopUp as jest.Mock).mockClear();
     const results = await insertUsageRecordBatch(items);
+    expect(captureException).not.toHaveBeenCalled();
     expect(results.every(result => result && !result.wasRedelivery)).toBe(true);
+    expect(results[1]?.usageId).toBe(uppercaseDeferredId);
+    expect(results[1]?.createdAt).toBe(items[1].core.created_at);
+    expect(maybePerformOrganizationAutoTopUp).toHaveBeenCalledTimes(1);
 
     const orgAfterFirst = await db
       .select({ microdollars_used: organizations.microdollars_used })

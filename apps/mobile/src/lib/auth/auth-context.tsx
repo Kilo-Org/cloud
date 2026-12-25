@@ -619,33 +619,35 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           }
         })();
 
-        const durableTeardown = (async () => {
-          try {
-            const sshTeardown = clearSshSessions();
-            const sshRowsTeardown = clearSshRowsForSignOut(leavingSshAccountId).catch(
-              () => undefined
-            );
-            await Promise.allSettled([
-              // The next sign-in can belong to a different account.
-              cause === 'user' && Platform.OS === 'ios'
-                ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)
-                : undefined,
-              deleteAccountMetadata(ACTIVE_USER_ID_KEY),
-              deleteAccountBoundMetadata(),
-              deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
-              clearCacheScopeForSignOut(leavingUserId),
-              clearChatsForSignOut(leavingUserId),
-              sshTeardown,
-              sshRowsTeardown,
-              clearSessionAttentionForSignOut(),
-              clearToolSummaryTranslations(),
-            ]);
-          } finally {
-            await clearSessionScopedStateBounded();
-          }
-        })();
+        // Start the session-scoped clear now: its in-memory clears must not
+        // wait behind a durable native clear that may never answer.
+        const sessionScopedTeardown = clearSessionScopedStateBounded();
 
-        await Promise.allSettled([analyticsTeardown, durableTeardown]);
+        // Bound the whole durable group so one unanswered native clear cannot
+        // hold the auth-transition queue and block the next sign-in forever.
+        const durableTeardown = boundAccountBoundary(async () => {
+          const sshTeardown = clearSshSessions();
+          const sshRowsTeardown = clearSshRowsForSignOut(leavingSshAccountId).catch(
+            () => undefined
+          );
+          await Promise.allSettled([
+            // The next sign-in can belong to a different account.
+            cause === 'user' && Platform.OS === 'ios'
+              ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)
+              : undefined,
+            deleteAccountMetadata(ACTIVE_USER_ID_KEY),
+            deleteAccountBoundMetadata(),
+            deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
+            clearCacheScopeForSignOut(leavingUserId),
+            clearChatsForSignOut(leavingUserId),
+            sshTeardown,
+            sshRowsTeardown,
+            clearSessionAttentionForSignOut(),
+            clearToolSummaryTranslations(),
+          ]);
+        });
+
+        await Promise.allSettled([analyticsTeardown, durableTeardown, sessionScopedTeardown]);
       });
     },
     []

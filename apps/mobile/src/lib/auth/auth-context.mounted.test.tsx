@@ -613,6 +613,54 @@ describe('AuthProvider organization-selection cleanup', () => {
     expect(hoisted.clearQueryCache).toHaveBeenCalledTimes(1);
   });
 
+  it('starts session-scoped clears before a durable clear that never answers', async () => {
+    const auth = await mount();
+    vi.clearAllMocks();
+    const durableGate = Promise.withResolvers<undefined>();
+    vi.mocked(clearCacheScopeForSignOut).mockImplementationOnce(() => durableGate.promise);
+    const sessionClearStarted = Promise.withResolvers<undefined>();
+    hoisted.clearSessionScopedState.mockImplementationOnce(() => {
+      sessionClearStarted.resolve(undefined);
+      return Promise.resolve();
+    });
+
+    const signingOut = auth.signOut();
+    await sessionClearStarted.promise;
+    expect(hoisted.clearSessionScopedState).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      durableGate.resolve(undefined);
+      await signingOut;
+    });
+  });
+
+  it('releases the auth transition queue when a durable clear never answers', async () => {
+    const auth = await mount();
+    vi.clearAllMocks();
+    const durableStarted = Promise.withResolvers<undefined>();
+    const unanswered = Promise.withResolvers<undefined>();
+    vi.mocked(clearCacheScopeForSignOut).mockImplementationOnce(() => {
+      durableStarted.resolve(undefined);
+      return unanswered.promise;
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        const signingOut = auth.signOut();
+        await durableStarted.promise;
+        await vi.advanceTimersByTimeAsync(5000);
+        await signingOut;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+  });
+
   it('fences an old-account selection save during a direct account switch', async () => {
     const auth = await mount();
     hoisted.metadata.set(ORGANIZATION_STORAGE_KEY, 'org-previous');

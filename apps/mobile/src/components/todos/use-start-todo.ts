@@ -130,11 +130,14 @@ export function useStartTodo(): StartTodoControls {
           return;
         }
         notificationHaptic(Haptics.NotificationFeedbackType.Success);
+        // The session already exists, so open it now rather than waiting on
+        // the link, rename, and cache refresh chain.
+        navigateToSession(result.sessionId, list.organizationId);
+        // The link and cache refresh still run concurrently in the background.
         // The to-do has no session until the link lands, so the start stays
-        // admitted: ending the row's spinner here would let a second press
-        // start a second session for the same to-do.
-        // Nothing below may stop the session from opening: a failed link or
-        // cache refresh is reported and the session still opens.
+        // admitted until both settle: ending the row's spinner earlier would
+        // let a second press start a second session for the same to-do.
+        // A failed link or cache refresh is reported without blocking the open.
         const settled = await Promise.allSettled([
           linkStartedTodoSession({
             queryClient,
@@ -148,7 +151,6 @@ export function useStartTodo(): StartTodoControls {
         if (settled.some(outcome => outcome.status === 'rejected')) {
           toast.error(i18n.t('todos.item.startRefreshFailed'));
         }
-        navigateToSession(result.sessionId, list.organizationId);
       } catch {
         // Callers fire this without awaiting, so a failure has to be reported
         // here rather than escape as an unhandled rejection. The toast owns the

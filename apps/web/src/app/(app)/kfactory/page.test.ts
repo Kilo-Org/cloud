@@ -117,8 +117,8 @@ function buildFullViewerData() {
         },
       ],
       conditions: [
-        { condition: 'builtin:work_item_state', workItemId: 'b', state: 'done' },
-        { condition: 'builtin:work_item_state', workItemId: 'b', state: 'in-progress' },
+        { condition: 'builtin:work_item_state', workItemId: 'x-not', state: 'done' },
+        { condition: 'builtin:work_item_state', workItemId: 'x', state: 'not-done' },
       ],
     },
     {
@@ -795,7 +795,7 @@ describe('KFactoryPage', () => {
     expect(html).toContain('Transition readiness and evidence');
     expect(html).toContain('Consumer drift');
     expect(html).toContain('Waiting on review');
-    expect(html).toContain('in-progress');
+    expect(html).toContain('not-done');
     expect(html).toContain('Journal entries');
     expect(html).toContain(ids.configurationRevisionPrior);
     expect(html).toContain(ids.documentRevisionPrior);

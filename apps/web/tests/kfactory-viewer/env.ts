@@ -26,6 +26,9 @@ export function kfactoryViewerPorts(): KFactoryViewerPorts {
   if (!Number.isInteger(blob) || blob < 1 || blob > 65535) {
     throw new Error('KFACTORY_VIEWER_BLOB_PORT must be a valid TCP port');
   }
+  if (blob === primary) {
+    throw new Error('KFACTORY_VIEWER_BLOB_PORT must differ from KFACTORY_VIEWER_PORT');
+  }
   return { primary, blob };
 }
 
@@ -51,7 +54,17 @@ function loopbackPostgresUrl(postgresUrl: string): URL {
   } catch {
     throw new Error('KFactory viewer E2E requires a loopback PostgreSQL URL');
   }
-  if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+  let hostname: string;
+  try {
+    hostname = decodeURIComponent(url.hostname).toLowerCase();
+  } catch {
+    throw new Error('KFactory viewer E2E requires a loopback PostgreSQL URL');
+  }
+  const hasEffectiveHostOverride = [...url.searchParams.keys()].some(key => {
+    const normalized = key.toLowerCase();
+    return normalized === 'host' || normalized === 'port';
+  });
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(hostname) || hasEffectiveHostOverride) {
     throw new Error('KFactory viewer E2E requires a loopback PostgreSQL URL');
   }
   return url;

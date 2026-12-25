@@ -270,10 +270,31 @@ async function readFallbackParentSessionID(
   return session.parent_session_id ?? undefined;
 }
 
+export type InitialCatalogSession = {
+  sessionId: KiloSessionId;
+  row: CatalogSession;
+  updatedAt: number;
+};
+
+export type MobileAgentSessionManager = SessionManager & {
+  /**
+   * Seed route metadata that arrived after the manager mounted. Ignored once
+   * the manager has already consumed metadata for its own open.
+   */
+  seedCatalogSession: (seed: InitialCatalogSession) => void;
+};
+
 type CreateMobileAgentSessionManagerOptions = {
   store: JotaiStore;
   userWebConnection: UserWebConnection;
   organizationId?: string;
+  /**
+   * Route-level metadata already fetched for this session. Seeding the
+   * single-entry catalog cache lets a cold open resolve without a second
+   * serial `cliSessionsV2.get`, while the entry stays bounded by the row's
+   * original TTL deadline.
+   */
+  initialCatalogSession?: InitialCatalogSession;
   /**
    * The authenticated owner the resolved-delivery-failure memory is scoped to.
    * The manager's own persisted transcript cache is gone, so this scope is only
@@ -293,7 +314,8 @@ export function createMobileAgentSessionManager({
   organizationId: initialOrganizationId,
   userId,
   clonedSessionId,
-}: Readonly<CreateMobileAgentSessionManagerOptions>): SessionManager {
+  initialCatalogSession,
+}: Readonly<CreateMobileAgentSessionManagerOptions>): MobileAgentSessionManager {
   // Cleared by the first successful read, so reconnect replays never wait.
   let awaitingClonedHistory = clonedSessionId ?? null;
   // The route resolves the session's organization from its metadata read, but
@@ -331,6 +353,27 @@ export function createMobileAgentSessionManager({
     row: CatalogSession;
     expiresAt: number;
   } | null = null;
+  // Set once the manager has consumed metadata for this open (via a seed,
+  // its own catalog read, or a fetch), so a late route seed cannot replace it.
+  let catalogSeedConsumed = false;
+  const applyCatalogSeed = (seed: InitialCatalogSession): void => {
+    const now = Date.now();
+    const { sessionId, row, updatedAt } = seed;
+    // The route may hand back a cached row from a previous mount or another
+    // session; only a fresh, matching row seeds the cache, and its deadline is
+    // capped at the original observation time so it can never slide forward.
+    if (row.session_id !== sessionId || updatedAt <= 0) {
+      return;
+    }
+    const expiresAt = Math.min(updatedAt, now) + SESSION_METADATA_TTL_MS;
+    if (expiresAt <= now) {
+      return;
+    }
+    catalogCache = { sessionId, row, expiresAt };
+  };
+  if (initialCatalogSession) {
+    applyCatalogSeed(initialCatalogSession);
+  }
   // Catalog evidence that a session has no cloud-agent id, retained so the
   // read-only upgrade watcher's repeated `resolveSession` calls do not
   // re-query `cliSessionsV2.get` or surface a transient catalog failure.
@@ -346,6 +389,7 @@ export function createMobileAgentSessionManager({
   // resolution/loading share one request. Rejected queries are never cached.
   const inFlightCatalog = new Map<KiloSessionId, Promise<CatalogSession>>();
   const readCatalogSession = (sessionId: KiloSessionId): Promise<CatalogSession> => {
+    catalogSeedConsumed = true;
     const pending = inFlightCatalog.get(sessionId);
     if (pending) {
       return pending;
@@ -375,15 +419,20 @@ export function createMobileAgentSessionManager({
     void trackCatalogQuery();
     return query;
   };
-  const takeCatalogSession = (sessionId: KiloSessionId): CatalogSession | null => {
+  const takeCatalogEntry = (
+    sessionId: KiloSessionId
+  ): { row: CatalogSession; expiresAt: number } | null => {
     if (catalogCache?.sessionId !== sessionId) {
       return null;
     }
     const entry = catalogCache;
     catalogCache = null;
-    return entry.expiresAt > Date.now() ? entry.row : null;
+    catalogSeedConsumed = true;
+    return entry.expiresAt > Date.now() ? entry : null;
   };
-  const peekCatalogSession = (sessionId: KiloSessionId): CatalogSession | null => {
+  const peekCatalogEntry = (
+    sessionId: KiloSessionId
+  ): { row: CatalogSession; expiresAt: number } | null => {
     if (catalogCache?.sessionId !== sessionId) {
       return null;
     }
@@ -391,19 +440,28 @@ export function createMobileAgentSessionManager({
       catalogCache = null;
       return null;
     }
-    return catalogCache.row;
+    return catalogCache;
   };
-  const rememberResolvedReadOnly = (sessionId: KiloSessionId, row: CatalogSession | null): void => {
+  const rememberResolvedReadOnly = (
+    sessionId: KiloSessionId,
+    row: CatalogSession | null,
+    deadline?: number
+  ): void => {
     if (readScope.signal.aborted) {
       return;
     }
     // Keep an unexpired entry's original deadline so the fetch fast path
     // feeding a cached row back cannot slide the TTL forward on every reopen.
     const existing = resolvedReadOnly;
-    const expiresAt =
-      existing?.sessionId === sessionId && existing.expiresAt > Date.now()
-        ? existing.expiresAt
-        : Date.now() + SESSION_METADATA_TTL_MS;
+    const now = Date.now();
+    const existingDeadline =
+      existing?.sessionId === sessionId && existing.expiresAt > now ? existing.expiresAt : null;
+    let expiresAt = now + SESSION_METADATA_TTL_MS;
+    if (deadline !== undefined) {
+      expiresAt = existingDeadline === null ? deadline : Math.min(deadline, existingDeadline);
+    } else if (existingDeadline !== null) {
+      expiresAt = existingDeadline;
+    }
     resolvedReadOnly = { sessionId, row, expiresAt };
   };
   const clearResolvedReadOnly = (sessionId: KiloSessionId): void => {
@@ -513,6 +571,7 @@ export function createMobileAgentSessionManager({
       cacheFilePart(partId, file);
     },
     resolveSession: async (kiloSessionId: KiloSessionId): Promise<ResolvedSession> => {
+      catalogSeedConsumed = true;
       // `fetchSession` already read this row through `getWithRuntimeState`, so
       // reuse its cloud-agent id instead of a duplicate serial
       // `cliSessionsV2.get`. Any other resolve (no matching memo) keeps the
@@ -550,12 +609,12 @@ export function createMobileAgentSessionManager({
             };
           }
         } else {
-          const session =
-            peekCatalogSession(kiloSessionId) ?? (await readCatalogSession(kiloSessionId));
+          const catalogEntry = peekCatalogEntry(kiloSessionId);
+          const session = catalogEntry?.row ?? (await readCatalogSession(kiloSessionId));
           organizationId ??= parseOrganizationScope(session.organization_id);
           cloudAgentSessionId = parseCloudAgentSessionId(session.cloud_agent_session_id);
           if (cloudAgentSessionId === null) {
-            rememberResolvedReadOnly(kiloSessionId, session);
+            rememberResolvedReadOnly(kiloSessionId, session, catalogEntry?.expiresAt);
           } else {
             clearResolvedReadOnly(kiloSessionId);
           }
@@ -804,7 +863,10 @@ export function createMobileAgentSessionManager({
     // oxlint-disable-next-line no-empty-function -- the SDK's status indicator owns the failed-send surface
     onSendFailed: () => {},
     fetchSession: async (kiloSessionId: KiloSessionId): Promise<FetchedSessionData> => {
-      let catalogRow = takeCatalogSession(kiloSessionId);
+      catalogSeedConsumed = true;
+      const catalogEntry = takeCatalogEntry(kiloSessionId);
+      let catalogRow = catalogEntry?.row ?? null;
+      let catalogDeadline = catalogEntry?.expiresAt;
       if (catalogRow === null) {
         const pending = inFlightCatalog.get(kiloSessionId);
         if (pending) {
@@ -817,6 +879,7 @@ export function createMobileAgentSessionManager({
           }
           // The in-flight settlement stored the row; fetching consumes it.
           if (catalogCache?.sessionId === kiloSessionId) {
+            catalogDeadline = catalogCache.expiresAt;
             catalogCache = null;
           }
         }
@@ -826,7 +889,7 @@ export function createMobileAgentSessionManager({
         const organizationScope = parseOrganizationScope(catalogRow.organization_id);
         organizationId ??= organizationScope;
         if (cloudAgentSessionId === null) {
-          rememberResolvedReadOnly(kiloSessionId, catalogRow);
+          rememberResolvedReadOnly(kiloSessionId, catalogRow, catalogDeadline);
         } else {
           clearResolvedReadOnly(kiloSessionId);
         }
@@ -888,6 +951,12 @@ export function createMobileAgentSessionManager({
   // afterwards, so the scope ends with the manager.
   return {
     ...manager,
+    seedCatalogSession: (seed: InitialCatalogSession): void => {
+      if (readScope.signal.aborted || catalogSeedConsumed) {
+        return;
+      }
+      applyCatalogSeed(seed);
+    },
     destroy: () => {
       readScope.abort();
       catalogCache = null;

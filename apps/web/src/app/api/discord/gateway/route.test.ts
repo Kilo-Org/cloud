@@ -436,6 +436,93 @@ describe('Discord gateway delivery', () => {
     expect(mockOwnerRead).toHaveBeenCalledTimes(1);
   });
 
+  it('attributes webhook forwarding failures with event context', async () => {
+    const { client } = await startListener();
+    fetchMock.mockRejectedValueOnce(new Error('Fixture forward failed'));
+    client.emit('raw', packet());
+    await until(() => jest.mocked(console.error).mock.calls.length > 0);
+    expect(console.error).toHaveBeenCalledWith('[DiscordGateway] Error forwarding event', {
+      listenerId: expect.any(String),
+      eventId: '555555555555555555',
+      error: {
+        name: 'Error',
+        message: 'Fixture forward failed',
+        stack: expect.any(String),
+      },
+    });
+    expect(client.destroy).not.toHaveBeenCalled();
+  });
+
+  it('attributes Discord client errors with listener context', async () => {
+    const { client } = await startListener();
+    client.emit(Events.Error, new Error('Fixture client error'));
+    expect(console.error).toHaveBeenCalledWith('[DiscordGateway] Client error', {
+      listenerId: expect.any(String),
+      error: {
+        name: 'Error',
+        message: 'Fixture client error',
+        stack: expect.any(String),
+      },
+    });
+  });
+
+  it('stops serializing cyclic error causes', async () => {
+    const { client } = await startListener();
+    const error = new Error('Fixture cyclic error');
+    error.cause = error;
+    client.emit(Events.Error, error);
+    expect(console.error).toHaveBeenCalledWith('[DiscordGateway] Client error', {
+      listenerId: expect.any(String),
+      error: {
+        name: 'Error',
+        message: 'Fixture cyclic error',
+        stack: expect.any(String),
+      },
+    });
+  });
+
+  it('bounds serialized error cause depth', async () => {
+    const { client } = await startListener();
+    let error: Error = new Error('cause-6');
+    for (let depth = 5; depth >= 0; depth--) {
+      error = new Error(`cause-${depth}`, { cause: error });
+    }
+    client.emit(Events.Error, error);
+    expect(console.error).toHaveBeenCalledWith('[DiscordGateway] Client error', {
+      listenerId: expect.any(String),
+      error: {
+        name: 'Error',
+        message: 'cause-0',
+        stack: expect.any(String),
+        cause: {
+          name: 'Error',
+          message: 'cause-1',
+          stack: expect.any(String),
+          cause: {
+            name: 'Error',
+            message: 'cause-2',
+            stack: expect.any(String),
+            cause: {
+              name: 'Error',
+              message: 'cause-3',
+              stack: expect.any(String),
+              cause: {
+                name: 'Error',
+                message: 'cause-4',
+                stack: expect.any(String),
+                cause: {
+                  name: 'Error',
+                  message: 'cause-5',
+                  stack: expect.any(String),
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+  });
+
   it('finishes a failed login', async () => {
     jest.mocked(Client).mockImplementationOnce(() => {
       const client = Object.assign(new EventEmitter(), {
@@ -456,6 +543,16 @@ describe('Discord gateway delivery', () => {
     await expect(response.json()).resolves.toEqual({ error: 'Discord Gateway listener failed' });
     expect(console.error).toHaveBeenCalledWith('[DiscordGateway] Gateway listener failed', {
       listenerId: expect.any(String),
+      error: {
+        name: 'Error',
+        message: 'Discord Gateway login failed',
+        stack: expect.any(String),
+        cause: {
+          name: 'Error',
+          message: 'Fixture login failed',
+          stack: expect.any(String),
+        },
+      },
     });
     expect(clients[0].destroy).toHaveBeenCalledTimes(1);
     expect(mockListenerId).toBeUndefined();

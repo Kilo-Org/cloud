@@ -25,6 +25,8 @@ import type { DismissReason } from './DismissFindingDialog';
 import { getRemediationUnavailableCopy } from './remediation-unavailable-copy';
 import {
   buildSecurityConfigSaveMutationInput,
+  normalizeSecurityConfigData,
+  SECURITY_CONFIG_DEFAULTS,
   type AnalysisMode,
   type AutoAnalysisMinSeverity,
   type AutoDismissConfidenceThreshold,
@@ -219,14 +221,6 @@ export function useSecurityAgentSetupState(): SecurityAgentSetupState {
     isEnabled,
     hasConfig,
   });
-}
-
-function getOptionalStringField(source: unknown, key: string): string | undefined {
-  if (typeof source !== 'object' || source === null) {
-    return undefined;
-  }
-  const value = Reflect.get(source, key);
-  return typeof value === 'string' ? value : undefined;
 }
 
 /**
@@ -1543,8 +1537,18 @@ function useSecurityAgentProviderValue(
   const isEnabled = configData ? configData.isEnabled : undefined;
   const hasConfig = configData?.hasConfig ?? false;
   const allRepositories = reposData ?? EMPTY_REPOSITORIES;
-  const repositorySelectionMode = configData?.repositorySelectionMode ?? 'selected';
-  const selectedRepositoryIds = configData?.selectedRepositoryIds ?? EMPTY_REPOSITORY_IDS;
+  const normalizedConfigData = useMemo<SecurityAgentContextValue['configData']>(() => {
+    const normalized = normalizeSecurityConfigData(configData);
+    if (!normalized) return undefined;
+    return {
+      ...normalized,
+      autoRemediationEnabledAt: configData?.autoRemediationEnabledAt ?? null,
+    };
+  }, [configData]);
+  const repositorySelectionMode =
+    normalizedConfigData?.repositorySelectionMode ??
+    SECURITY_CONFIG_DEFAULTS.repositorySelectionMode;
+  const selectedRepositoryIds = normalizedConfigData?.selectedRepositoryIds ?? EMPTY_REPOSITORY_IDS;
 
   const filteredRepositories = useMemo(
     () =>
@@ -1552,37 +1556,6 @@ function useSecurityAgentProviderValue(
         ? allRepositories
         : allRepositories.filter(repo => selectedRepositoryIds.includes(repo.id)),
     [repositorySelectionMode, allRepositories, selectedRepositoryIds]
-  );
-
-  const triageModelSlug = getOptionalStringField(configData, 'triageModelSlug');
-  const analysisModelSlug = getOptionalStringField(configData, 'analysisModelSlug');
-  const remediationModelSlug = getOptionalStringField(configData, 'remediationModelSlug');
-
-  const normalizedConfigData = useMemo<SecurityAgentContextValue['configData']>(
-    () =>
-      configData
-        ? {
-            ...configData,
-            slaEnabled: configData.slaEnabled ?? true,
-            repositorySelectionMode: configData.repositorySelectionMode ?? 'selected',
-            selectedRepositoryIds: configData.selectedRepositoryIds ?? [],
-            triageModelSlug,
-            analysisModelSlug,
-            analysisMode: configData.analysisMode ?? 'auto',
-            autoDismissEnabled: configData.autoDismissEnabled ?? false,
-            autoDismissConfidenceThreshold: configData.autoDismissConfidenceThreshold ?? 'high',
-            autoAnalysisEnabled: configData.autoAnalysisEnabled ?? false,
-            autoAnalysisMinSeverity: configData.autoAnalysisMinSeverity ?? 'high',
-            autoAnalysisIncludeExisting: configData.autoAnalysisIncludeExisting ?? false,
-            autoRemediationEnabled: configData.autoRemediationEnabled ?? false,
-            autoRemediationMinSeverity: configData.autoRemediationMinSeverity ?? 'high',
-            autoRemediationIncludeExisting: configData.autoRemediationIncludeExisting ?? false,
-            autoRemediationRequireApproval: configData.autoRemediationRequireApproval ?? true,
-            autoRemediationEnabledAt: configData.autoRemediationEnabledAt ?? null,
-            remediationModelSlug,
-          }
-        : undefined,
-    [configData, triageModelSlug, analysisModelSlug, remediationModelSlug]
   );
 
   const isSyncing = hasActiveSyncCommand || (isOrg ? isOrgSyncPending : isPersonalSyncPending);

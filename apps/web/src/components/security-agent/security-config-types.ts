@@ -104,45 +104,186 @@ export type SecurityConfigFormSource = {
   newFindingNotificationMinSeverity?: NotificationMinSeverity;
 };
 
+/** Single source of truth for defaulted Security Agent config fields in the web UI. */
+export const SECURITY_CONFIG_DEFAULTS = {
+  slaCriticalDays: 15,
+  slaHighDays: 30,
+  slaMediumDays: 45,
+  slaLowDays: 90,
+  slaEnabled: true,
+  repositorySelectionMode: 'selected' as RepositorySelectionMode,
+  selectedRepositoryIds: [] as number[],
+  analysisMode: 'auto' as AnalysisMode,
+  autoDismissEnabled: false,
+  autoDismissConfidenceThreshold: 'high' as AutoDismissConfidenceThreshold,
+  autoAnalysisEnabled: false,
+  autoAnalysisMinSeverity: 'high' as AutoAnalysisMinSeverity,
+  autoAnalysisIncludeExisting: false,
+  autoRemediationEnabled: false,
+  autoRemediationMinSeverity: 'high' as AutoRemediationMinSeverity,
+  autoRemediationIncludeExisting: false,
+  autoRemediationRequireApproval: true,
+  slaNotificationsEnabled: false,
+  slaNotificationMinSeverity: 'high' as NotificationMinSeverity,
+  slaNotificationWarningDays: 3,
+  newFindingNotificationsEnabled: false,
+  newFindingNotificationMinSeverity: 'high' as NotificationMinSeverity,
+};
+
+export type NormalizedSecurityConfigFields = {
+  slaCriticalDays: number;
+  slaHighDays: number;
+  slaMediumDays: number;
+  slaLowDays: number;
+  slaEnabled: boolean;
+  repositorySelectionMode: RepositorySelectionMode;
+  selectedRepositoryIds: number[];
+  triageModelSlug: string | undefined;
+  analysisModelSlug: string | undefined;
+  analysisMode: AnalysisMode;
+  autoDismissEnabled: boolean;
+  autoDismissConfidenceThreshold: AutoDismissConfidenceThreshold;
+  autoAnalysisEnabled: boolean;
+  autoAnalysisMinSeverity: AutoAnalysisMinSeverity;
+  autoAnalysisIncludeExisting: boolean;
+  autoRemediationEnabled: boolean;
+  autoRemediationMinSeverity: AutoRemediationMinSeverity;
+  autoRemediationIncludeExisting: boolean;
+  autoRemediationRequireApproval: boolean;
+  remediationModelSlug: string | undefined;
+  slaNotificationsEnabled: boolean;
+  slaNotificationMinSeverity: NotificationMinSeverity;
+  slaNotificationWarningDays: number;
+  newFindingNotificationsEnabled: boolean;
+  newFindingNotificationMinSeverity: NotificationMinSeverity;
+};
+
+export type NormalizedSecurityConfigData<T extends SecurityConfigFormSource> = Omit<
+  T,
+  keyof NormalizedSecurityConfigFields
+> &
+  NormalizedSecurityConfigFields;
+
+function getOptionalStringField(source: unknown, key: string): string | undefined {
+  if (typeof source !== 'object' || source === null) {
+    return undefined;
+  }
+  const value = Reflect.get(source, key);
+  return typeof value === 'string' ? value : undefined;
+}
+
+/**
+ * Fills in defaulted config fields while preserving extra server fields.
+ * Model slugs stay optional strings so raw context config data does not get
+ * fallback model values baked in.
+ */
+export function normalizeSecurityConfigData<T extends SecurityConfigFormSource>(
+  configData: T
+): NormalizedSecurityConfigData<T>;
+export function normalizeSecurityConfigData<T extends SecurityConfigFormSource>(
+  configData: T | undefined
+): NormalizedSecurityConfigData<T> | undefined;
+export function normalizeSecurityConfigData<T extends SecurityConfigFormSource>(
+  configData: T | undefined
+): NormalizedSecurityConfigData<T> | undefined {
+  if (!configData) return undefined;
+
+  const normalized = {
+    ...configData,
+    slaCriticalDays: configData.slaCriticalDays ?? SECURITY_CONFIG_DEFAULTS.slaCriticalDays,
+    slaHighDays: configData.slaHighDays ?? SECURITY_CONFIG_DEFAULTS.slaHighDays,
+    slaMediumDays: configData.slaMediumDays ?? SECURITY_CONFIG_DEFAULTS.slaMediumDays,
+    slaLowDays: configData.slaLowDays ?? SECURITY_CONFIG_DEFAULTS.slaLowDays,
+    slaEnabled: configData.slaEnabled ?? SECURITY_CONFIG_DEFAULTS.slaEnabled,
+    repositorySelectionMode:
+      configData.repositorySelectionMode ?? SECURITY_CONFIG_DEFAULTS.repositorySelectionMode,
+    selectedRepositoryIds: configData.selectedRepositoryIds ?? [
+      ...SECURITY_CONFIG_DEFAULTS.selectedRepositoryIds,
+    ],
+    triageModelSlug: getOptionalStringField(configData, 'triageModelSlug'),
+    analysisModelSlug: getOptionalStringField(configData, 'analysisModelSlug'),
+    analysisMode: configData.analysisMode ?? SECURITY_CONFIG_DEFAULTS.analysisMode,
+    autoDismissEnabled:
+      configData.autoDismissEnabled ?? SECURITY_CONFIG_DEFAULTS.autoDismissEnabled,
+    autoDismissConfidenceThreshold:
+      configData.autoDismissConfidenceThreshold ??
+      SECURITY_CONFIG_DEFAULTS.autoDismissConfidenceThreshold,
+    autoAnalysisEnabled:
+      configData.autoAnalysisEnabled ?? SECURITY_CONFIG_DEFAULTS.autoAnalysisEnabled,
+    autoAnalysisMinSeverity:
+      configData.autoAnalysisMinSeverity ?? SECURITY_CONFIG_DEFAULTS.autoAnalysisMinSeverity,
+    autoAnalysisIncludeExisting:
+      configData.autoAnalysisIncludeExisting ??
+      SECURITY_CONFIG_DEFAULTS.autoAnalysisIncludeExisting,
+    autoRemediationEnabled:
+      configData.autoRemediationEnabled ?? SECURITY_CONFIG_DEFAULTS.autoRemediationEnabled,
+    autoRemediationMinSeverity:
+      configData.autoRemediationMinSeverity ?? SECURITY_CONFIG_DEFAULTS.autoRemediationMinSeverity,
+    autoRemediationIncludeExisting:
+      configData.autoRemediationIncludeExisting ??
+      SECURITY_CONFIG_DEFAULTS.autoRemediationIncludeExisting,
+    autoRemediationRequireApproval:
+      configData.autoRemediationRequireApproval ??
+      SECURITY_CONFIG_DEFAULTS.autoRemediationRequireApproval,
+    remediationModelSlug: getOptionalStringField(configData, 'remediationModelSlug'),
+    slaNotificationsEnabled:
+      configData.slaNotificationsEnabled ?? SECURITY_CONFIG_DEFAULTS.slaNotificationsEnabled,
+    slaNotificationMinSeverity:
+      configData.slaNotificationMinSeverity ?? SECURITY_CONFIG_DEFAULTS.slaNotificationMinSeverity,
+    slaNotificationWarningDays:
+      configData.slaNotificationWarningDays ?? SECURITY_CONFIG_DEFAULTS.slaNotificationWarningDays,
+    newFindingNotificationsEnabled:
+      configData.newFindingNotificationsEnabled ??
+      SECURITY_CONFIG_DEFAULTS.newFindingNotificationsEnabled,
+    newFindingNotificationMinSeverity:
+      configData.newFindingNotificationMinSeverity ??
+      SECURITY_CONFIG_DEFAULTS.newFindingNotificationMinSeverity,
+  };
+
+  return normalized as NormalizedSecurityConfigData<T>;
+}
+
 export function buildSecurityConfigFormState(
   configData: SecurityConfigFormSource | undefined
 ): SecurityConfigFormState {
+  const normalized = normalizeSecurityConfigData(configData ?? {});
+
   return {
     slaConfig: {
-      critical: configData?.slaCriticalDays ?? 15,
-      high: configData?.slaHighDays ?? 30,
-      medium: configData?.slaMediumDays ?? 45,
-      low: configData?.slaLowDays ?? 90,
+      critical: normalized.slaCriticalDays,
+      high: normalized.slaHighDays,
+      medium: normalized.slaMediumDays,
+      low: normalized.slaLowDays,
     },
-    slaEnabled: configData?.slaEnabled ?? true,
-    repositorySelectionMode: configData?.repositorySelectionMode ?? 'selected',
-    selectedRepositoryIds: configData?.selectedRepositoryIds ?? [],
+    slaEnabled: normalized.slaEnabled,
+    repositorySelectionMode: normalized.repositorySelectionMode,
+    selectedRepositoryIds: normalized.selectedRepositoryIds,
     triageModelSlug:
-      configData?.triageModelSlug ?? configData?.modelSlug ?? DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
+      normalized.triageModelSlug ?? configData?.modelSlug ?? DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
     analysisModelSlug:
-      configData?.analysisModelSlug ??
+      normalized.analysisModelSlug ??
       configData?.modelSlug ??
       DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
-    analysisMode: configData?.analysisMode ?? 'auto',
-    autoDismissEnabled: configData?.autoDismissEnabled ?? false,
-    autoDismissConfidenceThreshold: configData?.autoDismissConfidenceThreshold ?? 'high',
-    autoAnalysisEnabled: configData?.autoAnalysisEnabled ?? false,
-    autoAnalysisMinSeverity: configData?.autoAnalysisMinSeverity ?? 'high',
-    autoAnalysisIncludeExisting: configData?.autoAnalysisIncludeExisting ?? false,
-    autoRemediationEnabled: configData?.autoRemediationEnabled ?? false,
-    autoRemediationMinSeverity: configData?.autoRemediationMinSeverity ?? 'high',
-    autoRemediationIncludeExisting: configData?.autoRemediationIncludeExisting ?? false,
-    autoRemediationRequireApproval: configData?.autoRemediationRequireApproval ?? true,
+    analysisMode: normalized.analysisMode,
+    autoDismissEnabled: normalized.autoDismissEnabled,
+    autoDismissConfidenceThreshold: normalized.autoDismissConfidenceThreshold,
+    autoAnalysisEnabled: normalized.autoAnalysisEnabled,
+    autoAnalysisMinSeverity: normalized.autoAnalysisMinSeverity,
+    autoAnalysisIncludeExisting: normalized.autoAnalysisIncludeExisting,
+    autoRemediationEnabled: normalized.autoRemediationEnabled,
+    autoRemediationMinSeverity: normalized.autoRemediationMinSeverity,
+    autoRemediationIncludeExisting: normalized.autoRemediationIncludeExisting,
+    autoRemediationRequireApproval: normalized.autoRemediationRequireApproval,
     remediationModelSlug:
-      configData?.remediationModelSlug ??
-      configData?.analysisModelSlug ??
+      normalized.remediationModelSlug ??
+      normalized.analysisModelSlug ??
       configData?.modelSlug ??
       DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
-    slaNotificationsEnabled: configData?.slaNotificationsEnabled ?? false,
-    slaNotificationMinSeverity: configData?.slaNotificationMinSeverity ?? 'high',
-    slaNotificationWarningDays: configData?.slaNotificationWarningDays ?? 3,
-    newFindingNotificationsEnabled: configData?.newFindingNotificationsEnabled ?? false,
-    newFindingNotificationMinSeverity: configData?.newFindingNotificationMinSeverity ?? 'high',
+    slaNotificationsEnabled: normalized.slaNotificationsEnabled,
+    slaNotificationMinSeverity: normalized.slaNotificationMinSeverity,
+    slaNotificationWarningDays: normalized.slaNotificationWarningDays,
+    newFindingNotificationsEnabled: normalized.newFindingNotificationsEnabled,
+    newFindingNotificationMinSeverity: normalized.newFindingNotificationMinSeverity,
   };
 }
 

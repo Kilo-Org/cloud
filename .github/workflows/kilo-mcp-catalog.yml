@@ -621,16 +621,19 @@ jobs:
             *) emit "Push base SHA is all zeros; failing closed and upserting the catalog index." true ;;
           esac
           if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
-            git fetch --no-tags --depth=1 origin "$base" > /dev/null 2>&1 \
+            git fetch --no-tags --filter=blob:none origin "$base" > /dev/null 2>&1 \
               || emit "Could not fetch push base $base; failing closed and upserting the catalog index." true
             git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1 \
               || emit "Push base $base is unreachable; failing closed and upserting the catalog index." true
           fi
           inputs=(services/kilo-mcp/catalog.json services/kilo-mcp/scripts/embed-catalog.ts services/kilo-mcp/src/embedding.ts)
-          if [ -z "$(git diff --name-only "$base" HEAD -- "${inputs[@]}")" ]; then
+          if ! changed="$(git diff --name-only "$base" HEAD -- "${inputs[@]}")"; then
+            emit "Could not diff index inputs against $base; failing closed and upserting the catalog index." true
+          fi
+          if [ -z "$changed" ]; then
             emit "Index inputs unchanged since $base; skipping STS mint and Vectorize upsert." false
           fi
-          if git fetch --no-tags --depth=1 origin main > /dev/null 2>&1; then
+          if git fetch --no-tags --filter=blob:none origin main > /dev/null 2>&1; then
             latest="$(git rev-parse FETCH_HEAD:services/kilo-mcp/catalog.json)"
             current="$(git rev-parse HEAD:services/kilo-mcp/catalog.json)"
             if [ "$latest" != "$current" ]; then

@@ -837,8 +837,18 @@ function validate(workflow) {
   );
   assert.match(
     indexGate.run ?? '',
-    /git fetch --no-tags --depth=1 origin main/,
-    `${stsIndexJobName}: index gate fetches latest main`
+    /git fetch --no-tags --filter=blob:none origin main/,
+    `${stsIndexJobName}: index gate fetches latest main without shallowing history`
+  );
+  assert.doesNotMatch(
+    indexGate.run ?? '',
+    /--depth=/,
+    `${stsIndexJobName}: index gate must not shallow the full-history checkout before prune_ids`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /if ! changed="\$\(git diff --name-only "\$base" HEAD -- "\$\{inputs\[@\]\}"\)"/,
+    `${stsIndexJobName}: index gate fails closed if git diff errors`
   );
   assert.match(
     indexGate.run ?? '',

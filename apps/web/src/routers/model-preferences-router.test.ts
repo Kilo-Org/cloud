@@ -18,6 +18,11 @@ jest.mock('@kilocode/web-shared/lib/model-stats/enkrypt', () => ({
   publishEnkryptModels: jest.fn((models: unknown[]) => models),
 }));
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'),
+  getDirectByokModels: jest.fn(async () => []),
+}));
+
 import { createCallerForUser } from '@/routers/test-utils';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, user_model_preferences } from '@kilocode/db/schema';
@@ -26,6 +31,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { getEnkryptBenchmarks } from '@kilocode/web-shared/lib/model-stats/enkrypt';
+import { getDirectByokModels } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type { User } from '@kilocode/db/schema';
 import type {
   OpenRouterCatalogModel,
@@ -36,6 +42,9 @@ const mockedGetEnhancedOpenRouterModels =
   getEnhancedOpenRouterModels as unknown as jest.MockedFunction<typeof getEnhancedOpenRouterModels>;
 const mockedGetEnkryptBenchmarks = getEnkryptBenchmarks as unknown as jest.MockedFunction<
   typeof getEnkryptBenchmarks
+>;
+const mockedGetDirectByokModels = getDirectByokModels as unknown as jest.MockedFunction<
+  typeof getDirectByokModels
 >;
 
 function makeOpenRouterModel(id: string): OpenRouterCatalogModel {
@@ -252,6 +261,30 @@ describe('modelPreferences', () => {
         expect.objectContaining({ fromDb: readDb })
       );
       expect(mockedGetEnkryptBenchmarks).not.toHaveBeenCalled();
+    });
+
+    it('checks only the saved model ids against the organization policy', async () => {
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      mockedGetEnhancedOpenRouterModels.mockResolvedValue({
+        data: [
+          makeOpenRouterModel('anthropic/claude-3.5-sonnet'),
+          makeOpenRouterModel('openai/gpt-4o'),
+          makeOpenRouterModel('vendor/unrelated-model'),
+        ],
+      } satisfies OpenRouterModelsResponse);
+      mockedGetDirectByokModels.mockClear();
+      const organization = await createTestOrganization(
+        'Model Preferences Targeted Org',
+        testUser.id,
+        0
+      );
+      const caller = await createCallerForUser(testUser.id);
+      await caller.modelPreferences.addFavorite({ model: 'openai/gpt-4o' });
+
+      const result = await caller.modelPreferences.get({ organizationId: organization.id });
+
+      expect(result.favorites).toEqual(['openai/gpt-4o']);
+      expect(mockedGetDirectByokModels).not.toHaveBeenCalled();
     });
   });
 

@@ -3,7 +3,7 @@
 import posthog from 'posthog-js';
 import { PostHogProvider as PHProvider, usePostHog } from 'posthog-js/react';
 import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
-import { Suspense, useEffect, useRef } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 import {
   isSharedSessionPath,
@@ -20,6 +20,7 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
   const initialPathnameRef = useRef(pathname);
   const hasNavigatedRef = useRef(false);
   const initializedRef = useRef(false);
+  const [posthogLoaded, setPosthogLoaded] = useState(false);
   const windowPathname =
     typeof window !== 'undefined' && window.location ? window.location.pathname : undefined;
   if (pathname !== initialPathnameRef.current) {
@@ -66,6 +67,7 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
       disable_session_recording: shouldDisableSessionRecording(window.location.pathname),
       before_send: event => (restrictedRef.current ? null : sanitizePostHogEvent(event)),
       loaded: function (ph) {
+        setPosthogLoaded(true);
         if (!isProduction) {
           // Opt out of capturing in non-production environments
           ph.opt_out_capturing();
@@ -84,7 +86,7 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <PHProvider client={posthog}>
-      {!isRestricted && <IdentifyUser />}
+      {!isRestricted && <IdentifyUser posthogLoaded={posthogLoaded} />}
       {!isRestricted && <SuspendedPostHogPageView />}
       {children}
     </PHProvider>
@@ -117,7 +119,7 @@ function SuspendedPostHogPageView() {
   );
 }
 
-function IdentifyUser() {
+function IdentifyUser({ posthogLoaded }: { posthogLoaded: boolean }) {
   const posthog = usePostHog();
   const { status, kiloUserId } = useBrowserViewer();
   const previousStatusRef = useRef<string | undefined>(undefined);
@@ -127,18 +129,23 @@ function IdentifyUser() {
     if (!posthog || !posthog.__loaded) return;
 
     const previousStatus = previousStatusRef.current;
+    const persistedIdentified = posthog.get_property('$user_state') === 'identified';
 
     if (status === 'authenticated' && kiloUserId) {
       // identify links the anonymous ID and reloads flags when the identity changes.
       posthog.identify(kiloUserId);
-    } else if (status === 'unauthenticated' && previousStatus === 'authenticated') {
-      // Reset PostHog identification only when transitioning from authenticated to unauthenticated (logout)
+    } else if (
+      status === 'unauthenticated' &&
+      (previousStatus === 'authenticated' || persistedIdentified)
+    ) {
+      // Reset PostHog identification on logout and when a fresh page still holds a persisted
+      // identified state from before a full-page sign-out. Anonymous visitors are left alone.
       posthog.reset();
     }
 
     // Update the previous status for the next render
     previousStatusRef.current = status;
-  }, [kiloUserId, status, posthog]);
+  }, [kiloUserId, status, posthog, posthogLoaded]);
 
   return null; // This component doesn't render anything
 }

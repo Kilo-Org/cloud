@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useRef } from 'react';
 import { signOut } from 'next-auth/react';
+import posthog from 'posthog-js';
 import { toast } from 'sonner';
 import { z } from 'zod';
 import { LOCAL_SIGN_OUT_SCOPE, SIGN_OUT_SCOPE_PARAM } from '@/lib/auth/sign-out-scope';
@@ -193,11 +194,25 @@ async function finishBrowserEnd(
 }
 
 /**
+ * Clear any loaded browser analytics identity before this page leaves. A confirmed sign-out must
+ * not leave the previous account's persisted analytics identity to attribute later anonymous
+ * activity, and an analytics failure must never block or delay the sign-out itself.
+ */
+function resetBrowserAnalyticsIdentity(): void {
+  try {
+    if (posthog.__loaded) posthog.reset();
+  } catch {
+    // Analytics is best-effort; the confirmed sign-out still leaves the page.
+  }
+}
+
+/**
  * Tell this origin's other tabs, then leave for `callbackUrl`. Every confirmed sign-out ends here:
  * the server has settled the session, so no further request may discard whatever cookie a newer
  * sign-in holds.
  */
 export function finishConfirmedSignOut(callbackUrl: string): void {
+  resetBrowserAnalyticsIdentity();
   notifyPeerTabsOfSignOut();
   window.location.assign(callbackUrl);
 }
@@ -295,6 +310,7 @@ export async function signOutBrowser(
       });
       return;
     }
+    resetBrowserAnalyticsIdentity();
     await signOut({
       callbackUrl:
         !outcome && revokeAllBrowsers ? withLocalSignOutNotice(callbackUrl) : callbackUrl,

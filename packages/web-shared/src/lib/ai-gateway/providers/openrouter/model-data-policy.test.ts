@@ -44,12 +44,9 @@ describe('model data policy', () => {
       expect(model.endpoint?.data_policy?.zdr).toBeUndefined();
       expect(modelHasNoTraining(model, false)).toBe(false);
       expect(modelHasZdr(model, false)).toBe(false);
-      for (const source of ['provider', 'endpoints'] as const) {
-        expect(
-          withSnapshotDataPolicy(model, { noTraining: false, zdr: false }, source).endpoint
-            ?.data_policy
-        ).toEqual({ noTraining: false, zdr: false });
-      }
+      expect(
+        withSnapshotDataPolicy(model, { noTraining: false, zdr: false }).endpoint?.data_policy
+      ).toEqual({ noTraining: false, zdr: false });
     }
   );
 
@@ -96,13 +93,13 @@ describe('model data policy', () => {
   test.each([
     // [offering training, offering retention, provider no training, no training, ZDR]
     [false, false, false, true, true],
-    [false, true, false, false, false],
+    [false, true, false, true, false],
     [undefined, false, false, false, false],
     [true, false, false, false, false],
     [true, false, true, false, false],
     [undefined, false, true, true, true],
   ])(
-    'never reports ZDR without no training: training %s, retention %s, provider no training %s',
+    'trusts the offering over its provider and never reports ZDR without no training: training %s, retention %s, provider no training %s',
     (training, retainsPrompts, providerNoTraining, noTraining, zdr) => {
       const response = OpenRouterSearchResponse.parse({
         data: {

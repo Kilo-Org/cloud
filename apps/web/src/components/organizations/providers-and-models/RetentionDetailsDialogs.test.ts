@@ -150,7 +150,7 @@ it('renders synced Vercel URLs without guessing asset names from the slug', asyn
 it.each([
   [{ noTraining: true, zdr: false }, ['No training']],
   [{ noTraining: true, zdr: true }, ['ZDR']],
-  [{ noTraining: true, zdr: true, safetyRetention: true }, ['No training', 'Safety only']],
+  [{ noTraining: true, zdr: true, safetyRetention: true }, ['Safety only']],
   [{ noTraining: false, zdr: false }, []],
 ])('leaves out the no-training tag that ZDR implies: %j', async (provider, tags) => {
   const { ProviderPolicyTags } = await import('./PolicyPills');

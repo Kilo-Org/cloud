@@ -23,12 +23,11 @@ import {
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
 import { vercelProviderIcon } from '@/lib/providers/vercel-provider-logos';
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { modelHasNoTraining } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 
 export type ProviderModelData = Array<{
   provider: OpenRouterProvider;
   models: OpenRouterModel[];
-  trainingPolicySource?: 'provider' | 'endpoints';
-  mixedTrainingModelIds?: ReadonlySet<string>;
 }>;
 
 function getUniqueModels(providerModelData: ProviderModelData) {
@@ -223,15 +222,20 @@ function raiseToVercelPricing(model: OpenRouterModel, endpoint: Endpoint) {
 /**
  * Merges Vercel's endpoint data policy into an existing OpenRouter standard-variant listing so
  * the snapshot reports the worst guarantee across both gateways. Non-standard variants (such as
- * `:free`) keep their own policy, since Vercel serves the standard variant.
+ * `:free`) keep their own policy, since Vercel serves the standard variant. The provider's
+ * OpenRouter default only applies when the listing does not report whether it trains.
  */
-function mergeVercelEndpointDataPolicy(model: OpenRouterModel, dataPolicy: EndpointDataPolicy) {
+function mergeVercelEndpointDataPolicy(
+  model: OpenRouterModel,
+  providerNoTraining: boolean,
+  dataPolicy: EndpointDataPolicy
+) {
   const listed = model.endpoint;
   if (!listed) return;
   if (listed.variant && listed.variant !== 'standard') return;
   listed.data_policy = {
     ...listed.data_policy,
-    noTraining: listed.data_policy?.noTraining !== false && dataPolicy.noTraining,
+    noTraining: modelHasNoTraining(model, providerNoTraining) && dataPolicy.noTraining,
     zdr: listed.data_policy?.zdr !== false && dataPolicy.zdr,
   };
 }
@@ -239,10 +243,9 @@ function mergeVercelEndpointDataPolicy(model: OpenRouterModel, dataPolicy: Endpo
 /**
  * Lists `model` under a provider OpenRouter knows. When OpenRouter already lists it there, the
  * listing keeps OpenRouter's entry with the higher of both gateways' prices and the worst data
- * policy across both gateways. Retention on Vercel-only offerings comes from the endpoints of
- * that offering, not the provider's OpenRouter default. So does training when the provider is
- * provisional on OpenRouter, which says nothing about Vercel's route. A model Kilo serves for free
- * is assumed to train on and retain prompts.
+ * policy across both gateways. The policy of Vercel-only offerings comes from the endpoints of that
+ * offering, not the provider's OpenRouter default. A model Kilo serves for free is assumed to train
+ * on and retain prompts.
  */
 function addToOpenRouterProvider(
   providerData: ProviderData,
@@ -250,34 +253,28 @@ function addToOpenRouterProvider(
   offering: VercelOffering,
   endpoint: Endpoint
 ) {
-  const { dataPolicy: providerPolicy, isProvisional } = providerData.provider;
   const endpointPolicy = getVercelEndpointDataPolicy(endpoint);
   const isFree = offering.isVercelOnly && offering.isFree;
-  const mergedPolicy: EndpointDataPolicy = {
-    noTraining:
-      !isFree &&
-      // ZDR on the endpoint outranks a provider default that allows training.
-      (isProvisional || providerPolicy.noTraining || endpointPolicy.zdr) &&
-      endpointPolicy.noTraining,
-    zdr: !isFree && endpointPolicy.zdr,
-  };
 
   if (!offering.isVercelOnly) {
     const listed = modelIndex.get(offering.model.slug);
     if (listed && listed.length > 0) {
       for (const model of listed) {
         raiseToVercelPricing(model, endpoint);
-        // Where OpenRouter is restricted, only Vercel's own policy can withdraw no training.
-        const restricted = providerData.mixedTrainingModelIds?.has(
-          getSnapshotModelVariantId(model)
+        mergeVercelEndpointDataPolicy(
+          model,
+          providerData.provider.dataPolicy.noTraining,
+          endpointPolicy
         );
-        mergeVercelEndpointDataPolicy(model, restricted ? endpointPolicy : mergedPolicy);
       }
       return;
     }
   }
 
-  addVercelEndpointModel(providerData, modelIndex, offering, endpoint, mergedPolicy);
+  addVercelEndpointModel(providerData, modelIndex, offering, endpoint, {
+    noTraining: !isFree && endpointPolicy.noTraining,
+    zdr: !isFree && endpointPolicy.zdr,
+  });
 }
 
 /**
@@ -453,7 +450,6 @@ export async function injectVercelModels({
         const providerData: ProviderData = {
           provider: createVercelOnlyProvider(providerId, vercelProviderLogos?.get(providerId)),
           models: [],
-          trainingPolicySource: 'endpoints',
         };
         indexedProvider = {
           providerData,

@@ -641,6 +641,15 @@ describe('getAdmission', () => {
     await expect(getAdmission()).rejects.toThrow(ADMISSION_CHALLENGE_FAILED);
   });
 
+  it('throws a retryable error when the challenge body is malformed', async () => {
+    globalThis.fetch = vi
+      .fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValue(Response.json({}));
+    const getAdmission = await loadGetAdmission();
+
+    await expect(getAdmission()).rejects.toThrow(ADMISSION_CHALLENGE_FAILED);
+  });
+
   // No answer at all, and headers followed by a body that never completes: both
   // hold the caller's busy guard, so both must end at the deadline.
   it.each([{ headersArrive: false }, { headersArrive: true }])(

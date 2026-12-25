@@ -66,9 +66,17 @@ async function grantProof(
 /** One DPoP-proven form request to a first-party endpoint, with the grant's key. */
 type UtsGrantRequest = { endpoint: UtsGrantEndpoint; key: string; params: URLSearchParams };
 
+function parseResponse<T>(schema: z.ZodType<T>, value: unknown): T {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) {
+    throw new MobileUtsError('invalid_response');
+  }
+  return parsed.data;
+}
+
 async function requestUtsGrant<T>(
   { endpoint, key, params }: UtsGrantRequest,
-  parse: (body: unknown) => T
+  schema: z.ZodType<T>
 ): Promise<T> {
   const { issuer } = mobileUtsConfig();
   const url = issuer + endpoint;
@@ -120,30 +128,19 @@ async function requestUtsGrant<T>(
       }
       throw new MobileUtsError(code);
     }
-    return parse(body);
+    return parseResponse(schema, body);
   } finally {
     clearTimeout(timer);
   }
 }
 
 export function requestUtsTokens(key: string, params: URLSearchParams): Promise<TokenResponse> {
-  return requestUtsGrant({ endpoint: UTS_TOKEN_PATH, key, params }, body =>
-    TokenResponseSchema.parse(body)
-  );
+  return requestUtsGrant({ endpoint: UTS_TOKEN_PATH, key, params }, TokenResponseSchema);
 }
 
 /** A one-time ticket from the grant at `POST /tickets` (design 5.3), proven like a refresh. */
-export async function requestUtsTicket(
-  key: string,
-  params: URLSearchParams
-): Promise<TicketResponse> {
-  const result = await requestUtsGrant({ endpoint: UTS_TICKETS_PATH, key, params }, body =>
-    TicketResponseSchema.safeParse(body)
-  );
-  if (!result.success) {
-    throw new MobileUtsError('invalid_response');
-  }
-  return result.data;
+export function requestUtsTicket(key: string, params: URLSearchParams): Promise<TicketResponse> {
+  return requestUtsGrant({ endpoint: UTS_TICKETS_PATH, key, params }, TicketResponseSchema);
 }
 
 export type MobileWidgetGrant = {
@@ -170,22 +167,23 @@ export async function exchangeHomeWidgetGrant(input: {
   if (input.organizationId !== null) {
     form.set('org', input.organizationId);
   }
-  const result = await requestUtsGrant(
+  const response = await requestUtsGrant(
     { endpoint: UTS_TOKEN_PATH, key: input.key, params: form },
-    body => HomeWidgetGrantResponseSchema.safeParse(body)
+    HomeWidgetGrantResponseSchema
   );
-  if (!result.success) {
+  const refreshToken = parseResponse(FirstPartyRefreshTokenSchema, response.refresh_token);
+  const claims = accessTokenClaims(response.access_token);
+  let idBytes = '';
+  try {
+    idBytes = atob(
+      `${refreshToken
+        .slice(UTS_REFRESH_TOKEN_PREFIX.length, UTS_REFRESH_TOKEN_PREFIX.length + 22)
+        .replaceAll('-', '+')
+        .replaceAll('_', '/')}==`
+    );
+  } catch {
     throw new MobileUtsError('invalid_response');
   }
-  const response = result.data;
-  const refreshToken = FirstPartyRefreshTokenSchema.parse(response.refresh_token);
-  const claims = accessTokenClaims(response.access_token);
-  const idBytes = atob(
-    `${refreshToken
-      .slice(UTS_REFRESH_TOKEN_PREFIX.length, UTS_REFRESH_TOKEN_PREFIX.length + 22)
-      .replaceAll('-', '+')
-      .replaceAll('_', '/')}==`
-  );
   const refreshId = Array.from(idBytes, byte =>
     byte.codePointAt(0)?.toString(16).padStart(2, '0')
   ).join('');
@@ -274,8 +272,13 @@ function accessTokenClaims(token: string) {
     throw new MobileUtsError('invalid_response');
   }
   const base64 = middle.replaceAll('-', '+').replaceAll('_', '/');
-  const body: unknown = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')));
-  return UtsClientAccessTokenClaimsSchema.parse(body);
+  let body: unknown = undefined;
+  try {
+    body = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')));
+  } catch {
+    throw new MobileUtsError('invalid_response');
+  }
+  return parseResponse(UtsClientAccessTokenClaimsSchema, body);
 }
 
 export function readScopedTokens(response: TokenResponse, expectedScopes: readonly string[]) {

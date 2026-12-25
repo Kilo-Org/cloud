@@ -118,7 +118,13 @@ export async function startNativeEmailSignIn(email: string): Promise<{ withCode:
         challenge: challenge.challenge,
         ...(attestation === null ? {} : { attestation: attestation.attestation }),
       },
-      value => UtsNativeEmailStartResponseSchema.parse(value)
+      value => {
+        const parsed = UtsNativeEmailStartResponseSchema.safeParse(value);
+        if (!parsed.success) {
+          throw new MobileUtsError('invalid_response');
+        }
+        return parsed.data;
+      }
     );
     return started;
   };
@@ -151,7 +157,13 @@ export function requestNativeChallenge(
   return postJson(
     UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
     { client_id: KILO_MOBILE_CLIENT_ID, method },
-    value => UtsNativeChallengeResponseSchema.parse(value)
+    value => {
+      const parsed = UtsNativeChallengeResponseSchema.safeParse(value);
+      if (!parsed.success) {
+        throw new MobileUtsError('invalid_response');
+      }
+      return parsed.data;
+    }
   );
 }
 
@@ -234,9 +246,13 @@ export async function completeNativeSignIn(
   try {
     // The issuer's refusal is answered inside the guarded region too: a token request it turns
     // down must not leave the signing key it never bound on the device.
-    const { code } = await postJson(UTS_NATIVE_SIGNIN_TOKEN_PATH, request, value =>
-      UtsNativeTokenResponseSchema.parse(value)
-    );
+    const { code } = await postJson(UTS_NATIVE_SIGNIN_TOKEN_PATH, request, value => {
+      const parsed = UtsNativeTokenResponseSchema.safeParse(value);
+      if (!parsed.success) {
+        throw new MobileUtsError('invalid_response');
+      }
+      return parsed.data;
+    });
     // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited token request
     if (signal.aborted) {
       return null;
@@ -279,10 +295,14 @@ function nativeTokenRequest(
   }
 ): UtsNativeTokenRequest {
   if (proof.method === 'passkey') {
+    const parsed = passkeyResponseSchema.safeParse(proof.response);
+    if (!parsed.success) {
+      throw new MobileUtsError('invalid_response');
+    }
     return {
       ...common,
       method: 'passkey',
-      response: passkeyResponseSchema.parse(proof.response),
+      response: parsed.data,
     };
   }
   if (proof.method === 'email_otp') {

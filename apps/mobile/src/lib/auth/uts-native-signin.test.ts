@@ -1,7 +1,12 @@
 import { KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { passkeyResponseSchema, startNativeEmailSignIn } from './uts-native-signin';
+import { MobileUtsError } from './uts-error';
+import {
+  passkeyResponseSchema,
+  requestNativeChallenge,
+  startNativeEmailSignIn,
+} from './uts-native-signin';
 
 const native = vi.hoisted(() => ({
   attestation: vi.fn(),
@@ -25,7 +30,7 @@ vi.mock('./uts-attestation', () => ({
 }));
 vi.mock('./uts-protocol', () => ({
   readScopedTokens: vi.fn(),
-  refreshGrantSchema: { parse: vi.fn() },
+  refreshGrantSchema: { safeParse: (value: string) => ({ success: true, data: value }) },
   requestUtsTokens: vi.fn(),
   revokeMobileGrant: vi.fn(),
   tokenSelection: vi.fn(),
@@ -204,5 +209,26 @@ describe('native email start', () => {
       code: 'attestation_required',
     });
     expect(native.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a malformed email start response with an invalid_response error', async () => {
+    native.attestation.mockResolvedValue(null);
+    native.fetch
+      .mockResolvedValueOnce(jsonResponse(emailChallenge('A'.repeat(43), 'B'.repeat(43))))
+      .mockResolvedValueOnce(jsonResponse({ sent: true, with_code: 'yes' }));
+    const request = startNativeEmailSignIn(EMAIL);
+
+    await expect(request).rejects.toBeInstanceOf(MobileUtsError);
+    await expect(request).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+});
+
+describe('native challenge', () => {
+  it('rejects a malformed challenge response with an invalid_response error', async () => {
+    native.fetch.mockResolvedValueOnce(jsonResponse({ method: 'apple' }));
+    const request = requestNativeChallenge('apple');
+
+    await expect(request).rejects.toBeInstanceOf(MobileUtsError);
+    await expect(request).rejects.toMatchObject({ code: 'invalid_response' });
   });
 });

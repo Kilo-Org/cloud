@@ -1,8 +1,12 @@
-import { KILO_API_AUDIENCE, KILO_API_PROFILE_READ_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_AUDIENCE,
+  KILO_API_PROFILE_READ_SCOPE,
+  type TokenResponse,
+} from '@kilocode/uts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MobileUtsError } from './uts-error';
-import { requestUtsTicket, requestUtsTokens } from './uts-protocol';
+import { readScopedTokens, requestUtsTicket, requestUtsTokens } from './uts-protocol';
 
 const mocks = vi.hoisted(() => ({
   issuer: '',
@@ -28,14 +32,14 @@ vi.mock('./uts-widget-key', () => ({
 
 const JS_KEY = 'a'.repeat(64);
 const NATIVE_KEY = 'native:development:0b6f3c2e-8d4a-4f1b-9c7e-2a5d6e8f0b1c';
-const issued = {
+const issued: TokenResponse['issued_tokens'][number] = {
   access_token: 'access-token',
   audience: KILO_API_AUDIENCE,
   expires_in: 600,
   scope: KILO_API_PROFILE_READ_SCOPE,
   token_type: 'Bearer',
 };
-const tokens = {
+const tokens: TokenResponse = {
   access_token: issued.access_token,
   expires_in: 600,
   issued_tokens: [issued],
@@ -173,6 +177,34 @@ it.each([
 
   await expect(request).rejects.toBeInstanceOf(MobileUtsError);
   await expect(request).rejects.toMatchObject({ code: 'invalid_response' });
+});
+
+it('rejects an OK response with an invalid token schema as invalid_response', async () => {
+  mocks.fetch.mockResolvedValueOnce(Response.json({ ...tokens, expires_in: 'soon' }));
+  const request = requestUtsTokens(JS_KEY, refreshForm());
+
+  await expect(request).rejects.toBeInstanceOf(MobileUtsError);
+  await expect(request).rejects.toMatchObject({ code: 'invalid_response' });
+});
+
+it.each([
+  ['a non-base64 segment', 'header.!!!.signature'],
+  ['a non-JSON segment', 'header.bm90LWpzb24.signature'],
+  ['a non-claims JSON segment', 'header.e30.signature'],
+])('rejects an access token with %s as an invalid_response', (_label, accessToken) => {
+  const response: TokenResponse = {
+    ...tokens,
+    issued_tokens: [{ ...issued, access_token: accessToken }],
+  };
+  let thrown: unknown = undefined;
+  try {
+    readScopedTokens(response, [issued.scope]);
+  } catch (error) {
+    thrown = error;
+  }
+
+  expect(thrown).toBeInstanceOf(MobileUtsError);
+  expect(thrown).toMatchObject({ code: 'invalid_response' });
 });
 
 it('answers a use_dpop_nonce refusal once with a fresh native widget key proof naming its nonce', async () => {

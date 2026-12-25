@@ -5,7 +5,10 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { restoreWorktreeRecovery } from '../control-plane/worktree-recovery.js';
-import { MAX_WORKTREE_CHANGES_BYTES } from '../../../src/shared/worktree-changes-wire.js';
+import {
+  MAX_WORKTREE_CHANGES_BYTES,
+  MAX_WORKTREE_PATCH_LINES,
+} from '../../../src/shared/worktree-changes-wire.js';
 import { git as runGit } from '../utils.js';
 const originalFsPromises = await import('node:fs/promises');
 const originalRealpath = originalFsPromises.realpath;
@@ -883,9 +886,11 @@ describe('scoped worktree capture', () => {
     const injectedGit: typeof runGit = async (args, options) => {
       if (args.includes('--patch') && args.includes('--diff-filter=AMD')) {
         patchCalls += 1;
-        const refs = args.slice(args.indexOf('-z') + 1, args.indexOf('--'));
-        const path = args[args.length - 1];
-        if (refs.length === 1 && refs[0] === mergeBase) collectedPaths.push(path);
+        const separator = args.indexOf('--');
+        const refs = args.slice(args.indexOf('-z') + 1, separator);
+        if (refs.length === 1 && refs[0] === mergeBase) {
+          collectedPaths.push(...args.slice(separator + 1));
+        }
       }
       return runGit(args, options);
     };
@@ -990,13 +995,14 @@ describe('scoped worktree capture', () => {
   it('stops recovery patch collection once the remaining recovery budget cannot fit a patch', async () => {
     git('commit', '--allow-empty', '-qm', 'advance');
     const head = git('rev-parse', 'HEAD');
+    const blockedPath = 'b\\quoted.txt';
     const recoveryBudget =
       MAX_WORKTREE_CHANGES_BYTES -
       Buffer.byteLength(
         JSON.stringify({
           files: [
             { path: 'a.txt', status: 'added' },
-            { path: 'b.txt', status: 'added' },
+            { path: blockedPath, status: 'added' },
           ],
         })
       );
@@ -1014,8 +1020,10 @@ describe('scoped worktree capture', () => {
     const filler = recoveryBudget - 3 - addedCost(0);
     if (filler < 0) throw new Error('Recovery patch filler is too small');
     await writeFile(join(directory, 'a.txt'), `${'x'.repeat(filler)}\n`);
-    await writeFile(join(directory, 'b.txt'), 'b\n');
+    await writeFile(join(directory, blockedPath), 'b\n');
+    const noIndexPaths: string[] = [];
     const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('--no-index')) noIndexPaths.push(args[args.length - 1]);
       if (args.includes('--raw') && args.includes('--numstat') && !args.includes('--patch')) {
         const refs = args.slice(args.indexOf('-z') + 1, args.indexOf('--'));
         if (refs.length === 1 && refs[0] === head) {
@@ -1035,13 +1043,101 @@ describe('scoped worktree capture', () => {
 
     const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
     expect(snapshot.summary.truncated).toBe(true);
+    expect(noIndexPaths).toEqual([]);
     expect(snapshot.recovery?.files).toHaveLength(2);
-    expect(snapshot.recovery?.files[0]).toMatchObject({
+    expect(snapshot.recovery?.files.find(file => file.path === 'a.txt')).toMatchObject({
       path: 'a.txt',
       status: 'added',
       patch: expect.stringContaining('diff --git a/a.txt b/a.txt'),
     });
-    expect(snapshot.recovery?.files[1]).toEqual({ path: 'b.txt', status: 'added' });
+    expect(snapshot.recovery?.files.find(file => file.path === blockedPath)).toEqual({
+      path: blockedPath,
+      status: 'added',
+    });
+  });
+
+  it('bisects non-size batched diff failures to isolate per-file capture errors', async () => {
+    await writeFile(join(directory, 'a.txt'), 'base-a\n');
+    await writeFile(join(directory, 'b.txt'), 'base-b\n');
+    git('add', '--all');
+    git('commit', '-qm', 'add batch failure fixtures');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await writeFile(join(directory, 'a.txt'), 'working-a\n');
+    await writeFile(join(directory, 'b.txt'), 'working-b\n');
+    let failedBatchCalls = 0;
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('--patch') && args.includes('--diff-filter=AMD')) {
+        const separator = args.indexOf('--');
+        if (separator >= 0 && args.length - separator - 1 > 1) {
+          failedBatchCalls += 1;
+          throw new Error('Worktree capture failed');
+        }
+      }
+      return runGit(args, options);
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(failedBatchCalls).toBeGreaterThan(0);
+    expect(snapshot.files.every(file => file.diff.status === 'available')).toBe(true);
+    expect(snapshot.files.find(file => file.path === 'a.txt')?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('-base-a\n+working-a\n'),
+    });
+    expect(snapshot.files.find(file => file.path === 'b.txt')?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('-base-b\n+working-b\n'),
+    });
+    expect(snapshot.recovery?.files.find(file => file.path === 'a.txt')).toEqual({
+      path: 'a.txt',
+      status: 'modified',
+      patch: expect.stringContaining('-base-a\n+working-a\n'),
+    });
+  });
+
+  it('records prefetch header size overflow as a per-file capture failure', async () => {
+    await writeFile(join(directory, 'deleted.txt'), 'base\n');
+    git('add', '--all');
+    git('commit', '-qm', 'add deleted fixture');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await rm(join(directory, 'deleted.txt'));
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('--batch-check')) {
+        const stdout = `${'a'.repeat(40)} blob ${'9'.repeat(20)}\n`;
+        return { stdout, stderr: '', exitCode: 0, stdoutBytes: Buffer.from(stdout) };
+      }
+      return runGit(args, options);
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(snapshot.files).toEqual([
+      expect.objectContaining({
+        path: 'deleted.txt',
+        diff: { status: 'omitted', reason: 'capture_failed' },
+        content: { status: 'unavailable', reason: 'capture_failed' },
+      }),
+    ]);
+  });
+
+  it('rejects added patches above the line limit before building per-line parts', async () => {
+    await writeFile(
+      join(directory, 'many-lines.txt'),
+      `${'x\n'.repeat(MAX_WORKTREE_PATCH_LINES + 1)}`
+    );
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    expect(snapshot.files.find(file => file.path === 'many-lines.txt')?.diff).toEqual({
+      status: 'omitted',
+      reason: 'line_limit',
+    });
+  });
+
+  it('uses the owner execute bit when selecting the in-memory executable mode', async () => {
+    await writeFile(join(directory, 'group-exec.txt'), 'content\n');
+    fs.chmodSync(join(directory, 'group-exec.txt'), 0o655);
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    expect(snapshot.files.find(file => file.path === 'group-exec.txt')?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('new file mode 100644\n'),
+    });
   });
 
   it('batches snapshot git work to a bounded number of spawns', async () => {

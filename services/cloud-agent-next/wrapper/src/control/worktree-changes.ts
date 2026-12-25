@@ -78,6 +78,8 @@ const REUSABLE_DISPLAY_OMISSIONS = new Set<FileOmissionReason>([
 ]);
 const PATCH_FIELD_PREFIX_BYTES = Buffer.byteLength(',"patch":');
 const MIN_RECOVERY_PATCH_BYTES = PATCH_FIELD_PREFIX_BYTES + 2;
+const MAX_BLOB_CACHE_BYTES = 8 * 1024 * 1024;
+const MAX_BLOB_PREFETCH_BYTES = 8 * 1024 * 1024;
 const RAW_HEADER =
   /^:([0-7]{6}) ([0-7]{6}) (?:[0-9a-f]{40}|[0-9a-f]{64}) (?:[0-9a-f]{40}|[0-9a-f]{64}) ([AMDTU])$/;
 
@@ -859,7 +861,7 @@ function gitBlobHash(bytes: Buffer, objectFormat: GitObjectFormat): string {
 }
 
 function gitFileMode(mode: number | undefined): string {
-  return ((mode ?? 0o644) & 0o111) !== 0 ? '100755' : '100644';
+  return ((mode ?? 0o644) & 0o100) !== 0 ? '100755' : '100644';
 }
 
 function needsGitQuoting(path: string): boolean {
@@ -888,6 +890,7 @@ function patchInMemory(
     ? `--- a/${path}${pathTab}\n+++ /dev/null\n`
     : `--- /dev/null\n+++ b/${path}${pathTab}\n`;
   const lines = lineCount(bytes);
+  if (lines > MAX_WORKTREE_PATCH_LINES) throw new WorktreeFileCaptureError('line_limit');
   const hunk = deleted
     ? `@@ -1${lines === 1 ? '' : `,${lines}`} +0,0 @@\n`
     : `@@ -0,0 +1${lines === 1 ? '' : `,${lines}`} @@\n`;
@@ -1126,12 +1129,40 @@ async function collectSnapshotFiles({
   const indices = new Map(records.map((record, index) => [worktreeFileIdentity(record), index]));
   const contentInputs = new Map<string, { state?: WorktreeFileState; bytes?: Buffer }>();
   const blobCache = new Map<string, CachedBlob>();
+  let blobCacheBytes = 0;
   const trackedPatchEntries = new Map<string, TrackedPatchEntry>();
   const fetchedTrackedGroups = new Set<string>();
   let remainingRecoveryPatchBytes = recoveryBudgetBytes;
 
   function patchCost(patch: string): number {
     return PATCH_FIELD_PREFIX_BYTES + encodedBytes(patch);
+  }
+
+  function deleteCachedBlob(key: string): void {
+    const cached = blobCache.get(key);
+    if (!cached) return;
+    if ('bytes' in cached && cached.bytes !== undefined) {
+      blobCacheBytes -= cached.bytes.length;
+    }
+    blobCache.delete(key);
+  }
+
+  function releaseCachedBlobBytes(key: string): void {
+    const cached = blobCache.get(key);
+    if (!cached || !('bytes' in cached) || cached.bytes === undefined) return;
+    blobCacheBytes -= cached.bytes.length;
+    blobCache.set(key, { size: cached.size });
+  }
+
+  function setCachedBlob(key: string, entry: CachedBlob): void {
+    deleteCachedBlob(key);
+    blobCache.set(key, entry);
+    if ('bytes' in entry && entry.bytes !== undefined) blobCacheBytes += entry.bytes.length;
+    while (blobCacheBytes > MAX_BLOB_CACHE_BYTES) {
+      const oldest = blobCache.keys().next().value;
+      if (oldest === undefined) break;
+      deleteCachedBlob(oldest);
+    }
   }
 
   function maxPatchOutputBytes(maxBytes: number): number {
@@ -1211,7 +1242,7 @@ async function collectSnapshotFiles({
       if (cached.bytes !== undefined) return cached.bytes;
     }
     const bytes = await readBlob(ref, path, maxBytes);
-    blobCache.set(key, { size: bytes.length, bytes });
+    setCachedBlob(key, { size: bytes.length, bytes });
     return bytes;
   }
 
@@ -1226,6 +1257,7 @@ async function collectSnapshotFiles({
         pending.set(key, { key, ...request });
       }
     }
+    let remainingPrefetchBytes = MAX_BLOB_PREFETCH_BYTES;
     for (const chunk of chunkItems(
       [...pending.values()],
       entry => Buffer.byteLength(entry.ref) + 1 + Buffer.byteLength(entry.path),
@@ -1258,14 +1290,22 @@ async function collectSnapshotFiles({
           lines[index]
         );
         if (!match || match[2] !== 'blob') {
-          blobCache.set(entry.key, { error: new Error(CAPTURE_FAILED) });
+          setCachedBlob(entry.key, { error: new Error(CAPTURE_FAILED) });
           continue;
         }
-        const size = parseCount(match[3]);
+        let size: number;
+        try {
+          size = parseCount(match[3]);
+        } catch (error) {
+          setCachedBlob(entry.key, { error });
+          continue;
+        }
         if (size > entry.maxBytes) {
-          blobCache.set(entry.key, { size });
+          setCachedBlob(entry.key, { size });
           continue;
         }
+        if (size > remainingPrefetchBytes) continue;
+        remainingPrefetchBytes -= size;
         toFetch.push({ key: entry.key, oid: match[1], size });
       }
       for (const fetchChunk of chunkItems(
@@ -1302,7 +1342,7 @@ async function collectSnapshotFiles({
           }
           if (offset !== output.length) throw new Error(CAPTURE_FAILED);
           for (const entry of fetched) {
-            blobCache.set(entry.key, { size: entry.bytes.length, bytes: entry.bytes });
+            setCachedBlob(entry.key, { size: entry.bytes.length, bytes: entry.bytes });
           }
         } catch {
           // Fall back to single-file readBlob when the batch command fails.
@@ -1336,11 +1376,7 @@ async function collectSnapshotFiles({
         { maxOutputBytes: limit }
       );
     } catch (error) {
-      if (
-        paths.length > 1 &&
-        error instanceof WorktreeFileCaptureError &&
-        error.reason === 'too_large'
-      ) {
+      if (paths.length > 1) {
         const midpoint = Math.ceil(paths.length / 2);
         await fetchTrackedChunk(committed, beforeRef, paths.slice(0, midpoint), limit);
         await fetchTrackedChunk(committed, beforeRef, paths.slice(midpoint), limit);
@@ -1679,8 +1715,18 @@ async function collectSnapshotFiles({
       }
     } finally {
       if (!committed) capturedUntracked.delete(file.path);
+      trackedPatchEntries.delete(trackedPatchKey(committed, beforeRef, file.path));
+      if (
+        file.status === 'deleted' ||
+        (file.scope === undefined && !file.tracked && file.status === 'modified')
+      ) {
+        releaseCachedBlobBytes(`${beforeRef}\0${file.path}`);
+      }
     }
   }
+  trackedPatchEntries.clear();
+  blobCache.clear();
+  blobCacheBytes = 0;
 
   const contentBlobRequests: BlobRequest[] = [];
   for (const file of captureContent ? ordered : []) {
@@ -1771,6 +1817,17 @@ async function collectSnapshotFiles({
       } else {
         replace({ ...record, content: { status: 'unavailable', reason } });
       }
+    } finally {
+      let blobKey: string | undefined;
+      if (file.status === 'deleted') {
+        const beforeRef =
+          file.scope === 'uncommitted' ? summary.comparison.head : summary.comparison.mergeBase;
+        blobKey = `${beforeRef}\0${file.path}`;
+      } else if (file.scope === 'against-base-branch') {
+        blobKey = `${summary.comparison.head}\0${file.path}`;
+      }
+      if (blobKey !== undefined) deleteCachedBlob(blobKey);
+      contentInputs.delete(identity);
     }
   }
   return records;

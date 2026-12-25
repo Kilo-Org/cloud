@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { sanitizeAddress } from './check-plan-no-destroy.mjs';
 import { readLimitedBody } from './drift-notify.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./drift-notify.mjs', import.meta.url));
@@ -98,7 +99,12 @@ function cleanReport(root = ROOT) {
 }
 
 function driftReport(changes, root = ROOT) {
-  const counts = 'counts: import=0 create=0 update=0 delete=0 replace=0 forget=0 move=0';
+  const categories = ['import', 'create', 'update', 'delete', 'replace', 'forget', 'move'];
+  const counts = Object.fromEntries(categories.map(category => [category, 0]));
+  for (const change of changes) {
+    for (const action of change.actions) if (Object.hasOwn(counts, action)) counts[action] += 1;
+  }
+  const countLine = categories.map(category => `${category}=${counts[category]}`).join(' ');
   const lines = changes.map(change => {
     const attrs =
       change.attributes !== undefined
@@ -108,7 +114,7 @@ function driftReport(changes, root = ROOT) {
           : '';
     return `${change.address}: ${change.actions.join(',')}${attrs}`;
   });
-  return `root: ${root}\nstate: drift\n${counts}\n${lines.join('\n')}\n`;
+  return `root: ${root}\nstate: drift\ncounts: ${countLine}\n${lines.join('\n')}\n`;
 }
 
 function uncheckedReport({ root = ROOT, stage = 'plan', failures }) {
@@ -388,6 +394,22 @@ function runNotify({ base, fixture, now = '2026-12-22T06:00:00Z', env = {}, args
   });
 }
 
+function slackText(state, index = 0) {
+  let text = state.slackPosts[index].text;
+  for (const [escaped, raw] of [
+    ['&lt;', '<'],
+    ['&gt;', '>'],
+    ['&amp;', '&'],
+    ['＊', '*'],
+    ['＿', '_'],
+    ['～', '~'],
+    ['｀', '`'],
+  ]) {
+    text = text.replaceAll(escaped, raw);
+  }
+  return text;
+}
+
 function assertNoCanary(result, state) {
   assert.equal(result.stdout.includes(CANARY), false, `stdout leaked canary:\n${result.stdout}`);
   assert.equal(result.stderr.includes(CANARY), false, `stderr leaked canary:\n${result.stderr}`);
@@ -416,7 +438,7 @@ test('new drift posts one message with addresses and actions and never attribute
         assert.equal(state.counts.sts, 0);
         assert.equal(state.counts.slack, 1);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.ok(text.startsWith(`bot: ${LABEL} infra drift: state=drift`), text);
         assert.match(text, /state=drift/);
         assert.match(text, /root: root\/a/);
@@ -466,23 +488,29 @@ test('unchanged drift skips Slack and webhook fetch', async () => {
   }
 });
 
-test('a re-run checks its own marker first and skips an unchanged repeat', async () => {
+test('a re-run uses its own newer marker and skips an unchanged repeat', async () => {
   const changes = [{ address: 'google_kms_crypto_key.state', actions: ['update'] }];
   const current = driftFingerprint(changes);
   const fixture = makeFixture(driftReport(changes));
   try {
     await withServer(
       {
-        runs: [scheduleRun(100)],
+        runs: [scheduleRun(100, { created_at: '2026-12-20T06:00:00Z' })],
         artifacts: {
-          999: [artifact(`infra-drift-reported-${current}`)],
-          100: [artifact(`infra-drift-reported-${cleanFingerprint()}`)],
+          999: [
+            artifact(`infra-drift-reported-${current}`, { created_at: '2026-12-21T06:00:00Z' }),
+          ],
+          100: [
+            artifact(`infra-drift-reported-${cleanFingerprint()}`, {
+              created_at: '2026-12-20T06:00:00Z',
+            }),
+          ],
         },
       },
       async ({ base, state }) => {
         const result = await runNotify({ base, fixture, env: { GITHUB_RUN_ATTEMPT: '2' } });
         assert.equal(result.code, 0, result.stderr);
-        assert.equal(state.counts.runs, 0);
+        assert.equal(state.counts.runs, 1);
         assert.equal(state.counts.slack, 0);
         assert.equal(state.counts.oidc, 0);
         assert.equal(result.output, 'post=false\n');
@@ -493,24 +521,63 @@ test('a re-run checks its own marker first and skips an unchanged repeat', async
   }
 });
 
-test('a re-run checks its own drift marker and posts one clean message', async () => {
-  const drift = [{ address: 'google_kms_crypto_key.state', actions: ['update'] }];
-  const fixture = makeFixture(CLEAN_REPORT);
+test('a re-run uses the newest marker across own and older runs', async () => {
+  const changes = [{ address: 'google_kms_crypto_key.state', actions: ['update'] }];
+  const current = driftFingerprint(changes);
+  const fixture = makeFixture(driftReport(changes));
   try {
     await withServer(
       {
-        runs: [scheduleRun(100)],
+        runs: [scheduleRun(100, { created_at: '2026-12-21T06:00:00Z' })],
         artifacts: {
-          999: [artifact(`infra-drift-reported-${driftFingerprint(drift)}`)],
-          100: [artifact(`infra-drift-reported-${cleanFingerprint()}`)],
+          999: [
+            artifact(`infra-drift-reported-${cleanFingerprint()}`, {
+              created_at: '2026-12-20T06:00:00Z',
+            }),
+          ],
+          100: [
+            artifact(`infra-drift-reported-${current}`, { created_at: '2026-12-21T06:00:00Z' }),
+          ],
         },
       },
       async ({ base, state }) => {
         const result = await runNotify({ base, fixture, env: { GITHUB_RUN_ATTEMPT: '2' } });
         assert.equal(result.code, 0, result.stderr);
-        assert.equal(state.counts.runs, 0);
+        assert.equal(state.counts.slack, 0);
+        assert.equal(result.output, 'post=false\n');
+      }
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('a re-run uses its own newer drift marker and posts one clean message', async () => {
+  const drift = [{ address: 'google_kms_crypto_key.state', actions: ['update'] }];
+  const fixture = makeFixture(CLEAN_REPORT);
+  try {
+    await withServer(
+      {
+        runs: [scheduleRun(100, { created_at: '2026-12-20T06:00:00Z' })],
+        artifacts: {
+          999: [
+            artifact(`infra-drift-reported-${driftFingerprint(drift)}`, {
+              created_at: '2026-12-21T06:00:00Z',
+            }),
+          ],
+          100: [
+            artifact(`infra-drift-reported-${cleanFingerprint()}`, {
+              created_at: '2026-12-20T06:00:00Z',
+            }),
+          ],
+        },
+      },
+      async ({ base, state }) => {
+        const result = await runNotify({ base, fixture, env: { GITHUB_RUN_ATTEMPT: '2' } });
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(state.counts.runs, 1);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /state=clean/);
         assert.equal(text.includes('resolved'), false);
         assert.equal(readFileSync(fixture.marker, 'utf8'), `${cleanFingerprint()}\n`);
@@ -573,7 +640,7 @@ test('drift on an older realistically sized page still posts a clean message', a
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.counts.runs, 3);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /state=clean/);
         assert.equal(text.includes('resolved'), false);
         assert.equal(text.includes('unreadable'), false);
@@ -598,7 +665,7 @@ test('oversized or unreadable GitHub responses post with an unreadable note', as
         const result = await runNotify({ base, fixture });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /note: previous fingerprint unreadable; posting anyway/);
         assert.match(text, /state=drift/);
         assert.equal(readFileSync(fixture.marker, 'utf8'), `${driftFingerprint(changes)}\n`);
@@ -627,7 +694,7 @@ test('an unreadable artifact list posts instead of using an older fingerprint', 
         const result = await runNotify({ base, fixture });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /note: previous fingerprint unreadable; posting anyway/);
         assert.match(text, /state=drift/);
         assert.equal(readFileSync(fixture.marker, 'utf8'), `${current}\n`);
@@ -655,7 +722,7 @@ test('changed drift posts with a new fingerprint', async () => {
         const result = await runNotify({ base, fixture });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        assert.match(state.slackPosts[0].text, /google_storage_bucket\.state: create/);
+        assert.match(slackText(state), /google_storage_bucket\.state: create/);
         assert.equal(readFileSync(fixture.marker, 'utf8'), `${driftFingerprint(after)}\n`);
       }
     );
@@ -677,7 +744,7 @@ test('drift returning clean posts exactly one neutral clean message', async () =
         const result = await runNotify({ base, fixture });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.ok(text.startsWith('bot: '), text);
         assert.match(text, /state=clean/);
         assert.equal(text.includes('resolved'), false);
@@ -745,7 +812,7 @@ test('removing a drifting root posts a neutral clean message without resolved', 
         });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.ok(text.startsWith(`bot: ${LABEL} infra drift: state=clean`), text);
         assert.match(text, new RegExp(`^root: ${OTHER_ROOT}$`, 'm'));
         assert.equal(text.includes(`root: ${ROOT}`), false);
@@ -781,7 +848,7 @@ test('unchecked report posts one unchecked state with stage and error', async ()
         const result = await runNotify({ base, fixture });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /state=unchecked/);
         assert.match(text, /stage: plan/);
         assert.match(
@@ -833,7 +900,7 @@ test('unchecked report accepts both permission error forms plan-report prints', 
         const result = await runNotify({ base, fixture });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /state=unchecked/);
         assert.match(text, /stage: plan/);
         assert.match(text, /google_storage_bucket\.state: permission=storage\.objects\.list/);
@@ -843,6 +910,32 @@ test('unchecked report accepts both permission error forms plan-report prints', 
         );
         assert.equal(text.includes('malformed_report'), false);
         assertNoCanary(result, state);
+      }
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('Monday reminder is skipped when a marker was already posted today', async () => {
+  const fixture = makeFixture(CLEAN_REPORT);
+  try {
+    await withServer(
+      {
+        runs: [scheduleRun(100, { created_at: '2026-12-21T06:00:00Z' })],
+        artifacts: {
+          100: [
+            artifact(`infra-drift-reported-${cleanFingerprint()}`, {
+              created_at: '2026-12-21T06:00:00Z',
+            }),
+          ],
+        },
+      },
+      async ({ base, state }) => {
+        const result = await runNotify({ base, fixture, now: '2026-12-21T12:00:00Z' });
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(state.slackPosts.length, 0);
+        assert.equal(result.output, 'post=false\n');
       }
     );
   } finally {
@@ -862,7 +955,7 @@ test('Monday posts an unchanged clean result as a reminder', async () => {
         const result = await runNotify({ base, fixture, now: '2026-12-21T06:00:00Z' });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.ok(text.startsWith('bot: '), text);
         assert.match(text, /state=clean/);
         assert.match(text, /weekly reminder/);
@@ -886,7 +979,7 @@ test('missing plan output posts unchecked missing_report', async () => {
         const result = await runNotify({ base, fixture });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /state=unchecked/);
         assert.match(text, /stage: report/);
         assert.match(text, /error: missing_report/);
@@ -1001,7 +1094,7 @@ test('STS webhook source accepts a configured workload and secret', async () => 
         assert.equal(state.counts.oidc, 1);
         assert.equal(state.counts.sts, 1);
         assert.equal(state.counts.slack, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.ok(text.startsWith('bot: other infra drift: state=drift'), text);
         assert.equal(readFileSync(fixture.marker, 'utf8'), `${driftFingerprint(changes)}\n`);
       }
@@ -1086,7 +1179,7 @@ test('foreign artifacts and non-schedule runs are ignored when finding the previ
         const result = await runNotify({ base, fixture });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        assert.match(state.slackPosts[0].text, /state=drift/);
+        assert.match(slackText(state), /state=drift/);
         assert.equal(readFileSync(fixture.marker, 'utf8'), `${current}\n`);
       }
     );
@@ -1110,7 +1203,7 @@ test('Slack message lists at most 20 addresses, then a count', async () => {
       async ({ base, state }) => {
         const result = await runNotify({ base, fixture });
         assert.equal(result.code, 0, result.stderr);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /google_storage_bucket\.bucket_00: update/);
         assert.match(text, /google_storage_bucket\.bucket_19: update/);
         assert.equal(text.includes('google_storage_bucket.bucket_20'), false);
@@ -1169,7 +1262,9 @@ esac
     { mode: 0o755 }
   );
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: runnerTemp };
-  for (const name of Object.keys(env)) if (name.startsWith('TF_LOG')) delete env[name];
+  for (const name of Object.keys(env)) {
+    if (name.startsWith('TF_LOG') || name === 'TOFU_BIN') delete env[name];
+  }
   const result = spawnSync(
     process.execPath,
     [PLAN_REPORT, 'plan', '--root', OTHER_ROOT, '--plan-dir', join(base, 'plan')],
@@ -1218,7 +1313,7 @@ test('feeds real plan-report Vercel failure addresses into the notifier', async 
         });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /state=unchecked/);
         assert.match(text, /stage: plan/);
         assert.match(text, /root: root\/b/);
@@ -1298,7 +1393,9 @@ esac
     RUNNER_TEMP: runnerTemp,
     FAKE_PLAN_JSON: planJson,
   };
-  for (const name of Object.keys(env)) if (name.startsWith('TF_LOG')) delete env[name];
+  for (const name of Object.keys(env)) {
+    if (name.startsWith('TF_LOG') || name === 'TOFU_BIN') delete env[name];
+  }
   const result = spawnSync(
     process.execPath,
     [PLAN_REPORT, 'plan', '--root', ROOT, '--plan-dir', join(base, 'plan'), '--hash-attributes'],
@@ -1334,7 +1431,7 @@ test('real plan-report hashed attributes enter the fingerprint and never Slack',
         const result = await runNotify({ base, fixture });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /terraform_data\.main: update/);
         assert.equal(text.includes('attributes='), false);
         assert.equal(text.includes(report.hash), false);
@@ -1371,7 +1468,7 @@ test('attribute list and attribute hash reports share one fingerprint', async ()
         assert.equal(first.code, 0, first.stderr);
         assert.equal(first.output, `post=true\nfingerprint=${expected}\n`);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.equal(text.includes('attributes='), false);
         assert.equal(text.includes(hash), false);
       }
@@ -1414,7 +1511,7 @@ test('a new attribute on an already drifting resource posts a changed alert', as
         const result = await runNotify({ base, fixture });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /cloudflare_r2_bucket\.main: update/);
         assert.equal(text.includes('public_access_prevention'), false);
         assert.equal(text.includes('attributes='), false);
@@ -1451,7 +1548,7 @@ test('a changed failure error on an unchecked root posts a changed alert', async
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
         assert.match(
-          state.slackPosts[0].text,
+          slackText(state),
           /google_kms_crypto_key\.state: http_403 permission=storage\.objects\.list/
         );
         assert.equal(readFileSync(fixture.marker, 'utf8'), `${uncheckedFingerprint(after)}\n`);
@@ -1495,12 +1592,48 @@ test('an empty attempt with no reports marks every root unchecked', async () => 
         });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /state=unchecked/);
         assert.match(text, /root: root\/a state=unchecked/);
         assert.match(text, /root: root\/b state=unchecked/);
         assert.equal((text.match(/error: missing_report/g) ?? []).length, 2);
         assert.equal(result.output, `post=true\nfingerprint=${expected}\n`);
+      }
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('accepts sanitizeAddress output with punctuation and escapes Slack text', async () => {
+  const key = 'a,b@c=d() & <!channel> <http://evil|label> *bold* _it_ ~strike~ `code`';
+  const raw = `cloudflare_queue.jobs[${JSON.stringify(key)}]`;
+  const sanitized = sanitizeAddress(raw, new Set([key]));
+  assert.equal(sanitized, raw);
+  const fixture = makeFixture(driftReport([{ address: sanitized, actions: ['update'] }]));
+  try {
+    await withServer(
+      {
+        runs: [scheduleRun(100)],
+        artifacts: { 100: [artifact(`infra-drift-reported-${cleanFingerprint()}`)] },
+      },
+      async ({ base, state }) => {
+        const result = await runNotify({ base, fixture });
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(state.slackPosts.length, 1);
+        const text = state.slackPosts[0].text;
+        assert.match(text, /state=drift/);
+        assert.equal(text.includes('malformed_report'), false);
+        assert.equal(
+          text.includes(
+            'cloudflare＿queue.jobs["a,b@c=d() &amp; &lt;!channel&gt; &lt;http://evil|label&gt; ＊bold＊ ＿it＿ ～strike～ ｀code｀"]: update'
+          ),
+          true,
+          text
+        );
+        for (const char of ['<', '>', '*', '_', '~', '`']) {
+          assert.equal(text.includes(char), false, `unsafe Slack character ${char} in ${text}`);
+        }
       }
     );
   } finally {
@@ -1529,7 +1662,7 @@ test('Slack text and fingerprint artifact name never include state-only keys', a
         const result = await runNotify({ base, fixture });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /cloudflare_queue\.all\["<redacted>"\]: update/);
         assert.equal(text.includes(stateOnlyKey), false);
         assert.equal(result.stdout.includes(stateOnlyKey), false);
@@ -1556,7 +1689,7 @@ test('malformed report with a canary never leaks it', async () => {
         const result = await runNotify({ base, fixture });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.match(text, /state=unchecked/);
         assert.match(text, /malformed_report/);
         assertNoCanary(result, state);
@@ -1586,6 +1719,18 @@ test('clean and drift reports require counts, changes, zero clean counts, and th
       name: 'root mismatch',
       text: `root: ${OTHER_ROOT}\nstate: clean\ncounts: import=0 create=0 update=0 delete=0 replace=0 forget=0 move=0\n`,
     },
+    {
+      name: 'counts missing category',
+      text: `root: ${ROOT}\nstate: drift\ncounts: create=0 update=1 delete=0 replace=0 forget=0 move=0\nfoo: update\n`,
+    },
+    {
+      name: 'counts unknown category',
+      text: `root: ${ROOT}\nstate: drift\ncounts: import=0 create=0 update=1 delete=0 replace=0 forget=0 move=0 extra=1\nfoo: update\n`,
+    },
+    {
+      name: 'counts disagree with change lines',
+      text: `root: ${ROOT}\nstate: drift\ncounts: import=0 create=0 update=2 delete=0 replace=0 forget=0 move=0\nfoo: update\n`,
+    },
   ];
   for (const { name, text } of cases) {
     const fixture = makeFixture(text);
@@ -1599,7 +1744,7 @@ test('clean and drift reports require counts, changes, zero clean counts, and th
           const result = await runNotify({ base, fixture });
           assert.equal(result.code, 0, `${name}: ${result.stderr}`);
           assert.equal(state.slackPosts.length, 1, name);
-          const body = state.slackPosts[0].text;
+          const body = slackText(state);
           assert.match(body, /state=unchecked/, name);
           assert.match(body, /stage: report/, name);
           assert.match(body, /malformed_report/, name);
@@ -1652,7 +1797,7 @@ test('one root clean and one drifting posts one message with both root states', 
         });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.ok(text.startsWith(`bot: ${LABEL} infra drift: state=drift`), text);
         assert.match(text, /root: root\/a state=clean/);
         assert.match(text, /root: root\/b state=drift/);
@@ -1701,7 +1846,7 @@ test('one root unchecked and one clean posts one message with the unchecked fail
         });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.ok(text.startsWith(`bot: ${LABEL} infra drift: state=unchecked`), text);
         assert.match(text, /root: root\/a state=unchecked/);
         assert.match(text, /root: root\/b state=clean/);
@@ -1749,7 +1894,7 @@ test('a missing root report counts as unchecked while the other root is reported
         });
         assert.equal(result.code, 0, result.stderr);
         assert.equal(state.slackPosts.length, 1);
-        const text = state.slackPosts[0].text;
+        const text = slackText(state);
         assert.ok(text.startsWith(`bot: ${LABEL} infra drift: state=unchecked`), text);
         assert.match(text, /root: root\/a state=unchecked/);
         assert.match(text, /root: root\/b state=clean/);
@@ -1788,14 +1933,14 @@ test('root order never changes the fingerprint or message', async () => {
         assert.equal(first.code, 0, first.stderr);
         const firstDiff = /fingerprint=([0-9a-f]{64})/.exec(first.output)?.[1];
         assert.ok(firstDiff);
-        const message = state.slackPosts[0].text;
+        const message = slackText(state);
         const marker = readFileSync(fixture.marker, 'utf8');
         const second = await runNotify({ base, fixture, args: argsBA });
         assert.equal(second.code, 0, second.stderr);
         const secondDiff = /fingerprint=([0-9a-f]{64})/.exec(second.output)?.[1];
         assert.equal(secondDiff, firstDiff);
         assert.equal(readFileSync(fixture.marker, 'utf8'), marker);
-        assert.equal(state.slackPosts[1].text, message);
+        assert.equal(slackText(state, 1), message);
         assert.equal(
           message.indexOf(`root: ${ROOT} state=clean`) <
             message.indexOf(`root: ${OTHER_ROOT} state=drift`),

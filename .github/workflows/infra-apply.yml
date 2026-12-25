@@ -34,8 +34,8 @@ env:
     infra/gcp
 
 concurrency:
-  # Separate groups: a shared group keeps one pending run, so a scheduled run could cancel a waiting manual apply.
-  group: infra-${{ github.event_name }}
+  # Separate groups and manual keying by mode: one pending run per group, so a new plan cannot cancel a waiting apply.
+  group: infra-${{ github.event_name }}-${{ inputs.mode || 'scheduled' }}
   cancel-in-progress: false
 
 jobs:
@@ -196,7 +196,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_RUN_ID: ${{ github.run_id }}
-          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
           GITHUB_API_URL: ${{ github.api_url }}
           DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL }}
         run: |
@@ -284,6 +283,7 @@ jobs:
         id: plan
         env:
           TF_ROOT: ${{ inputs.root }}
+          TF_CLI_ARGS_plan: ${{ inputs.mode == 'plan' && '-lock=false' || '' }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           VERCEL_API_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
         run: |

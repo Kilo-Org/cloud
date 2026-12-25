@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sanitizeAddress } from './check-plan-no-destroy.mjs';
 
 const STS_AUDIENCE = 'https://sts.kilo-sts.dev';
 const STS_DEFAULT_URL = 'https://sts.kilo-sts.dev';
@@ -124,15 +125,13 @@ function testMode() {
 
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
-const VERCEL_FAILURE_ADDRESS =
-  /^vercel_[a-z][a-z0-9_]* \((?:(?:prj|store)_[A-Za-z0-9_]+|[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)\)$/;
+const ANY_ADDRESS_KEY = { has: () => true };
 
 function validAddress(address) {
   return (
     typeof address === 'string' &&
     address.length > 0 &&
-    address.length <= 512 &&
-    (/^[A-Za-z0-9_.\-[\]"<>: /\\]+$/.test(address) || VERCEL_FAILURE_ADDRESS.test(address))
+    sanitizeAddress(address, ANY_ADDRESS_KEY) === address
   );
 }
 
@@ -225,19 +224,21 @@ function parseReportFile(expectedRoot, path) {
   return parseCleanDriftReport(root, state, lines.slice(2));
 }
 
+const CHANGE_CATEGORIES = ['import', 'create', 'update', 'delete', 'replace', 'forget', 'move'];
+const COUNTS_LINE = new RegExp(
+  `^counts: ${CHANGE_CATEGORIES.map(category => `${category}=(\\d+)`).join(' ')}$`
+);
+
 function parseCleanDriftReport(root, state, lines) {
   let countsSeen = false;
   let counts = [];
   const changes = [];
   for (const line of lines) {
     if (line.startsWith('counts: ')) {
-      if (countsSeen || !/^counts: (?:[a-z]+=\d+)(?: [a-z]+=\d+)*$/.test(line))
-        return malformedReport(root);
+      const match = COUNTS_LINE.exec(line);
+      if (countsSeen || !match) return malformedReport(root);
       countsSeen = true;
-      counts = line
-        .slice(8)
-        .split(' ')
-        .map(part => Number(part.split('=')[1]));
+      counts = match.slice(1).map(Number);
       continue;
     }
     const change = parseAddressLine(line);
@@ -245,7 +246,16 @@ function parseCleanDriftReport(root, state, lines) {
     changes.push(change);
   }
   if (!countsSeen) return malformedReport(root);
-  if (state === 'clean' && counts.some(count => count !== 0)) return malformedReport(root);
+  const listed = Object.fromEntries(CHANGE_CATEGORIES.map(category => [category, 0]));
+  for (const change of changes) {
+    for (const action of change.actions) {
+      if (!Object.hasOwn(listed, action)) return malformedReport(root);
+      listed[action] += 1;
+    }
+  }
+  if (CHANGE_CATEGORIES.some((category, index) => listed[category] !== counts[index])) {
+    return malformedReport(root);
+  }
   if (state === 'drift' && changes.length === 0) return malformedReport(root);
   return { root, state, stage: null, changes, failures: [] };
 }
@@ -573,32 +583,38 @@ function validateApiBase(raw, test) {
   return url;
 }
 
-function markerFromArtifacts(artifactsPayload) {
+function markersFromArtifacts(artifactsPayload) {
   if (!isObject(artifactsPayload) || !Array.isArray(artifactsPayload.artifacts)) {
-    return { malformed: true, fingerprint: null };
+    return { malformed: true, markers: [] };
   }
+  const markers = [];
   for (const artifact of artifactsPayload.artifacts) {
-    if (!isObject(artifact)) return { malformed: true, fingerprint: null };
+    if (!isObject(artifact)) return { malformed: true, markers: [] };
+    if (artifact.expired === true || typeof artifact.name !== 'string') continue;
+    const match = STALE_ARTIFACT.exec(artifact.name);
+    if (!match) continue;
+    const createdAt = Date.parse(artifact.created_at || '');
+    if (!Number.isFinite(createdAt)) return { malformed: true, markers: [] };
+    const id = Number(artifact.id);
+    markers.push({ fingerprint: match[1], createdAt, id: Number.isFinite(id) ? id : 0 });
   }
-  const fingerprint = artifactsPayload.artifacts
-    .filter(
-      artifact =>
-        artifact.expired !== true &&
-        typeof artifact.name === 'string' &&
-        STALE_ARTIFACT.test(artifact.name)
-    )
-    .sort((a, b) => {
-      const time = Date.parse(b.created_at || '') - Date.parse(a.created_at || '');
-      return Number.isFinite(time) && time !== 0 ? time : Number(b.id || 0) - Number(a.id || 0);
-    })
-    .map(artifact => STALE_ARTIFACT.exec(artifact.name)?.[1])
-    .find(Boolean);
-  return { malformed: false, fingerprint: fingerprint ?? null };
+  return { malformed: false, markers };
 }
 
-async function findPreviousFingerprint({ repository, token, currentRunId, test, now, attempt }) {
-  const unreadable = { fingerprint: null, unreadable: true };
-  const none = { fingerprint: null, unreadable: false };
+function newerMarker(current, candidate) {
+  if (!current) return candidate;
+  if (
+    candidate.createdAt > current.createdAt ||
+    (candidate.createdAt === current.createdAt && candidate.id > current.id)
+  ) {
+    return candidate;
+  }
+  return current;
+}
+
+async function findPreviousFingerprint({ repository, token, currentRunId, test, now }) {
+  const unreadable = { fingerprint: null, createdAt: null, unreadable: true };
+  const none = { fingerprint: null, createdAt: null, unreadable: false };
   if (!token) return unreadable;
   let api;
   try {
@@ -613,24 +629,34 @@ async function findPreviousFingerprint({ repository, token, currentRunId, test, 
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
   };
-  if (attempt > 1) {
-    if (!/^[1-9]\d*$/.test(String(currentRunId ?? ''))) return unreadable;
-    const selfUrl = new URL(
-      `/repos/${encodeURIComponent(match[1])}/${encodeURIComponent(match[2])}/actions/runs/${currentRunId}/artifacts`,
+  let best = null;
+  const finished = () =>
+    best ? { fingerprint: best.fingerprint, createdAt: best.createdAt, unreadable: false } : none;
+  const fetchArtifacts = async runId => {
+    const artifactsUrl = new URL(
+      `/repos/${encodeURIComponent(match[1])}/${encodeURIComponent(match[2])}/actions/runs/${runId}/artifacts`,
       api
     );
-    selfUrl.searchParams.set('per_page', String(ARTIFACTS_PER_PAGE));
-    const self = await fetchWithLimit(selfUrl, { method: 'GET', headers });
-    if (self.status !== 200 || self.body === null) return unreadable;
-    let selfPayload;
+    artifactsUrl.searchParams.set('per_page', String(ARTIFACTS_PER_PAGE));
+    const artifacts = await fetchWithLimit(artifactsUrl, { method: 'GET', headers });
+    if (artifacts.status !== 200 || artifacts.body === null) return null;
     try {
-      selfPayload = JSON.parse(self.body);
+      return JSON.parse(artifacts.body);
     } catch {
-      return unreadable;
+      return null;
     }
-    const selfMarkers = markerFromArtifacts(selfPayload);
-    if (selfMarkers.malformed) return unreadable;
-    if (selfMarkers.fingerprint) return { fingerprint: selfMarkers.fingerprint, unreadable: false };
+  };
+  const consider = async runId => {
+    const payload = await fetchArtifacts(runId);
+    if (!payload) return false;
+    const markers = markersFromArtifacts(payload);
+    if (markers.malformed) return false;
+    for (const marker of markers.markers) best = newerMarker(best, marker);
+    return true;
+  };
+
+  if (/^[1-9]\d*$/.test(String(currentRunId ?? ''))) {
+    if (!(await consider(currentRunId))) return unreadable;
   }
   const runsUrl = new URL(
     `/repos/${encodeURIComponent(match[1])}/${encodeURIComponent(match[2])}/actions/workflows/infra-apply.yml/runs`,
@@ -654,7 +680,7 @@ async function findPreviousFingerprint({ repository, token, currentRunId, test, 
     }
     if (!isObject(runsPayload) || !Array.isArray(runsPayload.workflow_runs)) return unreadable;
     const rawRuns = runsPayload.workflow_runs;
-    if (rawRuns.length === 0) return none;
+    if (rawRuns.length === 0) return finished();
     let reachedCutoff = false;
     const candidates = [];
     for (const run of rawRuns) {
@@ -681,27 +707,25 @@ async function findPreviousFingerprint({ repository, token, currentRunId, test, 
       return Number.isFinite(time) && time !== 0 ? time : Number(b.id) - Number(a.id);
     });
     for (const run of candidates) {
-      const artifactsUrl = new URL(
-        `/repos/${encodeURIComponent(match[1])}/${encodeURIComponent(match[2])}/actions/runs/${run.id}/artifacts`,
-        api
-      );
-      artifactsUrl.searchParams.set('per_page', String(ARTIFACTS_PER_PAGE));
-      const artifacts = await fetchWithLimit(artifactsUrl, { method: 'GET', headers });
-      if (artifacts.status !== 200 || artifacts.body === null) return unreadable;
-      let artifactsPayload;
-      try {
-        artifactsPayload = JSON.parse(artifacts.body);
-      } catch {
-        return unreadable;
-      }
-      const markers = markerFromArtifacts(artifactsPayload);
-      if (markers.malformed) return unreadable;
-      if (markers.fingerprint) return { fingerprint: markers.fingerprint, unreadable: false };
+      if (!(await consider(run.id))) return unreadable;
     }
-    if (reachedCutoff) return none;
-    if (rawRuns.length < RUNS_PAGE_SIZE) return none;
+    if (reachedCutoff || rawRuns.length < RUNS_PAGE_SIZE) return finished();
   }
   return unreadable;
+}
+
+const SLACK_ESCAPES = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '*': '＊',
+  _: '＿',
+  '~': '～',
+  '`': '｀',
+};
+
+function slackEscape(text) {
+  return text.replace(/[&<>*_~`]/g, char => SLACK_ESCAPES[char]);
 }
 
 async function postSlack(webhook, text) {
@@ -710,7 +734,7 @@ async function postSlack(webhook, text) {
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text: slackEscape(text) }),
     },
     { readBody: false }
   );
@@ -745,20 +769,22 @@ async function run() {
   const state = overallState(reports);
   const fingerprint = fingerprintOf(reports);
   const now = currentTime();
-  const attemptRaw = process.env.GITHUB_RUN_ATTEMPT || '1';
-  const attempt = /^[1-9]\d*$/.test(attemptRaw) ? Number(attemptRaw) : 1;
   const previousResult = await findPreviousFingerprint({
     repository: process.env.GITHUB_REPOSITORY,
     token: process.env.GITHUB_TOKEN || process.env.GH_TOKEN,
     currentRunId: process.env.GITHUB_RUN_ID,
     test,
     now,
-    attempt,
   });
   const previous = previousResult.fingerprint;
   const changed = previous !== fingerprint;
-  const monday = now.getUTCDay() === 1;
-  if (!changed && !monday) {
+  const today = now.toISOString().slice(0, 10);
+  const previousDay =
+    previousResult.createdAt === null
+      ? null
+      : new Date(previousResult.createdAt).toISOString().slice(0, 10);
+  const reminder = now.getUTCDay() === 1 && previousDay !== today;
+  if (!changed && !reminder) {
     writeOutputs({ post: 'false' });
     process.stdout.write(
       `${JSON.stringify({
@@ -774,7 +800,7 @@ async function run() {
   const webhook = await fetchWebhook(options, test);
   const message = buildMessage(reports, {
     label: options.label,
-    monday,
+    monday: reminder,
     changed,
     previousUnreadable: previousResult.unreadable,
   });

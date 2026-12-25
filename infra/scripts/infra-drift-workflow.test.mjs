@@ -14,12 +14,12 @@ test('workflow keeps scheduled runs plan-only, locked-off, and uploads the finge
   assert.match(workflow, /cron:\s*['"]0 6 \* \* \*['"]/);
   assert.match(
     workflow,
-    /^concurrency:\n(?:  #.*\n)?  group: infra-\$\{\{ github\.event_name \}\}\n  cancel-in-progress: false$/m
+    /^concurrency:\n(?:  #.*\n)?  group: infra-\$\{\{ github\.event_name \}\}-\$\{\{ inputs\.mode \|\| 'scheduled' \}\}\n  cancel-in-progress: false$/m
   );
   assert.equal(/group:\s*infra-apply/.test(workflow), false, 'scheduled runs need their own group');
   assert.match(
     workflow,
-    /# Separate groups: a shared group keeps one pending run, so a scheduled run could cancel a waiting manual apply\./
+    /# Separate groups and manual keying by mode: one pending run per group, so a new plan cannot cancel a waiting apply\./
   );
   assert.match(
     workflow,
@@ -181,6 +181,14 @@ test('workflow keeps scheduled runs plan-only, locked-off, and uploads the finge
   assert.match(
     applyStep,
     /^\s*- name: Apply plan\n\s+if: github\.event_name == 'workflow_dispatch' && inputs\.mode == 'apply'/m
+  );
+  const manualPlanStart = apply.indexOf('- name: Plan and report');
+  const manualPlanGuard = apply.indexOf('- name: Enforce no-destroy plan guard');
+  assert.ok(manualPlanStart !== -1 && manualPlanGuard > manualPlanStart);
+  const manualPlanStep = apply.slice(manualPlanStart, manualPlanGuard);
+  assert.match(
+    manualPlanStep,
+    /TF_CLI_ARGS_plan: \$\{\{ inputs\.mode == 'plan' && '-lock=false' \|\| '' \}\}/
   );
   const importGuard = apply.slice(apply.indexOf('- name: Enforce import-only apply'));
   assert.match(

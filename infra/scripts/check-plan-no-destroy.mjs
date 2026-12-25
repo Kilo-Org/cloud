@@ -43,11 +43,16 @@ export function collectHclKeys(root) {
   return keys;
 }
 
+const MAX_ADDRESS_LENGTH = 512;
+
 export function sanitizeAddress(address, allowedKeys = new Set()) {
   // A quoted key can contain `]`, so match the whole quoted string before any other bracket text.
   // Other bracket text stops at the next `[`, so many unmatched brackets take linear time.
   const segment = /\[("(?:\\.|[^"\\])*"|[^[\]"]*)\]/g;
   const text = String(address);
+  if (text.length > MAX_ADDRESS_LENGTH || /[\u0000-\u001f\u007f]/.test(text)) {
+    return '<redacted address>';
+  }
   if (/[[\]"]/.test(text.replace(segment, ''))) return '<redacted address>';
   return text.replace(segment, (whole, raw) => {
     if (/^\d+$/.test(raw)) return whole;

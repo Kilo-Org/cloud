@@ -79,7 +79,8 @@ type Render = Readonly<{
  */
 type AuditTemplates = {
   readonly [K in AuditDetail['id']]?: (
-    detail: Extract<AuditDetail, { id: K }>
+    detail: Extract<AuditDetail, { id: K }>,
+    tools: Tools
   ) => Render | undefined;
 };
 
@@ -166,432 +167,434 @@ const DEFAULT_BEHAVIOR_KEYS = {
  * optional because some ids render no sentence, so coverage of every id is
  * proven by the test, not by this annotation.
  */
-function renderAuditDetail(detail: AuditDetail, tools: Tools): Render | undefined {
-  const { t, locale, isolated, list, state, change } = tools;
-  const templates: AuditTemplates = {
-    'mode.identity': d => ({
-      key: 'organization.auditLog.detail.modeIdentity',
-      values: { name: isolated(d.name), slug: isolated(d.slug) },
-    }),
+export const AUDIT_TEMPLATES: AuditTemplates = {
+  'mode.identity': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.modeIdentity',
+    values: { name: isolated(d.name), slug: isolated(d.slug) },
+  }),
+  // A save that carried no field change has nothing to list, and the
+  // sentence ends in a bare colon, so it falls back to the mode's identity.
+  'mode.update': (d, { t, isolated, list, change }) => {
     // A save that carried no field change has nothing to list, and the
-    // sentence ends in a bare colon, so it falls back to the mode's identity.
-    'mode.update': d => {
-      // A save that carried no field change has nothing to list, and the
-      // sentence would end in a bare colon, so it falls back to the identity.
-      if (d.fields.length === 0) {
-        return {
-          key: 'organization.auditLog.detail.modeIdentity',
-          values: { name: isolated(d.name), slug: isolated(d.slug) },
-        };
-      }
+    // sentence would end in a bare colon, so it falls back to the identity.
+    if (d.fields.length === 0) {
       return {
-        key: 'organization.auditLog.detail.modeUpdate',
-        values: {
-          name: isolated(d.name),
-          slug: isolated(d.slug),
-          changes: list(
-            d.fields.map(entry => {
-              const field = t(FIELD_KEYS[entry.field]);
-              if (entry.previous === undefined || entry.next === undefined) {
-                return field;
-              }
-              return t('organization.auditLog.detail.fieldChange', {
-                field,
-                change: change(entry.previous, entry.next),
-              });
-            })
-          ),
-        },
+        key: 'organization.auditLog.detail.modeIdentity',
+        values: { name: isolated(d.name), slug: isolated(d.slug) },
       };
-    },
-
-    'member.role': d => ({
-      key: 'organization.auditLog.detail.memberRole',
-      values: {
-        email: isolated(d.email),
-        change: change(t(ROLE_KEYS[d.previous]), t(ROLE_KEYS[d.next])),
-      },
-    }),
-    'member.added': d => ({
-      key: 'organization.auditLog.detail.memberAdded',
-      values: { email: isolated(d.email), role: t(ROLE_KEYS[d.role]) },
-    }),
-    'member.removed': d => ({
-      key: 'organization.auditLog.detail.memberRemoved',
-      values: { email: isolated(d.email) },
-    }),
-    'member.parentAdded': d => ({
-      key: 'organization.auditLog.detail.memberParentAdded',
-      values: { email: isolated(d.email), parent: isolated(d.parent) },
-    }),
-    'member.parentRemoved': d => ({
-      key: 'organization.auditLog.detail.memberParentRemoved',
-      values: { email: isolated(d.email), parent: isolated(d.parent) },
-    }),
-
-    'invite.sent': d => ({
-      key: 'organization.auditLog.detail.inviteSent',
-      values: { email: isolated(d.email), role: t(ROLE_KEYS[d.role]) },
-    }),
-    'invite.revoked': d => ({
-      key: 'organization.auditLog.detail.inviteRevoked',
-      values: { email: isolated(d.email) },
-    }),
-    'invite.accepted': d => ({
-      key: 'organization.auditLog.detail.inviteAccepted',
-      values: { email: isolated(d.email) },
-    }),
-
-    'group.identity': d => ({
-      key: 'organization.auditLog.detail.groupIdentity',
-      values: { name: isolated(d.name) },
-    }),
-    // The count reads from the groups screen's plural family, so one member is
-    // singular in every catalog rather than a flat "1 members".
-    'group.members': d => ({
-      key: 'organization.auditLog.detail.groupMembers',
+    }
+    return {
+      key: 'organization.auditLog.detail.modeUpdate',
       values: {
         name: isolated(d.name),
-        members: t('organization.groups.memberCount', {
-          count: d.count,
-          displayCount: formatNumber(d.count, locale),
-        }),
+        slug: isolated(d.slug),
+        changes: list(
+          d.fields.map(entry => {
+            const field = t(FIELD_KEYS[entry.field]);
+            if (entry.previous === undefined || entry.next === undefined) {
+              return field;
+            }
+            return t('organization.auditLog.detail.fieldChange', {
+              field,
+              change: change(entry.previous, entry.next),
+            });
+          })
+        ),
       },
-    }),
-    // The count reads from this sentence's own plural family, so one group is
-    // singular in every catalog rather than a flat "1 groups", and the figure
-    // itself is the reader's own numerals.
-    'group.memberGroups': d => {
-      const values = { count: d.count, displayCount: formatNumber(d.count, locale) };
-      return d.email === undefined
-        ? { key: 'organization.auditLog.detail.groupMemberGroups', values }
-        : {
-            key: 'organization.auditLog.detail.groupMemberGroupsOf',
-            values: { ...values, email: isolated(d.email) },
-          };
+    };
+  },
+
+  'member.role': (d, { t, isolated, change }) => ({
+    key: 'organization.auditLog.detail.memberRole',
+    values: {
+      email: isolated(d.email),
+      change: change(t(ROLE_KEYS[d.previous]), t(ROLE_KEYS[d.next])),
     },
-    'group.policySet': d => ({
-      key: 'organization.auditLog.detail.groupPolicySet',
-      values: { name: isolated(d.name), policy: isolated(d.policyType) },
-    }),
-    'group.policyRemoved': d => ({
-      key: 'organization.auditLog.detail.groupPolicyRemoved',
-      values: { name: isolated(d.name), policy: isolated(d.policyType) },
-    }),
-    'group.defaultPolicySet': d => ({
-      key: 'organization.auditLog.detail.groupDefaultPolicySet',
-      values: { policy: isolated(d.policyType) },
-    }),
-    'group.defaultPolicyRemoved': d => ({
-      key: 'organization.auditLog.detail.groupDefaultPolicyRemoved',
-      values: { policy: isolated(d.policyType) },
-    }),
+  }),
+  'member.added': (d, { t, isolated }) => ({
+    key: 'organization.auditLog.detail.memberAdded',
+    values: { email: isolated(d.email), role: t(ROLE_KEYS[d.role]) },
+  }),
+  'member.removed': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.memberRemoved',
+    values: { email: isolated(d.email) },
+  }),
+  'member.parentAdded': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.memberParentAdded',
+    values: { email: isolated(d.email), parent: isolated(d.parent) },
+  }),
+  'member.parentRemoved': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.memberParentRemoved',
+    values: { email: isolated(d.email), parent: isolated(d.parent) },
+  }),
 
-    'guardrail.identity': d => ({
-      key: 'organization.auditLog.detail.guardrailIdentity',
-      values: { type: isolated(d.type), name: isolated(d.name) },
-    }),
-    'guardrail.status': d => ({
-      key: 'organization.auditLog.detail.guardrailStatus',
-      values: { type: isolated(d.type), name: isolated(d.name), state: state(d.enabled) },
-    }),
-    'guardrail.config': d =>
-      d.group === undefined
-        ? {
-            key: 'organization.auditLog.detail.guardrailConfig',
-            values: { state: state(d.enabled) },
-          }
-        : {
-            key: 'organization.auditLog.detail.guardrailConfigGroup',
-            values: { state: state(d.enabled), group: isolated(d.group) },
-          },
-    'guardrail.enforcement': d => {
-      const target = t(GUARDRAIL_TARGET_KEYS[d.target]);
-      if (d.target === 'mcp') {
-        return {
-          key: 'organization.auditLog.detail.guardrailEnforcement',
-          values: { target, value: d.enforcement === undefined ? '' : isolated(d.enforcement) },
-        };
-      }
-      const values: string[] = [];
-      if (d.enabled !== undefined) {
-        values.push(state(d.enabled));
-      }
-      if (d.scanBeforeUse !== undefined) {
-        values.push(
-          t(
-            d.scanBeforeUse
-              ? 'organization.auditLog.detail.scanBeforeUseOn'
-              : 'organization.auditLog.detail.scanBeforeUseOff'
-          )
-        );
-      }
-      return {
-        key: 'organization.auditLog.detail.guardrailSkill',
-        values: { target, values: list(values) },
-      };
-    },
+  'invite.sent': (d, { t, isolated }) => ({
+    key: 'organization.auditLog.detail.inviteSent',
+    values: { email: isolated(d.email), role: t(ROLE_KEYS[d.role]) },
+  }),
+  'invite.revoked': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.inviteRevoked',
+    values: { email: isolated(d.email) },
+  }),
+  'invite.accepted': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.inviteAccepted',
+    values: { email: isolated(d.email) },
+  }),
 
-    'sso.domainSet': d =>
-      d.previous === undefined
-        ? {
-            key: 'organization.auditLog.detail.ssoDomainSet',
-            values: { domain: isolated(d.domain) },
-          }
-        : {
-            key: 'organization.auditLog.detail.ssoDomainChanged',
-            values: { previous: isolated(d.previous), domain: isolated(d.domain) },
-          },
-    'sso.domainRemoved': d => ({
-      key: 'organization.auditLog.detail.ssoDomainRemoved',
-      values: { domain: isolated(d.domain) },
-    }),
-
-    'funds.purchased': d => ({
-      key: 'organization.auditLog.detail.fundsPurchased',
-      values: { amount: usd(d.amount, locale), method: isolated(d.method) },
-    }),
-    'funds.granted': d => ({
-      key: 'organization.auditLog.detail.fundsGranted',
-      values: { amount: usd(d.amount, locale) },
-    }),
-    'funds.distributed': d => ({
-      key: 'organization.auditLog.detail.fundsDistributed',
-      values: {
-        amount: usd(d.amount, locale),
+  'group.identity': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.groupIdentity',
+    values: { name: isolated(d.name) },
+  }),
+  // The count reads from the groups screen's plural family, so one member is
+  // singular in every catalog rather than a flat "1 members".
+  'group.members': (d, { t, locale, isolated }) => ({
+    key: 'organization.auditLog.detail.groupMembers',
+    values: {
+      name: isolated(d.name),
+      members: t('organization.groups.memberCount', {
         count: d.count,
         displayCount: formatNumber(d.count, locale),
-      },
-    }),
-    'funds.received': d => ({
-      key: 'organization.auditLog.detail.fundsReceived',
-      values: { amount: usd(d.amount, locale), parent: isolated(d.parent) },
-    }),
-
-    'reviewAgent.platform': d => ({
-      key: 'organization.auditLog.detail.reviewAgentPlatform',
-      values: { platform: t(PLATFORM_KEYS[d.platform]) },
-    }),
-    'reviewAgent.config': d =>
-      d.style === undefined
-        ? {
-            key: 'organization.auditLog.detail.reviewAgentConfig',
-            values: { platform: t(PLATFORM_KEYS[d.platform]) },
-          }
-        : {
-            key: 'organization.auditLog.detail.reviewAgentConfigStyle',
-            values: { platform: t(PLATFORM_KEYS[d.platform]), style: isolated(d.style) },
-          },
-    // Two counts in one sentence, and i18next selects a plural form from one
-    // count per key, so each count is its own family and the sentence joins the
-    // two finished clauses in the reader's own list conjunction.
-    'reviewAgent.secretRotated': d => ({
-      key: 'organization.auditLog.detail.reviewAgentSecretRotated',
-      values: {
-        values: list([
-          t('organization.auditLog.detail.reviewAgentSecretsUpdated', {
-            count: d.updated,
-            displayCount: formatNumber(d.updated, locale),
-          }),
-          t('organization.auditLog.detail.reviewAgentSecretsFailed', {
-            count: d.errors,
-            displayCount: formatNumber(d.errors, locale),
-          }),
-        ]),
-      },
-    }),
-
-    'setting.advancedPolicies': d => {
-      const parts: string[] = [];
-      if (d.openRouter !== undefined) {
-        parts.push(
-          t('organization.auditLog.detail.settingAdvancedPoliciesOpenRouter', {
-            state: state(d.openRouter),
-          })
-        );
-      }
-      if (d.region !== undefined) {
-        parts.push(
-          t('organization.auditLog.detail.settingAdvancedPoliciesRegion', {
-            region: t(REGION_KEYS[d.region]),
-          })
-        );
-      }
-      return parts.length === 0
-        ? undefined
-        : {
-            key: 'organization.auditLog.detail.settingAdvancedPolicies',
-            values: { values: list(parts) },
-          };
+      }),
     },
-    'setting.defaultModel': d => defaultModelRow(d, tools),
-    // The sentence reads "<old> → <new>", so it needs both arms. A route that
-    // was only set, or only cleared, has one, and the row shows its event name
-    // alone rather than a dangling arrow.
-    'setting.autoRoute': d =>
-      d.previous === undefined || d.next === undefined
-        ? undefined
-        : {
-            key: 'organization.auditLog.detail.settingAutoRoute',
-            values: {
-              mode: isolated(d.mode),
-              change: change(d.previous, d.next),
-            },
-          },
-    'setting.defaultBehavior': d => ({
-      key: DEFAULT_BEHAVIOR_KEYS[d.behavior],
-      values: { model: d.model === undefined ? '' : isolated(d.model) },
-    }),
-    'setting.dataCollection': d => ({
-      key: 'organization.auditLog.detail.settingDataCollection',
-      values: { mode: t(DATA_COLLECTION_KEYS[d.mode]) },
-    }),
-    'setting.projectsUi': d => ({
-      key: 'organization.auditLog.detail.settingProjectsUi',
-      values: { state: state(d.enabled) },
-    }),
-    // The sentence names the recipients, so it needs them. A row whose list is
-    // absent or was emptied — the account-deletion scrub drops a deleted
-    // address and the key with it — states the threshold alone rather than
-    // dangling a `to` with nothing after it.
-    'setting.minimumBalanceAlert': d => {
-      if (!d.enabled) {
-        return undefined;
-      }
-      const threshold = usd(d.threshold ?? 0, locale);
-      return d.emails === undefined || d.emails.length === 0
-        ? {
-            key: 'organization.auditLog.detail.settingMinimumBalanceThreshold',
-            values: { threshold },
-          }
-        : {
-            key: 'organization.auditLog.detail.settingMinimumBalanceOn',
-            values: {
-              threshold,
-              emails: list(d.emails.map(value => isolated(value))),
-            },
-          };
-    },
-    'setting.recommendationsDigest': d => ({
-      key: 'organization.auditLog.detail.settingRecommendationsDigest',
-      values: { state: state(d.enabled) },
-    }),
-    // A save can move the allowed origins while leaving the policy alone, so a
-    // row that carries origins states them; naming only the policy would hide
-    // the change. A save that clears the list carries an empty one, which is
-    // also a change, so it says the list is now empty. A row without origins
-    // keeps the policy alone.
-    'setting.browserControl': d => {
-      const policy = t(BROWSER_POLICY_KEYS[d.policy]);
-      if (d.origins === undefined) {
-        return { key: 'organization.auditLog.detail.settingBrowserControl', values: { policy } };
-      }
-      if (d.origins.length === 0) {
-        return {
-          key: 'organization.auditLog.detail.settingBrowserControlOriginsCleared',
-          values: { policy },
+  }),
+  // The count reads from this sentence's own plural family, so one group is
+  // singular in every catalog rather than a flat "1 groups", and the figure
+  // itself is the reader's own numerals.
+  'group.memberGroups': (d, { locale, isolated }) => {
+    const values = { count: d.count, displayCount: formatNumber(d.count, locale) };
+    return d.email === undefined
+      ? { key: 'organization.auditLog.detail.groupMemberGroups', values }
+      : {
+          key: 'organization.auditLog.detail.groupMemberGroupsOf',
+          values: { ...values, email: isolated(d.email) },
         };
-      }
+  },
+  'group.policySet': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.groupPolicySet',
+    values: { name: isolated(d.name), policy: isolated(d.policyType) },
+  }),
+  'group.policyRemoved': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.groupPolicyRemoved',
+    values: { name: isolated(d.name), policy: isolated(d.policyType) },
+  }),
+  'group.defaultPolicySet': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.groupDefaultPolicySet',
+    values: { policy: isolated(d.policyType) },
+  }),
+  'group.defaultPolicyRemoved': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.groupDefaultPolicyRemoved',
+    values: { policy: isolated(d.policyType) },
+  }),
+
+  'guardrail.identity': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.guardrailIdentity',
+    values: { type: isolated(d.type), name: isolated(d.name) },
+  }),
+  'guardrail.status': (d, { isolated, state }) => ({
+    key: 'organization.auditLog.detail.guardrailStatus',
+    values: { type: isolated(d.type), name: isolated(d.name), state: state(d.enabled) },
+  }),
+  'guardrail.config': (d, { isolated, state }) =>
+    d.group === undefined
+      ? {
+          key: 'organization.auditLog.detail.guardrailConfig',
+          values: { state: state(d.enabled) },
+        }
+      : {
+          key: 'organization.auditLog.detail.guardrailConfigGroup',
+          values: { state: state(d.enabled), group: isolated(d.group) },
+        },
+  'guardrail.enforcement': (d, { t, isolated, state, list }) => {
+    const target = t(GUARDRAIL_TARGET_KEYS[d.target]);
+    if (d.target === 'mcp') {
       return {
-        key: 'organization.auditLog.detail.settingBrowserControlOrigins',
-        values: { policy, origins: list(d.origins.map(value => isolated(value))) },
+        key: 'organization.auditLog.detail.guardrailEnforcement',
+        values: { target, value: d.enforcement === undefined ? '' : isolated(d.enforcement) },
       };
+    }
+    const values: string[] = [];
+    if (d.enabled !== undefined) {
+      values.push(state(d.enabled));
+    }
+    if (d.scanBeforeUse !== undefined) {
+      values.push(
+        t(
+          d.scanBeforeUse
+            ? 'organization.auditLog.detail.scanBeforeUseOn'
+            : 'organization.auditLog.detail.scanBeforeUseOff'
+        )
+      );
+    }
+    return {
+      key: 'organization.auditLog.detail.guardrailSkill',
+      values: { target, values: list(values) },
+    };
+  },
+
+  'sso.domainSet': (d, { isolated }) =>
+    d.previous === undefined
+      ? {
+          key: 'organization.auditLog.detail.ssoDomainSet',
+          values: { domain: isolated(d.domain) },
+        }
+      : {
+          key: 'organization.auditLog.detail.ssoDomainChanged',
+          values: { previous: isolated(d.previous), domain: isolated(d.domain) },
+        },
+  'sso.domainRemoved': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.ssoDomainRemoved',
+    values: { domain: isolated(d.domain) },
+  }),
+
+  'funds.purchased': (d, { locale, isolated }) => ({
+    key: 'organization.auditLog.detail.fundsPurchased',
+    values: { amount: usd(d.amount, locale), method: isolated(d.method) },
+  }),
+  'funds.granted': (d, { locale }) => ({
+    key: 'organization.auditLog.detail.fundsGranted',
+    values: { amount: usd(d.amount, locale) },
+  }),
+  'funds.distributed': (d, { locale }) => ({
+    key: 'organization.auditLog.detail.fundsDistributed',
+    values: {
+      amount: usd(d.amount, locale),
+      count: d.count,
+      displayCount: formatNumber(d.count, locale),
     },
-    // The event name above the row already says what these three carry.
-    'setting.accessLists': () => undefined,
-    'setting.name': d => ({
-      key: 'organization.auditLog.detail.settingName',
-      values: { previous: isolated(d.previous), next: isolated(d.next) },
-    }),
-    'setting.byokPriorities': () => undefined,
+  }),
+  'funds.received': (d, { locale, isolated }) => ({
+    key: 'organization.auditLog.detail.fundsReceived',
+    values: { amount: usd(d.amount, locale), parent: isolated(d.parent) },
+  }),
 
-    'integration.connected': d => integration(tools, d.integration, 'integrationConnected'),
-    'integration.disconnected': d => integration(tools, d.integration, 'integrationDisconnected'),
-    'integration.modelUpdated': d => ({
-      key: 'organization.auditLog.detail.integrationModelUpdated',
-      values: { integration: t(INTEGRATION_KEYS[d.integration]), model: isolated(d.model) },
-    }),
-    'integration.installed': d => integration(tools, d.integration, 'integrationConnected'),
-    'integration.uninstalled': d => integration(tools, d.integration, 'integrationDisconnected'),
-    'integration.refreshed': d => integration(tools, d.integration, 'integrationRefreshed'),
-    'integration.cancelled': d => integration(tools, d.integration, 'integrationCancelled'),
-    'integration.keyAdded': d => keyEvent(tools, d.provider, 'integrationKeyAdded'),
-    'integration.keyUpdated': d => keyEvent(tools, d.provider, 'integrationKeyUpdated'),
-    'integration.keyDeleted': d => keyEvent(tools, d.provider, 'integrationKeyDeleted'),
-    // The one sentence reports the key's own on/off state. A catalog-model
-    // toggle carries a different fact, so its row shows the event name alone
-    // instead of the key's state, which can read the opposite way.
-    'integration.keyToggled': d =>
-      d.catalogModels === undefined
-        ? {
-            key: 'organization.auditLog.detail.integrationKeyToggled',
-            values: { provider: isolated(d.provider), state: state(d.enabled) },
-          }
-        : undefined,
-
-    'autoRouting.models': d => {
-      const parts: string[] = [];
-      for (const group of d.added) {
-        parts.push(
-          t('organization.auditLog.detail.autoRoutingAdded', {
-            provider: isolated(group.provider),
-            models: list(group.models.map(value => isolated(value))),
-          })
-        );
-      }
-      if (d.removed.length > 0) {
-        parts.push(
-          t('organization.auditLog.detail.autoRoutingRemoved', {
-            models: list(d.removed.map(value => isolated(value))),
-          })
-        );
-      }
-      return parts.length === 0
-        ? undefined
-        : { key: 'organization.auditLog.detail.autoRouting', values: { values: list(parts) } };
+  'reviewAgent.platform': (d, { t }) => ({
+    key: 'organization.auditLog.detail.reviewAgentPlatform',
+    values: { platform: t(PLATFORM_KEYS[d.platform]) },
+  }),
+  'reviewAgent.config': (d, { t, isolated }) =>
+    d.style === undefined
+      ? {
+          key: 'organization.auditLog.detail.reviewAgentConfig',
+          values: { platform: t(PLATFORM_KEYS[d.platform]) },
+        }
+      : {
+          key: 'organization.auditLog.detail.reviewAgentConfigStyle',
+          values: { platform: t(PLATFORM_KEYS[d.platform]), style: isolated(d.style) },
+        },
+  // Two counts in one sentence, and i18next selects a plural form from one
+  // count per key, so each count is its own family and the sentence joins the
+  // two finished clauses in the reader's own list conjunction.
+  'reviewAgent.secretRotated': (d, { t, locale, list }) => ({
+    key: 'organization.auditLog.detail.reviewAgentSecretRotated',
+    values: {
+      values: list([
+        t('organization.auditLog.detail.reviewAgentSecretsUpdated', {
+          count: d.updated,
+          displayCount: formatNumber(d.updated, locale),
+        }),
+        t('organization.auditLog.detail.reviewAgentSecretsFailed', {
+          count: d.errors,
+          displayCount: formatNumber(d.errors, locale),
+        }),
+      ]),
     },
+  }),
 
-    'namedPolicy.created': d => policyEvent(tools, d, 'namedPolicyCreated'),
-    'namedPolicy.updated': d => policyEvent(tools, d, 'namedPolicyUpdated'),
-    'namedPolicy.deleted': d => policyEvent(tools, d, 'namedPolicyDeleted'),
-    // The one sentence names the policy that is now linked. A removal has no
-    // policy to name, so the row shows its event name alone rather than
-    // "Linked … " with nothing after it.
-    'namedPolicy.linked': d =>
-      d.next === undefined
-        ? undefined
-        : {
-            key: 'organization.auditLog.detail.namedPolicyLinked',
-            values: { kind: isolated(d.policyKind), next: isolated(d.next) },
+  'setting.advancedPolicies': (d, { t, state, list }) => {
+    const parts: string[] = [];
+    if (d.openRouter !== undefined) {
+      parts.push(
+        t('organization.auditLog.detail.settingAdvancedPoliciesOpenRouter', {
+          state: state(d.openRouter),
+        })
+      );
+    }
+    if (d.region !== undefined) {
+      parts.push(
+        t('organization.auditLog.detail.settingAdvancedPoliciesRegion', {
+          region: t(REGION_KEYS[d.region]),
+        })
+      );
+    }
+    return parts.length === 0
+      ? undefined
+      : {
+          key: 'organization.auditLog.detail.settingAdvancedPolicies',
+          values: { values: list(parts) },
+        };
+  },
+  'setting.defaultModel': (d, tools) => defaultModelRow(d, tools),
+  // The sentence reads "<old> → <new>", so it needs both arms. A route that
+  // was only set, or only cleared, has one, and the row shows its event name
+  // alone rather than a dangling arrow.
+  'setting.autoRoute': (d, { isolated, change }) =>
+    d.previous === undefined || d.next === undefined
+      ? undefined
+      : {
+          key: 'organization.auditLog.detail.settingAutoRoute',
+          values: {
+            mode: isolated(d.mode),
+            change: change(d.previous, d.next),
           },
+        },
+  'setting.defaultBehavior': (d, { isolated }) => ({
+    key: DEFAULT_BEHAVIOR_KEYS[d.behavior],
+    values: { model: d.model === undefined ? '' : isolated(d.model) },
+  }),
+  'setting.dataCollection': (d, { t }) => ({
+    key: 'organization.auditLog.detail.settingDataCollection',
+    values: { mode: t(DATA_COLLECTION_KEYS[d.mode]) },
+  }),
+  'setting.projectsUi': (d, { state }) => ({
+    key: 'organization.auditLog.detail.settingProjectsUi',
+    values: { state: state(d.enabled) },
+  }),
+  // The sentence names the recipients, so it needs them. A row whose list is
+  // absent or was emptied — the account-deletion scrub drops a deleted
+  // address and the key with it — states the threshold alone rather than
+  // dangling a `to` with nothing after it.
+  'setting.minimumBalanceAlert': (d, { locale, isolated, list }) => {
+    if (!d.enabled) {
+      return undefined;
+    }
+    const threshold = usd(d.threshold ?? 0, locale);
+    return d.emails === undefined || d.emails.length === 0
+      ? {
+          key: 'organization.auditLog.detail.settingMinimumBalanceThreshold',
+          values: { threshold },
+        }
+      : {
+          key: 'organization.auditLog.detail.settingMinimumBalanceOn',
+          values: {
+            threshold,
+            emails: list(d.emails.map(value => isolated(value))),
+          },
+        };
+  },
+  'setting.recommendationsDigest': (d, { state }) => ({
+    key: 'organization.auditLog.detail.settingRecommendationsDigest',
+    values: { state: state(d.enabled) },
+  }),
+  // A save can move the allowed origins while leaving the policy alone, so a
+  // row that carries origins states them; naming only the policy would hide
+  // the change. A save that clears the list carries an empty one, which is
+  // also a change, so it says the list is now empty. A row without origins
+  // keeps the policy alone.
+  'setting.browserControl': (d, { t, isolated, list }) => {
+    const policy = t(BROWSER_POLICY_KEYS[d.policy]);
+    if (d.origins === undefined) {
+      return { key: 'organization.auditLog.detail.settingBrowserControl', values: { policy } };
+    }
+    if (d.origins.length === 0) {
+      return {
+        key: 'organization.auditLog.detail.settingBrowserControlOriginsCleared',
+        values: { policy },
+      };
+    }
+    return {
+      key: 'organization.auditLog.detail.settingBrowserControlOrigins',
+      values: { policy, origins: list(d.origins.map(value => isolated(value))) },
+    };
+  },
+  // The event name above the row already says what these three carry.
+  'setting.accessLists': () => undefined,
+  'setting.name': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.settingName',
+    values: { previous: isolated(d.previous), next: isolated(d.next) },
+  }),
+  'setting.byokPriorities': () => undefined,
 
-    'webhookTrigger.updated': d => ({
-      key: 'organization.auditLog.detail.webhookTriggerUpdated',
-      values: { trigger: isolated(d.trigger) },
-    }),
+  'integration.connected': (d, tools) => integration(tools, d.integration, 'integrationConnected'),
+  'integration.disconnected': (d, tools) =>
+    integration(tools, d.integration, 'integrationDisconnected'),
+  'integration.modelUpdated': (d, { t, isolated }) => ({
+    key: 'organization.auditLog.detail.integrationModelUpdated',
+    values: { integration: t(INTEGRATION_KEYS[d.integration]), model: isolated(d.model) },
+  }),
+  'integration.installed': (d, tools) => integration(tools, d.integration, 'integrationConnected'),
+  'integration.uninstalled': (d, tools) =>
+    integration(tools, d.integration, 'integrationDisconnected'),
+  'integration.refreshed': (d, tools) => integration(tools, d.integration, 'integrationRefreshed'),
+  'integration.cancelled': (d, tools) => integration(tools, d.integration, 'integrationCancelled'),
+  'integration.keyAdded': (d, tools) => keyEvent(tools, d.provider, 'integrationKeyAdded'),
+  'integration.keyUpdated': (d, tools) => keyEvent(tools, d.provider, 'integrationKeyUpdated'),
+  'integration.keyDeleted': (d, tools) => keyEvent(tools, d.provider, 'integrationKeyDeleted'),
+  // The one sentence reports the key's own on/off state. A catalog-model
+  // toggle carries a different fact, so its row shows the event name alone
+  // instead of the key's state, which can read the opposite way.
+  'integration.keyToggled': (d, { isolated, state }) =>
+    d.catalogModels === undefined
+      ? {
+          key: 'organization.auditLog.detail.integrationKeyToggled',
+          values: { provider: isolated(d.provider), state: state(d.enabled) },
+        }
+      : undefined,
 
-    // The event name already names the token kind.
-    'token.user': () => undefined,
-    'token.resource': () => undefined,
+  'autoRouting.models': (d, { t, isolated, list }) => {
+    const parts: string[] = [];
+    for (const group of d.added) {
+      parts.push(
+        t('organization.auditLog.detail.autoRoutingAdded', {
+          provider: isolated(group.provider),
+          models: list(group.models.map(value => isolated(value))),
+        })
+      );
+    }
+    if (d.removed.length > 0) {
+      parts.push(
+        t('organization.auditLog.detail.autoRoutingRemoved', {
+          models: list(d.removed.map(value => isolated(value))),
+        })
+      );
+    }
+    return parts.length === 0
+      ? undefined
+      : { key: 'organization.auditLog.detail.autoRouting', values: { values: list(parts) } };
+  },
 
-    'organization.renamed': d => ({
-      key: 'organization.auditLog.detail.organizationRenamed',
-      values: { previous: isolated(d.previous), next: isolated(d.next) },
-    }),
+  'namedPolicy.created': (d, tools) => policyEvent(tools, d, 'namedPolicyCreated'),
+  'namedPolicy.updated': (d, tools) => policyEvent(tools, d, 'namedPolicyUpdated'),
+  'namedPolicy.deleted': (d, tools) => policyEvent(tools, d, 'namedPolicyDeleted'),
+  // The one sentence names the policy that is now linked. A removal has no
+  // policy to name, so the row shows its event name alone rather than
+  // "Linked … " with nothing after it.
+  'namedPolicy.linked': (d, { isolated }) =>
+    d.next === undefined
+      ? undefined
+      : {
+          key: 'organization.auditLog.detail.namedPolicyLinked',
+          values: { kind: isolated(d.policyKind), next: isolated(d.next) },
+        },
 
-    // The row shows its event name alone; this build carries no catalog
-    // sentence for an index delete.
-    'codeIndex.deleteRequested': () => undefined,
-  };
+  'webhookTrigger.updated': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.webhookTriggerUpdated',
+    values: { trigger: isolated(d.trigger) },
+  }),
 
-  // One lookup per event. The cast is the join the union cannot express on its
-  // own: `detail.id` selects an entry, and that entry's parameter is exactly
-  // `detail`. `AuditTemplates` above checks each entry against the union; that
-  // every id has one is the coverage test's job.
-  const template = templates[detail.id] as
-    | ((detail: AuditDetail) => Render | undefined)
+  // The event name already names the token kind.
+  'token.user': () => undefined,
+  'token.resource': () => undefined,
+
+  'organization.renamed': (d, { isolated }) => ({
+    key: 'organization.auditLog.detail.organizationRenamed',
+    values: { previous: isolated(d.previous), next: isolated(d.next) },
+  }),
+
+  // The row shows its event name alone; this build carries no catalog
+  // sentence for an index delete.
+  'codeIndex.deleteRequested': () => undefined,
+};
+
+/** One lookup per event, running the shared template with this call's tools. */
+function renderAuditDetail(detail: AuditDetail, tools: Tools): Render | undefined {
+  // The cast is the join the union cannot express on its own: `detail.id`
+  // selects an entry, and that entry's parameter is exactly `detail`.
+  // `AuditTemplates` above checks each entry against the union; that every id
+  // has one is the coverage test's job.
+  const template = AUDIT_TEMPLATES[detail.id] as
+    | ((detail: AuditDetail, tools: Tools) => Render | undefined)
     | undefined;
-  return template?.(detail);
+  return template?.(detail, tools);
 }
 
 /**

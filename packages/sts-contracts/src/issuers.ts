@@ -1,7 +1,7 @@
 /**
  * Canonical STS environment and issuer catalog. Zero-dependency erasable-TypeScript leaf so
  * Node-native scripts can import it directly without a bundler or transpiler, matching
- * `@kilocode/github-egress-client/events`.
+ * `packages/github-egress-client/src/events.ts`.
  */
 export const STS_ENVIRONMENTS = ['development', 'production'] as const;
 export type StsEnvironment = (typeof STS_ENVIRONMENTS)[number];

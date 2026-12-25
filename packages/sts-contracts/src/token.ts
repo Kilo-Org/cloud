@@ -1,8 +1,11 @@
 import { z } from 'zod';
-import { RetryAfterSchema, StsEnvironmentSchema, WorkloadNameSchema } from './bundle';
-import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from './issuers';
-
-export { LOCAL_STS_ISSUER, STS_ISSUERS };
+import {
+  RetryAfterSchema,
+  StsEnvironmentSchema,
+  WorkloadNameSchema,
+  type StsEnvironment,
+} from './bundle';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from './issuers';
 
 /**
  * Access-token contracts shared by the STS minter, the service-token client and the verification
@@ -25,6 +28,7 @@ export {
   isAccessTokenType,
   MlDsa87PublicJwkSchema,
 };
+export { LOCAL_STS_ISSUER, STS_ISSUERS };
 
 /**
  * STS stops waiting for the token signer after this long and answers `unavailable`. A mint signs at

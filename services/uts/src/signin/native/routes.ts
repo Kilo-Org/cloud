@@ -625,19 +625,16 @@ async function emailChallenge(deps: NativeSignInDeps): Promise<Response> {
 /** The passkey sign-in options the app's authenticator answers (the pages' own ceremony store). */
 async function passkeyOptions(deps: NativeSignInDeps): Promise<Response> {
   try {
-    const started = await deps.signIn(store =>
+    const options = await deps.signIn(store =>
       passkeySignInOptions(
         { config: deps.config, signIn: deps.signIn, methods: deps.methods },
         store
       )
     );
-    if (started.outcome !== 'options') {
-      return refusal('method_unavailable', 'a passkey sign-in cannot start here');
-    }
     return jsonResponse(
       {
         method: 'passkey',
-        options: started.options,
+        options,
         expires_in: UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
       },
       200

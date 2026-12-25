@@ -67,7 +67,7 @@ limit).
 
 ## API
 
-`createVerifier(config) -> { verify(input, route, ctx), warm(ctx), checkBrowserSession(record, ctx), checkUtsTokenRecord(record, ctx), checkUtsPatRecord(record, ctx) }`
+`createVerifier(config) -> { verify(input, route, ctx), warm({ waitUntil, issuers? }), checkBrowserSession(record, ctx), checkUtsTokenRecord(record, ctx), checkUtsPatRecord(record, ctx) }`
 
 | Input | Meaning |
 |---|---|
@@ -76,9 +76,13 @@ limit).
 | `config.resourceMetadataUrl` | RFC 9728 metadata URL sent in every 401 challenge; optional, and a verifier without one names no document |
 | `config.sts` | `{ issuer, jwks, scopeRegistry? }`; the registry defaults to `STS_SCOPE_REGISTRY` |
 | `config.uts` | `{ issuer, jwks, scopeRegistry, revocation, bootstrap?, pat?, botKeys? }` (ports below) |
-| `input` | A `Request`, its `Authorization` value, or `null`. A value over `MAX_AUTHORIZATION_LENGTH` (8,192) characters is refused with 401 `invalid_token` before it is parsed |
-| `route` | `{ issuer: 'sts' \| 'uts', scope, org?, requiresSession? }`: exactly one issuer and one scope. With `org`, the credential must name exactly that org; a credential without one is refused (UTS only) |
-| `ctx` | `{ waitUntil, clientAddress, patLookup? }`: the request's own `waitUntil`; `patLookup` overrides the PAT lookup for one request; the client address, required when the config has `uts.pat` or `uts.botKeys` |
+| `config.dpopReplay` | Optional single-use DPoP replay guard `(jti, iat, jkt?) => boolean \| Promise<boolean>`, returning true when fresh. Defaults to a per-verifier, per-isolate cache holding 50,000 entries that refuses new proofs when full |
+| `input` | A `Request`, its `Authorization` value (`Bearer` or `DPoP` scheme), or `null`. A value over `MAX_AUTHORIZATION_LENGTH` (16,384) characters is refused with 401 `invalid_token` before it is parsed |
+| `route` | `{ issuer: 'sts' \| 'uts', scope, org?, requiresSession?, feed?, requireDpop? }`: exactly one issuer and one scope. With `org`, the credential must name exactly that org; a credential without one is refused (UTS only) |
+| `route.feed` | `'refresh'` (UTS only): refetch the feed before deciding and answer 503 when no fresh head counts instead of serving the held list. A cold verifier's first load is not fetched twice. The refetch can still return the head that was current when a revocation committed (a feed object dates a changed list from its next backfill), so a revoked token passes until the newer dated head is served — normally about a second, and never past the 30 s a fetched head may be old (`FEED_MAX_FETCHED_HEAD_AGE_MS`), after which this mode answers unavailable |
+| `route.requireDpop` | Refuse unbound Bearer access tokens, PATs and bot keys: only a DPoP-bound access token (`cnf.jkt`) with a valid `DPoP` proof passes |
+| `ctx` | `{ waitUntil, clientAddress, patLookup?, dpop? }`: the request's own `waitUntil`; `patLookup` overrides the PAT lookup for one request; the client address, required when the config has `uts.pat` or `uts.botKeys` |
+| `ctx.dpop` | `{ proof, method, url }` for `verify` called with an `Authorization` header string instead of a `Request`; needed then, and takes precedence over the `Request`'s values when provided |
 
 Issuers must be `https:` URLs; `http:` is accepted only on `localhost`, `127.0.0.1` and `[::1]`.
 
@@ -99,10 +103,26 @@ scope of another audience, an issuer the config lacks, an STS route that require
 names an org).
 Results and errors never carry the credential.
 
-`warm(ctx)` starts, without waiting, the fetches a cold instance needs: the UTS bootstrap (or the
-UTS key set when no bootstrap is configured) and the STS key set, in parallel, under
-`ctx.waitUntil`. A later `verify` joins the fetches in flight. It does nothing once the caches hold
-data.
+`warm({ waitUntil, issuers? })` starts, without waiting, the fetches a cold instance needs: the UTS
+bootstrap (or the UTS key set when no bootstrap is configured) and the STS key set, in parallel,
+under `ctx.waitUntil`. `issuers?: 'both' | 'sts' | 'uts'` selects both (the default), STS only or UTS
+only. A later `verify` joins the fetches in flight. It does nothing once the caches hold data.
+
+### DPoP
+
+DPoP proof algorithms are EdDSA (Ed25519), ES256 (P-256) and ES384 (P-384), embedded as a public
+`jwk` in the proof; access-token algorithms are separate (section 7 rows below). A token carrying
+`cnf.jkt` needs the `DPoP` authorization scheme (else 401 `dpop_required`) and a proof (else 401
+`dpop_missing`). Presenting an unbound access token, a PAT or a bot key under the `DPoP` scheme is
+401 `dpop_unbound_token`.
+
+The proof has `typ: dpop+jwt`, is at most 4,096 characters, matches `htm` to the request method and
+`htu` to the request URL with query and fragment stripped (the proof's own `htu` carries neither),
+has `iat` within 60 s, carries a required `ath` matching the access token, matches its `jwk`
+thumbprint to `cnf.jkt`, and has a single-use `jti` per `jkt` (decided by `config.dpopReplay`). All
+these are 401 `invalid_token` with
+`WWW-Authenticate: DPoP error="invalid_token", algs="EdDSA ES256 ES384"`, plus
+`resource_metadata="…"` when configured.
 
 ### Record checks
 
@@ -153,7 +173,7 @@ They reject only when the config has no `uts` (a programming error). Step-up str
 
 | Port | Who implements it | Contract |
 |---|---|---|
-| `JwksSource` `(signal) => Promise<{ body, age, oldestAge }>` | `httpJwksSource(issuer, fetcher?)` here; a service binding on Workers | `body` is the key-set JSON; the cache validates it (`keys[]`, Ed25519 OKP entries with a `kid`; other entries are skipped; a duplicate `kid` refuses the set). `age` and `oldestAge` are the response's `Age` and `Kilo-Key-Set-Oldest-Age` (`KEY_SET_OLDEST_AGE_HEADER`) in whole seconds, `null` when absent; `httpJwksSource` fails the fetch on a header that is not digits. A UTS set needs both, `age <= oldestAge`, or the refresh fails. An STS set counts a missing `age` as 0 and ignores `oldestAge`. Do not put a generic HTTP cache in front of the UTS key set. `httpJwksSource` never follows a redirect: it asks with `redirect: 'manual'` (a custom `fetcher` must honour it), and a 3xx, an opaque redirect or a response that followed one anyway is a failed fetch whose error names only the status, so the key set comes only from the issuer's origin and the held set keeps serving within its limits. It is the package's only built-in HTTP fetch; a source you write must also refuse redirects |
+| `JwksSource` `(signal) => Promise<{ body, age, oldestAge }>` | `httpJwksSource(issuer, fetcher?)` here; a service binding on Workers | `body` is the key-set JSON; the cache validates it (`keys[]`, EdDSA Ed25519 OKP entries and ML-DSA-87 AKP entries with `use: 'sig'` and a `kid`; other entries are skipped; a duplicate `kid` refuses the set; each key's algorithm must match the token or feed-head header `alg`). An AKP key this runtime cannot import is skipped, so a token naming its `kid` gets 503 `temporarily_unavailable`, not 401. `age` and `oldestAge` are the response's `Age` and `Kilo-Key-Set-Oldest-Age` (`KEY_SET_OLDEST_AGE_HEADER`) in whole seconds, `null` when absent; `httpJwksSource` fails the fetch on a header that is not digits. A UTS set needs both, `age <= oldestAge`, or the refresh fails. An STS set counts a missing `age` as 0 and ignores `oldestAge`. Do not put a generic HTTP cache in front of the UTS key set. `httpJwksSource` never follows a redirect: it asks with `redirect: 'manual'` (a custom `fetcher` must honour it), and a 3xx, an opaque redirect or a response that followed one anyway is a failed fetch whose error names only the status, so the key set comes only from the issuer's origin and the held set keeps serving within its limits. It is the package's only built-in HTTP fetch; a source you write must also refuse redirects |
 | UTS key classes | Phase 3 (UTS publishes) | Token keys under `UTS_TOKEN_KID_PREFIX` (`uts-token-`), revocation-feed keys under `UTS_FEED_KID_PREFIX` (`uts-feed-`), both exported from this package. A feed-prefixed key never verifies a token from any issuer; a UTS token under any other `kid` is refused before any fetch; the feed accepts only feed-prefixed keys of the UTS set |
 | `UtsScopeRegistry` `(audience, scope) => { requiresSession, patEligible } \| null` | Phase 3 | `null` for an unregistered scope |
 | `RevocationFeedSource` `{ head(signal), list(listHash, signal), lists(listHashes, signal) }` | Phase 3 (service binding on Workers, HTTPS on Vercel and Fly) | `head` returns the signed head as a compact JWS string; `list` returns the list bytes for that hash; `lists` returns the list bytes for every hash in `listHashes`, in the same order, from one batched read (a sharded refresh fetches all changed shard lists in one call). The transport verifies nothing: the library verifies the head under a feed key and every list against its hash (format below). Any rejection is a failed fetch |
@@ -168,8 +188,9 @@ They reject only when the config has no `uts` (a programming error). Step-up str
 
 ### Revocation feed format
 
-- **Head:** a compact JWS with protected header `{ alg: 'EdDSA', typ: 'kilo-feed-head+jwt', kid }`
-  (`FEED_HEAD_TYPE`; `kid` under `uts-feed-`; no `crit` or `b64`) and payload
+- **Head:** a compact JWS with protected header
+  `{ alg: 'EdDSA' | 'ML-DSA-87', typ: 'kilo-feed-head+jwt', kid }` (`FEED_HEAD_TYPE`; `kid` under
+  `uts-feed-`; no `crit` or `b64`; the feed key's algorithm must match `alg`) and payload
   `{ iat, list_hash }` (`FeedHeadPayloadSchema`): `iat` is when the feed object signed it, a JWT
   NumericDate in seconds; `list_hash` is the base64url SHA-256 of the list bytes. A sharded head
   also names `shards`, `FEED_SHARD_COUNT` shard list hashes in shard order; the feed fetches only
@@ -216,8 +237,8 @@ Code is in `src/verifier.ts` unless named; tests are table-driven, one `describe
 
 | Row | Rule | Code | Tests |
 |---|---|---|---|
-| 1 Algorithm | `EdDSA` only, header names a `kid`; no `crit` or `b64` | `inspectSignedToken`, `jws.ts` | `rows.test.ts` row 1 |
-| 2 Signature | The JWKS key for that `kid`, Ed25519 only, over the bytes received (decoded once) | `verifyTokenSignature`, `jws.ts`, `jwks.ts` `importKeySet` | row 2; `jwks.test.ts` key-set validation |
+| 1 Algorithm | `EdDSA` or `ML-DSA-87`, header names a `kid`; no `crit` or `b64` | `inspectSignedToken`, `jws.ts` | `rows.test.ts` row 1 |
+| 2 Signature | The JWKS key for that `kid`, EdDSA (Ed25519 OKP) or ML-DSA-87 (AKP, `use: 'sig'`), matching the header `alg`, over the bytes received (decoded once) | `verifyTokenSignature`, `jws.ts`, `jwks.ts` `importKeySet` | row 2; `jwks.test.ts` key-set validation |
 | 3 Issuer | Exact `iss`, checked again on the verified claims; key only from that issuer's set; no feed key; `env` equals `config.environment` | `inspectSignedToken`, `verifyTokenSignature`, the shared `KeySetCache` per issuer, kid prefixes | row 3; environment |
 | 4 Audience | One string equal to this service; an array is refused | `AccessTokenClaimsSchema` (`sts-contracts`), `verifyStsToken`, `verifyUtsToken`, `verifyPat` | row 4; PAT record checks |
 | 5 Type | `typ` is `at+jwt` | `inspectSignedToken` | row 5 |
@@ -252,12 +273,12 @@ Fail-closed and caching rules:
 | PAT: no client address is 400 `invalid_request`, before any cache or feed read | `verifyPat` | the client address |
 | PAT: 60 s positive / 30 s negative in the instance and in the shared cache, by full hash; HMAC keys read per access (current and previous); workload in the key; a shared read over 1 s is a miss | `pat.ts` | two cache layers; shared-cache keys from the bundle; a slow shared cache |
 | PAT: the hash and the shared-cache read run alongside the feed read | `verifyPat`, `pat.ts` `prefetch` | the shared-cache read on a cold instance |
-| PAT: feed entry overrides both layers; the decision reads the feed again after the lookup, so a revocation installed meanwhile counts and the head is still at most 60 s old | `verifyPat` | the feed entry for a PAT id overrides both layers |
-| PAT: lookup failure is 503; an expired entry serves stale up to 10 min, refreshed by at most one background lookup at a time, only with a head under 60 s | `pat.ts`, `verifyPat` | fail-closed lookups |
+| PAT: feed entry overrides both layers; the decision reads the feed again after the lookup, so a revocation installed meanwhile counts and the head is still at most 55 s old | `verifyPat` | the feed entry for a PAT id overrides both layers |
+| PAT: lookup failure is 503; an expired entry serves stale up to 10 min, refreshed by at most one background lookup at a time, only with a head under 55 s | `pat.ts`, `verifyPat` | fail-closed lookups |
 | PAT: one lookup per hash; 429 above 20 uncached lookups/s per address (an IPv6 address by its /64), before the lookup; 503 above 1,000 pending lookups per instance, before the lookup; a 429 or 503 never evicts | `pat.ts` | merging and the per-address limit; fail-closed lookups; bounded bookkeeping |
 | PAT: bounded bookkeeping (10,000 found and 10,000 "no such PAT" instance entries held apart, so misses never evict a found entry, and 10,000 failure records, oldest first; 1,000 pending lookups; 10,000 tracked addresses, oldest first) | `pat.ts` | bounded bookkeeping |
 | Bot key: the PAT resolver's bounds (one lookup per hash, the per-address limit, 1,000 pending lookups, the retry wait, a 60 s per-instance positive cache overridden and evicted by the revocation feed, a 30 s "no such bot key" entry) | `verifyBotKey`, `createCredentialResolver` | `bot-key.test.ts` |
-| Record checks: validation before any fetch; the held feed with its refresh and the 60 s head-age limit (503 when unavailable); token record `kid` first, then `revoked_sids`, `revoked_before >= issuedAt`, PAT `patId`, then `blocked_accounts`; no grant | `checkBrowserSession`, `checkUtsTokenRecord`, `checkUtsPatRecord`, `checkRecord` | `records.test.ts` |
+| Record checks: validation before any fetch; the held feed with its refresh and the 55 s head-age limit (503 when unavailable); token record `kid` first, then `revoked_sids`, `revoked_before >= issuedAt`, PAT `patId`, then `blocked_accounts`; no grant | `checkBrowserSession`, `checkUtsTokenRecord`, `checkUtsPatRecord`, `checkRecord` | `records.test.ts` |
 | No promise shared across requests: owner + pollers, `waitUntil` hand-off | `flight.ts` | `runtime.test.ts` (real workerd: concurrent cold requests, one call each; `warm`) |
 | A request cancelled mid-call does not stall others: after 1 s without its heartbeat, a key-set, feed or bootstrap call counts as failed (with its retry wait); a PAT lookup lets the next request make its own | `flight.ts` `abandoned` | `runtime.test.ts` races; the cancellation tests in each test file |
 
@@ -270,7 +291,8 @@ challenge; an org mismatch, or no org on an org-scoped route, is 403 `org_mismat
 a client address is 400 `invalid_request`; a failed dependency (key set, feed, bootstrap, PAT
 lookup, including a UTS 429 or 503, or 1,000 PAT lookups already pending in the instance) is 503
 `temporarily_unavailable` with `Retry-After`; the per-address PAT lookup limit is 429
-`too_many_requests` with `Retry-After`.
+`too_many_requests` with `Retry-After`. DPoP failures use the DPoP challenge above instead of the
+Bearer challenge.
 Every failure carries `Cache-Control: no-store`.
 
 ## Checks

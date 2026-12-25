@@ -3,12 +3,14 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { getDefaultStore } from 'jotai';
 import type { WorkflowToolCallEvent } from '@/src/shared/agent-conversation';
+import { workflowItemStoreKey } from '@/src/shared/account-scope';
 import {
   AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
   AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
   AGENT_WORKFLOWS_STORAGE_KEY,
   PENDING_WORKFLOW_SAVE_STORAGE_KEY,
   WORKFLOW_SETTINGS_STORAGE_KEY,
+  loadAgentWorkflows,
 } from '@/src/shared/agent-workflows-storage';
 import {
   applyApprovalDecision,
@@ -877,7 +879,7 @@ describe('save_workflow', () => {
       },
     });
 
-    const workflows = values.get(AGENT_WORKFLOWS_STORAGE_KEY) as Record<string, unknown>[];
+    const workflows = await loadAgentWorkflows(storage);
     expect({
       count: workflows.length,
       draftCleared: !values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY),
@@ -948,7 +950,7 @@ describe('save_workflow', () => {
     });
     expect({
       draftCleared: !values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY),
-      workflows: (values.get(AGENT_WORKFLOWS_STORAGE_KEY) as unknown[]).length,
+      workflows: (await loadAgentWorkflows(storage)).length,
     }).toStrictEqual({ draftCleared: true, workflows: 1 });
   });
 
@@ -1260,7 +1262,7 @@ describe('delete_workflow', () => {
       ok: true,
       value: { deleted: true, name: 'My WF', workflowId: 'wf-1' },
     });
-    expect(setItem).toHaveBeenCalledWith('local:kiloAgentWorkflows', []);
+    expect(setItem).not.toHaveBeenCalledWith('local:kiloAgentWorkflows', expect.anything());
   });
 
   it('returns the actionable error for a missing workflow and deletes nothing', async () => {
@@ -1312,7 +1314,8 @@ describe('delete_workflow', () => {
       ok: true,
       value: { deleted: true, name: 'My WF', workflowId: 'wf-1' },
     });
-    expect(getItem).toHaveBeenCalledExactlyOnceWith(AGENT_WORKFLOWS_STORAGE_KEY);
+    expect(getItem).toHaveBeenCalledWith(AGENT_WORKFLOWS_STORAGE_KEY);
+    expect(ctx.storage?.removeItem).toHaveBeenCalledWith(workflowItemStoreKey(null, 'wf-1'));
   });
 
   it('refuses to delete in safe mode without toggle', async () => {

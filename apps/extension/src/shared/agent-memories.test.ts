@@ -1,12 +1,16 @@
-/* eslint-disable max-lines -- page title and search contract coverage share the memory fixtures. */
-import { describe, expect, it } from 'vitest';
+/* eslint-disable max-lines, vitest/max-expects -- page title and search contract coverage share the memory fixtures, and the token cache test asserts cache hits and invalidations in sequence. */
+import { describe, expect, it, vi } from 'vitest';
 import {
   MEMORY_INDEX_ENTRY_COUNT,
   MEMORY_SEARCH_RESULT_COUNT,
+  MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE,
+  MEMORY_SEARCH_TOKENS_CACHE_TTL_MS,
   MAX_MEMORY_PAGE_TITLE_LENGTH,
   MAX_MEMORY_TEXT_LENGTH,
   buildPendingMemoryDraft,
+  extractMemorySearchTokens,
   formatAgentMemoryIndex,
+  invalidateMemorySearchTokenCache,
   sanitizeMemoryPageTitle,
   searchAgentMemories,
   toAgentMemorySnippet,
@@ -225,6 +229,69 @@ describe('agent memory search', () => {
     });
 
     expect(searchAgentMemories([stuffed], 'poisonkeyword')).toStrictEqual([]);
+  });
+
+  it('caches search tokens per memory revision until invalidation or TTL expiry', () => {
+    invalidateMemorySearchTokenCache();
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase');
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000_000);
+      const entry = memory({ id: 'cache-revision', pageUrl: '', text: 'Alpha Beta' });
+
+      expect(extractMemorySearchTokens(entry)).toStrictEqual(['alpha', 'beta']);
+      extractMemorySearchTokens(entry);
+      // eslint-disable-next-line vitest/prefer-called-once -- One tokenization for two calls proves the cache hit.
+      expect(toLowerCase).toHaveBeenCalledTimes(1);
+
+      extractMemorySearchTokens({ ...entry, text: 'Alpha Gamma' });
+      expect(toLowerCase).toHaveBeenCalledTimes(2);
+
+      extractMemorySearchTokens({ ...entry, text: 'Alpha Gamma' });
+      // eslint-disable-next-line vitest/prefer-called-times -- Revision change re-tokenizes once, then hits again.
+      expect(toLowerCase).toHaveBeenCalledTimes(2);
+
+      extractMemorySearchTokens({ ...entry, createdAt: entry.createdAt + 1 });
+      expect(toLowerCase).toHaveBeenCalledTimes(3);
+
+      invalidateMemorySearchTokenCache(entry.id);
+      extractMemorySearchTokens({ ...entry, text: 'Alpha Beta' });
+      expect(toLowerCase).toHaveBeenCalledTimes(4);
+
+      now.mockReturnValue(1_000_000 + MEMORY_SEARCH_TOKENS_CACHE_TTL_MS + 1);
+      extractMemorySearchTokens({ ...entry, text: 'Alpha Beta' });
+      expect(toLowerCase).toHaveBeenCalledTimes(5);
+    } finally {
+      toLowerCase.mockRestore();
+      now.mockRestore();
+      invalidateMemorySearchTokenCache();
+    }
+  });
+
+  it('evicts the least recently used search token entry at the size cap', () => {
+    invalidateMemorySearchTokenCache();
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase');
+    try {
+      const entries = Array.from(
+        { length: MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE + 1 },
+        (_unused, index) => memory({ id: `lru-${index}`, text: `token ${index}` })
+      );
+      for (const entry of entries) {
+        extractMemorySearchTokens(entry);
+      }
+      // eslint-disable-next-line vitest/prefer-called-times -- One tokenization per unique memory.
+      expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE + 1);
+
+      extractMemorySearchTokens(entries[0]!);
+      expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE + 2);
+
+      extractMemorySearchTokens(entries.at(-1)!);
+      // eslint-disable-next-line vitest/prefer-called-times -- Most recently used entry stays cached.
+      expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE + 2);
+    } finally {
+      toLowerCase.mockRestore();
+      invalidateMemorySearchTokenCache();
+    }
   });
 
   it('matches tokens case-insensitively and by shared prefix', () => {

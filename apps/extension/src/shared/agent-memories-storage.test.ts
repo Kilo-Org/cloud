@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- Scoped isolation, migration, and generation fencing share the storage fixtures. */
+/* eslint-disable max-lines, promise/prefer-await-to-callbacks, vitest/max-expects, vitest/no-conditional-in-test -- Scoped isolation, migration, and generation fencing share the storage fixtures, storage mocks branch on keys, and tests assert cache invalidation across multiple transitions. */
 import { describe, expect, it, vi } from 'vitest';
 import { setAccountScope } from './account-scope';
 import {
@@ -11,13 +11,17 @@ import {
 } from './agent-memories';
 import type { AgentMemory, PendingAgentMemoryDraft } from './agent-memories';
 import {
+  AGENT_MEMORIES_CACHE_MAX_SIZE,
+  AGENT_MEMORIES_CACHE_TTL_MS,
   AGENT_MEMORIES_STORAGE_KEY,
   AgentMemoryStoreFullError,
   PENDING_AGENT_MEMORY_DRAFT_STORAGE_KEY,
   addAgentMemory,
   clearPendingAgentMemoryDraft,
   deleteAgentMemory,
+  invalidateAgentMemoriesCache,
   loadAgentMemories,
+  loadAgentMemoryById,
   loadPendingAgentMemoryDraft,
   saveAgentMemories,
   savePendingAgentMemoryDraft,
@@ -310,6 +314,153 @@ describe('agent memories storage', () => {
     } finally {
       setAccountScope(null);
     }
+  });
+
+  const createWatchableStorage = (values: Map<string, unknown>) => {
+    const getItem = vi.fn((key: string) => values.get(key));
+    const setItem = vi.fn((key: string, value: unknown) => {
+      values.set(key, value);
+    });
+    const callbacks = new Map<string, () => void>();
+    const unwatch = vi.fn();
+    const watch = vi.fn((key: string, callback: () => void) => {
+      callbacks.set(key, callback);
+      return unwatch;
+    });
+    const storage: AgentMemoriesStorageArea = {
+      getItem: key => getItem(key),
+      removeItem: vi.fn(),
+      setItem: (key, value) => {
+        setItem(key, value);
+      },
+      watch: (key, callback) => watch(key, callback),
+    };
+    return { callbacks, getItem, storage, unwatch, watch };
+  };
+
+  it('reuses one watchable snapshot for repeated reads and O(1) id lookups until invalidated', async () => {
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000_000);
+      const cachedMemory: AgentMemory = { ...baseInput, id: 'cached' };
+      const values = new Map<string, unknown>([[AGENT_MEMORIES_STORAGE_KEY, [cachedMemory]]]);
+      const { callbacks, getItem, storage } = createWatchableStorage(values);
+
+      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([cachedMemory]);
+      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([cachedMemory]);
+      await expect(loadAgentMemoryById(storage, 'cached')).resolves.toStrictEqual(cachedMemory);
+      // eslint-disable-next-line vitest/prefer-called-once -- Repeated reads share one storage load.
+      expect(getItem).toHaveBeenCalledTimes(1);
+
+      callbacks.get(AGENT_MEMORIES_STORAGE_KEY)?.();
+      await loadAgentMemories(storage);
+      expect(getItem).toHaveBeenCalledTimes(2);
+
+      invalidateAgentMemoriesCache(storage);
+      await loadAgentMemories(storage);
+      expect(getItem).toHaveBeenCalledTimes(3);
+
+      now.mockReturnValue(1_000_000 + AGENT_MEMORIES_CACHE_TTL_MS + 1);
+      await loadAgentMemories(storage);
+      expect(getItem).toHaveBeenCalledTimes(4);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('invalidates snapshot cache on local memory mutations', async () => {
+    const storage = createStorage();
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([]);
+
+    const added = await addAgentMemory(storage, baseInput);
+    await expect(loadAgentMemoryById(storage, added.id)).resolves.toStrictEqual(added);
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([added]);
+
+    await deleteAgentMemory(storage, added.id);
+    await expect(loadAgentMemoryById(storage, added.id)).resolves.toBeUndefined();
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([]);
+
+    const replacement: AgentMemory = { ...baseInput, id: 'replacement' };
+    await saveAgentMemories(storage, [replacement]);
+    await expect(loadAgentMemoryById(storage, 'replacement')).resolves.toStrictEqual(replacement);
+  });
+
+  it('does not commit a stale in-flight snapshot read after invalidation', async () => {
+    const storage = createStorage();
+    const stale: AgentMemory = { ...baseInput, id: 'stale' };
+    const fresh: AgentMemory = { ...baseInput, id: 'fresh' };
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [stale]);
+
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const getItem = storage.getItem.bind(storage);
+    let reads = 0;
+    storage.getItem = async key => {
+      reads += 1;
+      const value = getItem(key);
+      if (reads === 1) {
+        started.resolve();
+        await gate.promise;
+      }
+      return value;
+    };
+
+    const load = loadAgentMemories(storage);
+    await started.promise;
+    invalidateAgentMemoriesCache(storage);
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [fresh]);
+    gate.resolve();
+    await expect(load).resolves.toStrictEqual([stale]);
+
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([fresh]);
+    expect(reads).toBe(2);
+  });
+
+  it('invalidates cached snapshots and rewires watchers on account switch', async () => {
+    try {
+      setAccountScope('account-a');
+      const accountAMemory: AgentMemory = { ...baseInput, id: 'a-memory' };
+      const accountBMemory: AgentMemory = { ...baseInput, id: 'b-memory', text: 'b text' };
+      const values = new Map<string, unknown>([
+        ['local:kiloAgentMemories:account-a', [accountAMemory]],
+        ['local:kiloAgentMemories:account-b', [accountBMemory]],
+      ]);
+      const { getItem, storage, unwatch, watch } = createWatchableStorage(values);
+
+      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([accountAMemory]);
+      expect(watch).toHaveBeenCalledWith('local:kiloAgentMemories:account-a', expect.any(Function));
+
+      setAccountScope('account-b');
+      await expect(loadAgentMemories(storage)).resolves.toStrictEqual([accountBMemory]);
+      // eslint-disable-next-line vitest/prefer-called-times -- Single watcher teardown is the assertion.
+      expect(unwatch).toHaveBeenCalledOnce();
+      expect(watch).toHaveBeenCalledWith('local:kiloAgentMemories:account-b', expect.any(Function));
+      expect(getItem).toHaveBeenCalledTimes(2);
+    } finally {
+      setAccountScope(null);
+    }
+  });
+
+  it('bounds the number of cached storage areas and unwatches evicted entries', async () => {
+    const storages = Array.from({ length: AGENT_MEMORIES_CACHE_MAX_SIZE + 1 }, (_unused, index) =>
+      createWatchableStorage(
+        new Map<string, unknown>([
+          [
+            AGENT_MEMORIES_STORAGE_KEY,
+            [{ ...baseInput, id: `memory-${index}`, text: `text ${index}` }],
+          ],
+        ])
+      )
+    );
+
+    for (const item of storages) {
+      // eslint-disable-next-line no-await-in-loop -- Cache eviction order depends on sequential access.
+      await loadAgentMemories(item.storage);
+    }
+
+    // eslint-disable-next-line vitest/prefer-called-times -- The evicted entry unwatches exactly once.
+    expect(storages[0]?.unwatch).toHaveBeenCalledOnce();
+    expect(storages.at(-1)?.unwatch).not.toHaveBeenCalled();
   });
 
   it('does not persist an in-flight add when the account switches', async () => {

@@ -144,6 +144,7 @@ describe('tenant roster organization SSO policy', () => {
   });
 
   it('refuses an expired token with 401 and a lookup failure with a retryable 503', async () => {
+    // The log assertion for an organization failure lives in the dedicated test below.
     const expired = await roster(undefined, { exp: Math.floor(Date.now() / 1000) - 1 });
     expect(expired.status).toBe(401);
     expect(await expired.json()).toEqual({ error: 'Unauthorized' });
@@ -154,6 +155,32 @@ describe('tenant roster organization SSO policy', () => {
     expect(unavailable.status).toBe(503);
     expect(unavailable.headers.get('retry-after')).toBe('5');
     expect(await unavailable.json()).toEqual({ error: 'Roster unavailable' });
+  });
+
+  it('logs a bounded admission failure when organization access lookup rejects', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failure = Object.assign(new Error('secret detail for user_1'), { code: '08006' });
+    readInteractiveOrganizationAccess.mockRejectedValue(failure);
+    try {
+      const unavailable = await roster();
+      expect(unavailable.status).toBe(503);
+      expect(unavailable.headers.get('retry-after')).toBe('5');
+      expect(await unavailable.json()).toEqual({ error: 'Roster unavailable' });
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      expect(consoleError).toHaveBeenCalledWith({
+        event: 'uts_user_admission_unavailable',
+        stage: 'organization_access_read',
+        errorClass: 'Error',
+        sqlState: '08006',
+        reason: 'connection_lost',
+      });
+      const logged = JSON.stringify(consoleError.mock.calls);
+      expect(logged).not.toContain('secret detail');
+      expect(logged).not.toContain('user_1');
+      expect(logged).not.toContain(ORGANIZATION);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it('refuses a blocked account before the organization lookup result', async () => {

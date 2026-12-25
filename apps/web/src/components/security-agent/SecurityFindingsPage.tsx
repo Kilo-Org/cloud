@@ -26,6 +26,8 @@ import {
 } from './security-findings-polling';
 
 const PAGE_SIZE = 10;
+const CAPACITY_POLL_INTERVAL_MS = 5000;
+const CAPACITY_QUERY_PARAMS = { status: 'open' as const, limit: 1, offset: 0 };
 const EMPTY_FINDINGS: SecurityFindingWithRemediation[] = [];
 
 type Filters = {
@@ -192,7 +194,11 @@ export function SecurityFindingsPage() {
     offset: (state.page - 1) * PAGE_SIZE,
   };
 
-  const { data: findingsData, isLoading: isLoadingFindings } = useQuery({
+  const {
+    data: findingsData,
+    dataUpdatedAt: findingsUpdatedAt,
+    isLoading: isLoadingFindings,
+  } = useQuery({
     ...(isOrg
       ? trpc.organizations.securityAgent.listFindings.queryOptions({
           organizationId: organizationId ?? '',
@@ -270,7 +276,8 @@ export function SecurityFindingsPage() {
   });
 
   const findingsById = new Map(findings.map(finding => [finding.id, finding]));
-  const serverRunningCount = findingsData?.runningCount ?? 0;
+  const mainRunningCount = findingsData?.runningCount ?? 0;
+  const mainConcurrencyLimit = findingsData?.concurrencyLimit ?? 3;
   let optimisticAdditional = 0;
   for (const id of startingAnalysisIds) {
     const finding = findingsById.get(id);
@@ -278,8 +285,30 @@ export function SecurityFindingsPage() {
       optimisticAdditional += 1;
     }
   }
+  // Keep owner-wide analysis capacity fresh with a one-row read while any
+  // analysis is running, without polling the visible findings page itself.
+  const capacityQueryEnabled = findingsEnabled && mainRunningCount + optimisticAdditional > 0;
+  const { data: capacityData, dataUpdatedAt: capacityUpdatedAt } = useQuery({
+    ...(isOrg
+      ? trpc.organizations.securityAgent.listFindings.queryOptions({
+          organizationId: organizationId ?? '',
+          ...CAPACITY_QUERY_PARAMS,
+        })
+      : trpc.securityAgent.listFindings.queryOptions(CAPACITY_QUERY_PARAMS)),
+    enabled: capacityQueryEnabled,
+    staleTime: 0,
+    refetchInterval: query => {
+      const running = query.state.data?.runningCount;
+      return typeof running === 'number' && running > 0 ? CAPACITY_POLL_INTERVAL_MS : false;
+    },
+  });
+  const authoritativeCapacityData =
+    capacityQueryEnabled && capacityData !== undefined && capacityUpdatedAt >= findingsUpdatedAt
+      ? capacityData
+      : undefined;
+  const serverRunningCount = authoritativeCapacityData?.runningCount ?? mainRunningCount;
+  const concurrencyLimit = authoritativeCapacityData?.concurrencyLimit ?? mainConcurrencyLimit;
   const runningCount = serverRunningCount + optimisticAdditional;
-  const concurrencyLimit = findingsData?.concurrencyLimit ?? 3;
   const analysisAtCapacity = runningCount >= concurrencyLimit;
 
   useEffect(() => {

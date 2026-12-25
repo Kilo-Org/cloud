@@ -12,6 +12,7 @@ type CapturedQuery = {
 
 const mockCapturedQueries: CapturedQuery[] = [];
 const mockQueryDataByLabel: Record<string, unknown> = {};
+const mockFindingsCardProps: { value: Record<string, unknown> } = { value: {} };
 const mockInvalidateQueries = jest.fn(async () => undefined);
 const mockRefetch = jest.fn(async () => ({}));
 
@@ -80,7 +81,10 @@ jest.mock('@/components/ui/alert', () => ({
 }));
 jest.mock('@/components/ui/button', () => ({ Button: () => null }));
 jest.mock('@/components/security-agent/SecurityFindingsCard', () => ({
-  SecurityFindingsCard: () => null,
+  SecurityFindingsCard: (props: Record<string, unknown>) => {
+    mockFindingsCardProps.value = props;
+    return null;
+  },
 }));
 jest.mock('@/components/security-agent/FindingDetailDialog', () => ({
   FindingDetailDialog: () => null,
@@ -100,7 +104,15 @@ jest.mock('@tanstack/react-query', () => ({
     const label =
       queryKey[0] === 'mock-trpc' ? String(queryKey[1]) : String(queryKey[0] ?? 'unknown');
     mockCapturedQueries.push({ label, options });
-    const data = mockQueryDataByLabel[label];
+    const input = queryKey[2];
+    const isCapacityRead =
+      label === 'listFindings' &&
+      typeof input === 'object' &&
+      input !== null &&
+      (input as { limit?: unknown }).limit === 1;
+    const data = isCapacityRead
+      ? (mockQueryDataByLabel.listFindingsCapacity ?? mockQueryDataByLabel[label])
+      : mockQueryDataByLabel[label];
     return {
       data,
       isLoading: false,
@@ -179,6 +191,7 @@ function enabledStatusQueries(): CapturedQuery[] {
 
 beforeEach(() => {
   mockCapturedQueries.length = 0;
+  mockFindingsCardProps.value = {};
   for (const key of Object.keys(mockQueryDataByLabel)) {
     delete mockQueryDataByLabel[key];
   }
@@ -219,7 +232,7 @@ describe('SecurityFindingsPage scoped status polling', () => {
     ]);
   });
 
-  it('does not poll when only owner-wide runningCount is positive and visible findings are inactive', () => {
+  it('keeps a lightweight owner-wide capacity poll when only non-visible analyses are running', () => {
     mockQueryDataByLabel.listFindings = {
       findings: [
         makeFinding({
@@ -234,9 +247,60 @@ describe('SecurityFindingsPage scoped status polling', () => {
 
     renderPage();
 
-    const listFindingsQuery = capturedQueries('listFindings')[0];
-    expect(listFindingsQuery.options.refetchInterval).toBeUndefined();
+    const listFindingsQueries = capturedQueries('listFindings');
+    expect(listFindingsQueries[0].options.refetchInterval).toBeUndefined();
     expect(enabledStatusQueries()).toHaveLength(0);
+
+    const capacityQuery = listFindingsQueries.find(query => {
+      const input = (query.options.queryKey as unknown[] | undefined)?.[2] as
+        | { limit?: number; offset?: number }
+        | undefined;
+      return input?.limit === 1 && input?.offset === 0;
+    });
+    expect(capacityQuery).toBeDefined();
+    expect(capacityQuery?.options.enabled).toBe(true);
+    expect(capacityQuery?.options.queryKey).toEqual([
+      'mock-trpc',
+      'listFindings',
+      { status: 'open', limit: 1, offset: 0 },
+    ]);
+    const refetchInterval = capacityQuery?.options.refetchInterval as (query: {
+      state: { data?: { runningCount?: number; concurrencyLimit?: number } };
+    }) => unknown;
+    expect(refetchInterval({ state: { data: { runningCount: 3, concurrencyLimit: 3 } } })).toBe(
+      5000
+    );
+    expect(refetchInterval({ state: { data: { runningCount: 1, concurrencyLimit: 3 } } })).toBe(
+      5000
+    );
+    expect(refetchInterval({ state: { data: { runningCount: 0, concurrencyLimit: 3 } } })).toBe(
+      false
+    );
+  });
+
+  it('uses fresh capacity counters so actions unlock as soon as a slot frees up', () => {
+    mockQueryDataByLabel.listFindings = {
+      findings: [
+        makeFinding({
+          analysis_status: 'completed',
+          remediationSummary: makeRemediationSummary('failed'),
+        }),
+      ],
+      totalCount: 1,
+      runningCount: 3,
+      concurrencyLimit: 3,
+    };
+    mockQueryDataByLabel.listFindingsCapacity = {
+      findings: [],
+      totalCount: 0,
+      runningCount: 0,
+      concurrencyLimit: 3,
+    };
+
+    renderPage();
+
+    expect(mockFindingsCardProps.value.runningCount).toBe(0);
+    expect(mockFindingsCardProps.value.concurrencyLimit).toBe(3);
   });
 
   it('polls statuses for visible findings with an active remediation', () => {

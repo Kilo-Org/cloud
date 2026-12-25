@@ -370,6 +370,24 @@ function pendingRequest(overrides: Partial<MockRequest> = {}): MockRequest {
   };
 }
 
+describe('secret creation attestation helpers', () => {
+  it('derives length and confirmation from the checklist', async () => {
+    // Import after the module-level mocks so the component test uses the mocked Checkbox.
+    const {
+      allSecretCreationAttestationsConfirmed,
+      emptySecretCreationAttestation,
+      SECRET_CREATION_ATTESTATIONS,
+    } = await import('./SecretCreationGuidance');
+    expect(emptySecretCreationAttestation()).toHaveLength(SECRET_CREATION_ATTESTATIONS.length);
+    expect(emptySecretCreationAttestation().every(value => value === false)).toBe(true);
+    expect(allSecretCreationAttestationsConfirmed([])).toBe(false);
+    expect(allSecretCreationAttestationsConfirmed(emptySecretCreationAttestation())).toBe(false);
+    const complete = emptySecretCreationAttestation().map(() => true);
+    expect(allSecretCreationAttestationsConfirmed(complete)).toBe(true);
+    expect(allSecretCreationAttestationsConfirmed(complete.slice(0, -1))).toBe(false);
+  });
+});
+
 describe('AdminSecretsPage production creation guidance', () => {
   let container: HTMLElement;
   let root: Root | undefined;

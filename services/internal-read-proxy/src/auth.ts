@@ -14,7 +14,7 @@ import {
   type InternalReadProxyMintDecisionBinding,
 } from '@kilocode/sts-contracts';
 import {
-  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
   UTS_ENDPOINTS,
   UtsClientAccessTokenClaimsSchema,
   feedReaderSources,
@@ -243,7 +243,7 @@ export async function verifyManageRequest(
     !isFreshPasskeyAuth(
       parsed.data.amr,
       parsed.data.auth_time,
-      UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+      UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
       nowSeconds
     )
   ) {

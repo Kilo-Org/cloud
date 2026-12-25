@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { RetryAfterSchema } from './bundle';
 import {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS,
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
   SECRET_CRUD_DECISIONS,
@@ -11,6 +12,7 @@ import {
 } from './service-names';
 
 export {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
@@ -90,8 +92,7 @@ export const SECRET_VALUE_MAX_BYTES = 32 * 1024;
 export const BLIND_WRITE_SLOT_TTL_MS = 8 * 60 * 60 * 1000;
 /** A single-use approval challenge binds one approver to one request for five minutes. */
 export const APPROVAL_CHALLENGE_TTL_MS = 5 * 60 * 1000;
-/** An approver's passkey step-up (`auth_time`) must be no older than this. */
-export const APPROVER_STEP_UP_MAX_AGE_SECONDS = 10 * 60;
+
 /** A request still awaiting approval 72 hours after creation expires, freeing its per-key lock. */
 export const PENDING_REQUEST_TTL_MS = 72 * 60 * 60 * 1000;
 /** Most active (pending/approved/executing) requests one requester may hold at once. */

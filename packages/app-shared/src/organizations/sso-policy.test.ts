@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   NO_SSO_PROOF,
   admitsSsoPolicy,
+  browserSsoContextFromProvenance,
+  browserSsoFromProvenance,
   browserSsoProof,
   decideOrganizationSsoPolicy,
   interactiveSsoProof,
@@ -17,6 +19,45 @@ import {
 const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111';
 const PARENT_ID = '22222222-2222-4222-8222-222222222222';
 const GRANDPARENT_ID = '33333333-3333-4333-8333-333333333333';
+
+describe('browserSsoFromProvenance', () => {
+  it('maps both browser-session provenance fields', () => {
+    expect(
+      browserSsoFromProvenance({
+        ssoSourceOrganizationId: ORGANIZATION_ID,
+        browserSessionSsoOrganization: 'org_workos_1',
+      })
+    ).toEqual({
+      ssoOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: 'org_workos_1',
+    });
+  });
+
+  it('omits each absent field so empty provenance stays empty', () => {
+    expect(browserSsoFromProvenance({})).toEqual({});
+    expect(browserSsoFromProvenance({ ssoSourceOrganizationId: ORGANIZATION_ID })).toEqual({
+      ssoOrganizationId: ORGANIZATION_ID,
+    });
+    expect(browserSsoFromProvenance({ browserSessionSsoOrganization: 'org_workos_1' })).toEqual({
+      workosOrganizationId: 'org_workos_1',
+    });
+  });
+
+  it('wraps the mapped context for browser-only callers', () => {
+    expect(browserSsoContextFromProvenance({})).toEqual({ browserSso: {} });
+    expect(
+      browserSsoContextFromProvenance({
+        ssoSourceOrganizationId: ORGANIZATION_ID,
+        browserSessionSsoOrganization: 'org_workos_1',
+      })
+    ).toEqual({
+      browserSso: {
+        ssoOrganizationId: ORGANIZATION_ID,
+        workosOrganizationId: 'org_workos_1',
+      },
+    });
+  });
+});
 
 function organization(overrides: Partial<OrganizationSsoRow> & { id: string }): OrganizationSsoRow {
   return {

@@ -267,7 +267,11 @@ export function useSecurityAgentCapability(scope: string) {
 // and flags stay for callers that need them.
 // Pass `enabled: false` when the caller offers no start action: the read polls
 // while the owner is at the limit, which no other state needs.
-export function useSecurityAnalysisCapacity(scope: string, enabled = true) {
+export function useSecurityAnalysisCapacity(
+  scope: string,
+  enabled = true,
+  referenceUpdatedAt?: number
+) {
   const trpc = useTRPC();
   const capacityInput = { status: 'open' as const, limit: 1, offset: 0 };
   // While the owner is at the limit nothing on this screen changes when a
@@ -277,18 +281,34 @@ export function useSecurityAnalysisCapacity(scope: string, enabled = true) {
     state: {
       data?: { runningCount?: number; concurrencyLimit?: number };
       error?: unknown;
+      dataUpdatedAt?: number;
+      errorUpdatedAt?: number;
     };
-  }) =>
-    getSecurityAnalysisCapacityState({
-      runningCount: query.state.data?.runningCount,
-      concurrencyLimit: query.state.data?.concurrencyLimit,
+  }) => {
+    if (!enabled) {
+      return false;
+    }
+    const failed = Boolean(query.state.error);
+    const runningCount = query.state.data?.runningCount;
+    const concurrencyLimit = query.state.data?.concurrencyLimit;
+    const hasCounters = runningCount !== undefined && concurrencyLimit !== undefined;
+    const stamp = failed ? (query.state.errorUpdatedAt ?? 0) : (query.state.dataUpdatedAt ?? 0);
+    if ((failed || hasCounters) && referenceUpdatedAt !== undefined && referenceUpdatedAt > stamp) {
+      // A newer delivered findings page supersedes a cached probe answer, so
+      // the probe re-reads instead of serving stale counters.
+      return SECURITY_ANALYSIS_CAPACITY_POLL_MS;
+    }
+    // A failed read keeps the last counts, so the full state must not win here:
+    // the notice's explicit retry owns recovery, not a silent poll.
+    return getSecurityAnalysisCapacityState({
+      runningCount,
+      concurrencyLimit,
       isLoading: false,
-      // A failed read keeps the last counts, so the full state must not win
-      // here: the notice's explicit retry owns recovery, not a silent poll.
-      isError: Boolean(query.state.error),
+      isError: failed,
     }) === 'full'
       ? SECURITY_ANALYSIS_CAPACITY_POLL_MS
       : false;
+  };
   const personal = useQuery({
     ...trpc.securityAgent.listFindings.queryOptions(capacityInput),
     enabled: enabled && isPersonalSecurityScope(scope),
@@ -316,6 +336,8 @@ export function useSecurityAnalysisCapacity(scope: string, enabled = true) {
     }),
     isLoading: active.isLoading,
     isError: active.isError,
+    dataUpdatedAt: active.dataUpdatedAt,
+    errorUpdatedAt: active.errorUpdatedAt,
     refetch: active.refetch,
   };
 }

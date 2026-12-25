@@ -11,7 +11,12 @@ import { Text } from '@/components/ui/text';
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
+import {
+  isLaterInfinitePageError,
+  tagInfiniteQueryPageError,
+} from '@/lib/query/infinite-retention';
 import { renderWithProviders } from '@/test/render-with-providers';
+import { AnalysisCapacityNotice } from './analysis-capacity-notice';
 import { FindingListScreen } from './finding-list-screen';
 import { FindingRowSkeleton } from './finding-row-skeleton';
 
@@ -22,7 +27,12 @@ type FindingFixture = {
   analysis?: { triage?: unknown } | null;
   remediationSummary?: { status: string; prUrl: string | null } | null;
 };
-type FindingPages = { pages: { findings: FindingFixture[] }[] };
+type FindingPage = {
+  findings: FindingFixture[];
+  runningCount?: number;
+  concurrencyLimit?: number;
+};
+type FindingPages = { pages: FindingPage[] };
 const findings = vi.hoisted(() => ({
   data: undefined as FindingPages | undefined,
   isLoading: false,
@@ -36,7 +46,9 @@ const findings = vi.hoisted(() => ({
   isFetchingNextPage: false,
   isFetchNextPageError: false,
   hasNextPage: false,
+  dataUpdatedAt: 0,
   refetch: vi.fn(),
+  refetchFirstPage: vi.fn(),
   fetchNextPage: vi.fn(),
 }));
 const repositories = vi.hoisted(() => ({
@@ -48,6 +60,11 @@ const repositories = vi.hoisted(() => ({
 }));
 const capacity = vi.hoisted(() => ({
   state: 'available' as 'loading' | 'error' | 'available' | 'full',
+  runningCount: undefined as number | undefined,
+  concurrencyLimit: undefined as number | undefined,
+  isError: false,
+  dataUpdatedAt: 0,
+  errorUpdatedAt: 0,
   refetch: vi.fn(),
 }));
 const analysisStart = vi.hoisted(() => ({
@@ -56,9 +73,9 @@ const analysisStart = vi.hoisted(() => ({
 }));
 const useStartSecurityAnalysis = vi.hoisted(() => vi.fn((_scope: string) => analysisStart));
 
-/** Records the `(scope, enabled)` each mount hands the capacity read. */
+/** Records the `(scope, enabled, referenceUpdatedAt)` each mount hands the capacity read. */
 const useSecurityAnalysisCapacity = vi.hoisted(() =>
-  vi.fn((_scope: string, _enabled?: boolean) => capacity)
+  vi.fn((_scope: string, _enabled?: boolean, _referenceUpdatedAt?: number) => capacity)
 );
 
 /** A tRPC client rejection, as `readTrpcErrorField` reads it. */
@@ -139,14 +156,15 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/hooks/use-security-agent', () => ({
   useSecurityAgentConfig: () => ({ data: { repositorySelectionMode: 'all' } }),
   useSecurityAgentRepositories: () => repositories,
-  useSecurityAnalysisCapacity: (scope: string, enabled?: boolean) =>
-    useSecurityAnalysisCapacity(scope, enabled),
+  useSecurityAnalysisCapacity: (scope: string, enabled?: boolean, referenceUpdatedAt?: number) =>
+    useSecurityAnalysisCapacity(scope, enabled, referenceUpdatedAt),
 }));
 vi.mock('@/lib/hooks/use-security-findings', () => ({
   useSecurityFindings: (...args: unknown[]) => {
     mocks.query(...args);
     return findings;
   },
+  useSecurityFindingsFirstPageRefetch: () => findings.refetchFirstPage,
   useStartSecurityAnalysis: (scope: string) => useStartSecurityAnalysis(scope),
 }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
@@ -192,7 +210,7 @@ function rowElement(root: Root, index: number): ReactElement<Record<string, unkn
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  findings.data = { pages: [{ findings: [] }] };
+  findings.data = { pages: [{ findings: [], runningCount: 0, concurrencyLimit: 3 }] };
   findings.isLoading = false;
   findings.isError = false;
   findings.error = null;
@@ -201,13 +219,20 @@ beforeEach(() => {
   findings.isFetchingNextPage = false;
   findings.isFetchNextPageError = false;
   findings.hasNextPage = false;
+  findings.dataUpdatedAt = 100;
   findings.refetch.mockResolvedValue({ isError: false });
+  findings.refetchFirstPage.mockResolvedValue(undefined);
   repositories.isLoading = false;
   repositories.isError = false;
   repositories.error = null;
   repositories.refetch.mockResolvedValue({});
   connectivity.known = true;
   capacity.state = 'available';
+  capacity.runningCount = undefined;
+  capacity.concurrencyLimit = undefined;
+  capacity.isError = false;
+  capacity.dataUpdatedAt = 0;
+  capacity.errorUpdatedAt = 0;
   capacity.refetch.mockReset();
   analysisStart.mutateAsync.mockReset();
   analysisStart.mutateAsync.mockResolvedValue(undefined);
@@ -341,26 +366,19 @@ describe('Security Agent list surfaces', () => {
     expect(repositories.refetch).toHaveBeenCalledOnce();
   });
 
-  it('retries the repositories query on pull-to-refresh', async () => {
-    findings.data = { pages: [{ findings: [analyzableFinding('a')] }] };
+  it('refetches only findings and repositories on pull-to-refresh', async () => {
+    findings.data = {
+      pages: [{ findings: [analyzableFinding('a')], runningCount: 3, concurrencyLimit: 3 }],
+    };
     const root = await mount();
     const list = root.findByType(FlashList);
 
     await refresh(list.props.refreshControl as ReactElement<{ onRefresh: () => void }>);
+    expect(findings.refetch).toHaveBeenCalledTimes(1);
     expect(repositories.refetch).toHaveBeenCalledTimes(1);
-    expect(capacity.refetch).toHaveBeenCalledTimes(1);
-  });
-
-  it('leaves the disabled capacity read out of pull-to-refresh', async () => {
-    findings.data = { pages: [{ findings: [analyzedFinding('a')] }] };
-    const root = await mount();
-    const list = root.findByType(FlashList);
-
-    await refresh(list.props.refreshControl as ReactElement<{ onRefresh: () => void }>);
-    expect(repositories.refetch).toHaveBeenCalledTimes(1);
-    // A disabled read's `refetch` still reaches the network, so the pull must
-    // not ask for a notice that no row can render.
+    expect(findings.refetchFirstPage).not.toHaveBeenCalled();
     expect(capacity.refetch).not.toHaveBeenCalled();
+    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', true, 100);
   });
 
   it('shows the skeleton for a first read in flight', async () => {
@@ -457,8 +475,7 @@ describe('Security Agent list surfaces', () => {
     expect(header.props.className).toBe('px-4 pb-3');
   });
 
-  async function mountListHeader() {
-    const root = await mount();
+  async function mountHeaderFrom(root: Root) {
     const list = root.findByType(FlashList);
     const header = list.props.ListHeaderComponent as ReactNode;
     mounted?.unmount();
@@ -466,47 +483,162 @@ describe('Security Agent list surfaces', () => {
     return mounted.renderer.root;
   }
 
-  it('explains a full analysis capacity once above the analyzable rows', async () => {
-    capacity.state = 'full';
-    findings.data = { pages: [{ findings: [analyzableFinding('a'), analyzableFinding('b')] }] };
-    const header = await mountListHeader();
+  it('derives analysis capacity from findings pages and enables the probe only while full', async () => {
+    findings.data = {
+      pages: [
+        {
+          findings: [analyzableFinding('a'), analyzableFinding('b')],
+          runningCount: 3,
+          concurrencyLimit: 3,
+        },
+      ],
+    };
+    const root = await mount();
+
+    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', true, 100);
+    expect(rowElement(root, 0).props.capacityState).toBe('full');
+    expect(rowElement(root, 1).props.capacityState).toBe('full');
+    const header = await mountHeaderFrom(root);
     expect(capacityCopy(header, 'capacityFull')).toHaveLength(1);
   });
 
-  // The capacity counters poll while the owner is at the limit, and the notice
-  // they feed only appears above a row that offers an analysis action. The same
-  // row flag enables the read, so a list of already-analyzed findings keeps no
-  // read awake.
-  it('leaves the capacity read off when no row offers the action', async () => {
-    findings.data = { pages: [{ findings: [analyzedFinding('a')] }] };
+  it('adopts a freed capacity slot from the probe polled while the page was full', async () => {
+    findings.data = {
+      pages: [{ findings: [analyzableFinding('a')], runningCount: 3, concurrencyLimit: 3 }],
+    };
+    capacity.state = 'available';
+    capacity.runningCount = 1;
+    capacity.concurrencyLimit = 3;
+    capacity.dataUpdatedAt = 200;
+    const root = await mount();
+
+    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', true, 100);
+    expect(rowElement(root, 0).props.capacityState).toBe('available');
+    const header = await mountHeaderFrom(root);
+    expect(capacityCopy(header, 'capacityFull')).toHaveLength(0);
+  });
+
+  it('does not let a stale probe answer override a newer delivered page', async () => {
+    findings.data = {
+      pages: [{ findings: [analyzableFinding('a')], runningCount: 3, concurrencyLimit: 3 }],
+    };
+    findings.dataUpdatedAt = 300;
+    capacity.state = 'available';
+    capacity.runningCount = 1;
+    capacity.concurrencyLimit = 3;
+    capacity.dataUpdatedAt = 200;
+    const root = await mount();
+
+    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', true, 300);
+    expect(rowElement(root, 0).props.capacityState).toBe('full');
+  });
+
+  it('renders a capacity error from a failed findings read and retries page one only', async () => {
+    findings.data = {
+      pages: [{ findings: [analyzableFinding('a')], runningCount: 0, concurrencyLimit: 3 }],
+    };
+    findings.isError = true;
+    findings.error = trpcError('INTERNAL_SERVER_ERROR');
+    const root = await mount();
+
+    expect(rowElement(root, 0).props.capacityState).toBe('error');
+    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', false, 100);
+    const header = await mountHeaderFrom(root);
+    expect(capacityCopy(header, 'couldNotCheckCapacity')).toHaveLength(1);
+    act(header.findByType(AnalysisCapacityNotice).props.onRetry as () => void);
+    expect(findings.refetchFirstPage).toHaveBeenCalledOnce();
+    expect(findings.refetch).not.toHaveBeenCalled();
+  });
+
+  it('retries only the capacity probe when the probe failed', async () => {
+    findings.data = {
+      pages: [{ findings: [analyzableFinding('a')], runningCount: 3, concurrencyLimit: 3 }],
+    };
+    capacity.state = 'error';
+    capacity.isError = true;
+    capacity.errorUpdatedAt = 200;
+    const root = await mount();
+
+    expect(rowElement(root, 0).props.capacityState).toBe('error');
+    const header = await mountHeaderFrom(root);
+    act(header.findByType(AnalysisCapacityNotice).props.onRetry as () => void);
+    expect(capacity.refetch).toHaveBeenCalledOnce();
+    expect(findings.refetchFirstPage).not.toHaveBeenCalled();
+    expect(findings.refetch).not.toHaveBeenCalled();
+  });
+
+  it('does not let a pagination error clobber capacity from the delivered page', async () => {
+    findings.data = {
+      pages: [{ findings: [analyzableFinding('a')], runningCount: 3, concurrencyLimit: 3 }],
+    };
+    findings.isError = true;
+    findings.isFetchNextPageError = true;
+    findings.hasNextPage = true;
+    const root = await mount();
+
+    const header = await mountHeaderFrom(root);
+    expect(capacityCopy(header, 'capacityFull')).toHaveLength(1);
+    expect(capacityCopy(header, 'couldNotCheckCapacity')).toHaveLength(0);
+  });
+
+  it('does not let a later-page refetch failure clobber capacity from the delivered page', async () => {
+    findings.data = {
+      pages: [{ findings: [analyzableFinding('a')], runningCount: 3, concurrencyLimit: 3 }],
+    };
+    const error = tagInfiniteQueryPageError(trpcError('INTERNAL_SERVER_ERROR'), 50);
+    expect(isLaterInfinitePageError(error, 0)).toBe(true);
+    findings.isError = true;
+    findings.error = error;
+    const root = await mount();
+
+    const header = await mountHeaderFrom(root);
+    expect(capacityCopy(header, 'capacityFull')).toHaveLength(1);
+    expect(capacityCopy(header, 'couldNotCheckCapacity')).toHaveLength(0);
+  });
+
+  it('reads capacity counters from the latest delivered page', async () => {
+    findings.data = {
+      pages: [
+        { findings: [analyzableFinding('a')], runningCount: 3, concurrencyLimit: 3 },
+        { findings: [analyzableFinding('b')], runningCount: 0, concurrencyLimit: 3 },
+      ],
+    };
+    const root = await mount();
+
+    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', false, 100);
+    expect(rowElement(root, 0).props.capacityState).toBe('available');
+    expect(rowElement(root, 1).props.capacityState).toBe('available');
+    const header = await mountHeaderFrom(root);
+    expect(capacityCopy(header, 'capacityFull')).toHaveLength(0);
+  });
+
+  it('leaves the capacity notice hidden when no row offers the action', async () => {
+    findings.data = {
+      pages: [{ findings: [analyzedFinding('a')], runningCount: 3, concurrencyLimit: 3 }],
+    };
     const root = await mount();
 
     expect(root.findByType(FlashList).props.data).toHaveLength(1);
-    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', false);
-  });
-
-  it('reads the capacity counters once a row offers the action', async () => {
-    capacity.state = 'full';
-    findings.data = { pages: [{ findings: [analyzedFinding('a'), analyzableFinding('b')] }] };
-    const root = await mount();
-
-    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', true);
-    // The notice and the read stay on the one flag: an enabled read still shows
-    // the explanation over the analyzable row.
-    const header = root.findByType(FlashList).props.ListHeaderComponent as ReactNode;
-    mounted?.unmount();
-    mounted = await renderWithProviders(createElement('Header', null, header));
-    expect(capacityCopy(mounted.renderer.root, 'capacityFull')).toHaveLength(1);
+    expect(useSecurityAnalysisCapacity).toHaveBeenLastCalledWith('personal', false, 100);
+    const header = await mountHeaderFrom(root);
+    expect(capacityCopy(header, 'capacityFull')).toHaveLength(0);
+    expect(capacityCopy(header, 'couldNotCheckCapacity')).toHaveLength(0);
   });
 
   it.each([
-    { state: 'full', rows: [analyzedFinding('a')] },
-    { state: 'loading', rows: [analyzableFinding('a')] },
-    { state: 'available', rows: [analyzableFinding('a')] },
-  ] as const)('keeps the capacity explanation hidden while $state', async ({ state, rows }) => {
-    capacity.state = state;
-    findings.data = { pages: [{ findings: [...rows] }] };
-    const header = await mountListHeader();
+    {
+      state: 'full with no analyzable row',
+      page: { findings: [analyzedFinding('a')], runningCount: 3, concurrencyLimit: 3 },
+    },
+    {
+      state: 'available',
+      page: { findings: [analyzableFinding('a')], runningCount: 1, concurrencyLimit: 3 },
+    },
+    { state: 'loading without counters', page: { findings: [analyzableFinding('a')] } },
+  ])('keeps the capacity explanation hidden while $state', async ({ page }) => {
+    findings.data = { pages: [page] };
+    const root = await mount();
+    const header = await mountHeaderFrom(root);
     expect(capacityCopy(header, 'capacityFull')).toHaveLength(0);
     expect(capacityCopy(header, 'couldNotCheckCapacity')).toHaveLength(0);
   });

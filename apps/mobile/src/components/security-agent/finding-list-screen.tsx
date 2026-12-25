@@ -31,7 +31,6 @@ import { IconButton } from '@/components/ui/icon-button';
 import {
   useSecurityAgentConfig,
   useSecurityAgentRepositories,
-  useSecurityAnalysisCapacity,
 } from '@/lib/hooks/use-security-agent';
 import { useSecurityFindings } from '@/lib/hooks/use-security-findings';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
@@ -47,6 +46,7 @@ import { isSecurityFindingAnalyzable, type SecurityFinding } from '@/lib/securit
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { useFindingAnalysisStarts } from '@/components/security-agent/use-finding-analysis-starts';
+import { useFindingListCapacity } from '@/components/security-agent/use-finding-list-capacity';
 
 type FindingListScreenProps = {
   scope: string;
@@ -114,13 +114,17 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
   );
   // The capacity notice explains a blocked action, so it only appears when a
   // rendered row actually offers one — never over a list of already-analyzed
-  // findings. The same flag enables the read: the counters poll while the owner
-  // is at the limit, so a list with no analyzable row must not keep them awake.
+  // findings.
   const hasAnalyzableRow = useMemo(
     () => items.some(item => isSecurityFindingAnalyzable(item)),
     [items]
   );
-  const capacity = useSecurityAnalysisCapacity(scope, hasAnalyzableRow);
+  const { state: capacityState, retry: retryCapacity } = useFindingListCapacity({
+    scope,
+    hasAnalyzableRow,
+    findings,
+    filters: query,
+  });
   // An org scope stores its findings under the `organizations.securityAgent`
   // tRPC prefix, so the personal prefix alone matches nothing and the screen
   // never refreshes on focus.
@@ -187,17 +191,17 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
         finding={item}
         scope={scope}
         slaEnabled={slaEnabled}
-        capacityState={capacity.state}
+        capacityState={capacityState}
         isStartingAnalysis={pendingFindingIds.has(item.id)}
         onStartAnalysis={startFindingAnalysis}
         last={index === items.length - 1}
       />
     ),
-    [scope, slaEnabled, capacity.state, items.length, pendingFindingIds, startFindingAnalysis]
+    [scope, slaEnabled, capacityState, items.length, pendingFindingIds, startFindingAnalysis]
   );
   const rowExtraData = useMemo(
-    () => ({ scope, slaEnabled, capacityState: capacity.state, pendingFindingIds }),
-    [scope, slaEnabled, capacity.state, pendingFindingIds]
+    () => ({ scope, slaEnabled, capacityState, pendingFindingIds }),
+    [scope, slaEnabled, capacityState, pendingFindingIds]
   );
   const handleRefresh = () => {
     void (async () => {
@@ -205,14 +209,9 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
       try {
         // Refresh only — never triggers a new sync. The list shows the
         // repository fetch failure inline, so every list refresh retries it.
-        // The counters refresh with the same flag that enables their read: a
-        // disabled read's `refetch` still reaches the network, and a pull on a
-        // list with no analyzable row has no notice for its answer.
-        const [findingsResult] = await Promise.all([
-          findings.refetch(),
-          repositories.refetch(),
-          hasAnalyzableRow ? capacity.refetch() : undefined,
-        ]);
+        // The findings refetch also refreshes the capacity counters, since
+        // every listFindings page carries them.
+        const [findingsResult] = await Promise.all([findings.refetch(), repositories.refetch()]);
         if (findingsResult.isError) {
           toast.error(t('common.couldNotRefresh'));
         }
@@ -328,8 +327,8 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
               <RefreshProgress refreshControl={refreshControl} />
               {hasAnalyzableRow ? (
                 <AnalysisCapacityNotice
-                  state={capacity.state}
-                  onRetry={() => void capacity.refetch()}
+                  state={capacityState}
+                  onRetry={() => void retryCapacity()}
                 />
               ) : null}
             </View>

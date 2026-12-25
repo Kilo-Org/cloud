@@ -26,6 +26,8 @@ const queryState = vi.hoisted(() => ({
   isPending: false,
   fetchStatus: 'idle' as 'idle' | 'fetching' | 'paused',
   error: undefined as unknown,
+  dataUpdatedAt: 0,
+  errorUpdatedAt: 0,
   refetch: vi.fn(),
   options: [] as {
     refetchInterval?: unknown;
@@ -71,6 +73,8 @@ beforeEach(() => {
   queryState.isPending = false;
   queryState.fetchStatus = 'idle';
   queryState.error = undefined;
+  queryState.dataUpdatedAt = 0;
+  queryState.errorUpdatedAt = 0;
   queryState.refetch.mockReset();
   queryState.options.length = 0;
 });
@@ -221,9 +225,9 @@ describe('useSecurityAgentCapability status derivation', () => {
 });
 
 describe('useSecurityAnalysisCapacity', () => {
-  function capacityFor(scope: string) {
+  function capacityFor(scope: string, referenceUpdatedAt?: number) {
     // eslint-disable-next-line react-hooks/rules-of-hooks -- the mocked hooks have no React state; this mirrors capabilityFor above
-    return useSecurityAnalysisCapacity(scope);
+    return useSecurityAnalysisCapacity(scope, true, referenceUpdatedAt);
   }
 
   function pollFor(runningCount: number, concurrencyLimit: number, failed = false) {
@@ -265,5 +269,47 @@ describe('useSecurityAnalysisCapacity', () => {
     // A failed read keeps the last counts; the notice's retry owns recovery, so
     // the silent poll must stop rather than re-read every few seconds.
     expect(pollFor(3, 3, true)).toBe(false);
+  });
+
+  it('re-reads a cached probe answer superseded by a newer delivered page', () => {
+    queryState.data = { runningCount: 1, concurrencyLimit: 3 };
+    queryState.dataUpdatedAt = 10;
+    const capacity = capacityFor('personal', 20);
+    const options = queryState.options.at(-1) as {
+      refetchInterval: (query: {
+        state: {
+          data?: { runningCount?: number; concurrencyLimit?: number };
+          error?: unknown;
+          dataUpdatedAt?: number;
+          errorUpdatedAt?: number;
+        };
+      }) => unknown;
+    };
+    const freshProbe = { dataUpdatedAt: 30, errorUpdatedAt: 0, error: null };
+    expect(
+      options.refetchInterval({
+        state: { ...freshProbe, data: { runningCount: 1, concurrencyLimit: 3 } },
+      })
+    ).toBe(false);
+    expect(
+      options.refetchInterval({
+        state: {
+          data: { runningCount: 1, concurrencyLimit: 3 },
+          error: null,
+          dataUpdatedAt: 10,
+          errorUpdatedAt: 0,
+        },
+      })
+    ).toBe(SECURITY_ANALYSIS_CAPACITY_POLL_MS);
+    expect(capacity.dataUpdatedAt).toBe(10);
+    expect(capacity.errorUpdatedAt).toBe(0);
+  });
+
+  it('exposes whether the probe timestamps are available', () => {
+    queryState.dataUpdatedAt = 42;
+    queryState.errorUpdatedAt = 7;
+    const capacity = capacityFor('personal');
+    expect(capacity.dataUpdatedAt).toBe(42);
+    expect(capacity.errorUpdatedAt).toBe(7);
   });
 });

@@ -73,6 +73,33 @@ export function stoppedAtRetentionBound(
  */
 const FIRST_PAGE_ONLY = { pages: 1 };
 
+/**
+ * Which page param produced a rejected infinite-query fetch.
+ *
+ * `infiniteQueryBehavior` refetches every retained page and rejects the whole
+ * fetch when any page fails, without saying which page failed. A WeakMap keeps
+ * the page tag off the error's own shape and lets it be collected with the
+ * error.
+ */
+const failedPageParams = new WeakMap<object, unknown>();
+
+/** Remember the page a rejected fetch came from before rethrowing it. */
+export function tagInfiniteQueryPageError<T>(error: T, pageParam: unknown): T {
+  if (error instanceof Object) {
+    failedPageParams.set(error, pageParam);
+  }
+  return error;
+}
+
+/** Whether a tagged failure came from a page after the first page. */
+export function isLaterInfinitePageError(error: unknown, firstPageParam: unknown): boolean {
+  return (
+    error instanceof Object &&
+    failedPageParams.has(error) &&
+    failedPageParams.get(error) !== firstPageParam
+  );
+}
+
 /** The options of an infinite query, as much as the reconcile reads back. */
 const infiniteQueryOptionsSchema = z.looseObject({ initialPageParam: z.unknown() });
 
@@ -205,16 +232,26 @@ function reconcileEntry(queryClient: QueryClient, query: Query): Promise<void> |
  * The returned promise settles once the page-one fetches settle, so a caller
  * that needs the refresh finished (pull-to-refresh, foreground resume) can
  * await it.
+ *
+ * By default the prefix partial-matches cached keys, which refreshes every
+ * filter variant under one path. Pass `exact: true` when the key carries a
+ * filter object whose extra keys on a cached sibling must not be reconciled.
  */
 export async function reconcileFirstPage(
   queryClient: QueryClient,
-  queryKeyPrefix: readonly unknown[]
+  queryKeyPrefix: readonly unknown[],
+  options: { exact?: boolean } = {}
 ): Promise<void> {
-  const entries = queryClient.getQueryCache().findAll({ queryKey: queryKeyPrefix });
+  const { exact = false } = options;
+  const entries = queryClient.getQueryCache().findAll({ queryKey: queryKeyPrefix, exact });
   // Mark the prefix stale first: a page-one fetch that succeeds clears its own
   // entry's invalidation, so the rows it delivered are fresh, while an entry no
   // list is showing stays stale and refetches on its next mount.
-  await queryClient.invalidateQueries({ queryKey: queryKeyPrefix, refetchType: 'none' });
+  await queryClient.invalidateQueries({
+    queryKey: queryKeyPrefix,
+    ...(exact ? { exact: true } : {}),
+    refetchType: 'none',
+  });
   const refetches: Promise<void>[] = [];
 
   for (const query of entries) {

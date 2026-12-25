@@ -1,4 +1,5 @@
 import { SELF, createExecutionContext, runInDurableObject } from 'cloudflare:test';
+import type * as StsContractsModule from '@kilocode/sts-contracts';
 import {
   JWKS_PATH,
   SECRET_CRUD_PATHS,
@@ -11,6 +12,7 @@ import {
   STS_GITHUB_APP_TOKEN_HTTP_PATH,
   STS_STALE_HEADER,
   STS_TOKEN_HTTP_PATH,
+  TOKEN_CLOCK_SKEW_SECONDS,
 } from '@kilocode/sts-contracts';
 import { JWKS_FETCH_TIMEOUT_MS } from '@kilocode/verify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,6 +23,7 @@ import {
   WEBHOOK_KEY_RELOAD_MS,
   WEBHOOK_REFRESHER_DEADLINE_MS,
 } from '../../src/constants';
+import type * as DosCommonModule from '../../src/dos/common';
 import { consumeGithubOidcJti, consumeOidcJti } from '../../src/dos/common';
 import { getBundleStub, getDenialStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
 import {
@@ -878,23 +881,25 @@ describe('OIDC jti single-use replay guard', () => {
         consumeOidcJti(state.storage, 'jti-trigger', t0 + 500_000, t0 + 61_000);
         const lexicallyLateExpiredPruned = state.storage.kv.get('oidc-jti:z-expired') === undefined;
 
-        // DO-side expiry boundary + 60s margin past exp + 60s.
+        // DO-side expiry boundary: accepted until exp + TOKEN_CLOCK_SKEW_SECONDS, tombstoned past
+        // that for the extra RPC margin.
         const expSec = Math.floor(t0 / 1000) + 300;
         const freshGh = consumeGithubOidcJti(state.storage, 'gh-1', expSec, t0);
         const lateReplayPastAcceptance = consumeGithubOidcJti(
           state.storage,
           'gh-1',
           expSec,
-          (expSec + 60) * 1000
+          (expSec + TOKEN_CLOCK_SKEW_SECONDS) * 1000
         );
         const freshTokenPastAcceptance = consumeGithubOidcJti(
           state.storage,
           'gh-fresh-too-late',
           expSec,
-          (expSec + 60) * 1000
+          (expSec + TOKEN_CLOCK_SKEW_SECONDS) * 1000
         );
         const tombstoneStillLiveAtExpPlus90 =
-          (state.storage.kv.get<number>('oidc-jti:gh-1') ?? 0) > (expSec + 90) * 1000;
+          (state.storage.kv.get<number>('oidc-jti:gh-1') ?? 0) >
+          (expSec + TOKEN_CLOCK_SKEW_SECONDS + 30) * 1000;
         return {
           first,
           replay,
@@ -928,7 +933,7 @@ describe('OIDC jti single-use replay guard', () => {
       try {
         const expSeconds = 1_700_000_000.25;
         const expMs = expSeconds * 1000;
-        const graceCutoffMs = (expSeconds + 60) * 1000;
+        const graceCutoffMs = (expSeconds + TOKEN_CLOCK_SKEW_SECONDS) * 1000;
 
         const acceptedAtExp = consumeGithubOidcJti(state.storage, 'gh-at-exp', expSeconds, expMs);
         const replayedAtExp = consumeGithubOidcJti(state.storage, 'gh-at-exp', expSeconds, expMs);
@@ -974,8 +979,8 @@ describe('OIDC jti single-use replay guard', () => {
       acceptedInsideGrace: true,
       replayedInsideGrace: false,
       rejectedAtCutoff: false,
-      atExpTombstone: (1_700_000_000.25 + 120) * 1000,
-      insideGraceTombstone: (1_700_000_000.25 + 120) * 1000,
+      atExpTombstone: (1_700_000_000.25 + TOKEN_CLOCK_SKEW_SECONDS + 60) * 1000,
+      insideGraceTombstone: (1_700_000_000.25 + TOKEN_CLOCK_SKEW_SECONDS + 60) * 1000,
       cutoffTombstone: undefined,
     });
   });
@@ -985,7 +990,8 @@ describe('OIDC jti single-use replay guard', () => {
       try {
         const nowMs = 1_700_000_000_000;
         const baseExpiresAtMs = (Math.floor(nowMs / 1000) + 600) * 1000;
-        const tombstoneExpiresAtMs = (Math.floor(nowMs / 1000) + 600 + 60 + 60) * 1000;
+        const tombstoneExpiresAtMs =
+          (Math.floor(nowMs / 1000) + 600 + TOKEN_CLOCK_SKEW_SECONDS + 60) * 1000;
 
         const fresh = consumeGithubOidcJti(state.storage, 'gh-no-exp', undefined, nowMs);
         const initialTombstone = state.storage.kv.get<number>('oidc-jti:gh-no-exp');
@@ -1032,6 +1038,58 @@ describe('OIDC jti single-use replay guard', () => {
       reconsumedAtTombstone: true,
       refreshedTombstone: (1_700_000_000 + 1_440) * 1000,
     });
+  });
+
+  it('follows TOKEN_CLOCK_SKEW_SECONDS from @kilocode/sts-contracts for DO expiry and tombstones', async () => {
+    const customSkew = 15;
+    const actual = await vi.importActual<typeof StsContractsModule>('@kilocode/sts-contracts');
+    vi.doMock('@kilocode/sts-contracts', () => ({
+      ...actual,
+      TOKEN_CLOCK_SKEW_SECONDS: customSkew,
+    }));
+    try {
+      const moduleSpecifier = '../../src/dos/common?clock-skew-drift';
+      const { consumeGithubOidcJti: mockedConsumeGithubOidcJti } = (await import(
+        /* @vite-ignore */ moduleSpecifier
+      )) as typeof DosCommonModule;
+      const expSeconds = 1_700_000_000;
+      const cutoffMs = (expSeconds + customSkew) * 1000;
+      const results = await runInDurableObject(getDenialStub(env, config), (_instance, state) => {
+        try {
+          const acceptedInsideSkew = mockedConsumeGithubOidcJti(
+            state.storage,
+            'gh-custom-skew-inside',
+            expSeconds,
+            cutoffMs - 1
+          );
+          const rejectedAtCutoff = mockedConsumeGithubOidcJti(
+            state.storage,
+            'gh-custom-skew-cutoff',
+            expSeconds,
+            cutoffMs
+          );
+          return {
+            acceptedInsideSkew,
+            rejectedAtCutoff,
+            tombstone: state.storage.kv.get<number>('oidc-jti:gh-custom-skew-inside'),
+            cutoffTombstone: state.storage.kv.get<unknown>('oidc-jti:gh-custom-skew-cutoff'),
+          };
+        } finally {
+          for (const [k] of state.storage.kv.list({ prefix: 'oidc-jti' })) {
+            state.storage.kv.delete(k);
+          }
+        }
+      });
+
+      expect(results).toEqual({
+        acceptedInsideSkew: true,
+        rejectedAtCutoff: false,
+        tombstone: (expSeconds + customSkew + 60) * 1000,
+        cutoffTombstone: undefined,
+      });
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+    }
   });
 });
 

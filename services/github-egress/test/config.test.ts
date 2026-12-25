@@ -65,12 +65,16 @@ describe('readConfig', () => {
     expect(config.maxResponseBytes).toBe(4096);
   });
 
-  it('keeps the CloudFormation ServicePort default aligned with DEFAULT_PORT', () => {
+  it('keeps the port in the CloudFormation template aligned with DEFAULT_PORT', () => {
     const template = JSON.parse(
       readFileSync(new URL('../deploy/aws/template.egress.json', import.meta.url), 'utf8')
     );
-    expect(template.Parameters.ServicePort.Type).toBe('Number');
-    expect(template.Parameters.ServicePort.Default).toBe(DEFAULT_PORT);
+    expect(template.Resources.TargetGroup.Properties.Port).toBe(DEFAULT_PORT);
+    expect(
+      template.Resources.LaunchTemplate.Properties.LaunchTemplateData.UserData['Fn::Base64'][
+        'Fn::Sub'
+      ]
+    ).toContain(`GITHUB_EGRESS_PORT=${DEFAULT_PORT}\n`);
   });
 
   it('normalizes a trailing slash on the public URL', () => {

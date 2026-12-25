@@ -461,6 +461,30 @@ verify_live_stack() {
   return 0
 }
 
+# The waiter names only the final stack status, so print why resources failed since this deploy began.
+wait_for_stack_update() {
+  local since
+  if aws cloudformation wait stack-update-complete \
+    --region "$AWS_REGION" \
+    --stack-name "$STACK_NAME"; then
+    return 0
+  fi
+  since="$(jq -nr --argjson ms "$DEPLOY_START_MS" '$ms / 1000 | floor | todate | rtrimstr("Z")')"
+  log "stack update failed; failed resources since ${since}Z:"
+  aws cloudformation describe-stack-events \
+    --region "$AWS_REGION" \
+    --stack-name "$STACK_NAME" \
+    --max-items 100 \
+    --output json \
+    | jq -r --arg since "$since" '
+        .StackEvents[]
+        | select(.Timestamp >= $since and (.ResourceStatus | endswith("_FAILED")))
+        | "\(.LogicalResourceId) \(.ResourceStatus): \(.ResourceStatusReason // "no reason given")"
+      ' >&2 \
+    || log "could not read the stack events"
+  return 1
+}
+
 prune_old_amis() {
   local keep_count="$1"
   local current_ami="$2"
@@ -550,9 +574,7 @@ aws cloudformation execute-change-set \
   --change-set-name "$CS_NAME"
 APPLIED_CHANGE=1
 
-aws cloudformation wait stack-update-complete \
-  --region "$AWS_REGION" \
-  --stack-name "$STACK_NAME"
+wait_for_stack_update || die "stack update of ${STACK_NAME} failed"
 log "stack update complete for ${STACK_NAME}"
 
 if ! verify_live_stack "$AMI_ID" "$DEPLOY_START_MS" "true" "$BEFORE_INSTANCE_IDS"; then
@@ -565,9 +587,7 @@ if ! verify_live_stack "$AMI_ID" "$DEPLOY_START_MS" "true" "$BEFORE_INSTANCE_IDS
         --region "$AWS_REGION" \
         --stack-name "$STACK_NAME" \
         --change-set-name "$RB_CS_NAME"
-      aws cloudformation wait stack-update-complete \
-        --region "$AWS_REGION" \
-        --stack-name "$STACK_NAME"
+      wait_for_stack_update || die "rollback of ${STACK_NAME} failed"
       log "rollback to ${PREV_AMI_ID} completed"
     else
       log "rollback change set reported no changes"

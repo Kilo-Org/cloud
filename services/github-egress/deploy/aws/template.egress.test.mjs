@@ -30,10 +30,9 @@ test('a CI rollout changes only the resources that the stack policy opens', () =
     .filter(name => !open.includes(name))
     .sort()
     .map(name => [name, resources[name]]);
-  // CloudFormation compares the written definition, not the resolved value. A literal that becomes a
-  // Ref with the same value is an update of a locked resource: every rollout then rolls back and
-  // blocks all Worker deploys. If this hash changes, an administrator must update the live stack
-  // with the new template before the change merges.
+  // CI may not update the other resources. Rollouts began to roll back when literals here became
+  // parameters with the same values, and that blocked all Worker deploys. If this hash changes, an
+  // administrator must update the live stack with the new template before the change merges.
   assert.equal(
     createHash('sha256').update(JSON.stringify(locked)).digest('hex'),
     '7b2bf2b21c0bc728b723b46d60b9961a3398338f2d562c6a041074bf3ff90119'

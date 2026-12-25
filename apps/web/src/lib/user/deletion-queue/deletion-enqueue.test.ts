@@ -50,7 +50,7 @@ describe('enqueueUserDeletionTargets', () => {
     expect(request?.target_email).toBe('queue-target@example.com');
     expect(request?.cloud_subject_resolution).toBe(UserDeletionCloudSubjectResolution.CurrentUser);
     expect(request?.catalog_version).toBe(USER_DELETION_CATALOG_VERSION);
-    expect(USER_DELETION_CATALOG_VERSION).toBe(4);
+    expect(USER_DELETION_CATALOG_VERSION).toBe(5);
 
     const steps = await db
       .select()

@@ -8,6 +8,7 @@ import {
   USER_DELETION_CATALOG_V2,
   USER_DELETION_CATALOG_V3,
   USER_DELETION_CATALOG_V4,
+  USER_DELETION_CATALOG_V5,
   validateMaterializedStepKeys,
 } from '@/lib/user/deletion-queue/deletion-catalog';
 import {
@@ -106,7 +107,7 @@ describe('deletion catalog v2', () => {
   });
 
   it('rejects an unknown catalog version', () => {
-    expect(() => catalogForVersion(5)).toThrow(/Unsupported/);
+    expect(() => catalogForVersion(6)).toThrow(/Unsupported/);
   });
 
   it('rejects duplicate and unknown materialized task keys', () => {
@@ -168,13 +169,11 @@ describe('deletion catalog v3', () => {
 });
 
 describe('deletion catalog v4', () => {
-  it('is the default catalog for ordinary requests', () => {
-    expect(USER_DELETION_CATALOG_VERSION).toBe(4);
-    expect(catalogForVersion(USER_DELETION_CATALOG_VERSION)).toBe(USER_DELETION_CATALOG_V4);
-    expect(teardownStepKeys()).toEqual(teardownStepKeys(4));
-    expect(preReplyStepKeys()).toEqual(preReplyStepKeys(4));
+  it('stays available for in-flight v4 requests', () => {
+    expect(catalogForVersion(4)).toBe(USER_DELETION_CATALOG_V4);
     expect(USER_DELETION_CATALOG_V4).toHaveLength(13);
     expect(teardownStepKeys(4)).toHaveLength(8);
+    expect(preReplyStepKeys(4)).toHaveLength(9);
   });
 
   it('adds Iterable as a manually verifiable teardown step', () => {
@@ -201,8 +200,60 @@ describe('deletion catalog v4', () => {
   });
 });
 
+describe('deletion catalog v5', () => {
+  it('is the default catalog for ordinary requests', () => {
+    expect(USER_DELETION_CATALOG_VERSION).toBe(5);
+    expect(catalogForVersion(USER_DELETION_CATALOG_VERSION)).toBe(USER_DELETION_CATALOG_V5);
+    expect(teardownStepKeys()).toEqual(teardownStepKeys(5));
+    expect(preReplyStepKeys()).toEqual(preReplyStepKeys(5));
+    expect(USER_DELETION_CATALOG_V5).toHaveLength(15);
+    expect(teardownStepKeys(5)).toHaveLength(10);
+  });
+
+  it('adds Factory data and API request logs as teardown steps', () => {
+    for (const stepKey of [UserDeletionStepKey.FactoryData, UserDeletionStepKey.ApiRequestLogs]) {
+      expect(catalogEntryFor(5, stepKey)).toMatchObject({
+        stepKey,
+        phase: 'teardown',
+        dependsOn: [],
+        allowsManualVerification: false,
+      });
+    }
+  });
+
+  it('gates anonymize, reply, and completion email on both new teardown steps', () => {
+    for (const stepKey of [
+      UserDeletionStepKey.Anonymize,
+      UserDeletionStepKey.PylonReply,
+      UserDeletionStepKey.CompletionEmail,
+    ]) {
+      expect(catalogEntryFor(5, stepKey).dependsOn).toEqual(
+        expect.arrayContaining([
+          UserDeletionStepKey.FactoryData,
+          UserDeletionStepKey.ApiRequestLogs,
+        ])
+      );
+    }
+  });
+
+  it('keeps the v4 steps and ordering before the new teardown steps', () => {
+    const v5Keys = catalogForVersion(5).map(entry => entry.stepKey);
+    const v4Keys = catalogForVersion(4).map(entry => entry.stepKey);
+    expect(v5Keys.filter(key => !v4Keys.includes(key))).toEqual([
+      UserDeletionStepKey.FactoryData,
+      UserDeletionStepKey.ApiRequestLogs,
+    ]);
+    expect(v5Keys.indexOf(UserDeletionStepKey.Iterable)).toBeLessThan(
+      v5Keys.indexOf(UserDeletionStepKey.FactoryData)
+    );
+    expect(v5Keys.indexOf(UserDeletionStepKey.ApiRequestLogs)).toBeLessThan(
+      v5Keys.indexOf(UserDeletionStepKey.Anonymize)
+    );
+  });
+});
+
 describe('materialized deletion catalog validation', () => {
-  it.each([1, 2, 3, 4])('accepts complete catalog version %i requests', version => {
+  it.each([1, 2, 3, 4, 5])('accepts complete catalog version %i requests', version => {
     const stepKeys = catalogForVersion(version).map(entry => entry.stepKey);
 
     expect(() => validateMaterializedStepKeys(version, stepKeys)).not.toThrow();
@@ -297,6 +348,8 @@ describe('materialized deletion catalog validation', () => {
     UserDeletionStepKey.Customerio,
     UserDeletionStepKey.Substack,
     UserDeletionStepKey.Iterable,
+    UserDeletionStepKey.FactoryData,
+    UserDeletionStepKey.ApiRequestLogs,
     UserDeletionStepKey.PylonReply,
     UserDeletionStepKey.PylonFinalize,
     UserDeletionStepKey.CompletionEmail,

@@ -67,6 +67,28 @@ describe('admin account review results', () => {
     expect(result.groups[1].users.map(user => user.blocked_reason)).toEqual([null, null]);
   });
 
+  it('treats blocked_at-only accounts as blocked in filtering and response', async () => {
+    const blockedAt = '2025-01-01T00:00:00.000Z';
+    await db
+      .insert(kilocode_users)
+      .values([
+        defineTestUserInsert({ normalized_email: 'd@example.com', blocked_at: blockedAt }),
+        defineTestUserInsert({ normalized_email: 'd@example.com', blocked_at: blockedAt }),
+        defineTestUserInsert({ normalized_email: 'e@example.com', blocked_at: blockedAt }),
+        defineTestUserInsert({ normalized_email: 'e@example.com', blocked_at: null }),
+      ]);
+
+    const result = await getPage({ hideAllBlocked: 'true' });
+
+    expect(result.groups.map(group => group.normalized_email)).toEqual([
+      'b@example.com',
+      'c@example.com',
+      'e@example.com',
+    ]);
+    const eGroup = result.groups.find(group => group.normalized_email === 'e@example.com');
+    expect(eGroup?.users.map(user => user.blocked_at).sort()).toEqual([blockedAt, null].sort());
+  });
+
   it('returns the complete default result set', async () => {
     const result = await getPage({});
     expect(result.groups.map(group => group.normalized_email)).toEqual(

@@ -4,7 +4,8 @@
   "Metadata": {
     "KiloService": "github-egress",
     "KiloTemplateVersion": 1,
-    "KiloEventPrefix": "github_egress_"
+    "KiloEventPrefix": "github_egress_",
+    "KiloImagePurpose": "github-egress"
   },
   "Rules": {
     "Region": {

@@ -347,6 +347,43 @@ export type SsoProof =
 /** A credential with no verified SSO provenance. */
 export const NO_SSO_PROOF: SsoProof = { kind: 'none' };
 
+/** The verified browser-session SSO provenance fields a credential carries. */
+export type BrowserSessionSsoProvenance = {
+  ssoSourceOrganizationId?: string;
+  browserSessionSsoOrganization?: string;
+};
+
+/** The browser SSO context carried in `InteractiveOrganizationSsoContext`. */
+export type BrowserSsoContext = {
+  ssoOrganizationId?: string;
+  workosOrganizationId?: string;
+};
+
+/**
+ * Maps verified browser-session SSO provenance into the browser SSO context,
+ * omitting each absent field so empty provenance stays `{}` and an SSO-enforced
+ * organization refuses it.
+ */
+export function browserSsoFromProvenance(
+  provenance: BrowserSessionSsoProvenance
+): BrowserSsoContext {
+  return {
+    ...(provenance.ssoSourceOrganizationId !== undefined && {
+      ssoOrganizationId: provenance.ssoSourceOrganizationId,
+    }),
+    ...(provenance.browserSessionSsoOrganization !== undefined && {
+      workosOrganizationId: provenance.browserSessionSsoOrganization,
+    }),
+  };
+}
+
+/** The browser-only SSO context derived from verified browser-session provenance. */
+export function browserSsoContextFromProvenance(provenance: BrowserSessionSsoProvenance): {
+  browserSso: BrowserSsoContext;
+} {
+  return { browserSso: browserSsoFromProvenance(provenance) };
+}
+
 /** Browser-session provenance. `kiloSourceOrganizationId` is a Kilo id; `workosOrganizationId` is a WorkOS id. */
 export function browserSsoProof(provenance: {
   kiloSourceOrganizationId?: string;

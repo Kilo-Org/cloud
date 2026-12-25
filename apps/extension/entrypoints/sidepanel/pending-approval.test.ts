@@ -18,6 +18,7 @@ import {
   settlePendingApproval,
 } from './pending-approval';
 import {
+  loadAgentWorkflows,
   loadPendingWorkflowDraft,
   savePendingWorkflowDraft,
 } from '@/src/shared/agent-workflows-storage';
@@ -34,6 +35,9 @@ interface TestStorage {
   setItem(key: string, value: unknown): Promise<void>;
   removeItem(key: string): Promise<void>;
 }
+
+const storedWorkflows = async (storage: TestStorage): Promise<Record<string, unknown>[]> =>
+  (await loadAgentWorkflows(storage)) as unknown as Record<string, unknown>[];
 
 const createStorage = ({
   failRemoveItem = false,
@@ -281,7 +285,7 @@ describe(applyApprovalDecision, () => {
     expect(outcome.status).toBe('approved');
     expect(typeof (outcome as { savedId: string }).savedId).toBe('string');
 
-    const workflows = storage.values.get('local:kiloAgentWorkflows') as Record<string, unknown>[];
+    const workflows = await storedWorkflows(storage);
     expect(workflows).toHaveLength(1);
     expect(workflows[0]?.['approvedScriptHash']).toBeDefined();
     expect(typeof workflows[0]?.['approvedScriptHash']).toBe('string');
@@ -313,7 +317,7 @@ describe(applyApprovalDecision, () => {
     expect(outcome.status).toBe('approved');
     expect((outcome as { savedId: string }).savedId).toBe('wf-existing');
 
-    const workflows = storage.values.get('local:kiloAgentWorkflows') as Record<string, unknown>[];
+    const workflows = await storedWorkflows(storage);
     expect(workflows[0]?.['name']).toBe('Updated');
     expect(workflows[0]?.['approvedScriptHash']).toBeDefined();
   });
@@ -368,7 +372,7 @@ describe(applyApprovalDecision, () => {
     const outcome = await applyApprovalDecision(storage, 'workflow', draft, true);
     expect(outcome.status).toBe('approved');
 
-    const workflows = storage.values.get('local:kiloAgentWorkflows') as Record<string, unknown>[];
+    const workflows = await storedWorkflows(storage);
     expect(workflows[0]).not.toHaveProperty('pathPrefix');
     expect(workflows[0]?.['startUrl']).toBe('https://example.com/start');
   });
@@ -403,7 +407,7 @@ describe(applyApprovalDecision, () => {
     const outcome = await applyApprovalDecision(storage, 'workflow', draft, true);
     expect(outcome.status).toBe('approved');
 
-    const workflows = storage.values.get('local:kiloAgentWorkflows') as Record<string, unknown>[];
+    const workflows = await storedWorkflows(storage);
     expect(workflows[0]).not.toHaveProperty('startUrl');
     expect(workflows[0]?.['pathPrefix']).toBe('/old-prefix');
   });
@@ -554,7 +558,7 @@ describe(applyApprovalDecision, () => {
     const outcome = await applyApprovalDecision(storage, 'workflow', reloaded!, true);
     expect(outcome.status).toBe('approved');
 
-    const workflows = storage.values.get('local:kiloAgentWorkflows') as Record<string, unknown>[];
+    const workflows = await storedWorkflows(storage);
     expect(workflows[0]?.['pathPrefix']).toBeUndefined();
     expect(workflows[0]?.['startUrl']).toBeUndefined();
     // Draft must be cleared after approval.
@@ -918,7 +922,7 @@ describe(requestApproval, () => {
     expect(outcome).toMatchObject({ autoApproved: true, status: 'approved' });
 
     // The stored workflow id matches the approved outcome's savedId.
-    const workflows = storage.values.get('local:kiloAgentWorkflows') as Record<string, unknown>[];
+    const workflows = await storedWorkflows(storage);
     expect(workflows[0]?.['id']).toBe((outcome as { savedId: string }).savedId);
     expect(workflows[0]?.['approvedScriptHash']).toBeDefined();
     expect(storage.values.has('local:kiloPendingWorkflowSave')).toBe(false);
@@ -948,7 +952,7 @@ describe(requestApproval, () => {
     expect(outcome).toStrictEqual({ status: 'aborted' });
 
     // No save happened, no draft, no card, lock released.
-    const workflows = storage.values.get('local:kiloAgentWorkflows') as Record<string, unknown>[];
+    const workflows = await storedWorkflows(storage);
     expect(workflows).toStrictEqual([]);
     expect(storage.values.has('local:kiloPendingWorkflowSave')).toBe(false);
     const atomStore = getDefaultStore();
@@ -1146,7 +1150,7 @@ describe(requestApproval, () => {
     }
 
     // Nothing was saved, no card, and the lock released.
-    const workflows = storage.values.get('local:kiloAgentWorkflows') as Record<string, unknown>[];
+    const workflows = await storedWorkflows(storage);
     expect(workflows).toStrictEqual([]);
     const atomStore = getDefaultStore();
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
@@ -1172,7 +1176,7 @@ describe(requestApproval, () => {
     });
 
     // Nothing was saved, no card, and the lock released.
-    const workflows = storage.values.get('local:kiloAgentWorkflows') as Record<string, unknown>[];
+    const workflows = await storedWorkflows(storage);
     expect(workflows).toStrictEqual([]);
     const atomStore = getDefaultStore();
     expect(atomStore.get(pendingApprovalAtom)).toBeUndefined();
@@ -1197,7 +1201,7 @@ describe(requestApproval, () => {
 
     // The stale draft is gone and only the new workflow was saved.
     expect(storage.values.has('local:kiloPendingWorkflowSave')).toBe(false);
-    const workflows = storage.values.get('local:kiloAgentWorkflows') as Record<string, unknown>[];
+    const workflows = await storedWorkflows(storage);
     expect(workflows).toHaveLength(1);
     expect(workflows[0]?.['name']).toBe('new');
   });
@@ -1221,7 +1225,7 @@ describe(requestApproval, () => {
     expect(entry?.kind).toBe('workflow');
     expect(storage.values.has('local:kiloPendingWorkflowSave')).toBe(true);
     // The workflow was NOT auto-saved.
-    const workflows = storage.values.get('local:kiloAgentWorkflows') as Record<string, unknown>[];
+    const workflows = await storedWorkflows(storage);
     expect(workflows).toStrictEqual([]);
 
     // Card approval returns autoApproved false.
@@ -1304,14 +1308,14 @@ describe(requestApproval, () => {
 
     expect(entry?.kind).toBe('workflow');
     expect(storage.values.has('local:kiloPendingWorkflowSave')).toBe(true);
-    expect(storage.values.get('local:kiloAgentWorkflows')).toStrictEqual([]);
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([]);
     expect(getItem).not.toHaveBeenCalledWith('local:kiloWorkflowSettings');
 
     const outcome = await decidePendingApproval(atomStore, storage, 'workflow', entry.draft, true);
     expect(outcome).toMatchObject({ autoApproved: false, status: 'approved' });
     await expect(approval).resolves.toStrictEqual(outcome);
     expect(storage.values.has('local:kiloPendingWorkflowSave')).toBe(false);
-    const workflows = storage.values.get('local:kiloAgentWorkflows') as Record<string, unknown>[];
+    const workflows = await storedWorkflows(storage);
     expect(workflows).toHaveLength(1);
   });
 
@@ -1929,7 +1933,7 @@ describe('pending approval lifecycle', () => {
     });
     gateSetItemForKey(storage, {
       gate: workflowGate.promise,
-      gatedKey: 'local:kiloAgentWorkflows',
+      gatedKey: 'local:kiloAgentWorkflowsIndexRevision',
       onStart: () => {
         workflowStarted.resolve();
       },

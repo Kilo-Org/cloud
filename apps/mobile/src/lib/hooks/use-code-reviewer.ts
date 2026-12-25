@@ -411,6 +411,15 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
     return reserved;
   };
 
+  const toggleCallbackContext = (reservation: ToggleReservation<ToggleResult> | undefined) => ({
+    client: reservation?.queryClient ?? queryClient,
+    meta: undefined,
+    mutationKey: toggleMutationKey(
+      reservation?.senderKey ?? toggleChainKey,
+      reservation?.epoch ?? epoch
+    ),
+  });
+
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
   const mutation = useMutation({
@@ -483,7 +492,14 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
       const reservation = readReservation(vars);
       const authEpoch = context?.authEpoch ?? reservation?.epoch ?? epoch;
       if (isCurrentAuthEpoch(authEpoch)) {
-        invokeToggleCallOption(reservation?.callOptions, 'onError', error, vars, context);
+        invokeToggleCallOption(
+          reservation?.callOptions,
+          'onError',
+          error,
+          vars,
+          context,
+          toggleCallbackContext(reservation)
+        );
       }
       if (!isReviewerEpochCurrent(authEpoch)) {
         return;
@@ -519,8 +535,16 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
       // A reservation whose mutationFn never ran must release its chain slot.
       reservation?.release();
       if (isCurrentAuthEpoch(authEpoch)) {
+        const callbackContext = toggleCallbackContext(reservation);
         if (error == null) {
-          invokeToggleCallOption(reservation?.callOptions, 'onSuccess', data, vars, context);
+          invokeToggleCallOption(
+            reservation?.callOptions,
+            'onSuccess',
+            data,
+            vars,
+            context,
+            callbackContext
+          );
         }
         invokeToggleCallOption(
           reservation?.callOptions,
@@ -528,7 +552,8 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
           data,
           error ?? null,
           vars,
-          context
+          context,
+          callbackContext
         );
       }
       if (!isReviewerEpochCurrent(authEpoch)) {
@@ -699,11 +724,18 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
             : {}),
           ...gitlabAutoConfigure,
         });
+    // A transient sign-out can begin while the PATCH is in flight without
+    // advancing the auth epoch; the sign-out may still fail and restore this
+    // same session and cache. Only an epoch change makes the response stale.
+    // Throwing on an active sign-out here would route an accepted write
+    // through onError and roll back the optimistic edit.
+    if (!isCurrentAuthEpoch(ctx.epoch)) {
+      throw new AccountChangedError();
+    }
     // Same reasoning as useToggleReviewer: `success` is typed as `boolean`, not
     // a `true` literal, so a domain failure must throw rather than resolve —
     // otherwise onSuccess callers close sheets/navigate away as if the save
     // worked.
-    assertCurrentReviewerEpoch(ctx.epoch);
     if (!result.success) {
       throw new Error(i18n.t('codeReviewer.configSaveFailed'));
     }
@@ -717,7 +749,7 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
       ctx.platform === 'gitlab' && rawSelectedRepositoryIds !== undefined
         ? result.webhookSync
         : null;
-    if (webhookSync !== null) {
+    if (webhookSync !== null && isReviewerEpochCurrent(ctx.epoch)) {
       ctx.queryClient.setQueryData<boolean>(
         ctx.webhookWarningQueryKey,
         webhookSync.errors.length > 0

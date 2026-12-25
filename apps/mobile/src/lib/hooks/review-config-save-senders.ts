@@ -768,23 +768,6 @@ function isReviewConfigSaveWorkActive(sender: ReviewConfigSaveSender): boolean {
 }
 
 /**
- * Reports whether settling this save must wait for a newer queued batch or a
- * toggle sharing the same key. The batch itself is released by its own error
- * or settled callback before this check.
- */
-export function shouldDeferReviewConfigSettle(
-  senderKey: string,
-  vars?: ConfigPatch | ReviewConfigSaveVars
-): boolean {
-  const sender = reviewConfigSaveSenders.get(senderKey);
-  if (sender === undefined) {
-    return false;
-  }
-  releaseSettleVars(sender, vars);
-  return isReviewConfigSaveWorkActive(sender);
-}
-
-/**
  * Claims the single post-write settle for the current burst. Returns false
  * when newer work is still active or another callback already claimed this
  * burst's settle, so overlapping batches refresh the config and audit log once.

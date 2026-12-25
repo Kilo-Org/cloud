@@ -42,10 +42,38 @@ type MutationOptions = {
   scope?: { id: string };
 };
 
+type MutationFunctionContext = {
+  client: unknown;
+  meta: unknown;
+  mutationKey?: readonly unknown[];
+};
+
 type MutationCallOptions = {
-  onSuccess?: (data: unknown, vars?: unknown, context?: unknown) => void;
-  onError?: (error: unknown, vars?: unknown, context?: unknown) => void;
-  onSettled?: (...args: [data: unknown, error: unknown, vars?: unknown, context?: unknown]) => void;
+  onSuccess?: (
+    ...args: [
+      data: unknown,
+      vars?: unknown,
+      context?: unknown,
+      functionContext?: MutationFunctionContext,
+    ]
+  ) => void;
+  onError?: (
+    ...args: [
+      error: unknown,
+      vars?: unknown,
+      context?: unknown,
+      functionContext?: MutationFunctionContext,
+    ]
+  ) => void;
+  onSettled?: (
+    ...args: [
+      data: unknown,
+      error: unknown,
+      vars?: unknown,
+      context?: unknown,
+      functionContext?: MutationFunctionContext,
+    ]
+  ) => void;
 };
 
 type PersonalPatch = {
@@ -87,6 +115,10 @@ const deferredRenderEffects = vi.hoisted(() => ({
   defer: false,
   pending: [] as (() => unknown)[],
 }));
+const externalStoreSubscriptions = vi.hoisted(() => ({
+  notifications: 0,
+  unsubscribers: [] as (() => void)[],
+}));
 
 vi.mock('react', async importOriginal => {
   const actual = await importOriginal<typeof ReactModule>();
@@ -101,8 +133,14 @@ vi.mock('react', async importOriginal => {
       }
       effect();
     }),
-    useSyncExternalStore: vi.fn((_subscribe: () => () => void, getSnapshot: () => unknown) =>
-      getSnapshot()
+    useSyncExternalStore: vi.fn(
+      (subscribe: (onStoreChange: () => void) => () => void, getSnapshot: () => unknown) => {
+        const unsubscribe = subscribe(() => {
+          externalStoreSubscriptions.notifications += 1;
+        });
+        externalStoreSubscriptions.unsubscribers.push(unsubscribe);
+        return getSnapshot();
+      }
     ),
   };
 });
@@ -416,6 +454,7 @@ function getToggleHook(scope: string, platform: 'github' | 'gitlab' | 'bitbucket
 
 beforeEach(() => {
   lastCapturedOptions = null;
+  externalStoreSubscriptions.notifications = 0;
   queryCalls.length = 0;
   personalPatchMutateMock.mockReset();
   orgPatchMutateMock.mockReset();
@@ -441,6 +480,10 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  for (const unsubscribe of externalStoreSubscriptions.unsubscribers.splice(0)) {
+    unsubscribe();
+  }
+  externalStoreSubscriptions.notifications = 0;
   while (openGates.length > 0) {
     openGates.pop()?.();
   }
@@ -2041,11 +2084,70 @@ describe('useSaveReviewConfig coalesced debounce', () => {
     );
     await Promise.all([first, second]);
 
+    const expectedCallbackContext = {
+      client: queryClientMock,
+      meta: undefined,
+      mutationKey: ['toggleReviewer', `${PERSONAL_SCOPE}:github`, currentAuthEpoch()],
+    };
     expect(personalToggleMutateMock).toHaveBeenCalledTimes(2);
-    expect(firstSuccess).toHaveBeenCalledTimes(1);
-    expect(firstSettled).toHaveBeenCalledTimes(1);
-    expect(secondSuccess).toHaveBeenCalledTimes(1);
-    expect(secondSettled).toHaveBeenCalledTimes(1);
+    expect(firstSuccess).toHaveBeenCalledExactlyOnceWith(
+      { success: true },
+      expect.objectContaining({ isEnabled: true }),
+      expect.anything(),
+      expectedCallbackContext
+    );
+    expect(firstSettled).toHaveBeenCalledExactlyOnceWith(
+      { success: true },
+      null,
+      expect.objectContaining({ isEnabled: true }),
+      expect.anything(),
+      expectedCallbackContext
+    );
+    expect(secondSuccess).toHaveBeenCalledExactlyOnceWith(
+      { success: true },
+      expect.objectContaining({ isEnabled: false }),
+      expect.anything(),
+      expectedCallbackContext
+    );
+    expect(secondSettled).toHaveBeenCalledExactlyOnceWith(
+      { success: true },
+      null,
+      expect.objectContaining({ isEnabled: false }),
+      expect.anything(),
+      expectedCallbackContext
+    );
+  });
+
+  it('passes the mutation function context to per-call toggle error callbacks', async () => {
+    installStatefulCache({ isEnabled: false });
+    const failure = new Error('Network request failed');
+    orgToggleMutateMock.mockRejectedValueOnce(failure);
+    const { toggle } = getToggleHook('org-1', 'github');
+    const onError = vi.fn<NonNullable<MutationCallOptions['onError']>>();
+    const onSettled = vi.fn<NonNullable<MutationCallOptions['onSettled']>>();
+
+    await expect(toggle.mutateAsync({ isEnabled: true }, { onError, onSettled })).rejects.toThrow(
+      failure
+    );
+
+    const expectedCallbackContext = {
+      client: queryClientMock,
+      meta: undefined,
+      mutationKey: ['toggleReviewer', 'org-1:github', currentAuthEpoch()],
+    };
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      failure,
+      expect.objectContaining({ isEnabled: true }),
+      expect.anything(),
+      expectedCallbackContext
+    );
+    expect(onSettled).toHaveBeenCalledExactlyOnceWith(
+      undefined,
+      failure,
+      expect.objectContaining({ isEnabled: true }),
+      expect.anything(),
+      expectedCallbackContext
+    );
   });
 
   it('rolls back a coalesced save failure that settles during a transient sign-out', async () => {
@@ -2056,11 +2158,12 @@ describe('useSaveReviewConfig coalesced debounce', () => {
     const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
 
     save.mutate({ reviewStyle: 'strict' });
+    expect(cache()?.reviewStyle).toBe('strict');
     await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
     expect(personalPatchMutateMock).toHaveBeenCalledTimes(1);
 
     setSignOutActive(true);
-    gate.resolve({ success: false, webhookSync: null });
+    gate.reject(new Error('Network request failed'));
     await vi.advanceTimersByTimeAsync(0);
 
     // The failed sign-out restores the session without an epoch bump, so the
@@ -2069,6 +2172,38 @@ describe('useSaveReviewConfig coalesced debounce', () => {
     expect(toastErrorMock).not.toHaveBeenCalled();
     setSignOutActive(false);
     expect(cache()?.reviewStyle).toBe('balanced');
+  });
+
+  it('keeps an accepted coalesced save when a transient sign-out begins in flight', async () => {
+    vi.useFakeTimers();
+    const cache = installStatefulCache({ selectedRepositoryIds: [3] });
+    const gate = makeTestGate<unknown>({ success: true, webhookSync: null });
+    orgPatchMutateMock.mockReturnValueOnce(gate.promise);
+    const { save } = getSaveHook('org-1', 'gitlab');
+
+    save.mutate({ selectedRepositoryIds: [7] });
+    expect(cache()?.selectedRepositoryIds).toEqual([7]);
+    await vi.advanceTimersByTimeAsync(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    expect(orgPatchMutateMock).toHaveBeenCalledTimes(1);
+
+    setSignOutActive(true);
+    gate.resolve({
+      success: true,
+      webhookSync: { errors: ['repo 7 webhook sync failed'] },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The server accepted the edit and the sign-out may still fail and restore
+    // this same session/cache, so the optimistic value stays and the stale
+    // webhook-warning write is skipped.
+    expect(cache()?.selectedRepositoryIds).toEqual([7]);
+    expect(setQueryDataMock).not.toHaveBeenCalledWith(
+      ['codeReviewerGitLabWebhookWarning', 'org-1', 'gitlab'],
+      true
+    );
+    expect(toastErrorMock).not.toHaveBeenCalled();
+    setSignOutActive(false);
+    expect(cache()?.selectedRepositoryIds).toEqual([7]);
   });
 
   it('routes a detached coalesced save failure through the mutation cache error path', async () => {
@@ -2131,8 +2266,11 @@ describe('useSaveReviewConfig coalesced debounce', () => {
     installStatefulCache({ focusAreas: ['security'] });
     const { save } = getSaveHook(PERSONAL_SCOPE, 'github');
     expect(save.isPending).toBe(false);
+    expect(externalStoreSubscriptions.unsubscribers).toHaveLength(1);
 
     save.mutate({ reviewStyle: 'strict' });
+    expect(externalStoreSubscriptions.notifications).toBeGreaterThan(0);
+
     const armed = getSaveHook(PERSONAL_SCOPE, 'github');
     expect(armed.save.isPending).toBe(true);
     expect(armed.save.status).toBe('pending');

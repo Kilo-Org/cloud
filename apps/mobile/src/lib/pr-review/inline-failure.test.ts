@@ -13,7 +13,7 @@ import {
 // The classifier imports the Terms gate from the reply component; its terms
 // branch is the only async dependency this suite drives directly.
 const gate = vi.hoisted(() => ({
-  ensureTermsAcceptedOutcome: vi.fn<() => Promise<{ kind: string }>>(),
+  ensureTermsAcceptedOutcome: vi.fn<(options?: unknown) => Promise<{ kind: string }>>(),
 }));
 
 vi.mock('@/components/pr-review/discussion/reply-input', () => ({
@@ -181,6 +181,7 @@ describe('classifyPrInlineFailure', () => {
       { surface: 'composer', announce: 'toast' }
     );
     expect(outcome).toEqual({ kind: 'abandoned' });
+    expect(gate.ensureTermsAcceptedOutcome).toHaveBeenCalledWith({ forceRefresh: true });
   });
 
   it('reports a stale terms version as a terminal bad-request', async () => {

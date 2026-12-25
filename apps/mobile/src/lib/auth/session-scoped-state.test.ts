@@ -212,6 +212,12 @@ import {
 } from '@/lib/pr-review/diff/side-by-side';
 import { prLinkDraft } from '@/lib/pr-review/pr-link-draft';
 import {
+  captureUgcTermsAcceptanceFence,
+  clearUgcTermsAcceptanceCache,
+  hasAcceptedUgcTermsCached,
+  markUgcTermsAcceptanceCached,
+} from '@/lib/pr-review/ugc-terms-cache';
+import {
   clearAllMergePartialSuccess,
   consumeMergePartialSuccess,
   setMergePartialSuccess,
@@ -442,6 +448,7 @@ beforeEach(async () => {
   clearDiffFileSliceCache();
   clearSideBySideRowCache();
   clearHighlightCacheForTests();
+  clearUgcTermsAcceptanceCache();
   _resetNeedsInputReplyDraftForTests();
   resetSelectedBranchOverrides();
   clearAllMergePartialSuccess();
@@ -558,6 +565,20 @@ describe('clearSessionScopedState', () => {
     expect(getSelectedBranchOverride(repository)).toBeNull();
     expect(prDiffSelectionSlot.get('acme/private#1')).toBeUndefined();
     expect(consumeMergePartialSuccess({ owner: 'acme', repo: 'private', number: 1 })).toBeNull();
+  });
+
+  it('drops cached accepted UGC Terms status at the account boundary', () => {
+    const fence = captureUgcTermsAcceptanceFence();
+    markUgcTermsAcceptanceCached({
+      userId: 'acct-a',
+      termsVersion: 'v1',
+      fence,
+    });
+    expect(hasAcceptedUgcTermsCached('acct-a', 'v1')).toBe(true);
+
+    void clearSessionScopedState();
+
+    expect(hasAcceptedUgcTermsCached('acct-a', 'v1')).toBe(false);
   });
 
   it('clears cached diff file slices', () => {

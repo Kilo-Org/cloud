@@ -129,7 +129,7 @@ export async function classifyPrInlineFailure(
   }
   const classification = classifyPrReviewMutationError(error);
   if (classification.kind === 'terms-required') {
-    const outcome = await ensureTermsAcceptedOutcome();
+    const outcome = await ensureTermsAcceptedOutcome({ forceRefresh: true });
     if (outcome.kind === 'accepted') {
       return { kind: 'abandoned' };
     }

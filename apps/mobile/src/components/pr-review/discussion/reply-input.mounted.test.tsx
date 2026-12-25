@@ -21,6 +21,7 @@ import {
 import { type useReplyToCommentMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 import { providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
 import { clearDraft, clearDraftIfStill } from '@/lib/persist/drafts';
+import { clearUgcTermsAcceptanceCache } from '@/lib/pr-review/ugc-terms-cache';
 
 type ReplyMutation = ReturnType<typeof useReplyToCommentMutation>;
 
@@ -109,6 +110,7 @@ beforeEach(() => {
   connectivity.value = 'online';
   gate.status.mockReset();
   gate.status.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+  clearUgcTermsAcceptanceCache();
   termsStatus.accept.mockReset();
   vi.mocked(clearDraft).mockReset();
   vi.mocked(clearDraftIfStill).mockReset();

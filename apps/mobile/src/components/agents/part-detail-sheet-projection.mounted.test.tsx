@@ -156,7 +156,7 @@ describe('PartDetailSheet shared result-row projection', () => {
     ['glob', 'Found 2 files\nsrc/a.ts\nsrc/b.ts'],
     ['grep', 'Found 1 match\nsrc/a.ts:\n  Line 1: needle'],
     ['list', 'src/a.ts\nsrc/b.ts'],
-  ])(
+  ] as const)(
     'builds one shared model for a completed %s part and reuses it on re-render',
     async (tool, output) => {
       const renderer = await mountSheet(makeResultPart(tool, output));

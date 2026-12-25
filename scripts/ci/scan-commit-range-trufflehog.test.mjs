@@ -286,7 +286,7 @@ function makeShallowDiamondClone(t, { merged }) {
   }
   run('checkout', '-q', '-b', 'side', start);
   commitFile(origin, 'src/side.ts', 'export const side = 1;\n', 'side');
-  run('checkout', '-q', 'master');
+  run('checkout', '-q', '-');
   run('merge', '-q', '--no-ff', '-m', 'merge side', 'side');
   const base = run('rev-parse', 'HEAD');
 

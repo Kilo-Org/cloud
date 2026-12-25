@@ -5,6 +5,7 @@
 
 import {
   handlerOf,
+  kiloPassSection,
   mount,
   onlyButton,
   queries,
@@ -57,6 +58,35 @@ describe('OrganizationBillingScreen failure states', () => {
     expect(queries.autoTopUp.refetch).toHaveBeenCalledTimes(1);
     expect(queries.subscription.refetch).not.toHaveBeenCalled();
     expect(queries.seats.refetch).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('hides the Kilo Pass section when the summary is refused', async () => {
+    queries.kiloPass.isError = true;
+    queries.kiloPass.error = { data: { code: 'FORBIDDEN' } };
+    const { renderer, unmount } = await mount();
+
+    expect(kiloPassSection(renderer)).toBeUndefined();
+    expect(renderer.root.findAllByType('Button')).toHaveLength(0);
+    unmount();
+  });
+
+  it('offers Retry when the Kilo Pass summary fails transiently', async () => {
+    queries.kiloPass.isError = true;
+    queries.kiloPass.error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
+    const { renderer, unmount } = await mount();
+
+    expect(kiloPassSection(renderer)).toBeDefined();
+    expect(renderer.root.findAllByType('Button')).toHaveLength(1);
+
+    await act(() => {
+      handlerOf(onlyButton(renderer), 'onPress')?.();
+    });
+
+    expect(queries.kiloPass.refetch).toHaveBeenCalledTimes(1);
+    expect(queries.subscription.refetch).not.toHaveBeenCalled();
+    expect(queries.seats.refetch).not.toHaveBeenCalled();
+    expect(queries.autoTopUp.refetch).not.toHaveBeenCalled();
     unmount();
   });
 });

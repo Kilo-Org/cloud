@@ -3,7 +3,7 @@ import { vi } from 'vitest';
 import { type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
-import '@/i18n';
+import { i18n } from '@/i18n';
 import { OrganizationBillingScreen } from './billing-screen';
 
 const queries = vi.hoisted(() => ({
@@ -32,6 +32,7 @@ const queries = vi.hoisted(() => ({
     isPending: false,
     isError: false,
     isFetching: false,
+    error: undefined as unknown,
     data: undefined as unknown,
     refetch: vi.fn(),
   },
@@ -48,12 +49,17 @@ const boundary = vi.hoisted(() => ({
   /** The trial readout `organizations.list` carries; null for a subscribed org. */
   trialStatus: null as string | null,
   trialEndsAt: null as string | null,
+  role: 'owner',
+  parentOrganizationId: null as string | null | undefined,
 }));
 
 /** The id each billing read was keyed on. */
 const reads = vi.hoisted(() => ({
   subscription: undefined as string | undefined,
   seats: undefined as string | undefined,
+  parentLinkCalls: 0,
+  withMembersCalls: 0,
+  kiloPass: { organizationId: undefined as string | undefined, enabled: false },
 }));
 
 /** Whether the storefront rule lets this surface link to the web page. */
@@ -64,13 +70,12 @@ const platform = vi.hoisted(() => ({ linkAllowed: true }));
 export { boundary, platform, queries, reads };
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  isMoneyRole: () => true,
+  isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
   useOrgBoundary: (organizationIdOverride?: string) => {
     boundary.override = organizationIdOverride;
     const organizationId = organizationIdOverride ?? 'org-1';
     return {
       organizationId,
-      role: 'owner',
       org: {
         id: organizationId,
         name: 'Acme',
@@ -80,13 +85,25 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
         isTrialExpiredForEnforcement: boundary.isTrialExpiredForEnforcement,
         trialStatus: boundary.trialStatus,
         trialEndsAt: boundary.trialEndsAt,
-        parentOrganizationId: null,
+        parentOrganizationId: boundary.parentOrganizationId,
       },
+      role: boundary.role,
       isResolving: boundary.isResolving,
     };
   },
-  useOrgParentLink: () => ({ parentLink: null }),
-  useOrgKiloPassSummary: () => queries.kiloPass,
+  useOrgParentLink: () => {
+    reads.parentLinkCalls += 1;
+    return { parentLink: boundary.parentOrganizationId ?? null };
+  },
+  useOrgWithMembers: () => {
+    reads.withMembersCalls += 1;
+    return { data: undefined, isError: false };
+  },
+  useOrgKiloPassSummary: (organizationId: string | null, enabled: boolean) => {
+    reads.kiloPass.organizationId = organizationId ?? undefined;
+    reads.kiloPass.enabled = enabled;
+    return queries.kiloPass;
+  },
 }));
 
 vi.mock('@/lib/hooks/use-org-billing-queries', () => ({
@@ -145,7 +162,39 @@ vi.mock('@/components/organization/plan-refusal', async () => {
 });
 
 vi.mock('@/components/organization/org-kilo-pass-row-state', () => ({
-  getOrgKiloPassRowState: () => null,
+  getOrgKiloPassRowState: (params: { data?: unknown; isError: boolean }) => {
+    if (params.data != null) {
+      return {
+        subtitle: 'subscribed',
+        tone: 'default',
+        action: 'none',
+        actionLabel: null,
+        accessibilityHint: null,
+        attention: false,
+        loading: false,
+      };
+    }
+    if (params.isError) {
+      return {
+        subtitle: 'Could not load',
+        tone: 'warn',
+        action: 'retry',
+        actionLabel: 'Retry',
+        accessibilityHint: null,
+        attention: true,
+        loading: false,
+      };
+    }
+    return {
+      subtitle: 'Loading',
+      tone: 'default',
+      action: 'none',
+      actionLabel: null,
+      accessibilityHint: null,
+      attention: false,
+      loading: true,
+    };
+  },
 }));
 
 vi.mock('@/components/screen-header', async () => {
@@ -155,7 +204,21 @@ vi.mock('@/components/screen-header', async () => {
 
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
 
-vi.mock('@/components/ui/kv-row', () => ({ KvRow: 'KvRow' }));
+vi.mock('@/components/ui/kv-row', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    KvRow: (props: Record<string, unknown> & { trailing?: unknown }) =>
+      h('KvRow', props, props.trailing as never),
+  };
+});
+
+vi.mock('@/components/ui/section', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Section: (props: Record<string, unknown> & { children?: unknown }) =>
+      h('Section', props, props.children as never),
+  };
+});
 
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 
@@ -197,6 +260,12 @@ export function texts(renderer: ReactTestRenderer): unknown[] {
 
 export function onlyButton(renderer: ReactTestRenderer): ReactTestInstance {
   return renderer.root.findByType('Button');
+}
+
+/** The Kilo Pass section, absent when the org is a child or the read was refused. */
+export function kiloPassSection(renderer: ReactTestRenderer): ReactTestInstance | undefined {
+  const label = i18n.t('kiloPass.title');
+  return renderer.root.findAllByType('Section' as never).find(node => node.props.label === label);
 }
 
 export function subscriptionReadout() {
@@ -256,6 +325,7 @@ export function resetBillingQueries() {
     query.data = undefined;
     query.refetch.mockClear();
   }
+  queries.kiloPass.error = undefined;
   boundary.requireSeats = true;
   boundary.seatCount = { used: 3, total: 3 };
   boundary.override = undefined;
@@ -265,6 +335,11 @@ export function resetBillingQueries() {
   boundary.trialEndsAt = null;
   reads.subscription = undefined;
   reads.seats = undefined;
+  reads.parentLinkCalls = 0;
+  reads.withMembersCalls = 0;
+  reads.kiloPass = { organizationId: undefined, enabled: false };
+  boundary.role = 'owner';
+  boundary.parentOrganizationId = null;
   platform.linkAllowed = true;
   queries.seats.data = { usedSeats: 3, totalSeats: 3 };
   queries.autoTopUp.data = { enabled: true, amountCents: 5000, thresholdCents: 1000 };

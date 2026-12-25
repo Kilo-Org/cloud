@@ -34,7 +34,6 @@ import {
   isMoneyRole,
   useOrgBoundary,
   useOrgKiloPassSummary,
-  useOrgParentLink,
 } from '@/lib/hooks/use-organization-queries';
 import {
   useOrgAutoTopUpConfig,
@@ -42,6 +41,7 @@ import {
   useOrgSeatSubscription,
 } from '@/lib/hooks/use-org-billing-queries';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
+import { isPermissionDeniedError } from '@/lib/trpc-error';
 
 /** A block whose read failed, with the retry that asks it again. */
 function BillingCardError({
@@ -88,10 +88,10 @@ export function OrganizationBillingScreen({
   const subscription = useOrgSeatSubscription(organizationId, hasBillingRole);
   const seats = useOrgSeats(organizationId);
   const autoTopUp = useOrgAutoTopUpConfig(organizationId, hasBillingRole);
-  const { parentLink } = useOrgParentLink(organizationId, org?.parentOrganizationId);
+  const parentOrganizationId = org?.parentOrganizationId;
   const kiloPassSummary = useOrgKiloPassSummary(
     organizationId,
-    hasBillingRole && parentLink === null
+    hasBillingRole && parentOrganizationId === null
   );
   // The storefront rule that decides whether the lapsed-plan banner may link to
   // the web billing page. Read with the other hooks, before the boundary's
@@ -156,9 +156,13 @@ export function OrganizationBillingScreen({
   const autoTopUpReadout = autoTopUp.data ? getAutoTopUpReadout(autoTopUp.data) : null;
 
   // A child organization has no Kilo Pass of its own; an unknown parent link
-  // keeps the row, which renders its loading state.
+  // keeps the row, which renders its loading state. A permission refusal means
+  // the cached list entry is stale (the organization moved under a parent), so
+  // the section hides while the list refreshes instead of offering a dead Retry.
+  const kiloPassPermissionDenied =
+    kiloPassSummary.isError && isPermissionDeniedError(kiloPassSummary.error);
   const kiloPassRowState =
-    parentLink != null
+    parentOrganizationId != null || kiloPassPermissionDenied
       ? null
       : getOrgKiloPassRowState({
           data: kiloPassSummary.data,

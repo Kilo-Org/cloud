@@ -2,6 +2,7 @@ import {
   AUTO_TOP_UP_URL,
   bannerAction,
   boundary,
+  kiloPassSection,
   manageOnWebLink,
   mount,
   platform,
@@ -162,6 +163,53 @@ describe('OrganizationBillingScreen organization override', () => {
 
     const placeholder = renderer.root.findByType('OrganizationBoundary' as never);
     expect(placeholder.props.organizationIdOverride).toBe('org-2');
+    unmount();
+  });
+});
+
+describe('OrganizationBillingScreen Kilo Pass gating', () => {
+  it('enables the summary immediately on a top-level org without a roster read', async () => {
+    const { renderer, unmount } = await mount();
+
+    expect(reads.kiloPass).toEqual({ organizationId: 'org-1', enabled: true });
+    expect(reads.parentLinkCalls).toBe(0);
+    expect(reads.withMembersCalls).toBe(0);
+    expect(kiloPassSection(renderer)).toBeDefined();
+    unmount();
+  });
+
+  it('keeps the summary disabled and the section omitted for a child org', async () => {
+    boundary.parentOrganizationId = 'org-parent';
+    const { renderer, unmount } = await mount();
+
+    expect(reads.kiloPass.enabled).toBe(false);
+    expect(reads.parentLinkCalls).toBe(0);
+    expect(reads.withMembersCalls).toBe(0);
+    expect(kiloPassSection(renderer)).toBeUndefined();
+    unmount();
+  });
+
+  it('shows the loading skeleton while the parent link is unknown', async () => {
+    boundary.parentOrganizationId = undefined;
+    const { renderer, unmount } = await mount();
+
+    expect(reads.kiloPass.enabled).toBe(false);
+    const section = kiloPassSection(renderer);
+    expect(section).toBeDefined();
+    expect(section?.findAllByType('Skeleton' as never).length).toBeGreaterThan(0);
+    expect(renderer.root.findAllByType('Button')).toHaveLength(0);
+    unmount();
+  });
+
+  it('renders PermissionDenied for an unauthorized role without roster reads', async () => {
+    boundary.role = 'member';
+    const { renderer, unmount } = await mount();
+
+    expect(reads.kiloPass.enabled).toBe(false);
+    expect(reads.parentLinkCalls).toBe(0);
+    expect(reads.withMembersCalls).toBe(0);
+    expect(renderer.root.findAllByType('PermissionDenied' as never)).toHaveLength(1);
+    expect(kiloPassSection(renderer)).toBeUndefined();
     unmount();
   });
 });

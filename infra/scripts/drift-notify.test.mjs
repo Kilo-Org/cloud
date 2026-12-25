@@ -311,6 +311,7 @@ function cleanEnv(extra) {
     'GITHUB_RUN_ATTEMPT',
     'GITHUB_TOKEN',
     'GH_TOKEN',
+    'GITHUB_SERVER_URL',
     'DRIFT_NOTIFY_TEST',
     'DRIFT_NOTIFY_NOW',
     'DRIFT_NOTIFY_LABEL',
@@ -368,6 +369,7 @@ function runNotify({ base, fixture, now = '2026-12-22T06:00:00Z', env = {}, args
           ACTIONS_ID_TOKEN_REQUEST_URL: `${base}/oidc?existing=1`,
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
           GITHUB_API_URL: base,
+          GITHUB_SERVER_URL: 'https://github.com',
           GITHUB_REPOSITORY: 'example/repo',
           GITHUB_RUN_ID: '999',
           GITHUB_TOKEN: 'gh-token',
@@ -814,10 +816,140 @@ test('removing a drifting root posts a neutral clean message without resolved', 
         assert.equal(state.slackPosts.length, 1);
         const text = slackText(state);
         assert.ok(text.startsWith(`bot: ${LABEL} infra drift: state=clean`), text);
-        assert.match(text, new RegExp(`^root: ${OTHER_ROOT}$`, 'm'));
+        assert.match(text, new RegExp(`^root: ${OTHER_ROOT} state=clean$`, 'm'));
         assert.equal(text.includes(`root: ${ROOT}`), false);
         assert.equal(text.includes('resolved'), false);
         assert.equal(result.output, `post=true\nfingerprint=${cleanFingerprint()}\n`);
+      }
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('an unchanged unchecked root posts on every scheduled run', async () => {
+  const failures = [
+    {
+      address: 'google_kms_crypto_key.state',
+      error: 'http_403 permission=cloudkms.cryptoKeyVersions.useToDecrypt',
+    },
+  ];
+  const fingerprint = uncheckedFingerprint({ stage: 'plan', failures });
+  const fixture = makeFixture(uncheckedReport({ stage: 'plan', failures }));
+  try {
+    await withServer(
+      {
+        runs: [scheduleRun(100, { created_at: '2026-12-21T06:00:00Z' })],
+        artifacts: { 100: [artifact(`infra-drift-reported-${fingerprint}`)] },
+      },
+      async ({ base, state }) => {
+        const first = await runNotify({ base, fixture });
+        assert.equal(first.code, 0, first.stderr);
+        const second = await runNotify({ base, fixture });
+        assert.equal(second.code, 0, second.stderr);
+        assert.equal(state.slackPosts.length, 2);
+        assert.match(slackText(state, 0), /state=unchecked/);
+        assert.match(slackText(state, 0), /stage: plan/);
+        assert.match(slackText(state), /state=unchecked/);
+        assert.equal(readFileSync(fixture.marker, 'utf8'), `${fingerprint}\n`);
+      }
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('unchecked and unchanged drifting roots share one message', async () => {
+  const failures = [
+    {
+      address: 'google_kms_crypto_key.state',
+      error: 'http_403 permission=cloudkms.cryptoKeyVersions.useToDecrypt',
+    },
+  ];
+  const changes = [{ address: 'google_storage_bucket.state', actions: ['create'] }];
+  const previous = reportFingerprints([
+    reportFingerprint({ root: ROOT, state: 'unchecked', stage: 'plan', failures }),
+    reportFingerprint({
+      root: OTHER_ROOT,
+      state: 'drift',
+      changes: [{ address: 'google_storage_bucket.state', actions: ['create'] }],
+    }),
+  ]);
+  const fixture = makeFixture(undefined, {
+    'a.txt': uncheckedReport({ root: ROOT, stage: 'plan', failures }),
+    'b.txt': driftReport(changes, OTHER_ROOT),
+  });
+  try {
+    await withServer(
+      {
+        runs: [scheduleRun(100)],
+        artifacts: { 100: [artifact(`infra-drift-reported-${previous}`)] },
+      },
+      async ({ base, state }) => {
+        const result = await runNotify({
+          base,
+          fixture,
+          args: multiArgs(fixture, [
+            { root: ROOT, file: 'a.txt' },
+            { root: OTHER_ROOT, file: 'b.txt' },
+          ]),
+        });
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(state.slackPosts.length, 1);
+        const text = slackText(state);
+        assert.match(text, /root: root\/a state=unchecked/);
+        assert.match(text, /root: root\/b state=drift/);
+        assert.match(text, /stage: plan/);
+        assert.match(text, /google_storage_bucket\.state: create/);
+        assert.match(result.stdout, /"reason":"unchecked"/);
+      }
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('a long message keeps states and run link first and ends with a count', async () => {
+  const roots = Array.from({ length: 5 }, (_, index) => `root/${String.fromCharCode(97 + index)}`);
+  const files = {};
+  for (const [index, root] of roots.entries()) {
+    const changes = Array.from({ length: 25 }, (_, item) => ({
+      address: `cloudflare_queue.all["${'a'.repeat(400)}-${index}-${item}"]`,
+      actions: ['update'],
+    }));
+    assert.ok(changes.every(change => change.address.length <= 512));
+    files[`root-${index}.txt`] = driftReport(changes, root);
+  }
+  const fixture = makeFixture(undefined, files);
+  try {
+    await withServer(
+      {
+        runs: [scheduleRun(100)],
+        artifacts: { 100: [artifact(`infra-drift-reported-${cleanFingerprint()}`)] },
+      },
+      async ({ base, state }) => {
+        const result = await runNotify({
+          base,
+          fixture,
+          args: multiArgs(
+            fixture,
+            roots.map((root, index) => ({ root, file: `root-${index}.txt` }))
+          ),
+        });
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(state.slackPosts.length, 1);
+        const text = state.slackPosts[0].text;
+        assert.ok(text.length <= 40_000, `message length ${text.length}`);
+        const lines = text.split('\n');
+        assert.match(lines[0], /^bot: repo infra drift: state=drift$/);
+        assert.equal(lines[1], 'run: https://github.com/example/repo/actions/runs/999');
+        for (const root of roots) assert.ok(text.includes(`root: ${root} state=drift`));
+        const firstChange = text.indexOf('cloudflare＿queue.all[');
+        assert.notEqual(firstChange, -1);
+        for (const root of roots) {
+          assert.ok(text.indexOf(`root: ${root} state=drift`) < firstChange, root);
+        }
+        assert.match(text, /\.\.\. and \d+ more$/);
       }
     );
   } finally {

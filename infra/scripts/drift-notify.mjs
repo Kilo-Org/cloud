@@ -345,50 +345,72 @@ function overallState(reports) {
   return 'clean';
 }
 
-function appendDetails(lines, report) {
+const MAX_SLACK_TEXT = 40_000;
+const MORE_RESERVE = 40;
+
+function detailOps(report, multi) {
+  const ops = [];
+  if (multi) ops.push({ text: `${report.root}:`, item: false });
   if (report.state === 'drift') {
     const changes = sortedChanges(report);
     for (const change of changes.slice(0, MAX_LISTED)) {
-      lines.push(`${change.address}: ${change.actions.join(',')}`);
+      ops.push({ text: `${change.address}: ${change.actions.join(',')}`, item: true });
     }
-    if (changes.length > MAX_LISTED) lines.push(`... and ${changes.length - MAX_LISTED} more`);
-  } else if (report.state === 'unchecked') {
-    lines.push(`stage: ${report.stage}`);
-    const named = report.failures.filter(failure => failure.address);
-    for (const failure of named.slice(0, MAX_LISTED)) {
-      lines.push(`${failure.address}: ${failure.error}`);
-    }
-    if (named.length > MAX_LISTED) lines.push(`... and ${named.length - MAX_LISTED} more`);
-    const unnamed = [
-      ...new Set(report.failures.filter(failure => !failure.address).map(failure => failure.error)),
-    ];
-    for (const error of unnamed.slice(0, MAX_LISTED)) lines.push(`error: ${error}`);
-    if (unnamed.length > MAX_LISTED) lines.push(`... and ${unnamed.length - MAX_LISTED} more`);
+    return { ops, items: changes.length };
   }
+  ops.push({ text: `stage: ${report.stage}`, item: false });
+  const named = report.failures.filter(failure => failure.address);
+  for (const failure of named.slice(0, MAX_LISTED)) {
+    ops.push({ text: `${failure.address}: ${failure.error}`, item: true });
+  }
+  const unnamed = [
+    ...new Set(report.failures.filter(failure => !failure.address).map(failure => failure.error)),
+  ];
+  for (const error of unnamed.slice(0, MAX_LISTED)) {
+    ops.push({ text: `error: ${error}`, item: true });
+  }
+  return { ops, items: named.length + unnamed.length };
 }
 
 function buildMessage(
   reports,
-  { label, monday = false, changed = true, previousUnreadable = false } = {}
+  { label, run = null, monday = false, changed = true, previousUnreadable = false } = {}
 ) {
   const sorted = sortedReports(reports);
   const state = overallState(sorted);
   const suffix = monday && !changed ? ' (weekly reminder)' : '';
   const lines = [`bot: ${label} infra drift: state=${state}${suffix}`];
+  if (run) lines.push(`run: ${run}`);
+  for (const report of sorted) lines.push(`root: ${report.root} state=${report.state}`);
   if (previousUnreadable) lines.push('note: previous fingerprint unreadable; posting anyway');
-  if (sorted.length === 1) {
-    const report = sorted[0];
-    lines.push(`root: ${report.root}`);
-    appendDetails(lines, report);
-  } else {
-    for (const report of sorted) {
-      lines.push(`root: ${report.root} state=${report.state}`);
-      if (report.state !== 'clean') {
-        lines.push(`${report.root}:`);
-        appendDetails(lines, report);
-      }
-    }
+
+  const multi = sorted.length > 1;
+  const ops = [];
+  let totalItems = 0;
+  for (const report of sorted) {
+    if (report.state === 'clean') continue;
+    const detail = detailOps(report, multi);
+    ops.push(...detail.ops);
+    totalItems += detail.items;
   }
+
+  const visibleLength = text => slackEscape(text).length;
+  let length = lines.reduce((sum, line, index) => sum + (index ? 1 : 0) + visibleLength(line), 0);
+  let addedItems = 0;
+  let stopped = false;
+  for (const op of ops) {
+    if (stopped) break;
+    const next = length + 1 + visibleLength(op.text);
+    if (next + MORE_RESERVE > MAX_SLACK_TEXT) {
+      stopped = true;
+      break;
+    }
+    lines.push(op.text);
+    length = next;
+    if (op.item) addedItems += 1;
+  }
+  const omitted = totalItems - addedItems;
+  if (omitted > 0) lines.push(`... and ${omitted} more`);
   return lines.join('\n');
 }
 
@@ -762,6 +784,16 @@ function currentTime() {
   return now;
 }
 
+function runLink() {
+  const server = (process.env.GITHUB_SERVER_URL || 'https://github.com').replace(/\/+$/, '');
+  const repository = process.env.GITHUB_REPOSITORY || '';
+  const runId = process.env.GITHUB_RUN_ID || '';
+  if (!/^https:\/\/[A-Za-z0-9.-]+(?::\d+)?$/.test(server)) return null;
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) return null;
+  if (!/^[1-9]\d*$/.test(runId)) return null;
+  return `${server}/${repository}/actions/runs/${runId}`;
+}
+
 async function run() {
   const options = parseArgs(process.argv.slice(2));
   const test = testMode();
@@ -783,8 +815,9 @@ async function run() {
     previousResult.createdAt === null
       ? null
       : new Date(previousResult.createdAt).toISOString().slice(0, 10);
-  const reminder = now.getUTCDay() === 1 && previousDay !== today;
-  if (!changed && !reminder) {
+  const unchecked = reports.some(report => report.state === 'unchecked');
+  const reminder = !unchecked && now.getUTCDay() === 1 && previousDay !== today;
+  if (!unchecked && !changed && !reminder) {
     writeOutputs({ post: 'false' });
     process.stdout.write(
       `${JSON.stringify({
@@ -800,6 +833,7 @@ async function run() {
   const webhook = await fetchWebhook(options, test);
   const message = buildMessage(reports, {
     label: options.label,
+    run: runLink(),
     monday: reminder,
     changed,
     previousUnreadable: previousResult.unreadable,
@@ -811,7 +845,7 @@ async function run() {
   process.stdout.write(
     `${JSON.stringify({
       posted: true,
-      reason: changed ? 'changed' : 'monday',
+      reason: changed ? 'changed' : reminder ? 'monday' : 'unchecked',
       fingerprint,
       state,
       previousUnreadable: previousResult.unreadable,

@@ -27,6 +27,7 @@ import {
   forgetState,
   moveState,
   NOTHING,
+  notifyChatsChanged,
   type Question,
   resolveSessionId,
   snapshotOf,
@@ -487,6 +488,7 @@ export async function startChat(
       status: 'idle',
       record,
     });
+    notifyChatsChanged();
     return handle.id;
   } catch (error) {
     await abandonStart(runtime, handle.id, scope);

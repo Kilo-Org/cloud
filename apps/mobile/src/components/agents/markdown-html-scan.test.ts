@@ -24,10 +24,13 @@ const TAIL = '<b>tail</b>';
 
 describe('convertHtmlToMarkdown generated fixtures', () => {
   // This case also bounds deterministic work rather than wall clock; it is
-  // omitted from the four-case measurements below.
+  // omitted from the four-case measurements below. Both fixtures stay below
+  // `MAX_CODE_SPANS` (4096) so the whole input is scanned rather than capped.
   it('converts the large fixture in work linear in the input', () => {
-    const small = `${HEAD}${'`a`b'.repeat(8_000)}${TAIL}`;
-    const value = `${HEAD}${'`a`b'.repeat(32_000)}${TAIL}`;
+    const spans = 4_000;
+    const small = `${HEAD}${'`a`b'.repeat(spans / 4)}${TAIL}`;
+    const value = `${HEAD}${'`a`b'.repeat(spans)}${TAIL}`;
+    expect(scanMarkdownCode(value).some(range => range.unclosed)).toBe(false);
     convertHtmlToMarkdown(`${HEAD}\`a\`b${TAIL}`);
     const smallWork = countMarkdownWork(() => void convertHtmlToMarkdown(small));
     let converted = '';
@@ -36,7 +39,7 @@ describe('convertHtmlToMarkdown generated fixtures', () => {
     });
     expect(largeWork.copiedUnits).toBeLessThan(smallWork.copiedUnits * 6 + value.length * 4);
     expect(largeWork.readUnits).toBeLessThan(smallWork.readUnits * 6 + value.length * 4);
-    expect(converted).toBe(`**head** x< ${'`a`b'.repeat(32_000)}${TAIL}`);
+    expect(converted).toBe(`**head** x< ${'`a`b'.repeat(spans)}**tail**`);
   });
 
   it('converts the short fixture exactly', () => {

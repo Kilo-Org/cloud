@@ -46,6 +46,7 @@ function loose(options: unknown) {
   return options as {
     input: Record<string, unknown>;
     enabled: boolean;
+    retry?: boolean;
     maxPages: number;
     getNextPageParam: (page: { nextCursor: string | null }) => string | undefined;
   };
@@ -354,6 +355,23 @@ describe('shouldStartInboxFirstPage', () => {
     expect(shouldStartInboxFirstPage(true, { error: new Error('status failed') })).toBe(false);
     expect(shouldStartInboxFirstPage(false, { data: { connected: true } })).toBe(false);
   });
+
+  it('trusts a cached status answer over a failed background refetch', () => {
+    expect(
+      shouldStartInboxFirstPage(true, {
+        data: { connected: true },
+        isError: true,
+        error: new Error('status refetch failed'),
+      })
+    ).toBe(true);
+    expect(
+      shouldStartInboxFirstPage(true, {
+        data: { connected: false },
+        isError: true,
+        error: new Error('status refetch failed'),
+      })
+    ).toBe(false);
+  });
 });
 
 describe('per-provider pagination inputs', () => {
@@ -397,6 +415,30 @@ describe('per-provider pagination inputs', () => {
       { platform: 'gitlab' },
       { platform: 'bitbucket', organizationId: 'org-1' },
     ]);
+  });
+
+  it('marks only speculative provider reads non-retryable', () => {
+    const { trpc } = makeTrpc();
+    const gitlab = loose(
+      buildGitLabInboxQueryOptions(trpc, {
+        enabled: true,
+        organizationId: null,
+        retry: false,
+      })
+    );
+    const bitbucket = loose(
+      buildBitbucketInboxQueryOptions(trpc, {
+        enabled: true,
+        organizationId: 'org-1',
+        retry: false,
+      })
+    );
+    const settled = loose(
+      buildGitLabInboxQueryOptions(trpc, { enabled: true, organizationId: null, retry: true })
+    );
+    expect(gitlab.retry).toBe(false);
+    expect(bitbucket.retry).toBe(false);
+    expect(settled.retry).toBeUndefined();
   });
 });
 

@@ -204,20 +204,28 @@ type InboxConnectionStatus = {
 
 /**
  * Whether a provider's inbox query should be started now. A provider known to
- * be disconnected (including revoked) or whose status query failed is skipped;
- * a pending status does not block the first page, so it loads in parallel.
+ * be disconnected (including revoked) or whose status read failed before it
+ * answered is skipped; a pending status does not block the first page, so it
+ * loads in parallel.
  */
 export function shouldStartInboxFirstPage(
   enabled: boolean,
   status: InboxConnectionStatus
 ): boolean {
-  return (
-    enabled && status.data?.connected !== false && status.isError !== true && status.error == null
-  );
+  return enabled && status.data?.connected !== false && !statusReadFailed(status);
 }
 
 function statusHasError(status: InboxConnectionStatus): boolean {
   return Boolean(status.isError) || status.error != null;
+}
+
+/**
+ * A status read failed only when it failed before answering. A background
+ * refetch error over cached data still leaves the cached connection answer in
+ * charge, matching `providerReadFailed` on the review list.
+ */
+function statusReadFailed(status: InboxConnectionStatus): boolean {
+  return status.data === undefined && statusHasError(status);
 }
 
 function statusErrorOrFallback(status: InboxConnectionStatus, fallback: string): Error {
@@ -273,18 +281,37 @@ function runInboxRetry(source: ProviderInboxSource, query: RetryableQuery): void
   }
 }
 
+/**
+ * A speculative first page runs with `retry: false` while its connection
+ * status is pending. Retrying the inbox must restart it when it failed or
+ * never settled, because the query stays enabled once the status resolves and
+ * would otherwise keep reporting its old error until a second retry.
+ */
+type SpeculativeFirstPageQuery = {
+  readonly data: unknown;
+  readonly isFetching: boolean;
+  refetch: () => void;
+};
+
+function restartSpeculativeFirstPage(query: SpeculativeFirstPageQuery): void {
+  if (query.data === undefined && !query.isFetching) {
+    query.refetch();
+  }
+}
+
 type Trpc = ReturnType<typeof useTRPC>;
 
 /** GitLab's inbox input: the personal scope sends no organization. */
 export function buildGitLabInboxQueryOptions(
   trpc: Trpc,
-  args: { enabled: boolean; organizationId: string | null }
+  args: { enabled: boolean; organizationId: string | null; retry?: boolean }
 ) {
   return trpc.providerReview.listInbox.infiniteQueryOptions(
     { platform: 'gitlab', ...(args.organizationId ? { organizationId: args.organizationId } : {}) },
     {
       enabled: args.enabled,
       staleTime: 30_000,
+      ...(args.retry === false ? { retry: false } : {}),
       getNextPageParam: nextProviderCursor,
       maxPages: INBOX_MAX_PAGES,
     }
@@ -294,13 +321,14 @@ export function buildGitLabInboxQueryOptions(
 /** Bitbucket Cloud is organization-only, so no organization means no query. */
 export function buildBitbucketInboxQueryOptions(
   trpc: Trpc,
-  args: { enabled: boolean; organizationId: string | null }
+  args: { enabled: boolean; organizationId: string | null; retry?: boolean }
 ) {
   return trpc.providerReview.listInbox.infiniteQueryOptions(
     { platform: 'bitbucket', organizationId: args.organizationId ?? '' },
     {
       enabled: args.enabled && args.organizationId !== null,
       staleTime: 30_000,
+      ...(args.retry === false ? { retry: false } : {}),
       getNextPageParam: nextProviderCursor,
       maxPages: INBOX_MAX_PAGES,
     }
@@ -308,8 +336,9 @@ export function buildBitbucketInboxQueryOptions(
 }
 
 /**
- * The merged inbox. Each source is gated on its connection status so an
- * unconnected provider is never called.
+ * The merged inbox. Each source is gated on its connection status: a known
+ * disconnected provider is never called, while a pending status starts the
+ * first page speculatively so cold opens load providers in parallel.
  */
 export function useProviderInbox(enabled: boolean) {
   const trpc = useTRPC();
@@ -325,15 +354,10 @@ export function useProviderInbox(enabled: boolean) {
   });
 
   const bitbucketAvailable = organizationId !== null;
-  const githubStatusError =
-    enabled && githubAuthorization.data?.connected !== false && statusHasError(githubAuthorization);
-  const gitlabStatusError =
-    enabled && gitlabStatus.data?.connected !== false && statusHasError(gitlabStatus);
+  const githubStatusError = enabled && statusReadFailed(githubAuthorization);
+  const gitlabStatusError = enabled && statusReadFailed(gitlabStatus);
   const bitbucketStatusError =
-    enabled &&
-    bitbucketAvailable &&
-    bitbucketReadiness.data?.connected !== false &&
-    statusHasError(bitbucketReadiness);
+    enabled && bitbucketAvailable && statusReadFailed(bitbucketReadiness);
   const githubConnected =
     enabled && !githubStatusError && githubAuthorization.data?.connected === true;
   const gitlabConnected = enabled && !gitlabStatusError && gitlabStatus.data?.connected === true;
@@ -343,17 +367,38 @@ export function useProviderInbox(enabled: boolean) {
     !bitbucketStatusError &&
     bitbucketReadiness.data?.connected === true;
 
+  const githubPending =
+    enabled && !githubConnected && !githubStatusError && isStatusPending(githubAuthorization);
+  const gitlabPending =
+    enabled && !gitlabConnected && !gitlabStatusError && isStatusPending(gitlabStatus);
+  const bitbucketPending =
+    enabled &&
+    bitbucketAvailable &&
+    !bitbucketConnected &&
+    !bitbucketStatusError &&
+    isStatusPending(bitbucketReadiness);
+
   const githubQueryEnabled = shouldStartInboxFirstPage(enabled, githubAuthorization);
   const gitlabQueryEnabled = shouldStartInboxFirstPage(enabled, gitlabStatus);
   const bitbucketQueryEnabled =
     bitbucketAvailable && shouldStartInboxFirstPage(enabled, bitbucketReadiness);
 
-  const github = usePrInbox(githubQueryEnabled);
+  // A speculative first page runs while its status is still pending; it must
+  // not retry a refusal an unconnected provider answers after the verdict lands.
+  const github = usePrInbox(githubQueryEnabled, { retry: !githubPending });
   const gitlab = useInfiniteQuery(
-    buildGitLabInboxQueryOptions(trpc, { enabled: gitlabQueryEnabled, organizationId })
+    buildGitLabInboxQueryOptions(trpc, {
+      enabled: gitlabQueryEnabled,
+      organizationId,
+      retry: !gitlabPending,
+    })
   );
   const bitbucket = useInfiniteQuery(
-    buildBitbucketInboxQueryOptions(trpc, { enabled: bitbucketQueryEnabled, organizationId })
+    buildBitbucketInboxQueryOptions(trpc, {
+      enabled: bitbucketQueryEnabled,
+      organizationId,
+      retry: !bitbucketPending,
+    })
   );
 
   const githubRows = useMemo(() => toGitHubInboxRows(github.items), [github.items]);
@@ -368,15 +413,6 @@ export function useProviderInbox(enabled: boolean) {
     [bitbucketPages]
   );
 
-  const githubPending =
-    !githubConnected && !githubStatusError && isStatusPending(githubAuthorization);
-  const gitlabPending = !gitlabConnected && !gitlabStatusError && isStatusPending(gitlabStatus);
-  const bitbucketPending =
-    enabled &&
-    bitbucketAvailable &&
-    !bitbucketConnected &&
-    !bitbucketStatusError &&
-    isStatusPending(bitbucketReadiness);
   const githubSourceError = githubStatusError
     ? statusErrorOrFallback(githubAuthorization, 'GitHub connection status unavailable')
     : null;
@@ -482,9 +518,11 @@ export function useProviderInbox(enabled: boolean) {
     githubNeedsReconnect: enabled && githubAuthorization.data?.revoked === true,
     isFetching:
       (enabled && githubAuthorization.isFetching) ||
-      (githubConnected && github.query.isFetching) ||
-      (gitlabConnected && gitlab.isFetching) ||
-      (bitbucketConnected && bitbucket.isFetching),
+      (enabled && gitlabStatus.isFetching) ||
+      (enabled && bitbucketAvailable && bitbucketReadiness.isFetching) ||
+      ((githubConnected || githubPending) && github.query.isFetching) ||
+      ((gitlabConnected || gitlabPending) && gitlab.isFetching) ||
+      ((bitbucketConnected || bitbucketPending) && bitbucket.isFetching),
     fetchNextPage,
     retryFailedPages,
     // The empty-state "start over" retry: reload every enabled provider from
@@ -494,16 +532,25 @@ export function useProviderInbox(enabled: boolean) {
         void github.query.refetch();
       } else if (githubStatusError) {
         void githubAuthorization.refetch();
+      } else if (githubPending) {
+        void githubAuthorization.refetch();
+        restartSpeculativeFirstPage(github.query);
       }
       if (gitlabConnected) {
         void gitlab.refetch();
       } else if (gitlabStatusError) {
         void gitlabStatus.refetch();
+      } else if (gitlabPending) {
+        void gitlabStatus.refetch();
+        restartSpeculativeFirstPage(gitlab);
       }
       if (bitbucketConnected) {
         void bitbucket.refetch();
       } else if (bitbucketStatusError) {
         void bitbucketReadiness.refetch();
+      } else if (bitbucketPending) {
+        void bitbucketReadiness.refetch();
+        restartSpeculativeFirstPage(bitbucket);
       }
     },
   };

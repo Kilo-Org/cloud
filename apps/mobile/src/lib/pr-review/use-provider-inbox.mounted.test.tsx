@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- the authorization, revocation, and fetch-state harnesses share one tRPC mock setup */
 import { parseTimestampSpy } from './use-provider-inbox.test-helpers';
+import { onlineManager, QueryClient } from '@tanstack/react-query';
 import { act, createElement, useState } from 'react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -12,14 +13,24 @@ const mocks = vi.hoisted(() => ({
   githubPage: vi.fn(),
   providerPage: vi.fn(),
   gitlabConnected: true,
+  gitlabStatus: null as Record<string, unknown> | null,
+  bitbucketStatus: null as Record<string, unknown> | null,
+  gitlabRefetch: vi.fn(),
+  bitbucketRefetch: vi.fn(),
   organizationId: null as string | null,
 }));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: mocks.organizationId }),
 }));
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
-  useGitLabStatus: () => ({ data: { connected: mocks.gitlabConnected } }),
-  useBitbucketReadiness: () => ({ data: { connected: false } }),
+  useGitLabStatus: () => ({
+    refetch: mocks.gitlabRefetch,
+    ...(mocks.gitlabStatus ?? { data: { connected: mocks.gitlabConnected } }),
+  }),
+  useBitbucketReadiness: () => ({
+    refetch: mocks.bitbucketRefetch,
+    ...(mocks.bitbucketStatus ?? { data: { connected: false } }),
+  }),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -72,12 +83,14 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.organizationId = null;
   mocks.gitlabConnected = true;
+  mocks.gitlabStatus = null;
+  mocks.bitbucketStatus = null;
   mocks.authorization.mockResolvedValue({ connected: false });
   mocks.githubPage.mockResolvedValue({ items: [githubItem], nextCursor: null });
   mocks.providerPage.mockResolvedValue({ items: [gitlabItem], nextCursor: null });
 });
 
-async function mountInbox(enabled = true) {
+async function mountInbox(enabled = true, queryClient?: QueryClient) {
   let inbox: ReturnType<typeof useProviderInbox> | undefined = undefined;
   let bump: (() => void) | undefined = undefined;
   function Harness() {
@@ -88,7 +101,10 @@ async function mountInbox(enabled = true) {
     inbox = useProviderInbox(enabled);
     return null;
   }
-  const mounted = await renderWithProviders(createElement(Harness));
+  const mounted = await renderWithProviders(
+    createElement(Harness),
+    queryClient ? { queryClient } : {}
+  );
   onTestFinished(mounted.unmount);
   return {
     ...mounted,
@@ -209,6 +225,21 @@ describe('GitHub inbox authorization', () => {
     expect(mounted.inbox().hasNextPage).toBe(false);
   });
 
+  it('keeps connected GitHub rows when a status refetch fails over cache', async () => {
+    mocks.authorization.mockResolvedValue({ connected: true });
+    const mounted = await mountInbox();
+    await waitFor(() => mounted.inbox().items.length === 2);
+    mocks.authorization.mockRejectedValue(new Error('Status unavailable'));
+    await act(async () => {
+      await mounted.queryClient.refetchQueries({ queryKey: ['authorization'] });
+    });
+    expect(mounted.queryClient.getQueryState(['authorization'])?.status).toBe('error');
+    await waitFor(() => mounted.inbox().items.some(row => row.title === 'GitHub PR'));
+    expect(mounted.inbox().items).toHaveLength(2);
+    expect(mounted.inbox().firstPageErrorState).toBeNull();
+    expect(mounted.inbox().laterPageError).toBe(false);
+  });
+
   it('keeps connected GitHub failures retryable without reloading healthy GitLab pages', async () => {
     mocks.authorization.mockResolvedValue({ connected: true });
     mocks.githubPage.mockRejectedValue(new Error('GitHub unavailable'));
@@ -248,6 +279,219 @@ describe('GitHub inbox authorization', () => {
     });
     expect(mocks.githubPage).not.toHaveBeenCalled();
     expect(mocks.providerPage).not.toHaveBeenCalled();
+  });
+});
+
+describe('pending connection status', () => {
+  it('keeps cached GitLab rows when a status refetch error sits over cached data', async () => {
+    mocks.authorization.mockResolvedValue({ connected: false });
+    mocks.gitlabStatus = {
+      data: { connected: true },
+      isError: true,
+      error: new Error('Status unavailable'),
+    };
+    const mounted = await mountInbox();
+    await waitFor(() => mounted.inbox().items.length === 1);
+    expect(mounted.inbox().items.map(row => row.title)).toEqual(['GitLab MR']);
+    expect(mounted.inbox().firstPageErrorState).toBeNull();
+    expect(mounted.inbox().laterPageError).toBe(false);
+  });
+
+  it('marks speculative first-page reads non-retryable', async () => {
+    mocks.authorization.mockReturnValue(Promise.withResolvers().promise);
+    mocks.gitlabStatus = { data: undefined, isPending: true, isFetching: true };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: true, gcTime: Infinity, staleTime: Infinity } },
+    });
+    const mounted = await mountInbox(true, queryClient);
+    await waitFor(
+      () => mocks.githubPage.mock.calls.length === 1 && mocks.providerPage.mock.calls.length === 1
+    );
+    const isGitLab = (query: { queryKey: readonly unknown[] }) =>
+      (query.queryKey[1] as { platform?: string } | undefined)?.platform === 'gitlab';
+    const cache = mounted.queryClient.getQueryCache();
+    const githubQuery = cache.find({ queryKey: ['github-inbox'] });
+    const gitlabQuery = cache
+      .findAll({ queryKey: ['provider-inbox'] })
+      .find(query => isGitLab(query));
+    expect(githubQuery?.options.retry).toBe(false);
+    expect(gitlabQuery?.options.retry).toBe(false);
+  });
+
+  it('reports fetching while a speculative first page is in flight', async () => {
+    mocks.authorization.mockResolvedValue({ connected: false });
+    mocks.gitlabStatus = { data: undefined, isPending: true, isFetching: false };
+    const page = Promise.withResolvers<{ items: unknown[]; nextCursor: null }>();
+    mocks.providerPage.mockReturnValue(page.promise);
+    const mounted = await mountInbox();
+    await waitFor(() => mocks.providerPage.mock.calls.length === 1);
+    expect(mounted.inbox().isPending).toBe(true);
+    expect(mounted.inbox().isFetching).toBe(true);
+    page.resolve({ items: [], nextCursor: null });
+    await waitFor(() => !mounted.inbox().isFetching);
+  });
+
+  it('reports fetching while a pending status read is in flight', async () => {
+    mocks.authorization.mockResolvedValue({ connected: false });
+    mocks.gitlabStatus = { data: undefined, isPending: true, isFetching: true };
+    const mounted = await mountInbox();
+    await waitFor(
+      () =>
+        mounted.queryClient.getQueryState(['provider-inbox', { platform: 'gitlab' }])
+          ?.fetchStatus === 'idle'
+    );
+    expect(mounted.inbox().isPending).toBe(true);
+    expect(mounted.inbox().isFetching).toBe(true);
+  });
+
+  it('restarts pending connection-status reads from refetch', async () => {
+    mocks.authorization.mockResolvedValue({ connected: false });
+    mocks.organizationId = 'org-1';
+    mocks.gitlabStatus = { data: undefined, isPending: true, isFetching: false };
+    mocks.bitbucketStatus = { data: undefined, isPending: true, isFetching: false };
+    const mounted = await mountInbox();
+    await waitFor(() => mounted.inbox().isPending && !mounted.inbox().isFetching);
+    act(() => {
+      mounted.inbox().refetch();
+    });
+    expect(mocks.gitlabRefetch).toHaveBeenCalledTimes(1);
+    expect(mocks.bitbucketRefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['gitlab', 'bitbucket'] as const)(
+    'reports fetching while retrying a failed %s status check',
+    async provider => {
+      mocks.organizationId = provider === 'bitbucket' ? 'org-1' : null;
+      mocks.gitlabConnected = false;
+      const statusError = {
+        data: undefined,
+        isError: true,
+        error: new Error('Status unavailable'),
+        isFetching: false,
+      };
+      if (provider === 'gitlab') {
+        mocks.gitlabStatus = statusError;
+      } else {
+        mocks.bitbucketStatus = statusError;
+      }
+      const mounted = await mountInbox();
+      await waitFor(() => mounted.inbox().firstPageErrorState !== null);
+      expect(mounted.inbox().isFetching).toBe(false);
+      act(() => {
+        mounted.inbox().refetch();
+      });
+      const refetch =
+        provider === 'gitlab'
+          ? mocks.gitlabRefetch.mock.calls.length
+          : mocks.bitbucketRefetch.mock.calls.length;
+      expect(refetch).toBe(1);
+      // TanStack Query keeps the failed state while the retry is in flight.
+      const retrying = { ...statusError, isFetching: true };
+      if (provider === 'gitlab') {
+        mocks.gitlabStatus = retrying;
+      } else {
+        mocks.bitbucketStatus = retrying;
+      }
+      act(() => {
+        mounted.bump();
+      });
+      expect(mounted.inbox().isFetching).toBe(true);
+    }
+  );
+
+  it('restarts a failed speculative GitHub first page from refetch while authorization is pending', async () => {
+    mocks.gitlabConnected = false;
+    const authorization = Promise.withResolvers<{ connected: boolean }>();
+    mocks.authorization.mockReturnValue(authorization.promise);
+    mocks.githubPage
+      .mockRejectedValueOnce(new Error('GitHub unavailable'))
+      .mockResolvedValue({ items: [githubItem], nextCursor: null });
+    const mounted = await mountInbox();
+    await waitFor(() => mounted.queryClient.getQueryState(['github-inbox'])?.status === 'error');
+    await act(async () => {
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(mounted.inbox().isPending).toBe(true);
+    act(() => {
+      mounted.inbox().refetch();
+    });
+    await waitFor(() => mocks.githubPage.mock.calls.length === 2);
+    await waitFor(() => mounted.queryClient.getQueryState(['github-inbox'])?.status === 'success');
+    act(() => {
+      authorization.resolve({ connected: true });
+    });
+    await waitFor(() => mounted.inbox().items.some(row => row.title === 'GitHub PR'));
+    expect(mounted.inbox().firstPageErrorState).toBeNull();
+  });
+
+  it.each(['gitlab', 'bitbucket'] as const)(
+    'restarts a failed speculative %s first page from refetch while status is pending',
+    async provider => {
+      mocks.organizationId = provider === 'bitbucket' ? 'org-1' : null;
+      mocks.authorization.mockResolvedValue({ connected: false });
+      mocks.gitlabConnected = false;
+      if (provider === 'gitlab') {
+        mocks.gitlabStatus = { data: undefined, isPending: true, isFetching: false };
+      } else {
+        mocks.bitbucketStatus = { data: undefined, isPending: true, isFetching: false };
+      }
+      mocks.providerPage
+        .mockRejectedValueOnce(new Error('Provider unavailable'))
+        .mockResolvedValue({ items: [gitlabItem], nextCursor: null });
+      const queryKey =
+        provider === 'gitlab'
+          ? ['provider-inbox', { platform: 'gitlab' }]
+          : ['provider-inbox', { platform: 'bitbucket', organizationId: 'org-1' }];
+      const mounted = await mountInbox();
+      await waitFor(() => mounted.queryClient.getQueryState(queryKey)?.status === 'error');
+      await act(async () => {
+        await new Promise(resolve => {
+          setTimeout(resolve, 0);
+        });
+      });
+      expect(mounted.inbox().isPending).toBe(true);
+      act(() => {
+        mounted.inbox().refetch();
+      });
+      expect(
+        provider === 'gitlab'
+          ? mocks.gitlabRefetch.mock.calls.length
+          : mocks.bitbucketRefetch.mock.calls.length
+      ).toBe(1);
+      await waitFor(() => mocks.providerPage.mock.calls.length === 2);
+      await waitFor(() => mounted.queryClient.getQueryState(queryKey)?.status === 'success');
+    }
+  );
+
+  it('restarts a paused GitHub authorization read from refetch', async () => {
+    const previousOnline = onlineManager.isOnline();
+    onlineManager.setOnline(false);
+    try {
+      mocks.gitlabConnected = false;
+      mocks.authorization.mockResolvedValue({ connected: true });
+      const mounted = await mountInbox();
+      await waitFor(() => mounted.inbox().isPending && !mounted.inbox().isFetching);
+      const authorization = mounted.queryClient
+        .getQueryCache()
+        .find({ queryKey: ['authorization'] });
+      if (!authorization) {
+        throw new Error('authorization query did not mount');
+      }
+      const fetchSpy = vi.spyOn(authorization, 'fetch');
+      act(() => {
+        mounted.inbox().refetch();
+      });
+      expect(fetchSpy).toHaveBeenCalled();
+    } finally {
+      await act(async () => {
+        onlineManager.setOnline(previousOnline);
+        await new Promise(resolve => {
+          setTimeout(resolve, 0);
+        });
+      });
+    }
   });
 });
 

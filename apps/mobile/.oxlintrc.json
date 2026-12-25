@@ -587,6 +587,23 @@
       }
     },
     {
+      // Favorite mutations span every cached preference scope and share one
+      // dirty-burst marker, so the optimistic, rollback, and settle fences stay
+      // together.
+      "files": ["src/lib/hooks/use-model-preferences.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The regression suite walks every account, sign-out, and burst
+      // interleaving of the same hook.
+      "files": ["src/lib/hooks/use-model-preferences.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The remote MCP module owns the discovery, revocation fence and open
       // bridge lifecycle together so a server's active-attempt check cannot
       // drift from the state that fences it.

@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- mounted hook integration; the read, mutation, and optimistic contracts exceed the default line limit */
 import { createElement } from 'react';
-import { QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClientProvider } from '@tanstack/react-query';
 import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod';
@@ -11,6 +11,7 @@ import {
   useAgentProfileMutations,
   useAgentProfileVars,
 } from '@/lib/hooks/use-agent-profiles';
+import { useAgentProfileInstructionMutations } from '@/lib/hooks/use-agent-profile-instruction-mutations';
 import { useAgentProfileSectionMutations } from '@/lib/hooks/use-agent-profile-section-mutations';
 
 // ── Hoisted mocks ──────────────────────────────────────────────────────────
@@ -27,6 +28,7 @@ const mocks = vi.hoisted(() => ({
     mcpServers: vi.fn(),
     skills: vi.fn(),
     kiloCommands: vi.fn(),
+    instructions: vi.fn(),
   },
   queryInputs: {
     list: undefined as unknown,
@@ -39,6 +41,7 @@ const mocks = vi.hoisted(() => ({
     mcpServers: undefined as unknown,
     skills: undefined as unknown,
     kiloCommands: undefined as unknown,
+    instructions: undefined as unknown,
   },
   mutations: {
     create: vi.fn(),
@@ -65,6 +68,10 @@ const mocks = vi.hoisted(() => ({
     createKiloCommand: vi.fn(),
     updateKiloCommand: vi.fn(),
     deleteKiloCommand: vi.fn(),
+    createInstruction: vi.fn(),
+    updateInstruction: vi.fn(),
+    deleteInstruction: vi.fn(),
+    setInstructionEnabled: vi.fn(),
   },
   toastError: vi.fn(),
 }));
@@ -107,6 +114,7 @@ vi.mock('@/lib/trpc', () => {
       mcpServers: queryProcedure('mcpServers', 'mcpServers'),
       skills: queryProcedure('skills', 'skills'),
       kiloCommands: queryProcedure('kiloCommands', 'kiloCommands'),
+      instructions: queryProcedure('instructions', 'instructions'),
       create: mutationProcedure('create', 'create'),
       update: mutationProcedure('update', 'update'),
       delete: mutationProcedure('delete', 'delete'),
@@ -131,6 +139,10 @@ vi.mock('@/lib/trpc', () => {
       createKiloCommand: mutationProcedure('createKiloCommand', 'createKiloCommand'),
       updateKiloCommand: mutationProcedure('updateKiloCommand', 'updateKiloCommand'),
       deleteKiloCommand: mutationProcedure('deleteKiloCommand', 'deleteKiloCommand'),
+      createInstruction: mutationProcedure('createInstruction', 'createInstruction'),
+      updateInstruction: mutationProcedure('updateInstruction', 'updateInstruction'),
+      deleteInstruction: mutationProcedure('deleteInstruction', 'deleteInstruction'),
+      setInstructionEnabled: mutationProcedure('setInstructionEnabled', 'setInstructionEnabled'),
     },
   };
   return { useTRPC: () => trpc };
@@ -687,6 +699,26 @@ describe('useAgentProfileSectionMutations', () => {
     for (const mutation of Object.values(mocks.mutations)) {
       mutation.mockReset().mockResolvedValue({ success: true });
     }
+    mocks.toastError.mockReset();
+  });
+
+  it('keeps optimistic mutations settling while offline', async () => {
+    const holder: { current: SectionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(createElement(SectionMutationsProbe, { holder }));
+    onlineManager.setOnline(false);
+    try {
+      await act(async () => {
+        await current(holder).setMcpEnabled.mutateAsync({
+          profileId: 'profile-1',
+          mcpServerId: 'mcp-2',
+          enabled: false,
+        });
+      });
+      expect(mocks.mutations.setMcpEnabled).toHaveBeenCalledTimes(1);
+    } finally {
+      onlineManager.setOnline(true);
+      unmount();
+    }
   });
 
   it.each([
@@ -753,6 +785,7 @@ describe('useAgentProfileSectionMutations', () => {
       createElement(SectionMutationsProbe, { holder }),
       { queryClient }
     );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
 
     await act(async () => {
       await scenario.mutate(current(holder));
@@ -760,6 +793,164 @@ describe('useAgentProfileSectionMutations', () => {
 
     const rows = queryClient.getQueryData<{ id: string; enabled: boolean }[]>(sectionKey);
     expect(rows?.map(row => [row.id, row.enabled])).toEqual(scenario.expected);
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['agentProfiles'] });
+    unmount();
+  });
+
+  it('setMcpEnabled rolls back, toasts once, and invalidates once on failure', async () => {
+    mocks.mutations.setMcpEnabled.mockRejectedValue(new Error('Could not update MCP'));
+    const queryClient = createTestQueryClient();
+    const sectionKey = ['agentProfiles', 'mcpServers', { profileId: 'profile-1' }];
+    const rows = [
+      { id: 'mcp-1', name: 'docs', enabled: true },
+      { id: 'mcp-2', name: 'search', enabled: true },
+    ];
+    queryClient.setQueryData(sectionKey, rows);
+
+    const holder: { current: SectionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(SectionMutationsProbe, { holder }),
+      { queryClient }
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await expect(
+        current(holder).setMcpEnabled.mutateAsync({
+          profileId: 'profile-1',
+          mcpServerId: 'mcp-2',
+          enabled: false,
+        })
+      ).rejects.toThrow('Could not update MCP');
+    });
+
+    expect(queryClient.getQueryData(sectionKey)).toEqual(rows);
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update MCP');
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+});
+
+type InstructionMutationsResult = ReturnType<typeof useAgentProfileInstructionMutations>;
+
+function InstructionMutationsProbe({
+  holder,
+  organizationId,
+}: {
+  holder: { current: InstructionMutationsResult | null };
+  organizationId?: string;
+}) {
+  holder.current = useAgentProfileInstructionMutations(organizationId);
+  return null;
+}
+
+describe('useAgentProfileInstructionMutations', () => {
+  beforeEach(() => {
+    for (const mutation of Object.values(mocks.mutations)) {
+      mutation.mockReset().mockResolvedValue({ success: true });
+    }
+    mocks.toastError.mockReset();
+  });
+
+  it('setInstructionEnabled writes the section query and invalidates once on success', async () => {
+    const queryClient = createTestQueryClient();
+    const sectionKey = ['agentProfiles', 'instructions', { profileId: 'profile-1' }];
+    queryClient.setQueryData(sectionKey, [
+      { id: 'instruction-1', enabled: true },
+      { id: 'instruction-2', enabled: true },
+    ]);
+
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder }),
+      { queryClient }
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'instruction-2',
+        enabled: false,
+      });
+    });
+
+    const rows = queryClient.getQueryData<{ id: string; enabled: boolean }[]>(sectionKey);
+    expect(rows?.map(row => [row.id, row.enabled])).toEqual([
+      ['instruction-1', true],
+      ['instruction-2', false],
+    ]);
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['agentProfiles'] });
+    unmount();
+  });
+
+  it('setInstructionEnabled rolls back, toasts once, and invalidates once on failure', async () => {
+    mocks.mutations.setInstructionEnabled.mockRejectedValue(new Error('Could not update'));
+    const queryClient = createTestQueryClient();
+    const sectionKey = ['agentProfiles', 'instructions', { profileId: 'profile-1' }];
+    const rows = [
+      { id: 'instruction-1', enabled: true },
+      { id: 'instruction-2', enabled: true },
+    ];
+    queryClient.setQueryData(sectionKey, rows);
+
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder }),
+      { queryClient }
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await expect(
+        current(holder).setInstructionEnabled.mutateAsync({
+          profileId: 'profile-1',
+          instructionId: 'instruction-2',
+          enabled: false,
+        })
+      ).rejects.toThrow('Could not update');
+    });
+
+    expect(queryClient.getQueryData(sectionKey)).toEqual(rows);
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update');
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('createInstruction invalidates once on success and not on error', async () => {
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).createInstruction.mutateAsync({
+        profileId: 'profile-1',
+        name: 'rules',
+        content: 'Follow the rules',
+      });
+    });
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['agentProfiles'] });
+
+    invalidateSpy.mockClear();
+    mocks.mutations.createInstruction.mockRejectedValue(new Error('Could not create'));
+    await act(async () => {
+      await expect(
+        current(holder).createInstruction.mutateAsync({
+          profileId: 'profile-1',
+          name: 'rules',
+          content: 'Follow the rules',
+        })
+      ).rejects.toThrow('Could not create');
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
     unmount();
   });
 });

@@ -77,7 +77,7 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
   const setInstructionEnabled = useMutation(
     withOrganization(
       trpc.agentProfiles.setInstructionEnabled.mutationOptions({
-        ...callbacks,
+        networkMode: callbacks.networkMode,
         onMutate: async variables => {
           const sectionFilter = trpc.agentProfiles.instructions.queryFilter({
             profileId: variables.profileId,

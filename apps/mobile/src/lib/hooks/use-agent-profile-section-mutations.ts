@@ -129,7 +129,7 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
   const setMcpEnabled = useMutation(
     withOrganization(
       trpc.agentProfiles.setMcpEnabled.mutationOptions({
-        ...callbacks,
+        networkMode: callbacks.networkMode,
         onMutate: async variables => {
           const serversFilter = trpc.agentProfiles.mcpServers.queryFilter({
             profileId: variables.profileId,
@@ -160,7 +160,7 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
   const setKiloCommandEnabled = useMutation(
     withOrganization(
       trpc.agentProfiles.setKiloCommandEnabled.mutationOptions({
-        ...callbacks,
+        networkMode: callbacks.networkMode,
         onMutate: async variables => {
           const commandsFilter = trpc.agentProfiles.kiloCommands.queryFilter({
             profileId: variables.profileId,
@@ -194,7 +194,7 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
   const reorderKiloCommands = useMutation(
     withOrganization(
       trpc.agentProfiles.reorderKiloCommands.mutationOptions({
-        ...callbacks,
+        networkMode: callbacks.networkMode,
         onMutate: async variables => {
           const commandsFilter = trpc.agentProfiles.kiloCommands.queryFilter({
             profileId: variables.profileId,

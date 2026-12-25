@@ -76,8 +76,8 @@ async function resolveWorkspaceOrder(userId: string, requested?: WorkspaceOrder)
   return settings?.workspaceOrder ?? DEFAULT_WORKSPACE_ORDER;
 }
 
-function workspaceStackCandidateComponents(rows: WorkspaceStackDirectoryRow[]) {
-  const nodes: WorkspaceStackNode[] = rows.map(row => ({
+function workspaceStackNodes(rows: WorkspaceStackDirectoryRow[]): WorkspaceStackNode[] {
+  return rows.map(row => ({
     worktreeId: row.worktreeId,
     parentWorktreeId: row.parentWorktreeId,
     branch: row.branch,
@@ -96,68 +96,10 @@ function workspaceStackCandidateComponents(rows: WorkspaceStackDirectoryRow[]) {
         }
       : null,
   }));
-  const byId = new Map(nodes.map(node => [node.worktreeId, node]));
-  const positions = new Map(nodes.map((node, index) => [node.worktreeId, index]));
-  const adjacent = new Map(nodes.map(node => [node.worktreeId, new Set<string>()]));
-  const link = (a: string, b: string) => {
-    if (!byId.has(a) || !byId.has(b) || a === b) return;
-    adjacent.get(a)?.add(b);
-    adjacent.get(b)?.add(a);
-  };
-  const stacks = new Map<string, string>();
-  const branches = new Map<string, string[]>();
-  for (const node of nodes) {
-    if (node.parentWorktreeId) link(node.worktreeId, node.parentWorktreeId);
-    if (!node.repositoryKey) continue;
-    if (node.branch) {
-      const key = `${node.repositoryKey}\0${node.branch}`;
-      const members = branches.get(key);
-      if (members) members.push(node.worktreeId);
-      else branches.set(key, [node.worktreeId]);
-    }
-    if (node.pr?.stackNumber === null || node.pr?.stackNumber === undefined) continue;
-    const key = `${node.repositoryKey}#${node.pr.stackNumber}`;
-    const previous = stacks.get(key);
-    if (previous) link(node.worktreeId, previous);
-    stacks.set(key, node.worktreeId);
-  }
-  const linkedBranches = new Set<string>();
-  for (const node of nodes) {
-    if (!node.repositoryKey || !node.pr?.baseRef) continue;
-    const key = `${node.repositoryKey}\0${node.pr.baseRef}`;
-    const members = branches.get(key);
-    const first = members?.[0];
-    if (!first) continue;
-    link(node.worktreeId, first);
-    if (linkedBranches.has(key)) continue;
-    linkedBranches.add(key);
-    for (const member of members) link(first, member);
-  }
-  const visited = new Set<string>();
-  const components: WorkspaceStackNode[][] = [];
-  for (const node of nodes) {
-    if (visited.has(node.worktreeId)) continue;
-    const pending = [node.worktreeId];
-    const component: WorkspaceStackNode[] = [];
-    while (pending.length > 0) {
-      const id = pending.pop();
-      if (!id || visited.has(id)) continue;
-      visited.add(id);
-      const member = byId.get(id);
-      if (member) component.push(member);
-      for (const neighbor of adjacent.get(id) ?? []) pending.push(neighbor);
-    }
-    components.push(
-      component.sort(
-        (a, b) => (positions.get(a.worktreeId) ?? 0) - (positions.get(b.worktreeId) ?? 0)
-      )
-    );
-  }
-  return components;
 }
 
 function workspaceStacks(rows: WorkspaceStackDirectoryRow[]) {
-  return workspaceStackCandidateComponents(rows).flatMap(buildWorkspaceStacks);
+  return buildWorkspaceStacks(workspaceStackNodes(rows));
 }
 
 function classifyWorkspaces(
@@ -550,14 +492,9 @@ export async function readWorkspaceSummaries(
     readWorkspaceFolders(scope),
   ]);
   const requested = new Set(input.worktreeIds);
-  const directoryIds = workspaceStackCandidateComponents(directory)
-    .filter(component => component.some(node => requested.has(node.worktreeId)))
-    .flatMap(buildWorkspaceStacks)
-    .flatMap(stack =>
-      stack.entries.some(entry => requested.has(entry.node.worktreeId))
-        ? stack.entries.map(entry => entry.node.worktreeId)
-        : []
-    );
+  const directoryIds = buildWorkspaceStacks(workspaceStackNodes(directory))
+    .filter(stack => stack.entries.some(entry => requested.has(entry.node.worktreeId)))
+    .flatMap(stack => stack.entries.map(entry => entry.node.worktreeId));
   if (directoryIds.length === 0) return { workspaces: [] };
   const rows = await readWorkspaceDirectory(
     scope,

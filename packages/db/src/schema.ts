@@ -75,6 +75,7 @@ import type {
   WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
 import type { CloudAgentFailureResponsibility } from '@kilocode/app-shared/cloud-agent';
+import type { PasskeyManagementOperation } from '@kilocode/app-shared/auth';
 
 export type { CloudAgentFailureResponsibility };
 import {
@@ -9675,7 +9676,7 @@ export const passkey_management_authorizations = pgTable(
     // or the UTS grant (`sid`) behind a verified UTS bearer.
     device_session_id: uuid().references(() => device_sessions.id, { onDelete: 'cascade' }),
     uts_sid: text(),
-    operation: text().notNull().$type<'enroll' | 'rename' | 'remove'>(),
+    operation: text().notNull().$type<PasskeyManagementOperation>(),
     state: text().notNull().default('issued').$type<'pending' | 'approved' | 'issued'>(),
     // The WorkOS organization the approving browser session must be signed in
     // to, captured when an SSO request starts. Null for email and passkey

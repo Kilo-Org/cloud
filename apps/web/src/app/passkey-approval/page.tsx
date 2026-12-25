@@ -5,12 +5,12 @@ import * as z from 'zod';
 import { Button } from '@/components/ui/button';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
+import type { PasskeyManagementOperation } from '@kilocode/app-shared/auth';
 import { buildEnterpriseSsoHref } from '@/lib/auth/sign-in-navigation';
 import {
   evaluatePasskeyManagementApproval,
   type PasskeyManagementApprovalState,
 } from '@/lib/auth/passkey-management-approval';
-import type { PasskeyManagementOperation } from '@/lib/auth/passkey-management';
 import { PasskeyApprovalSignOutButton } from './PasskeyApprovalSignOutButton';
 
 export const dynamic = 'force-dynamic';

@@ -12,6 +12,7 @@ import {
   securityFindingNotificationKindSchema as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA,
 } from '@kilocode/app-shared/security-agent';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import { PASSKEY_MANAGEMENT_OPERATIONS } from '@kilocode/app-shared/auth';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
@@ -234,6 +235,23 @@ describe('security finding analysis schemas', () => {
     expect(TRIAGE_SUGGESTED_ACTIONS).toEqual(['dismiss', 'analyze_codebase', 'manual_review']);
     expect(TRIAGE_CONFIDENCE_LEVELS).toEqual(['high', 'medium', 'low']);
     expect(SANDBOX_SUGGESTED_ACTIONS).toEqual(['dismiss', 'open_pr', 'manual_review', 'monitor']);
+  });
+});
+
+describe('passkey management authorization operation constraint', () => {
+  it('keeps the database check aligned with the canonical operation tuple', () => {
+    const config = getTableConfig(schema.passkey_management_authorizations);
+    const constraint = config.checks.find(
+      check => check.name === 'check_passkey_management_authorizations_operation'
+    );
+    expect(constraint).toBeDefined();
+
+    const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
+    for (const operation of PASSKEY_MANAGEMENT_OPERATIONS) {
+      expect(rendered).toContain(`'${operation}'`);
+    }
+    const quoted = rendered.match(/'[^']*'/g) ?? [];
+    expect(quoted).toEqual(PASSKEY_MANAGEMENT_OPERATIONS.map(operation => `'${operation}'`));
   });
 });
 

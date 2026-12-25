@@ -10,6 +10,7 @@ import {
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
+import { PasskeyManagementOperationSchema } from '@kilocode/app-shared/auth';
 import { findUserBySignInCodeEmail } from '@/lib/user';
 import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
@@ -30,7 +31,7 @@ import {
 const AUTHORIZE_PATH = '/api/auth/passkey/management/authorize';
 const MAX_AUTHORIZE_BODY_BYTES = 64 * 1024;
 
-const operationSchema = z.enum(['enroll', 'rename', 'remove']);
+const operationSchema = PasskeyManagementOperationSchema;
 
 /**
  * The primary proof behind one management grant. Both proofs are existing

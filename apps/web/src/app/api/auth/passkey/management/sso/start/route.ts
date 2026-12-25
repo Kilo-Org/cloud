@@ -5,6 +5,7 @@ import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-t
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { PasskeyManagementOperationSchema } from '@kilocode/app-shared/auth';
 
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
@@ -22,7 +23,7 @@ const START_PATH = '/api/auth/passkey/management/sso/start';
 const MAX_START_BODY_BYTES = 64 * 1024;
 
 const requestSchema = z.object({
-  operation: z.enum(['enroll', 'rename', 'remove']),
+  operation: PasskeyManagementOperationSchema,
   admission: z.unknown().optional(),
 });
 

@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { isRetryableQueryError } from '@/lib/trpc/query-error';
 import { formatMicrodollars } from '@/lib/admin-utils';
 import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -25,24 +26,6 @@ const EXPIRY_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat('en-US', {
   timeZone: 'UTC',
   timeZoneName: 'short',
 });
-
-const NON_RETRYABLE_QUERY_ERROR_CODES = new Set([
-  'BAD_REQUEST',
-  'FORBIDDEN',
-  'METHOD_NOT_SUPPORTED',
-  'NOT_FOUND',
-  'UNAUTHORIZED',
-]);
-
-function isRetryableQueryError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return true;
-  const candidate = error as {
-    data?: { code?: unknown };
-    shape?: { data?: { code?: unknown } };
-  };
-  const code = candidate.data?.code ?? candidate.shape?.data?.code;
-  return typeof code !== 'string' || !NON_RETRYABLE_QUERY_ERROR_CODES.has(code);
-}
 
 function formatSignedCreditAmount(amount_mUsd: number): string {
   const amount = formatMicrodollars(Math.abs(amount_mUsd));

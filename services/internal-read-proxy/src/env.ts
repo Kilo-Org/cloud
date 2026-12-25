@@ -1,5 +1,8 @@
 import { createWorkerBrokerProof } from '@kilocode/secrets-client';
-import type { InternalReadProxyKnownService } from '@kilocode/sts-contracts';
+import type {
+  InternalReadProxyKnownService,
+  InternalReadProxyQueryAuditShard,
+} from '@kilocode/sts-contracts';
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
 import { z } from 'zod';
@@ -122,7 +125,7 @@ export function tokenLedgerStub(
 export function auditShardStub(
   env: Env,
   config: ProxyConfig,
-  shard: 0 | 1 | 2 | 3
+  shard: InternalReadProxyQueryAuditShard
 ): DurableObjectStub<AuditDO> {
   const ns = config.doJurisdiction === 'eu' ? env.AUDIT_DO.jurisdiction('eu') : env.AUDIT_DO;
   return ns.get(ns.idFromName(`${config.environment}:query:${shard}`));

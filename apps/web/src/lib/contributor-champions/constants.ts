@@ -1,8 +1,30 @@
-import type { ContributorChampionTier } from '@kilocode/db/schema-types';
+import { ContributorChampionTier } from '@kilocode/db/schema-types';
+import * as z from 'zod';
+
+/** Contributor tiers ordered lowest-to-highest. */
+export const CONTRIBUTOR_TIER_VALUES = [
+  ContributorChampionTier.Contributor,
+  ContributorChampionTier.Ambassador,
+  ContributorChampionTier.Champion,
+] as const satisfies readonly ContributorChampionTier[];
+
+export const CONTRIBUTOR_TIER_ORDER: Record<ContributorChampionTier, number> = {
+  [ContributorChampionTier.Contributor]: 0,
+  [ContributorChampionTier.Ambassador]: 1,
+  [ContributorChampionTier.Champion]: 2,
+};
+
+export const CONTRIBUTOR_TIER_SCHEMA = z.enum(CONTRIBUTOR_TIER_VALUES);
+
+export function parseContributorTier(value: string | null): ContributorChampionTier | null {
+  if (value === null) return null;
+  const result = CONTRIBUTOR_TIER_SCHEMA.safeParse(value);
+  return result.success ? result.data : null;
+}
 
 /** Monthly credit amount in USD for each contributor tier. */
 export const TIER_CREDIT_USD: Record<ContributorChampionTier, number> = {
-  contributor: 0,
-  ambassador: 50,
-  champion: 150,
+  [ContributorChampionTier.Contributor]: 0,
+  [ContributorChampionTier.Ambassador]: 50,
+  [ContributorChampionTier.Champion]: 150,
 };

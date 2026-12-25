@@ -185,6 +185,34 @@ function fixture(options: { name?: string } = {}): Fixture {
   };
 }
 
+function discardableResponse(options: { cancelMode?: 'reject' } = {}) {
+  let cancelCalls = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array([123, 125]));
+    },
+    cancel() {
+      cancelCalls += 1;
+      if (options.cancelMode === 'reject') return Promise.reject(new Error('cancel refused'));
+      return undefined;
+    },
+  });
+  return { response: new Response(stream, { status: 200 }), cancelCalls: () => cancelCalls };
+}
+
+function sidebarFixture() {
+  const linked = fixture();
+  const parent = WorkspaceParentBindingSchema.parse({
+    ...binding,
+    authorizationId,
+    grantId: '00000000-0000-4000-8000-000000000001',
+    deadline: Math.floor(now.getTime() / 1000) + 3600,
+  });
+  if (!linked.seed.current) throw new Error('Missing fixture anchor');
+  linked.seed.current.sidebarParent = parent;
+  return { ...linked, parent };
+}
+
 function childMetadata(sessionId: string, parentId = workspaceSessionId): SessionMetadata {
   const metadata = anchorMetadata();
   return {
@@ -359,6 +387,58 @@ describe('workspace sidebar authority', () => {
       allowed: false,
     });
     expect(callWorkspaceUtsGrant).not.toHaveBeenCalled();
+  });
+
+  it('discards a successful verification response body even when cancellation refuses', async () => {
+    const { workspace, parent } = sidebarFixture();
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await workspace.issueMcpGrant(binding))?.token)
+    );
+    const { response, cancelCalls } = discardableResponse({ cancelMode: 'reject' });
+    callWorkspaceUtsGrant.mockResolvedValueOnce(response);
+
+    await expect(
+      workspace.authorizeSidebar({
+        authority,
+        operation: { type: 'list' },
+        proof: 'fixture-sidebar-proof',
+      })
+    ).resolves.toEqual({ verified: true });
+    expect(callWorkspaceUtsGrant).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      '/internal/workspace-sidebar-grants',
+      {
+        action: 'verify',
+        parent,
+        operation: { type: 'list' },
+        proof: 'fixture-sidebar-proof',
+      }
+    );
+    expect(cancelCalls()).toBe(1);
+  });
+
+  it('cancels a status response discarded after deletion changes the workspace mid-call', async () => {
+    const { workspace, parent } = sidebarFixture();
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await workspace.issueMcpGrant(binding))?.token)
+    );
+    const { response, cancelCalls } = discardableResponse({ cancelMode: 'reject' });
+    callWorkspaceUtsGrant.mockImplementationOnce(async () => {
+      await workspace.markDeleted();
+      return response;
+    });
+
+    await expect(workspace.sidebarGrantStatus(authority)).rejects.toThrow(
+      'Cloud Agent parent authority denied'
+    );
+    expect(callWorkspaceUtsGrant).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      '/internal/workspace-sidebar-grants',
+      { action: 'status', parent }
+    );
+    expect(cancelCalls()).toBe(1);
   });
 
   it('refuses a forged authority and a malformed status response', async () => {

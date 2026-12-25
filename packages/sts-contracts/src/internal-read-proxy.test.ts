@@ -11,6 +11,8 @@ import {
   INTERNAL_READ_PROXY_DB_MAX_ROWS,
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
   INTERNAL_READ_PROXY_KNOWN_SERVICES,
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT,
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS,
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
   INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES,
@@ -461,10 +463,15 @@ describe('internal-read-proxy contracts', () => {
   });
 
   it('validates proxy streams and rejects forbidden audit attributes', () => {
+    expect(INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS).toEqual([0, 1, 2, 3]);
+    expect(INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT).toBe(4);
     expect(isValidInternalReadProxyStreamRest('ledger:db')).toBe(true);
-    expect(isValidInternalReadProxyStreamRest('query:0')).toBe(true);
-    expect(isValidInternalReadProxyStreamRest('query:3')).toBe(true);
+    for (const shard of INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS) {
+      expect(isValidInternalReadProxyStreamRest(`query:${shard}`)).toBe(true);
+    }
+    expect(isValidInternalReadProxyStreamRest('query:')).toBe(false);
     expect(isValidInternalReadProxyStreamRest('query:4')).toBe(false);
+    expect(isValidInternalReadProxyStreamRest('query:03')).toBe(false);
     for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine', 'pylon', 'perf-profile']) {
       expect(isValidInternalReadProxyStreamRest(`ledger:${service}`)).toBe(true);
     }

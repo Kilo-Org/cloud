@@ -5,6 +5,7 @@ import {
   kfactoryViewerBaseUrl,
   kfactoryViewerBlobStoreId,
   kfactoryViewerBlobUrl,
+  kfactoryViewerMode,
   kfactoryViewerPorts,
   kfactoryViewerTokenPath,
   requiredPostgresUrl,
@@ -30,10 +31,10 @@ const e2eEnv = Object.fromEntries(
   })
 );
 
+const mode = kfactoryViewerMode();
 const postgresUrl = requiredPostgresUrl();
 const factoryDatabaseUrl = factoryDatabaseUrlFromPostgresUrl(postgresUrl);
-const mode = process.env.KFACTORY_VIEWER_MODE ?? 'enabled';
-const port = kfactoryViewerPorts.primary;
+const port = kfactoryViewerPorts().primary;
 const baseUrl = kfactoryViewerBaseUrl(port);
 
 const enabledFactoryEnv = {
@@ -41,23 +42,23 @@ const enabledFactoryEnv = {
   FACTORY_DATABASE_URL: factoryDatabaseUrl,
   FACTORY_MIGRATION_DATABASE_URL: factoryDatabaseUrl,
   FACTORY_BLOB_STORE_ID: kfactoryViewerBlobStoreId,
-  VERCEL_BLOB_API_URL: kfactoryViewerBlobUrl,
+  VERCEL_BLOB_API_URL: kfactoryViewerBlobUrl(),
   VERCEL_OIDC_TOKEN_FILE: kfactoryViewerTokenPath,
 };
 
 const modeFactoryEnv =
-  mode === 'disabled'
-    ? { ...enabledFactoryEnv, FACTORY_ENABLED: 'false' }
-    : mode === 'missing-stores'
-      ? {
+  mode === 'enabled'
+    ? enabledFactoryEnv
+    : mode === 'disabled'
+      ? { ...enabledFactoryEnv, FACTORY_ENABLED: 'false' }
+      : {
           ...enabledFactoryEnv,
           FACTORY_DATABASE_URL: '',
           FACTORY_MIGRATION_DATABASE_URL: '',
           FACTORY_BLOB_STORE_ID: '',
           VERCEL_BLOB_API_URL: '',
           VERCEL_OIDC_TOKEN_FILE: '',
-        }
-      : enabledFactoryEnv;
+        };
 
 export default defineConfig({
   testDir: './tests/kfactory-viewer',

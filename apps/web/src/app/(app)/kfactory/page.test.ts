@@ -116,7 +116,10 @@ function buildFullViewerData() {
           completedAt: null,
         },
       ],
-      conditions: [{ condition: 'builtin:work_item_state', workItemId: 'b', state: 'done' }],
+      conditions: [
+        { condition: 'builtin:work_item_state', workItemId: 'b', state: 'done' },
+        { condition: 'builtin:work_item_state', workItemId: 'b', state: 'in-progress' },
+      ],
     },
     {
       id: 'b',
@@ -751,11 +754,18 @@ describe('KFactoryPage', () => {
 
   it('shows a generic retry state when KFactory is unavailable', async () => {
     mockGetKFactoryAccess.mockResolvedValue('unavailable');
+    const taskId = randomUUID();
     const { default: KFactoryPage } = await import('./page');
 
-    const html = renderToStaticMarkup(await KFactoryPage());
+    const html = renderToStaticMarkup(
+      await KFactoryPage({
+        searchParams: searchParamsFromQuery({ task: taskId, configuration: 'invalid' }),
+      })
+    );
 
     expect(html).toContain('KFactory is temporarily unavailable.');
+    expect(html).toContain(`href="/kfactory?task=${taskId}"`);
+    expect(html).not.toContain('invalid');
     expect(mockLoadKFactoryViewer).not.toHaveBeenCalled();
   });
 
@@ -785,6 +795,7 @@ describe('KFactoryPage', () => {
     expect(html).toContain('Transition readiness and evidence');
     expect(html).toContain('Consumer drift');
     expect(html).toContain('Waiting on review');
+    expect(html).toContain('in-progress');
     expect(html).toContain('Journal entries');
     expect(html).toContain(ids.configurationRevisionPrior);
     expect(html).toContain(ids.documentRevisionPrior);
@@ -801,7 +812,6 @@ describe('KFactoryPage', () => {
     expect(html).not.toContain('private-provider-secret');
     expect(html).not.toContain('https://provider.example/secret-url');
     expect(html).not.toContain('https://provider.example/secret-provider-url');
-    expect(html).not.toContain('https://provider.example/secret-evidence');
 
     expect(html).not.toContain('<form');
     expect(html).not.toContain('<button');

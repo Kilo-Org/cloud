@@ -1,7 +1,7 @@
 import { test, expect, devices, type APIRequest, type Locator, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { kfactoryViewerBaseUrls } from './env';
+import { kfactoryViewerPrimaryBaseUrl } from './env';
 import {
   apiCall,
   createViewerDb,
@@ -34,7 +34,7 @@ let scenario: ViewerScenario;
 async function newRequestContextFor(
   requestFactory: APIRequest,
   ownerToUse: ViewerOwner,
-  baseURL = kfactoryViewerBaseUrls.primary
+  baseURL = kfactoryViewerPrimaryBaseUrl()
 ) {
   return await requestFactory.newContext({
     baseURL,
@@ -76,7 +76,7 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
   const api = await newRequestContextFor(playwright.request, owner);
   const before = await readViewerStateSnapshot(api, scenario);
   const context = await browser.newContext({
-    baseURL: kfactoryViewerBaseUrls.primary,
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
     storageState: storageStateFor(owner),
     viewport: desktopViewport,
   });
@@ -274,7 +274,7 @@ test('mobile viewer selects plans and old versions without horizontal overflow',
   const before = await readViewerStateSnapshot(api, scenario);
   const context = await browser.newContext({
     ...devices['iPhone 13'],
-    baseURL: kfactoryViewerBaseUrls.primary,
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
     storageState: storageStateFor(owner),
   });
   const page = await context.newPage();
@@ -333,12 +333,12 @@ test('allowed account shows the KFactory navigation entry and opens the viewer',
     await close();
   }
   const context = await browser.newContext({
-    baseURL: kfactoryViewerBaseUrls.primary,
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
     storageState: storageStateFor(localOwner),
     viewport: desktopViewport,
   });
   const page = await context.newPage();
-  await expectOrdinaryCloudPage(page, kfactoryViewerBaseUrls.primary);
+  await expectOrdinaryCloudPage(page, kfactoryViewerPrimaryBaseUrl());
   await openAccountMenu(page, localOwner.email);
   await expect(page.getByRole('menuitem', { name: 'KFactory' })).toBeVisible();
   await page.getByRole('menuitem', { name: 'KFactory' }).click();
@@ -356,7 +356,7 @@ test('second owner cannot read another owner data through direct links', async (
     await close();
   }
   const context = await browser.newContext({
-    baseURL: kfactoryViewerBaseUrls.primary,
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
     storageState: storageStateFor(otherOwner),
     viewport: desktopViewport,
   });
@@ -387,13 +387,13 @@ test('revoked permission hides navigation and denies direct links while ordinary
     await close();
   }
   const context = await browser.newContext({
-    baseURL: kfactoryViewerBaseUrls.primary,
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
     storageState: storageStateFor(localOwner),
     viewport: desktopViewport,
   });
   const page = await context.newPage();
 
-  await expectOrdinaryCloudPage(page, kfactoryViewerBaseUrls.primary);
+  await expectOrdinaryCloudPage(page, kfactoryViewerPrimaryBaseUrl());
   await openAccountMenu(page, localOwner.email);
   await expect(page.getByRole('menuitem', { name: 'KFactory' })).toBeVisible();
   await page.keyboard.press('Escape');
@@ -408,7 +408,7 @@ test('revoked permission hides navigation and denies direct links while ordinary
   const uiAccessResponse = page.waitForResponse(response => isUiAccessUrl(response.url()), {
     timeout: 30_000,
   });
-  await page.goto(`${kfactoryViewerBaseUrls.primary}/profile`, {
+  await page.goto(`${kfactoryViewerPrimaryBaseUrl()}/profile`, {
     waitUntil: 'domcontentloaded',
     timeout: 60_000,
   });
@@ -418,17 +418,17 @@ test('revoked permission hides navigation and denies direct links while ordinary
   await expect(page.getByRole('menuitem', { name: 'KFactory' })).toHaveCount(0);
   await page.keyboard.press('Escape');
 
-  const denied = await page.goto(`${kfactoryViewerBaseUrls.primary}/kfactory`, {
+  const denied = await page.goto(`${kfactoryViewerPrimaryBaseUrl()}/kfactory`, {
     waitUntil: 'domcontentloaded',
   });
   expect(denied?.status()).toBe(404);
   const deniedTask = await page.goto(
-    `${kfactoryViewerBaseUrls.primary}/kfactory?task=${scenario.featureTaskV1.id}`,
+    `${kfactoryViewerPrimaryBaseUrl()}/kfactory?task=${scenario.featureTaskV1.id}`,
     { waitUntil: 'domcontentloaded' }
   );
   expect(deniedTask?.status()).toBe(404);
   await expect(page.getByText(viewerText.featurePromptV2)).toHaveCount(0);
 
-  await expectOrdinaryCloudPage(page, kfactoryViewerBaseUrls.primary);
+  await expectOrdinaryCloudPage(page, kfactoryViewerPrimaryBaseUrl());
   await context.close();
 });

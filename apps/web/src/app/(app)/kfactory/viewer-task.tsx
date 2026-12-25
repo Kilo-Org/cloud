@@ -445,7 +445,10 @@ function UnitBlock({ unit }: { unit: KFactoryTaskUnit }) {
           ) : (
             <ul className="space-y-1">
               {unit.conditions.map(condition => (
-                <li key={`${condition.condition}-${condition.workItemId}`} className="text-xs">
+                <li
+                  key={`${condition.condition}-${condition.workItemId}-${condition.state}`}
+                  className="text-xs"
+                >
                   <CodeText>{condition.condition}</CodeText>{' '}
                   <CodeText>{condition.workItemId}</CodeText> ={' '}
                   <CodeText>{condition.state}</CodeText>

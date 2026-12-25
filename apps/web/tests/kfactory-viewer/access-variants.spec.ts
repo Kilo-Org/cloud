@@ -12,7 +12,10 @@ import {
 } from './fixture';
 
 const desktopViewport = { width: 1280, height: 900 };
-const baseUrl = kfactoryViewerBaseUrl(kfactoryViewerPorts.primary);
+
+function viewerBaseUrl(): string {
+  return kfactoryViewerBaseUrl(kfactoryViewerPorts().primary);
+}
 
 async function seededOwner(label: string): Promise<ViewerOwner> {
   const { db, close } = createViewerDb();
@@ -29,7 +32,7 @@ test('disabled Factory hides navigation and denies direct links while ordinary C
   test.skip(process.env.KFACTORY_VIEWER_MODE !== 'disabled', 'requires disabled mode');
   const owner = await seededOwner('disabled-factory');
   const context = await browser.newContext({
-    baseURL: baseUrl,
+    baseURL: viewerBaseUrl(),
     storageState: storageStateFor(owner),
     viewport: desktopViewport,
   });
@@ -58,7 +61,7 @@ test('missing stores hide navigation and deny direct links while ordinary Cloud 
   test.skip(process.env.KFACTORY_VIEWER_MODE !== 'missing-stores', 'requires missing-stores mode');
   const owner = await seededOwner('missing-stores');
   const context = await browser.newContext({
-    baseURL: baseUrl,
+    baseURL: viewerBaseUrl(),
     storageState: storageStateFor(owner),
     viewport: desktopViewport,
   });

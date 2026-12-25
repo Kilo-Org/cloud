@@ -11,8 +11,8 @@ import { encode } from 'next-auth/jwt';
 import { migrateKFactoryDatabase } from '../../src/lib/kfactory/migrate';
 import {
   factoryDatabaseUrlFromPostgresUrl,
-  kfactoryViewerBaseUrls,
   kfactoryViewerPorts,
+  kfactoryViewerPrimaryBaseUrl,
   kfactoryViewerTokenPath,
   requiredPostgresUrl,
 } from './env';
@@ -75,7 +75,7 @@ export async function setupViewerStorage(): Promise<FakeBlobServer> {
   const token = createFakeOidcToken();
   mkdirSync(dirname(kfactoryViewerTokenPath), { recursive: true });
   writeFileSync(kfactoryViewerTokenPath, token, 'utf8');
-  return await startFakeBlobServer(kfactoryViewerPorts.blob, token);
+  return await startFakeBlobServer(kfactoryViewerPorts().blob, token);
 }
 
 export type ViewerDb = ReturnType<typeof createDrizzleClient>['db'];
@@ -152,7 +152,7 @@ export async function apiCall<T = Record<string, unknown>>(
   body?: unknown
 ): Promise<T> {
   const headers: Record<string, string> = {
-    Origin: kfactoryViewerBaseUrls.primary,
+    Origin: kfactoryViewerPrimaryBaseUrl(),
   };
   if (method !== 'GET') {
     headers['Idempotency-Key'] = randomUUID();

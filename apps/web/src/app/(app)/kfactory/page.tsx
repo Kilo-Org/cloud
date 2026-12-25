@@ -18,13 +18,13 @@ export default async function KFactoryPage({
   }
   if (!auth.user) notFound();
 
+  const parsed = parseKFactoryViewerQuery(searchParams ? await searchParams : {});
   const access = await getKFactoryBrowserAccess(auth.user.id, auth.credential);
   if (access === 'denied') notFound();
   if (access === 'unavailable') {
-    return <KFactoryViewer data={{ status: 'unavailable' }} query={{}} />;
+    return <KFactoryViewer data={{ status: 'unavailable' }} query={parsed.query} />;
   }
 
-  const parsed = parseKFactoryViewerQuery(searchParams ? await searchParams : {});
   const data = await loadKFactoryViewer(auth.user.id, parsed);
   return <KFactoryViewer data={data} query={parsed.query} />;
 }

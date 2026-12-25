@@ -33,6 +33,11 @@ const assistantInfo = (id: string): AssistantMessage => ({
   tokens: { cache: { read: 0, write: 0 }, input: 0, output: 0, reasoning: 0 },
 });
 
+const streamingAssistantInfo = (id: string): AssistantMessage => ({
+  ...assistantInfo(id),
+  time: { created: 2000 },
+});
+
 const makeMessages = (): StoredMessage[] => [
   {
     info: assistantInfo('msg-1'),
@@ -51,19 +56,22 @@ const makeMessages = (): StoredMessage[] => [
 const Parent = ({
   isStreaming,
   messages,
+  tailMessages,
   tick,
 }: {
   isStreaming?: boolean;
   messages: StoredMessage[];
+  tailMessages?: StoredMessage[];
   tick: number;
 }): JSX.Element =>
   createElement(
     'div',
     { 'data-tick': tick },
-    createElement(
-      AgentsMessageList,
-      isStreaming === undefined ? { messages } : { isStreaming, messages }
-    )
+    createElement(AgentsMessageList, {
+      ...(isStreaming === undefined ? {} : { isStreaming }),
+      messages,
+      ...(tailMessages === undefined ? {} : { tailMessages }),
+    })
   );
 
 describe('agents message list memoization', () => {
@@ -99,6 +107,32 @@ describe('agents message list memoization', () => {
     rerender(createElement(Parent, { isStreaming: true, messages, tick: 1 }));
     expect(container.textContent).toContain('Working…');
     expect(conversationList.renders).toBe(2);
+  });
+
+  it('uses tailMessages for streaming state while messages remains the static prefix', () => {
+    conversationList.renders = 0;
+    const messages = makeMessages();
+    const tailMessages: StoredMessage[] = [
+      {
+        info: streamingAssistantInfo('msg-tail'),
+        parts: [
+          {
+            id: 'part-tail',
+            messageID: 'msg-tail',
+            sessionID: 'ses-1',
+            text: 'Live answer',
+            type: 'text',
+          },
+        ],
+      },
+    ];
+    const { container } = render(
+      createElement(Parent, { isStreaming: true, messages, tailMessages, tick: 0 })
+    );
+
+    expect(container.textContent).not.toContain('Working…');
+    expect(container.textContent).not.toContain('No messages yet');
+    expect(conversationList.renders).toBe(1);
   });
 
   it('switches between the empty state and working indicator for empty messages', () => {

@@ -1,5 +1,5 @@
-/* eslint-disable jest/no-hooks, max-lines, sort-keys -- beforeEach clears the shared image store; fixture literals mirror SDK field order */
-import { beforeEach, describe, expect, it } from 'vitest';
+/* eslint-disable jest/no-hooks, max-lines, sort-keys, vitest/max-expects -- beforeEach clears the shared image store; fixture literals mirror SDK field order */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssistantMessage, Part, StoredMessage, UserMessage } from '@kilocode/cloud-agent-sdk';
 import {
   clearToolImages,
@@ -7,10 +7,14 @@ import {
   rememberToolImage,
 } from '@/src/shared/agent-tool-images';
 import {
+  AGENT_CONVERSATION_CACHE_MAX_ENTRIES,
+  AGENT_CONVERSATION_CACHE_TTL_MS,
+  clearAgentConversationCache,
   getStreamingTextPartId,
   isMessageStreaming,
   isSnapshotOnlyMessage,
   shouldShowWorkingIndicator,
+  toAgentConversationItemList,
   toAgentConversationItems,
 } from './agents-conversation-adapter';
 
@@ -46,6 +50,7 @@ const assistantInfo = (
 describe('agent conversation mapping', () => {
   beforeEach(() => {
     clearToolImages();
+    clearAgentConversationCache();
   });
 
   it('drops the synthetic snapshot progress part', () => {
@@ -654,8 +659,22 @@ describe('conversation item memoization', () => {
     item: ReturnType<typeof toAgentConversationItems>[number] | undefined
   ): boolean => item?.type === 'tool-exchange' && item.result?.imageDataUrl !== undefined;
 
+  const countArrayReads = (
+    messages: StoredMessage[]
+  ): { messages: StoredMessage[]; reads: () => number } => {
+    let reads = 0;
+    const proxy = new Proxy(messages, {
+      get(target, property, receiver) {
+        reads += 1;
+        return Reflect.get(target, property, receiver) as unknown;
+      },
+    });
+    return { messages: proxy, reads: () => reads };
+  };
+
   beforeEach(() => {
     clearToolImages();
+    clearAgentConversationCache();
   });
 
   it('reuses historical messages without re-reading their parts on streaming frames', () => {
@@ -875,5 +894,454 @@ describe('conversation item memoization', () => {
     expect(toAgentConversationItems(messages)[0]).toBe(initial[0]);
     clearToolImages();
     expect(toAgentConversationItems(messages)[0]).toBe(initial[0]);
+  });
+
+  it('returns an immutable indexed item list across streaming appends', () => {
+    const staticMessage: StoredMessage = {
+      info: assistantInfo('msg-static', { time: { completed: 2100, created: 2000 } }),
+      parts: [
+        {
+          id: 'p-static',
+          messageID: 'msg-static',
+          sessionID: 'ses-1',
+          text: 'static',
+          type: 'text' as const,
+        },
+      ],
+    };
+    const staticMessages = [staticMessage];
+    const info = assistantInfo('msg-stream');
+    const firstPart = {
+      id: 'p-one',
+      messageID: 'msg-stream',
+      sessionID: 'ses-1',
+      text: 'one',
+      type: 'text' as const,
+    };
+    const first = toAgentConversationItemList(staticMessages, [{ info, parts: [firstPart] }]);
+
+    expect(first).toHaveLength(2);
+    expect(first.at(0)).toMatchObject({
+      event: { id: 'p-static', role: 'assistant', text: 'static' },
+    });
+    expect(first.at(1)).toBe(first.at(-1));
+    expect(first.at(2)).toBeUndefined();
+    expect(first.at(-3)).toBeUndefined();
+    expect(first.at(0.5)).toBeUndefined();
+
+    const firstStatic = first.at(0);
+    const firstTail = first.at(1);
+    const secondPart = {
+      id: 'p-two',
+      messageID: 'msg-stream',
+      sessionID: 'ses-1',
+      text: 'two',
+      type: 'text' as const,
+    };
+    const second = toAgentConversationItemList(staticMessages, [
+      { info, parts: [firstPart, secondPart] },
+    ]);
+
+    expect(second).toHaveLength(3);
+    expect(second.at(0)).toBe(firstStatic);
+    expect(second.at(1)).toBe(firstTail);
+    expect(second.at(2)).toMatchObject({ event: { id: 'p-two', text: 'two' } });
+    expect(first).toHaveLength(2);
+    expect(first.at(1)).toBe(firstTail);
+    expect(first.at(2)).toBeUndefined();
+  });
+
+  it('reuses static prefix and multi-part tail without touching historical or stable part data', () => {
+    let stableReads = 0;
+    const stablePart = {
+      get text() {
+        stableReads += 1;
+        return 'stable';
+      },
+      get type() {
+        stableReads += 1;
+        return 'text' as const;
+      },
+      id: 'p-stable',
+      messageID: 'msg-live',
+      sessionID: 'ses-1',
+    } as Extract<Part, { type: 'text' }>;
+    const historicalMessage: StoredMessage = {
+      info: assistantInfo('msg-history', { time: { completed: 2100, created: 2000 } }),
+      parts: [
+        {
+          id: 'p-history',
+          messageID: 'msg-history',
+          sessionID: 'ses-1',
+          text: 'history',
+          type: 'text',
+        },
+      ],
+    };
+    const countedStatic = countArrayReads([historicalMessage]);
+    const info = assistantInfo('msg-live');
+    const activePart = {
+      id: 'p-active',
+      messageID: 'msg-live',
+      sessionID: 'ses-1',
+      text: 'one',
+      type: 'text' as const,
+    };
+    const first = toAgentConversationItemList(countedStatic.messages, [
+      { info, parts: [stablePart, activePart] },
+    ]);
+    const staticReadsAfterFirst = countedStatic.reads();
+    const stableReadsAfterFirst = stableReads;
+    expect(staticReadsAfterFirst).toBeGreaterThan(0);
+    expect(stableReadsAfterFirst).toBeGreaterThan(0);
+
+    let activeReads = 0;
+    const activePartTwo = {
+      get text() {
+        activeReads += 1;
+        return 'two';
+      },
+      get type() {
+        activeReads += 1;
+        return 'text' as const;
+      },
+      id: 'p-active',
+      messageID: 'msg-live',
+      sessionID: 'ses-1',
+    } as Extract<Part, { type: 'text' }>;
+    const second = toAgentConversationItemList(countedStatic.messages, [
+      { info, parts: [stablePart, activePartTwo] },
+    ]);
+    expect(countedStatic.reads()).toBe(staticReadsAfterFirst);
+    expect(stableReads).toBe(stableReadsAfterFirst);
+    expect(second.at(0)).toBe(first.at(0));
+    expect(second.at(1)).toBe(first.at(1));
+    expect(second.at(2)).toMatchObject({ event: { id: 'p-active', text: 'two' } });
+
+    const activeReadsAfterSecond = activeReads;
+    const thirdPart = {
+      id: 'p-third',
+      messageID: 'msg-live',
+      sessionID: 'ses-1',
+      text: 'three',
+      type: 'text' as const,
+    };
+    const third = toAgentConversationItemList(countedStatic.messages, [
+      { info, parts: [stablePart, activePartTwo, thirdPart] },
+    ]);
+    expect(countedStatic.reads()).toBe(staticReadsAfterFirst);
+    expect(stableReads).toBe(stableReadsAfterFirst);
+    expect(activeReads).toBe(activeReadsAfterSecond);
+    expect(third).toHaveLength(4);
+    expect(third.at(2)).toBe(second.at(2));
+    expect(third.at(3)).toMatchObject({ event: { id: 'p-third', text: 'three' } });
+  });
+
+  it('falls back to exact items on middle edits, deletions, prepends, and role changes', () => {
+    const info = assistantInfo('msg-edit');
+    const p1 = {
+      id: 'p-1',
+      messageID: 'msg-edit',
+      sessionID: 'ses-1',
+      text: 'one',
+      type: 'text' as const,
+    };
+    const p2 = {
+      id: 'p-2',
+      messageID: 'msg-edit',
+      sessionID: 'ses-1',
+      text: 'middle',
+      type: 'text' as const,
+    };
+    const p3 = {
+      id: 'p-3',
+      messageID: 'msg-edit',
+      sessionID: 'ses-1',
+      text: 'three',
+      type: 'text' as const,
+    };
+    const first = toAgentConversationItemList([], [{ info, parts: [p1, p2, p3] }]);
+    const edited = toAgentConversationItemList(
+      [],
+      [{ info, parts: [p1, { ...p2, text: 'middle changed' }, p3] }]
+    );
+    expect(edited.at(1)).toMatchObject({ event: { id: 'p-2', text: 'middle changed' } });
+    expect(first.at(1)).toMatchObject({ event: { id: 'p-2', text: 'middle' } });
+    expect(edited).toHaveLength(3);
+
+    const deleted = toAgentConversationItemList([], [{ info, parts: [p1] }]);
+    expect(deleted).toHaveLength(1);
+    expect(deleted.at(0)).toMatchObject({ event: { id: 'p-1' } });
+
+    const roleChanged = toAgentConversationItemList(
+      [],
+      [{ info: userInfo('msg-edit'), parts: [p1] }]
+    );
+    expect(roleChanged.at(0)).toMatchObject({ event: { id: 'p-1', role: 'user' } });
+
+    const laterStatic: StoredMessage = {
+      info: assistantInfo('msg-later', { time: { completed: 2100, created: 2000 } }),
+      parts: [p2],
+    };
+    const prependedStatic: StoredMessage = {
+      info: assistantInfo('msg-older', { time: { completed: 2000, created: 1900 } }),
+      parts: [p3],
+    };
+    const initialStatic = toAgentConversationItemList([laterStatic]);
+    const prepended = toAgentConversationItemList([prependedStatic, laterStatic]);
+    expect(prepended).toHaveLength(2);
+    expect(prepended.at(0)).toMatchObject({ event: { id: 'p-3' } });
+    expect(prepended.at(1)).toMatchObject({ event: { id: 'p-2' } });
+    expect(initialStatic).toHaveLength(1);
+  });
+
+  it('invalidates completed tool items in cached lists on image updates and eviction', () => {
+    const toolMessage: StoredMessage = {
+      info: assistantInfo('msg-list-tool', { time: { completed: 2100, created: 2000 } }),
+      parts: [
+        {
+          callID: 'call-list-tool',
+          id: 'p-list-tool',
+          messageID: 'msg-list-tool',
+          sessionID: 'ses-1',
+          state: {
+            input: {},
+            metadata: {},
+            output: 'captured',
+            status: 'completed' as const,
+            time: { end: 2100, start: 2000 },
+            title: 'viewport',
+          },
+          tool: 'browser_screenshot',
+          type: 'tool' as const,
+        },
+      ],
+    };
+    const toolMessages = [toolMessage];
+    const initial = toAgentConversationItemList(toolMessages);
+    expect(hasImageDataUrl(initial.at(0))).toBe(false);
+
+    rememberToolImage('p-list-tool', {
+      dataUrl: 'data:image/png;base64,LIST',
+      mime: 'image/png',
+    });
+    const withImage = toAgentConversationItemList(toolMessages);
+    expect(withImage.at(0)).not.toBe(initial.at(0));
+    expect(withImage.at(0)).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,LIST' },
+    });
+
+    for (let index = 0; index < MAX_TOOL_IMAGES; index += 1) {
+      rememberToolImage(`p-list-filler-${index}`, {
+        dataUrl: `data:image/png;base64,${index}`,
+        mime: 'image/png',
+      });
+    }
+    const afterEviction = toAgentConversationItemList(toolMessages);
+    expect(afterEviction.at(0)).not.toBe(withImage.at(0));
+    expect(hasImageDataUrl(afterEviction.at(0))).toBe(false);
+
+    rememberToolImage('p-list-tool', {
+      dataUrl: 'data:image/png;base64,AGAIN',
+      mime: 'image/png',
+    });
+    const withImageAgain = toAgentConversationItemList(toolMessages);
+    clearToolImages();
+    const cleared = toAgentConversationItemList(toolMessages);
+    expect(cleared.at(0)).not.toBe(withImageAgain.at(0));
+    expect(hasImageDataUrl(cleared.at(0))).toBe(false);
+  });
+
+  it('invalidates completed tool items in cached tail messages on image updates', () => {
+    const tailMessage: StoredMessage = {
+      info: assistantInfo('msg-tail-tool', { time: { completed: 2100, created: 2000 } }),
+      parts: [
+        {
+          callID: 'call-tail-tool',
+          id: 'p-tail-tool',
+          messageID: 'msg-tail-tool',
+          sessionID: 'ses-1',
+          state: {
+            input: {},
+            metadata: {},
+            output: 'captured',
+            status: 'completed' as const,
+            time: { end: 2100, start: 2000 },
+            title: 'viewport',
+          },
+          tool: 'browser_screenshot',
+          type: 'tool' as const,
+        },
+      ],
+    };
+    const tailMessages = [tailMessage];
+    const initial = toAgentConversationItemList([], tailMessages);
+    expect(hasImageDataUrl(initial.at(0))).toBe(false);
+
+    rememberToolImage('p-tail-tool', {
+      dataUrl: 'data:image/png;base64,TAIL',
+      mime: 'image/png',
+    });
+    const withImage = toAgentConversationItemList([], tailMessages);
+    expect(withImage.at(0)).not.toBe(initial.at(0));
+    expect(withImage.at(0)).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,TAIL' },
+    });
+
+    clearToolImages();
+    const cleared = toAgentConversationItemList([], tailMessages);
+    expect(cleared.at(0)).not.toBe(withImage.at(0));
+    expect(hasImageDataUrl(cleared.at(0))).toBe(false);
+  });
+
+  it('keeps cached prefix and tail entries without completed tools across tool image updates', () => {
+    const staticMessage: StoredMessage = {
+      info: assistantInfo('msg-preserved-static', { time: { completed: 2100, created: 2000 } }),
+      parts: [
+        {
+          id: 'p-preserved-static',
+          messageID: 'msg-preserved-static',
+          sessionID: 'ses-1',
+          text: 'static',
+          type: 'text',
+        },
+      ],
+    };
+    const countedStatic = countArrayReads([staticMessage]);
+    let tailReads = 0;
+    const tailPart = {
+      get text() {
+        tailReads += 1;
+        return 'live';
+      },
+      id: 'p-preserved-tail',
+      messageID: 'msg-preserved-tail',
+      sessionID: 'ses-1',
+      type: 'text' as const,
+    } as Extract<Part, { type: 'text' }>;
+    const tailInfo = assistantInfo('msg-preserved-tail');
+    const initial = toAgentConversationItemList(countedStatic.messages, [
+      { info: tailInfo, parts: [tailPart] },
+    ]);
+    const staticReadsAfter = countedStatic.reads();
+    const tailReadsAfter = tailReads;
+
+    rememberToolImage('p-unrelated-list', {
+      dataUrl: 'data:image/png;base64,OTHER',
+      mime: 'image/png',
+    });
+    const afterRemember = toAgentConversationItemList(countedStatic.messages, [
+      { info: tailInfo, parts: [tailPart] },
+    ]);
+    expect(countedStatic.reads()).toBe(staticReadsAfter);
+    expect(tailReads).toBe(tailReadsAfter);
+    expect(afterRemember.at(0)).toBe(initial.at(0));
+    expect(afterRemember.at(1)).toBe(initial.at(1));
+
+    clearToolImages();
+    const afterClear = toAgentConversationItemList(countedStatic.messages, [
+      { info: tailInfo, parts: [tailPart] },
+    ]);
+    expect(countedStatic.reads()).toBe(staticReadsAfter);
+    expect(tailReads).toBe(tailReadsAfter);
+    expect(afterClear.at(1)).toBe(initial.at(1));
+  });
+
+  it('expires cached prefixes after TTL and clears them explicitly', () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      const staticMessage: StoredMessage = {
+        info: assistantInfo('msg-ttl', { time: { completed: 2100, created: 2000 } }),
+        parts: [
+          {
+            id: 'p-ttl',
+            messageID: 'msg-ttl',
+            sessionID: 'ses-1',
+            text: 'ttl',
+            type: 'text',
+          },
+        ],
+      };
+      const countedStatic = countArrayReads([staticMessage]);
+      const tailMessage: StoredMessage = {
+        info: assistantInfo('msg-ttl-tail'),
+        parts: [
+          {
+            id: 'p-ttl-tail',
+            messageID: 'msg-ttl-tail',
+            sessionID: 'ses-1',
+            text: 'tail',
+            type: 'text',
+          },
+        ],
+      };
+      toAgentConversationItemList(countedStatic.messages, [tailMessage]);
+      const readsAfterFirst = countedStatic.reads();
+      expect(readsAfterFirst).toBeGreaterThan(0);
+
+      toAgentConversationItemList(countedStatic.messages, [tailMessage]);
+      expect(countedStatic.reads()).toBe(readsAfterFirst);
+
+      nowSpy.mockReturnValue(1000 + AGENT_CONVERSATION_CACHE_TTL_MS);
+      toAgentConversationItemList(countedStatic.messages, [tailMessage]);
+      const readsAfterTtl = countedStatic.reads();
+      expect(readsAfterTtl).toBeGreaterThan(readsAfterFirst);
+
+      clearAgentConversationCache();
+      toAgentConversationItemList(countedStatic.messages, [tailMessage]);
+      expect(countedStatic.reads()).toBeGreaterThan(readsAfterTtl);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('evicts the oldest cached prefix past the entry bound', () => {
+    const firstMessage: StoredMessage = {
+      info: assistantInfo('msg-bound-first', { time: { completed: 2100, created: 2000 } }),
+      parts: [
+        {
+          id: 'p-bound-first',
+          messageID: 'msg-bound-first',
+          sessionID: 'ses-1',
+          text: 'first',
+          type: 'text',
+        },
+      ],
+    };
+    const firstStatic = countArrayReads([firstMessage]);
+    const tailMessage: StoredMessage = {
+      info: assistantInfo('msg-bound-tail'),
+      parts: [
+        {
+          id: 'p-bound-tail',
+          messageID: 'msg-bound-tail',
+          sessionID: 'ses-1',
+          text: 'tail',
+          type: 'text',
+        },
+      ],
+    };
+    toAgentConversationItemList(firstStatic.messages, [tailMessage]);
+    const readsAfterFirst = firstStatic.reads();
+
+    for (let index = 0; index < AGENT_CONVERSATION_CACHE_MAX_ENTRIES; index += 1) {
+      const message: StoredMessage = {
+        info: assistantInfo(`msg-bound-${index}`),
+        parts: [
+          {
+            id: `p-bound-${index}`,
+            messageID: `msg-bound-${index}`,
+            sessionID: 'ses-1',
+            text: `bound ${index}`,
+            type: 'text',
+          },
+        ],
+      };
+      const staticArray = countArrayReads([message]);
+      toAgentConversationItemList(staticArray.messages, [tailMessage]);
+    }
+
+    toAgentConversationItemList(firstStatic.messages, [tailMessage]);
+    expect(firstStatic.reads()).toBeGreaterThan(readsAfterFirst);
   });
 });

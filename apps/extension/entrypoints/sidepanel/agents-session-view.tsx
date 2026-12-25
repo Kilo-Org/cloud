@@ -110,7 +110,8 @@ export const AgentsSessionView = ({
 }): JSX.Element => {
   const { manager, organizationId, store, trpcClient, userWebConnection } = useExtensionAgents();
   const { atoms } = manager;
-  const messages = useAtomValue(atoms.messagesList);
+  const staticMessages = useAtomValue(atoms.staticMessages);
+  const dynamicMessages = useAtomValue(atoms.dynamicMessages);
   const isLoading = useAtomValue(atoms.isLoading);
   const isReadOnly = useAtomValue(atoms.isReadOnly);
   const canSend = useAtomValue(atoms.canSend);
@@ -728,7 +729,11 @@ export const AgentsSessionView = ({
         </div>
       ) : (
         <>
-          <AgentsMessageList isStreaming={isStreaming || isSending} messages={messages} />
+          <AgentsMessageList
+            isStreaming={isStreaming || isSending}
+            messages={staticMessages}
+            tailMessages={dynamicMessages}
+          />
           <AgentsComposer
             canSend={canSend}
             canInterrupt={canInterrupt}

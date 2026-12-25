@@ -589,6 +589,127 @@ describe('planSystemSearchUpdate', () => {
   });
 });
 
+function externallyConstructedDocument(fingerprint: string): SystemSearchDocument {
+  return {
+    id: '/(app)/agent-chat/external',
+    title: 'External',
+    description: '',
+    keywords: [],
+    route: 'kiloapp://agent-chat/external',
+    fingerprint,
+  };
+}
+
+function countJsonParseCalls(run: () => void): number {
+  const parse = vi.spyOn(JSON, 'parse');
+  try {
+    run();
+    return parse.mock.calls.length;
+  } finally {
+    parse.mockRestore();
+  }
+}
+
+describe('derived source key caching', () => {
+  it('does not reparse builder fingerprints across repeated plans', () => {
+    const embeddedSource = providerInboxSourceScope('gitlab', 'org-1');
+    const documents = [
+      sessionDocument('a', 'Alpha'),
+      providerPrSearchDocument(
+        { platform: 'gitlab', projectPath: 'group/sub/repo', mrIid: 12 },
+        'Nested MR',
+        embeddedSource
+      ),
+      findingSearchDocument({ id: 'f-1', title: 'Finding title' }, 'org-1'),
+    ];
+    const observedSources = new Set([
+      systemSearchSourceKey('sessions', 'personal'),
+      embeddedSource,
+      systemSearchSourceKey('findings', 'org-1'),
+    ]);
+
+    const parseCount = countJsonParseCalls(() => {
+      for (let run = 0; run < 3; run += 1) {
+        planSystemSearchUpdate({ indexed: documents, documents: [], observedSources });
+      }
+    });
+
+    expect(parseCount).toBe(0);
+  });
+
+  it('parses an externally constructed fingerprint once across repeated plans', () => {
+    const document = externallyConstructedDocument('{}');
+    const observedSources = new Set([systemSearchSourceKey('sessions', 'personal')]);
+
+    const parseCount = countJsonParseCalls(() => {
+      for (let run = 0; run < 3; run += 1) {
+        planSystemSearchUpdate({ indexed: [document], documents: [], observedSources });
+      }
+    });
+
+    expect(parseCount).toBe(1);
+  });
+
+  it('does not derive source keys for documents when no membership list settled', () => {
+    const document = externallyConstructedDocument('{}');
+
+    const parseCount = countJsonParseCalls(() => {
+      for (let run = 0; run < 3; run += 1) {
+        planSystemSearchUpdate({
+          indexed: [],
+          documents: [document],
+          observedSources: new Set(),
+          accessibleOrganizations: null,
+        });
+      }
+    });
+
+    expect(parseCount).toBe(0);
+  });
+
+  it('recomputes source keys when a reused document id or fingerprint changes in place', () => {
+    const personalSource = systemSearchSourceKey('sessions', 'personal');
+
+    const idDocument = sessionDocument('a', 'Alpha');
+    expect(
+      planSystemSearchUpdate({
+        indexed: [idDocument],
+        documents: [],
+        observedSources: new Set([personalSource]),
+      }).remove
+    ).toEqual([idDocument.id]);
+
+    idDocument.id = '/(app)/security-agent/org-1/findings/f-1';
+    const findingSource = systemSearchSourceKey('findings', 'org-1');
+    expect(
+      planSystemSearchUpdate({
+        indexed: [idDocument],
+        documents: [],
+        observedSources: new Set([findingSource]),
+      }).remove
+    ).toEqual([idDocument.id]);
+
+    const fingerprintDocument = sessionDocument('b', 'Beta');
+    expect(
+      planSystemSearchUpdate({
+        indexed: [fingerprintDocument],
+        documents: [],
+        observedSources: new Set([personalSource]),
+      }).remove
+    ).toEqual([fingerprintDocument.id]);
+
+    const embeddedSource = providerInboxSourceScope('gitlab', 'org-1');
+    fingerprintDocument.fingerprint = JSON.stringify({ source: embeddedSource });
+    expect(
+      planSystemSearchUpdate({
+        indexed: [fingerprintDocument],
+        documents: [],
+        observedSources: new Set([embeddedSource]),
+      }).remove
+    ).toEqual([fingerprintDocument.id]);
+  });
+});
+
 const LEGACY_FINDING_ID = '/(app)/(tabs)/(3_profile)/security-agent/org-1/findings/finding-1';
 
 describe('ids indexed before the finding route moved', () => {

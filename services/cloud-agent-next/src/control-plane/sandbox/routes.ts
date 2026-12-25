@@ -885,6 +885,7 @@ export async function failReadyRoutesForScope(
 /** Fail preparing routes whose preparation attempt deadline has passed. */
 export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
   const now = ctx.now();
+  const expired: RouteRecord[] = [];
   for (const candidate of await listRoutes(ctx.db)) {
     if (candidate.state !== 'preparing' || candidate.attemptDeadlineAt > now) continue;
     const route = await readRoute(ctx.db, candidate.sessionId);
@@ -899,13 +900,18 @@ export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
       deadlineAt: route.attemptDeadlineAt,
       now,
     });
-    await ctx.notify(route.sessionId, {
-      state: 'failed',
-      attemptId: route.attemptId,
-      reason: 'preparation_timeout',
-    });
-    await notifyWorkspacePreparationSettled(ctx);
+    expired.push(route);
   }
+  await Promise.all(
+    expired.map(route =>
+      ctx.notify(route.sessionId, {
+        state: 'failed',
+        attemptId: route.attemptId,
+        reason: 'preparation_timeout',
+      })
+    )
+  );
+  if (expired.length > 0) await notifyWorkspacePreparationSettled(ctx);
 }
 
 /** Whether any preparing route still has attempt time, so a create may retry. */
@@ -1036,7 +1042,7 @@ export async function notifyWorkspacePreparationSettled(
 ): Promise<void> {
   const routes = await listRoutes(ctx.db);
   if (routes.some(route => route.state === 'preparing')) return;
-  for (const route of routes) {
-    await ctx.notify(route.sessionId, { state: 'workspace-preparation-settled' });
-  }
+  await Promise.all(
+    routes.map(route => ctx.notify(route.sessionId, { state: 'workspace-preparation-settled' }))
+  );
 }

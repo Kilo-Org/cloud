@@ -1,0 +1,443 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { initialAllocationState, type AllocationState } from './allocation.js';
+import { failExpiredRoutes, type RouteContext } from './routes.js';
+import { runSandboxAlarm } from './sandbox-alarm.js';
+import { routes as routesTable } from './sqlite-schema.js';
+import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(turns = 12): Promise<void> {
+  for (let index = 0; index < turns; index += 1) await Promise.resolve();
+}
+
+function conditionValue(condition: unknown): string | undefined {
+  if (typeof condition === 'string') return condition;
+  if (condition === null || typeof condition !== 'object') return undefined;
+  const record = condition as { value?: unknown; queryChunks?: unknown };
+  if (typeof record.value === 'string') return record.value;
+  if (Array.isArray(record.queryChunks)) {
+    for (const chunk of record.queryChunks) {
+      const value = conditionValue(chunk);
+      if (value !== undefined) return value;
+    }
+  }
+  return undefined;
+}
+
+type RouteRow = Record<string, unknown>;
+
+function fakeDb(initialRows: RouteRow[] = []) {
+  const rows = [...initialRows];
+  const selectQuery = (table: unknown, condition?: unknown) => {
+    const selected = () => {
+      if (table !== routesTable) return [];
+      if (condition === undefined) return rows;
+      const id = conditionValue(condition);
+      return rows.filter(row => row.session_id === id);
+    };
+    const query = {
+      where(next: unknown) {
+        return selectQuery(table, next);
+      },
+      get: () => selected()[0],
+      all: () => selected(),
+      then: (resolve: (value: RouteRow[]) => unknown) => Promise.resolve(selected()).then(resolve),
+    };
+    return query;
+  };
+  const db = {
+    select: () => ({
+      from: (table: unknown) => selectQuery(table),
+    }),
+    insert: (table: unknown) => ({
+      values: (row: RouteRow) => ({
+        onConflictDoUpdate: () => ({
+          run: () => {
+            if (table !== routesTable) return;
+            const index = rows.findIndex(existing => existing.session_id === row.session_id);
+            if (index === -1) rows.push(row);
+            else rows[index] = { ...rows[index], ...row };
+          },
+        }),
+      }),
+    }),
+    transaction: (fn: (tx: unknown) => void) => fn(db),
+    transactionSync: (fn: () => void) => fn(),
+  };
+  return { db: db as never, rows };
+}
+
+function alarmHarness(stateOverrides: Partial<AllocationState> = {}) {
+  const state: AllocationState = {
+    ...initialAllocationState(),
+    kind: 'disconnected',
+    allocationId: 'alloc-1',
+    providerRef: 'provider-ref-1',
+    ...stateOverrides,
+  };
+  const entries = new Map<string, unknown>();
+  const kv = {
+    get: <T>(key: string) => entries.get(key) as T | undefined,
+    put: (key: string, value: unknown) => entries.set(key, value),
+    delete: (key: string) => entries.delete(key),
+    list: () => [],
+  };
+  let alarm: number | null = null;
+  const storage = {
+    kv,
+    getAlarm: vi.fn(async () => alarm),
+    setAlarm: vi.fn(async (at: number) => {
+      alarm = at;
+    }),
+    deleteAlarm: vi.fn(async () => {
+      alarm = null;
+    }),
+    get: vi.fn(async () => undefined),
+    put: vi.fn(async () => {}),
+    transactionSync: vi.fn((fn: () => void) => fn()),
+  };
+  const pending: Promise<unknown>[] = [];
+  let queueDepth = 0;
+  let enqueueCalls = 0;
+  let tail: Promise<unknown> = Promise.resolve();
+  const events: string[] = [];
+  const platform = {
+    sandboxId: 'sbx-alarm-test',
+    env: () => ({}) as never,
+    timers: () => CONTROL_PLANE_TIMERS.sandbox,
+    waitUntil: vi.fn((work: Promise<unknown>) => {
+      pending.push(Promise.resolve(work).catch(() => undefined));
+    }),
+    enqueue: vi.fn(<T>(task: () => Promise<T>): Promise<T> => {
+      enqueueCalls += 1;
+      events.push('enqueue');
+      const run = tail.then(async () => {
+        queueDepth += 1;
+        try {
+          return await task();
+        } finally {
+          queueDepth -= 1;
+        }
+      });
+      tail = run.then(
+        () => undefined,
+        () => undefined
+      );
+      return run as Promise<T>;
+    }),
+    dispatch: vi.fn(async () => state),
+    reschedule: vi.fn(async () => {}),
+    armBy: vi.fn(async () => {}),
+  };
+  const db = fakeDb().db;
+  const adapter: Record<string, unknown> = {};
+  const owners = {
+    allocation: { read: vi.fn(async () => state) },
+    provider: {
+      adapter: () => adapter,
+      durable: () => true,
+      kind: () => 'cloudflare-containers',
+      pin: () => null,
+      stopConfirmed: async () => true,
+    },
+    status: { alarmAt: () => null, recheck: vi.fn(async () => {}), broadcast: vi.fn() },
+    wrapper: {
+      bound: () => null,
+      earliestHelloDeadlineAt: () => null,
+      expireUnbound: vi.fn(),
+      capturesWorkspace: () => false,
+    },
+    sessions: {
+      redispatchStops: vi.fn(async () => {}),
+      nextStopAt: () => null,
+      retire: vi.fn(),
+      claimOwner: async () => {},
+    },
+    lease: {
+      nextCheckAt: () => null,
+      scheduleFirstCheck: () => null,
+      admit: vi.fn(async () => ({ ok: true as const })),
+      readBillingAdmission: () => undefined,
+      recordBillingAdmission: vi.fn(),
+    },
+    stop: {
+      inFlight: () => false,
+      factory: () => undefined,
+      lease: () => undefined,
+      setFactory: vi.fn(),
+      setLease: vi.fn(),
+    },
+    snapshots: {
+      capturing: () => false,
+      abortCapture: vi.fn(),
+      fence: vi.fn(),
+    },
+    pending: { requests: () => 0 },
+    launch: { busy: () => false, begin: vi.fn(), end: vi.fn() },
+    teardown: {
+      retained: () => undefined,
+      release: () => undefined,
+      postponeDueRetry: vi.fn(),
+      retryAt: () => null,
+      nextRetryAt: () => null,
+    },
+    credentials: {
+      renewDue: vi.fn(async () => {}),
+      nextRenewalAt: vi.fn((): number | null => null),
+      readyRetryAt: () => null,
+      refreshReadyRuntime: vi.fn(),
+    },
+    artifacts: { earliestOrphanAt: () => null },
+    workspaceScm: {
+      renewalAt: () => null,
+      renewDue: vi.fn(async () => {}),
+      chatRepositories: () => ({ kind: 'none' as const }),
+    },
+    workspace: { idleTimeoutMs: () => 60_000, networkSecretGrants: () => undefined },
+    processes: {
+      nextWorkspaceProcessSignalAt: () => null,
+      reconcileWorkspaceProcessSignals: vi.fn(),
+    },
+    prepare: { dispatching: () => false, authorizes: () => false },
+    routes: {
+      context: () =>
+        ({
+          db,
+          acceptedHandles: storage.kv,
+          now: () => Date.now(),
+          routePreparationMs: CONTROL_PLANE_TIMERS.sandbox.routePreparationMs,
+          sendPrepare: () => {},
+          releasePreparation: () => {},
+          notify: vi.fn(async () => {}),
+          markInteractive: () => {},
+          issueGrant: async () => {
+            throw new Error('unexpected grant issuance');
+          },
+          publishGrant: () => {},
+          announceRestart: () => {},
+        }) as RouteContext,
+      failCreationNow: vi.fn(async () => {}),
+    },
+    wakeup: { earlyCapture: () => false, snapshotIdleMs: () => 60_000 },
+  };
+  return {
+    state,
+    adapter,
+    owners,
+    platform,
+    storage,
+    db,
+    pending,
+    events,
+    get queueDepth() {
+      return queueDepth;
+    },
+    get enqueueCalls() {
+      return enqueueCalls;
+    },
+  };
+}
+
+function runAlarm(h: ReturnType<typeof alarmHarness>) {
+  return runSandboxAlarm(
+    h.platform as never,
+    h.storage as never,
+    h.db,
+    h.owners as never,
+    new Map()
+  );
+}
+
+function routeRow(sessionId: string, attemptDeadlineAt: number): RouteRow {
+  const spec = {
+    sessionId,
+    kiloSessionId: `kilo_${sessionId}`,
+    directory: `/workspace/${sessionId}`,
+    attemptId: 'attempt-1',
+  };
+  return {
+    session_id: sessionId,
+    spec: JSON.stringify(spec),
+    grant: null,
+    credential_source: null,
+    environment: null,
+    state: 'preparing',
+    attempt_id: 'attempt-1',
+    attempt_deadline_at: attemptDeadlineAt,
+    reason: null,
+    failure_subtype: null,
+    billing_failure: null,
+    updated_at: 1,
+  };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('sandbox alarm external obligations', () => {
+  it('runs reconcile, SCM renewal, status recheck, and provider deadline concurrently off the serial queue', async () => {
+    const h = alarmHarness();
+    const reconcile = deferred<void>();
+    const scm = deferred<void>();
+    const recheck = deferred<void>();
+    const deadline = deferred<undefined>();
+    const started: string[] = [];
+    h.adapter.reconcileLaunch = vi.fn(() => {
+      started.push('reconcile');
+      return reconcile.promise;
+    });
+    h.adapter.allocationDeadline = vi.fn(() => {
+      started.push('deadline');
+      expect(h.queueDepth).toBe(0);
+      return deadline.promise;
+    });
+    h.owners.workspaceScm.renewDue.mockImplementation(() => {
+      started.push('scm');
+      expect(h.queueDepth).toBe(0);
+      return scm.promise;
+    });
+    h.owners.status.recheck.mockImplementation(() => {
+      started.push('recheck');
+      expect(h.queueDepth).toBe(0);
+      return recheck.promise;
+    });
+
+    const running = runAlarm(h);
+    await flushMicrotasks();
+    expect(started.sort()).toEqual(['deadline', 'recheck', 'reconcile', 'scm']);
+    expect(h.enqueueCalls).toBe(0);
+
+    recheck.resolve();
+    scm.resolve();
+    reconcile.resolve();
+    deadline.resolve(undefined);
+    await running;
+    await Promise.all(h.pending);
+    expect(h.queueDepth).toBe(0);
+  });
+
+  it('keeps maintenance and arming in one serialized pass when no renewal is due', async () => {
+    const h = alarmHarness();
+    await runAlarm(h);
+    await Promise.all(h.pending);
+    expect(h.enqueueCalls).toBe(1);
+    expect(h.owners.credentials.renewDue).not.toHaveBeenCalled();
+  });
+
+  it('runs a due route grant renewal off the queue and arms in a second serialized pass', async () => {
+    const h = alarmHarness();
+    let renewalAtCalls = 0;
+    const dueAt = Date.now();
+    h.owners.credentials.nextRenewalAt.mockImplementation(() => {
+      renewalAtCalls += 1;
+      return renewalAtCalls === 1 ? dueAt : dueAt + 60_000;
+    });
+    const renewOrder: string[] = [];
+    h.owners.credentials.renewDue.mockImplementation(async () => {
+      renewOrder.push(`renew:${h.queueDepth}:${h.enqueueCalls}`);
+      expect(h.queueDepth).toBe(0);
+    });
+    h.storage.setAlarm.mockImplementation(async (at: number) => {
+      renewOrder.push(`arm:${h.queueDepth}:${h.enqueueCalls}:${at}`);
+    });
+
+    await runAlarm(h);
+    await Promise.all(h.pending);
+    expect(h.enqueueCalls).toBe(2);
+    expect(h.owners.credentials.renewDue).toHaveBeenCalledTimes(1);
+    expect(renewOrder[0]).toBe('renew:0:1');
+    expect(renewOrder[1]).toBe(`arm:1:2:${dueAt + 60_000}`);
+  });
+
+  it('still runs the maintenance pass and arms the alarm before propagating a status recheck failure', async () => {
+    const h = alarmHarness();
+    const failure = new Error('status recheck failed');
+    h.owners.status.recheck.mockRejectedValue(failure);
+    h.owners.credentials.nextRenewalAt.mockImplementation(() => Date.now() + 60_000);
+
+    await expect(runAlarm(h)).rejects.toBe(failure);
+    await Promise.all(h.pending);
+    expect(h.owners.sessions.redispatchStops).toHaveBeenCalledTimes(1);
+    expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetches the provider deadline once off the queue and reuses it when arming', async () => {
+    const h = alarmHarness();
+    const deadlineAt = Date.now() + 60_000;
+    const allocationDeadline = vi.fn(async () => {
+      expect(h.queueDepth).toBe(0);
+      return { at: deadlineAt, reason: 'provider_lifetime_exhausted' as const };
+    });
+    h.adapter.allocationDeadline = allocationDeadline;
+
+    await runAlarm(h);
+    await Promise.all(h.pending);
+    expect(allocationDeadline).toHaveBeenCalledTimes(1);
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(deadlineAt);
+  });
+});
+
+describe('expired route notifications', () => {
+  it('commits all expiries before notifying concurrently and settles workspace preparation once', async () => {
+    const now = Date.now();
+    const expiredAt = now - 1_000;
+    const first = routeRow('workspace_first', expiredAt);
+    const second = routeRow('workspace_second', expiredAt);
+    const { db } = fakeDb([first, second]);
+    type PendingNotification = {
+      sessionId: string;
+      state: string;
+      resolve: () => void;
+    };
+    const pending: PendingNotification[] = [];
+    const notify = vi.fn((sessionId: string, update: { state: string }) => {
+      const waiter = deferred<void>();
+      pending.push({ sessionId, state: update.state, resolve: waiter.resolve });
+      return waiter.promise;
+    });
+    const releasePreparation = vi.fn();
+    const ctx = {
+      db,
+      acceptedHandles: {},
+      now: () => now,
+      routePreparationMs: 60_000,
+      sendPrepare: () => {},
+      releasePreparation,
+      notify,
+      markInteractive: () => {},
+      issueGrant: async () => {
+        throw new Error('unexpected grant issuance');
+      },
+      publishGrant: () => {},
+      announceRestart: () => {},
+    } as unknown as RouteContext;
+
+    const running = failExpiredRoutes(ctx);
+    await flushMicrotasks();
+    expect(releasePreparation).toHaveBeenCalledTimes(2);
+    expect(pending.map(entry => entry.state)).toEqual(['failed', 'failed']);
+    expect(pending.map(entry => entry.sessionId).sort()).toEqual([
+      'workspace_first',
+      'workspace_second',
+    ]);
+
+    for (const entry of pending.splice(0)) entry.resolve();
+    await flushMicrotasks();
+    expect(pending.map(entry => entry.state)).toEqual([
+      'workspace-preparation-settled',
+      'workspace-preparation-settled',
+    ]);
+    for (const entry of pending.splice(0)) entry.resolve();
+    await running;
+  });
+});

@@ -1,9 +1,33 @@
 import {
-  UNGROUPED_WORKSPACE_LIMIT,
-  WORKSPACE_FOLDER_LIMIT,
+  selectVisibleWorkspaceGroups,
   workspaceDestinationKey,
 } from '@/lib/cloud-agent/workspace-activity';
 import type { WorkspaceSummary } from './useWorkspaceSummaries';
+
+type WorkspaceGroup = { root: WorkspaceSummary; layers: WorkspaceSummary[] };
+
+function groupByStackRoot(rows: readonly WorkspaceSummary[]): Map<string, WorkspaceSummary[]> {
+  const grouped = new Map<string, WorkspaceSummary[]>();
+  for (const row of rows) {
+    const key = row.stackRootId;
+    const existing = grouped.get(key);
+    if (existing) existing.push(row);
+    else grouped.set(key, [row]);
+  }
+  return grouped;
+}
+
+function groupFromRows(
+  rows: readonly WorkspaceSummary[],
+  stackRootId: string
+): WorkspaceGroup | null {
+  const root = rows.find(row => row.worktreeId === stackRootId);
+  if (!root) return null;
+  return {
+    root,
+    layers: rows.filter(row => row.stackRootId === stackRootId && row.worktreeId !== stackRootId),
+  };
+}
 
 export function workspaceRefreshChangesMembership(
   current: readonly WorkspaceSummary[],
@@ -13,32 +37,46 @@ export function workspaceRefreshChangesMembership(
   const known = new Map(current.map(row => [row.worktreeId, row]));
   const refreshedIds = new Set(refreshed.map(row => row.worktreeId));
   if (requestedIds.some(id => known.has(id) && !refreshedIds.has(id))) return true;
-  return refreshed.some(row => {
+
+  const unknownRefreshed: WorkspaceSummary[] = [];
+  for (const row of refreshed) {
     const old = known.get(row.worktreeId);
-    if (old)
-      return (
+    if (old) {
+      if (
         workspaceDestinationKey(old.destination) !== workspaceDestinationKey(row.destination) ||
         old.stackRootId !== row.stackRootId
-      );
-    if (known.has(row.stackRootId)) return true;
-    if (row.destination.kind === 'smart' && row.destination.preset === 'needs_you') return true;
-    const destination = workspaceDestinationKey(row.destination);
-    const roots = current.filter(
-      candidate =>
-        candidate.stackRootId === candidate.worktreeId &&
-        workspaceDestinationKey(candidate.destination) === destination
-    );
-    const limit =
-      row.destination.kind === 'ungrouped' ? UNGROUPED_WORKSPACE_LIMIT : WORKSPACE_FOLDER_LIMIT;
-    if (roots.length < limit) return true;
-    const activity = (root: WorkspaceSummary) =>
-      Math.max(
-        ...current
-          .filter(candidate => candidate.stackRootId === root.worktreeId)
-          .map(candidate => Date.parse(candidate.lastActivityAt))
-      );
-    return Date.parse(row.lastActivityAt) > Math.min(...roots.map(activity));
-  });
+      )
+        return true;
+    } else if (known.has(row.stackRootId)) {
+      return true;
+    } else {
+      unknownRefreshed.push(row);
+    }
+  }
+  if (unknownRefreshed.length === 0) return false;
+
+  const currentByStack = groupByStackRoot(current);
+  const groups = new Map<string, WorkspaceGroup>();
+  for (const [stackRootId, rows] of currentByStack) {
+    const group = groupFromRows(rows, stackRootId);
+    if (group) groups.set(group.root.worktreeId, group);
+  }
+
+  const refreshedByStack = groupByStackRoot(unknownRefreshed);
+  for (const [stackRootId, refreshedRows] of refreshedByStack) {
+    const currentRows = currentByStack.get(stackRootId) ?? [];
+    const combined = [...currentRows, ...refreshedRows];
+    const root = combined.find(row => row.worktreeId === stackRootId) ?? refreshedRows[0];
+    groups.set(root.worktreeId, {
+      root,
+      layers: combined.filter(
+        row => row.stackRootId === stackRootId && row.worktreeId !== root.worktreeId
+      ),
+    });
+  }
+
+  const { groups: visible } = selectVisibleWorkspaceGroups([...groups.values()]);
+  return visible.some(group => !known.has(group.root.worktreeId));
 }
 
 export function acceptsSidebarStatusUpdate(

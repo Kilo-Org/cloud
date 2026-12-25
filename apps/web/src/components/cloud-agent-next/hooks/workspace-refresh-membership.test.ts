@@ -71,6 +71,46 @@ describe('workspaceRefreshChangesMembership', () => {
     ).toBe(true);
   });
 
+  it('breaks equal-activity ties by worktree id like the canonical visibility selector', () => {
+    const current = roots(UNGROUPED_WORKSPACE_LIMIT).map(root => ({
+      ...root,
+      lastActivityAt: at(0),
+    }));
+    const winning = workspaceSummaryFixture({
+      worktreeId: 'synthetic-a',
+      stackRootId: 'synthetic-a',
+      lastActivityAt: at(0),
+    });
+    const losing = workspaceSummaryFixture({
+      worktreeId: 'synthetic-z',
+      stackRootId: 'synthetic-z',
+      lastActivityAt: at(0),
+    });
+    expect(workspaceRefreshChangesMembership(current, [winning], [winning.worktreeId])).toBe(true);
+    expect(workspaceRefreshChangesMembership(current, [losing], [losing.worktreeId])).toBe(false);
+  });
+
+  it('uses refreshed layer activity for an unknown stack at the visibility cutoff', () => {
+    const current = roots(UNGROUPED_WORKSPACE_LIMIT).map((root, index) => ({
+      ...root,
+      lastActivityAt: at((index + 1) * 1_000),
+    }));
+    const root = workspaceSummaryFixture({
+      worktreeId: 'synthetic-a-root',
+      stackRootId: 'synthetic-a-root',
+      lastActivityAt: at(-1_000),
+    });
+    const layer = workspaceSummaryFixture({
+      worktreeId: 'synthetic-a-layer',
+      stackRootId: root.worktreeId,
+      parentWorktreeId: root.worktreeId,
+      lastActivityAt: at(1_000),
+    });
+    expect(
+      workspaceRefreshChangesMembership(current, [root, layer], [root.worktreeId, layer.worktreeId])
+    ).toBe(true);
+  });
+
   it('always refreshes membership for an unknown Needs You workspace', () => {
     const current = roots(WORKSPACE_FOLDER_LIMIT, { kind: 'smart', preset: 'needs_you' });
     const needsYou = workspaceSummaryFixture({

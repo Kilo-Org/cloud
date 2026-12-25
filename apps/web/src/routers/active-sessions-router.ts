@@ -58,6 +58,7 @@ import {
   resolveActiveSessionStatus,
   CLOUD_AGENT_CONNECTION_ID,
   type ActiveSession,
+  type ListActiveSessionsInput,
 } from '@/lib/active-sessions-list';
 import { homeWidgetResponseSchema } from '@kilocode/app-shared/home-widget';
 import { buildHomeWidgetResponseForUser } from '@/lib/glanceable-agents-snapshot-server';
@@ -428,6 +429,61 @@ function failClosedOrganizationSsoContext<T extends OrganizationSsoContext>(ctx:
   return { ...ctx, browserSso: {} };
 }
 
+type ActiveSessionsReadInput = Omit<ListActiveSessionsInput, 'hostedCandidatesGate'>;
+
+type ActiveSessionsRead = {
+  read: Promise<{ sessions: ActiveSession[] }>;
+  allowHosted: () => void;
+  deny: () => void;
+};
+
+/**
+ * Starts a user-scoped active-sessions read beside an organization access check.
+ * Only the Postgres and session-ingest reads overlap; Session Sync's tenant DO
+ * waits for `allowHosted`, and `deny` aborts and discards the speculative read.
+ */
+function startActiveSessionsRead(input: ActiveSessionsReadInput): ActiveSessionsRead {
+  const abort = new AbortController();
+  const signal =
+    input.signal === undefined ? abort.signal : AbortSignal.any([input.signal, abort.signal]);
+  const hostedCandidatesGate = Promise.withResolvers<boolean>();
+  const read = (async () =>
+    listActiveSessions({
+      ...input,
+      signal,
+      hostedCandidatesGate: hostedCandidatesGate.promise,
+    }))();
+  void read.catch(() => undefined);
+  return {
+    read,
+    allowHosted: () => hostedCandidatesGate.resolve(true),
+    deny: () => {
+      abort.abort();
+      hostedCandidatesGate.resolve(false);
+    },
+  };
+}
+
+/**
+ * Runs the read-only active-sessions lookup while the organization access check
+ * settles, then lets the access error win on denial without waiting for the
+ * speculative read.
+ */
+async function listActiveSessionsWithAccessCheck(
+  accessCheck: () => Promise<unknown>,
+  input: ActiveSessionsReadInput
+): Promise<{ sessions: ActiveSession[] }> {
+  const speculative = startActiveSessionsRead(input);
+  try {
+    await accessCheck();
+  } catch (error) {
+    speculative.deny();
+    throw error;
+  }
+  speculative.allowHosted();
+  return await speculative.read;
+}
+
 function organizationSsoProof(ctx: OrganizationSsoContext): SsoProof {
   if (ctx.userBearerFamily === 'uts') {
     // A UTS bearer never borrows browser-session proof; only an interactive UTS
@@ -741,6 +797,8 @@ const scopedRosterSessionSchema = z.object({
 
 const scopedRosterResponseSchema = z.object({ sessions: z.array(scopedRosterSessionSchema) });
 
+type ScopedRosterResponse = z.infer<typeof scopedRosterResponseSchema>;
+
 /**
  * Read one exact tenant's live roster. Requires an interactive UTS browser
  * session: there is no legacy or account-wide fallback once the scoped read is
@@ -750,7 +808,7 @@ async function listScopedRoster(
   ctx: SessionIngestBrowserContext & { interactiveUtsBrowser?: true },
   organizationId: string | null,
   signal: AbortSignal
-) {
+): Promise<ScopedRosterResponse> {
   if (ctx.interactiveUtsBrowser !== true) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
@@ -879,6 +937,13 @@ export const activeSessionsRouter = createTRPCRouter({
       // organization's after a live membership check. An interactive UTS
       // browser reads the scoped roster.
       if (ctx.userBearerFamily === 'uts' && ctx.interactiveUtsBrowser !== true) {
+        const listInput = {
+          userId: ctx.user.id,
+          organizationId: organizationId ?? null,
+          includeCloudAgentSessions,
+          signal,
+          ...(deadlineAt === undefined ? {} : { deadlineAt }),
+        };
         if (typeof organizationId === 'string') {
           // Only a personal token is gated to the mobile app: a tenant-bound
           // token may name only its own organization (asserted here), so its
@@ -890,21 +955,20 @@ export const activeSessionsRouter = createTRPCRouter({
             throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
           }
           assertSignedOrganizationTarget(ctx, organizationId);
+          const targetOrganizationId = organizationId;
           // A personal token proves SSO only through the interactive sign-in it
           // carries; without one it never reads a roster that requires SSO.
-          await assertMemberOrganizationAccessAndSso(
-            ctx,
-            organizationId,
-            personalUtsBearerSsoContext(ctx)
+          return listActiveSessionsWithAccessCheck(
+            () =>
+              assertMemberOrganizationAccessAndSso(
+                ctx,
+                targetOrganizationId,
+                personalUtsBearerSsoContext(ctx)
+              ),
+            listInput
           );
         }
-        return listActiveSessions({
-          userId: ctx.user.id,
-          organizationId: organizationId ?? null,
-          includeCloudAgentSessions,
-          signal,
-          ...(deadlineAt === undefined ? {} : { deadlineAt }),
-        });
+        return listActiveSessions(listInput);
       }
       if (ctx.interactiveUtsBrowser === true) {
         // An omitted organization on an interactive UTS browser read is the
@@ -914,27 +978,51 @@ export const activeSessionsRouter = createTRPCRouter({
         // remain visible while scoped-roster rows keep precedence (and their
         // interrupt fence) on ID collision.
         const rosterOrganizationId = organizationId ?? null;
-        if (rosterOrganizationId !== null) {
+        const listInput = {
+          userId: ctx.user.id,
+          organizationId: rosterOrganizationId,
+          includeCloudAgentSessions,
+          signal,
+          ...(deadlineAt === undefined ? {} : { deadlineAt }),
+        };
+        let scopedResult: ScopedRosterResponse;
+        let legacyOutcome:
+          | { ok: true; value: { sessions: ActiveSession[] } }
+          | { ok: false; error: unknown };
+        if (rosterOrganizationId === null) {
+          [scopedResult, legacyOutcome] = await Promise.all([
+            listScopedRoster(
+              ctx,
+              rosterOrganizationId,
+              AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS)
+            ),
+            listActiveSessions(listInput).then(
+              value => ({ ok: true as const, value }),
+              error => ({ ok: false as const, error })
+            ),
+          ]);
+        } else {
           assertSignedOrganizationTarget(ctx, rosterOrganizationId);
-          await assertMemberOrganizationAccessAndSso(ctx, rosterOrganizationId);
+          const speculative = startActiveSessionsRead(listInput);
+          try {
+            await assertMemberOrganizationAccessAndSso(ctx, rosterOrganizationId);
+          } catch (error) {
+            speculative.deny();
+            throw error;
+          }
+          speculative.allowHosted();
+          [scopedResult, legacyOutcome] = await Promise.all([
+            listScopedRoster(
+              ctx,
+              rosterOrganizationId,
+              AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS)
+            ),
+            speculative.read.then(
+              value => ({ ok: true as const, value }),
+              error => ({ ok: false as const, error })
+            ),
+          ]);
         }
-        const [scopedResult, legacyOutcome] = await Promise.all([
-          listScopedRoster(
-            ctx,
-            rosterOrganizationId,
-            AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS)
-          ),
-          listActiveSessions({
-            userId: ctx.user.id,
-            organizationId: rosterOrganizationId,
-            includeCloudAgentSessions,
-            signal,
-            ...(deadlineAt === undefined ? {} : { deadlineAt }),
-          }).then(
-            value => ({ ok: true as const, value }),
-            error => ({ ok: false as const, error })
-          ),
-        ]);
         const scopedSessions: ActiveSession[] = scopedResult.sessions
           .filter(row => row.parentSessionId === null)
           .map(row => ({
@@ -984,7 +1072,16 @@ export const activeSessionsRouter = createTRPCRouter({
       }
       if (typeof organizationId === 'string') {
         assertSignedOrganizationTarget(ctx, organizationId);
-        await ensureOrganizationAccess(failClosedOrganizationSsoContext(ctx), organizationId);
+        return listActiveSessionsWithAccessCheck(
+          () => ensureOrganizationAccess(failClosedOrganizationSsoContext(ctx), organizationId),
+          {
+            userId: ctx.user.id,
+            organizationId,
+            includeCloudAgentSessions,
+            signal,
+            ...(deadlineAt === undefined ? {} : { deadlineAt }),
+          }
+        );
       }
       // Keep the filtering read inside the caller's remaining read window.
       const ssoDeadlineAt = deadlineAt ?? Date.now() + sharedUpstreamBudgetMs(ctx);

@@ -1276,7 +1276,6 @@ describe('active-sessions-router.list', () => {
           code: 'FORBIDDEN',
           message: 'This organization requires SSO sign-in',
         });
-        expect(fetchSpy).not.toHaveBeenCalled();
       } finally {
         await deleteSsoOrganization(organization.id);
       }

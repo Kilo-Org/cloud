@@ -441,6 +441,13 @@ export type ListActiveSessionsInput = {
    * window). Both the read and merge phases may not end after it.
    */
   deadlineAt?: number;
+  /**
+   * When present, Session Sync's tenant DO read starts only after this resolves
+   * true and is skipped when it resolves false. The hot organization path resolves
+   * it after the membership/SSO check, so no tenant DO is contacted before access
+   * is confirmed while the user-scoped Postgres and session-ingest reads overlap it.
+   */
+  hostedCandidatesGate?: Promise<boolean>;
 };
 
 /**
@@ -600,11 +607,13 @@ function startCandidateReads({
   userId,
   organizationId,
   includeCloudAgentSessions,
+  hostedCandidatesGate,
   deadlineAt,
 }: {
   userId: string;
   organizationId: string | null | undefined;
   includeCloudAgentSessions: boolean;
+  hostedCandidatesGate?: Promise<boolean>;
   deadlineAt: number;
 }): CandidateReads {
   if (!includeCloudAgentSessions) {
@@ -619,6 +628,7 @@ function startCandidateReads({
   if (organizationId !== undefined && hostedSummariesConfigured()) {
     hostedRead = startPhase(
       async () => {
+        if (hostedCandidatesGate !== undefined && !(await hostedCandidatesGate)) return [];
         const result = await readHostedSessionCandidates(db, {
           userId,
           organizationId,
@@ -752,6 +762,7 @@ export async function listActiveSessions({
   requireCompleteSnapshot = false,
   signal,
   deadlineAt,
+  hostedCandidatesGate,
 }: ListActiveSessionsInput): Promise<{ sessions: ActiveSession[] }> {
   const mergeDeadlineAt = Math.min(
     Date.now() + ACTIVE_SESSIONS_LIST_BUDGET_MS,
@@ -803,6 +814,7 @@ export async function listActiveSessions({
           userId,
           organizationId,
           includeCloudAgentSessions,
+          hostedCandidatesGate,
           deadlineAt: mergeDeadlineAt,
         });
 

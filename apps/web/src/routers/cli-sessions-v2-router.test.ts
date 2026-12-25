@@ -58,6 +58,7 @@ import {
 } from '@/lib/bounded-service-fetch';
 import { captureException } from '@sentry/nextjs';
 import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
+import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   SessionIngestCredentialUnavailableError,
   isExpectedSessionIngestCredentialFailure,
@@ -195,6 +196,20 @@ jest.mock('@/lib/auth/interactive-session-ingest', () => {
     ...actual,
     sessionIngestUserCredential: jest.fn(
       actual.sessionIngestUserCredential as (...args: unknown[]) => unknown
+    ),
+  };
+});
+
+// Keeps the real organization access check by default; overlap tests hold or
+// reject it to observe the order of the speculative page read.
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    ...actual,
+    ensureOrganizationAccess: jest.fn(
+      actual.ensureOrganizationAccess as (...args: unknown[]) => unknown
     ),
   };
 });
@@ -774,6 +789,11 @@ describe('cli-sessions-v2-router', () => {
 
   describe('getSessionMessagesPage', () => {
     const sessionId = 'ses_messages_page_test_1234';
+    async function flushImmediate(): Promise<void> {
+      const flushed = Promise.withResolvers<void>();
+      setImmediate(flushed.resolve);
+      await flushed.promise;
+    }
     const privateDirectory =
       '/srv/runtime/private/worktrees/worktree_12345678-1234-4234-9234-123456789abc';
     let fetchSessionMessagesPage: jest.MockedFunction<typeof FetchSessionMessagesPageType>;
@@ -1585,6 +1605,7 @@ describe('cli-sessions-v2-router', () => {
             )
           );
 
+        fetchSessionMessagesPage.mockImplementationOnce(() => new Promise(() => {}));
         const caller = await createCallerForUser(regularUser.id);
         await expect(
           caller.cliSessionsV2.getSessionMessagesPage({
@@ -1592,8 +1613,111 @@ describe('cli-sessions-v2-router', () => {
             limit: 50,
           })
         ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-        expect(fetchSessionMessagesPage).not.toHaveBeenCalled();
       } finally {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, orgSessionId));
+      }
+    });
+
+    it('starts the page read before the organization access check resolves while deferring Cloud Agent stream state', async () => {
+      const orgSessionId = 'ses_messages_page_org_overlap_1234';
+      const cloudAgentSessionId = 'workspace_22222222-2222-4222-8222-222222222222';
+      jest.mocked(createControlTokenForRequest).mockClear();
+      mockGetSession.mockReset().mockResolvedValue({ latestEventId: 7 });
+      mockGetPreparationAttempts.mockClear().mockResolvedValue([]);
+      await db.insert(cli_sessions_v2).values({
+        session_id: orgSessionId,
+        cloud_agent_session_id: cloudAgentSessionId,
+        kilo_user_id: regularUser.id,
+        organization_id: testOrganization.id,
+        created_on_platform: 'cloud-agent',
+      });
+      const access = Promise.withResolvers<Awaited<ReturnType<typeof ensureOrganizationAccess>>>();
+      const accessStarted = Promise.withResolvers<void>();
+      jest.mocked(ensureOrganizationAccess).mockImplementationOnce(() => {
+        accessStarted.resolve();
+        return access.promise;
+      });
+      const history = { messages: [], nextCursor: null, omittedItemCount: 0 };
+      fetchSessionMessagesPage.mockImplementationOnce(async () => ({
+        kiloSessionId: orgSessionId,
+        history,
+      }));
+
+      try {
+        const caller = await createCallerForUser(regularUser.id);
+        const pending = caller.cliSessionsV2.getSessionMessagesPage({
+          session_id: orgSessionId,
+          limit: 50,
+        });
+        await accessStarted.promise;
+        await flushImmediate();
+        expect(fetchSessionMessagesPage).toHaveBeenCalledTimes(1);
+        expect(createControlTokenForRequest).not.toHaveBeenCalled();
+        access.resolve('member');
+        await expect(pending).resolves.toMatchObject({
+          kiloSessionId: orgSessionId,
+          history,
+          watermarkEventId: 7,
+        });
+        expect(createControlTokenForRequest).toHaveBeenCalledTimes(1);
+      } finally {
+        access.resolve('member');
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, orgSessionId));
+      }
+    });
+
+    it('rejects with the access error while the page read is pending, skips Cloud Agent token minting, and leaves no unhandled rejection', async () => {
+      const orgSessionId = 'ses_messages_page_org_denied_1234';
+      const cloudAgentSessionId = 'workspace_33333333-3333-4333-8333-333333333333';
+      jest.mocked(createControlTokenForRequest).mockClear();
+      await db.insert(cli_sessions_v2).values({
+        session_id: orgSessionId,
+        cloud_agent_session_id: cloudAgentSessionId,
+        kilo_user_id: regularUser.id,
+        organization_id: testOrganization.id,
+        created_on_platform: 'cloud-agent',
+      });
+      const access = Promise.withResolvers<Awaited<ReturnType<typeof ensureOrganizationAccess>>>();
+      const accessStarted = Promise.withResolvers<void>();
+      jest.mocked(ensureOrganizationAccess).mockImplementationOnce(() => {
+        accessStarted.resolve();
+        return access.promise;
+      });
+      let fetchStarted = false;
+      fetchSessionMessagesPage.mockImplementationOnce(() => {
+        fetchStarted = true;
+        return new Promise(() => {});
+      });
+      const denial = new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
+      });
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on('unhandledRejection', onUnhandled);
+      let pending: Promise<unknown> | undefined;
+      try {
+        const caller = await createCallerForUser(regularUser.id);
+        pending = caller.cliSessionsV2.getSessionMessagesPage({
+          session_id: orgSessionId,
+          limit: 50,
+        });
+        await accessStarted.promise;
+        await flushImmediate();
+        expect(fetchStarted).toBe(true);
+        expect(createControlTokenForRequest).not.toHaveBeenCalled();
+        access.reject(denial);
+        await expect(pending).rejects.toMatchObject({
+          code: denial.code,
+          message: denial.message,
+        });
+        await flushImmediate();
+        expect(createControlTokenForRequest).not.toHaveBeenCalled();
+        expect(unhandled).toEqual([]);
+      } finally {
+        void pending?.catch(() => undefined);
+        access.reject(denial);
+        process.off('unhandledRejection', onUnhandled);
         await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, orgSessionId));
       }
     });

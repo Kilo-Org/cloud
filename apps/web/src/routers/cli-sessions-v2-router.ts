@@ -672,16 +672,23 @@ function isPersonalOnlyUtsBearer(ctx: CliSessionTenantContext): boolean {
   );
 }
 
+function assertCliSessionTenantScope(
+  ctx: CliSessionTenantContext,
+  organizationId: string | null
+): void {
+  assertSignedOrganizationScope(ctx, organizationId ?? undefined);
+  // A personal UTS grant reaches an organization's session only from the mobile app.
+  if (organizationId !== null && isPersonalOnlyUtsBearer(ctx)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+  }
+}
+
 async function assertCliSessionTenant(
   ctx: CliSessionTenantContext,
   organizationId: string | null
 ): Promise<void> {
-  assertSignedOrganizationScope(ctx, organizationId ?? undefined);
+  assertCliSessionTenantScope(ctx, organizationId);
   if (organizationId === null) return;
-  // A personal UTS grant reaches an organization's session only from the mobile app.
-  if (isPersonalOnlyUtsBearer(ctx)) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-  }
   await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), organizationId);
 }
 
@@ -698,8 +705,12 @@ async function assertWorktreeSignedScopeAndSso(
   if (organizationId !== null) await assertOrganizationSso(ctx, organizationId);
 }
 
-/** Verify the user owns the session and still has access to its organization. */
-async function findSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenantContext) {
+/**
+ * The caller's own session row, without the organization access check. A hosted
+ * session that Session Sync owns and the retired row no longer carries resolves
+ * only through a summary in the caller's own tenant index.
+ */
+async function findOwnedCliSession(sessionId: string, ctx: CliSessionTenantContext) {
   const [session] = await db
     .select()
     .from(cli_sessions_v2)
@@ -707,19 +718,18 @@ async function findSessionWithAccessCheck(sessionId: string, ctx: CliSessionTena
       and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, ctx.user.id))
     )
     .limit(1);
+  if (session) return { session, organizationId: session.organization_id };
+  if (!hostedSummariesConfigured()) return null;
+  const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId });
+  return hosted === null ? null : { session: hosted.row, organizationId: hosted.organizationId };
+}
 
-  // A hosted session that Session Sync owns and the retired row no longer carries. Access is
-  // decided by the same tenant check as an owned row, and only a summary in the caller's own
-  // tenant index can resolve at all.
-  if (!session && hostedSummariesConfigured()) {
-    const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId });
-    if (hosted !== null) await assertCliSessionTenant(ctx, hosted.organizationId);
-    return hosted?.row;
-  }
-
-  if (session) await assertCliSessionTenant(ctx, session.organization_id);
-
-  return session;
+/** Verify the user owns the session and still has access to its organization. */
+async function findSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenantContext) {
+  const owned = await findOwnedCliSession(sessionId, ctx);
+  if (owned === null) return null;
+  await assertCliSessionTenant(ctx, owned.organizationId);
+  return owned.session;
 }
 
 async function getSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenantContext) {
@@ -950,7 +960,8 @@ export async function readCliSessionMessagesPageForSession(
   ctx: TRPCContext,
   session: CliSessionMessagesPageSource,
   rawInput: z.input<typeof getSessionMessagesPageInputSchema>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  streamStateGate?: Promise<boolean>
 ) {
   const input = getSessionMessagesPageInputSchema.parse(rawInput);
   throwIfCallerAborted(signal);
@@ -961,9 +972,16 @@ export async function readCliSessionMessagesPageForSession(
   // attempts, so the transcript shows those rows before the stream does.
   // Cursor pages skip Cloud Agent. Legacy reads fall back to empty values;
   // opted-in UTS reads fail the request rather than falling back to legacy.
+  // When `streamStateGate` is provided, defer control-token minting and the
+  // Cloud Agent DO read until organization access is confirmed.
   const cloudAgentSessionId = !input.cursor ? session.cloud_agent_session_id : null;
   const streamStatePromise: Promise<FirstPageStreamState> = cloudAgentSessionId
-    ? readFirstPageStreamState(ctx, session.organization_id, cloudAgentSessionId)
+    ? (async () => {
+        if (streamStateGate !== undefined && !(await streamStateGate)) {
+          return { watermarkEventId: null, preparationAttempts: [] };
+        }
+        return readFirstPageStreamState(ctx, session.organization_id, cloudAgentSessionId);
+      })()
     : Promise.resolve({ watermarkEventId: null, preparationAttempts: [] });
 
   // One upstream deadline covers the credential mint and the transcript
@@ -2670,9 +2688,39 @@ export const cliSessionsV2Router = createTRPCRouter({
     .input(getSessionMessagesPageInputSchema)
     .query(async ({ ctx, input, signal }) => {
       throwIfCallerAborted(signal);
-      const session = await getSessionWithAccessCheck(input.session_id, ctx);
+      const owned = await findOwnedCliSession(input.session_id, ctx);
+      if (owned === null) throw sessionNotFound();
+      assertCliSessionTenantScope(ctx, owned.organizationId);
       throwIfCallerAborted(signal);
-      return readCliSessionMessagesPageForSession(ctx, session, input, signal);
+      if (owned.organizationId === null) {
+        return readCliSessionMessagesPageForSession(ctx, owned.session, input, signal);
+      }
+      // The transcript read is scoped to the caller's user id and Session Ingest
+      // rechecks organization membership, so it runs beside the membership/SSO
+      // check while `streamStateGate` holds Cloud Agent control-token minting and
+      // DO reads until access succeeds. A denial aborts it and the access error wins.
+      const readAbort = new AbortController();
+      const readSignal =
+        signal === undefined ? readAbort.signal : AbortSignal.any([signal, readAbort.signal]);
+      const streamStateGate = Promise.withResolvers<boolean>();
+      const pageRead = readCliSessionMessagesPageForSession(
+        ctx,
+        owned.session,
+        input,
+        readSignal,
+        streamStateGate.promise
+      );
+      // A denial abandons the speculative read; keep its late rejection handled.
+      void pageRead.catch(() => undefined);
+      try {
+        await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), owned.organizationId);
+      } catch (error) {
+        readAbort.abort();
+        streamStateGate.resolve(false);
+        throw error;
+      }
+      streamStateGate.resolve(true);
+      return await pageRead;
     }),
 
   /**

@@ -11,13 +11,49 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
+import { TRPCError } from '@trpc/server';
 import type { User } from '@kilocode/db/schema';
+import type * as OrganizationUtils from '@kilocode/web-shared/routers/organizations/utils';
 import {
   CLOUD_AGENT_CONNECTION_ID,
   activeSessionsRouter,
   resolveActiveSessionStatus,
 } from './active-sessions-router';
 import { resolveCloudCandidateStatus } from '@/lib/active-sessions-list';
+
+const mockEnsureOrganizationAccess = jest.fn();
+const mockReadHostedSessionCandidates = jest.fn();
+let mockHostedSummariesEnabled = false;
+
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    ...actual,
+    ensureOrganizationAccess: (...args: unknown[]) => mockEnsureOrganizationAccess(...args),
+  };
+});
+
+jest.mock('@/lib/cloud-agent/session-sync-summaries', () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    '@/lib/cloud-agent/session-sync-summaries'
+  );
+  return {
+    ...actual,
+    hostedSummariesConfigured: () => mockHostedSummariesEnabled,
+  };
+});
+
+jest.mock('@/lib/cloud-agent/hosted-session-rows', () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    '@/lib/cloud-agent/hosted-session-rows'
+  );
+  return {
+    ...actual,
+    readHostedSessionCandidates: (...args: unknown[]) => mockReadHostedSessionCandidates(...args),
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
   const actual: Record<string, unknown> = jest.requireActual(
@@ -162,7 +198,20 @@ describe('active-sessions-router.list cloud merge', () => {
 
   let fetchSpy: jest.SpyInstance;
 
+  beforeEach(() => {
+    mockHostedSummariesEnabled = false;
+    mockReadHostedSessionCandidates.mockReset();
+    mockEnsureOrganizationAccess.mockReset();
+    const actualOrganizationUtils = jest.requireActual<typeof OrganizationUtils>(
+      '@kilocode/web-shared/routers/organizations/utils'
+    );
+    mockEnsureOrganizationAccess.mockImplementation(
+      actualOrganizationUtils.ensureOrganizationAccess
+    );
+  });
+
   afterEach(async () => {
+    mockHostedSummariesEnabled = false;
     fetchSpy?.mockRestore();
     await cleanupSeeds();
   });
@@ -1016,6 +1065,129 @@ describe('active-sessions-router.list cloud merge', () => {
 
     expect(result.sessions).toHaveLength(1);
     expect(result.sessions[0]).not.toHaveProperty('totalCostMicrodollars');
+  });
+
+  it('overlaps the user-scoped reads with organization access while gating the Session Sync tenant read', async () => {
+    const organization = await createTestOrganization(
+      `Cloud Overlap Org ${PREFIX}`,
+      regularUser.id,
+      0
+    );
+    mockHostedSummariesEnabled = true;
+    mockReadHostedSessionCandidates.mockResolvedValue({ ok: true, candidates: [] });
+    const workerResponse = Promise.withResolvers<Response>();
+    let workerStarted = false;
+    fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(() => {
+      workerStarted = true;
+      return workerResponse.promise;
+    });
+    const caller = await createCallerForUser(regularUser.id);
+    let dbReadStarted = false;
+    const originalSelect = db.select.bind(db);
+    const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
+      dbReadStarted = true;
+      return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
+    });
+    const access =
+      Promise.withResolvers<
+        Awaited<ReturnType<typeof OrganizationUtils.ensureOrganizationAccess>>
+      >();
+    const accessStarted = Promise.withResolvers<void>();
+    mockEnsureOrganizationAccess.mockImplementationOnce(() => {
+      accessStarted.resolve();
+      return access.promise;
+    });
+
+    try {
+      const pending = caller.activeSessions.list({
+        organizationId: organization.id,
+        includeCloudAgentSessions: true,
+      });
+      await accessStarted.promise;
+      const flushed = Promise.withResolvers<void>();
+      setImmediate(flushed.resolve);
+      await flushed.promise;
+      expect(dbReadStarted).toBe(true);
+      expect(workerStarted).toBe(true);
+      expect(mockReadHostedSessionCandidates).not.toHaveBeenCalled();
+
+      access.resolve('member');
+      workerResponse.resolve(Response.json({ sessions: [] }));
+      await expect(pending).resolves.toEqual({ sessions: [] });
+      expect(mockReadHostedSessionCandidates).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          userId: regularUser.id,
+          organizationId: organization.id,
+        })
+      );
+    } finally {
+      access.resolve('member');
+      workerResponse.resolve(Response.json({ sessions: [] }));
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('rejects immediately on organization access denial, never contacts the tenant DO, and emits no unhandled rejection', async () => {
+    const organization = await createTestOrganization(
+      `Cloud Access Denial Org ${PREFIX}`,
+      regularUser.id,
+      0
+    );
+    mockHostedSummariesEnabled = true;
+    mockReadHostedSessionCandidates.mockResolvedValue({ ok: true, candidates: [] });
+    let workerStarted = false;
+    fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(() => {
+      workerStarted = true;
+      return new Promise(() => {});
+    });
+    const access =
+      Promise.withResolvers<
+        Awaited<ReturnType<typeof OrganizationUtils.ensureOrganizationAccess>>
+      >();
+    const accessStarted = Promise.withResolvers<void>();
+    mockEnsureOrganizationAccess.mockImplementationOnce(() => {
+      accessStarted.resolve();
+      return access.promise;
+    });
+    const denial = new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have access to this organization',
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    process.on('unhandledRejection', onUnhandled);
+    let pending: Promise<unknown> | undefined;
+    try {
+      const caller = await createCallerForUser(regularUser.id);
+      pending = caller.activeSessions.list({
+        organizationId: organization.id,
+        includeCloudAgentSessions: true,
+      });
+      await accessStarted.promise;
+      const flushed = Promise.withResolvers<void>();
+      setImmediate(flushed.resolve);
+      await flushed.promise;
+      expect(workerStarted).toBe(true);
+      expect(mockReadHostedSessionCandidates).not.toHaveBeenCalled();
+
+      access.reject(denial);
+      await expect(pending).rejects.toMatchObject({
+        code: denial.code,
+        message: denial.message,
+      });
+      const afterDenial = Promise.withResolvers<void>();
+      setImmediate(afterDenial.resolve);
+      await afterDenial.promise;
+      expect(unhandled).toEqual([]);
+      expect(mockReadHostedSessionCandidates).not.toHaveBeenCalled();
+    } finally {
+      void pending?.catch(() => undefined);
+      access.reject(denial);
+      process.off('unhandledRejection', onUnhandled);
+      warn.mockRestore();
+    }
   });
 
   it('passes zero totalCostMicrodollars on cloud row wire', async () => {

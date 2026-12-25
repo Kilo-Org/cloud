@@ -174,7 +174,7 @@ describe('active-sessions-router account-wide SSO budget', () => {
     }
   });
 
-  it('overlaps scoped membership and SSO before reading sessions', async () => {
+  it('overlaps scoped membership and SSO with the session read before access resolves', async () => {
     const membership = Promise.withResolvers<unknown>();
     const sso = Promise.withResolvers<void>();
     let membershipStarted = false;
@@ -200,7 +200,14 @@ describe('active-sessions-router account-wide SSO budget', () => {
       expect(membershipStarted).toBe(true);
       for (let i = 0; i < 50 && !ssoStarted; i += 1) await Promise.resolve();
       expect(ssoStarted).toBe(true);
-      expect(mockListActiveSessions).not.toHaveBeenCalled();
+      expect(mockListActiveSessions).toHaveBeenCalledTimes(1);
+      expect(mockListActiveSessions).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId,
+          hostedCandidatesGate: expect.any(Promise),
+          signal: expect.any(AbortSignal),
+        })
+      );
     } finally {
       membership.resolve([{ organizationId, role: 'owner' }]);
       sso.resolve();
@@ -237,7 +244,7 @@ describe('active-sessions-router account-wide SSO budget', () => {
       message: membershipError.message,
     });
     expect(ssoRejected).toBe(true);
-    expect(mockListActiveSessions).not.toHaveBeenCalled();
+    expect(mockListActiveSessions).toHaveBeenCalledTimes(1);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 

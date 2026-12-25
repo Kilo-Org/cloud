@@ -132,7 +132,7 @@ export const activeSessionsRefetchInterval = ({
   if (!isActive || isTerminalAuthError(error)) {
     return false;
   }
-  if (connected && error == null) {
+  if (connected && (error === null || error === undefined)) {
     return false;
   }
   return connected ? ACTIVE_POLL_CONNECTED_MS : ACTIVE_POLL_DISCONNECTED_MS;
@@ -391,17 +391,17 @@ const ActiveSessionsSection = ({
         }
       } else if (droppedAfterConnected) {
         droppedAfterConnected = false;
-        if (!terminalAuthErrorRef.current) {
-          const queryKey = activeSessionsQueryKey({ organizationId, token });
-          if (!pendingTrailingRef.current && coalesceTimerRef.current === null) {
-            if (queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') {
-              pendingTrailingRef.current = true;
-            } else {
-              void queryClient.invalidateQueries(
-                { exact: true, queryKey },
-                { cancelRefetch: false }
-              );
-            }
+        const queryKey = activeSessionsQueryKey({ organizationId, token });
+        const queryState = queryClient.getQueryState(queryKey);
+        if (
+          !isTerminalAuthError(queryState?.error) &&
+          !pendingTrailingRef.current &&
+          coalesceTimerRef.current === null
+        ) {
+          if (queryState?.fetchStatus === 'fetching') {
+            pendingTrailingRef.current = true;
+          } else {
+            void queryClient.invalidateQueries({ exact: true, queryKey });
           }
         }
       }

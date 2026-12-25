@@ -14,7 +14,8 @@ import {
   type HomeWidgetResponse,
   type HomeWidgetSessionRow,
 } from '@kilocode/app-shared/home-widget';
-import { cli_sessions_v2, user_activity_tokens } from '@kilocode/db/schema';
+import { cli_sessions_v2, cloud_agent_worktrees, user_activity_tokens } from '@kilocode/db/schema';
+import { createSessionAssociatedPr } from '@kilocode/db';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/notifications/schemas';
 import {
@@ -25,9 +26,22 @@ import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 
 import { type ActiveSession, listActiveSessions } from '@/lib/active-sessions-list';
 import { readCloudAgentWidgetApprovalKey } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
-import { sessionAssociatedPr } from '@/lib/session-associated-pr';
 
 type HomeWidgetScope = { userId: string; organizationId: string | null };
+
+/**
+ * Tenant-specialized joined-workspace PR lookups for the followed-session read.
+ * The scope always resolves to personal or one organization, so the tenant is
+ * statically known and the worktree is joined once by the caller.
+ */
+const joinedUserSessionAssociatedPr = createSessionAssociatedPr({
+  workspaceMatch: 'joined',
+  tenant: 'user',
+});
+const joinedOrganizationSessionAssociatedPr = createSessionAssociatedPr({
+  workspaceMatch: 'joined',
+  tenant: 'organization',
+});
 
 /**
  * The permission row the widget offers Approve for: the `permission` row with
@@ -238,6 +252,10 @@ async function readStoredFollowedSessions(
   scope: HomeWidgetScope,
   ids: readonly string[]
 ): Promise<StoredFollowedSession[]> {
+  const sessionAssociatedPr =
+    scope.organizationId === null
+      ? joinedUserSessionAssociatedPr
+      : joinedOrganizationSessionAssociatedPr;
   return await db
     .select({
       sessionId: cli_sessions_v2.session_id,
@@ -258,6 +276,13 @@ async function readStoredFollowedSessions(
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
     })
     .from(cli_sessions_v2)
+    .leftJoin(
+      cloud_agent_worktrees,
+      and(
+        eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id),
+        isNull(cloud_agent_worktrees.deletion_started_at)
+      )
+    )
     .leftJoinLateral(sessionAssociatedPr, sql`true`)
     .where(
       and(

@@ -209,4 +209,22 @@ describe('github_branch_pull_requests tenant-scoped branch indexes', () => {
     );
     expect(mixedQuery.sql).toMatch(/"cloud_agent_worktrees"\."deletion_started_at"\s+is null/i);
   });
+
+  it('generates the mixed-tenant joined session PR query for unfiltered web reads', () => {
+    const mixedQuery = compiledLateralQuery(
+      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'mixed' })
+    );
+    expect(mixedQuery.params).toEqual([1]);
+    expect(mixedQuery.sql).toContain(
+      '"github_branch_pull_requests"."owned_by_organization_id" = "cli_sessions_v2"."organization_id"'
+    );
+    expect(mixedQuery.sql).toContain(
+      '"github_branch_pull_requests"."owned_by_user_id" = "cli_sessions_v2"."kilo_user_id"'
+    );
+    expect(mixedQuery.sql).toContain('"cli_sessions_v2"."organization_id" is not null');
+    expect(mixedQuery.sql).toContain('"cli_sessions_v2"."organization_id" is null');
+    expect(mixedQuery.sql).toContain('"cloud_agent_worktrees"."git_url"');
+    expect(mixedQuery.sql).toContain('"cloud_agent_worktrees"."git_branch"');
+    expect(mixedQuery.sql).not.toMatch(/from\s+"?cloud_agent_worktrees"?/i);
+  });
 });

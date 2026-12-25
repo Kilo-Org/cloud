@@ -1,6 +1,8 @@
+/* eslint-disable max-lines -- the batch suite shares one fetch harness across concurrency, invalidation, and cache checks. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  cachedSmallestDownload,
   clearSmallestDownloadCache,
   invalidateSmallestDownload,
   loadSmallestDownloads,
@@ -9,6 +11,7 @@ import {
   SMALLEST_CACHE_TTL_MS,
   SMALLEST_CONCURRENCY,
   smallestDownloadKey,
+  subscribeSmallestDownloads,
 } from './hf-smallest-batch';
 
 const fetchMock = vi.hoisted(() => vi.fn<typeof fetch>());
@@ -352,5 +355,31 @@ describe('the smallest-file cache', () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(results.get(smallestDownloadKey('acme/seeded', 500_000_000))).toBe(SIZE);
+  });
+
+  it('reads seeded answers synchronously and notifies subscribers on seed or invalidation', () => {
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribeSmallestDownloads(listener);
+    try {
+      expect(cachedSmallestDownload('acme/live', 500_000_000)).toEqual({ hit: false });
+
+      seedSmallestDownloadCache('acme/live', TREE, 500_000_000);
+      expect(cachedSmallestDownload('acme/live', 500_000_000)).toEqual({
+        hit: true,
+        value: SIZE,
+      });
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      invalidateSmallestDownload('acme/live');
+      expect(cachedSmallestDownload('acme/live', 500_000_000)).toEqual({ hit: false });
+      expect(listener).toHaveBeenCalledTimes(2);
+
+      seedSmallestDownloadCache('acme/live', TREE, 500_000_000);
+      clearSmallestDownloadCache();
+      expect(cachedSmallestDownload('acme/live', 500_000_000)).toEqual({ hit: false });
+      expect(listener).toHaveBeenCalledTimes(4);
+    } finally {
+      unsubscribe();
+    }
   });
 });

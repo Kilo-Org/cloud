@@ -27,6 +27,26 @@ type PendingFetch = {
 
 const cache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, PendingFetch>();
+const listeners = new Set<() => void>();
+
+function notifyCacheChanged(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+/** Notifies a mounted catalog screen when a seeded or invalidated exact size changes. */
+export function subscribeSmallestDownloads(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** Synchronously reads an exact answer already seeded into the bounded cache. */
+export function cachedSmallestDownload(id: string, parameters: number | undefined): CacheLookup {
+  return readCache(smallestDownloadKey(id, parameters));
+}
 
 export const smallestDownloadKey = (id: string, parameters: number | undefined): string =>
   `${id}\u0000${parameters ?? ''}`;
@@ -60,21 +80,30 @@ function writeCache(key: string, value: number | undefined): void {
     }
     cache.delete(oldest);
   }
+  notifyCacheChanged();
 }
 
 /** Drops every cached answer for one repository, whatever its parameter count. */
 export function invalidateSmallestDownload(id: string): void {
   const prefix = `${id}\u0000`;
+  let removed = false;
   for (const key of cache.keys()) {
     if (key.startsWith(prefix)) {
       cache.delete(key);
+      removed = true;
     }
+  }
+  if (removed) {
+    notifyCacheChanged();
   }
 }
 
 /** Drops every cached answer. */
 export function clearSmallestDownloadCache(): void {
-  cache.clear();
+  if (cache.size > 0) {
+    cache.clear();
+    notifyCacheChanged();
+  }
 }
 
 /** Reuses a tree a detail query already fetched without another network request. */

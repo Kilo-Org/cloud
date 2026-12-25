@@ -18,23 +18,25 @@ const QUANT =
 /** Auxiliary weights: not a quantization of the repository's model. */
 const AUXILIARY_FILE =
   /(?:^|\/)(?:mtp|dflash|draft|adapter|imatrix|lilicorr)[-_.]|\.imatrix\.|[-_.](?:fast)?mtp[-_.]|(?:^|[-_.])embeddings?[-_.](?:UD-)?(?:I?Q\d|TQ\d_\d|MXFP4(?:_MOE)?|BF16|F16|FP16|F32)[^/]*\.gguf$|(?:^|[-_.])embeddings?\.gguf$/i;
+/** The union of files a catalog row cannot estimate a runnable quantization from. */
+const UNLISTABLE_FILE = new RegExp(
+  `${PROJECTOR_FILE.source}|${SPLIT_FILE.source}|${AUXILIARY_FILE.source}`,
+  'i'
+);
 
 const count = z.number().nonnegative().default(0);
 const entries = z.array(z.unknown());
 
-const listedModel = z.object({
-  id: z.string().regex(REPO_ID),
-  downloads: count,
-  likes: count,
-  pipeline_tag: z.string().optional(),
-  gguf: z.object({ total: z.number().positive().optional() }).optional(),
-});
+const nonNegative = (value: unknown): value is number =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face list entries are untrusted JSON; numeric fields are checked here
+  typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
 export type HfListedModel = {
   readonly id: string;
   readonly downloads: number;
   readonly likes: number;
   readonly parameters: number | undefined;
+  readonly smallestBytes: number | undefined;
   readonly vision: boolean;
 };
 
@@ -64,6 +66,7 @@ export function hfListUrl(input: {
     ['expand[]', 'likes'],
     ['expand[]', 'pipeline_tag'],
     ['expand[]', 'gguf'],
+    ['expand[]', 'siblings'],
   ]);
   const search = input.search.trim();
   if (search !== '') {
@@ -81,18 +84,81 @@ function nextPage(link: string | null): string | undefined {
   return target?.startsWith(`${HF_LIST}?`) === true ? target : undefined;
 }
 
+type RawListedModel = {
+  readonly id?: unknown;
+  readonly downloads?: unknown;
+  readonly likes?: unknown;
+  readonly pipeline_tag?: unknown;
+  readonly gguf?: unknown;
+  readonly siblings?: unknown;
+};
+
+function positive(value: unknown): value is number {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face list entries are untrusted JSON; numeric fields are checked here
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/** A malformed row is skipped, matching the list's original schema validation. */
+function readListedModel(entry: unknown): HfListedModel | undefined {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face list entries are untrusted JSON; objects are validated here
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+    return undefined;
+  }
+  const raw = entry as RawListedModel;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face list entries are untrusted JSON; the id string is validated here
+  if (typeof raw.id !== 'string' || !REPO_ID.test(raw.id)) {
+    return undefined;
+  }
+  const downloads = raw.downloads === undefined ? 0 : raw.downloads;
+  const likes = raw.likes === undefined ? 0 : raw.likes;
+  if (!nonNegative(downloads) || !nonNegative(likes)) {
+    return undefined;
+  }
+  const pipelineTag = raw.pipeline_tag;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face list entries are untrusted JSON; the pipeline tag is validated here
+  if (pipelineTag !== undefined && typeof pipelineTag !== 'string') {
+    return undefined;
+  }
+  let parameters: number | undefined = undefined;
+  if (raw.gguf !== undefined) {
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face list entries are untrusted JSON; the gguf block is validated here
+    if (typeof raw.gguf !== 'object' || raw.gguf === null || Array.isArray(raw.gguf)) {
+      return undefined;
+    }
+    const total = (raw.gguf as { readonly total?: unknown }).total;
+    if (total !== undefined) {
+      if (!positive(total)) {
+        return undefined;
+      }
+      parameters = total;
+    }
+  }
+  let siblings: readonly unknown[] | undefined = undefined;
+  if (raw.siblings !== undefined) {
+    if (!Array.isArray(raw.siblings)) {
+      return undefined;
+    }
+    siblings = raw.siblings;
+  }
+  return {
+    id: raw.id,
+    downloads,
+    likes,
+    parameters,
+    smallestBytes: listSmallestDownloadBytes(siblings, parameters),
+    vision: pipelineTag === VISION_PIPELINE,
+  };
+}
+
 export function readModelPage(body: unknown, link: string | null): HfModelPage {
+  if (!Array.isArray(body)) {
+    throw new TypeError('Expected a Hugging Face model list');
+  }
   const models: HfListedModel[] = [];
-  for (const entry of entries.parse(body)) {
-    const model = listedModel.safeParse(entry);
-    if (model.success) {
-      models.push({
-        id: model.data.id,
-        downloads: model.data.downloads,
-        likes: model.data.likes,
-        parameters: model.data.gguf?.total,
-        vision: model.data.pipeline_tag === VISION_PIPELINE,
-      });
+  for (const entry of body) {
+    const model = readListedModel(entry);
+    if (model !== undefined) {
+      models.push(model);
     }
   }
   return { models, next: nextPage(link) };
@@ -119,6 +185,7 @@ export const hfRepoInfo = z.object({
       chat_template: z.string().optional(),
     })
     .optional(),
+  siblings: z.array(z.unknown()).optional(),
 });
 
 const treeEntry = z.object({
@@ -126,6 +193,15 @@ const treeEntry = z.object({
   path: z.string().min(1),
   size: z.number().int().positive(),
   lfs: z.object({ oid: z.string().regex(SHA256) }),
+});
+
+const siblingEntry = z.object({
+  rfilename: z.string().min(1),
+  size: z.number().int().positive().optional(),
+  lfs: z.object({
+    sha256: z.string().regex(SHA256),
+    size: z.number().int().positive().optional(),
+  }),
 });
 
 type HfFile = { readonly path: string; readonly sizeBytes: number; readonly sha256: string };
@@ -154,7 +230,7 @@ export type HfModelDetail = {
   readonly quants: readonly HfQuant[];
 };
 
-export const hfRepoUrl = (id: string) => `${HF_LIST}/${id}`;
+export const hfRepoUrl = (id: string) => `${HF_LIST}/${id}?blobs=true`;
 
 export const hfTreeUrl = (id: string, revision: string) =>
   `${HF_LIST}/${id}/tree/${revision}?recursive=true`;
@@ -206,7 +282,11 @@ function licenseOf(card: HfRepoInfo['cardData']): string | undefined {
 }
 
 function quantOf(path: string): string | undefined {
-  const name = path.split('/').pop() ?? path;
+  const separator = path.lastIndexOf('/');
+  if (separator === -1) {
+    return QUANT.exec(path)?.[1];
+  }
+  const name = path.slice(separator + 1);
   return QUANT.exec(name.slice(0, -'.gguf'.length))?.[1];
 }
 
@@ -215,19 +295,68 @@ function quantLabel(path: string): string {
   return quantOf(path) ?? name.slice(0, -'.gguf'.length);
 }
 
+/** The path of a file entry that ends in GGUF, before runnable-file exclusions. */
+function ggufPath(entry: unknown): string | undefined {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face entries are untrusted JSON; this cheap guard skips Zod work for non-objects
+  if (typeof entry !== 'object' || entry === null) {
+    return undefined;
+  }
+  if ('type' in entry) {
+    if (entry.type !== 'file') {
+      return undefined;
+    }
+  } else if (!('rfilename' in entry)) {
+    return undefined;
+  }
+  let path: unknown = undefined;
+  if ('path' in entry) {
+    path = entry.path;
+  } else if ('rfilename' in entry) {
+    path = entry.rfilename;
+  }
+  if (
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face entries are untrusted JSON; a non-string path cannot name a runnable GGUF file
+    typeof path !== 'string' ||
+    path.length < '.gguf'.length ||
+    (!path.endsWith('.gguf') && !/\.gguf$/i.test(path))
+  ) {
+    return undefined;
+  }
+  return path;
+}
+
+/** The path of a file entry that could be a runnable single-file quantization. */
+function runnableGgufPath(entry: unknown): string | undefined {
+  const path = ggufPath(entry);
+  if (path === undefined) {
+    return undefined;
+  }
+  return path.includes('-of-') && SPLIT_FILE.test(path) ? undefined : path;
+}
+
 /** Non-files, non-GGUF files, and split shards cannot be runnable quantizations. */
 function isRunnableGguf(entry: unknown): boolean {
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face tree entries are untrusted JSON; this cheap guard skips Zod work for non-file entries
-  if (typeof entry !== 'object' || entry === null) {
-    return false;
+  return runnableGgufPath(entry) !== undefined;
+}
+
+/** The file metadata both tree entries and repository siblings can carry. */
+function toHfFile(entry: unknown): HfFile | undefined {
+  const tree = treeEntry.safeParse(entry);
+  if (tree.success) {
+    return { path: tree.data.path, sizeBytes: tree.data.size, sha256: tree.data.lfs.oid };
   }
-  if (!('type' in entry) || entry.type !== 'file' || !('path' in entry)) {
-    return false;
+  const sibling = siblingEntry.safeParse(entry);
+  if (!sibling.success) {
+    return undefined;
   }
-  return (
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face tree entries are untrusted JSON; a non-string path cannot name a runnable GGUF file
-    typeof entry.path === 'string' && /\.gguf$/i.test(entry.path) && !SPLIT_FILE.test(entry.path)
-  );
+  const sizeBytes = sibling.data.lfs.size ?? sibling.data.size;
+  return sizeBytes === undefined
+    ? undefined
+    : {
+        path: sibling.data.rfilename,
+        sizeBytes,
+        sha256: sibling.data.lfs.sha256,
+      };
 }
 
 /** Smallest first. */
@@ -235,14 +364,60 @@ function ggufFiles(tree: unknown): readonly HfFile[] {
   const files: HfFile[] = [];
   for (const entry of entries.parse(tree)) {
     if (isRunnableGguf(entry)) {
-      const file = treeEntry.safeParse(entry);
-      if (file.success) {
-        files.push({ path: file.data.path, sizeBytes: file.data.size, sha256: file.data.lfs.oid });
+      const file = toHfFile(entry);
+      if (file !== undefined) {
+        files.push(file);
       }
     }
   }
   // eslint-disable-next-line unicorn/no-array-sort -- Hermes ships no Array.prototype.toSorted; the list is local
   return files.sort((a, b) => a.sizeBytes - b.sizeBytes);
+}
+
+/**
+ * A catalog row's estimated smallest download, from the runnable filenames the
+ * list response carries and the repository's stated parameter count. Exact
+ * sizes replace it once a detail query seeds the cache.
+ */
+function listSmallestDownloadBytes(
+  siblings: readonly unknown[] | undefined,
+  parameters: number | undefined
+): number | undefined {
+  if (siblings === undefined || parameters === undefined) {
+    return undefined;
+  }
+  let smallest: number | undefined = undefined;
+  for (const entry of siblings) {
+    const path = ggufPath(entry);
+    if (path !== undefined && !UNLISTABLE_FILE.test(path)) {
+      const quant = quantOf(path);
+      const bytesPerParameter = quant === undefined ? undefined : bytesPerParameterOf(quant);
+      if (
+        bytesPerParameter !== undefined &&
+        (smallest === undefined || bytesPerParameter < smallest)
+      ) {
+        smallest = bytesPerParameter;
+      }
+    }
+  }
+  return smallest === undefined ? undefined : Math.round(parameters * smallest);
+}
+
+/** Whether repository siblings already carry blob sizes and hashes for every runnable GGUF. */
+export function siblingsHaveBlobMetadata(siblings: readonly unknown[] | undefined): boolean {
+  if (siblings === undefined) {
+    return false;
+  }
+  let runnable = 0;
+  for (const entry of siblings) {
+    if (isRunnableGguf(entry)) {
+      runnable += 1;
+      if (toHfFile(entry) === undefined) {
+        return false;
+      }
+    }
+  }
+  return runnable > 0;
 }
 
 /** The projector with the model's own quantization, else the smallest one. */

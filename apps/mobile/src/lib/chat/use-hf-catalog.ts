@@ -5,9 +5,10 @@ import { useEffect, useState } from 'react';
 
 import { hfGet, retryHfQuery } from './hf-request';
 import {
-  loadSmallestDownloads,
+  cachedSmallestDownload,
   seedSmallestDownloadCache,
   smallestDownloadKey,
+  subscribeSmallestDownloads,
 } from './hf-smallest-batch';
 import { type DeviceBudget, maxParametersFor } from './device-fit';
 import { useGgufModels } from './gguf-models';
@@ -21,6 +22,7 @@ import {
   hfTreeUrl,
   readModelDetail,
   readModelPage,
+  siblingsHaveBlobMetadata,
 } from './hf-catalog';
 
 /** Free storage is read again when a model lands, goes, or a download starts or ends. */
@@ -57,68 +59,59 @@ export function useHfModelSearch(input: {
   });
 }
 
+/** Loads a repository's detail and quantizations in one request when siblings carry blobs. */
+export async function fetchHfModelDetail(id: string, signal: AbortSignal): Promise<HfModelDetail> {
+  const repo = await hfGet(hfRepoUrl(id), signal);
+  const info = hfRepoInfo.parse(repo.body);
+  let tree = info.siblings;
+  if (!siblingsHaveBlobMetadata(tree)) {
+    const fallback = await hfGet(hfTreeUrl(info.id, info.sha), signal);
+    tree = fallback.body as typeof info.siblings;
+  }
+  const detail = readModelDetail(info, tree);
+  seedSmallestDownloadCache(info.id, tree, info.gguf?.total);
+  seedSmallestDownloadCache(info.id, tree, undefined);
+  return detail;
+}
+
 export function useHfModelDetail(id: string) {
   return useQuery({
     queryKey: ['hf-catalog', 'model', id],
-    queryFn: async ({ signal }): Promise<HfModelDetail> => {
-      const repo = await hfGet(hfRepoUrl(id), signal);
-      const info = hfRepoInfo.parse(repo.body);
-      const tree = await hfGet(hfTreeUrl(info.id, info.sha), signal);
-      const detail = readModelDetail(info, tree.body);
-      seedSmallestDownloadCache(info.id, tree.body, info.gguf?.total);
-      seedSmallestDownloadCache(info.id, tree.body, undefined);
-      return detail;
-    },
+    queryFn: ({ signal }): Promise<HfModelDetail> => fetchHfModelDetail(id, signal),
     retry: retryHfQuery,
   });
 }
 
 /**
  * A list entry states only a parameter count, which can describe a draft model
- * the repository also holds, so the list judges fit by the smallest real file:
- * files too small for the stated parameters, and auxiliary weights, do not
- * count. A screen loads the whole visible list in one bounded batch; rows read
- * their settled size from the returned map, and `scope` cancels a stale batch
- * when the search or tab changes.
+ * the repository also holds, so the list judges fit by the last known smallest
+ * file: files too small for the stated parameters, and auxiliary weights, do
+ * not count. Rows read their size synchronously from the list-derived estimate,
+ * replaced by an exact cached answer once a detail query has seeded it.
  */
 export function useHfSmallestDownloads(
   models: readonly HfListedModel[],
   options: { readonly enabled?: boolean; readonly scope?: string } = {}
 ): ReadonlyMap<string, number | undefined> {
   const enabled = options.enabled ?? true;
-  const { scope } = options;
-  const [sizes, setSizes] = useState<Map<string, number | undefined>>(() => new Map());
+  const [, setVersion] = useState(0);
 
-  useEffect(() => {
-    const current = new Set(models.map(model => smallestDownloadKey(model.id, model.parameters)));
-    setSizes(previous => {
-      if (previous.size === 0 || [...previous.keys()].every(key => current.has(key))) {
-        return previous;
-      }
-      return new Map([...previous].filter(([key]) => current.has(key)));
-    });
-    if (!enabled || models.length === 0) {
-      return undefined;
-    }
-    const controller = new AbortController();
-    let active = true;
-    const publish = (key: string, value: number | undefined): void => {
-      if (!active || !current.has(key)) {
-        return;
-      }
-      setSizes(previous => {
-        if (previous.has(key) && previous.get(key) === value) {
-          return previous;
-        }
-        return new Map([...previous.entries(), [key, value] as const]);
-      });
-    };
-    void loadSmallestDownloads(models, { signal: controller.signal, onResult: publish });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [enabled, models, scope]);
+  useEffect(
+    () =>
+      subscribeSmallestDownloads(() => {
+        setVersion(value => value + 1);
+      }),
+    []
+  );
 
+  const sizes = new Map<string, number | undefined>();
+  if (!enabled) {
+    return sizes;
+  }
+  for (const model of models) {
+    const key = smallestDownloadKey(model.id, model.parameters);
+    const cached = cachedSmallestDownload(model.id, model.parameters);
+    sizes.set(key, cached.hit ? cached.value : model.smallestBytes);
+  }
   return sizes;
 }

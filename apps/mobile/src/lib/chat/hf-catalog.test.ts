@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the catalog suite pins list estimation, detail parsing, and both entry shapes together. */
 import { describe, expect, it } from 'vitest';
 
 import { GGUF_CATALOG } from './gguf-catalog';
@@ -40,6 +41,7 @@ describe('the Hugging Face model list', () => {
     expect(url.searchParams.get('sort')).toBe('downloads');
     expect(url.searchParams.get('search')).toBe('qwen');
     expect(url.searchParams.get('num_parameters')).toBe('min:0,max:4500000000');
+    expect(url.searchParams.getAll('expand[]')).toContain('siblings');
     expect(
       new URL(hfListUrl({ search: '', maxParameters: undefined })).searchParams.has('search')
     ).toBe(false);
@@ -63,13 +65,67 @@ describe('the Hugging Face model list', () => {
       `<${next}>; rel="next"`
     );
     expect(page.models).toEqual([
-      { id: 'acme/Tiny-Chat-GGUF', downloads: 10, likes: 2, parameters: 1e9, vision: true },
-      { id: 'acme/Bare-GGUF', downloads: 0, likes: 0, parameters: undefined, vision: false },
+      {
+        id: 'acme/Tiny-Chat-GGUF',
+        downloads: 10,
+        likes: 2,
+        parameters: 1e9,
+        smallestBytes: undefined,
+        vision: true,
+      },
+      {
+        id: 'acme/Bare-GGUF',
+        downloads: 0,
+        likes: 0,
+        parameters: undefined,
+        smallestBytes: undefined,
+        vision: false,
+      },
     ]);
     expect(page.next).toBe(next);
     expect(readModelPage([], '<https://evil.example/api/models?x=1>; rel="next"').next).toBe(
       undefined
     );
+  });
+
+  it('estimates the smallest runnable download from the expanded siblings', () => {
+    const page = readModelPage(
+      [
+        {
+          id: 'acme/Estimated-GGUF',
+          downloads: 10,
+          likes: 2,
+          gguf: { total: 500_000_000 },
+          siblings: [
+            { rfilename: 'Model-Q8_0.gguf' },
+            { rfilename: 'Model-Q4_K_M-00001-of-00002.gguf' },
+            { rfilename: 'mmproj-Model-F16.gguf' },
+            { rfilename: 'mtp-Model-Q4_0.gguf' },
+            { rfilename: 'Model-Q4_K_M.gguf' },
+            { rfilename: 'README.md' },
+          ],
+        },
+        {
+          id: 'acme/Unknown-GGUF',
+          downloads: 5,
+          likes: 1,
+          siblings: [{ rfilename: 'Model-Q4_K_M.gguf' }],
+        },
+        {
+          id: 'acme/Unquantized-GGUF',
+          downloads: 5,
+          likes: 1,
+          gguf: { total: 500_000_000 },
+          siblings: [{ rfilename: 'ggml-model.gguf' }],
+        },
+      ],
+      null
+    );
+    expect(page.models.map(model => [model.id, model.smallestBytes])).toEqual([
+      ['acme/Estimated-GGUF', 300_000_000],
+      ['acme/Unknown-GGUF', undefined],
+      ['acme/Unquantized-GGUF', undefined],
+    ]);
   });
 
   it('rejects a body that is not a list', () => {
@@ -177,6 +233,33 @@ describe('a Hugging Face model detail', () => {
       file('Model-Q4_K_M.gguf', 17_000_000_000, '2'),
     ]);
     expect(detail.quants.map(quant => quant.label)).toEqual(['Q4_0', 'Q4_K_M']);
+  });
+
+  it('reads repository siblings carrying blob metadata like tree entries', () => {
+    const detail = readModelDetail(info(), [
+      { rfilename: 'README.md', size: 10, lfs: { sha256: sha('9'), size: 10 } },
+      {
+        rfilename: 'Tiny-Chat-Q4_K_M.gguf',
+        size: 320_000_000,
+        lfs: { sha256: sha('2'), size: 320_000_000 },
+      },
+      {
+        rfilename: 'Tiny-Chat-Q8_0.gguf',
+        size: 560_000_000,
+        lfs: { sha256: sha('1'), size: 560_000_000 },
+      },
+      {
+        rfilename: 'mmproj-Tiny-Chat-Q4_K_M.gguf',
+        lfs: { sha256: sha('3'), size: 200_000_000 },
+      },
+      {
+        rfilename: 'Tiny-Chat-Q4_K_M-00001-of-00002.gguf',
+        lfs: { sha256: sha('4'), size: 200_000_000 },
+      },
+    ]);
+    expect(detail.quants.map(quant => quant.label)).toEqual(['Q4_K_M', 'Q8_0']);
+    expect(detail.quants[0]?.model.projector?.sha256).toBe(sha('3'));
+    expect(detail.quants[0]?.model.sizeBytes).toBe(320_000_000);
   });
 
   it('shows nothing runnable when only sharded files and a stray small file remain', () => {
@@ -304,6 +387,15 @@ describe('the size a list entry is rated by', () => {
         file('Vis-Q4_K_M.gguf', 500, '1'),
         file('mmproj-Vis-F16.gguf', 300, '2'),
         file('mmproj-Vis-Q4_K_M.gguf', 100, '3'),
+      ])
+    ).toBe(600);
+  });
+
+  it('reads sibling entries with top-level or lfs sizes', () => {
+    expect(
+      smallestDownloadBytes([
+        { rfilename: 'Model-Q4_K_M.gguf', size: 700, lfs: { sha256: sha('1') } },
+        { rfilename: 'Model-Q8_0.gguf', lfs: { sha256: sha('2'), size: 600 } },
       ])
     ).toBe(600);
   });

@@ -29,10 +29,40 @@ const BYTES_PER_PARAMETER = {
 /** The longest family that prefixes the label: `iq4_xs` reads as `iq4`, not `q4`. */
 const FAMILIES = Object.keys(BYTES_PER_PARAMETER).sort((a, b) => b.length - a.length);
 
-export function bytesPerParameterOf(quant: string): number | undefined {
+/** How long a parsed quantization family stays reusable. */
+export const BPP_CACHE_TTL_MS = 5 * 60 * 1000;
+/** The most parsed labels kept before the oldest answer is evicted. */
+export const BPP_CACHE_MAX_ENTRIES = 64;
+
+type CacheEntry = { readonly value: number | undefined; readonly storedAt: number };
+
+const cache = new Map<string, CacheEntry>();
+
+/** Drops every parsed quantization answer. */
+export function clearBytesPerParameterCache(): void {
+  cache.clear();
+}
+
+function computeBytesPerParameter(quant: string): number | undefined {
   const normalized = quant.toLowerCase().replace(/^ud-/, '');
   const family = FAMILIES.find(candidate => normalized.startsWith(candidate));
   return family === undefined
     ? undefined
     : BYTES_PER_PARAMETER[family as keyof typeof BYTES_PER_PARAMETER];
+}
+
+export function bytesPerParameterOf(quant: string): number | undefined {
+  const cached = cache.get(quant);
+  if (cached !== undefined && Date.now() - cached.storedAt < BPP_CACHE_TTL_MS) {
+    return cached.value;
+  }
+  const value = computeBytesPerParameter(quant);
+  if (cache.size >= BPP_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) {
+      cache.delete(oldest);
+    }
+  }
+  cache.set(quant, { value, storedAt: Date.now() });
+  return value;
 }

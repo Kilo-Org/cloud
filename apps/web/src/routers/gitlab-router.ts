@@ -33,6 +33,13 @@ import {
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { randomBytes } from 'node:crypto';
 
+const getInstallationInput = z
+  .object({
+    organizationId: z.string().uuid().optional(),
+    includeRepositoriesPreview: z.boolean().optional(),
+  })
+  .optional();
+
 export const gitlabRouter = createTRPCRouter({
   /**
    * Validates that a URL points to a valid GitLab instance.
@@ -103,40 +110,42 @@ export const gitlabRouter = createTRPCRouter({
    * Gets GitLab installation status.
    * Works for both user and org contexts via optional organizationId.
    */
-  getInstallation: baseProcedure.input(optionalOrgInput).query(async ({ ctx, input }) => {
+  getInstallation: baseProcedure.input(getInstallationInput).query(async ({ ctx, input }) => {
     if (input?.organizationId) {
       await ensureOrganizationAccess(ctx, input.organizationId);
     }
     const owner = resolveOwner(ctx, input?.organizationId);
-    const integration = await gitlabService.getGitLabIntegration(owner);
+    const status = await gitlabService.getGitLabInstallationStatus(owner, {
+      includeRepositoriesPreview: input?.includeRepositoriesPreview ?? true,
+    });
 
-    if (!integration) {
+    if (!status) {
       return {
         installed: false,
         installation: null,
       };
     }
 
-    const metadata = integration.metadata as {
-      gitlab_instance_url?: string;
-      token_expires_at?: string;
-      auth_type?: 'oauth' | 'pat';
-    } | null;
-
-    const isInstalled = isPlatformIntegrationHealthy(integration);
+    const isInstalled = isPlatformIntegrationHealthy({
+      integration_status: status.integrationStatus,
+      suspended_at: status.suspendedAt,
+      auth_invalid_at: status.authInvalidAt,
+      github_disconnected_at: status.githubDisconnectedAt,
+    });
 
     return {
       installed: isInstalled,
       installation: {
-        id: integration.id,
-        accountId: integration.platform_account_id,
-        accountLogin: integration.platform_account_login,
-        instanceUrl: parseGitLabWebhookMetadata(integration.metadata).instanceUrl,
-        repositories: requireNumericPlatformRepositories(integration.repositories),
-        repositoriesSyncedAt: integration.repositories_synced_at,
-        installedAt: integration.installed_at,
-        tokenExpiresAt: metadata?.token_expires_at ?? null,
-        authType: metadata?.auth_type ?? 'oauth',
+        id: status.id,
+        accountId: status.accountId,
+        accountLogin: status.accountLogin,
+        instanceUrl: status.instanceUrl,
+        repositories: requireNumericPlatformRepositories(status.repositories),
+        repositoryCount: status.repositoryCount,
+        repositoriesSyncedAt: status.repositoriesSyncedAt,
+        installedAt: status.installedAt,
+        tokenExpiresAt: status.tokenExpiresAt,
+        authType: status.authType,
       },
     };
   }),

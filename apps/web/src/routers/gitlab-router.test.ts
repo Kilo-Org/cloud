@@ -75,6 +75,100 @@ describe('gitlabRouter.getInstallation', () => {
     expect(result.installed).toBe(false);
     expect(result.installation).not.toBeNull();
   });
+
+  it('caps the repository preview at 10 in original order and reports the exact total count', async () => {
+    const repositories = Array.from({ length: 12 }, (_, index) => ({
+      id: index + 1,
+      name: `Repo ${index + 1}`,
+      full_name: `group/repo-${index + 1}`,
+      private: false,
+    }));
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+    const [row] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_organization_id: organization.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        platform_installation_id: crypto.randomUUID(),
+        platform_account_id: 'account-1',
+        platform_account_login: 'group',
+        integration_status: 'active',
+        repository_access: 'all',
+        metadata: {
+          gitlab_instance_url: 'https://gitlab.example.com',
+          token_expires_at: null,
+          auth_type: 'pat',
+          webhook_secret: 'not-projected',
+        },
+        repositories,
+      })
+      .returning();
+    const caller = await createCallerForUser(member.id);
+
+    const result = await caller.gitlab.getInstallation({ organizationId: organization.id });
+
+    expect(result.installed).toBe(true);
+    expect(result.installation).toMatchObject({
+      id: row.id,
+      accountId: 'account-1',
+      accountLogin: 'group',
+      instanceUrl: 'https://gitlab.example.com',
+      authType: 'pat',
+      repositoryCount: 12,
+    });
+    expect(result.installation?.repositories?.map(repo => repo.id)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+    ]);
+  });
+
+  it('omits the repository snapshot and count when the preview is not requested', async () => {
+    const repositories = Array.from({ length: 12 }, (_, index) => ({
+      id: index + 1,
+      name: `Repo ${index + 1}`,
+      full_name: `group/repo-${index + 1}`,
+      private: false,
+    }));
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+    const [row] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_organization_id: organization.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        platform_installation_id: crypto.randomUUID(),
+        platform_account_id: 'account-2',
+        platform_account_login: 'group',
+        integration_status: 'active',
+        repository_access: 'all',
+        metadata: {
+          gitlab_instance_url: 'https://gitlab.example.com',
+          auth_type: 'oauth',
+        },
+        repositories,
+      })
+      .returning();
+    const caller = await createCallerForUser(member.id);
+
+    const result = await caller.gitlab.getInstallation({
+      organizationId: organization.id,
+      includeRepositoriesPreview: false,
+    });
+
+    expect(result.installed).toBe(true);
+    expect(result.installation).toMatchObject({
+      id: row.id,
+      accountId: 'account-2',
+      instanceUrl: 'https://gitlab.example.com',
+      authType: 'oauth',
+      repositories: null,
+      repositoryCount: null,
+    });
+  });
 });
 
 describe('gitlabRouter.listBranches', () => {

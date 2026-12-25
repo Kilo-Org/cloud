@@ -434,6 +434,7 @@ export function GitLabIntegrationDetails({
   const gitlabInstanceUrl = installation?.instanceUrl || 'https://gitlab.com';
   const isSelfHosted = gitlabInstanceUrl !== 'https://gitlab.com';
   const authType = (installation as { authType?: 'oauth' | 'pat' } | null)?.authType ?? 'oauth';
+  const repositoryCount = installation?.repositoryCount ?? installation?.repositories?.length ?? 0;
 
   return (
     <div className="space-y-6">
@@ -504,29 +505,23 @@ export function GitLabIntegrationDetails({
                   <span className="text-sm font-medium">Repository Access:</span>
                   <Badge variant="outline">All accessible projects</Badge>
                 </div>
-                {installation.repositories &&
-                  Array.isArray(installation.repositories) &&
-                  installation.repositories.length > 0 && (
-                    <div className="space-y-2">
-                      <span className="text-sm font-medium">
-                        Projects ({installation.repositories.length}):
-                      </span>
-                      <div className="flex flex-wrap gap-2">
-                        {installation.repositories
-                          .slice(0, 10)
-                          .map((repo: { id: number; full_name: string }) => (
-                            <Badge key={repo.id} variant="secondary">
-                              {repo.full_name}
-                            </Badge>
-                          ))}
-                        {installation.repositories.length > 10 && (
-                          <Badge variant="outline">
-                            +{installation.repositories.length - 10} more
+                {repositoryCount > 0 && (
+                  <div className="space-y-2">
+                    <span className="text-sm font-medium">Projects ({repositoryCount}):</span>
+                    <div className="flex flex-wrap gap-2">
+                      {(installation.repositories ?? [])
+                        .slice(0, 10)
+                        .map((repo: { id: number; full_name: string }) => (
+                          <Badge key={repo.id} variant="secondary">
+                            {repo.full_name}
                           </Badge>
-                        )}
-                      </div>
+                        ))}
+                      {repositoryCount > 10 && (
+                        <Badge variant="outline">+{repositoryCount - 10} more</Badge>
+                      )}
                     </div>
-                  )}
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-medium">Connected:</span>
                   <span className="text-sm">

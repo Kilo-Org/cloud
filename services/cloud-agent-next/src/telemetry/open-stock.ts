@@ -9,6 +9,7 @@ import {
 import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
 import { logger } from '../logger.js';
+import { errorDetails } from './error-diagnostics.js';
 import { retentionCutoff } from './report-store.js';
 import {
   AGENT_OPEN_METRIC,
@@ -129,13 +130,14 @@ export async function runCloudAgentOpenStockCollection(env: Env, now = new Date(
         })
         .info('Cloud Agent open stock');
     }
-  } catch {
+  } catch (error) {
     logger
       .withFields({
         metric: COLLECTION_METRIC,
         collector: AGENT_OPEN_METRIC,
         observedAt,
         status: 'failed',
+        ...errorDetails(error),
       })
       .error('Cloud Agent open stock collection failed');
   }

@@ -51,6 +51,7 @@ import {
   UTS_DEVICE_REVOKE_PATH,
   UTS_LINK_HANDOFF_PARAM,
   UTS_TOKEN_PATH,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
   USER_DATA_EXPORT_DISPATCH_SCOPE,
   USER_DATA_EXPORT_DOWNLOAD_SCOPE,
   BITBUCKET_REPOSITORIES_READ_SCOPE,
@@ -512,7 +513,7 @@ export function createKiloWebClient(config: {
     // exchange exist only in development.
     const developmentOnly =
       target.scope === KILO_API_DEV_FIXTURES_WRITE_SCOPE ||
-      target.scope === 'session-sync:grants.exchange';
+      target.scope === SESSION_SYNC_GRANTS_EXCHANGE_SCOPE;
     const allowed = developmentOnly
       ? config.environment === 'development'
       : BROWSER_SESSION_MINT_SCOPES.has(target.scope);

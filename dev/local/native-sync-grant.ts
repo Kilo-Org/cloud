@@ -1,6 +1,7 @@
 import { kilocode_users } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { resourceOriginOf } from '../../packages/uts-contracts/src/oauth';
+import { SESSION_SYNC_GRANTS_EXCHANGE_SCOPE } from '../../packages/uts-contracts/src/scopes';
 import { exchangeResponseSchema } from '../../services/session-sync/src/protocol';
 import { assertLocalSeedDatabase, closeSeedDb, getSeedDb } from '../seed/lib/db';
 import { isSyntheticLocalEmail, localUtsAccessToken } from '../seed/lib/local-user-token';
@@ -16,7 +17,7 @@ async function seedCredential(email: string) {
     if (!account) throw new Error('No existing synthetic local account matches');
     return await localUtsAccessToken({
       account: { userId: account.userId, email },
-      scope: 'session-sync:grants.exchange',
+      scope: SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
     });
   } finally {
     await closeSeedDb();

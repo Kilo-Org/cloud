@@ -12,6 +12,10 @@ import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { STS_UTS_FEED_WIDGET_READ } from '@kilocode/sts-contracts';
 import { NOTIFICATIONS_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  NOTIFICATIONS_BADGES_READ_SCOPE,
+  NOTIFICATIONS_BADGES_WRITE_SCOPE,
+} from '@kilocode/uts-contracts';
+import {
   RESOURCE_METADATA_PATH,
   createUtsUserGate,
   readWidgetGrantRevocations,
@@ -54,13 +58,13 @@ export const badgeRoutes = {
     methods: ['GET', 'HEAD'],
     path: '/v1/badges',
     guard: 'badges',
-    uts: { scope: 'notifications:badges.read', requiresSession: true, org: 'forbidden' },
+    uts: { scope: NOTIFICATIONS_BADGES_READ_SCOPE, requiresSession: true, org: 'forbidden' },
   },
   badgesWrite: {
     methods: ['POST'],
     path: '/v1/badges/mark-read',
     guard: 'badges_mark_read',
-    uts: { scope: 'notifications:badges.write', requiresSession: true, org: 'forbidden' },
+    uts: { scope: NOTIFICATIONS_BADGES_WRITE_SCOPE, requiresSession: true, org: 'forbidden' },
   },
 } as const satisfies Record<string, BadgeRouteDefinition>;
 

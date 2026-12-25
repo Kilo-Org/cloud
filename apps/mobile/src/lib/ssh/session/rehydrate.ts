@@ -1,10 +1,11 @@
+/* eslint-disable max-lines -- one module owns rehydration ownership fences, forward adoption, and cleanup ordering. */
 import { type ForwardInfo, type SessionInfo } from '../../../../modules/kilo-ssh/src';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { adoptForwards } from '../forwards-runtime';
-import { listForwardsForHost } from '../forwards';
+import { listForwards, type SshForward } from '../forwards';
 import { listHosts } from '../hosts';
 import { sshPackage } from '../native';
 import { sshDatabase } from '../store';
@@ -315,12 +316,25 @@ async function adoptRegistrySessions(
     return null;
   }
 
-  for (const entry of live.values()) {
-    if (entry.nativeSessionId !== null) {
-      adoptedTargets.set(entry.nativeSessionId, {
-        sessionId: entry.id,
-        forwards: listForwardsForHost(db, entry.host.id),
-      });
+  const adoptedEntries = [...live.values()].filter(entry => entry.nativeSessionId !== null);
+  if (adoptedEntries.length > 0 && registry.forwards.length > 0) {
+    const storedByHost = new Map<string, SshForward[]>();
+    for (const stored of listForwards(db)) {
+      const rows = storedByHost.get(stored.hostId);
+      if (rows === undefined) {
+        storedByHost.set(stored.hostId, [stored]);
+      } else {
+        rows.push(stored);
+      }
+    }
+    for (const entry of adoptedEntries) {
+      const nativeSessionId = entry.nativeSessionId;
+      if (nativeSessionId !== null) {
+        adoptedTargets.set(nativeSessionId, {
+          sessionId: entry.id,
+          forwards: storedByHost.get(entry.host.id) ?? [],
+        });
+      }
     }
   }
 

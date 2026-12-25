@@ -101,7 +101,7 @@ vi.mock('../native', () => ({
 
 vi.mock('../store', () => ({ sshDatabase: () => Promise.resolve({}) }));
 vi.mock('../hosts', () => ({ listHosts: () => [HOST] }));
-vi.mock('../forwards', () => ({ listForwardsForHost: () => [] }));
+vi.mock('../forwards', () => ({ listForwards: () => [] }));
 vi.mock('../forwards-runtime', () => ({
   adoptForwards: () => undefined,
   resetSessionForwards: () => Promise.resolve(),

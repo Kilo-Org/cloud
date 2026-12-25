@@ -133,7 +133,7 @@ vi.mock('../hosts', () => ({
   listHosts: () => [HOST],
   updateHost: vi.fn(),
 }));
-vi.mock('../forwards', () => ({ listForwardsForHost: () => state.forwardsForHost }));
+vi.mock('../forwards', () => ({ listForwards: () => state.forwardsForHost }));
 vi.mock('../forwards-runtime', () => ({
   adoptForwards: state.adoptForwards,
   autoStartForwards: vi.fn(),

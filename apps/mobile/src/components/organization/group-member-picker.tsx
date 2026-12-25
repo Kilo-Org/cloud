@@ -45,6 +45,8 @@ type GroupMemberPickerProps = Readonly<{
   error: unknown;
   isRetrying: boolean;
   onRetry: () => void;
+  /** The committed search query; a new query resets the list scroll. */
+  searchQuery: string;
   /** The members the search leaves visible, in the order the server sent them. */
   visibleMembers: readonly OrgGroupMemberOption[];
   memberIds: readonly string[];
@@ -131,6 +133,7 @@ export function GroupMemberPicker({
   error,
   isRetrying,
   onRetry,
+  searchQuery,
   visibleMembers,
   memberIds,
   allVisibleSelected,
@@ -146,15 +149,14 @@ export function GroupMemberPicker({
   const listRef = useRef<FlashListRef<OrgGroupMemberOption>>(null);
   const selectedMemberIds = useMemo(() => new Set(memberIds), [memberIds]);
 
-  // A narrowed search draws a new first row under the current offset, so a deep
-  // scroll would leave the matching members above the 320pt viewport. Appending
-  // another page keeps the first member, so Load more preserves the scroll.
-  const firstMemberId = visibleMembers[0]?.id;
+  // A new search draws a new result set under the current offset, so a deep
+  // scroll would leave the matching members above the 320pt viewport. Keying
+  // on the committed query resets even when a cached query happens to share
+  // the old first member id; appending another page keeps the query and the
+  // scroll position.
   useEffect(() => {
-    if (firstMemberId !== undefined) {
-      listRef.current?.scrollToOffset({ offset: 0, animated: false });
-    }
-  }, [firstMemberId]);
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [searchQuery]);
 
   const listStyle = useMemo(
     () => memberListStyle(visibleMembers.length + 1),
@@ -209,6 +211,8 @@ export function GroupMemberPicker({
   if (picker.kind === 'empty') {
     return <Text variant="muted">{t('organization.groups.membersEmpty')}</Text>;
   }
+  const loadMoreActionVisible = hasMore || loadMoreFailed;
+  const loadMoreActionLabel = t(loadMoreFailed ? 'common.retry' : 'common.loadMore');
   return (
     <>
       <FlashList<OrgGroupMemberOption>
@@ -230,24 +234,48 @@ export function GroupMemberPicker({
         }
         renderItem={renderItem}
       />
-      {hasMore || loadMoreFailed ? (
-        <View className="items-center gap-2 py-2">
+      {/* The caption slot and the action slot stay mounted in every list
+          state, so a failure caption, a retry label or the last page arriving
+          never moves the form actions below the picker. */}
+      <View className="items-center gap-2 py-2">
+        <View className="w-full">
+          <Text
+            variant="caption"
+            className="text-center opacity-0"
+            numberOfLines={1}
+            accessibilityElementsHidden
+            importantForAccessibility="no"
+          >
+            {'\u00A0'}
+          </Text>
           {loadMoreFailed ? (
-            <Text variant="caption" className="text-center">
+            <Text
+              variant="caption"
+              className="absolute inset-x-0 top-0 text-center"
+              numberOfLines={1}
+            >
               {t('common.couldNotLoadMore')}
             </Text>
           ) : null}
-          <Button
-            variant="outline"
-            size="sm"
-            onPress={onLoadMore}
-            loading={isLoadingMore}
-            accessibilityLabel={t(loadMoreFailed ? 'common.retry' : 'common.loadMore')}
-          >
-            <Text>{t(loadMoreFailed ? 'common.retry' : 'common.loadMore')}</Text>
-          </Button>
         </View>
-      ) : null}
+        <Button
+          variant="outline"
+          size="sm"
+          onPress={onLoadMore}
+          loading={isLoadingMore}
+          disabled={!loadMoreActionVisible}
+          pointerEvents={loadMoreActionVisible ? 'auto' : 'none'}
+          className={loadMoreActionVisible ? undefined : 'opacity-0'}
+          {...(loadMoreActionVisible
+            ? { accessibilityLabel: loadMoreActionLabel }
+            : {
+                accessibilityElementsHidden: true,
+                importantForAccessibility: 'no-hide-descendants' as const,
+              })}
+        >
+          <Text>{loadMoreActionVisible ? loadMoreActionLabel : '\u00A0'}</Text>
+        </Button>
+      </View>
     </>
   );
 }

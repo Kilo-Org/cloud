@@ -3,7 +3,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
-import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import { reconcileFirstPage, withInfiniteRetention } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -55,15 +55,15 @@ export function useOrgGroups(organizationId: string | null, enabled: boolean) {
 
 /**
  * Build the member-search infinite-query options. Kept as a pure builder so the
- * offset paging and offline settling are testable without mounting the hook.
- * Deliberately not tRPC's `infiniteQueryOptions`: it injects `{ cursor }`, which
- * this offset-based schema does not read.
+ * offset paging, retention bound and offline settling are testable without
+ * mounting the hook. Deliberately not tRPC's `infiniteQueryOptions`: it injects
+ * `{ cursor }`, which this offset-based schema does not read.
  */
 export function buildOrgGroupMemberSearchQueryOptions(
   trpc: ReturnType<typeof useTRPC>,
   input: { organizationId: string | null; query: string; enabled: boolean }
 ) {
-  return {
+  return withInfiniteRetention({
     queryKey: trpc.organizations.groups.searchMembers.queryKey({
       organizationId: input.organizationId ?? '',
       query: input.query,
@@ -84,14 +84,18 @@ export function buildOrgGroupMemberSearchQueryOptions(
         },
         { signal }
       ),
-    getNextPageParam: (lastPage: OrgGroupMemberSearchPage, pages: OrgGroupMemberSearchPage[]) =>
-      lastPage.hasMore
-        ? pages.reduce((offset, page) => offset + page.members.length, 0)
-        : undefined,
+    // Derive the next offset from the last page's own offset, not by summing
+    // the retained pages: once `maxPages` trims page 0, summing `pages`
+    // undercounts and would repeat the same offset forever.
+    getNextPageParam: (
+      lastPage: OrgGroupMemberSearchPage,
+      _pages: OrgGroupMemberSearchPage[],
+      lastPageParam: number
+    ) => (lastPage.hasMore ? lastPageParam + lastPage.members.length : undefined),
     enabled: input.enabled && input.organizationId != null,
     // A paused first read leaves the member picker on skeletons with no retry.
     ...SETTLE_WHILE_OFFLINE,
-  };
+  });
 }
 
 export function useOrgGroupMemberSearch(input: {

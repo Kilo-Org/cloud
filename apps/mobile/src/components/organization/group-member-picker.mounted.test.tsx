@@ -125,6 +125,7 @@ function pickerProps(
     error: null,
     isRetrying: false,
     onRetry: () => undefined,
+    searchQuery: '',
     visibleMembers: [],
     memberIds: [],
     allVisibleSelected: false,
@@ -142,10 +143,11 @@ function pickerProps(
 type PickerHarnessProps = Readonly<{
   members: readonly ActiveOrgMember[];
   initialSelected?: readonly string[];
+  searchQuery?: string;
 }>;
 
 /** A controlled caller with stable callbacks, the way the form wires the picker. */
-function PickerHarness({ members, initialSelected = [] }: PickerHarnessProps) {
+function PickerHarness({ members, initialSelected = [], searchQuery = '' }: PickerHarnessProps) {
   const [selectedIds, setSelectedIds] = useState<readonly string[]>(initialSelected);
   const onToggleMember = useCallback((memberId: string, selected: boolean) => {
     setSelectedIds(previous => {
@@ -180,6 +182,7 @@ function PickerHarness({ members, initialSelected = [] }: PickerHarnessProps) {
     error: null,
     isRetrying: false,
     onRetry: () => undefined,
+    searchQuery,
     visibleMembers: members,
     memberIds: selectedIds,
     allVisibleSelected,
@@ -352,19 +355,47 @@ describe('GroupMemberPicker list', () => {
     expect(memberRows.length).toBeLessThan(members.length);
   });
 
-  it('returns the list to its first member when the visible members change', () => {
+  it('resets the scroll when the search query changes even with the same first member', () => {
     const members = Array.from({ length: 20 }, (_, index) => member(index));
-    const renderer = mount(createElement(PickerHarness, { members: members.slice(0, 10) }));
+    const renderer = mount(
+      createElement(PickerHarness, { members: members.slice(0, 10), searchQuery: 'amira' })
+    );
     flashListHandle.scrollToOffset.mockClear();
 
     act(() => {
-      renderer.update(createElement(PickerHarness, { members: members.slice(10) }));
+      renderer.update(
+        createElement(PickerHarness, { members: members.slice(0, 10), searchQuery: 'amira ' })
+      );
     });
-
     expect(flashListHandle.scrollToOffset).toHaveBeenCalledWith({
       offset: 0,
       animated: false,
     });
+
+    flashListHandle.scrollToOffset.mockClear();
+    act(() => {
+      renderer.update(
+        createElement(PickerHarness, { members: members.slice(0, 10), searchQuery: 'amira' })
+      );
+    });
+    expect(flashListHandle.scrollToOffset).toHaveBeenCalledWith({
+      offset: 0,
+      animated: false,
+    });
+  });
+
+  it('keeps the scroll offset when another page appends to the same search', () => {
+    const members = Array.from({ length: 20 }, (_, index) => member(index));
+    const renderer = mount(
+      createElement(PickerHarness, { members: members.slice(0, 10), searchQuery: 'amira' })
+    );
+    flashListHandle.scrollToOffset.mockClear();
+
+    act(() => {
+      renderer.update(createElement(PickerHarness, { members, searchQuery: 'amira' }));
+    });
+
+    expect(flashListHandle.scrollToOffset).not.toHaveBeenCalled();
   });
 
   it('preserves the grouped card edges around the select-all and member cells', () => {
@@ -466,12 +497,67 @@ describe('GroupMemberPicker list', () => {
     expect(onLoadMore).toHaveBeenCalledOnce();
   });
 
-  it('hides the next-page footer once every page has loaded', () => {
+  it('hides the next-page action once every page has loaded while reserving its footer', () => {
     const renderer = mount(
       createElement(GroupMemberPicker, pickerProps({ visibleMembers: [member(0)], hasMore: false }))
     );
 
     expect(filesTexts(renderer)).not.toContain(i18n.t('common.loadMore'));
-    expect(renderer.root.findAll(node => String(node.type) === 'Button')).toHaveLength(0);
+    const [button] = renderer.root.findAll(node => String(node.type) === 'Button');
+    if (button === undefined) {
+      throw new Error('the reserved footer action did not mount');
+    }
+    expect(button.props.disabled).toBe(true);
+    expect(String(button.props.className)).toContain('opacity-0');
+  });
+
+  it('keeps the footer slots mounted as failure and the last page change the action', () => {
+    const renderer = mount(
+      createElement(GroupMemberPicker, pickerProps({ visibleMembers: [member(0)], hasMore: true }))
+    );
+    const buttonOf = () => {
+      const [button] = renderer.root.findAll(node => String(node.type) === 'Button');
+      if (button === undefined) {
+        throw new Error('the footer action did not mount');
+      }
+      return button;
+    };
+
+    expect(buttonOf().props.disabled).toBe(false);
+    expect(buttonOf().props.className).toBeUndefined();
+
+    act(() => {
+      renderer.update(
+        createElement(
+          GroupMemberPicker,
+          pickerProps({ visibleMembers: [member(0)], hasMore: true, loadMoreFailed: true })
+        )
+      );
+    });
+    expect(buttonOf().props.disabled).toBe(false);
+    expect(buttonOf().props.className).toBeUndefined();
+    expect(filesTexts(renderer)).toContain(i18n.t('common.couldNotLoadMore'));
+    const failureCaption = renderer.root.findAll(
+      node =>
+        String(node.type) === 'Text' && node.children.includes(i18n.t('common.couldNotLoadMore'))
+    )[0];
+    if (failureCaption === undefined) {
+      throw new Error('the failure caption did not mount');
+    }
+    // The caption wrapper must span the footer: the parent centers its
+    // children, so an unstretched wrapper shrinks to its hidden placeholder
+    // and clips the absolutely positioned failure copy.
+    expect(String(failureCaption.parent?.props.className)).toContain('w-full');
+
+    act(() => {
+      renderer.update(
+        createElement(
+          GroupMemberPicker,
+          pickerProps({ visibleMembers: [member(0)], hasMore: false, loadMoreFailed: false })
+        )
+      );
+    });
+    expect(buttonOf().props.disabled).toBe(true);
+    expect(String(buttonOf().props.className)).toContain('opacity-0');
   });
 });

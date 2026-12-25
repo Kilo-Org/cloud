@@ -987,4 +987,40 @@ describe('GroupForm member search', () => {
 
     unmountOnce();
   });
+
+  it('de-duplicates members repeated across pages before rendering and selecting', async () => {
+    const amira = { id: 'user-1', name: 'Amira', email: 'amira@example.com' };
+    const béla = { id: 'user-2', name: 'Béla', email: 'bela@example.com' };
+    memberSearch.data = {
+      pages: [
+        { members: [amira], hasMore: true },
+        { members: [amira, béla], hasMore: false },
+      ],
+    };
+    const { renderer, unmountOnce } = await mountForm(storedGroup());
+    const pickerNode = renderer.root
+      .findAll(node => String(node.type) === 'GroupMemberPicker')
+      .at(0);
+    if (pickerNode === undefined) {
+      throw new Error('the form did not mount the member picker');
+    }
+    expect(pickerNode.props.visibleMembers).toEqual([amira, béla]);
+    expect(pickerNode.props.searchQuery).toBe('');
+
+    act(() => {
+      picker.onToggleAll?.(true);
+    });
+    await pressSave(renderer.root);
+    expect(mutations.updateDetails.mutate).toHaveBeenCalledWith(
+      {
+        groupId: 'group-1',
+        name: 'Workshop',
+        description: 'The workshop group',
+        userIds: ['user-1', 'user-2'],
+      },
+      expect.anything()
+    );
+
+    unmountOnce();
+  });
 });

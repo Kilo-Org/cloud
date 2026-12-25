@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { INFINITE_QUERY_MAX_PAGES } from '@/lib/query/infinite-retention';
 import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
 
@@ -111,10 +112,20 @@ describe('buildOrgGroupMemberSearchQueryOptions offset paging', () => {
       { signal: undefined }
     );
 
-    expect(options.getNextPageParam(MEMBER_PAGE, [MEMBER_PAGE])).toBe(1);
-    expect(options.getNextPageParam(MEMBER_PAGE, [MEMBER_PAGE, MEMBER_PAGE])).toBe(2);
+    expect(options.maxPages).toBe(INFINITE_QUERY_MAX_PAGES);
+    expect(options.getNextPageParam(MEMBER_PAGE, [MEMBER_PAGE], 0)).toBe(1);
+    // The offset uses the page's own start, so a front-trimmed page array still
+    // advances from the retained last page rather than summing the pages.
+    const trimmedLastPage = {
+      members: [
+        { id: 'user-2', name: 'Béla', email: 'bela@example.com' },
+        { id: 'user-3', name: 'Céline', email: 'celine@example.com' },
+      ],
+      hasMore: true,
+    };
+    expect(options.getNextPageParam(trimmedLastPage, [MEMBER_PAGE, MEMBER_PAGE], 50)).toBe(52);
     expect(
-      options.getNextPageParam({ ...MEMBER_PAGE, hasMore: false }, [MEMBER_PAGE])
+      options.getNextPageParam({ ...MEMBER_PAGE, hasMore: false }, [MEMBER_PAGE], 0)
     ).toBeUndefined();
   });
 

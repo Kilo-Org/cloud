@@ -39,23 +39,28 @@ function clampOffset(offset: number | null | undefined): number {
   return Math.max(Math.trunc(offset), 0);
 }
 
+const DIACRITIC = /\p{Diacritic}/u;
+const DIACRITIC_GLOBAL = /\p{Diacritic}/gu;
+
 /**
- * Every combining mark NFKD can leave behind, as one string for PostgreSQL's
- * `translate()` to delete. `translate` avoids a regex character range, whose
- * meaning depends on the database collation.
+ * Every code point `foldForSearch` strips, as one string for PostgreSQL's
+ * `translate()` to delete. Generated from the same `\p{Diacritic}` predicate so
+ * the SQL column and the JS query remove exactly the same marks across scripts
+ * (Arabic harakat, Hebrew points, kana voiced sound marks, and so on) and keep
+ * the same non-diacritic combining marks. `translate` avoids a regex character
+ * range, whose meaning depends on the database collation.
  */
 function combiningMarks(): string {
-  const ranges: readonly (readonly [number, number])[] = [
-    [0x0300, 0x036f],
-    [0x1ab0, 0x1aff],
-    [0x1dc0, 0x1dff],
-    [0x20d0, 0x20ff],
-    [0xfe20, 0xfe2f],
-  ];
   let marks = '';
-  for (const [start, end] of ranges) {
-    for (let code = start; code <= end; code += 1) {
-      marks += String.fromCodePoint(code);
+  for (let code = 0; code <= 0x10ffff; code += 1) {
+    // Surrogates are not scalar values and are never `\p{Diacritic}`; skipping
+    // them avoids building lone-surrogate strings for PostgreSQL.
+    if (code >= 0xd800 && code <= 0xdfff) {
+      continue;
+    }
+    const character = String.fromCodePoint(code);
+    if (DIACRITIC.test(character)) {
+      marks += character;
     }
   }
   return marks;
@@ -64,10 +69,7 @@ function combiningMarks(): string {
 const COMBINING_MARKS = combiningMarks();
 
 function foldForSearch(value: string): string {
-  return value
-    .normalize('NFKD')
-    .replaceAll(/\p{Diacritic}/gu, '')
-    .toLowerCase();
+  return value.normalize('NFKD').replaceAll(DIACRITIC_GLOBAL, '').toLowerCase();
 }
 
 /** The PostgreSQL fold matching `foldForSearch`: NFKD, strip marks, fold case. */

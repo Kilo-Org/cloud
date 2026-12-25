@@ -101,6 +101,58 @@ describe('searchOrganizationGroupMembers', () => {
     expect(byAccentedSurname.members.map(member => member.id)).toEqual([anais.id]);
   });
 
+  it('folds non-Latin combining marks the same way in SQL and the query', async () => {
+    const { organization } = await organizationWithOwner();
+    // The Arabic name carries a fatha and the kana name a voiced sound mark;
+    // NFKD leaves both marks in place, so the SQL column must strip the same
+    // marks the JS query does.
+    const arabic = await memberOf(organization, {
+      google_user_name: 'سَلَام كريم',
+      google_user_email: 'member-arabic@example.com',
+    });
+    const kana = await memberOf(organization, {
+      google_user_name: 'ガス 太郎',
+      google_user_email: 'member-kana@example.com',
+    });
+    // U+0358 is a combining mark that `\p{Diacritic}` does not match. The JS
+    // fold keeps it, so the SQL fold must keep it too rather than matching a
+    // query that omits it.
+    const preserved = await memberOf(organization, {
+      google_user_name: 'Q\u0358X',
+      google_user_email: 'member-mark@example.com',
+    });
+
+    const byArabic = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'سلام',
+    });
+    expect(byArabic.members.map(member => member.id)).toEqual([arabic.id]);
+
+    const byKana = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'カス',
+    });
+    expect(byKana.members.map(member => member.id)).toEqual([kana.id]);
+
+    const byKanaWithVoicedMark = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'ガス',
+    });
+    expect(byKanaWithVoicedMark.members.map(member => member.id)).toEqual([kana.id]);
+
+    const withoutMark = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'qx',
+    });
+    expect(withoutMark).toEqual({ members: [], hasMore: false });
+
+    const withMark = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'q\u0358x',
+    });
+    expect(withMark.members.map(member => member.id)).toEqual([preserved.id]);
+  });
+
   it('treats LIKE wildcards in the query as literal characters', async () => {
     const { organization } = await organizationWithOwner();
     const percent = await memberOf(organization, {

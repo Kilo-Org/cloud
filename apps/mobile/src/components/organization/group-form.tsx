@@ -40,6 +40,7 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { usePopOnce } from '@/lib/navigation/pop-once';
 import { armLeaveSettle } from '@/lib/navigation/leave-settle';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
+import { dedupeById } from '@/lib/query/dedupe-by-id';
 import { orgGroupFormDraftKey } from '@/lib/persist/drafts';
 import { type FormDraftState, useFormDraft } from '@/lib/persist/use-form-draft';
 
@@ -362,7 +363,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   };
 
   const visibleMembers = useMemo(
-    () => (memberSearch.data?.pages ?? []).flatMap(page => page.members),
+    () => dedupeById((memberSearch.data?.pages ?? []).flatMap(page => page.members)),
     [memberSearch.data]
   );
   const visibleMemberIds = useMemo(() => visibleMembers.map(member => member.id), [visibleMembers]);
@@ -533,6 +534,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
                 error={memberSearch.error}
                 isRetrying={memberSearch.isFetching}
                 onRetry={() => void memberSearch.refetch()}
+                searchQuery={searchQuery}
                 visibleMembers={visibleMembers}
                 memberIds={memberIds}
                 allVisibleSelected={allVisibleSelected}

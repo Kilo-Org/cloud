@@ -25,6 +25,7 @@ import {
   hasInviteSeatCapacity,
   invitableOrganizationRoles,
   inviteConsumesSeat,
+  ORGANIZATION_ROLE_LABELS,
   ORGANIZATION_ROLES,
 } from '@kilocode/app-shared/organizations';
 import { Loader2, ChevronDown } from 'lucide-react';
@@ -64,13 +65,6 @@ export function inviteEmailErrorMessage(value: string): string | null {
  * "sent".
  */
 export const INVITE_SUCCESS_MESSAGE = 'Invite created';
-
-const ROLE_LABELS = {
-  owner: 'Owner',
-  admin: 'Admin',
-  member: 'Member',
-  billing_manager: 'Billing Manager',
-} as const;
 
 type InviteMemberDialogProps = {
   open: boolean;
@@ -284,9 +278,9 @@ export function InviteMemberDialog({
                         size="sm"
                         className="flex h-10 items-center justify-between gap-2 px-3"
                         disabled={inviteMemberMutation.isPending}
-                        aria-label={`Role: ${ROLE_LABELS[role]}`}
+                        aria-label={`Role: ${ORGANIZATION_ROLE_LABELS[role]}`}
                       >
-                        {ROLE_LABELS[role]}
+                        {ORGANIZATION_ROLE_LABELS[role]}
                         <ChevronDown className="h-3 w-3" />
                       </Button>
                     </DropdownMenuTrigger>
@@ -301,7 +295,7 @@ export function InviteMemberDialog({
                             onClick={() => isAvailable && setRole(roleOption)}
                             disabled={inviteMemberMutation.isPending || !isAvailable}
                           >
-                            {ROLE_LABELS[roleOption]}
+                            {ORGANIZATION_ROLE_LABELS[roleOption]}
                             {isSelected && (
                               <span className="text-muted-foreground ml-2">(selected)</span>
                             )}

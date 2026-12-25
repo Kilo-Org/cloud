@@ -1174,12 +1174,42 @@ describe('getAuthorizedOrgContext', () => {
         testOrganizationId,
         'browser-sso-nonmember-failure.example.test'
       );
-      mockSsoUnavailable = true;
+
+      let policyReadFailed = false;
+      const originalSelect = db.select.bind(db);
+      const selectSpy = jest.spyOn(db, 'select').mockImplementation((...args) => {
+        const builder = originalSelect(...args);
+        return new Proxy(builder, {
+          get(target, property, receiver) {
+            if (property === 'from') {
+              return (table: Parameters<typeof target.from>[0]) => {
+                const fromBuilder = target.from(table);
+                return new Proxy(fromBuilder, {
+                  get(fromTarget, fromProperty, fromReceiver) {
+                    if (fromProperty === 'leftJoin') {
+                      return () => {
+                        policyReadFailed = true;
+                        throw new Error('sso policy lookup failed');
+                      };
+                    }
+                    const value = Reflect.get(fromTarget, fromProperty, fromReceiver);
+                    return typeof value === 'function' ? value.bind(fromTarget) : value;
+                  },
+                });
+              };
+            }
+            const value = Reflect.get(target, property, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      });
+
       try {
         const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
           getUserFromAuthOverride: browserSessionAuth(outsider),
         });
 
+        expect(policyReadFailed).toBe(true);
         expect(result.success).toBe(false);
         if (!result.success) {
           expect(result.nextResponse.status).toBe(404);
@@ -1189,7 +1219,7 @@ describe('getAuthorizedOrgContext', () => {
           });
         }
       } finally {
-        mockSsoUnavailable = false;
+        selectSpy.mockRestore();
       }
     });
 

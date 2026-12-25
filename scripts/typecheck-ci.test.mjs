@@ -3871,6 +3871,84 @@ test('cloud-agent-next keeps a standalone typecheck that covers its wrapper', ()
   assert.notEqual(combined.length, 0, 'a script typechecks the service and its wrapper');
 });
 
+test('cloud-agent-next parts select all for non-unit test-only files before unit shards', t => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const call = ci.indexOf('cloud_agent_next_parts=$(jq');
+  assert.notEqual(call, -1, 'ci.yml computes cloud_agent_next_parts with jq');
+  const start = ci.indexOf("'", call);
+  const end = ci.indexOf(`' <<< "$affected")`, start);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const program = ci.slice(start + 1, end);
+  const partsFor = affected => {
+    const result = spawnSync(
+      'jq',
+      ['-c', '--arg', 'changed', 'false', '--argjson', 'targeted', '[]', program],
+      { input: JSON.stringify(affected), encoding: 'utf8' }
+    );
+    if (result.error?.code === 'ENOENT') {
+      t.skip('jq not installed');
+      return null;
+    }
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const envTest = 'services/cloud-agent-next/src/shared/environment-build-status.test.ts';
+  const reportTest = 'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts';
+
+  // A git-token-service change reaches cloud-agent-next integration tests
+  // only: the full matrix must run even though packages names the service.
+  const gitToken = partsFor({
+    full: false,
+    deploy_dirs: ['services/git-token-service'],
+    packages: ['cloud-agent-next', 'cloudflare-git-token-service'],
+    test_only_files: [
+      'services/cloud-agent-next/test/integration/github-task-outbound.test.ts',
+      'services/cloud-agent-next/test/integration/scm-broker-parity.test.ts',
+    ],
+  });
+  if (gitToken === null) return;
+  assert.ok(gitToken.includes('workers-1'));
+  assert.ok(gitToken.includes('workers-48'));
+  assert.ok(gitToken.includes('wrapper-process'));
+  assert.ok(gitToken.includes('other-pg-3'));
+
+  // An unrelated web edit names no cloud-agent-next package: only the
+  // environment-build-status suite the scan reads runs, targeted.
+  assert.deepEqual(
+    partsFor({
+      full: false,
+      deploy_dirs: ['apps/web'],
+      packages: ['web'],
+      config_test_dirs: [],
+      test_only_files: [envTest],
+    }),
+    ['unit-targeted']
+  );
+
+  // A config-level trigger with only unit test files attributed runs the
+  // full unit suite across shards, never a targeted subset.
+  assert.deepEqual(
+    partsFor({
+      full: false,
+      deploy_dirs: ['apps/web', 'packages/web-shared'],
+      packages: ['cloud-agent-next', 'web'],
+      config_test_dirs: ['services/cloud-agent-next'],
+      test_only_files: [envTest, reportTest],
+    }),
+    ['unit-1', 'unit-2', 'unit-3', 'unit-4', 'unit-5', 'unit-6', 'unit-7', 'unit-8']
+  );
+
+  // A full selection always runs the full matrix.
+  const full = partsFor({
+    full: true,
+    deploy_dirs: [],
+    packages: [],
+    test_only_files: [envTest],
+  });
+  assert.ok(full.includes('workers-48'));
+});
+
 test('every workflow service container image is pinned to a digest', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);
   const unpinned = [];

@@ -2136,4 +2136,20 @@ describe('kv behavior', () => {
     await expect(listBlankStringCandidates('', null, 1)).rejects.toThrow(TypeError);
     await expect(listBlankStringCandidates('s', null, -1)).rejects.toThrow(RangeError);
   });
+
+  it('listEntryValues orders entries sharing an updated_at by key', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      await setItem('s', 'b', 'second');
+      await setItem('s', 'a', 'first');
+
+      await expect(listEntryValues('s')).resolves.toEqual([
+        { k: 'a', v: 'first', updatedAt: 1000 },
+        { k: 'b', v: 'second', updatedAt: 1000 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -1,6 +1,14 @@
+/* eslint-disable max-lines -- staged grouping cases share fixtures with the public grouping contract */
 import { describe, expect, it } from 'vitest';
 
-import { groupAgentSessionsByDate } from './agent-session-groups';
+import { calendarDayIndex } from '@/lib/device-calendar-day';
+import {
+  countExpiredWeekdaySessions,
+  groupAgentSessionsByDate,
+  groupIndexedAgentSessionsByDate,
+  indexAgentSessionsInTimeZone,
+  prepareAgentSessionsForGrouping,
+} from './agent-session-groups';
 
 type FakeSession = {
   session_id: string;
@@ -247,5 +255,84 @@ describe('groupAgentSessionsByDate across a day boundary and a zone move', () =>
         g => g.label
       )
     ).toEqual(['Sunday']);
+  });
+});
+
+describe('staged grouping helpers', () => {
+  it('counts finite rows older than the weekday window at forward and backward clocks', () => {
+    const now = new Date('2024-06-10T12:00:00.000Z');
+    const boundary = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const older = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000 - 1).toISOString();
+    const input: FakeSession[] = [
+      { session_id: 'boundary', created_at: boundary, updated_at: boundary },
+      { session_id: 'older', created_at: older, updated_at: older },
+      { session_id: 'broken', created_at: 'nope', updated_at: 'nope' },
+    ];
+    const indexed = indexAgentSessionsInTimeZone(
+      prepareAgentSessionsForGrouping(input, 'updated_at'),
+      'UTC'
+    );
+
+    expect(countExpiredWeekdaySessions(indexed, now.getTime())).toBe(1);
+    expect(countExpiredWeekdaySessions(indexed, now.getTime() + 2000)).toBe(2);
+    expect(countExpiredWeekdaySessions(indexed, now.getTime() - 2000)).toBe(0);
+  });
+
+  it('re-buckets indexed rows with the new calendar day and cutoff without re-indexing', () => {
+    const now = new Date('2024-06-10T23:59:30.000Z');
+    const late = new Date('2024-06-10T23:30:00.000Z').toISOString();
+    const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000 + 30_000).toISOString();
+    const input: FakeSession[] = [
+      { session_id: 'late', created_at: late, updated_at: late },
+      { session_id: 'weekAgo', created_at: weekAgo, updated_at: weekAgo },
+    ];
+    const indexed = indexAgentSessionsInTimeZone(
+      prepareAgentSessionsForGrouping(input, 'updated_at'),
+      'UTC'
+    );
+
+    const before = groupIndexedAgentSessionsByDate(indexed, {
+      todayIndex: calendarDayIndex(now, 'UTC'),
+      expiredWeekdayCount: countExpiredWeekdaySessions(indexed, now.getTime()),
+      timeZone: 'UTC',
+      language: 'en',
+    });
+    expect(before.map(group => group.label)).toEqual(['Today', 'Tuesday']);
+
+    const tomorrow = new Date(now.getTime() + 60_000);
+    const after = groupIndexedAgentSessionsByDate(indexed, {
+      todayIndex: calendarDayIndex(tomorrow, 'UTC'),
+      expiredWeekdayCount: countExpiredWeekdaySessions(indexed, tomorrow.getTime()),
+      timeZone: 'UTC',
+      language: 'en',
+    });
+    expect(after.map(group => group.label)).toEqual(['Yesterday', 'Older']);
+    expect(after.flatMap(group => group.sessions.map(session => session.session_id))).toEqual([
+      'late',
+      'weekAgo',
+    ]);
+  });
+
+  it('formats weekday headings in the supplied language', () => {
+    const stamp = '2024-06-08T12:00:00.000Z';
+    const indexed = indexAgentSessionsInTimeZone(
+      prepareAgentSessionsForGrouping(
+        [{ session_id: 'weekend', created_at: stamp, updated_at: stamp }],
+        'updated_at'
+      ),
+      'UTC'
+    );
+    const baseOptions = {
+      todayIndex: calendarDayIndex(new Date('2024-06-10T12:00:00.000Z'), 'UTC'),
+      expiredWeekdayCount: 0,
+      timeZone: 'UTC',
+    };
+
+    expect(
+      groupIndexedAgentSessionsByDate(indexed, { ...baseOptions, language: 'en' })[0]?.label
+    ).toBe('Saturday');
+    expect(
+      groupIndexedAgentSessionsByDate(indexed, { ...baseOptions, language: 'de' })[0]?.label
+    ).toBe('Samstag');
   });
 });

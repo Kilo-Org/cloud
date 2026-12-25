@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- hook combines session queries, lifecycle reconciliation and staged date-group memoization */
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -27,7 +28,15 @@ import {
   type UseAgentSessionSearchOptions,
   type UseAgentSessionsOptions,
 } from '@/lib/agent-session-queries';
-import { groupAgentSessionsByDate } from '@/lib/agent-session-groups';
+import {
+  type AgentSessionDateGroup,
+  countExpiredWeekdaySessions,
+  groupIndexedAgentSessionsByDate,
+  indexAgentSessionsInTimeZone,
+  prepareAgentSessionsForGrouping,
+} from '@/lib/agent-session-groups';
+import { calendarDayIndex } from '@/lib/device-calendar-day';
+import { getLanguageSnapshot } from '@/i18n';
 import {
   type AgentSessionSortBy,
   DEFAULT_AGENT_SESSION_SORT,
@@ -48,6 +57,8 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 export type StoredSession = RouterOutputs['cliSessionsV2']['list']['cliSessions'][number];
 
 export type ActiveSession = RouterOutputs['activeSessions']['list']['sessions'][number];
+
+type SessionTimestamps = { created_at: string; updated_at: string };
 
 type UseRecentAgentRepositoriesOptions = {
   organizationId?: string | null;
@@ -81,6 +92,48 @@ function subDays(date: Date, days: number): Date {
 
 function getUpdatedSince(days: number): string {
   return getStartOfDay(subDays(new Date(), days)).toISOString();
+}
+
+// ── Date-group memoization ───────────────────────────────────────────
+
+/**
+ * Memoize date grouping in stages so the shared relative-time clock can tick
+ * without re-reading, re-sorting, or re-formatting retained rows when the
+ * session set, sort field, calendar day, weekday cutoff, zone and language are
+ * unchanged. Each stage depends only on its own inputs; the final `dateGroups`
+ * keeps referential identity across no-op ticks.
+ */
+type GroupingClock = { now: number; timeZone: string };
+
+function useGroupedAgentSessions<T extends SessionTimestamps>(
+  sessions: T[],
+  sortBy: AgentSessionSortBy,
+  { now, timeZone }: GroupingClock
+): AgentSessionDateGroup<T>[] {
+  const language = getLanguageSnapshot();
+  const prepared = useMemo(
+    () => prepareAgentSessionsForGrouping(sessions, sortBy),
+    [sessions, sortBy]
+  );
+  const indexed = useMemo(
+    () => indexAgentSessionsInTimeZone(prepared, timeZone),
+    [prepared, timeZone]
+  );
+  const todayIndex = useMemo(() => calendarDayIndex(new Date(now), timeZone), [now, timeZone]);
+  const expiredWeekdayCount = useMemo(
+    () => countExpiredWeekdaySessions(indexed, now),
+    [indexed, now]
+  );
+  return useMemo(
+    () =>
+      groupIndexedAgentSessionsByDate(indexed, {
+        todayIndex,
+        expiredWeekdayCount,
+        timeZone,
+        language,
+      }),
+    [expiredWeekdayCount, indexed, language, timeZone, todayIndex]
+  );
 }
 
 // ── Queries ──────────────────────────────────────────────────────────
@@ -136,10 +189,7 @@ export function useAgentSessionSearch(options: UseAgentSessionSearchOptions) {
   // re-probe on every format — already read the new one.
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the tick is the dependency, not an input the body reads
   const timeZone = useMemo(() => deviceTimeZone(), [now]);
-  const dateGroups = useMemo(
-    () => groupAgentSessionsByDate(sessions, sortBy, { now: new Date(now), timeZone }),
-    [now, sessions, sortBy, timeZone]
-  );
+  const dateGroups = useGroupedAgentSessions(sessions, sortBy, { now, timeZone });
 
   return {
     dateGroups,
@@ -269,10 +319,7 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
   // stored list's headings on the next minute tick instead of never.
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the tick is the dependency, not an input the body reads
   const timeZone = useMemo(() => deviceTimeZone(), [now]);
-  const dateGroups = useMemo(
-    () => groupAgentSessionsByDate(storedSessions, sortBy, { now: new Date(now), timeZone }),
-    [now, sortBy, storedSessions, timeZone]
-  );
+  const dateGroups = useGroupedAgentSessions(storedSessions, sortBy, { now, timeZone });
 
   // Departure-triggered stored reset. Only the active poll has a refetch
   // interval (10s); the stored/history list does not. When a session id

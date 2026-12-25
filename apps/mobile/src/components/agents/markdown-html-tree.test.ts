@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { parseMarkdownHtml } from './markdown-html-tree';
+import { parseMarkdownHtml, partialTagStart } from './markdown-html-tree';
 import { countMarkdownWork } from './markdown-work-counter.test-helpers';
 
 describe('parseMarkdownHtml', () => {
@@ -66,6 +66,17 @@ describe('parseMarkdownHtml', () => {
       expect(bold.contentEnd).toBe(9);
       expect(bold.children).toEqual([{ kind: 'text', start: 3, end: 9 }]);
     }
+  });
+
+  it('keeps partial tag detection inside the supplied range', () => {
+    expect(partialTagStart('</', 0, 1)).toBe(0);
+    expect(partialTagStart('x</', 0, 3)).toBe(1);
+    expect(partialTagStart('<', 0, 0)).toBe(-1);
+    expect(partialTagStart('<a', 0, 0)).toBe(-1);
+    expect(partialTagStart('<', 1, 1)).toBe(-1);
+    expect(partialTagStart('text<span', 0, 9)).toBe(4);
+    expect(partialTagStart('text<span>', 0, 10)).toBe(-1);
+    expect(partialTagStart('text<1', 0, 6)).toBe(-1);
   });
 
   it('closes raw-text elements case-insensitively even when unclosed', () => {

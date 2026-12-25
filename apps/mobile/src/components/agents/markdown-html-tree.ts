@@ -120,13 +120,16 @@ const BLANK_LINE_AFTER_NEWLINE = /[ \t]*(?:\n|$)/y;
  * `value[start..end]` (`<`, `</`, `<td`, `<a href="x`), or -1 when none.
  * Scans from the last `<` instead of copying the whole trailing text node.
  */
-function partialTagStart(value: string, start: number, end: number): number {
+export function partialTagStart(value: string, start: number, end: number): number {
+  if (end <= start) {
+    return -1;
+  }
   const open = value.lastIndexOf('<', end - 1);
   if (open < start) {
     return -1;
   }
   let cursor = open + 1;
-  if (value[cursor] === '/') {
+  if (cursor < end && value[cursor] === '/') {
     cursor += 1;
   }
   if (cursor === end) {

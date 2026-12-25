@@ -94,14 +94,11 @@ export function invalidateAllSecurityLifecycleScopes(
 export function subscribeToSecurityLifecycleInvalidation(
   deps: SecurityLifecycleInvalidationDeps
 ): () => void {
-  let lastFullInvalidationAt: number | null = null;
+  let lastFullInvalidationAt = Number.NEGATIVE_INFINITY;
 
   const invalidateAllOnRecovery = () => {
     const now = Date.now();
-    if (
-      lastFullInvalidationAt !== null &&
-      now - lastFullInvalidationAt < FULL_INVALIDATION_COALESCE_MS
-    ) {
+    if (now - lastFullInvalidationAt < FULL_INVALIDATION_COALESCE_MS) {
       return;
     }
     lastFullInvalidationAt = now;
@@ -125,9 +122,9 @@ export function subscribeToSecurityLifecycleInvalidation(
   const unsubscribeOnline = onlineManager.subscribe(online => {
     if (online) {
       invalidateAllOnRecovery();
-    } else {
-      lastFullInvalidationAt = null;
+      return;
     }
+    lastFullInvalidationAt = Number.NEGATIVE_INFINITY;
   });
 
   return () => {

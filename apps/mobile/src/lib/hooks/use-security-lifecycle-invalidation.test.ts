@@ -114,25 +114,23 @@ describe('invalidateSecurityLifecycleScope', () => {
   ])(
     'invalidates the $scope findings, finding-details, analysis, and command-status queries',
     ({ scope, findingsKey, findingKey, analysisKey }) => {
-      const trpc = makeTrpcStub();
       const queryClient = makeQueryClient();
-      const deps = { trpc, queryClient };
+      const deps = { trpc: makeTrpcStub(), queryClient };
 
       invalidateSecurityLifecycleScope(deps as never, scope);
 
       expect(mocks.reconcileFirstPage).toHaveBeenCalledWith(queryClient, findingsKey);
       expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: findingKey });
       expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: analysisKey });
-      expect(observerMock).toHaveBeenCalledWith(queryClient, trpc, scope);
+      expect(observerMock).toHaveBeenCalledWith(queryClient, deps.trpc, scope);
     }
   );
 });
 
 describe('invalidateAllSecurityLifecycleScopes', () => {
   it('invalidates the personal and organization families with no scope', () => {
-    const trpc = makeTrpcStub();
     const queryClient = makeQueryClient();
-    const deps = { trpc, queryClient };
+    const deps = { trpc: makeTrpcStub(), queryClient };
 
     invalidateAllSecurityLifecycleScopes(deps as never);
 
@@ -166,7 +164,10 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
   type AppStateListener = (state: string) => void;
   type OnlineListener = (online: boolean) => void;
 
-  beforeEach(() => vi.useFakeTimers());
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+  });
   afterEach(() => vi.useRealTimers());
 
   function captureListeners() {

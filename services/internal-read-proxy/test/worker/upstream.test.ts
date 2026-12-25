@@ -181,6 +181,67 @@ describe('isSensitiveFieldKey', () => {
       expect(isSensitiveFieldKey(key)).toBe(false);
     }
   );
+
+  it('classifies bare session keys only when includeSession is requested', () => {
+    expect(isSensitiveFieldKey('session')).toBe(false);
+    expect(isSensitiveFieldKey('session', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('user_session', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('req.session', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('userSession', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('appSession', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('sessionValue', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('session_count', { includeSession: true })).toBe(false);
+    expect(isSensitiveFieldKey('sessionTotal', { includeSession: true })).toBe(false);
+    expect(isSensitiveFieldKey('session_key')).toBe(true);
+  });
+
+  it.each([
+    'auth.bearer',
+    'auth.pat',
+    'req.session',
+    'api.key',
+    'private.key',
+    'encryption.key',
+    'auth.header',
+    'set.cookie',
+    'connection.string',
+    'database.url',
+  ])('treats dotted key %s as sensitive for Sentry projections', key => {
+    expect(isSensitiveFieldKey(key, { includeSession: true })).toBe(true);
+  });
+
+  it.each([
+    'passphraseCount',
+    'apiKeyTotal',
+    'APIKEYTotal',
+    'api_key_total',
+    'apikey_total',
+    'APIKEY_TOTAL',
+    'apikeyCount',
+    'apikey.total',
+    'privateKeySum',
+    'privatekey_sum',
+    'authHeaderCount',
+    'authheader_count',
+    'authheaderCount',
+    'connectionStringTotal',
+    'databaseUrlTotal',
+    'sessionKeyTotal',
+    'sessionkey_count',
+    'secretCount',
+    'sessionIdCount',
+    'session_id_count',
+    'sessionid_count',
+    'pat_count',
+    'bearer_total',
+    'bearer_token_count',
+  ])('does not exempt secret-bearing metric key %s', key => {
+    expect(isSensitiveFieldKey(key)).toBe(true);
+  });
+
+  it.each(['tokenCount', 'sessionTotal'])('keeps benign camelCase metric key %s visible', key => {
+    expect(isSensitiveFieldKey(key, { includeSession: true })).toBe(false);
+  });
 });
 
 describe('redactSensitive', () => {

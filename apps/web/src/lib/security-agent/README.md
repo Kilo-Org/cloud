@@ -1,11 +1,12 @@
-# Security Reviews - Phase 1 Implementation
+# Security Reviews
 
 ## Overview
 
-This module implements the first phase of the agentic security reviews feature:
+This module implements the agentic security reviews feature:
 
 1. **Dependabot API integration** (query-based) for repositories with Dependabot enabled
 2. **Full alert sync** including open, fixed, and dismissed alerts
+3. **LLM analysis pipeline** (triage, sandbox analysis, extraction, and remediation)
 
 **Rationale**: Dependabot is the primary source because:
 

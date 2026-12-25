@@ -159,6 +159,20 @@ const activeRecord = (grantId: string) => ({
   refreshToken: 'refresh-token',
 });
 
+const startCleanupOnStoresLockRelease = (): ((name: string) => void) => {
+  let released = false;
+  return name => {
+    if (name !== 'kilo-account-stores' || released) {
+      return;
+    }
+    released = true;
+    state.storageValues.set(
+      'local:kiloAccountCleanup',
+      JSON.stringify({ grant: GRANT_1, reason: 'signout', subject: SUBJECT })
+    );
+  };
+};
+
 const renderApp = () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -200,19 +214,9 @@ beforeEach(() => {
 
 describe('UTS panel account lifecycle', () => {
   it('does not stay stuck checking when another tab starts cleanup during resume', async () => {
-    let released = false;
     state.session = { kind: 'signedOut' };
     state.stored = undefined;
-    state.onLockReleased = name => {
-      if (name !== 'kilo-account-stores' || released) {
-        return;
-      }
-      released = true;
-      state.storageValues.set(
-        'local:kiloAccountCleanup',
-        JSON.stringify({ grant: GRANT_1, reason: 'signout', subject: SUBJECT })
-      );
-    };
+    state.onLockReleased = startCleanupOnStoresLockRelease();
     renderApp();
 
     expect(await screen.findByRole('button', { name: 'Sign in with Kilo' })).toBeTruthy();
@@ -589,6 +593,34 @@ describe('UTS panel account lifecycle', () => {
 
     expect(state.lockNames).toContain('kilo-account-stores');
     expect(state.lockNames.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('shares one remote sign-out between panels that resume the same intent', async () => {
+    const settled = Promise.withResolvers<unknown>();
+    state.session = { kind: 'signedOut' };
+    state.stored = { grantId: GRANT_1, kind: 'revoking', refreshToken: 'refresh-token' };
+    state.storageValues.set(
+      'local:kiloAccountCleanup',
+      JSON.stringify({ grant: GRANT_1, reason: 'signout', subject: SUBJECT })
+    );
+    state.signOutUts.mockReturnValue(settled.promise);
+
+    const first = renderApp();
+    await waitFor(() => {
+      expect(state.signOutUts).toHaveBeenCalledExactlyOnceWith(GRANT_1);
+    });
+    const second = renderApp();
+    await waitFor(() => {
+      expect(state.clearAccountScopedState).toHaveBeenCalledTimes(2);
+    });
+    expect(state.signOutUts).toHaveBeenCalledExactlyOnceWith(GRANT_1);
+
+    settled.resolve({ kind: 'signedOut' });
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Sign in with Kilo' })).toHaveLength(2);
+    });
+    first.unmount();
+    second.unmount();
   });
 
   it('releases the stores lock while explicit sign-out revocation is in flight', async () => {

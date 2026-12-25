@@ -180,6 +180,16 @@ const sameCleanupIntent = (left: CleanupIntent, right: CleanupIntent): boolean =
   left.reason === right.reason &&
   (left.subject ?? null) === (right.subject ?? null);
 
+/*
+ * Same-document panels share one remote sign-out per grant. Other documents serialize inside
+ * `signOutUts` on its Web Lock, which re-reads the stored session before sending `/revoke`.
+ */
+const signOutRevocations = new Map<string, Promise<UtsSessionStatus | null>>();
+const signOutRevocationKey = (
+  environment: UtsTarget['environment'],
+  grantId: string | null
+): string => `${environment}\n${grantId ?? 'unidentified'}`;
+
 const signedInState = (
   status: Extract<UtsSessionStatus, { kind: 'signedIn' }>
 ): ConfirmedAccountState => ({
@@ -520,6 +530,35 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
     [queryClient, target, update]
   );
 
+  const revokeSignOut = useCallback(
+    (grantId: string | null): Promise<UtsSessionStatus | null> => {
+      const key = signOutRevocationKey(target.environment, grantId);
+      const inFlight = signOutRevocations.get(key);
+      if (inFlight !== undefined) {
+        return inFlight;
+      }
+      const flight = (async (): Promise<UtsSessionStatus | null> => {
+        try {
+          return await signOutUts(target, grantId);
+        } catch {
+          return null;
+        }
+      })();
+      signOutRevocations.set(key, flight);
+      void (async () => {
+        try {
+          await flight;
+        } finally {
+          if (signOutRevocations.get(key) === flight) {
+            signOutRevocations.delete(key);
+          }
+        }
+      })();
+      return flight;
+    },
+    [target]
+  );
+
   /**
    * Finishes a barrier after its stores lock has been released. Remote sign-out revocation runs
    * unlocked; only clearing the durable marker briefly re-acquires the lock.
@@ -533,7 +572,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         return true;
       }
       const { cleaning, intent } = outcome;
-      const revoked = await signOutUts(target, intent.grant).catch(() => null);
+      const revoked = await revokeSignOut(intent.grant);
       if (revoked === null) {
         /* The local grant was not retired: keep the marker so a restart resumes this sign-out. */
         update({ grant: intent.grant, kind: 'revocationPending' });
@@ -564,7 +603,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       );
       return true;
     },
-    [flushOrgRevocations, target, update, withStoresLock]
+    [flushOrgRevocations, revokeSignOut, update, withStoresLock]
   );
 
   const runBarrier = useCallback(
@@ -635,7 +674,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         }
         if (outcome.kind === 'remote') {
           /* `null` still retries a stored revoking record; it never touches an active grant. */
-          const revoked = await signOutUts(target, grantId).catch(() => null);
+          const revoked = await revokeSignOut(grantId);
           if (revoked !== null && revoked.kind === 'signedOut') {
             update({ kind: 'signedOut' });
             return;
@@ -646,7 +685,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         await completeBarrier(outcome);
       });
     },
-    [completeBarrier, runBarrierLocked, startOperation, target, update, withStoresLock]
+    [completeBarrier, revokeSignOut, runBarrierLocked, startOperation, update, withStoresLock]
   );
 
   /* One transition from a confirmed status; every branch either keeps a grant or runs the barrier. */

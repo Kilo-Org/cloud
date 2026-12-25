@@ -1,7 +1,5 @@
 import { z } from 'zod';
 
-import { bytesPerParameterOf } from './hf-quant-size';
-
 export const HF_SHA256 = /^[0-9a-f]{64}$/;
 /** llama.rn loads one file; a model split across files cannot run. */
 const SPLIT_FILE = /-\d{5}-of-\d{5}\.gguf$/i;
@@ -89,40 +87,4 @@ export function repoSiblingsTree(body: unknown): readonly unknown[] | undefined 
     }
   }
   return tree;
-}
-
-/**
- * A list page's `siblings` normally carry only file names. Derive the smallest
- * runnable quantization's approximate size from the quantization name's bytes
- * per parameter and the repository's parameter count, so the catalog can rate
- * fit without one recursive tree request per row. A detail load replaces this
- * estimate with the exact size in the bounded cache.
- */
-export function estimatedSmallestDownloadBytes(
-  siblings: readonly unknown[] | undefined,
-  parameters: number | undefined
-): number | undefined {
-  if (siblings === undefined || parameters === undefined) {
-    return undefined;
-  }
-  const paths: string[] = [];
-  for (const entry of siblings) {
-    const name = siblingName.safeParse(entry);
-    if (name.success && isRunnableGguf({ type: 'file', path: name.data.rfilename })) {
-      paths.push(name.data.rfilename);
-    }
-  }
-  const models = paths.filter(path => !PROJECTOR_FILE.test(path) && !AUXILIARY_FILE.test(path));
-  const named = models.filter(path => quantOf(path) !== undefined);
-  const candidates = named.length > 0 ? named : models;
-  let estimate: number | undefined = undefined;
-  for (const path of candidates) {
-    const quant = quantOf(path);
-    const bytesPerParameter = quant === undefined ? undefined : bytesPerParameterOf(quant);
-    if (bytesPerParameter !== undefined) {
-      const bytes = Math.round(parameters * bytesPerParameter);
-      estimate = estimate === undefined ? bytes : Math.min(estimate, bytes);
-    }
-  }
-  return estimate;
 }

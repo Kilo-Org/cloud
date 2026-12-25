@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { hfGet, retryHfQuery } from './hf-request';
 import {
   fetchHfModelDetail,
+  recordSmallestDownloadReads,
   resolveSmallestDownloads,
   smallestDownloadCacheRevision,
   subscribeSmallestDownloadCache,
@@ -68,9 +69,9 @@ const EMPTY_SMALLEST = new Map<string, number | undefined>();
  * A list entry states only a parameter count, which can describe a draft model
  * the repository also holds, so the list judges fit by the smallest real file:
  * files too small for the stated parameters, and auxiliary weights, do not
- * count. Sizes are derived synchronously from the list page's siblings, with
- * exact sizes seeded by a detail load taking precedence. The catalog makes no
- * per-row network requests.
+ * count. Exact sizes come from list siblings that carry blob metadata or from
+ * a detail load seeded into the cache; a names-only listing stays unjudged
+ * until then. The catalog makes no per-row network requests.
  */
 export function useHfSmallestDownloads(
   models: readonly HfListedModel[],
@@ -86,6 +87,11 @@ export function useHfSmallestDownloads(
     () => (enabled ? resolveSmallestDownloads(models, cacheRevision) : EMPTY_SMALLEST),
     [cacheRevision, enabled, models]
   );
+  useEffect(() => {
+    if (enabled) {
+      recordSmallestDownloadReads(models);
+    }
+  }, [cacheRevision, enabled, models]);
 
   return smallest;
 }

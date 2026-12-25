@@ -51,24 +51,27 @@ type CacheLookup =
   | { readonly hit: true; readonly value: number | undefined }
   | { readonly hit: false };
 
-function readCache(key: string): CacheLookup {
+function peekCache(key: string): CacheLookup {
   const entry = cache.get(key);
-  if (entry === undefined) {
+  if (entry === undefined || Date.now() - entry.storedAt >= SMALLEST_CACHE_TTL_MS) {
     return { hit: false };
   }
-  if (Date.now() - entry.storedAt >= SMALLEST_CACHE_TTL_MS) {
-    cache.delete(key);
-    return { hit: false };
-  }
-  // A hit refreshes recency, so eviction drops the least recently used answer.
-  cache.delete(key);
-  cache.set(key, entry);
   return { hit: true, value: entry.value };
 }
 
+function purgeExpired(now: number): void {
+  for (const [key, entry] of cache) {
+    if (now - entry.storedAt >= SMALLEST_CACHE_TTL_MS) {
+      cache.delete(key);
+    }
+  }
+}
+
 function writeCache(key: string, value: number | undefined): void {
+  const now = Date.now();
+  purgeExpired(now);
   cache.delete(key);
-  cache.set(key, { value, storedAt: Date.now() });
+  cache.set(key, { value, storedAt: now });
   while (cache.size > SMALLEST_CACHE_MAX_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) {
@@ -115,7 +118,9 @@ export function seedSmallestDownloadCache(
 /**
  * Resolves the smallest download size for every visible catalog row without
  * any per-row network request: an exact size seeded by a detail load wins,
- * otherwise the size derived from the list page's siblings is used.
+ * otherwise the exact size computed from the list page's siblings, if any, is
+ * used. Lookups are pure so memoization during render cannot change eviction
+ * order.
  */
 export function resolveSmallestDownloads(
   models: readonly HfListedModel[],
@@ -126,10 +131,31 @@ export function resolveSmallestDownloads(
   const sizes = new Map<string, number | undefined>();
   for (const model of models) {
     const key = smallestDownloadKey(model.id, model.parameters);
-    const cached = readCache(key);
+    const cached = peekCache(key);
     sizes.set(key, cached.hit ? cached.value : model.smallestDownloadBytes);
   }
   return sizes;
+}
+
+/**
+ * Records that the given rows were displayed, refreshing the recency of cache
+ * hits and dropping expired answers. Called after commit, never during render.
+ */
+export function recordSmallestDownloadReads(models: readonly HfListedModel[]): void {
+  const now = Date.now();
+  for (const model of models) {
+    const key = smallestDownloadKey(model.id, model.parameters);
+    const entry = cache.get(key);
+    if (entry !== undefined) {
+      if (now - entry.storedAt >= SMALLEST_CACHE_TTL_MS) {
+        cache.delete(key);
+      } else {
+        // A displayed hit refreshes recency, so eviction drops the least recently used answer.
+        cache.delete(key);
+        cache.set(key, entry);
+      }
+    }
+  }
 }
 
 /**

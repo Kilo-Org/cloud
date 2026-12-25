@@ -113,8 +113,7 @@ describe('the Hugging Face model list', () => {
           gguf: { total: 500_000_000 },
           siblings: [
             { rfilename: '.gitkeep', size: 0 },
-            { rfilename: 'Names-Q4_K_M.gguf' },
-            { rfilename: 'Names-Q8_0.gguf' },
+            { rfilename: 'Names-27B-IQ2_M.gguf' },
             { rfilename: 'Names-FastMTP.gguf' },
             { rfilename: 'mmproj-Names-F16.gguf' },
           ],
@@ -123,13 +122,21 @@ describe('the Hugging Face model list', () => {
           id: 'acme/Incomplete-Blobs-GGUF',
           siblings: [{ rfilename: 'Model-Q4_K_M.gguf' }],
         },
+        {
+          id: 'acme/Unnamed-GGUF',
+          siblings: [
+            { rfilename: 'ggml-model.gguf', size: 300_000_000, lfs: { sha256: sha('5') } },
+            { rfilename: 'mmproj-F16.gguf', size: 100_000_000, lfs: { sha256: sha('6') } },
+          ],
+        },
       ],
       null
     );
     expect(page.models.map(model => model.smallestDownloadBytes)).toEqual([
       420_000_000,
-      300_000_000,
       undefined,
+      undefined,
+      400_000_000,
     ]);
   });
 });

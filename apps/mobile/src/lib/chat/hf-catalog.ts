@@ -4,7 +4,6 @@ import { type CatalogModel, GGUF_CATALOG } from './gguf-catalog';
 import { bytesPerParameterOf } from './hf-quant-size';
 import {
   AUXILIARY_FILE,
-  estimatedSmallestDownloadBytes,
   HF_SHA256,
   isRunnableGguf,
   PROJECTOR_FILE,
@@ -38,8 +37,9 @@ export type HfListedModel = {
   readonly parameters: number | undefined;
   readonly vision: boolean;
   /**
-   * Exact when the list page's siblings carry blob metadata, otherwise
-   * estimated from the runnable file names and `gguf.total`.
+   * Exact when the list page's siblings carry complete blob metadata, otherwise
+   * unknown until a detail load seeds the exact size; file names alone cannot
+   * validate sizes or include the projector without guessing.
    */
   readonly smallestDownloadBytes: number | undefined;
 };
@@ -103,9 +103,7 @@ export function readModelPage(body: unknown, link: string | null): HfModelPage {
         parameters,
         vision: model.data.pipeline_tag === VISION_PIPELINE,
         smallestDownloadBytes:
-          tree === undefined
-            ? estimatedSmallestDownloadBytes(model.data.siblings, parameters)
-            : smallestDownloadBytes(tree, parameters),
+          tree === undefined ? undefined : smallestDownloadBytes(tree, parameters),
       });
     }
   }

@@ -5,6 +5,7 @@ import {
   clearSmallestDownloadCache,
   fetchHfModelDetail,
   invalidateSmallestDownload,
+  recordSmallestDownloadReads,
   resolveSmallestDownloads,
   seedSmallestDownloadCache,
   SMALLEST_CACHE_MAX_ENTRIES,
@@ -207,12 +208,27 @@ describe('resolving smallest-file metadata synchronously', () => {
       seedSmallestDownloadCache(`acme/lru-${index}`, TREE, undefined);
     }
 
-    // Reading the first entry refreshes its recency.
-    expect(resolved([first], first.id, undefined)).toBe(SIZE);
+    // Displaying the first entry records its recency after commit.
+    recordSmallestDownloadReads([first]);
     seedSmallestDownloadCache('acme/lru-new', TREE, undefined);
 
     expect(resolved([first], first.id, undefined)).toBe(SIZE);
     expect(resolved([second], second.id, undefined)).toBe(SIZE + 7);
+  });
+
+  it('does not mutate eviction order while resolving during render', () => {
+    const first = listed('acme/pure-0', undefined, SIZE + 7);
+    const second = listed('acme/pure-1', undefined, SIZE + 7);
+    for (let index = 0; index < SMALLEST_CACHE_MAX_ENTRIES; index += 1) {
+      seedSmallestDownloadCache(`acme/pure-${index}`, TREE, undefined);
+    }
+
+    // A pure lookup must not refresh recency or drop expired entries.
+    expect(resolved([first], first.id, undefined)).toBe(SIZE);
+    seedSmallestDownloadCache('acme/pure-new', TREE, undefined);
+
+    expect(resolved([first], first.id, undefined)).toBe(SIZE + 7);
+    expect(resolved([second], second.id, undefined)).toBe(SIZE);
   });
 
   it('invalidates one repository or the whole cache', () => {
@@ -271,6 +287,11 @@ describe('the size a list entry is rated by', () => {
         file('mmproj-Vis-Q4_K_M.gguf', 100, '3'),
       ])
     ).toBe(600);
+  });
+
+  it('sizes unnamed and unlisted quantization labels from their actual bytes', () => {
+    expect(smallestDownloadBytes([file('ggml-model.gguf', 250, '1')])).toBe(250);
+    expect(smallestDownloadBytes([file('Odd-Q9_0.gguf', 180, '1')])).toBe(180);
   });
 
   it('is unknown for a repository with only split files', () => {

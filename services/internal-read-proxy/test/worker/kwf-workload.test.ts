@@ -91,7 +91,7 @@ function failingVerifier(status: number) {
 async function setup(
   fetchUpstream: typeof fetch,
   verifier: AuthDeps['verifier'],
-  options?: { nowMs?: () => number }
+  options?: { nowMs?: () => number; envOverrides?: Partial<Env> }
 ) {
   currentJti = crypto.randomUUID();
   const bundle: BundleResult = {
@@ -111,6 +111,7 @@ async function setup(
   const testEnv: Env = {
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
+    ...options?.envOverrides,
     DB_REPLICA: {
       connectionString: 'postgres://synthetic:synthetic@127.0.0.1:5432/synthetic',
     } as Env['DB_REPLICA'],
@@ -373,6 +374,35 @@ describe('kwf-scanner STS workload authentication', () => {
     expect(res.status).toBe(503);
     expect(res.headers.get('retry-after')).toBe('15');
     expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it('records query.denied through AuditDO when the ledger refuses the audit', async () => {
+    const fetchUpstream = vi.fn<typeof fetch>();
+    const proxy = await setup(fetchUpstream, stsVerifier({ expOffsetSeconds: -10 }), {
+      envOverrides: {
+        TOKEN_LEDGER_DO: {
+          ...env.TOKEN_LEDGER_DO,
+          idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
+          get: (id: DurableObjectId) => {
+            const real = env.TOKEN_LEDGER_DO.get(id);
+            return new Proxy(real, {
+              get(target, prop, receiver) {
+                if (prop === 'recordQueryAudit') {
+                  return async () => ({ ok: false as const, reason: 'do_rpc_auth_refused' });
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            });
+          },
+        } as typeof env.TOKEN_LEDGER_DO,
+      },
+    });
+    const res = await proxy.post(PATHS.axiomApl, AXIOM_BODY);
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ status: 'unauthorized' });
+    expect(fetchUpstream).not.toHaveBeenCalled();
+    const events = await queryAudit('axiom', proxy.jti);
+    expect(events.map(e => e.type)).toEqual(['ai.kilo.internal_read_proxy.query.denied']);
   });
 
   it('rejects an expired STS workload token and audits query.denied', async () => {

@@ -14,9 +14,16 @@ const organizationModels = withRestTiming<OrganizationModelsContext>(
     handleOrganizationModelsRequest(request as NextRequest, ctx as OrganizationModelsContext)
 );
 
-export const POST = withRestTiming('/api/v1/[...path]', (request: Request) =>
+const llmProxyPost = withRestTiming('/api/v1/[...path]', (request: Request) =>
   handleLlmProxyRequest(request as NextRequest)
 );
+
+export async function POST(request: Request) {
+  if (ORGANIZATION_MODELS_PATH.test(new URL(request.url).pathname)) {
+    return new Response(null, { status: 405 });
+  }
+  return llmProxyPost(request);
+}
 
 export async function GET(request: NextRequest) {
   const match = ORGANIZATION_MODELS_PATH.exec(new URL(request.url).pathname);

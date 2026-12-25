@@ -161,6 +161,20 @@ describe('ai-gateway route facades', () => {
       expect(mockOrganizationModels).not.toHaveBeenCalled();
     });
 
+    test('POST /api/v1/organizations/:id/models returns bare 405 without proxying', async () => {
+      const response = await llmProxy.POST(
+        new NextRequest(
+          'https://ai-gateway.kilo.ai/api/v1/organizations/0f5b1d1c-7e0e-4c3d-9f6a-2b1f4a8c9d0e/models',
+          { method: 'POST' }
+        )
+      );
+
+      expect(response.status).toBe(405);
+      expect(await response.text()).toBe('');
+      expect(response.headers.get('allow')).toBeNull();
+      expect(mockOrganizationModels).not.toHaveBeenCalled();
+    });
+
     test('malformed percent-encoding returns 400 without calling the handler', async () => {
       const response = await llmProxy.GET(gatewayRequest('/api/v1/organizations/%E0%A4%A/models'));
 

@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { ProtectedVarConflictError, type ReconcilePlan } from '../diff';
 import { githubVariableQuotaViolation, validateGithubVariable } from '../provider-limits';
-import { fetchWithRetry, readJsonBody, RemoteApiError, type HttpRetryOptions } from './http';
+import {
+  fetchWithRetry,
+  readJsonBody,
+  remoteApiErrorFromResponse,
+  type HttpRetryOptions,
+} from './http';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_API_VERSION = '2022-11-28';
@@ -93,10 +98,10 @@ export async function readGithubVariables(
     }
     const response = await fetchWithRetry(nextUrl, { method: 'GET', headers }, deps.retry);
     if (!response.ok) {
-      throw new RemoteApiError(
+      throw remoteApiErrorFromResponse(
         `GitHub list variables failed (${String(response.status)}) for ${scope.repository}`,
-        response.status,
-        response.status === 429 || response.status >= 500
+        response,
+        'GET'
       );
     }
     const body = await readJsonBody(response);
@@ -175,10 +180,10 @@ export async function applyGithubPlan(
       deps.retry
     );
     if (response.status !== 204 && response.status !== 200) {
-      throw new RemoteApiError(
+      throw remoteApiErrorFromResponse(
         `GitHub update variable '${op.key}' failed (${String(response.status)})`,
-        response.status,
-        response.status === 429 || response.status >= 500
+        response,
+        'PATCH'
       );
     }
   }
@@ -194,10 +199,10 @@ export async function applyGithubPlan(
       deps.retry
     );
     if (response.status !== 204 && response.status !== 404) {
-      throw new RemoteApiError(
+      throw remoteApiErrorFromResponse(
         `GitHub delete variable '${op.key}' failed (${String(response.status)})`,
-        response.status,
-        response.status === 429 || response.status >= 500
+        response,
+        'DELETE'
       );
     }
   }
@@ -214,10 +219,10 @@ export async function applyGithubPlan(
       deps.retry
     );
     if (response.status !== 201) {
-      throw new RemoteApiError(
+      throw remoteApiErrorFromResponse(
         `GitHub create variable '${op.key}' failed (${String(response.status)})`,
-        response.status,
-        response.status === 429 || response.status >= 500
+        response,
+        'POST'
       );
     }
   }

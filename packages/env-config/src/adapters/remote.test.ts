@@ -253,6 +253,28 @@ describe('GitHub adapter & HTTP retry policy', () => {
       'POST /repos/Kilo-Org/cloud/actions/variables',
     ]);
   });
+
+  it('reports a failed POST create as not retryable without retrying ambiguous 500', async () => {
+    const scope = { kind: 'github-repo' as const, repository: 'Kilo-Org/cloud' };
+    const plan = computeReconcilePlan({
+      targetId: 'github:repo',
+      desired: new Map([['NEW_VAR', 'fresh']]),
+      current: new Map(),
+    });
+    let postCalls = 0;
+    const error = await applyGithubPlan(scope, plan, {
+      token: '',
+      retry: {
+        fetch: async () => {
+          postCalls++;
+          return new Response('server error', { status: 500 });
+        },
+      },
+    }).catch((err: unknown) => err);
+    expect(postCalls).toBe(1);
+    expect(error).toBeInstanceOf(RemoteApiError);
+    expect(error).toMatchObject({ status: 500, retryable: false });
+  });
 });
 
 describe('Vercel adapter', () => {

@@ -1,4 +1,5 @@
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { getSessionSharingDisabledReason } from '../session-sharing';
@@ -16,7 +17,7 @@ export function useSessionSharing({
 }) {
   const trpc = useTRPC();
   const workspaceSession =
-    enabled && kiloSessionId && cloudAgentSessionId?.startsWith('workspace_')
+    enabled && kiloSessionId && cloudAgentSessionId && isControlPlaneSessionId(cloudAgentSessionId)
       ? { kiloSessionId, cloudAgentSessionId }
       : undefined;
   const session = useQuery({

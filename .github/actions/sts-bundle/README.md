@@ -14,9 +14,10 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/kilo-app-release.yml` | `annotate-release` | `ci-kilo-app-release` | `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `.github/workflows/extension-store-release.yml` | `annotate-release` | `ci-cloud-extension-release` | `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml` | `sync` | `ci-community-dashboard-cron` | `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY`, `COMMUNITY_CONTRIBUTIONS_CRON_SECRET` |
+| `Kilo-Org/bouncer/.github/workflows/infra-apply.yml` | `apply` | `ci-infra-bouncer-apply` | `BOUNCER_INFRA_SUPABASE_TOKEN` (root `infra/supabase` only) |
 | `Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml` | `notify` | `ci-infra-byok-apply` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 
-Two callers are outside this repository, in Kilo-Org/community-contributions-dashboard and Kilo-Org/byok_lambda:
+These callers are outside this repository:
 
 - `cron-sync.yml` pins this action from `Kilo-Org/cloud` at a `main` SHA and requests
   `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY` and
@@ -27,6 +28,11 @@ Two callers are outside this repository, in Kilo-Org/community-contributions-das
   and Supabase key live only in `/ci/ci-community-dashboard-cron` and never fall back to `/shared`.
   The cron secret reads from `/shared`: the dashboard's Vercel project
   (`community-contributions-dashboard`) reads the same value, so there is no `/ci` copy.
+- `Kilo-Org/bouncer/.github/workflows/infra-apply.yml` pins this action from `Kilo-Org/cloud` at a
+  `main` SHA and requests `BOUNCER_INFRA_SUPABASE_TOKEN` when a person runs the root
+  `infra/supabase`. Its policy `ci-infra-bouncer-apply` pins `refs/heads/main`, the GitHub
+  environment `production` and the `workflow_dispatch` event; the value lives only in
+  `/ci/ci-infra-bouncer-apply`.
 - `Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml` pins this action from `Kilo-Org/cloud` at a
   `main` SHA in its `notify` job and requests `KWF_SLACK_ALERT_WEBHOOK_URL`. Its policy
   `ci-infra-byok-apply` pins `refs/heads/main`, the GitHub environment `production` and the

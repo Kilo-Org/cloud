@@ -1723,7 +1723,9 @@
         "workflow_dispatch"
       ]
     },
-    "secrets": [],
+    "localOnlySecrets": [
+      "BOUNCER_INFRA_SUPABASE_TOKEN"
+    ],
     "dynamic": [
       {
         "grant": "cloudflare-deploy",

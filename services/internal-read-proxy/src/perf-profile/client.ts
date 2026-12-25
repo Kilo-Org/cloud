@@ -16,8 +16,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { CF_ACCOUNT_ID } from '../billing/cloudflare';
-import type { Env } from '../env';
+import { CF_ACCOUNT_ID, type Env } from '../env';
 import {
   compactRouteOutput,
   encodeRouteOutput,

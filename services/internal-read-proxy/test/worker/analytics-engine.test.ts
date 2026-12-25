@@ -10,7 +10,7 @@ import {
 import type * as StsContractsModule from '@kilocode/sts-contracts';
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { readConfig, type Env } from '../../src/env';
+import { CF_ACCOUNT_ID, readConfig, type Env } from '../../src/env';
 import { BoundedUtf8Writer } from '../../src/analytics-engine/query';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
@@ -31,8 +31,7 @@ vi.mock('@kilocode/sts-contracts', async () => {
 
 const SECRET = 'IRP_CF_AE_READ_TOKEN';
 const UPSTREAM_TOKEN = 'fixture-ae-token';
-const AE_SQL_URL =
-  'https://api.cloudflare.com/client/v4/accounts/e115e769bcdd4c3d66af59d3332cb394/analytics_engine/sql';
+const AE_SQL_URL = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/analytics_engine/sql`;
 const VALID_SQL = 'SELECT blob1 FROM o11y_api_metrics';
 const MAX_BYTES = 2 * 1024 * 1024;
 const config = readConfig(env);

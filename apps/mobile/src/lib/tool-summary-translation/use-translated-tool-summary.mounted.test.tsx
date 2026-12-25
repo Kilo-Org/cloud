@@ -29,7 +29,7 @@ vi.mock('./tool-summary-translation-client', () => ({
 // import, so the suite mocks it the same way it mocks the client.
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   readToolSummaryTranslations: readMock,
-  writeToolSummaryTranslation: writeMock,
+  writeToolSummaryTranslations: writeMock,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'de' } }) }));
 
@@ -247,10 +247,10 @@ describe('useTranslatedToolSummary', () => {
     expect(latest(1)).toBe('Bonjour');
     // Each id owns its own persisted entry, so the rows never share a key.
     await vi.waitFor(() => {
-      expect(writeMock).toHaveBeenCalledTimes(2);
+      expect(writeMock).toHaveBeenCalledTimes(1);
     });
     const writtenIds = writeMock.mock.calls
-      .map(call => (call[0] as { itemId: string }).itemId)
+      .flatMap(call => (call[0] as { itemId: string }[]).map(entry => entry.itemId))
       .toSorted();
     expect(writtenIds).toEqual(['part-a', 'part-b']);
     unmount();

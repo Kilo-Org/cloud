@@ -4012,6 +4012,13 @@
       "when": 1798220000000,
       "tag": "0572_cloud_usage_segment_interval_received_index",
       "breakpoints": true
+    },
+    {
+      "idx": 573,
+      "version": "7",
+      "when": 1798230000000,
+      "tag": "0573_security_findings_owner_status_repo_indexes",
+      "breakpoints": true
     }
   ]
 }

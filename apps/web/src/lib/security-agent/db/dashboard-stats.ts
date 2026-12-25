@@ -223,7 +223,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
     // from the table.
     const repositorySecondaryScore = slaEnabled
       ? sql`COUNT(*) FILTER (WHERE status = 'open' AND sla_due_at IS NOT NULL AND sla_due_at <= now())`
-      : sql`COUNT(*) FILTER (WHERE status = 'open' AND analysis_status = 'completed' AND (analysis->'sandboxAnalysis'->>'isExploitable') = 'true')`;
+      : sql`COUNT(*) FILTER (WHERE status = 'open' AND analysis_status = 'completed' AND is_exploitable = 'true')`;
     const priorityDeadlineOrder = slaEnabled
       ? sql`CASE
           WHEN sla_due_at IS NOT NULL AND sla_due_at <= now() THEN 0
@@ -246,7 +246,12 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
             ${security_findings.package_name} AS package_name,
             ${security_findings.status} AS status,
             ${security_findings.analysis_status} AS analysis_status,
-            ${security_findings.analysis} AS analysis,
+            (${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') AS is_exploitable,
+            (${security_findings.analysis}->'triage'->>'suggestedAction') AS triage_suggested_action,
+            COALESCE(
+              ${security_findings.analysis}->'sandboxAnalysis'->>'suggestedAction',
+              ${security_findings.analysis}->'triage'->>'suggestedAction'
+            ) AS suggested_action,
             ${security_findings.sla_due_at} AS sla_due_at,
             ${security_findings.first_detected_at} AS first_detected_at
           FROM ${security_findings}
@@ -260,14 +265,14 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
             COUNT(*) FILTER (WHERE sla_due_at IS NOT NULL AND sla_due_at > now()) AS within_sla,
             COUNT(*) FILTER (WHERE sla_due_at IS NOT NULL AND sla_due_at <= now()) AS overdue,
             COUNT(*) FILTER (WHERE sla_due_at > now() AND sla_due_at <= now() + interval '7 days') AS due_soon,
-            COUNT(*) FILTER (WHERE sla_due_at > now() AND sla_due_at <= now() + interval '7 days' AND analysis_status = 'completed' AND (analysis->'sandboxAnalysis'->>'isExploitable') = 'true') AS due_soon_exploitable,
+            COUNT(*) FILTER (WHERE sla_due_at > now() AND sla_due_at <= now() + interval '7 days' AND analysis_status = 'completed' AND is_exploitable = 'true') AS due_soon_exploitable,
             COUNT(*) FILTER (WHERE sla_due_at IS NULL) AS untracked,
             COUNT(*) FILTER (WHERE analysis_status = 'completed') AS analyzed,
-            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND (analysis->'sandboxAnalysis'->>'isExploitable') = 'true') AS exploitable,
-            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND (analysis->'sandboxAnalysis'->>'isExploitable') = 'false') AS not_exploitable,
-            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND ((analysis->'sandboxAnalysis'->>'isExploitable') IS NULL OR (analysis->'sandboxAnalysis'->>'isExploitable') = 'unknown') AND (analysis->'triage'->>'suggestedAction') = 'analyze_codebase') AS triage_complete,
-            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND (analysis->'triage'->>'suggestedAction') = 'dismiss' AND ((analysis->'sandboxAnalysis'->>'isExploitable') IS NULL OR (analysis->'sandboxAnalysis'->>'isExploitable') = 'unknown')) AS safe_to_dismiss,
-            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND COALESCE(analysis->'sandboxAnalysis'->>'suggestedAction', analysis->'triage'->>'suggestedAction') = 'manual_review' AND ((analysis->'sandboxAnalysis'->>'isExploitable') IS NULL OR (analysis->'sandboxAnalysis'->>'isExploitable') = 'unknown')) AS needs_review,
+            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND is_exploitable = 'true') AS exploitable,
+            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND is_exploitable = 'false') AS not_exploitable,
+            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND (is_exploitable IS NULL OR is_exploitable = 'unknown') AND triage_suggested_action = 'analyze_codebase') AS triage_complete,
+            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND triage_suggested_action = 'dismiss' AND (is_exploitable IS NULL OR is_exploitable = 'unknown')) AS safe_to_dismiss,
+            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND suggested_action = 'manual_review' AND (is_exploitable IS NULL OR is_exploitable = 'unknown')) AS needs_review,
             COUNT(*) FILTER (WHERE analysis_status IN ('pending', 'running')) AS analyzing,
             COUNT(*) FILTER (WHERE analysis_status IS NULL) AS not_analyzed,
             COUNT(*) FILTER (WHERE analysis_status = 'failed') AS failed
@@ -313,11 +318,8 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
             title,
             repo_full_name,
             analysis_status,
-            analysis->'sandboxAnalysis'->>'isExploitable' AS is_exploitable,
-            COALESCE(
-              analysis->'sandboxAnalysis'->>'suggestedAction',
-              analysis->'triage'->>'suggestedAction'
-            ) AS suggested_action,
+            is_exploitable,
+            suggested_action,
             sla_due_at,
             CASE
               WHEN sla_due_at IS NOT NULL AND sla_due_at <= now()
@@ -331,8 +333,8 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
             CASE
               WHEN analysis_status IS NULL OR analysis_status = 'failed' THEN 0
               WHEN analysis_status IN ('pending', 'running') THEN 1
-              WHEN (analysis->'sandboxAnalysis'->>'isExploitable') = 'true' THEN 2
-              WHEN COALESCE(analysis->'sandboxAnalysis'->>'suggestedAction', analysis->'triage'->>'suggestedAction') IN ('analyze_codebase', 'manual_review') THEN 3
+              WHEN is_exploitable = 'true' THEN 2
+              WHEN suggested_action IN ('analyze_codebase', 'manual_review') THEN 3
               ELSE 4
             END,
             ${priorityDeadlineDateOrder},
@@ -349,14 +351,14 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
             COUNT(*) FILTER (WHERE severity = 'medium' AND status = 'open') AS medium,
             COUNT(*) FILTER (WHERE severity = 'low' AND status = 'open') AS low,
             COUNT(*) FILTER (WHERE status = 'open' AND sla_due_at IS NOT NULL AND sla_due_at <= now()) AS overdue,
-            COUNT(*) FILTER (WHERE status = 'open' AND analysis_status = 'completed' AND (analysis->'sandboxAnalysis'->>'isExploitable') = 'true') AS exploitable,
+            COUNT(*) FILTER (WHERE status = 'open' AND analysis_status = 'completed' AND is_exploitable = 'true') AS exploitable,
             COUNT(*) FILTER (
               WHERE status = 'open'
                 AND (
                   analysis_status IS NULL
                   OR analysis_status = 'failed'
-                  OR (analysis_status = 'completed' AND (analysis->'sandboxAnalysis'->>'isExploitable') = 'true')
-                  OR (analysis_status = 'completed' AND COALESCE(analysis->'sandboxAnalysis'->>'suggestedAction', analysis->'triage'->>'suggestedAction') IN ('analyze_codebase', 'manual_review'))
+                  OR (analysis_status = 'completed' AND is_exploitable = 'true')
+                  OR (analysis_status = 'completed' AND suggested_action IN ('analyze_codebase', 'manual_review'))
                 )
             ) AS needs_action,
             ${repositorySecondaryScore} AS secondary,

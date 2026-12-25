@@ -250,21 +250,6 @@ function blockedEnvironment(
         environmentId,
         buildId,
       };
-    case 'scope_mismatch':
-      if (resolution.admission.status === 'admitted' || resolution.admission.status === 'active') {
-        return {
-          reason: 'environment_building',
-          detail: 'Environment is building. Retry when it finishes.',
-          environmentId,
-          buildId,
-        };
-      }
-      return {
-        reason: 'environment_snapshot_unavailable',
-        detail: ENVIRONMENT_SNAPSHOT_MESSAGES.newSession,
-        environmentId,
-        buildId,
-      };
     case 'newer_than_session':
       return {
         reason: 'environment_snapshot_unavailable',
@@ -272,6 +257,7 @@ function blockedEnvironment(
         environmentId,
         buildId,
       };
+    case 'scope_mismatch':
     case 'expired':
     case 'incompatible':
     case 'missing':
@@ -325,6 +311,20 @@ function blockedEnvironment(
             buildId,
           };
         case 'build_in_progress':
+          if (resolution.reason === 'scope_mismatch') {
+            return {
+              reason: 'environment_snapshot_unavailable',
+              detail: ENVIRONMENT_SNAPSHOT_MESSAGES.newSession,
+              environmentId,
+              buildId,
+            };
+          }
+          return {
+            reason: 'environment_building',
+            detail: 'Environment is building. Retry when it finishes.',
+            environmentId,
+            buildId,
+          };
         case 'cleanup_pending':
           return {
             reason: 'environment_building',
@@ -363,6 +363,14 @@ function blockedEnvironment(
       }
       break;
     case 'not_needed':
+      if (resolution.reason === 'scope_mismatch') {
+        return {
+          reason: 'environment_snapshot_unavailable',
+          detail: ENVIRONMENT_SNAPSHOT_MESSAGES.newSession,
+          environmentId,
+          buildId,
+        };
+      }
       if (resolution.reason === 'expired') {
         return {
           reason: 'environment_snapshot_expired',

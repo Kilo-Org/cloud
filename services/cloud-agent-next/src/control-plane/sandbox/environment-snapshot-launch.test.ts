@@ -478,6 +478,27 @@ describe('environmentSnapshotDecision', () => {
       'environment_build_backoff',
       'Environment build paused after failures. Try again later.',
     ],
+    [
+      'scope_mismatch',
+      'failed',
+      'failed',
+      'environment_build_failed',
+      'Environment build failed. Check the build logs and rebuild.',
+    ],
+    [
+      'scope_mismatch',
+      'preparing',
+      null,
+      'environment_building',
+      'Environment is building. Retry when it finishes.',
+    ],
+    [
+      'scope_mismatch',
+      'canceled',
+      'canceled',
+      'environment_build_backoff',
+      'Environment build paused after failures. Try again later.',
+    ],
   ] as const)(
     'reports backoff build status for a %s snapshot when latest build is %s',
     (reason, state, outcome, blockReason, detail) => {
@@ -556,7 +577,11 @@ describe('environmentSnapshotDecision', () => {
   ] as const)(
     'explains a build skipped for %s across replaceable snapshot reasons',
     (skipReason, blockReason, detail) => {
-      for (const reason of ['missing', 'expired', 'incompatible'] as const) {
+      const reasons =
+        skipReason === 'build_in_progress'
+          ? (['missing', 'expired', 'incompatible'] as const)
+          : (['missing', 'expired', 'incompatible', 'scope_mismatch'] as const);
+      for (const reason of reasons) {
         expect(
           environmentSnapshotDecision(
             { ...CANDIDATE, buildCommands: 1 },

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one file for the review-list and review-detail query builders */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   type InfiniteData,
@@ -364,18 +365,85 @@ export function useReviewList(scope: string) {
   return list;
 }
 
-export function useReviewDetail(reviewId: string) {
-  const trpc = useTRPC();
-  return useQuery({
+/**
+ * Build the review-detail query options. Kept as a pure builder so the polling
+ * bound is testable without mounting the hook.
+ *
+ * `refetchInterval` stops once `REVIEW_POLL_MAX_CONSECUTIVE_FAILURES` failed
+ * polls have settled, mirroring `buildReviewFirstPageQueryOptions`. React Query
+ * retains the last successful review in `query.state.data` across a failed
+ * refetch, so inspecting only the data would keep a running review polling
+ * forever during a backend outage.
+ *
+ * @param detail.failedPolls Consecutive failed polls so far, counted by
+ *   `useReviewDetail`; the interval stops at
+ *   `REVIEW_POLL_MAX_CONSECUTIVE_FAILURES`.
+ */
+export function buildReviewDetailQueryOptions(
+  trpc: ReturnType<typeof useTRPC>,
+  reviewId: string,
+  detail: { failedPolls?: number } = {}
+) {
+  const { failedPolls = 0 } = detail;
+  return {
     ...trpc.codeReviews.get.queryOptions({ reviewId }),
-    refetchInterval: query => {
+    refetchInterval: (query: {
+      state: { data?: { success?: boolean; review?: { status: string } | null } };
+    }) => {
+      if (failedPolls >= REVIEW_POLL_MAX_CONSECUTIVE_FAILURES) {
+        return false;
+      }
       const data = query.state.data;
-      if (!data?.success) {
+      if (!data?.success || !data.review) {
         return false;
       }
       return isInFlightReviewStatus(data.review.status) ? REVIEW_POLL_INTERVAL_MS : false;
     },
-  });
+  };
+}
+
+type ReviewDetailFailureState = {
+  reviewId: string;
+  failedPolls: number;
+  dataUpdatedAt: number;
+  errorUpdatedAt: number;
+};
+
+export function useReviewDetail(reviewId: string) {
+  const trpc = useTRPC();
+  const [failureState, setFailureState] = useState<ReviewDetailFailureState>(() => ({
+    reviewId,
+    failedPolls: 0,
+    dataUpdatedAt: 0,
+    errorUpdatedAt: 0,
+  }));
+  // A different review starts with a fresh budget immediately, before the
+  // resetting effect runs.
+  const failedPolls = failureState.reviewId === reviewId ? failureState.failedPolls : 0;
+  const query = useQuery(buildReviewDetailQueryOptions(trpc, reviewId, { failedPolls }));
+  const dataUpdatedAt = query.dataUpdatedAt;
+  const errorUpdatedAt = query.errorUpdatedAt;
+
+  useEffect(() => {
+    setFailureState(previous => {
+      if (previous.reviewId !== reviewId) {
+        return { reviewId, failedPolls: 0, dataUpdatedAt, errorUpdatedAt };
+      }
+      // Deduplicate repeated effect invocations for the same settled poll (for
+      // example React StrictMode re-running an effect) so one failure advances
+      // the streak once.
+      if (previous.dataUpdatedAt === dataUpdatedAt && previous.errorUpdatedAt === errorUpdatedAt) {
+        return previous;
+      }
+      const nextFailedPolls = nextReviewPollFailureStreak(previous.failedPolls, {
+        dataUpdatedAt,
+        errorUpdatedAt,
+      });
+      return { reviewId, failedPolls: nextFailedPolls, dataUpdatedAt, errorUpdatedAt };
+    });
+  }, [reviewId, dataUpdatedAt, errorUpdatedAt]);
+
+  return query;
 }
 
 function useInvalidateReviews(scope: string) {

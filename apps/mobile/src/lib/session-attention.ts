@@ -181,9 +181,11 @@ const store: AttentionStore = (globalScope[STORE_KEY] ??= {
 // ── Encrypted KV (lazy) ─────────────────────────────────────────────────────
 
 /** The encrypted-KV calls this module uses, kept structural so the lazy
- * import never pulls the native SQLCipher chain into this module's types. */
+ * import never pulls the native SQLCipher chain into this module's types.
+ * `listEntryValues` is optional so the module type stays assignable while the
+ * call site still fails through the surrounding try/catch when it is absent. */
 type AttentionKv = {
-  listEntryValues: (
+  listEntryValues?: (
     scope: string
   ) => Promise<readonly { readonly k: string; readonly v: string }[]>;
   setItems: (
@@ -514,11 +516,19 @@ type PersistedRead =
   | { readonly kind: 'read'; readonly rows: readonly { readonly k: string; readonly v: string }[] }
   | { readonly kind: 'error' };
 
+function requireListEntryValues(kv: AttentionKv) {
+  if (!kv.listEntryValues) {
+    throw new TypeError('encrypted-kv: listEntryValues is unavailable');
+  }
+  return kv.listEntryValues;
+}
+
 async function readPersistedEntries(kv: AttentionKv): Promise<PersistedRead> {
   try {
+    const listEntryValues = requireListEntryValues(kv);
     return {
       kind: 'read',
-      rows: await kv.listEntryValues(SESSION_ATTENTION_KEY),
+      rows: await listEntryValues(SESSION_ATTENTION_KEY),
     };
   } catch {
     return { kind: 'error' };
@@ -901,7 +911,8 @@ export async function clearSessionAttentionForSignOut(): Promise<void> {
       // back to the keys this run already knows if enumeration fails. Any
       // failure here is still swallowed because sign-out must not abort.
       try {
-        const rows = await kv.listEntryValues(SESSION_ATTENTION_KEY);
+        const listEntryValues = requireListEntryValues(kv);
+        const rows = await listEntryValues(SESSION_ATTENTION_KEY);
         for (const row of rows) {
           knownKeys.add(row.k);
         }

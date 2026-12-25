@@ -6,6 +6,7 @@ import { reportAppError } from '@/lib/telemetry/app-error-reporting';
 import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
 
 import {
+  buildReviewDetailQueryOptions,
   buildReviewFirstPageQueryOptions,
   buildReviewListQueryKey,
   buildReviewListQueryOptions,
@@ -21,7 +22,6 @@ import {
   useCancelReview,
   useCreateManualReview,
   useRetriggerReview,
-  useReviewDetail,
 } from './use-code-reviews';
 import { reconcileReviewListFirstPage } from './use-review-list-first-page-refresh';
 
@@ -32,11 +32,6 @@ type MutationOptions = {
 };
 
 type QueryRefetchInterval = (query: { state: { data?: unknown } }) => number | false;
-
-type QueryOptions = {
-  queryKey: readonly unknown[];
-  refetchInterval?: QueryRefetchInterval;
-};
 
 const cancelMutateMock = vi.fn();
 const retriggerMutateMock = vi.fn();
@@ -56,7 +51,6 @@ const onlineManagerMock = vi.hoisted(() => ({ isOnline: vi.fn(() => true) }));
 const toastErrorMock = vi.fn();
 
 let lastCapturedOptions: MutationOptions | null = null;
-let lastCapturedQueryOptions: QueryOptions | null = null;
 
 vi.mock('@tanstack/react-query', () => ({
   onlineManager: onlineManagerMock,
@@ -64,10 +58,7 @@ vi.mock('@tanstack/react-query', () => ({
     lastCapturedOptions = opts;
     return { mutate: vi.fn() };
   },
-  useQuery: (opts: QueryOptions) => {
-    lastCapturedQueryOptions = opts;
-    return { data: undefined };
-  },
+  useQuery: () => ({ data: undefined }),
   useInfiniteQuery: () => ({ data: undefined }),
   useQueryClient: () => ({
     cancelQueries: cancelQueriesMock,
@@ -170,26 +161,15 @@ function getOptions(
   return lastCapturedOptions;
 }
 
-function takeCapturedQueryOptions(): QueryOptions | null {
-  const captured = lastCapturedQueryOptions;
-  lastCapturedQueryOptions = null;
-  return captured;
-}
-
-function getDetailRefetchInterval(): QueryRefetchInterval {
-  // eslint-disable-next-line react-hooks/rules-of-hooks
-  useReviewDetail('review-1');
-  const captured = takeCapturedQueryOptions();
-  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- set by the mocked useQuery
-  if (!captured?.refetchInterval) {
-    throw new Error('review detail query options were not captured');
-  }
-  return captured.refetchInterval;
+function getDetailRefetchInterval(failedPolls?: number): QueryRefetchInterval {
+  const options = buildReviewDetailQueryOptions(createReviewTrpcStub(), 'review-1', {
+    failedPolls,
+  });
+  return options.refetchInterval as unknown as QueryRefetchInterval;
 }
 
 beforeEach(() => {
   lastCapturedOptions = null;
-  lastCapturedQueryOptions = null;
   cancelMutateMock.mockReset();
   retriggerMutateMock.mockReset();
   personalCreateMutateMock.mockReset();
@@ -515,6 +495,12 @@ type ReviewListOptions = ReturnType<typeof buildReviewListQueryOptions>;
 function createReviewTrpcStub() {
   const stub = {
     codeReviews: {
+      get: {
+        queryKey: (input: { reviewId: string }) => ['codeReviews', 'get', input],
+        queryOptions: (input: { reviewId: string }) => ({
+          queryKey: ['codeReviews', 'get', input],
+        }),
+      },
       listForUser: { queryKey: () => ['codeReviews', 'listForUser'] },
       listForOrganization: {
         queryKey: (input: { organizationId: string }) => [
@@ -854,6 +840,18 @@ describe('useReviewDetail polling', () => {
     expect(detailInterval(completed)).toBe(false);
     expect(detailInterval({ state: { data: { success: false, error: 'boom' } } })).toBe(false);
     expect(detailInterval({ state: {} })).toBe(false);
+  });
+
+  it('stops polling once the consecutive-failure bound is reached', () => {
+    const running = { state: { data: { success: true, review: { status: 'running' } } } };
+    const belowBound = getDetailRefetchInterval(REVIEW_POLL_MAX_CONSECUTIVE_FAILURES - 1);
+    const atBound = getDetailRefetchInterval(REVIEW_POLL_MAX_CONSECUTIVE_FAILURES);
+
+    expect(belowBound(running)).toBe(5000);
+    // React Query retains the last successful running review after a failed
+    // refetch, so the bound must override the retained running status.
+    expect(atBound(running)).toBe(false);
+    expect(atBound({ state: {} })).toBe(false);
   });
 });
 

@@ -1412,4 +1412,37 @@ describe('ProviderKeysScreen', () => {
     expect(state.client.setQueryData).not.toHaveBeenCalled();
     expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
   });
+
+  it('rolls a reused toggle track back to the row confirmed by a settled read', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const input = { id: 'key-1', is_enabled: false };
+    const firstContext = await setEnabled.onMutate?.(input);
+    expect(firstContext?.stale).toBe(false);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    const refreshed: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (server)',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    state.queryData = state.keys.map(row => (row.id === 'key-1' ? refreshed : { ...row }));
+    emitListQueryAction('success');
+
+    const secondContext = await setEnabled.onMutate?.(input);
+    expect(secondContext?.stale).toBe(false);
+    expect(state.queryData.find(row => row.id === 'key-1')).toEqual({
+      ...refreshed,
+      is_enabled: false,
+    });
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('toggle failed'), input, secondContext);
+    });
+
+    expect(state.queryData.find(row => row.id === 'key-1')).toEqual(refreshed);
+  });
 });

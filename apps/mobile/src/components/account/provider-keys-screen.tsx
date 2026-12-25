@@ -78,6 +78,7 @@ type OptimisticToggle = {
  */
 type ToggleTrack = {
   listHash: string;
+  rowId: string;
   baseline: ProviderKey | undefined;
   authEpoch: number;
   pending: Set<number>;
@@ -121,7 +122,9 @@ function toggleTracksFor(queryClient: QueryClient): Map<string, ToggleTrack> {
 /**
  * A settled server read replaces the cached rows, so any optimistic snapshot
  * captured before it no longer describes the cache even when structural
- * sharing keeps the same row object reference.
+ * sharing keeps the same row object reference. Refresh each track's baseline
+ * from that read so a later generation on the same pending track rolls back to
+ * the confirmed row instead of the pre-read snapshot.
  */
 function ensureTrackReadWatcher(queryClient: QueryClient): void {
   if (trackReadWatchersByClient.has(queryClient)) {
@@ -141,9 +144,16 @@ function ensureTrackReadWatcher(queryClient: QueryClient): void {
     }
     const eventQueryKey: readonly unknown[] = event.query.queryKey;
     const readHash = hashKey(eventQueryKey);
+    const readRows = queryClient.getQueryData<ProviderKey[]>(eventQueryKey);
     for (const track of tracks.values()) {
       if (track.listHash === readHash) {
         track.optimistic = undefined;
+        if (readRows) {
+          const freshRow = readRows.find(row => row.id === track.rowId);
+          if (freshRow) {
+            track.baseline = freshRow;
+          }
+        }
       }
     }
   });
@@ -386,6 +396,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       const existing = toggleTracks.get(trackKey);
       const track: ToggleTrack = existing ?? {
         listHash,
+        rowId: input.id,
         baseline: currentRows?.find(row => row.id === input.id),
         authEpoch,
         pending: new Set<number>(),

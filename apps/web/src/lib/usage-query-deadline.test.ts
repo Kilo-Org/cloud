@@ -323,4 +323,61 @@ describe('timedUsageQuery statement timeout classification without a deadline', 
       reason: 'timeout',
     });
   });
+
+  test('maps a non-timeout database error to an internal error and query_failed log', async () => {
+    const { db: fake } = fakeDb();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(
+      timedUsageQuery({ ...params, db: fake }, async () => {
+        throw Object.assign(new Error('duplicate key'), { code: '23505' });
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'usage_query_error',
+      reason: 'query_failed',
+    });
+  });
+
+  test('maps a non-timeout TRPCError to an internal error and query_failed log', async () => {
+    const { db: fake } = fakeDb();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(
+      timedUsageQuery({ ...params, db: fake }, async () => {
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Usage data temporarily unavailable',
+        });
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'usage_query_error',
+      reason: 'query_failed',
+    });
+  });
+
+  test('keeps a deadline timeout thrown outside a bounded scope as a timeout', async () => {
+    const { db: fake } = fakeDb();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(
+      timedUsageQuery({ ...params, db: fake }, async () => {
+        throw new TRPCError({
+          code: 'TIMEOUT',
+          message: 'Usage data temporarily unavailable',
+        });
+      })
+    ).rejects.toMatchObject({ code: 'TIMEOUT' });
+
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'usage_query_error',
+      reason: 'timeout',
+    });
+  });
 });

@@ -67,6 +67,9 @@ const kvMock = vi.hoisted(() => {
         bucket.delete(key);
       }
     }),
+    listEntries: vi.fn(async (scope: string) =>
+      [...(scopes.get(scope)?.keys() ?? [])].map(k => ({ k, updatedAt: 0 }))
+    ),
     clearScope: vi.fn(async (scope: string) => {
       scopes.delete(scope);
     }),
@@ -87,6 +90,7 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItems: kvMock.getItems,
   setItems: kvMock.setItems,
   removeItems: kvMock.removeItems,
+  listEntries: kvMock.listEntries,
   clearScope: kvMock.clearScope,
   clearScopePrefix: kvMock.clearScopePrefix,
 }));
@@ -929,6 +933,214 @@ describe('bounded serialization', () => {
     expect(scopes.get(readCacheScope('u1'))?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
   });
 
+  it('does not re-serialize an unchanged oversized query on every save', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const recentKey = [
+      ['cliSessionsV2', 'recentRepositories'],
+      { type: 'query', input: { organizationId: null } },
+    ];
+    const payload = 'x'.repeat(READ_CACHE_MAX_BYTES);
+    let oversizedSerializations = 0;
+    const oversizedData = {
+      payload,
+      toJSON: () => {
+        oversizedSerializations += 1;
+        return { payload };
+      },
+    };
+    const getMeEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 1_000);
+    const oversizedEntry = persistedEntryAt(recentKey, oversizedData, 2_000);
+
+    await persister.persistClient(storedClient([getMeEntry, oversizedEntry]));
+    expect(oversizedSerializations).toBe(1);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(recentKey))).toBe(false);
+
+    oversizedSerializations = 0;
+    await persister.persistClient(storedClient([getMeEntry, oversizedEntry]));
+    expect(oversizedSerializations).toBe(0);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(recentKey))).toBe(false);
+  });
+
+  it('does not re-serialize an unchanged query evicted by the aggregate budget', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const oldKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'old-report' } }];
+    const midKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'mid-report' } }];
+    const oldPayload = 'a'.repeat(1_200_000);
+    let oldSerializations = 0;
+    const oldData = {
+      context: { organizationId: null },
+      payload: oldPayload,
+      toJSON: () => {
+        oldSerializations += 1;
+        return { context: { organizationId: null }, payload: oldPayload };
+      },
+    };
+    const oldEntry = persistedEntryAt(oldKey, oldData, 1_000);
+    const midEntry = persistedEntryAt(
+      midKey,
+      { context: { organizationId: null }, payload: 'b'.repeat(900_000) },
+      2_000
+    );
+    const getMeEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 3_000);
+
+    await persister.persistClient(storedClient([oldEntry, midEntry, getMeEntry]));
+    expect(oldSerializations).toBe(1);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(oldKey))).toBe(false);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(midKey))).toBe(true);
+
+    oldSerializations = 0;
+    await persister.persistClient(storedClient([oldEntry, midEntry, getMeEntry]));
+    expect(oldSerializations).toBe(0);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(oldKey))).toBe(false);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(midKey))).toBe(true);
+  });
+
+  it('persists an unchanged evicted query again once the budget frees up', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const oldKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'old-report' } }];
+    const midKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'mid-report' } }];
+    const oldPayload = 'a'.repeat(1_200_000);
+    let oldSerializations = 0;
+    const oldData = {
+      context: { organizationId: null },
+      payload: oldPayload,
+      toJSON: () => {
+        oldSerializations += 1;
+        return { context: { organizationId: null }, payload: oldPayload };
+      },
+    };
+    const oldEntry = persistedEntryAt(oldKey, oldData, 1_000);
+    const midEntry = persistedEntryAt(
+      midKey,
+      { context: { organizationId: null }, payload: 'b'.repeat(900_000) },
+      2_000
+    );
+    const getMeEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 3_000);
+
+    await persister.persistClient(storedClient([oldEntry, midEntry, getMeEntry]));
+    expect(oldSerializations).toBe(1);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(oldKey))).toBe(false);
+
+    // The query was evicted, not rejected: once the competing entry leaves and
+    // the budget fits it again, it is serialized once and published.
+    oldSerializations = 0;
+    await persister.persistClient(storedClient([oldEntry, getMeEntry]));
+    expect(oldSerializations).toBe(1);
+    const scope = scopes.get(readCacheScope('u1'));
+    expect(scope?.has(entryKey(oldKey))).toBe(true);
+    const manifest = JSON.parse(scope?.get('read-cache') ?? '{}') as {
+      queries: Record<string, unknown>;
+    };
+    expect(manifest.queries[hashKey(oldKey)]).toBeDefined();
+  });
+
+  it('drops a re-admitted evicted query whose new serialization exceeds the entry budget', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const oldKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'old-report' } }];
+    const midKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'mid-report' } }];
+    let oversized = false;
+    const oldData = {
+      context: { organizationId: null },
+      payload: 'a'.repeat(1_200_000),
+      toJSON: () => ({
+        context: { organizationId: null },
+        payload: oversized ? 'x'.repeat(READ_CACHE_MAX_BYTES) : 'a'.repeat(1_200_000),
+      }),
+    };
+    const oldEntry = persistedEntryAt(oldKey, oldData, 1_000);
+    const midEntry = persistedEntryAt(
+      midKey,
+      { context: { organizationId: null }, payload: 'b'.repeat(900_000) },
+      2_000
+    );
+    const getMeEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 3_000);
+
+    await persister.persistClient(storedClient([oldEntry, midEntry, getMeEntry]));
+    const scope = scopes.get(readCacheScope('u1'));
+    expect(scope?.has(entryKey(oldKey))).toBe(false);
+
+    // Same snapshot fields, but a non-snapshot serialization detail now pushes
+    // the entry over the entry budget. It must be dropped before publication,
+    // not written through an unbounded raw JSON.stringify fallback.
+    oversized = true;
+    await persister.persistClient(storedClient([oldEntry, getMeEntry]));
+    expect(scope?.has(entryKey(oldKey))).toBe(false);
+    expect(scope?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+    const manifest = JSON.parse(scope?.get('read-cache') ?? '{}') as {
+      queries: Record<string, unknown>;
+    };
+    expect(manifest.queries[hashKey(oldKey)]).toBeUndefined();
+    expect(manifest.queries[hashKey(GET_ME_QUERY_KEY)]).toBeDefined();
+  });
+
+  it('drops a re-admitted evicted query whose serialization throws without failing the save', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const oldKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'old-report' } }];
+    const midKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'mid-report' } }];
+    let shouldThrow = false;
+    const oldData = {
+      context: { organizationId: null },
+      payload: 'a'.repeat(1_200_000),
+      toJSON: () => {
+        if (shouldThrow) {
+          throw new Error('serialization failure');
+        }
+        return { context: { organizationId: null }, payload: 'a'.repeat(1_200_000) };
+      },
+    };
+    const oldEntry = persistedEntryAt(oldKey, oldData, 1_000);
+    const midEntry = persistedEntryAt(
+      midKey,
+      { context: { organizationId: null }, payload: 'b'.repeat(900_000) },
+      2_000
+    );
+    const getMeEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 3_000);
+
+    await persister.persistClient(storedClient([oldEntry, midEntry, getMeEntry]));
+    const scope = scopes.get(readCacheScope('u1'));
+    expect(scope?.has(entryKey(oldKey))).toBe(false);
+
+    shouldThrow = true;
+    await persister.persistClient(storedClient([oldEntry, getMeEntry]));
+    expect(scope?.has(entryKey(oldKey))).toBe(false);
+    expect(scope?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+    const manifest = JSON.parse(scope?.get('read-cache') ?? '{}') as {
+      queries: Record<string, unknown>;
+    };
+    expect(manifest.queries[hashKey(oldKey)]).toBeUndefined();
+    expect(manifest.queries[hashKey(GET_ME_QUERY_KEY)]).toBeDefined();
+  });
+
   it('oversized-entry isolation: drops an oversized query without evicting the rest of the cache', async () => {
     const { kv, scopes } = createFakeKv();
     const queryClient = makeAuthoritativeQueryClient('u1');
@@ -1037,6 +1249,76 @@ describe('publication fence', () => {
 
     expect(kv.setItems).not.toHaveBeenCalled();
   });
+
+  it('does not sweep orphaned entry rows when the fence moves during the manifest read', async () => {
+    const { kv, scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const epoch = currentAuthEpoch();
+    const scope = readCacheScope('u1');
+    const orphanKey = 'read-cache:q:orphaned-hash';
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', storedManifest([])],
+        [orphanKey, '{"orphan":true}'],
+      ])
+    );
+    const listed = Promise.withResolvers<{ k: string; updatedAt: number }[]>();
+    kv.listEntries.mockImplementationOnce(() => listed.promise);
+    const persister = createReadCachePersister({ queryClient, userId: 'u1', epoch });
+
+    const save = persister.persistClient(makePersistedClient({ id: 'u1' }));
+    await vi.waitFor(() => {
+      expect(kv.listEntries).toHaveBeenCalledWith(scope);
+    });
+    bumpAuthEpoch();
+    listed.resolve([{ k: orphanKey, updatedAt: 0 }]);
+    await save;
+
+    expect(kv.removeItems).not.toHaveBeenCalled();
+    expect(kv.setItems).not.toHaveBeenCalled();
+    expect(scopes.get(scope)?.has(orphanKey)).toBe(true);
+  });
+
+  it('re-checks the publication fence after stale-entry deletion yields before publishing', async () => {
+    const { kv, scopes } = createFakeKv();
+    const oldKey = [
+      ['cliSessionsV2', 'recentRepositories'],
+      { type: 'query', input: { organizationId: null } },
+    ];
+    const oldEntry = persistedEntryAt(oldKey, { repositories: [] }, 1_000);
+    const scope = readCacheScope('u1');
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', storedManifest([oldEntry])],
+        [entryKey(oldKey), JSON.stringify(oldEntry)],
+      ])
+    );
+    const deletion = Promise.withResolvers<undefined>();
+    kv.removeItems.mockImplementationOnce(async (targetScope, keys) => {
+      const bucket = scopes.get(targetScope);
+      for (const key of keys) {
+        bucket?.delete(key);
+      }
+      await deletion.promise;
+    });
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const epoch = currentAuthEpoch();
+    const persister = createReadCachePersister({ queryClient, userId: 'u1', epoch });
+
+    const save = persister.persistClient(makePersistedClient({ id: 'u1' }));
+    await vi.waitFor(() => {
+      expect(kv.removeItems).toHaveBeenCalled();
+    });
+    bumpAuthEpoch();
+    deletion.resolve(undefined);
+    await save;
+
+    expect(kv.setItems).not.toHaveBeenCalled();
+    expect(scopes.get(scope)?.has(entryKey(oldKey))).toBe(false);
+    expect(scopes.get(scope)?.has(entryKey(GET_ME_QUERY_KEY))).toBe(false);
+  });
 });
 
 describe('manifest layout', () => {
@@ -1076,7 +1358,7 @@ describe('manifest layout', () => {
     expect(scope?.has(entryKey(oldKey))).toBe(false);
   });
 
-  it('removes stale entry keys from an existing manifest on the first save', async () => {
+  it('removes stale entry keys from an existing manifest before publishing the new manifest', async () => {
     const { kv, scopes } = createFakeKv();
     const oldKey = [
       ['cliSessionsV2', 'recentRepositories'],
@@ -1103,6 +1385,71 @@ describe('manifest layout', () => {
     const removedKeys = vi.mocked(kv.removeItems).mock.calls.flatMap(([, keys]) => keys);
     expect(removedKeys).toContain(entryKey(oldKey));
     expect(scopes.get(scope)?.has(entryKey(oldKey))).toBe(false);
+    expect(scopes.get(scope)?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+    const removeOrder = vi.mocked(kv.removeItems).mock.invocationCallOrder[0] ?? 0;
+    const setOrder = vi.mocked(kv.setItems).mock.invocationCallOrder[0] ?? 0;
+    expect(removeOrder).toBeLessThan(setOrder);
+  });
+
+  it('leaves the manifest unloaded when the first manifest read fails and retries on the next save', async () => {
+    const { kv, scopes } = createFakeKv();
+    const oldKey = [
+      ['cliSessionsV2', 'recentRepositories'],
+      { type: 'query', input: { organizationId: null } },
+    ];
+    const oldEntry = persistedEntryAt(oldKey, { repositories: [] }, 1_000);
+    const scope = readCacheScope('u1');
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', storedManifest([oldEntry])],
+        [entryKey(oldKey), JSON.stringify(oldEntry)],
+      ])
+    );
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    kv.getItem.mockRejectedValueOnce(new Error('transient open failure'));
+
+    await persister.persistClient(makePersistedClient({ id: 'u1' }));
+    expect(kv.setItems).not.toHaveBeenCalled();
+    expect(scopes.get(scope)?.has(entryKey(oldKey))).toBe(true);
+
+    await persister.persistClient(makePersistedClient({ id: 'u1' }));
+    expect(kv.setItems).toHaveBeenCalledTimes(1);
+    expect(scopes.get(scope)?.has(entryKey(oldKey))).toBe(false);
+    expect(scopes.get(scope)?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+  });
+
+  it('sweeps orphaned prefixed rows before replacing an unparseable manifest', async () => {
+    const { scopes } = createFakeKv();
+    const orphanKey = [
+      ['cliSessionsV2', 'recentRepositories'],
+      { type: 'query', input: { organizationId: null } },
+    ];
+    const scope = readCacheScope('u1');
+    const orphanEntry = persistedEntryAt(orphanKey, { repositories: [] }, 1_000);
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', 'not-json'],
+        [entryKey(orphanKey), JSON.stringify(orphanEntry)],
+      ])
+    );
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+
+    await persister.persistClient(makePersistedClient({ id: 'u1' }));
+
+    expect(scopes.get(scope)?.has(entryKey(orphanKey))).toBe(false);
+    expect(scopes.get(scope)?.get('read-cache')).toContain('read-cache-manifest-v1');
     expect(scopes.get(scope)?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
   });
 
@@ -1179,6 +1526,30 @@ describe('manifest layout', () => {
 
     expect(scope?.has('read-cache')).toBe(false);
     expect(scope?.has(entryKey(GET_ME_QUERY_KEY))).toBe(false);
+  });
+
+  it('sweeps orphaned prefixed rows on removeClient even when a valid manifest exists', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+
+    await persister.persistClient(makePersistedClient({ id: 'u1' }));
+    const scope = scopes.get(readCacheScope('u1'));
+    const orphanKey = 'read-cache:q:orphaned-hash';
+    const unrelatedKey = 'other';
+    scope?.set(orphanKey, '{"orphan":true}');
+    scope?.set(unrelatedKey, 'keep');
+
+    await persister.removeClient();
+
+    expect(scope?.has('read-cache')).toBe(false);
+    expect(scope?.has(entryKey(GET_ME_QUERY_KEY))).toBe(false);
+    expect(scope?.has(orphanKey)).toBe(false);
+    expect(scope?.has(unrelatedKey)).toBe(true);
   });
 });
 

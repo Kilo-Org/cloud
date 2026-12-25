@@ -353,10 +353,74 @@ type CandidateEntry = {
   changed: boolean;
 };
 
+type QuerySnapshotMeta = Omit<PersistedQueryMeta, 'bytes'>;
+
+type RejectedQueryEntry =
+  | {
+      reason: 'oversized';
+      data: unknown;
+      meta: QuerySnapshotMeta;
+    }
+  | {
+      reason: 'evicted';
+      data: unknown;
+      meta: PersistedQueryMeta;
+    };
+
+function snapshotMeta(state: {
+  dataUpdatedAt: number;
+  dataUpdateCount: number;
+  status: string;
+  isInvalidated: boolean;
+}): QuerySnapshotMeta {
+  return {
+    dataUpdatedAt: state.dataUpdatedAt,
+    dataUpdateCount: state.dataUpdateCount,
+    status: state.status,
+    isInvalidated: state.isInvalidated,
+  };
+}
+
+function sameSnapshot(
+  previous: { data: unknown; meta: QuerySnapshotMeta },
+  state: {
+    data: unknown;
+    dataUpdatedAt: number;
+    dataUpdateCount: number;
+    status: string;
+    isInvalidated: boolean;
+  }
+): boolean {
+  return (
+    Object.is(previous.data, state.data) &&
+    previous.meta.dataUpdatedAt === state.dataUpdatedAt &&
+    previous.meta.dataUpdateCount === state.dataUpdateCount &&
+    previous.meta.status === state.status &&
+    previous.meta.isInvalidated === state.isInvalidated
+  );
+}
+
 const GET_ME_QUERY_HASH = hashKey(GET_ME_QUERY_KEY);
 
 function entryKeyForQueryHash(queryHash: string): string {
   return `${READ_CACHE_ENTRY_KEY_PREFIX}${queryHash}`;
+}
+
+/**
+ * Serialize one query entry within the per-entry byte budget. Returns null
+ * when serialization throws or the entry exceeds the limit, so the caller can
+ * reject that entry without failing the whole save.
+ */
+function serializeEntry(query: PersistedQuery): string | null {
+  try {
+    const serialized = JSON.stringify(query);
+    if (!serialized || exceedsUtf8ByteLimit(serialized, READ_CACHE_MAX_BYTES)) {
+      return null;
+    }
+    return serialized;
+  } catch {
+    return null;
+  }
 }
 
 const persistedQueryMetaSchema = z.object({
@@ -505,37 +569,71 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
   // wrote (so their live `data` references are comparable with `Object.is`).
   // `knownEntryHashes` also carries hashes read from an existing manifest on
   // the first save, so queries removed or pruned while the app was closed have
-  // their entry rows removed too.
+  // their entry rows removed too. `rejectedQueries` remembers the queries that
+  // were dropped as oversized or evicted by the budget, so unchanged rejected
+  // queries do not pay the serialization cost on every throttled save.
   let manifestLoaded = false;
   let knownEntryHashes = new Set<string>();
   const lastPersisted = new Map<string, { data: unknown; meta: PersistedQueryMeta }>();
+  let rejectedQueries = new Map<string, RejectedQueryEntry>();
 
   const clearPersistedTracking = (): void => {
     manifestLoaded = false;
     knownEntryHashes = new Set<string>();
     lastPersisted.clear();
+    rejectedQueries.clear();
   };
 
-  const loadManifestOnFirstSave = async (manifestKey: string): Promise<void> => {
+  const loadManifestOnFirstSave = async (manifestKey: string): Promise<boolean> => {
     if (manifestLoaded) {
-      return;
+      return true;
     }
-    let previous: ReadCacheManifest | null = null;
+    let raw: string | null = null;
     try {
-      previous = parseManifest(await encryptedKv.getItem(scope, manifestKey));
+      raw = await encryptedKv.getItem(scope, manifestKey);
     } catch {
-      previous = null;
+      // Leave the manifest unloaded so the next save retries instead of
+      // treating a transient read failure as an empty manifest and orphaning
+      // the entry rows the existing manifest still references.
+      return false;
     }
+    const previous = parseManifest(raw);
+    const parsedHashes = previous ? new Set(Object.keys(previous.queries)) : new Set<string>();
+    try {
+      // Sweep prefixed entry rows the loaded manifest does not reference. This
+      // removes rows left behind by an earlier crash, a corrupt or legacy
+      // manifest that could not name its entries, or stale deletions that did
+      // not finish before the manifest was replaced.
+      const entries = await encryptedKv.listEntries(scope);
+      const orphanKeys = entries
+        .map(entry => entry.k)
+        .filter(
+          key =>
+            key.startsWith(READ_CACHE_ENTRY_KEY_PREFIX) &&
+            !parsedHashes.has(key.slice(READ_CACHE_ENTRY_KEY_PREFIX.length))
+        );
+      if (orphanKeys.length > 0) {
+        // The sweep is destructive and the read yielded: a fence failure
+        // means teardown or an auth epoch change raced the reads, so leave the
+        // manifest unloaded and do not touch rows a newer persister may own.
+        if (!isPublicationAllowed()) {
+          return false;
+        }
+        await encryptedKv.removeItems(scope, orphanKeys);
+      }
+    } catch {
+      return false;
+    }
+    knownEntryHashes = parsedHashes;
     manifestLoaded = true;
-    if (previous) {
-      knownEntryHashes = new Set(Object.keys(previous.queries));
-    }
+    return true;
   };
 
   const writeSnapshot = async (manifestKey: string, client: PersistedClient): Promise<void> => {
     const previousHashes = knownEntryHashes;
     const candidates = new Map<string, CandidateEntry>();
     const droppedHashes = new Set<string>();
+    const nextRejected = new Map<string, RejectedQueryEntry>();
 
     const collectCandidate = (query: PersistedQuery): void => {
       const { queryHash } = query;
@@ -544,14 +642,7 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
       }
       const { state } = query;
       const previous = lastPersisted.get(queryHash);
-      if (
-        previous &&
-        Object.is(previous.data, state.data) &&
-        previous.meta.dataUpdatedAt === state.dataUpdatedAt &&
-        previous.meta.dataUpdateCount === state.dataUpdateCount &&
-        previous.meta.status === state.status &&
-        previous.meta.isInvalidated === state.isInvalidated
-      ) {
+      if (previous && sameSnapshot(previous, state)) {
         candidates.set(queryHash, {
           hash: queryHash,
           query,
@@ -561,24 +652,44 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
         });
         return;
       }
+      const previouslyRejected = rejectedQueries.get(queryHash);
+      if (previouslyRejected && sameSnapshot(previouslyRejected, state)) {
+        if (previouslyRejected.reason === 'oversized') {
+          nextRejected.set(queryHash, previouslyRejected);
+          return;
+        }
+        // Re-admit an unchanged evicted query with its known byte size so the
+        // budget can reconsider it without re-serializing; it is serialized
+        // below only if it survives eviction.
+        candidates.set(queryHash, {
+          hash: queryHash,
+          query,
+          meta: previouslyRejected.meta,
+          serialized: undefined,
+          changed: true,
+        });
+        return;
+      }
 
       // Serialization happens only here, on a throttled save, and only for a
       // query that changed since the last save.
-      const serialized = JSON.stringify(query);
-      if (exceedsUtf8ByteLimit(serialized, READ_CACHE_MAX_BYTES)) {
+      const serialized = serializeEntry(query);
+      if (serialized === null) {
         // One oversized query is dropped on its own; the rest of the cache
         // stays intact and the query's previous entry is removed below.
         droppedHashes.add(queryHash);
+        nextRejected.set(queryHash, {
+          reason: 'oversized',
+          data: state.data,
+          meta: snapshotMeta(state),
+        });
         return;
       }
       candidates.set(queryHash, {
         hash: queryHash,
         query,
         meta: {
-          dataUpdatedAt: state.dataUpdatedAt,
-          dataUpdateCount: state.dataUpdateCount,
-          status: state.status,
-          isInvalidated: state.isInvalidated,
+          ...snapshotMeta(state),
           bytes: utf8ByteLength(serialized),
         },
         serialized,
@@ -590,23 +701,64 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
     }
 
     let kept = [...candidates.values()];
-    let manifest = buildReadCacheManifest(client, kept);
-    let entryBytes = kept.reduce((sum, entry) => sum + entry.meta.bytes, 0);
-    while (kept.length > 0 && manifest.bytes + entryBytes > READ_CACHE_MAX_BYTES) {
-      // Evict the oldest non-identity query first; user.getMe is preserved
-      // while it fits, and evicted only when nothing else can make room.
-      const nonIdentity = kept.filter(entry => entry.hash !== GET_ME_QUERY_HASH);
-      const pool = nonIdentity.length > 0 ? nonIdentity : kept;
-      const victim = [...pool].sort(oldestEntryFirst)[0];
-      if (!victim) {
-        break;
+    const enforceBudget = (): SerializedReadCacheManifest => {
+      let current = buildReadCacheManifest(client, kept);
+      let entryBytes = kept.reduce((sum, entry) => sum + entry.meta.bytes, 0);
+      while (kept.length > 0 && current.bytes + entryBytes > READ_CACHE_MAX_BYTES) {
+        // Evict the oldest non-identity query first; user.getMe is preserved
+        // while it fits, and evicted only when nothing else can make room.
+        const nonIdentity = kept.filter(entry => entry.hash !== GET_ME_QUERY_HASH);
+        const pool = nonIdentity.length > 0 ? nonIdentity : kept;
+        const victim = [...pool].sort(oldestEntryFirst)[0];
+        if (!victim) {
+          break;
+        }
+        kept = kept.filter(entry => entry !== victim);
+        entryBytes -= victim.meta.bytes;
+        current = buildReadCacheManifest(client, kept);
       }
-      kept = kept.filter(entry => entry !== victim);
-      entryBytes -= victim.meta.bytes;
-      manifest = buildReadCacheManifest(client, kept);
+      return current;
+    };
+    let manifest = enforceBudget();
+
+    // Re-admitted evicted queries were budgeted without re-serializing; once
+    // they survive, serialize them through the same bounded serializer as
+    // changed queries and verify their actual size before touching storage. A
+    // non-snapshot field can change the serialized size or throw while the
+    // shared snapshot fields still compare equal.
+    const droppedReAdmitted = new Set<CandidateEntry>();
+    for (const entry of kept) {
+      if (entry.changed && entry.serialized === undefined) {
+        const serialized = serializeEntry(entry.query);
+        if (serialized === null) {
+          droppedReAdmitted.add(entry);
+          droppedHashes.add(entry.hash);
+          nextRejected.set(entry.hash, {
+            reason: 'oversized',
+            data: entry.query.state.data,
+            meta: snapshotMeta(entry.query.state),
+          });
+        } else {
+          entry.serialized = serialized;
+          entry.meta = { ...entry.meta, bytes: utf8ByteLength(serialized) };
+        }
+      }
     }
+    if (droppedReAdmitted.size > 0) {
+      kept = kept.filter(entry => !droppedReAdmitted.has(entry));
+    }
+    manifest = enforceBudget();
 
     const keptHashes = new Set(kept.map(entry => entry.hash));
+    for (const entry of candidates.values()) {
+      if (!keptHashes.has(entry.hash) && !nextRejected.has(entry.hash)) {
+        nextRejected.set(entry.hash, {
+          reason: 'evicted',
+          data: entry.query.state.data,
+          meta: entry.meta,
+        });
+      }
+    }
     const keysToRemove = new Set<string>();
     for (const hash of previousHashes) {
       if (!keptHashes.has(hash)) {
@@ -625,17 +777,36 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
       await encryptedKv.removeItems(scope, [manifestKey, ...keysToRemove]);
       knownEntryHashes = new Set<string>();
       lastPersisted.clear();
+      rejectedQueries = nextRejected;
       return;
     }
 
-    const items = kept
-      .filter(entry => entry.changed && entry.serialized !== undefined)
-      .map(entry => ({ k: entryKeyForQueryHash(entry.hash), value: entry.serialized as string }));
-    items.push({ k: manifestKey, value: manifest.json });
-    await encryptedKv.setItems(scope, items);
+    // Delete stale entries before publishing the manifest that stops
+    // referencing them: a crash in between leaves only unreferenced-missing
+    // entries the next restore skips, never orphaned rows.
     if (keysToRemove.size > 0) {
       await encryptedKv.removeItems(scope, [...keysToRemove]);
+      // Those rows are gone even if publishing below fails, so stop treating
+      // them as persisted; a query that returns unchanged will be rewritten.
+      for (const hash of lastPersisted.keys()) {
+        if (!keptHashes.has(hash)) {
+          lastPersisted.delete(hash);
+        }
+      }
+      // The deletion yielded: if the fence moved, do not publish a snapshot
+      // from a torn-down or superseded persister (or into a newer epoch).
+      if (!isPublicationAllowed()) {
+        return;
+      }
     }
+    const items = kept
+      .filter(entry => entry.changed && entry.serialized !== undefined)
+      .map(entry => ({
+        k: entryKeyForQueryHash(entry.hash),
+        value: entry.serialized as string,
+      }));
+    items.push({ k: manifestKey, value: manifest.json });
+    await encryptedKv.setItems(scope, items);
 
     knownEntryHashes = keptHashes;
     lastPersisted.clear();
@@ -645,6 +816,7 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
         meta: entry.meta,
       });
     }
+    rejectedQueries = nextRejected;
   };
 
   const storage: AsyncStorage<PersistedClient> = {
@@ -696,13 +868,13 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
       if (!isPublicationAllowed()) {
         return;
       }
-      if (!manifestLoaded) {
-        await loadManifestOnFirstSave(manifestKey);
-        // Loading the manifest yielded: re-check the fence before writing so
-        // a save cannot land after teardown or an auth epoch change.
-        if (!isPublicationAllowed()) {
-          return;
-        }
+      if (!manifestLoaded && !(await loadManifestOnFirstSave(manifestKey))) {
+        return;
+      }
+      // Loading the manifest yielded: re-check the fence before writing so a
+      // save cannot land after teardown or an auth epoch change.
+      if (!isPublicationAllowed()) {
+        return;
       }
       await writeSnapshot(manifestKey, client);
     },
@@ -713,9 +885,27 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
       } catch {
         manifest = null;
       }
-      const referencedHashes = manifest ? Object.keys(manifest.queries) : [...knownEntryHashes];
-      const entryKeys = referencedHashes.map(hash => entryKeyForQueryHash(hash));
-      await (entryKeys.length > 0
+      const entryKeys = new Set<string>();
+      for (const hash of knownEntryHashes) {
+        entryKeys.add(entryKeyForQueryHash(hash));
+      }
+      if (manifest) {
+        for (const hash of Object.keys(manifest.queries)) {
+          entryKeys.add(entryKeyForQueryHash(hash));
+        }
+      }
+      try {
+        // Sweep every prefixed row unconditionally: a valid manifest can still
+        // coexist with orphans left by a prior crash or partial write.
+        for (const entry of await encryptedKv.listEntries(scope)) {
+          if (entry.k.startsWith(READ_CACHE_ENTRY_KEY_PREFIX)) {
+            entryKeys.add(entry.k);
+          }
+        }
+      } catch {
+        // Best effort: the manifest and any referenced or tracked keys still go.
+      }
+      await (entryKeys.size > 0
         ? encryptedKv.removeItems(scope, [manifestKey, ...entryKeys])
         : encryptedKv.removeItem(scope, manifestKey));
       clearPersistedTracking();

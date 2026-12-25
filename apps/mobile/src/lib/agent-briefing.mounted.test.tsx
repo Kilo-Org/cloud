@@ -69,6 +69,13 @@ const storage = vi.hoisted(() => {
         values.delete(`${scope}/${key}`);
       }
     }),
+    listEntries: vi.fn(async (scope: string) => {
+      await Promise.resolve();
+      const prefix = `${scope}/`;
+      return [...values.keys()]
+        .filter(key => key.startsWith(prefix))
+        .map(key => ({ k: key.slice(prefix.length), updatedAt: 0 }));
+    }),
   };
 });
 

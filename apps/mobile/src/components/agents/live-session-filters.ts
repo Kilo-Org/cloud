@@ -7,6 +7,7 @@ import {
   type ProjectFilterOption,
   projectOptionKey,
 } from '@/components/agents/session-list-helpers';
+import { i18n } from '@/i18n';
 import { foldForSearch } from '@/i18n/fold-for-search';
 import { sessionBranchLabel } from '@/lib/session-branch-label';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
@@ -81,6 +82,87 @@ export function buildLiveFilterOptions(sessions: readonly LiveFilterSession[]): 
   };
 }
 
+const LIVE_SESSION_FILTER_CACHE_MAX_SIZE = 200;
+const LIVE_SESSION_FILTER_CACHE_TTL_MS = 5 * 60_000;
+
+type LiveSessionFieldSnapshot = {
+  id: string | undefined;
+  title: string | undefined;
+  gitUrl: string | null | undefined;
+  gitBranch: string | undefined;
+  prTitle: string | null | undefined;
+  prNumber: number | undefined;
+};
+
+type LiveSessionCacheEntry = {
+  snapshot: LiveSessionFieldSnapshot;
+  haystack?: string[];
+  projectKey?: string;
+  projectLanguage?: string;
+  expiresAt: number;
+};
+
+type LiveSessionCacheKey = LiveFilterSession | string;
+
+const liveSessionFilterCache = new Map<LiveSessionCacheKey, LiveSessionCacheEntry>();
+
+/** Drop every cached session search haystack and repository key. */
+export function clearLiveSessionFilterCache(): void {
+  liveSessionFilterCache.clear();
+}
+
+function cacheKeyFor(session: LiveFilterSession): LiveSessionCacheKey {
+  return session.id === undefined ? session : `id:${session.id}`;
+}
+
+function snapshotSessionFields(session: LiveFilterSession): LiveSessionFieldSnapshot {
+  return {
+    id: session.id,
+    title: session.title,
+    gitUrl: session.gitUrl,
+    gitBranch: session.gitBranch,
+    prTitle: session.associatedPr?.title,
+    prNumber: session.associatedPr?.number,
+  };
+}
+
+function snapshotsMatch(a: LiveSessionFieldSnapshot, b: LiveSessionFieldSnapshot): boolean {
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.gitUrl === b.gitUrl &&
+    a.gitBranch === b.gitBranch &&
+    a.prTitle === b.prTitle &&
+    a.prNumber === b.prNumber
+  );
+}
+
+function cacheEntryFor(session: LiveFilterSession, now: number): LiveSessionCacheEntry {
+  const key = cacheKeyFor(session);
+  const snapshot = snapshotSessionFields(session);
+  const existing = liveSessionFilterCache.get(key);
+  if (existing && existing.expiresAt > now && snapshotsMatch(existing.snapshot, snapshot)) {
+    // Reinsert so the map's iteration order stays least-recently-used first.
+    liveSessionFilterCache.delete(key);
+    liveSessionFilterCache.set(key, existing);
+    return existing;
+  }
+  const entry: LiveSessionCacheEntry = {
+    snapshot,
+    expiresAt: now + LIVE_SESSION_FILTER_CACHE_TTL_MS,
+  };
+  liveSessionFilterCache.delete(key);
+  liveSessionFilterCache.set(key, entry);
+  while (liveSessionFilterCache.size > LIVE_SESSION_FILTER_CACHE_MAX_SIZE) {
+    const oldest = liveSessionFilterCache.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    liveSessionFilterCache.delete(oldest);
+  }
+  return entry;
+}
+
 /**
  * Index the values the row actually paints. The title goes through
  * `sessionDisplayTitle`, so the server's creation-default placeholder
@@ -89,14 +171,18 @@ export function buildLiveFilterOptions(sessions: readonly LiveFilterSession[]): 
  *
  * The branch appears twice on purpose: the haystack holds both the stored
  * (percent-encoded) branch and the decoded branch the row paints, so a person
- * finds the row by typing either form.
+ * finds the row by typing either form. Each field stays its own folded string
+ * so a query cannot match across two adjacent fields.
  */
-function matchesSearch(session: LiveFilterSession, needle: string): boolean {
+function searchHaystackFor(
+  session: LiveFilterSession,
+  entry: LiveSessionCacheEntry
+): readonly string[] {
   // Every compared value folds case and diacritics, the same as the query, so
   // an unaccented query finds `Revisão do fluxo` and an accented query still
   // matches an accented branch or URL: folding is a superset of the plain
   // lowercase comparison, so no match it found is lost.
-  return [
+  entry.haystack ??= [
     sessionDisplayTitle(session.title),
     session.id,
     session.gitUrl,
@@ -107,8 +193,23 @@ function matchesSearch(session: LiveFilterSession, needle: string): boolean {
     session.associatedPr?.number?.toString(),
   ]
     .filter((value): value is string => value != null)
-    .map(value => foldForSearch(value))
-    .some(value => value.includes(needle));
+    .map(value => foldForSearch(value));
+  return entry.haystack;
+}
+
+function projectKeyFor(
+  session: LiveFilterSession,
+  entry: LiveSessionCacheEntry
+): string | undefined {
+  if (session.gitUrl == null) {
+    return undefined;
+  }
+  const language = i18n.language;
+  if (entry.projectKey === undefined || entry.projectLanguage !== language) {
+    entry.projectKey = projectOptionKey(session.gitUrl);
+    entry.projectLanguage = language;
+  }
+  return entry.projectKey;
 }
 
 /**
@@ -136,14 +237,35 @@ export function filterLiveSessions<T extends LiveFilterSession>(
   // URL still matches every row the merged option covers (https vs ssh, a
   // `.git` suffix, host case).
   const projectKeys = new Set(projectFilter.map(gitUrl => projectOptionKey(gitUrl)));
+  const needsProject = projectFilter.length > 0;
+  const needsSearch = needle.length > 0;
+  const now = Date.now();
   return sessions.filter(session => {
-    const bucket = liveSessionPlatformBucket(session.createdOnPlatform);
-    const platformMatches =
-      platformBuckets.size === 0 || (bucket !== null && platformBuckets.has(bucket));
-    const projectMatches =
-      projectFilter.length === 0 ||
-      (session.gitUrl != null && projectKeys.has(projectOptionKey(session.gitUrl)));
-    const searchMatches = needle.length === 0 || matchesSearch(session, needle);
-    return platformMatches && projectMatches && searchMatches;
+    if (platformBuckets.size > 0) {
+      const bucket = liveSessionPlatformBucket(session.createdOnPlatform);
+      if (bucket === null || !platformBuckets.has(bucket)) {
+        return false;
+      }
+    }
+    if (!needsProject && !needsSearch) {
+      return true;
+    }
+    if (needsProject && session.gitUrl == null) {
+      return false;
+    }
+    const entry = cacheEntryFor(session, now);
+    if (needsProject) {
+      const key = projectKeyFor(session, entry);
+      if (key === undefined || !projectKeys.has(key)) {
+        return false;
+      }
+    }
+    if (needsSearch) {
+      const haystack = searchHaystackFor(session, entry);
+      if (!haystack.some(value => value.includes(needle))) {
+        return false;
+      }
+    }
+    return true;
   });
 }

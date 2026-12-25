@@ -257,6 +257,7 @@ const fakeFs = vi.hoisted(() => {
 
 const mocks = vi.hoisted(() => ({
   clearClipboardImages: vi.fn(),
+  clearLiveSessionFilterCache: vi.fn(),
   clearChatBackends: vi.fn(),
   waitForChatBackendsClear: vi.fn<() => Promise<void>>(),
   clearFilePartCache: vi.fn(),
@@ -295,6 +296,11 @@ vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
 
 vi.mock('@/components/agents/file-part-cache', () => ({
   clearFilePartCache: mocks.clearFilePartCache,
+}));
+// The derived live-session search cache is account-scoped memory; the boundary's
+// call is observed through this spy, and the filter suite pins what it caches.
+vi.mock('@/components/agents/live-session-filters', () => ({
+  clearLiveSessionFilterCache: mocks.clearLiveSessionFilterCache,
 }));
 vi.mock('@/components/agents/markdown-image-confirm', () => ({
   clearMarkdownImageConfirmMemory: mocks.clearMarkdownImageConfirmMemory,
@@ -377,6 +383,7 @@ const SESSION_MEMBERS = [
   mocks.clearTrustedHosts,
   mocks.clearTrustedImageHosts,
   mocks.clearMarkdownImageConfirmMemory,
+  mocks.clearLiveSessionFilterCache,
   mocks.clearToolCardImageCache,
   mocks.clearFilePartCache,
   mocks.clearClipboardImages,

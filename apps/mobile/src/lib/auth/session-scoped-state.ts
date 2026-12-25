@@ -1,6 +1,7 @@
 import * as Notifications from 'expo-notifications';
 
 import { clearFilePartCache } from '@/components/agents/file-part-cache';
+import { clearLiveSessionFilterCache } from '@/components/agents/live-session-filters';
 import { clearMarkdownImageConfirmMemory } from '@/components/agents/markdown-image-confirm';
 import { resetSelectedBranchOverrides } from '@/components/agents/new-session-repository-state';
 import { clearSessionAutoApprove } from '@/components/agents/session-auto-approve';
@@ -178,7 +179,8 @@ async function clearRecentPrsBestEffort(): Promise<void> {
  * the retained PR discussion conversation, highlighted private PR diff text, the
  * typed PR link, the merge-result banners, inline needs-input reply drafts, the
  * open session preview, new-session repo/branch metadata and route picker slots,
- * the staged share deliveries, the phone's own search index, the OS launcher
+ * the staged share deliveries, the derived live-session search cache, the
+ * phone's own search index, the OS launcher
  * shortcuts and tile, the per-organization code reviewer analytics platform and
  * period selection, the durable last-opened-session and last-route records, the
  * remembered Code Reviewer scope names, and live SSH sessions, port forwards,
@@ -210,6 +212,10 @@ export async function clearSessionScopedState(): Promise<void> {
     durableClear(clearTrustedHosts, waitForTrustedHostsClear),
     durableClear(clearTrustedImageHosts, waitForTrustedImageHostsClear),
     clearMarkdownImageConfirmMemory,
+    // Derived per-session search haystacks and repository keys are keyed by
+    // session identity and active language, so they are dropped with the other
+    // account-scoped session state.
+    clearLiveSessionFilterCache,
     clearToolCardImageCache,
     clearFilePartCache,
     clearClipboardImages,

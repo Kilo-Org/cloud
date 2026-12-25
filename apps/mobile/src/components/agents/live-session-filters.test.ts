@@ -1,11 +1,40 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { i18n } from '@/i18n';
 
 import {
   buildLiveFilterOptions,
+  clearLiveSessionFilterCache,
   filterLiveSessions,
+  type LiveFilterSession,
   liveSessionPlatformBucket,
   type LiveSessionQuery,
 } from './live-session-filters';
+
+const fold = vi.hoisted(() => ({ calls: 0 }));
+
+vi.mock('@/i18n/fold-for-search', async importOriginal => {
+  const actual = await importOriginal<{ foldForSearch: (value: string) => string }>();
+  return {
+    foldForSearch: (value: string) => {
+      fold.calls += 1;
+      return actual.foldForSearch(value);
+    },
+  };
+});
+
+beforeEach(() => {
+  clearLiveSessionFilterCache();
+  fold.calls = 0;
+});
+
+afterEach(async () => {
+  clearLiveSessionFilterCache();
+  vi.restoreAllMocks();
+  if (i18n.language !== 'en') {
+    await i18n.changeLanguage('en');
+  }
+});
 
 const CLOUD = {
   id: 'cloud',
@@ -35,14 +64,19 @@ const PLACEHOLDER = {
   createdOnPlatform: 'cli',
 };
 
+const query = (over: Partial<LiveSessionQuery> = {}): LiveSessionQuery => ({
+  platformFilter: [],
+  projectFilter: [],
+  searchQuery: '',
+  ...over,
+});
+const search = (searchQuery: string) => query({ searchQuery });
+
 describe('liveSessionPlatformBucket', () => {
   it('folds platform variants into the filter bucket', () => {
     expect(liveSessionPlatformBucket('cloud-agent-web')).toBe('cloud-agent');
     expect(liveSessionPlatformBucket('agent-manager')).toBe('extension');
     expect(liveSessionPlatformBucket('cli')).toBe('cli');
-  });
-
-  it('gives desktop its own bucket instead of other', () => {
     expect(liveSessionPlatformBucket('desktop')).toBe('desktop');
   });
 
@@ -56,7 +90,6 @@ describe('liveSessionPlatformBucket', () => {
 describe('buildLiveFilterOptions', () => {
   it('offers each repository once, sorted, and skips rows without one', () => {
     const { projectOptions } = buildLiveFilterOptions([CLOUD, VSCODE, CLI, BARE]);
-
     expect(projectOptions).toEqual([
       { gitUrl: 'git@github.com:kilo/app.git', displayName: 'kilo/app' },
       { gitUrl: 'https://github.com/kilo/cloud.git', displayName: 'kilo/cloud' },
@@ -76,68 +109,46 @@ describe('buildLiveFilterOptions', () => {
       gitUrl: 'https://github.com/kilo/cloud.git',
       createdOnPlatform: 'cli',
     };
-    const { projectOptions } = buildLiveFilterOptions([ssh, https]);
-
     // First-seen git URL wins, so the option stays stable across renders.
-    expect(projectOptions).toEqual([
+    expect(buildLiveFilterOptions([ssh, https]).projectOptions).toEqual([
       { gitUrl: 'git@github.com:kilo/cloud.git', displayName: 'kilo/cloud' },
     ]);
   });
 
-  it('offers only the platform buckets that are live, in canonical order', () => {
+  it('offers only the live platform buckets in canonical order and nothing for an empty list', () => {
     expect(buildLiveFilterOptions([CLI, VSCODE, CLOUD, BARE]).platformOptions).toEqual([
       'cloud-agent',
       'extension',
       'cli',
     ]);
-  });
-
-  it('offers nothing for an empty live list', () => {
     expect(buildLiveFilterOptions([])).toEqual({ projectOptions: [], platformOptions: [] });
   });
 });
 
-const query = (over: Partial<LiveSessionQuery> = {}): LiveSessionQuery => ({
-  platformFilter: [],
-  projectFilter: [],
-  searchQuery: '',
-  ...over,
-});
-
 describe('filterLiveSessions', () => {
   const sessions = [CLOUD, CLI, VSCODE, BARE];
+  const ids = (rows: LiveFilterSession[], over: Partial<LiveSessionQuery> = {}) =>
+    filterLiveSessions(rows, query(over)).map(s => s.id);
 
   it('returns the list untouched when nothing narrows it', () => {
     expect(filterLiveSessions(sessions, query())).toBe(sessions);
+    expect(filterLiveSessions(sessions, search('   '))).toBe(sessions);
   });
 
   it('keeps only the selected repository', () => {
-    expect(
-      filterLiveSessions(
-        sessions,
-        query({ projectFilter: ['https://github.com/kilo/cloud.git'] })
-      ).map(s => s.id)
-    ).toEqual(['cloud', 'vscode']);
+    expect(ids(sessions, { projectFilter: ['https://github.com/kilo/cloud.git'] })).toEqual([
+      'cloud',
+      'vscode',
+    ]);
   });
 
-  it('matches a platform bucket across its variants', () => {
-    expect(
-      filterLiveSessions(sessions, query({ platformFilter: ['cloud-agent'] })).map(s => s.id)
-    ).toEqual(['cloud']);
-    expect(
-      filterLiveSessions(sessions, query({ platformFilter: ['extension'] })).map(s => s.id)
-    ).toEqual(['vscode']);
-  });
-
-  it('matches a persisted variant selection as the bucket row the sheet checks', () => {
+  it('matches a platform bucket across its variants and aliases', () => {
+    expect(ids(sessions, { platformFilter: ['cloud-agent'] })).toEqual(['cloud']);
+    expect(ids(sessions, { platformFilter: ['extension'] })).toEqual(['vscode']);
     // A legacy record can hold `cloud-agent-web`; the badge and the sheet
     // collapse it to the single `cloud-agent` row, so the list must too.
-    expect(
-      filterLiveSessions(sessions, query({ platformFilter: ['cloud-agent-web'] })).map(s => s.id)
-    ).toEqual(['cloud']);
-    expect(
-      filterLiveSessions(sessions, query({ platformFilter: ['agent-manager'] })).map(s => s.id)
-    ).toEqual(['vscode']);
+    expect(ids(sessions, { platformFilter: ['cloud-agent-web'] })).toEqual(['cloud']);
+    expect(ids(sessions, { platformFilter: ['agent-manager'] })).toEqual(['vscode']);
   });
 
   it('matches every alias of a merged repository from one stored URL', () => {
@@ -145,38 +156,33 @@ describe('filterLiveSessions', () => {
       { id: 'ssh', gitUrl: 'git@github.com:kilo/cloud.git', createdOnPlatform: 'cli' },
       { id: 'https', gitUrl: 'https://github.com/kilo/cloud.git', createdOnPlatform: 'cli' },
     ];
-    expect(
-      filterLiveSessions(
-        aliases,
-        query({ projectFilter: ['https://github.com/kilo/cloud.git'] })
-      ).map(s => s.id)
-    ).toEqual(['ssh', 'https']);
-    expect(
-      filterLiveSessions(aliases, query({ projectFilter: ['git@github.com:kilo/cloud.git'] })).map(
-        s => s.id
-      )
-    ).toEqual(['ssh', 'https']);
+    expect(ids(aliases, { projectFilter: ['https://github.com/kilo/cloud.git'] })).toEqual([
+      'ssh',
+      'https',
+    ]);
+    expect(ids(aliases, { projectFilter: ['git@github.com:kilo/cloud.git'] })).toEqual([
+      'ssh',
+      'https',
+    ]);
   });
 
   it('combines every dimension with AND', () => {
     expect(
-      filterLiveSessions(
-        sessions,
-        query({ platformFilter: ['cli'], projectFilter: ['https://github.com/kilo/cloud.git'] })
-      )
+      ids(sessions, {
+        platformFilter: ['cli'],
+        projectFilter: ['https://github.com/kilo/cloud.git'],
+      })
     ).toHaveLength(0);
     expect(
-      filterLiveSessions(
-        sessions,
-        query({ platformFilter: ['cli'], projectFilter: ['git@github.com:kilo/app.git'] })
-      ).map(s => s.id)
+      ids(sessions, {
+        platformFilter: ['cli'],
+        projectFilter: ['git@github.com:kilo/app.git'],
+      })
     ).toEqual(['cli']);
   });
 
   it('searches mid-string in the title case-insensitively', () => {
-    expect(
-      filterLiveSessions(sessions, query({ searchQuery: '  LOGIN REDI ' })).map(s => s.id)
-    ).toEqual(['cloud']);
+    expect(ids(sessions, { searchQuery: '  LOGIN REDI ' })).toEqual(['cloud']);
   });
 
   it('matches an accented title and PR title from an unaccented query', () => {
@@ -187,27 +193,17 @@ describe('filterLiveSessions', () => {
       createdOnPlatform: 'cli',
       associatedPr: { number: 7, title: 'Análise de desempenho' },
     };
-    expect(
-      filterLiveSessions([accented], query({ searchQuery: 'revisao' })).map(s => s.id)
-    ).toEqual(['accented']);
-    expect(
-      filterLiveSessions([accented], query({ searchQuery: 'analise DE desempenho' })).map(s => s.id)
-    ).toEqual(['accented']);
+    expect(ids([accented], { searchQuery: 'revisao' })).toEqual(['accented']);
+    expect(ids([accented], { searchQuery: 'analise DE desempenho' })).toEqual(['accented']);
   });
 
   it('searches mid-string in other session metadata case-insensitively', () => {
-    expect(
-      filterLiveSessions(sessions, query({ searchQuery: 'SSION-SEA' })).map(s => s.id)
-    ).toEqual(['cli']);
-    expect(filterLiveSessions(sessions, query({ searchQuery: 'LIVE SEA' })).map(s => s.id)).toEqual(
-      ['vscode']
-    );
+    expect(ids(sessions, { searchQuery: 'SSION-SEA' })).toEqual(['cli']);
+    expect(ids(sessions, { searchQuery: 'LIVE SEA' })).toEqual(['vscode']);
   });
 
   it('searches the repository name too', () => {
-    expect(filterLiveSessions(sessions, query({ searchQuery: 'kilo/app' })).map(s => s.id)).toEqual(
-      ['cli']
-    );
+    expect(ids(sessions, { searchQuery: 'kilo/app' })).toEqual(['cli']);
   });
 
   it('searches the decoded branch the row paints, and the stored branch', () => {
@@ -227,46 +223,110 @@ describe('filterLiveSessions', () => {
         createdOnPlatform: 'cli',
       },
     ];
-    expect(
-      filterLiveSessions(
-        branchSessions,
-        query({ searchQuery: '請求書', platformFilter: [], projectFilter: [] })
-      ).map(s => s.id)
-    ).toEqual(['encoded']);
-    expect(
-      filterLiveSessions(
-        branchSessions,
-        query({ searchQuery: 'checkout', platformFilter: [], projectFilter: [] })
-      ).map(s => s.id)
-    ).toEqual(['plain']);
-  });
-
-  it('treats a whitespace-only query as no search', () => {
-    expect(filterLiveSessions(sessions, query({ searchQuery: '   ' }))).toBe(sessions);
+    expect(ids(branchSessions, { searchQuery: '請求書' })).toEqual(['encoded']);
+    expect(ids(branchSessions, { searchQuery: 'checkout' })).toEqual(['plain']);
   });
 
   it('never claims a row with an unknown origin or no repository', () => {
-    expect(filterLiveSessions(sessions, query({ platformFilter: ['other'] }))).toHaveLength(0);
-    expect(
-      filterLiveSessions([BARE], query({ projectFilter: ['https://github.com/kilo/cloud.git'] }))
-    ).toHaveLength(0);
+    expect(ids(sessions, { platformFilter: ['other'] })).toHaveLength(0);
+    expect(ids([BARE], { projectFilter: ['https://github.com/kilo/cloud.git'] })).toHaveLength(0);
   });
 
   it('does not index the raw creation-default title', () => {
     // The row paints the generic "Untitled session" label for this title (or
     // whatever the platform default is), so searching for the placeholder's
     // ISO timestamp must never surface the row.
-    expect(
-      filterLiveSessions([PLACEHOLDER, CLOUD], query({ searchQuery: '2026-09-21' }))
-    ).toHaveLength(0);
-    expect(
-      filterLiveSessions([PLACEHOLDER, CLOUD], query({ searchQuery: 'new session' }))
-    ).toHaveLength(0);
+    expect(ids([PLACEHOLDER, CLOUD], { searchQuery: '2026-09-21' })).toHaveLength(0);
+    expect(ids([PLACEHOLDER, CLOUD], { searchQuery: 'new session' })).toHaveLength(0);
   });
 
   it('still indexes the resolved title of a real session alongside a placeholder row', () => {
+    expect(ids([PLACEHOLDER, CLOUD], { searchQuery: 'LOGIN REDI' })).toEqual(['cloud']);
+  });
+
+  it('does not match search text across adjacent fields', () => {
+    const adjacent = { id: 'abc', title: 'def', gitUrl: null, createdOnPlatform: 'cli' };
+    expect(ids([adjacent], { searchQuery: 'bcde' })).toHaveLength(0);
+  });
+
+  it('skips search folding for rows excluded by platform or repository filters', () => {
+    const cliRows = [
+      {
+        id: 'cli-one',
+        title: 'Alpha',
+        gitUrl: 'https://github.com/kilo/app.git',
+        createdOnPlatform: 'cli',
+      },
+      { id: 'cli-two', title: 'Beta', gitUrl: null, createdOnPlatform: 'cli' },
+    ];
+    filterLiveSessions(cliRows, query({ platformFilter: ['cloud-agent'], searchQuery: 'alpha' }));
+    // Only the query itself is folded; no excluded row derives or folds fields.
+    expect(fold.calls).toBe(1);
+
+    fold.calls = 0;
+    filterLiveSessions(
+      cliRows.slice(0, 1),
+      query({ projectFilter: ['https://github.com/kilo/cloud.git'], searchQuery: 'alpha' })
+    );
+    expect(fold.calls).toBe(1);
+  });
+
+  it('reuses cached search haystacks across keystrokes', () => {
+    const rows = [CLOUD, CLI];
+    expect(filterLiveSessions(rows, search('alpha'))).toHaveLength(0);
+    expect(fold.calls).toBeGreaterThan(1);
+
+    fold.calls = 0;
+    expect(filterLiveSessions(rows, search('login')).map(s => s.id)).toEqual(['cloud']);
+    // Only the new query folds; both session haystacks came from the cache.
+    expect(fold.calls).toBe(1);
+  });
+
+  it('expires cached entries after the TTL and evicts least recently used entries', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    filterLiveSessions([CLOUD], search('login'));
+    fold.calls = 0;
+    now.mockReturnValue(1_000_000 + 10 * 60_000);
+    expect(filterLiveSessions([CLOUD], search('login')).map(s => s.id)).toEqual(['cloud']);
+    expect(fold.calls).toBeGreaterThan(1);
+
+    vi.restoreAllMocks();
+    const many = Array.from({ length: 250 }, (_, index) => ({
+      id: `session-${index}`,
+      title: `Title ${index}`,
+      gitUrl: null,
+      createdOnPlatform: 'cli',
+    }));
+    filterLiveSessions(many, search('title'));
+    fold.calls = 0;
+    filterLiveSessions(many.slice(0, 1), search('title'));
+    // The first session was evicted, so its haystack folds again.
+    expect(fold.calls).toBeGreaterThan(1);
+  });
+
+  it('re-derives cached values when session fields mutate in place', () => {
+    const session = { id: 'mutable', title: 'Alpha', gitUrl: null, createdOnPlatform: 'cli' };
+    expect(filterLiveSessions([session], search('alpha')).map(s => s.id)).toEqual(['mutable']);
+
+    session.title = 'Beta';
+    expect(filterLiveSessions([session], search('alpha'))).toHaveLength(0);
+    expect(filterLiveSessions([session], search('beta')).map(s => s.id)).toEqual(['mutable']);
+  });
+
+  it('re-derives cached repository keys when the active language changes', async () => {
+    const session = {
+      id: 'locale',
+      title: 'Locale',
+      gitUrl: 'https://github.com/kilo/IDEA.git',
+      createdOnPlatform: 'cli',
+    };
+    await i18n.changeLanguage('en');
     expect(
-      filterLiveSessions([PLACEHOLDER, CLOUD], query({ searchQuery: 'LOGIN REDI' })).map(s => s.id)
-    ).toEqual(['cloud']);
+      filterLiveSessions([session], query({ projectFilter: ['https://github.com/kilo/IDEA.git'] }))
+    ).toHaveLength(1);
+    await i18n.changeLanguage('tr');
+    expect(
+      filterLiveSessions([session], query({ projectFilter: ['https://github.com/kilo/IDEA.git'] }))
+    ).toHaveLength(1);
   });
 });

@@ -1,15 +1,20 @@
 /* eslint-disable max-lines -- one cohesive grant-ownership suite: restore, refusal, retirement and revocation share the same store mocks */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as UtsContracts from '@kilocode/uts-contracts';
+
 import { chainSave } from '@/lib/hooks/save-chain';
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { setSignOutActive } from './sign-out-state';
+import { readStoredValueWithRetry } from './secure-store-read';
 import {
   CLOUD_AGENT_SESSIONS_READ_SCOPE,
   EVENT_SCOPE,
   EXA_SCOPE,
   LATENCY_INGEST_SCOPE,
+  MOBILE_SCOPES,
   MOBILE_STARTUP_SCOPES,
+  mobileUtsConfig,
   ORGANIZATIONS_SCOPE,
   PROFILE_SCOPE,
 } from './uts-config';
@@ -42,6 +47,21 @@ const deps = vi.hoisted(() => ({
   revokeMobileGrant: vi.fn(),
 }));
 const widgetKeyMock = vi.hoisted(() => ({ deleteUtsWidgetKey: vi.fn() }));
+const contractsCalls = vi.hoisted(() => ({ resourceOriginOf: 0, resourceOfAudience: 0 }));
+vi.mock('@kilocode/uts-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof UtsContracts>();
+  return {
+    ...actual,
+    resourceOriginOf: (...args: Parameters<typeof actual.resourceOriginOf>) => {
+      contractsCalls.resourceOriginOf += 1;
+      return actual.resourceOriginOf(...args);
+    },
+    resourceOfAudience: (...args: Parameters<typeof actual.resourceOfAudience>) => {
+      contractsCalls.resourceOfAudience += 1;
+      return actual.resourceOfAudience(...args);
+    },
+  };
+});
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
 vi.mock('./uts-widget-key', () => widgetKeyMock);
 vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'protected' }));
@@ -215,9 +235,101 @@ describe('mobile UTS scope configuration', () => {
   it('requests the Event Service subscribe wire scope', () => {
     expect(EVENT_SCOPE).toBe('event-service:events.subscribe');
   });
+
+  it('memoizes the static config while still tracking the local unattested toggle', () => {
+    const first = mobileUtsConfig();
+    contractsCalls.resourceOriginOf = 0;
+    contractsCalls.resourceOfAudience = 0;
+
+    const second = mobileUtsConfig();
+
+    expect(second).toEqual(first);
+    expect(contractsCalls.resourceOriginOf).toBe(0);
+    expect(contractsCalls.resourceOfAudience).toBe(0);
+    const previous = process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED;
+    try {
+      process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED = 'true';
+      expect(mobileUtsConfig().unattestedLoopback).toBe(true);
+      process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED = 'false';
+      expect(mobileUtsConfig().unattestedLoopback).toBe(false);
+    } finally {
+      if (previous === undefined) {
+        delete process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED;
+      } else {
+        process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED = previous;
+      }
+    }
+  });
 });
 
 describe('mobile UTS grant ownership', () => {
+  it.each([
+    { label: 'matching', storedGrantId: subject.grantId, expectWrite: false },
+    { label: 'missing', storedGrantId: undefined, expectWrite: true },
+  ])(
+    'restores a grant with a $label grant id using one credential read',
+    async ({ storedGrantId, expectWrite }) => {
+      deps.store.set(
+        grantKey,
+        JSON.stringify({
+          kind: 'grant',
+          key,
+          refreshToken,
+          ...(storedGrantId === undefined ? {} : { grantId: storedGrantId }),
+        })
+      );
+      deps.requestUtsTokens.mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES));
+      const read = vi.mocked(readStoredValueWithRetry);
+      const grantReadsBefore = read.mock.calls.filter(
+        ([storageKey]) => storageKey === grantKey
+      ).length;
+      const grantWritesBefore = deps.writeStoredValue.mock.calls.filter(
+        ([storageKey]) => storageKey === grantKey
+      ).length;
+
+      const restored = await restoreMobileGrant(currentAuthEpoch(), () => true);
+
+      expect(restored?.subject).toEqual(subject);
+      expect(read.mock.calls.filter(([storageKey]) => storageKey === grantKey)).toHaveLength(
+        grantReadsBefore + 1
+      );
+      const grantWrites = deps.writeStoredValue.mock.calls.filter(
+        ([storageKey]) => storageKey === grantKey
+      );
+      expect(grantWrites).toHaveLength(grantWritesBefore + (expectWrite ? 1 : 0));
+      if (expectWrite) {
+        expect(deps.store.get(grantKey)).toContain(`"grantId":"${subject.grantId}"`);
+      }
+    }
+  );
+
+  it('validates scope origins from the precomputed lookup without rescanning contracts', async () => {
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES));
+    const epoch = currentAuthEpoch();
+    const restored = await restoreMobileGrant(epoch, () => true);
+    if (restored === null) {
+      throw new Error('restore returned no session');
+    }
+    publishMobileGrant(restored, epoch);
+    await mobileAccessToken(PROFILE_SCOPE, origin, epoch);
+    contractsCalls.resourceOriginOf = 0;
+    contractsCalls.resourceOfAudience = 0;
+
+    await expect(mobileAccessToken(ORGANIZATIONS_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+    await expect(mobileAccessToken('unknown:scope', origin, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+    await expect(
+      mobileAccessToken(ORGANIZATIONS_SCOPE, 'https://example.test', epoch)
+    ).rejects.toMatchObject({ code: 'resource_not_available' });
+    expect(contractsCalls.resourceOriginOf).toBe(0);
+    expect(contractsCalls.resourceOfAudience).toBe(0);
+    expect(MOBILE_SCOPES).toContain(ORGANIZATIONS_SCOPE);
+  });
+
   it('persists only the private refresh grant and reopens it with scoped DPoP renewal', async () => {
     deps.requestUtsTokens.mockResolvedValue(issued(MOBILE_STARTUP_SCOPES));
     await persistMobileGrant(newSession(), new AbortController().signal);

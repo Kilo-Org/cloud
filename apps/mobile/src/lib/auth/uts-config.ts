@@ -121,7 +121,15 @@ function scopesNameIssuerServices(): boolean {
 
 const ALLOWED_MOBILE_ENVIRONMENTS = ['production', 'development'] as const;
 
-export function mobileUtsConfig() {
+type MobileUtsStaticConfig = {
+  environment: (typeof ALLOWED_MOBILE_ENVIRONMENTS)[number];
+  issuer: string;
+  scopes: readonly string[];
+};
+
+let staticConfig: MobileUtsStaticConfig | undefined = undefined;
+
+function resolveMobileUtsStaticConfig(): MobileUtsStaticConfig {
   const environment =
     ALLOWED_MOBILE_ENVIRONMENTS.find(
       candidate =>
@@ -139,9 +147,16 @@ export function mobileUtsConfig() {
     environment,
     issuer: UTS_ENDPOINTS[environment].issuer,
     scopes: MOBILE_SCOPES,
+  };
+}
+
+export function mobileUtsConfig() {
+  const config = (staticConfig ??= resolveMobileUtsStaticConfig());
+  return {
+    ...config,
     unattestedLoopback:
       __DEV__ &&
-      environment === 'development' &&
+      config.environment === 'development' &&
       process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED === 'true',
   };
 }

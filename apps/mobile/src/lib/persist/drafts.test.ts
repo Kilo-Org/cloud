@@ -43,6 +43,7 @@ vi.mock('@sentry/react-native', () => ({
 import {
   agentComposerDraftKey,
   clearDraft,
+  clearDraftIfStill,
   DRAFT_DEBOUNCE_MS,
   DRAFT_MAX_BYTES,
   DRAFT_MAX_ENTRIES,
@@ -480,6 +481,44 @@ describe('epoch fence', () => {
     bumpAuthEpoch();
     await vi.advanceTimersByTimeAsync(DRAFT_DEBOUNCE_MS);
     expect(kvMock.setItem).not.toHaveBeenCalled();
+  });
+
+  it('skips a queued second write in one scope whose epoch moved while it waited', async () => {
+    let firstSetStarted: (() => void) | undefined = undefined;
+    const firstSetStartedPromise = new Promise<void>(resolve => {
+      firstSetStarted = resolve;
+    });
+    let releaseFirstSet: (() => void) | undefined = undefined;
+    const firstSetGate = new Promise<void>(resolve => {
+      releaseFirstSet = resolve;
+    });
+    kvMock.setItem.mockImplementationOnce(async (scope, k, v) => {
+      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- resolver assigned synchronously
+      firstSetStarted!();
+      await firstSetGate;
+      kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
+      nextUpdatedAt += 1;
+    });
+
+    saveDraft('u1', 'first', 'one');
+    const firstWrite = flushDraft('u1', 'first');
+    await firstSetStartedPromise;
+
+    saveDraft('u1', 'second', 'two');
+    const secondWrite = flushDraft('u1', 'second');
+    // Let the second write pass its entry check and wait behind the first on
+    // the shared scope queue.
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    bumpAuthEpoch();
+    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- resolver assigned synchronously
+    releaseFirstSet!();
+    await Promise.all([firstWrite, secondWrite]);
+
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'first', '"one"');
+    await expect(loadDraft('u1', 'second', isStringDraft)).resolves.toBeNull();
   });
 
   it('clears the draft even after an epoch bump (explicit user intent)', async () => {
@@ -958,4 +997,260 @@ describe('eviction at the entry cap', () => {
     expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'empty-text');
     expect(kvMock.removeItem).not.toHaveBeenCalledWith('draft:u1', mergeKey);
   });
+
+  it.each([
+    ['an ASCII-space-only JSON string', '"   "'],
+    ['an empty JSON string with surrounding whitespace', '  ""  '],
+    ['an escaped space JSON string', String.raw`"\u0020"`],
+    ['an escaped newline JSON string', String.raw`"\n"`],
+    ['an invisible Unicode JSON string', String.raw`"\u200b"`],
+  ])('treats %s as empty text', async (_label, value) => {
+    for (let index = 0; index < DRAFT_MAX_ENTRIES - 1; index += 1) {
+      seedStoredValue('draft:u1', `text-${index}`, `"${index}"`);
+    }
+    seedStoredValue('draft:u1', 'candidate', value);
+    saveDraft('u1', 'overflow', 'v');
+    await flushDraft('u1', 'overflow');
+
+    expect(kvMock.removeItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'candidate');
+  });
+
+  it.each([
+    ['a visible ASCII JSON string', '"visible"'],
+    ['a non-ASCII visible JSON string', String.raw`"\u00e9"`],
+    ['a raw non-ASCII visible JSON string', '"é"'],
+    ['a structured JSON value', '{"title":""}'],
+    ['a malformed non-quoted value', 'not-json{{{'],
+    ['a malformed quoted value', '"unterminated'],
+  ])('does not treat %s as empty text', async (_label, value) => {
+    for (let index = 0; index < DRAFT_MAX_ENTRIES - 1; index += 1) {
+      seedStoredValue('draft:u1', `text-${index}`, `"${index}"`);
+    }
+    seedStoredValue('draft:u1', 'candidate', value);
+    saveDraft('u1', 'overflow', 'v');
+    await flushDraft('u1', 'overflow');
+
+    expect(kvMock.removeItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'text-0');
+    expect(kvMock.removeItem).not.toHaveBeenCalledWith('draft:u1', 'candidate');
+  });
 });
+
+/* eslint-disable no-await-in-loop -- sequential saves are the warm-write contract under test */
+describe('draft scope index', () => {
+  it('reuses the warm index for repeated updates instead of listing the scope again', async () => {
+    for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
+      seedStoredValue('draft:u1', `old-${index}`, `"${index}"`);
+    }
+    saveDraft('u1', 'old-0', 'warm');
+    await flushDraft('u1', 'old-0');
+    kvMock.listEntries.mockClear();
+    kvMock.listEntryValues.mockClear();
+
+    for (let index = 0; index < 20; index += 1) {
+      saveDraft('u1', 'old-0', `update-${index}`);
+      await flushDraft('u1', 'old-0');
+    }
+
+    expect(kvMock.listEntries).not.toHaveBeenCalled();
+    expect(kvMock.listEntryValues).not.toHaveBeenCalled();
+  });
+
+  it('reuses classified entries on repeated overflows without rescanning values', async () => {
+    for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
+      seedStoredValue('draft:u1', `old-${index}`, `"${index}"`);
+    }
+    saveDraft('u1', 'overflow-0', 'v');
+    await flushDraft('u1', 'overflow-0');
+    kvMock.listEntries.mockClear();
+    kvMock.listEntryValues.mockClear();
+
+    for (let index = 1; index < 10; index += 1) {
+      saveDraft('u1', `overflow-${index}`, 'v');
+      await flushDraft('u1', `overflow-${index}`);
+    }
+
+    expect(kvMock.listEntries).not.toHaveBeenCalled();
+    expect(kvMock.listEntryValues).not.toHaveBeenCalled();
+    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'old-1');
+    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'old-9');
+    const entries = await kvMock.listEntries('draft:u1');
+    expect(entries).toHaveLength(DRAFT_MAX_ENTRIES);
+  });
+
+  it('resyncs the scope after the index TTL expires', async () => {
+    vi.useFakeTimers();
+    for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
+      seedStoredValue('draft:u1', `old-${index}`, `"${index}"`);
+    }
+    saveDraft('u1', 'old-0', 'warm');
+    await flushDraft('u1', 'old-0');
+    kvMock.listEntries.mockClear();
+
+    vi.advanceTimersByTime(59_000);
+    saveDraft('u1', 'old-0', 'still-warm');
+    await flushDraft('u1', 'old-0');
+    expect(kvMock.listEntries).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(2_000);
+    saveDraft('u1', 'old-0', 'expired');
+    await flushDraft('u1', 'old-0');
+    expect(kvMock.listEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds the number of cached scopes with LRU eviction', async () => {
+    for (let index = 0; index < 32; index += 1) {
+      saveDraft(`u${index}`, 'k', 'v');
+      await flushDraft(`u${index}`, 'k');
+    }
+    // Touch the oldest scope so the next scope drops u1 instead of u0.
+    saveDraft('u0', 'k', 'touched');
+    await flushDraft('u0', 'k');
+    saveDraft('u32', 'k', 'v');
+    await flushDraft('u32', 'k');
+    kvMock.listEntries.mockClear();
+
+    saveDraft('u0', 'k', 'still-cached');
+    await flushDraft('u0', 'k');
+    expect(kvMock.listEntries).not.toHaveBeenCalled();
+
+    saveDraft('u1', 'k', 'resynced');
+    await flushDraft('u1', 'k');
+    expect(kvMock.listEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the cached scope on clearDraft and clearDraftIfStill', async () => {
+    seedStoredValue('draft:u1', 'keep', '"keep"');
+    saveDraft('u1', 'keep', 'warm');
+    await flushDraft('u1', 'keep');
+    kvMock.listEntries.mockClear();
+
+    await clearDraft('u1', 'keep');
+    saveDraft('u1', 'keep', 'after-clear');
+    await flushDraft('u1', 'keep');
+    expect(kvMock.listEntries).toHaveBeenCalledTimes(1);
+
+    kvMock.listEntries.mockClear();
+    await clearDraftIfStill('u1', 'keep', '"does-not-match"');
+    saveDraft('u1', 'keep', 'after-conditional-clear');
+    await flushDraft('u1', 'keep');
+    expect(kvMock.listEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the cached scope after an eviction failure', async () => {
+    for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
+      seedStoredValue('draft:u1', `old-${index}`, `"${index}"`);
+    }
+    kvMock.removeItem.mockRejectedValueOnce(new Error('remove failed'));
+    saveDraft('u1', 'overflow', 'v');
+    await flushDraft('u1', 'overflow');
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    kvMock.listEntries.mockClear();
+    kvMock.listEntryValues.mockClear();
+
+    saveDraft('u1', 'overflow-2', 'v');
+    await flushDraft('u1', 'overflow-2');
+    expect(kvMock.listEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it('drains every started eviction removal before releasing the scope queue', async () => {
+    for (let index = 0; index < DRAFT_MAX_ENTRIES + 1; index += 1) {
+      seedStoredValue('draft:u1', `old-${index}`, `"${index}"`);
+    }
+    let deferredStarted: (() => void) | undefined = undefined;
+    const deferredStartedPromise = new Promise<void>(resolve => {
+      deferredStarted = resolve;
+    });
+    let releaseDeferred: (() => void) | undefined = undefined;
+    const deferredRemoval = new Promise<void>(resolve => {
+      releaseDeferred = resolve;
+    });
+    let removals = 0;
+    kvMock.removeItem.mockImplementation(async (scope, k) => {
+      removals += 1;
+      if (removals === 1) {
+        throw new Error('remove failed');
+      }
+      if (removals === 2) {
+        // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- resolver assigned synchronously
+        deferredStarted!();
+        await deferredRemoval;
+      }
+      kvStore.delete(storageKey(scope, k));
+    });
+
+    saveDraft('u1', 'overflow', 'v');
+    const firstWrite = flushDraft('u1', 'overflow');
+    await deferredStartedPromise;
+    // Let the first removal rejection surface while the second is deferred.
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    kvMock.setItem.mockClear();
+    kvMock.listEntries.mockClear();
+
+    saveDraft('u1', 'next', 'v');
+    const secondWrite = flushDraft('u1', 'next');
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    // The failed eviction must keep the scope queue held until the other
+    // removal settles, so the next save neither writes nor rebuilds the index.
+    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvMock.listEntries).not.toHaveBeenCalled();
+
+    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- resolver assigned synchronously
+    releaseDeferred!();
+    await Promise.all([firstWrite, secondWrite]);
+
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'next', '"v"');
+    const entries = await kvMock.listEntries('draft:u1');
+    expect(entries).toHaveLength(DRAFT_MAX_ENTRIES);
+  });
+
+  it('resyncs after a clear queued behind an in-flight scope list', async () => {
+    seedStoredValue('draft:u1', 'cleared', '"gone"');
+    let listEntered: (() => void) | undefined = undefined;
+    const enteredList = new Promise<void>(resolve => {
+      listEntered = resolve;
+    });
+    let releaseList: ((entries: { k: string; updatedAt: number }[]) => void) | undefined =
+      undefined;
+    const listed = new Promise<{ k: string; updatedAt: number }[]>(resolve => {
+      releaseList = resolve;
+    });
+    kvMock.listEntries.mockImplementationOnce(async () => {
+      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- resolver assigned synchronously
+      listEntered!();
+      return listed;
+    });
+
+    saveDraft('u1', 'written', 'v');
+    const write = flushDraft('u1', 'written');
+    await enteredList;
+    const clear = clearDraft('u1', 'cleared');
+    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- resolver assigned synchronously
+    releaseList!([
+      { k: 'cleared', updatedAt: 1 },
+      { k: 'written', updatedAt: 2 },
+    ]);
+    await write;
+    await clear;
+    expect(kvStore.has(storageKey('draft:u1', 'cleared'))).toBe(false);
+
+    const resyncedDuringWrite = kvMock.listEntries.mock.calls.length > 1;
+    kvMock.listEntries.mockClear();
+    kvMock.listEntryValues.mockClear();
+
+    // Storage holds one entry (`written`). The pre-clear snapshot included
+    // `cleared`; a stale cache would skip this list and keep the wrong count.
+    saveDraft('u1', 'written', 'warm');
+    await flushDraft('u1', 'written');
+    expect(resyncedDuringWrite || kvMock.listEntries.mock.calls.length === 1).toBe(true);
+    expect(kvMock.listEntryValues).not.toHaveBeenCalled();
+  });
+});
+/* eslint-enable no-await-in-loop */

@@ -251,10 +251,32 @@ type PendingSave = {
   value: unknown;
 };
 
+type DraftScopeIndexEntryKind = 'empty' | 'nonEmpty' | 'unknown';
+
+type DraftScopeIndex = {
+  // Insertion order is `updated_at` order: oldest first, newest last.
+  entries: Map<string, DraftScopeIndexEntryKind>;
+  syncedAt: number;
+};
+
+// A bounded, per-scope in-memory index of the keys a draft scope holds. It
+// keeps warm saves from re-listing the whole scope on every commit, while the
+// TTL and LRU cap bound stale memory and the number of tracked accounts.
+const DRAFT_INDEX_MAX_SCOPES = 32;
+const DRAFT_INDEX_TTL_MS = 60_000;
+const draftScopeIndexes = new Map<string, DraftScopeIndex>();
+// Bumped by every clear/failure so an in-flight snapshot cannot be cached
+// after a concurrent mutation.
+let draftIndexGeneration = 0;
+
 const pendingSaves = new Map<string, PendingSave>();
 
 function fullKey(userId: string, entityKey: string): string {
   return `${draftScope(userId)}\u0000${entityKey}`;
+}
+
+function draftScopeQueueKey(scope: string): string {
+  return `draft-index:${scope}`;
 }
 
 function reportDraftFailure(
@@ -337,16 +359,31 @@ async function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload
   }
   const key = fullKey(userId, entityKey);
   await chainSave(key, async () => {
-    // The authoritative fence lives inside the chained run: a write queued
-    // before a sign-out/sign-in must never land after the epoch moved.
+    // Skip an already-stale write before queueing. The scope queue rechecks
+    // below because another key's slow save can delay this write past an
+    // epoch change, and it must not land after a sign-out/sign-in.
     if (!isCurrentAuthEpoch(epoch)) {
       return;
     }
-    await encryptedKv.setItem(draftScope(userId), entityKey, serialized);
-    // A write replaces whatever could not be read, so the next mismatch on
-    // this key is a new value rather than a repeat.
-    forgetShapeMismatch(draftScope(userId), entityKey);
-    await evictOldestBeyondCap(draftScope(userId));
+    const scope = draftScope(userId);
+    await chainSave(draftScopeQueueKey(scope), async () => {
+      // The authoritative fence lives inside the scope queue, immediately
+      // before the write it guards.
+      if (!isCurrentAuthEpoch(epoch)) {
+        return;
+      }
+      try {
+        await encryptedKv.setItem(scope, entityKey, serialized);
+        // A write replaces whatever could not be read, so the next mismatch on
+        // this key is a new value rather than a repeat.
+        forgetShapeMismatch(scope, entityKey);
+        await evictOldestBeyondCap(scope, entityKey, serialized);
+      } catch (error) {
+        // The storage and the cached snapshot may disagree after a failure.
+        invalidateDraftScopeIndex(scope);
+        throw error;
+      }
+    });
   });
 }
 
@@ -365,6 +402,11 @@ async function writeDraftSafely(payload: DraftWritePayload): Promise<void> {
   }
 }
 
+function isJsonWhitespace(code: number): boolean {
+  // eslint-disable-next-line eslint-plugin-unicorn/number-literal-case -- oxfmt prefers lowercase hex
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+}
+
 /**
  * Whether a stored draft value is a text draft a reader sees nothing in.
  *
@@ -375,6 +417,41 @@ async function writeDraftSafely(payload: DraftWritePayload): Promise<void> {
  * never counts as empty.
  */
 function holdsNoVisibleText(raw: string): boolean {
+  // Only a JSON string can be an empty text draft. Any other JSON value, or a
+  // malformed value, is not empty; checking the first non-whitespace character
+  // answers that without parsing.
+  let start = 0;
+  while (start < raw.length && isJsonWhitespace(raw.codePointAt(start) ?? 0)) {
+    start += 1;
+  }
+  if (start >= raw.length || raw.codePointAt(start) !== 0x22) {
+    return false;
+  }
+  let end = raw.length - 1;
+  while (end > start && isJsonWhitespace(raw.codePointAt(end) ?? 0)) {
+    end -= 1;
+  }
+  if (end <= start || raw.codePointAt(end) !== 0x22) {
+    return false;
+  }
+  // A plain printed-ASCII string has a direct answer: no escapes, no Unicode,
+  // and the only blank ASCII character is the space. Everything else keeps the
+  // exact JSON.parse + hasVisibleComposerText semantics.
+  let printableAscii = true;
+  for (let index = start + 1; index < end; index += 1) {
+    const code = raw.codePointAt(index) ?? 0;
+    if (code !== 0x20) {
+      // eslint-disable-next-line eslint-plugin-unicorn/number-literal-case -- oxfmt prefers lowercase hex
+      if (code > 0x20 && code <= 0x7e && code !== 0x22 && code !== 0x5c) {
+        return false;
+      }
+      printableAscii = false;
+      break;
+    }
+  }
+  if (printableAscii) {
+    return true;
+  }
   let parsed = null;
   try {
     parsed = JSON.parse(raw);
@@ -384,32 +461,172 @@ function holdsNoVisibleText(raw: string): boolean {
   return isStringDraft(parsed) && !hasVisibleComposerText(parsed);
 }
 
-async function evictOldestBeyondCap(scope: string): Promise<void> {
-  // The keys-only read is the cheap check every committed write makes; the
-  // values below are read only once the scope is actually over the cap.
-  const listed = await encryptedKv.listEntries(scope);
-  if (listed.length <= DRAFT_MAX_ENTRIES) {
-    return;
+function invalidateDraftScopeIndex(scope: string): void {
+  draftIndexGeneration += 1;
+  draftScopeIndexes.delete(scope);
+}
+
+function readDraftScopeIndex(scope: string): DraftScopeIndex | null {
+  const cached = draftScopeIndexes.get(scope);
+  if (!cached) {
+    return null;
   }
-  const stored = await encryptedKv.listEntryValues(scope);
-  const overflow = stored.length - DRAFT_MAX_ENTRIES;
+  if (Date.now() - cached.syncedAt >= DRAFT_INDEX_TTL_MS) {
+    draftScopeIndexes.delete(scope);
+    return null;
+  }
+  // Refresh recency so eviction drops the least recently used scope.
+  draftScopeIndexes.delete(scope);
+  draftScopeIndexes.set(scope, cached);
+  return cached;
+}
+
+function storeDraftScopeIndex(scope: string, index: DraftScopeIndex): void {
+  draftScopeIndexes.delete(scope);
+  draftScopeIndexes.set(scope, index);
+  while (draftScopeIndexes.size > DRAFT_INDEX_MAX_SCOPES) {
+    const oldest = draftScopeIndexes.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    draftScopeIndexes.delete(oldest);
+  }
+}
+
+function classifySerializedDraft(serialized: string): DraftScopeIndexEntryKind {
+  return holdsNoVisibleText(serialized) ? 'empty' : 'nonEmpty';
+}
+
+async function indexAfterWrite(
+  scope: string,
+  entityKey: string,
+  serialized: string
+): Promise<{ index: DraftScopeIndex; generation: number }> {
+  const kind = classifySerializedDraft(serialized);
+  for (;;) {
+    const generation = draftIndexGeneration;
+    const cached = readDraftScopeIndex(scope);
+    if (cached) {
+      cached.entries.delete(entityKey);
+      cached.entries.set(entityKey, kind);
+      return { index: cached, generation };
+    }
+    // eslint-disable-next-line no-await-in-loop -- a clear during the read retries with the fresh snapshot
+    const listed = await encryptedKv.listEntries(scope);
+    if (generation === draftIndexGeneration) {
+      const entries = new Map<string, DraftScopeIndexEntryKind>();
+      for (const entry of listed) {
+        entries.set(entry.k, 'unknown');
+      }
+      entries.delete(entityKey);
+      entries.set(entityKey, kind);
+      const index: DraftScopeIndex = { entries, syncedAt: Date.now() };
+      storeDraftScopeIndex(scope, index);
+      return { index, generation };
+    }
+  }
+}
+
+async function readClassifiedScopeEntries(scope: string): Promise<{
+  entries: Map<string, DraftScopeIndexEntryKind>;
+  generation: number;
+}> {
+  for (;;) {
+    const generation = draftIndexGeneration;
+    // eslint-disable-next-line no-await-in-loop -- a clear during the value read retries with the fresh snapshot
+    const stored = await encryptedKv.listEntryValues(scope);
+    if (generation === draftIndexGeneration) {
+      const entries = new Map<string, DraftScopeIndexEntryKind>();
+      for (const entry of stored) {
+        entries.set(entry.k, holdsNoVisibleText(entry.v) ? 'empty' : 'nonEmpty');
+      }
+      return { entries, generation };
+    }
+  }
+}
+
+async function evictOldestOnce(
+  scope: string,
+  entityKey: string,
+  serialized: string
+): Promise<boolean> {
+  let { index, generation } = await indexAfterWrite(scope, entityKey, serialized);
+  if (generation !== draftIndexGeneration) {
+    return true;
+  }
+  if (index.entries.size <= DRAFT_MAX_ENTRIES) {
+    return false;
+  }
+  let hasUnknown = false;
+  for (const kind of index.entries.values()) {
+    if (kind === 'unknown') {
+      hasUnknown = true;
+      break;
+    }
+  }
+  if (hasUnknown) {
+    const classified = await readClassifiedScopeEntries(scope);
+    index = { entries: classified.entries, syncedAt: Date.now() };
+    generation = classified.generation;
+  }
+  const overflow = index.entries.size - DRAFT_MAX_ENTRIES;
   if (overflow <= 0) {
-    return;
+    if (generation === draftIndexGeneration) {
+      storeDraftScopeIndex(scope, index);
+    } else {
+      invalidateDraftScopeIndex(scope);
+    }
+    return false;
   }
   // A draft with nothing visible in it goes before any draft that holds text,
   // then the oldest text draft goes; each group keeps `updated_at` order.
-  const empty: encryptedKv.KVValuePair[] = [];
-  const withText: encryptedKv.KVValuePair[] = [];
-  for (const entry of stored) {
-    (holdsNoVisibleText(entry.v) ? empty : withText).push(entry);
+  const empty: string[] = [];
+  const withContent: string[] = [];
+  for (const [key, kind] of index.entries) {
+    (kind === 'empty' ? empty : withContent).push(key);
   }
-  const evicted = [...empty, ...withText].slice(0, overflow);
-  await Promise.all(
-    evicted.map(async entry => {
-      await encryptedKv.removeItem(scope, entry.k);
-      forgetShapeMismatch(scope, entry.k);
+  const evicted = [...empty, ...withContent].slice(0, overflow);
+  if (generation !== draftIndexGeneration) {
+    // The snapshot was invalidated before any victim was removed; rebuild
+    // against current storage instead of evicting from stale entries.
+    return true;
+  }
+  // Drain every started removal before releasing the scope queue: a late
+  // removal must never race a subsequent save rebuilding the index.
+  const removals = await Promise.allSettled(
+    evicted.map(async key => {
+      await encryptedKv.removeItem(scope, key);
+      forgetShapeMismatch(scope, key);
     })
   );
+  for (const result of removals) {
+    if (result.status === 'rejected') {
+      throw result.reason;
+    }
+  }
+  if (generation !== draftIndexGeneration) {
+    invalidateDraftScopeIndex(scope);
+    return false;
+  }
+  for (const key of evicted) {
+    index.entries.delete(key);
+  }
+  storeDraftScopeIndex(scope, index);
+  return false;
+}
+
+async function evictOldestBeyondCap(
+  scope: string,
+  entityKey: string,
+  serialized: string
+): Promise<void> {
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop -- retries only when the snapshot was invalidated
+    const retry = await evictOldestOnce(scope, entityKey, serialized);
+    if (!retry) {
+      return;
+    }
+  }
 }
 
 /**
@@ -528,11 +745,18 @@ export async function clearDraft(userId: string, entityKey: string): Promise<boo
     clearTimeout(pending.timer);
     pendingSaves.delete(key);
   }
+  const scope = draftScope(userId);
   try {
     await chainSave(key, async () => {
-      await encryptedKv.removeItem(draftScope(userId), entityKey);
+      await chainSave(draftScopeQueueKey(scope), async () => {
+        try {
+          await encryptedKv.removeItem(scope, entityKey);
+          forgetShapeMismatch(scope, entityKey);
+        } finally {
+          invalidateDraftScopeIndex(scope);
+        }
+      });
     });
-    forgetShapeMismatch(draftScope(userId), entityKey);
     return true;
   } catch (error) {
     reportDraftFailure(error, 'clear');
@@ -562,13 +786,20 @@ export async function clearDraftIfStill(
     return;
   }
   const key = fullKey(userId, entityKey);
+  const scope = draftScope(userId);
   try {
     await chainSave(key, async () => {
-      const current = await encryptedKv.getItem(draftScope(userId), entityKey);
-      if (current === expectedSerialized) {
-        await encryptedKv.removeItem(draftScope(userId), entityKey);
-        forgetShapeMismatch(draftScope(userId), entityKey);
-      }
+      await chainSave(draftScopeQueueKey(scope), async () => {
+        try {
+          const current = await encryptedKv.getItem(scope, entityKey);
+          if (current === expectedSerialized) {
+            await encryptedKv.removeItem(scope, entityKey);
+            forgetShapeMismatch(scope, entityKey);
+          }
+        } finally {
+          invalidateDraftScopeIndex(scope);
+        }
+      });
     });
   } catch (error) {
     reportDraftFailure(error, 'clear');
@@ -582,4 +813,6 @@ export function resetDraftTimersForTests(): void {
     clearTimeout(pending.timer);
   }
   pendingSaves.clear();
+  draftIndexGeneration += 1;
+  draftScopeIndexes.clear();
 }

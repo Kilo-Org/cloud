@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { addBreadcrumb, captureException } from '@sentry/nextjs';
+import { runAfterResponse } from '@/lib/after-response';
 import type { PullRequestPayload } from '../webhook-schemas';
 import { GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -750,29 +751,29 @@ export async function handlePullRequestCodeReview(
 
     await Promise.all([createCheck, addEyesReaction]);
 
-    // Review is created with status='pending' and dispatch will pick it up if slots available
-    try {
-      const dispatchResult = await tryDispatchPendingReviews(owner);
-
-      logExceptInTest(`Dispatch attempt for ${repository.full_name}#${pull_request.number}`, {
-        reviewId,
-        dispatched: dispatchResult.dispatched,
-        notDispatched: dispatchResult.notDispatched,
-        activeCount: dispatchResult.activeCount,
-      });
-    } catch (dispatchError) {
-      logExceptInTest('Error during dispatch:', dispatchError);
-      captureException(dispatchError, {
-        tags: { source: 'pull_request_webhook_dispatch' },
-        extra: {
+    await runAfterResponse(
+      async () => {
+        const dispatchResult = await tryDispatchPendingReviews(owner);
+        logExceptInTest(`Dispatch attempt for ${repository.full_name}#${pull_request.number}`, {
           reviewId,
-          repository: repository.full_name,
-          prNumber: pull_request.number,
-          owner,
-        },
-      });
-      // Don't throw - review record created as pending, will be picked up later
-    }
+          dispatched: dispatchResult.dispatched,
+          notDispatched: dispatchResult.notDispatched,
+          activeCount: dispatchResult.activeCount,
+        });
+      },
+      dispatchError => {
+        logExceptInTest('Error during dispatch:', dispatchError);
+        captureException(dispatchError, {
+          tags: { source: 'pull_request_webhook_dispatch' },
+          extra: {
+            reviewId,
+            repository: repository.full_name,
+            prNumber: pull_request.number,
+            owner,
+          },
+        });
+      }
+    );
 
     return NextResponse.json(
       {

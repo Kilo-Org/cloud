@@ -30,6 +30,12 @@ export const API_METRICS_STREAM_SCHEMA = {
     { name: 'complete_request_ms', type: 'int64', required: true },
     { name: 'status_code', type: 'int32', required: true },
     { name: 'created_at', type: 'int64', required: true },
+    { name: 'organization_id', type: 'string', required: false },
+    { name: 'requested_model', type: 'string', required: false },
+    { name: 'mode', type: 'string', required: false },
+    { name: 'is_streaming', type: 'bool', required: false },
+    { name: 'is_anonymous', type: 'bool', required: false },
+    { name: 'stream_outcome', type: 'string', required: false },
   ],
 } as const satisfies StreamSchemaDescriptor;
 

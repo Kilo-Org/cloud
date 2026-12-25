@@ -100,6 +100,49 @@ describe('metrics stream schema contracts', () => {
     expect(record).not.toHaveProperty('streamOutcome');
     expect(record.ttfb_ms).toBe(120);
     expect(record.is_error).toBe(false);
+    expect(record.organization_id).toBeUndefined();
+    expect(record.requested_model).toBe('claude');
+    expect(record.mode).toBeUndefined();
+    expect(record.is_streaming).toBe(true);
+    expect(record.is_anonymous).toBe(false);
+    expect(record.stream_outcome).toBeUndefined();
+  });
+
+  it('emitted API metrics record preserves populated optional attributes', async () => {
+    const params = ApiMetricsParamsSchema.parse({
+      kiloUserId: 'user-1',
+      organizationId: 'org-1',
+      isAnonymous: false,
+      isStreaming: false,
+      userByok: false,
+      mode: 'build',
+      provider: 'anthropic',
+      inferenceProvider: 'anthropic',
+      requestedModel: 'claude',
+      resolvedModel: 'claude-sonnet',
+      toolsAvailable: [],
+      toolsUsed: [],
+      ttfbMs: 50,
+      completeRequestMs: 200,
+      statusCode: 502,
+      streamOutcome: 'upstream_error',
+    });
+    const { records, waitUntilPromises } = captureStreamRecord((env, waitUntil) =>
+      writeApiMetricsDataPoint(params, 'kilo-gateway', env, waitUntil)
+    );
+    await Promise.all(waitUntilPromises);
+
+    expect(records).toHaveLength(1);
+    const [record] = records[0] as [Record<string, unknown>];
+    assertConformsToSchema(record, API_METRICS_STREAM_SCHEMA);
+    expect(record).toMatchObject({
+      organization_id: 'org-1',
+      requested_model: 'claude',
+      mode: 'build',
+      is_streaming: false,
+      is_anonymous: false,
+      stream_outcome: 'upstream_error',
+    });
   });
 
   it('emitted session metrics record conforms to the canonical descriptor', async () => {

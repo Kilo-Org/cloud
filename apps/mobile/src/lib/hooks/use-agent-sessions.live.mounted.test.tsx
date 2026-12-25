@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- DOM-free React Native hook integration; the mount gate matrix exceeds the default line limit */
 import { createElement } from 'react';
-import { onlineManager } from '@tanstack/react-query';
+import { onlineManager, QueryObserver } from '@tanstack/react-query';
 import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,6 +21,7 @@ import {
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
+import type * as NeedsInputNotification from '@/lib/needs-input-notification';
 
 const state = vi.hoisted(() => ({
   auth: {
@@ -102,6 +103,19 @@ vi.mock('expo-notifications', () => ({
   scheduleNotificationAsync: state.scheduleNotificationAsync,
   dismissNotificationAsync: state.dismissNotificationAsync,
 }));
+const planCalls = vi.hoisted(() => ({ count: 0 }));
+vi.mock('@/lib/needs-input-notification', async importOriginal => {
+  const actual = await importOriginal<typeof NeedsInputNotification>();
+  return {
+    ...actual,
+    planNeedsInputNotifications: (
+      ...args: Parameters<typeof actual.planNeedsInputNotifications>
+    ) => {
+      planCalls.count += 1;
+      return actual.planNeedsInputNotifications(...args);
+    },
+  };
+});
 
 let client = makeTestQueryClient();
 let connection = makeConnection();
@@ -158,6 +172,7 @@ beforeEach(() => {
   state.preferencesRequest.mockReset().mockResolvedValue({ agentAttention: true });
   state.scheduleNotificationAsync.mockClear();
   state.dismissNotificationAsync.mockClear();
+  planCalls.count = 0;
   state.mountSync = false;
   leases = 0;
   connection = makeConnection({
@@ -468,6 +483,58 @@ describe('live query presentation and refresh contracts', () => {
       await flush();
     });
     expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-plans needs-input notifications only for data-changing cache events', async () => {
+    state.mountSync = true;
+    client.setQueryData(QUERY_KEY, {
+      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+    });
+    await render();
+    expect(state.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ identifier: 'needs-input:ses_1' })
+    );
+    const planned = planCalls.count;
+
+    // Cache events that leave the data untouched must not scan or re-plan.
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: QUERY_KEY, refetchType: 'none' });
+      await client.invalidateQueries({ queryKey: preferencesKey(), refetchType: 'none' });
+      for (const queryKey of [QUERY_KEY, preferencesKey()]) {
+        const observer = new QueryObserver(client, { queryKey, enabled: false });
+        const unsubscribe = observer.subscribe(() => undefined);
+        unsubscribe();
+      }
+      await flush();
+    });
+    expect(planCalls.count).toBe(planned);
+
+    // A data update that leaves the raise re-plans and dismisses it.
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'running' })],
+      });
+      await flush();
+    });
+    expect(planCalls.count).toBeGreaterThan(planned);
+    expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
+  });
+
+  it('dismisses a posted raise when the active-sessions query is removed', async () => {
+    state.mountSync = true;
+    client.setQueryData(QUERY_KEY, {
+      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+    });
+    await render();
+    expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    const planned = planCalls.count;
+
+    await act(async () => {
+      client.removeQueries({ queryKey: QUERY_KEY, exact: true });
+      await flush();
+    });
+    expect(planCalls.count).toBeGreaterThan(planned);
+    expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
   });
 
   it('settles a freshly selected scope whose first load a socket write canceled', async () => {

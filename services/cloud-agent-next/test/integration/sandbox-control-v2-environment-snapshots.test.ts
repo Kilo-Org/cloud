@@ -804,6 +804,54 @@ describe('environment snapshot launch', () => {
     );
   });
 
+  it.each([
+    { reason: 'incompatible' as const, status: 'admitted' as const },
+    { reason: 'incompatible' as const, status: 'active' as const },
+    { reason: 'expired' as const, status: 'admitted' as const },
+  ])(
+    'reports building when a $reason snapshot already has a $status replacement build',
+    async ({ reason, status }) => {
+      const replacementBuildId = '88888888-8888-4888-8888-888888888888';
+      const fields = vi.spyOn(logger, 'withFields');
+      const provider = createFakeProvider();
+      const envOverride = {
+        ENVIRONMENT_BUILD: fakeEnvironmentBuild({
+          snapshot: null,
+          reason,
+          admission: { status, buildId: replacementBuildId },
+          build: {
+            buildId: replacementBuildId,
+            state: status === 'admitted' ? 'queued' : 'capturing',
+            outcome: null,
+            failureReason: null,
+          },
+        }).namespace,
+      };
+      const { stub, peer } = await setup(
+        `sbx__env_launch_${reason}_${status}`,
+        provider,
+        envOverride
+      );
+      await stub.prepare(prepareInput(BUILD));
+      await waitForFailed(peer);
+
+      expect(provider.launchEnvs).toHaveLength(0);
+      expect(environmentSnapshotDetails(peer)).toContain(
+        'Environment is building. Retry when it finishes.'
+      );
+      const records = fields.mock.calls.map(([record]) => record);
+      expect(records.filter(record => record.diagnosticEvent === 'snapshot_start_blocked')).toEqual(
+        [
+          expect.objectContaining({
+            reason: 'environment_building',
+            environmentId: REFERENCE.environmentId,
+            buildId: replacementBuildId,
+          }),
+        ]
+      );
+    }
+  );
+
   it('fails a required environment without an image start when the lookup is unavailable', async () => {
     const provider = createFakeProvider();
     const { stub, peer } = await setup('sbx__env_launch_required_lookup', provider, {

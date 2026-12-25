@@ -259,19 +259,7 @@ function blockedEnvironment(
         buildId,
       };
     case 'expired':
-      return {
-        reason: 'environment_snapshot_expired',
-        detail: ENVIRONMENT_SNAPSHOT_MESSAGES.rebuild,
-        environmentId,
-        buildId,
-      };
     case 'incompatible':
-      return {
-        reason: 'environment_snapshot_incompatible',
-        detail: ENVIRONMENT_SNAPSHOT_MESSAGES.rebuild,
-        environmentId,
-        buildId,
-      };
     case 'missing':
       break;
   }
@@ -361,6 +349,22 @@ function blockedEnvironment(
       }
       break;
     case 'not_needed':
+      if (resolution.reason === 'expired') {
+        return {
+          reason: 'environment_snapshot_expired',
+          detail: ENVIRONMENT_SNAPSHOT_MESSAGES.rebuild,
+          environmentId,
+          buildId,
+        };
+      }
+      if (resolution.reason === 'incompatible') {
+        return {
+          reason: 'environment_snapshot_incompatible',
+          detail: ENVIRONMENT_SNAPSHOT_MESSAGES.rebuild,
+          environmentId,
+          buildId,
+        };
+      }
       return {
         reason: 'environment_not_built',
         detail: 'Environment has no snapshot. Build the environment first.',

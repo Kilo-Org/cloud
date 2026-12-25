@@ -50,6 +50,7 @@ import { TRPCError } from '@trpc/server';
 import { rootRouter } from '@/routers/root-router';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { prefetchSignedInDevices } from '@/lib/auth/signed-in-devices-prefetch';
+import { prefetchAccountPats } from '@/lib/auth/account-pats-prefetch';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
@@ -130,6 +131,14 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
       cookieHeader: requestHeaders.get('cookie'),
     })
   );
+  const accountPatsPromise = sessionRefPromise.then(sessionRef =>
+    prefetchAccountPats({
+      userId: user.id,
+      auth,
+      sessionRef,
+      cookieHeader: requestHeaders.get('cookie'),
+    })
+  );
 
   const [
     sandboxAccess,
@@ -139,6 +148,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     orgs,
     contributorChampionBadge,
     sessionRef,
+    initialKeys,
   ] = await Promise.all([
     getSandboxCredentialAccess(user.id),
     // D54: released clients still read the legacy profile key, and a user needs self-service reset
@@ -149,6 +159,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     getRequestUserOrganizationsWithSeats(user.id),
     getContributorChampionProfileBadgeForUser({ userId: user.id }),
     sessionRefPromise,
+    accountPatsPromise,
     kiloPassPrefetch,
     devicesPrefetch,
   ]);
@@ -251,6 +262,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         sessionRef={sessionRef}
         canSignIn={servesUtsBrowserSignIn()}
         sandboxAccess={sandboxAccess}
+        initialKeys={initialKeys ?? undefined}
       />
 
       <HydrationBoundary state={dehydrate(devicesQueryClient)}>

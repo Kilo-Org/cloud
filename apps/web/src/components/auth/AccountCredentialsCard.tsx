@@ -161,11 +161,13 @@ export function AccountCredentialsCard({
   sessionRef,
   canSignIn,
   sandboxAccess,
+  initialKeys,
 }: {
   orgId?: string;
   sessionRef: string | null;
   canSignIn: boolean;
   sandboxAccess?: SandboxCredentialAccess;
+  initialKeys?: CredentialRow[];
 }) {
   const organization = orgId !== undefined;
   const memberOrganizations = sandboxAccess?.organizations ?? [];
@@ -242,6 +244,8 @@ export function AccountCredentialsCard({
     enabled: !retired && sessionRef !== null,
     gcTime: 0,
     retry: false,
+    initialData: initialKeys ? { status: 'ready' as const, keys: initialKeys } : undefined,
+    refetchOnMount: initialKeys === undefined,
     queryFn: async ({
       signal,
     }): Promise<{ status: 'stale' } | Extract<Load, { status: 'ready' }>> => {

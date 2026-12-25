@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
 import type * as CardModule from './AccountCredentialsCard';
+import type * as ReactQuery from '@tanstack/react-query';
 
 // @swc/jest compiles the card's JSX for the classic runtime, which reads React from scope.
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -24,10 +25,17 @@ const mockQueryResult: {
   refetch: mockRefetch,
 };
 
-jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => mockQueryResult,
-  useQueryClient: () => mockQueryClient,
-}));
+let mockRealQuery = false;
+
+jest.mock('@tanstack/react-query', () => {
+  const actual = jest.requireActual<typeof ReactQuery>('@tanstack/react-query');
+  return {
+    ...actual,
+    useQuery: (options: Parameters<typeof actual.useQuery>[0]) =>
+      mockRealQuery ? actual.useQuery(options) : mockQueryResult,
+    useQueryClient: () => (mockRealQuery ? actual.useQueryClient() : mockQueryClient),
+  };
+});
 
 jest.mock('@/components/ui/select', () => {
   function SelectContent({ children }: { children?: React.ReactNode }) {
@@ -121,6 +129,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  mockRealQuery = false;
   jest.clearAllMocks();
 });
 
@@ -313,6 +322,69 @@ describe('AccountCredentialsCard guidance and anchor', () => {
     const failed = renderToStaticMarkup(createElement(AccountCredentialsCard, BASE));
     expect(failed).toContain('Couldn’t load keys. Try again.');
     expect(failed).toContain('Refresh list');
+  });
+});
+
+describe('AccountCredentialsCard server-rendered list', () => {
+  function mountWithQueryClient(props: Record<string, unknown>) {
+    mockRealQuery = true;
+    const { QueryClient, QueryClientProvider } =
+      jest.requireActual<typeof ReactQuery>('@tanstack/react-query');
+    const client = new QueryClient();
+    const dom = installDom();
+    let root!: Root;
+    act(() => {
+      root = createRoot(dom.container);
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(AccountCredentialsCard, { ...BASE, ...props })
+        )
+      );
+    });
+    return {
+      container: dom.container,
+      cleanup: () => {
+        act(() => root.unmount());
+        client.clear();
+        dom.cleanup();
+      },
+    };
+  }
+
+  it('renders seeded keys without fetching the list on mount', async () => {
+    const mounted = mountWithQueryClient({ initialKeys: [ROW] });
+    try {
+      await flush();
+      expect(mounted.container.textContent).toContain('MacBook CLI');
+      expect(mockFetch).not.toHaveBeenCalled();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('shows the create form for a seeded empty list without fetching', async () => {
+    const mounted = mountWithQueryClient({ initialKeys: [] });
+    try {
+      await flush();
+      expect(mounted.container.querySelector('form')).not.toBeNull();
+      expect(mockFetch).not.toHaveBeenCalled();
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('fetches the list on mount without seeded keys', async () => {
+    mockFetch.mockResolvedValue(Response.json({ keys: [ROW] }));
+    const mounted = mountWithQueryClient({ initialKeys: undefined });
+    try {
+      await flush();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0]?.[0]).toBe('/api/account/pats');
+    } finally {
+      mounted.cleanup();
+    }
   });
 });
 

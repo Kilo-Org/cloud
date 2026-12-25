@@ -5,6 +5,7 @@ import {
   encryptKeyedEnvelope,
   EncryptionConfigurationError,
   EncryptionFormatError,
+  hasKeyedEnvelopePrivateKey,
   parseKeyedEnvelope,
   serializeKeyedEnvelope,
   type KeyedEnvelope,
@@ -138,5 +139,51 @@ describe('keyed envelopes', () => {
     expect(() =>
       decryptKeyedEnvelope(serialized, scheme, { active: { keyId: 'active-key' } })
     ).toThrow('Private key is not configured');
+  });
+
+  test('reports whether a key ID has a usable private key', () => {
+    const { privateKey } = generateTestKeyPair();
+    const { privateKey: retiredPrivateKey } = generateTestKeyPair();
+
+    expect(
+      hasKeyedEnvelopePrivateKey('active-key', {
+        active: { keyId: 'active-key', privateKeyPem: privateKey },
+      })
+    ).toBe(true);
+    expect(
+      hasKeyedEnvelopePrivateKey('active-key', {
+        active: { keyId: 'active-key' },
+        decrypt: [{ keyId: 'active-key', privateKeyPem: privateKey }],
+      })
+    ).toBe(true);
+    expect(
+      hasKeyedEnvelopePrivateKey('retired-key', {
+        active: { keyId: 'active-key', privateKeyPem: privateKey },
+        decrypt: [{ keyId: 'retired-key', privateKeyPem: retiredPrivateKey }],
+      })
+    ).toBe(true);
+    expect(hasKeyedEnvelopePrivateKey('active-key', { active: { keyId: 'active-key' } })).toBe(
+      false
+    );
+    expect(hasKeyedEnvelopePrivateKey('unknown-key', { active: { keyId: 'active-key' } })).toBe(
+      false
+    );
+  });
+
+  test('matches decryptKeyedEnvelope when duplicate decrypt slots exist for the same key ID', () => {
+    const { publicKey, privateKey } = generateTestKeyPair();
+    const serialized = encryptKeyedEnvelope('active token', scheme, {
+      keyId: 'active-key',
+      publicKeyPem: publicKey,
+    });
+    const keys = {
+      active: { keyId: 'other-key' },
+      decrypt: [{ keyId: 'active-key' }, { keyId: 'active-key', privateKeyPem: privateKey }],
+    };
+
+    expect(hasKeyedEnvelopePrivateKey('active-key', keys)).toBe(false);
+    expect(() => decryptKeyedEnvelope(serialized, scheme, keys)).toThrow(
+      EncryptionConfigurationError
+    );
   });
 });

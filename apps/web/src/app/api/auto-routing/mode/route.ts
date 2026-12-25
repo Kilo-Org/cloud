@@ -123,18 +123,18 @@ async function resolveOwner(
       method: request.method,
     });
     await ensureOrganizationAccess(access, trustedOrganizationId, roles);
-    // Legacy Kilo API credentials carry neither browser SSO provenance nor a UTS
-    // interactive grant, and a derived credential kind or token source is not verified
-    // provenance. Enforce the live policy from verified provenance alone here, after
-    // membership and credential-tenant checks have passed.
+    // Legacy human Kilo API bearer tokens carry neither browser SSO provenance nor a UTS
+    // interactive grant, so ensureOrganizationAccess returns before evaluating the
+    // organization's live SSO policy. Enforce it here, after membership and credential-tenant
+    // checks have passed.
     const isLegacyHumanBearer =
       access.browserSso === undefined &&
       auth.userBearerFamily !== 'uts' &&
+      (auth.credential === undefined || auth.credential === 'human_bearer') &&
       !auth.user.is_bot &&
       auth.botId === undefined &&
       auth.cloudAgentAuthority === undefined &&
-      !auth.internalApiUse &&
-      auth.credential !== 'service_assertion';
+      !auth.internalApiUse;
     if (isLegacyHumanBearer) {
       let policy: Awaited<ReturnType<typeof resolveEffectiveOrganizationSsoPolicy>>;
       try {

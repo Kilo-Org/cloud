@@ -112,7 +112,6 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { isLiveOrganization } from '@kilocode/web-shared/lib/admin/support-access-resolver';
 import {
   assertOrganizationSso,
   personalUtsBearerSsoContext,
@@ -710,22 +709,7 @@ async function assertWorktreeSignedScopeAndSso(
   organizationId: string | null
 ) {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
-  if (organizationId === null) return;
-  try {
-    await assertOrganizationSso(ctx, organizationId);
-  } catch (error) {
-    // A missing or soft-deleted organization is soft-hidden by the worktree queries, which
-    // require a live membership; its SSO policy is unresolved, so do not turn the hidden
-    // workspace into an organization SSO denial.
-    if (
-      error instanceof TRPCError &&
-      error.code === 'FORBIDDEN' &&
-      !(await isLiveOrganization(organizationId))
-    ) {
-      return;
-    }
-    throw error;
-  }
+  if (organizationId !== null) await assertOrganizationSso(ctx, organizationId);
 }
 
 /** Verify the user owns the session and still has access to its organization. */

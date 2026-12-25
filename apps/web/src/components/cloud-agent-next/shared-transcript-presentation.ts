@@ -17,6 +17,7 @@ import {
   readBackgroundResult,
   type BackgroundResult,
 } from '@kilocode/cloud-agent-sdk/background-result';
+import { NATIVE_PART_ID_FILE_SUFFIX } from '@kilocode/session-ingest-contracts';
 
 export type SharedTranscriptSegment =
   | { type: 'chat'; parts: Part[] }
@@ -102,12 +103,10 @@ function isChatPart(part: Part): boolean {
   return isTextPart(part) || isFilePart(part);
 }
 
-const TOOL_FILE_ID_SEPARATOR = '_file_';
-
 /** Native v2 projects files a tool returned as `${toolPartId}_file_${index}` file parts. */
 function producingToolPartId(part: Part): string | undefined {
   if (!isFilePart(part)) return undefined;
-  const separator = part.id.lastIndexOf(TOOL_FILE_ID_SEPARATOR);
+  const separator = part.id.lastIndexOf(NATIVE_PART_ID_FILE_SUFFIX);
   return separator > 0 ? part.id.slice(0, separator) : undefined;
 }
 

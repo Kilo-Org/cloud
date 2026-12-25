@@ -16,7 +16,7 @@ export function IntegrationsPageClient() {
           use{' '}
           <Link
             href="/cloud/triggers"
-            className="text-link hover:text-link-hover focus-visible:ring-ring relative rounded-sm underline underline-offset-4 outline-none before:absolute before:-inset-x-1 before:-inset-y-2 before:content-[''] focus-visible:ring-2 pointer-coarse:before:-inset-y-3 motion-safe:transition-colors motion-safe:duration-150"
+            className="text-link hover:text-link-hover focus-visible:ring-ring relative rounded-sm underline underline-offset-4 outline-none before:absolute before:-inset-x-1 before:-inset-y-2 before:content-[''] focus-visible:ring-2 pointer-coarse:before:-inset-y-3.5 motion-safe:transition-colors motion-safe:duration-150"
           >
             Webhooks / Triggers
           </Link>

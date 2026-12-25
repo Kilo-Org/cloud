@@ -6,7 +6,8 @@ import type { Metadata } from 'next';
 import type { IntegrationsPageClient as IntegrationsPageClientExport } from './IntegrationsPageClient';
 import type UserIntegrationsPageExport from './page';
 
-type MockGetUserFromAuthOrRedirect = (callbackPath?: string) => Promise<{ id: string }>;
+type AuthResponse = { user: { id: string } };
+type RequestContext = { user: { id: string }; signedOrganizationId?: string | null };
 type QueryOptions = {
   queryKey: unknown[];
   queryFn: () => Promise<unknown>;
@@ -17,7 +18,12 @@ const GITHUB_AUTHORIZATION = { connected: true, revoked: false };
 
 Object.assign(globalThis, { React });
 
-const mockGetUserFromAuthOrRedirect = jest.fn<MockGetUserFromAuthOrRedirect>();
+const AUTH = { user: { id: 'user-1' } };
+const REQUEST_CONTEXT: RequestContext = { user: { id: 'user-1' }, signedOrganizationId: 'org-1' };
+const mockGetServerComponentUserOrRedirect =
+  jest.fn<(redirect?: string) => Promise<{ auth: AuthResponse; user: { id: string } }>>();
+const mockCreateTRPCContext =
+  jest.fn<(opts: { resolvedAuth: AuthResponse }) => Promise<RequestContext>>();
 const mockSetPageTitle = jest.fn<(props: { title: string }) => void>();
 const mockCaptureException = jest.fn();
 const mockListSetupStatusQueryOptions = jest.fn<(input: unknown) => QueryOptions>(input => ({
@@ -45,8 +51,12 @@ jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: mockCreateTRPCOptionsProxy,
 }));
 
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
+  createTRPCContext: mockCreateTRPCContext,
+}));
+
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: mockGetServerComponentUserOrRedirect,
 }));
 
 jest.mock('next/link', () => ({
@@ -101,7 +111,11 @@ function renderPageClient(): string {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockGetUserFromAuthOrRedirect.mockResolvedValue({ id: 'user-1' });
+  mockGetServerComponentUserOrRedirect.mockResolvedValue({
+    auth: AUTH,
+    user: { id: 'user-1' },
+  });
+  mockCreateTRPCContext.mockResolvedValue(REQUEST_CONTEXT);
   mockListSetupStatusQueryOptions.mockImplementation((input: unknown) => ({
     queryKey: ['platformIntegrations', 'listSetupStatus', input],
     queryFn: () => Promise.resolve(SETUP_STATUS),
@@ -178,7 +192,7 @@ describe('Integrations page Webhooks / Triggers link', () => {
 
     expect(className).toContain('before:absolute');
     expect(className).toContain('before:-inset-y-2');
-    expect(className).toContain('pointer-coarse:before:-inset-y-3');
+    expect(className).toContain('pointer-coarse:before:-inset-y-3.5');
     expect(className).not.toContain('min-h-control-touch');
     expect(className).not.toContain('inline-flex');
   });
@@ -197,9 +211,10 @@ describe('Integrations server page auth guard and prefetch', () => {
   it('verifies authentication and seeds integration queries for the first render', async () => {
     const page = await UserIntegrationsPage();
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith('/users/sign_in');
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith('/users/sign_in');
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH });
     expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
-      expect.objectContaining({ ctx: { user: { id: 'user-1' } } })
+      expect.objectContaining({ ctx: REQUEST_CONTEXT })
     );
     expect(mockListSetupStatusQueryOptions).toHaveBeenCalledWith(undefined);
     expect(mockGetUserAuthorizationQueryOptions).toHaveBeenCalledWith();
@@ -237,9 +252,80 @@ describe('Integrations server page auth guard and prefetch', () => {
   });
 
   it('propagates the sign-in redirect when authentication fails', async () => {
-    mockGetUserFromAuthOrRedirect.mockRejectedValue(new Error('NEXT_REDIRECT'));
+    mockGetServerComponentUserOrRedirect.mockRejectedValue(new Error('NEXT_REDIRECT'));
 
     await expect(UserIntegrationsPage()).rejects.toThrow('NEXT_REDIRECT');
     expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+  });
+
+  it('reports a prefetch setup failure once', async () => {
+    const contextError = new Error('request context unavailable');
+    mockCreateTRPCContext.mockRejectedValueOnce(contextError);
+
+    const page = await UserIntegrationsPage();
+
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException).toHaveBeenCalledWith(contextError);
+    expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+    expect(collectElements(page).some(element => element.type === IntegrationsPageClient)).toBe(
+      true
+    );
+  });
+
+  it('reports a fast query failure even when its sibling hangs past the deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      const prefetchError = new Error('setup status unavailable');
+      mockListSetupStatusQueryOptions.mockImplementation((input: unknown) => ({
+        queryKey: ['platformIntegrations', 'listSetupStatus', input],
+        queryFn: () => Promise.reject(prefetchError),
+      }));
+      mockGetUserAuthorizationQueryOptions.mockImplementation(() => ({
+        queryKey: ['githubApps', 'getUserAuthorization'],
+        queryFn: () => new Promise(() => undefined),
+      }));
+
+      const pagePromise = UserIntegrationsPage();
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCaptureException).toHaveBeenCalledWith(prefetchError);
+
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+      expect(collectElements(page).some(element => element.type === IntegrationsPageClient)).toBe(
+        true
+      );
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('cancels in-flight prefetches on timeout without reporting cancellation', async () => {
+    jest.useFakeTimers();
+    const cancelSpy = jest.spyOn(QueryClient.prototype, 'cancelQueries');
+    try {
+      mockListSetupStatusQueryOptions.mockImplementation((input: unknown) => ({
+        queryKey: ['platformIntegrations', 'listSetupStatus', input],
+        queryFn: () => new Promise(() => undefined),
+      }));
+      mockGetUserAuthorizationQueryOptions.mockImplementation(() => ({
+        queryKey: ['githubApps', 'getUserAuthorization'],
+        queryFn: () => new Promise(() => undefined),
+      }));
+      const pagePromise = UserIntegrationsPage();
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+
+      expect(cancelSpy).toHaveBeenCalled();
+      expect(hydratedQueryData(page, ['platformIntegrations', 'listSetupStatus', undefined])).toBe(
+        undefined
+      );
+      expect(hydratedQueryData(page, ['githubApps', 'getUserAuthorization'])).toBe(undefined);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      cancelSpy.mockRestore();
+      jest.useRealTimers();
+    }
   });
 });

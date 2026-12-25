@@ -11,6 +11,7 @@ import { resumeSshSessions } from './manager';
  */
 export function startSshReconnectTriggers(): () => void {
   let wasActive = AppState.currentState === 'active';
+  let wasConnected: boolean | null = null;
   const appState = AppState.addEventListener('change', state => {
     const active = state === 'active';
     if (active && !wasActive) {
@@ -19,9 +20,14 @@ export function startSshReconnectTriggers(): () => void {
     wasActive = active;
   });
   const unsubscribeNetwork = addEventListener(state => {
-    if (state.isConnected === true) {
+    const connected = state.isConnected;
+    if (connected !== true && connected !== false) {
+      return;
+    }
+    if (connected && wasConnected === false) {
       resumeSshSessions();
     }
+    wasConnected = connected;
   });
   return () => {
     appState.remove();

@@ -726,6 +726,7 @@ export const cloudBillingSkusRouter = createTRPCRouter({
       predicates.push(
         eq(container_usage_interval.subject_type, input.search.subjectType),
         eq(container_usage_interval.subject_id, input.search.subjectId),
+        lt(container_usage_interval.started_at, input.search.end),
         sql`exists (
           select 1 from ${container_usage_segment}
           where ${container_usage_segment.interval_id} = ${container_usage_interval.id}
@@ -911,6 +912,7 @@ export const cloudBillingSkusRouter = createTRPCRouter({
         and(
           eq(container_usage_interval.subject_type, input.subjectType),
           eq(container_usage_interval.subject_id, input.subjectId),
+          lt(container_usage_interval.started_at, input.end),
           sql`${container_usage_segment.received_at} >= ${input.start}`,
           lt(container_usage_segment.received_at, input.end)
         )

@@ -14110,6 +14110,9 @@ export const container_usage_segment = pgTable(
   table => [
     primaryKey({ columns: [table.interval_id, table.seq] }),
     index('IDX_container_usage_segment_received').on(table.received_at),
+    index('IDX_container_usage_segment_interval_received')
+      .on(table.interval_id, table.received_at)
+      .concurrently(),
     check('container_usage_segment_seq_positive', sql`${table.seq} > 0`),
     check(
       'container_usage_segment_reported_seconds_nonnegative',

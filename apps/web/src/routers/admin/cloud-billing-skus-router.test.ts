@@ -377,6 +377,56 @@ describe('admin.cloudBillingSkus usage records', () => {
     expect(second.items.map(item => item.id)).toEqual(['interval-a']);
   });
 
+  it('bounds interval start before the window end and keeps earlier intervals', async () => {
+    await insertUsageInterval({
+      id: 'bound-long-running',
+      subjectId: 'bound-subject',
+      startedAt: '2026-07-22T08:00:00.000Z',
+    });
+    await db.insert(container_usage_segment).values({
+      interval_id: 'bound-long-running',
+      seq: 1,
+      idempotency_key: 'bound-long-running-segment',
+      reported_seconds: 10,
+      usage_seconds: 10,
+      received_at: '2026-07-22T10:00:00.000Z',
+    });
+    await insertUsageInterval({
+      id: 'bound-after-end',
+      subjectId: 'bound-subject',
+      startedAt: '2026-07-22T11:00:00.000Z',
+    });
+    await db.insert(container_usage_segment).values({
+      interval_id: 'bound-after-end',
+      seq: 1,
+      idempotency_key: 'bound-after-end-segment',
+      reported_seconds: 5,
+      usage_seconds: 5,
+      received_at: '2026-07-22T10:30:00.000Z',
+    });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const searched = await caller.admin.cloudBillingSkus.searchUsageIntervals({
+      search: {
+        kind: 'subject',
+        subjectType: 'user',
+        subjectId: 'bound-subject',
+        start: '2026-07-22T09:00:00.000Z',
+        end: '2026-07-22T11:00:00.000Z',
+      },
+      limit: 10,
+    });
+    expect(searched.items.map(item => item.id)).toEqual(['bound-long-running']);
+
+    const summary = await caller.admin.cloudBillingSkus.getUsageSummary({
+      subjectType: 'user',
+      subjectId: 'bound-subject',
+      start: '2026-07-22T09:00:00.000Z',
+      end: '2026-07-22T11:00:00.000Z',
+    });
+    expect(summary.acceptedSeconds).toBe(10);
+  });
+
   it('summarizes only an exact subject and bounded activity window by SKU', async () => {
     await db.insert(cloud_billing_sku).values({
       ...validInput('usage-summary-sku'),

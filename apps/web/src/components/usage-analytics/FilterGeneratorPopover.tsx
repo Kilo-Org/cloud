@@ -21,7 +21,7 @@ import {
 } from '@/components/ui/select';
 import { Check, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { accountTypeOf, filterKeyForDimension } from './usage-query-inputs';
+import { EMPTY_FILTERS, commonFilters, filterKeyForDimension } from './usage-query-inputs';
 import {
   DIMENSION_LABELS,
   USAGE_DIMENSIONS,
@@ -97,25 +97,24 @@ export function FilterGeneratorPopover({
 
   const dimensionOptions = canFilterByUser ? DIMENSIONS_ORG : DIMENSIONS_PERSONAL;
 
-  const scopeOrganizationIds =
-    organizationIds && organizationIds.length > 0 ? organizationIds : undefined;
-
   const trpc = useTRPC();
   const { data: breakdown, isLoading } = useQuery({
     ...trpc.usageAnalytics.getBreakdown.queryOptions(
       {
-        startDate: dateRange.startDate,
-        endDate: dateRange.endDate,
-        granularity,
-        costSource,
-        // In multi-org aggregate mode the server keys off `organizationIds`.
-        organizationId: scopeOrganizationIds ? undefined : (organizationId ?? undefined),
-        organizationIds: scopeOrganizationIds,
-        personalScope,
-        viewAs,
-        accountType: accountTypeOf(accountFilter),
-        // The dashboard flags missing history itself (UsageHistoryNotice).
-        allowPartialHistory: true,
+        ...commonFilters({
+          organizationId,
+          organizationIds,
+          dateRange,
+          granularity,
+          costSource,
+          // The popover evaluates active filters locally, so default suggestions are not hidden here.
+          filters: EMPTY_FILTERS,
+          personalScope,
+          viewAs,
+          accountFilter,
+          // The dashboard flags missing history itself (UsageHistoryNotice).
+          allowPartialHistory: true,
+        }),
         dimension,
         metric,
         limit: 100,

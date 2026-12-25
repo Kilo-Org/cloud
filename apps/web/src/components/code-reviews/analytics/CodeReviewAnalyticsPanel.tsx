@@ -30,16 +30,21 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
+import {
+  CODE_REVIEW_ANALYTICS_PERIOD_DAYS,
+  DEFAULT_CODE_REVIEW_ANALYTICS_PERIOD_DAYS,
+  parseCodeReviewAnalyticsPeriodDays,
+  type CodeReviewAnalyticsPeriodDays,
+  type CodeReviewAnalyticsPlatform,
+} from '@kilocode/app-shared/code-review';
 import { useTRPC } from '@/lib/trpc/utils';
 import { AnalyticsBreakdownBars } from './AnalyticsBreakdownBars';
 import { AnalyticsTables } from './AnalyticsTables';
 
 type CodeReviewAnalyticsPanelProps = {
   organizationId: string;
-  platform: 'github' | 'gitlab';
+  platform: CodeReviewAnalyticsPlatform;
 };
-
-type PeriodDays = 7 | 30 | 90;
 
 const ALL_REPOSITORIES = '__all_repositories__';
 
@@ -232,17 +237,16 @@ function AnalyticsFilters({
   onPeriodChange,
   onRepositoryChange,
 }: {
-  period: PeriodDays;
+  period: CodeReviewAnalyticsPeriodDays;
   repository?: string;
   repositoryOptions: string[];
   updating: boolean;
-  onPeriodChange: (period: PeriodDays) => void;
+  onPeriodChange: (period: CodeReviewAnalyticsPeriodDays) => void;
   onRepositoryChange: (repository?: string) => void;
 }) {
   const handlePeriodChange = (value: string) => {
-    if (value === '7') onPeriodChange(7);
-    if (value === '30') onPeriodChange(30);
-    if (value === '90') onPeriodChange(90);
+    const nextPeriod = parseCodeReviewAnalyticsPeriodDays(value);
+    if (nextPeriod !== undefined) onPeriodChange(nextPeriod);
   };
 
   return (
@@ -270,9 +274,11 @@ function AnalyticsFilters({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="7">Last 7 days</SelectItem>
-              <SelectItem value="30">Last 30 days</SelectItem>
-              <SelectItem value="90">Last 90 days</SelectItem>
+              {CODE_REVIEW_ANALYTICS_PERIOD_DAYS.map(days => (
+                <SelectItem key={days} value={String(days)}>
+                  Last {days} days
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -371,7 +377,9 @@ export function CodeReviewAnalyticsPanel({
 }: CodeReviewAnalyticsPanelProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const [period, setPeriod] = useState<PeriodDays>(30);
+  const [period, setPeriod] = useState<CodeReviewAnalyticsPeriodDays>(
+    DEFAULT_CODE_REVIEW_ANALYTICS_PERIOD_DAYS
+  );
   const [repository, setRepository] = useState<string>();
   const [hasObservedHistory, setHasObservedHistory] = useState(false);
 
@@ -470,7 +478,10 @@ export function CodeReviewAnalyticsPanel({
   const hasHistory = hasObservedHistory || hasCurrentHistory;
   const collectionPausedWithHistory = !dashboard.settings.enabled && hasHistory;
   const noEnrolledReviews = dashboard.coverage.enrolledCompletedReviews === 0;
-  const filteredSelection = repository !== undefined || period !== 30 || hasObservedHistory;
+  const filteredSelection =
+    repository !== undefined ||
+    period !== DEFAULT_CODE_REVIEW_ANALYTICS_PERIOD_DAYS ||
+    hasObservedHistory;
   const trackedLabel = platform === 'github' ? 'Tracked PRs' : 'Tracked MRs';
 
   return (

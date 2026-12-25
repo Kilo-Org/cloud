@@ -1,4 +1,5 @@
 export * from './enums';
+export * from './analytics';
 export * from './platform-capabilities';
 export * from './status';
 export * from './links';

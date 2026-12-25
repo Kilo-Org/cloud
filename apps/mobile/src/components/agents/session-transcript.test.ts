@@ -1396,6 +1396,61 @@ describe('condenseTranscriptToolRuns caching', () => {
     });
   });
 
+  it('reuses cached prefix part keys when collecting keys for a streamed tail delta', () => {
+    clearCondenseTranscriptCache();
+    const { before, after } = streamingScenario();
+
+    const first = condenseTranscriptToolRuns(before);
+    const carried = collectTranscriptItemKeysByPart(first);
+    const second = condenseTranscriptToolRuns(after, carried);
+    const prefixPartIds = new Set([
+      'pt1',
+      'pt2',
+      'sp1',
+      'sp2',
+      'msg_prefix_plain:text',
+      'msg_prefix_user:text',
+      'msg_split:text',
+    ]);
+
+    resetTranscriptMemoCalls();
+    const collectWithSetSpy = () => {
+      const setSpy = vi.spyOn(Map.prototype, 'set');
+      try {
+        const keys = collectTranscriptItemKeysByPart(second);
+        const prefixInsertions = setSpy.mock.calls.filter(
+          ([key]) => typeof key === 'string' && prefixPartIds.has(key)
+        );
+        return { keys, prefixInsertions };
+      } finally {
+        setSpy.mockRestore();
+      }
+    };
+    const { keys: secondKeys, prefixInsertions } = collectWithSetSpy();
+
+    // Only the changed tail is walked: no visible-part memo calls or Map.set
+    // insertions for the cached prefix items.
+    expect(transcriptMemoCalls.visibleParts).toBe(1);
+    expect(prefixInsertions).toHaveLength(0);
+
+    const expected = [
+      ['msg_prefix_plain:text', 'msg_prefix_plain'],
+      ['msg_prefix_user:text', 'msg_prefix_user'],
+      ['msg_split:text', 'message-parts:msg_split:msg_split:text'],
+      ['msg_tail:text', 'msg_tail'],
+      ['pt1', 'tool-run:pt1'],
+      ['pt2', 'tool-run:pt1'],
+      ['sp1', 'tool-run:sp1'],
+      ['sp2', 'tool-run:sp1'],
+    ] as const;
+    expect(secondKeys.size).toBe(expected.length);
+    expect([...secondKeys].sort(([left], [right]) => left.localeCompare(right))).toEqual(expected);
+
+    resetTranscriptMemoCalls();
+    expect(collectTranscriptItemKeysByPart(second)).toBe(secondKeys);
+    expect(transcriptMemoCalls.visibleParts).toBe(0);
+  });
+
   it('reuses unchanged condensed items across a history prepend', () => {
     clearCondenseTranscriptCache();
     const page = [

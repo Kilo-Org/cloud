@@ -73,21 +73,30 @@ export function getSessionTranscriptItemKey(item: SessionTranscriptItem): string
  */
 export function collectTranscriptItemKeysByPart(
   items: readonly SessionTranscriptItem[]
-): Map<string, string> {
-  const keysByPart = new Map<string, string>();
-  for (const item of items) {
-    if (item.type !== 'preparation') {
-      const key = getSessionTranscriptItemKey(item);
-      const parts =
-        item.type === 'tool-run'
-          ? item.parts
-          : memoizedVisibleParts(item.parts ?? item.message.parts);
-      for (const part of parts) {
-        keysByPart.set(part.id, key);
-      }
+): TranscriptItemKeysByPart {
+  const cached = collectedPartKeysByOutput.get(items);
+  if (cached !== undefined) {
+    condensedOutputDescriptors.delete(items);
+    return cached;
+  }
+  const descriptor = condensedOutputDescriptors.get(items);
+  if (descriptor?.prefixSource !== undefined && descriptor.prefixCount > 0) {
+    const prefixMap = collectedPartKeysByOutput.get(descriptor.prefixSource);
+    if (prefixMap !== undefined) {
+      const keysByPart = collectFromCondensedPrefix({
+        items,
+        prefixSource: descriptor.prefixSource,
+        prefixCount: descriptor.prefixCount,
+        prefixMap,
+      });
+      collectedPartKeysByOutput.set(items, keysByPart);
+      condensedOutputDescriptors.delete(items);
+      return keysByPart;
     }
   }
-  transcriptKeysMapSource.set(keysByPart, items);
+  const keysByPart = collectAllPartKeys(items, descriptor !== undefined);
+  collectedPartKeysByOutput.set(items, keysByPart);
+  condensedOutputDescriptors.delete(items);
   return keysByPart;
 }
 
@@ -260,6 +269,8 @@ type CondenseCacheEntry = {
   checkpoints: readonly CondenseCheckpoint[];
   /** The array returned to the caller last time, for carried-map provenance. */
   lastOutput: SessionTranscriptItem[] | undefined;
+  /** Whether lastOutput matches baseOutput across the cached prefix. */
+  lastOutputMatchesBase: boolean;
   expiresAt: number;
 };
 
@@ -273,6 +284,214 @@ const transcriptKeysMapSource = new WeakMap<
   TranscriptItemKeysByPart,
   readonly SessionTranscriptItem[]
 >();
+const collectedPartKeysByOutput = new WeakMap<
+  readonly SessionTranscriptItem[],
+  TranscriptItemKeysByPart
+>();
+type CondensedOutputDescriptor = {
+  prefixSource: readonly SessionTranscriptItem[] | undefined;
+  prefixCount: number;
+};
+const condensedOutputDescriptors = new WeakMap<
+  readonly SessionTranscriptItem[],
+  CondensedOutputDescriptor
+>();
+const itemVisiblePartIdsMemo = new WeakMap<SessionTranscriptItem, readonly string[]>();
+const PART_KEYS_OVERLAY_MAX_DEPTH = 8;
+
+class PartKeysOverlayMap implements ReadonlyMap<string, string> {
+  readonly depth: number;
+  readonly size: number;
+  private readonly base: TranscriptItemKeysByPart;
+  private readonly overrides: ReadonlyMap<string, string | undefined>;
+
+  constructor({
+    base,
+    overrides,
+    size,
+    depth,
+  }: {
+    base: TranscriptItemKeysByPart;
+    overrides: ReadonlyMap<string, string | undefined>;
+    size: number;
+    depth: number;
+  }) {
+    this.base = base;
+    this.overrides = overrides;
+    this.size = size;
+    this.depth = depth;
+  }
+
+  get(key: string): string | undefined {
+    if (this.overrides.has(key)) {
+      return this.overrides.get(key);
+    }
+    return this.base.get(key);
+  }
+
+  has(key: string): boolean {
+    if (this.overrides.has(key)) {
+      return this.overrides.get(key) !== undefined;
+    }
+    return this.base.has(key);
+  }
+
+  forEach(
+    callbackfn: (value: string, key: string, map: ReadonlyMap<string, string>) => void,
+    thisArg?: unknown
+  ): void {
+    for (const [key, value] of this) {
+      callbackfn.call(thisArg, value, key, this);
+    }
+  }
+
+  private *iterEntries(): Generator<[string, string], void, unknown> {
+    for (const [key, value] of this.base) {
+      if (!this.overrides.has(key)) {
+        yield [key, value];
+      }
+    }
+    for (const [key, value] of this.overrides) {
+      if (value !== undefined) {
+        yield [key, value];
+      }
+    }
+  }
+
+  entries(): MapIterator<[string, string]> {
+    return new Map(this.iterEntries()).entries();
+  }
+
+  keys(): MapIterator<string> {
+    return new Map(this.iterEntries()).keys();
+  }
+
+  values(): MapIterator<string> {
+    return new Map(this.iterEntries()).values();
+  }
+
+  [Symbol.iterator](): MapIterator<[string, string]> {
+    return this.entries();
+  }
+}
+
+function renderedPartsForItem(
+  item: SessionTranscriptItem,
+  trustCondensedSplitParts: boolean
+): readonly Part[] {
+  if (item.type === 'preparation') {
+    return [];
+  }
+  if (item.type === 'tool-run') {
+    return item.parts;
+  }
+  if (trustCondensedSplitParts && item.parts !== undefined) {
+    return item.parts;
+  }
+  return memoizedVisibleParts(item.parts ?? item.message.parts);
+}
+
+function collectAllPartKeys(
+  items: readonly SessionTranscriptItem[],
+  trustCondensedSplitParts: boolean
+): TranscriptItemKeysByPart {
+  const keysByPart = new Map<string, string>();
+  for (const item of items) {
+    if (item.type !== 'preparation') {
+      const key = getSessionTranscriptItemKey(item);
+      const partIds: string[] = [];
+      for (const part of renderedPartsForItem(item, trustCondensedSplitParts)) {
+        partIds.push(part.id);
+        keysByPart.set(part.id, key);
+      }
+      itemVisiblePartIdsMemo.set(item, partIds);
+    }
+  }
+  transcriptKeysMapSource.set(keysByPart, items);
+  return keysByPart;
+}
+
+function partIdsForCondensedItem(item: SessionTranscriptItem): readonly string[] {
+  const cached = itemVisiblePartIdsMemo.get(item);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const partIds = renderedPartsForItem(item, true).map(part => part.id);
+  itemVisiblePartIdsMemo.set(item, partIds);
+  return partIds;
+}
+
+function collectFromCondensedPrefix({
+  items,
+  prefixSource,
+  prefixCount,
+  prefixMap,
+}: {
+  items: readonly SessionTranscriptItem[];
+  prefixSource: readonly SessionTranscriptItem[];
+  prefixCount: number;
+  prefixMap: TranscriptItemKeysByPart;
+}): TranscriptItemKeysByPart {
+  const overrides = new Map<string, string | undefined>();
+  for (let index = prefixCount; index < prefixSource.length; index += 1) {
+    const oldItem = prefixSource[index];
+    if (oldItem !== undefined && oldItem.type !== 'preparation') {
+      for (const partId of partIdsForCondensedItem(oldItem)) {
+        overrides.set(partId, undefined);
+      }
+    }
+  }
+  for (let index = prefixCount; index < items.length; index += 1) {
+    const item = items[index];
+    if (item !== undefined && item.type !== 'preparation') {
+      const key = getSessionTranscriptItemKey(item);
+      const partIds: string[] = [];
+      for (const part of renderedPartsForItem(item, true)) {
+        partIds.push(part.id);
+        overrides.set(part.id, key);
+      }
+      itemVisiblePartIdsMemo.set(item, partIds);
+    }
+  }
+  let size = prefixMap.size;
+  for (const [partId, key] of overrides) {
+    const had = prefixMap.has(partId);
+    if (key === undefined) {
+      if (had) {
+        size -= 1;
+      }
+    } else if (!had) {
+      size += 1;
+    }
+  }
+  const baseDepth = prefixMap instanceof PartKeysOverlayMap ? prefixMap.depth : 0;
+  const keysByPart =
+    baseDepth >= PART_KEYS_OVERLAY_MAX_DEPTH
+      ? flattenPartKeys(prefixMap, overrides)
+      : new PartKeysOverlayMap({
+          base: prefixMap,
+          overrides,
+          size,
+          depth: baseDepth + 1,
+        });
+  transcriptKeysMapSource.set(keysByPart, items);
+  return keysByPart;
+}
+
+function flattenPartKeys(
+  prefixMap: TranscriptItemKeysByPart,
+  overrides: ReadonlyMap<string, string | undefined>
+): TranscriptItemKeysByPart {
+  const flat = new Map<string, string>(prefixMap);
+  for (const [partId, key] of overrides) {
+    if (key === undefined) {
+      flat.delete(partId);
+    } else {
+      flat.set(partId, key);
+    }
+  }
+  return flat;
+}
 
 /** Drop every cached transcript prefix. */
 export function clearCondenseTranscriptCache(): void {
@@ -289,13 +508,20 @@ function applyCarriedRunIds({
   carriedKeysByPart: TranscriptItemKeysByPart;
   prefixOutput: readonly SessionTranscriptItem[] | undefined;
   prefixCount: number;
-}): SessionTranscriptItem[] {
+}) {
   const result = [...baseCondensed];
+  let firstChangedIndex = Number.POSITIVE_INFINITY;
+  const markChanged = (index: number) => {
+    if (index < firstChangedIndex) {
+      firstChangedIndex = index;
+    }
+  };
   if (prefixOutput !== undefined) {
     for (let index = 0; index < prefixCount; index += 1) {
       const adopted = prefixOutput[index];
-      if (adopted !== undefined) {
+      if (adopted !== undefined && adopted !== result[index]) {
         result[index] = adopted;
+        markChanged(index);
       }
     }
   }
@@ -327,10 +553,11 @@ function applyCarriedRunIds({
       emittedKeys.add(id);
       if (id !== item.id) {
         result[index] = memoizedToolRunItemWithId(item, id);
+        markChanged(index);
       }
     }
   }
-  return result;
+  return { result, firstChangedIndex };
 }
 
 function commonPrefixLength(
@@ -656,29 +883,50 @@ export function condenseTranscriptToolRuns(
   flushFragment();
   const baseCondensed = condensed;
   let result = baseCondensed;
+  let firstChangedIndex = Number.POSITIVE_INFINITY;
+  let prefixOutput: readonly SessionTranscriptItem[] | undefined = undefined;
 
   if (carriedKeysByPart) {
-    const prefixOutput = prefixOutputForCarriedKeys({
+    prefixOutput = prefixOutputForCarriedKeys({
       baseCondensed,
       carriedKeysByPart,
       matched,
       reuseOutputCount,
     });
-    result = applyCarriedRunIds({
+    const applied = applyCarriedRunIds({
       baseCondensed,
       carriedKeysByPart,
       prefixOutput,
       prefixCount: prefixOutput === undefined ? 0 : reuseOutputCount,
     });
+    result = applied.result;
+    firstChangedIndex = applied.firstChangedIndex;
   }
+
+  let prefixSource: readonly SessionTranscriptItem[] | undefined = undefined;
+  if (reuseOutputCount > 0) {
+    if (carriedKeysByPart) {
+      if (prefixOutput !== undefined) {
+        prefixSource = prefixOutput;
+      }
+    } else if (matched?.lastOutputMatchesBase) {
+      prefixSource = matched.lastOutput;
+    }
+  }
+  condensedOutputDescriptors.set(result, {
+    prefixSource,
+    prefixCount: prefixSource === undefined ? 0 : reuseOutputCount,
+  });
 
   const lastCheckpoint = checkpoints.at(-1);
   if (lastCheckpoint !== undefined && lastCheckpoint.inputCount > 0) {
+    const outputCount = lastCheckpoint.outputCount;
     const entry: CondenseCacheEntry = {
       inputItems: items.slice(0, lastCheckpoint.inputCount),
-      baseOutput: baseCondensed.slice(0, lastCheckpoint.outputCount),
+      baseOutput: baseCondensed.slice(0, outputCount),
       checkpoints,
       lastOutput: result,
+      lastOutputMatchesBase: firstChangedIndex >= outputCount,
       expiresAt: now + CONDENSE_TRANSCRIPT_CACHE_TTL_MS,
     };
     const id = nextCondenseCacheId;

@@ -10,10 +10,6 @@ resource "vercel_team_config" "kilocode" {
   name = "Kilo Code"
   slug = "kilocode"
 
-  remote_caching = {
-    enabled = true
-  }
-
   saml = {
     enforced = true
   }

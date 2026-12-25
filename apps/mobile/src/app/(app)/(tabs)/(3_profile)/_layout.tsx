@@ -48,9 +48,18 @@ const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
 ];
 
 export default function ProfileLayout() {
-  // App-wide freshness owns user.getMe and organizations.list, and the
-  // security lifecycle owns coalesced securityAgent refreshes.
-  useRouteForegroundRefresh([[['personalReviewAgent']], [['kiloPass']], [['agentProfiles']]]);
+  // The security lifecycle owns coalesced securityAgent refreshes, so they are
+  // not refreshed here. The user and organizations prefixes stay: the profile
+  // tree renders reads under them (auth providers, credits, profile links,
+  // passkeys, notification preferences and organization screens) that declare
+  // no foreground refresh of their own.
+  useRouteForegroundRefresh([
+    [['user']],
+    [['organizations']],
+    [['personalReviewAgent']],
+    [['kiloPass']],
+    [['agentProfiles']],
+  ]);
   // A render throw anywhere in the stack degrades to the tab's own retryable
   // error state: the tabs layout above owns the bar, so it and every other tab
   // survive instead of the root error screen replacing the app and resetting

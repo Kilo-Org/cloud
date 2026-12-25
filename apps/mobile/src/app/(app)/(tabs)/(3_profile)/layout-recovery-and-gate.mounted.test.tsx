@@ -100,9 +100,11 @@ beforeEach(() => {
   foregroundRefresh.prefixes = undefined;
 });
 
-it('foreground-refreshes only profile-owned query prefixes', () => {
+it('foreground-refreshes the profile stack prefixes except security-owned ones', () => {
   const renderer = mount();
   expect(foregroundRefresh.prefixes).toEqual([
+    [['user']],
+    [['organizations']],
     [['personalReviewAgent']],
     [['kiloPass']],
     [['agentProfiles']],

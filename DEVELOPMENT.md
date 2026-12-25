@@ -692,7 +692,7 @@ The application consists of the Next.js app plus several Cloudflare Worker servi
 
 AI inference is served by the separate AI gateway app (`apps/ai-gateway`) under `/api/v1`. It listens on port 3010 plus the port offset, and every `pnpm dev:start` starts it. The web app has no gateway route of its own; it rewrites legacy paths such as `/api/openrouter/*` and `/api/gateway/*` to the gateway. `apps/web/ai-gateway-rewrites.mjs` owns the list, and `AI_GATEWAY_URL` overrides the target origin.
 
-Real-model inference still needs the relevant provider API key in `.env.local`. To use the local fake LLM instead, start it with `pnpm dev:start fake-llm`, set `FAKE_LLM_URL` in `.env.local` to the fake LLM server URL on port 8811 (plus the port offset), then run `pnpm dev:restart ai-gateway`. The fake applies in development only, to the `kilo/fake-deterministic` model. Starting the service alone does not wire it into the gateway.
+Real-model inference still needs the relevant provider API key in `.env.local`. To use the local fake LLM instead, start it with `pnpm dev:start fake-llm`. The local environment sync derives `FAKE_LLM_URL` from the `fake-llm` service port (8811 plus the port offset) and writes it to `apps/web/.env.development.local`, which the gateway reads, so starting the service is sufficient. To override that URL, export `FAKE_LLM_URL` in the shell; exported variables take precedence over `.env.local` and the generated `.env.development.local`. The fake applies in development only, and routes the `kilo/fake-deterministic` chat model plus the `fake-transcribe` and `fake-transcribe-broken` transcription models.
 
 ### Sign in with ChatGPT usage limits
 

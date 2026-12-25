@@ -581,20 +581,29 @@ const SessionDiffResponseSchema = z.object({
   diff: sessionDiffReadSchema,
 });
 
+const SessionDiffMissingResponseSchema = z.object({
+  success: z.literal(false),
+  error: z.literal('session_diff_missing'),
+});
+
+export type FetchedSessionDiff = SessionDiffRead | { kind: 'missing' };
+
 /**
  * Fetch the stored cumulative diff for a Kilo session the user can read.
- * Returns `null` for sessions the user cannot read. The credential is the same
+ * Returns `null` for sessions the user cannot read and `{ kind: 'missing' }`
+ * when the stored diff object is permanently gone. The credential is the same
  * as for `fetchSessionSnapshot`.
  */
 export async function fetchSessionDiff(
   sessionId: string,
   credential: SessionIngestUserCredential
-): Promise<SessionDiffRead | null> {
+): Promise<FetchedSessionDiff | null> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
   const { token, ...transport } = await sessionIngestUserBearer(credential);
+  const startedAt = Date.now();
   const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}/diff`;
   const response = await fetchSessionIngest(url, {
     headers: { Authorization: `Bearer ${token}` },
@@ -602,6 +611,14 @@ export async function fetchSessionDiff(
   });
 
   if (response.status === 404) {
+    const body = await readJsonWithinBudget(
+      response,
+      Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)),
+      CONTROL_PLANE_UPSTREAM_BUDGET_MS
+    ).catch(() => undefined);
+    if (SessionDiffMissingResponseSchema.safeParse(body).success) {
+      return { kind: 'missing' };
+    }
     return null;
   }
 

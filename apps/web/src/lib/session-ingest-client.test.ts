@@ -1171,6 +1171,23 @@ describe('fetchSessionDiff', () => {
     );
     expect(mockGenerateBoundedInternalServiceToken).not.toHaveBeenCalled();
   });
+
+  it('returns missing for a permanently missing diff and null for a plain 404', async () => {
+    mockFetch.mockReset();
+    mockCaptureException.mockReset();
+    mockFetch
+      .mockResolvedValueOnce(
+        Response.json({ success: false, error: 'session_diff_missing' }, { status: 404 })
+      )
+      .mockResolvedValueOnce(
+        Response.json({ success: false, error: 'session_not_found' }, { status: 404 })
+      );
+
+    await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).resolves.toEqual({
+      kind: 'missing',
+    });
+    await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).resolves.toBeNull();
+  });
 });
 
 describe('fetchSharedSession', () => {

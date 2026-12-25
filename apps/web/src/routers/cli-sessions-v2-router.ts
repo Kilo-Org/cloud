@@ -79,6 +79,7 @@ import {
   fetchSessionSnapshot,
   fetchSessionMessagesPage,
   fetchSessionDiff,
+  type FetchedSessionDiff,
   deleteSession as deleteSessionIngest,
   fetchSharedSession,
   shareSession as shareSessionIngest,
@@ -100,7 +101,6 @@ import {
   projectKnownCloudAgentPath,
   getSessionMessagesPageInputSchema,
   CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
-  type SessionDiffRead,
 } from '@kilocode/session-ingest-contracts';
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
 import { validatedRootManifestEntries } from './worktree-session-manifest';
@@ -2678,9 +2678,10 @@ export const cliSessionsV2Router = createTRPCRouter({
   /**
    * The cumulative file diff for a V2 Kilo session, from session start to its
    * latest step, as stored by session ingest. File paths are workspace
-   * relative. A budget expiry surfaces as SERVICE_UNAVAILABLE and any other
-   * read failure as INTERNAL_SERVER_ERROR (both retryable on the client); an
-   * oversized diff is a typed `too_large` result.
+   * relative. A permanently missing stored diff surfaces as NOT_FOUND; a budget
+   * expiry or retryable read failure as SERVICE_UNAVAILABLE; any other read
+   * failure as INTERNAL_SERVER_ERROR; an oversized diff is a typed `too_large`
+   * result.
    */
   getSessionDiff: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
@@ -2688,7 +2689,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       await getSessionWithAccessCheck(input.session_id, ctx);
 
-      let diff: SessionDiffRead | null;
+      let diff: FetchedSessionDiff | null;
       try {
         diff = await fetchSessionDiff(input.session_id, ctx.user.id);
       } catch (error) {
@@ -2702,6 +2703,15 @@ export const cliSessionsV2Router = createTRPCRouter({
       }
       if (diff.kind === 'too_large') {
         return { kind: 'too_large' as const };
+      }
+      if (diff.kind === 'missing') {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Session diff not found' });
+      }
+      if (diff.kind === 'retryable_failure') {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Session diff temporarily unavailable',
+        });
       }
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',

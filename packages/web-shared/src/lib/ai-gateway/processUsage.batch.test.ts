@@ -706,6 +706,13 @@ describe('insertUsageRecordBatch', () => {
     expect(results[1]?.usageId).toBe(uppercaseDeferredId);
     expect(results[1]?.createdAt).toBe(items[1].core.created_at);
     expect(maybePerformOrganizationAutoTopUp).toHaveBeenCalledTimes(1);
+    expect(maybePerformOrganizationAutoTopUp).toHaveBeenCalledWith(
+      expect.objectContaining({ microdollars_used: 900 })
+    );
+    const [topUpOrg] = (maybePerformOrganizationAutoTopUp as jest.Mock).mock.calls[0] as [
+      { id: string },
+    ];
+    expect(topUpOrg.id.toLowerCase()).toBe(organization.id.toLowerCase());
 
     const orgAfterFirst = await db
       .select({ microdollars_used: organizations.microdollars_used })

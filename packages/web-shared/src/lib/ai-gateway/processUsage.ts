@@ -1083,14 +1083,22 @@ async function runPostCommitUsageWork(
   usage: CoreUsage,
   result: UsageStatementResult,
   bouncerUsageEvent: BouncerUsageEventEnqueue | null,
-  options: { skipAutoTopUp?: boolean; onAutoTopUpScheduled?: () => void } = {}
+  options: { onAutoTopUpCandidate?: (schedule: () => void) => void } = {}
 ): Promise<void> {
   if (bouncerUsageEvent) scheduleBouncerUsageEventDelivery(usage, bouncerUsageEvent);
   const tasks = [organizationUsageMutationTask(usage, result)].filter(task => task !== null);
   await runBestEffortPostCommitTasks(tasks);
-  if (!options.skipAutoTopUp && scheduleUsageAutoTopUp(usage, result)) {
-    options.onAutoTopUpScheduled?.();
+  if (options.onAutoTopUpCandidate) {
+    const hasSnapshot =
+      result.organizationUsage?.autoTopUpOrganization != null || result.autoTopUpUser != null;
+    if (usage.cost > 0 && usageMayAutoTopUp(usage) && hasSnapshot) {
+      options.onAutoTopUpCandidate(() => {
+        scheduleUsageAutoTopUp(usage, result);
+      });
+    }
+    return;
   }
+  scheduleUsageAutoTopUp(usage, result);
 }
 
 function scheduleKiloPassBonusIfNeeded(usage: CoreUsage, result: UsageStatementResult): boolean {
@@ -1181,8 +1189,7 @@ export async function insertUsageRecord(
   options: {
     throwOnDependencyUnavailable?: boolean;
     onCommit?: () => void;
-    skipAutoTopUp?: boolean;
-    onAutoTopUpScheduled?: () => void;
+    onAutoTopUpCandidate?: (schedule: () => void) => void;
   } = {}
 ): Promise<UsageRecordWriteOutcome | null> {
   try {
@@ -1238,8 +1245,7 @@ export async function insertUsageRecord(
       );
     }
     await runPostCommitUsageWork(coreUsageFields, result.inserted, bouncerUsageEvent, {
-      skipAutoTopUp: options.skipAutoTopUp,
-      onAutoTopUpScheduled: options.onAutoTopUpScheduled,
+      onAutoTopUpCandidate: options.onAutoTopUpCandidate,
     });
     scheduleKiloPassBonusIfNeeded(coreUsageFields, result.inserted);
     return {
@@ -1989,7 +1995,11 @@ export async function insertUsageRecordBatch(
     if (!result.conflictingIds.has(batchItemId(item))) continue;
     reportBatchIdConflict(item.core.id);
   }
+  const deferredOrgKeys = new Set(
+    deferred.map(item => `organization:${(item.core.organization_id as string).toLowerCase()}`)
+  );
   const autoTopUpScheduled = new Set<string>();
+  const latestOrgAutoTopUpByKey = new Map<string, () => void>();
   const kiloPassScheduled = new Set<string>();
   for (const item of batched) {
     const inserted = result.inserted.get(batchItemId(item));
@@ -2001,11 +2011,18 @@ export async function insertUsageRecordBatch(
     const hasAutoTopUpSnapshot = core.organization_id
       ? inserted.organizationUsage?.autoTopUpOrganization != null
       : inserted.autoTopUpUser != null;
-    const mayScheduleAutoTopUp =
+    const eligibleForAutoTopUp =
       core.cost > 0 &&
       usageMayAutoTopUp(core) &&
       hasAutoTopUpSnapshot &&
       !autoTopUpScheduled.has(autoTopUpKey);
+    const deferAutoTopUpToLaterWrite = eligibleForAutoTopUp && deferredOrgKeys.has(autoTopUpKey);
+    if (deferAutoTopUpToLaterWrite) {
+      latestOrgAutoTopUpByKey.set(autoTopUpKey, () => {
+        scheduleUsageAutoTopUp(core, inserted);
+      });
+    }
+    const mayScheduleAutoTopUp = eligibleForAutoTopUp && !deferAutoTopUpToLaterWrite;
     if (mayScheduleAutoTopUp) autoTopUpScheduled.add(autoTopUpKey);
     let postCommitResult: UsageStatementResult = inserted;
     if (!mayScheduleAutoTopUp) {
@@ -2060,18 +2077,23 @@ export async function insertUsageRecordBatch(
     deferredOnCommitFired = true;
     options.onCommit?.();
   };
-  for (let index = 0; index < deferred.length; index++) {
-    const item = deferred[index];
-    const autoTopUpKey = `organization:${(item.core.organization_id as string).toLowerCase()}`;
-    const outcome = await writeSingleBatchUsageRecord(item, {
-      throwOnDependencyUnavailable: options.throwOnDependencyUnavailable,
-      onCommit: index === deferred.length - 1 ? fireDeferredOnCommit : undefined,
-      skipAutoTopUp: autoTopUpScheduled.has(autoTopUpKey),
-      onAutoTopUpScheduled: () => {
-        autoTopUpScheduled.add(autoTopUpKey);
-      },
-    });
-    deferredOutcomes.set(batchItemId(item), outcome);
+  try {
+    for (let index = 0; index < deferred.length; index++) {
+      const item = deferred[index];
+      const autoTopUpKey = `organization:${(item.core.organization_id as string).toLowerCase()}`;
+      const outcome = await writeSingleBatchUsageRecord(item, {
+        throwOnDependencyUnavailable: options.throwOnDependencyUnavailable,
+        onCommit: index === deferred.length - 1 ? fireDeferredOnCommit : undefined,
+        onAutoTopUpCandidate: schedule => {
+          latestOrgAutoTopUpByKey.set(autoTopUpKey, schedule);
+        },
+      });
+      deferredOutcomes.set(batchItemId(item), outcome);
+    }
+  } finally {
+    for (const schedule of latestOrgAutoTopUpByKey.values()) {
+      schedule();
+    }
   }
   if (deferred.length > 0 && !deferredOnCommitFired) {
     try {
@@ -2135,8 +2157,7 @@ async function writeSingleBatchUsageRecord(
   options: {
     throwOnDependencyUnavailable?: boolean;
     onCommit?: () => void;
-    skipAutoTopUp?: boolean;
-    onAutoTopUpScheduled?: () => void;
+    onAutoTopUpCandidate?: (schedule: () => void) => void;
   }
 ): Promise<UsageRecordWriteOutcome | null> {
   const outcome = await insertUsageRecord(

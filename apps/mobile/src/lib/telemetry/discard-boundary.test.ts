@@ -454,6 +454,57 @@ describe('needsConsent gate teardown', () => {
     vi.useRealTimers();
   });
 
+  it('awaits async purge before resuming telemetry', async () => {
+    vi.useFakeTimers();
+    const mod = await loadPostHogWithGate();
+    mod.ctrl.setTelemetryDecision('test-account', true);
+    mod.initPostHog();
+    const purgeGate = Promise.withResolvers<undefined>();
+    hoisted.storage.purgePostHogPersistence.mockImplementationOnce(() => purgeGate.promise);
+
+    type GateState = Parameters<typeof mod.useAnalyticsConsentGate>[0];
+    function GateWrapper(props: GateState): null {
+      mod.useAnalyticsConsentGate(props);
+      return null;
+    }
+
+    const renderer = TestRenderer.create(
+      createElement(GateWrapper, {
+        hasToken: true,
+        ...SETTLED,
+        consentChecked: true,
+        needsConsent: false,
+        email: 'test@example.com',
+        accountId: 'test-account',
+        optionalConsent: false,
+      })
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(hoisted.storage.purgePostHogPersistence).toHaveBeenCalledTimes(1);
+
+    // Even after the resume debounce window, resume cannot unseal while purge drains.
+    await vi.advanceTimersByTimeAsync(120);
+    expect(hoisted.storage.unsealPostHogStorage).not.toHaveBeenCalled();
+
+    await act(async () => {
+      purgeGate.resolve(undefined);
+      await Promise.resolve();
+    });
+    await vi.advanceTimersByTimeAsync(120);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
+
+    renderer.unmount();
+    vi.useRealTimers();
+  });
+
   it('starts the flags-only client once the user answers with analytics off', async () => {
     vi.useFakeTimers();
     const gate = await loadPostHogWithGate();

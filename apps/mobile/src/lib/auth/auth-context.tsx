@@ -159,7 +159,7 @@ async function clearAccountTelemetry(): Promise<void> {
     // Optional analytics teardown is best effort.
   }
   try {
-    purgePostHogPersistence();
+    await purgePostHogPersistence();
   } catch {
     // Optional telemetry storage purge is best effort.
   }

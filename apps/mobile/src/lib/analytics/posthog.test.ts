@@ -685,6 +685,21 @@ describe('resumePostHog', () => {
 
     expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
   });
+
+  it('awaits async purge before unsealing storage', async () => {
+    const purgeGate = Promise.withResolvers<undefined>();
+    hoisted.storage.purgePostHogPersistence.mockImplementationOnce(() => purgeGate.promise);
+    const { resumePostHog } = await loadModule();
+    const promise = resumePostHog();
+
+    await vi.advanceTimersByTimeAsync(110);
+    expect(hoisted.storage.purgePostHogPersistence).toHaveBeenCalledTimes(1);
+    expect(hoisted.storage.unsealPostHogStorage).not.toHaveBeenCalled();
+
+    purgeGate.resolve(undefined);
+    await promise;
+    expect(hoisted.storage.unsealPostHogStorage).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('discard serialization', () => {

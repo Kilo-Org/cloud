@@ -175,4 +175,50 @@ describe('AppSidebar /profile route', () => {
     expect(html).toContain('personal-sidebar');
     expect(html).toContain('data-kfactory-available="true"');
   });
+
+  describe('footer route eligibility', () => {
+    beforeEach(() => {
+      mockUser = { personal_account_disabled: true };
+      mockUseQuery.mockReturnValue({
+        data: [{ organizationId: 'default-org', created_at: '2024-01-01T00:00:00.000Z' }],
+        isPending: false,
+      });
+    });
+
+    it.each([
+      '/profile',
+      '/connected-accounts',
+      '/connected-accounts/nested',
+      '/account/sessions',
+      '/data-exports',
+    ])('keeps the organization sidebar on footer route %s', async route => {
+      mockPathname = route;
+
+      const html = await renderSidebar(false);
+
+      expect(html).toContain('org-sidebar');
+      expect(html).not.toContain('personal-sidebar');
+    });
+
+    it('keeps the organization sidebar on /kfactory only when KFactory is available', async () => {
+      mockPathname = '/kfactory';
+
+      const unavailableHtml = await renderSidebar(false);
+      expect(unavailableHtml).toContain('personal-sidebar');
+      expect(unavailableHtml).not.toContain('org-sidebar');
+
+      const availableHtml = await renderSidebar(true);
+      expect(availableHtml).toContain('org-sidebar');
+      expect(availableHtml).not.toContain('personal-sidebar');
+    });
+
+    it('falls back to the personal sidebar on routes not linked from the footer', async () => {
+      mockPathname = '/not-a-footer-route';
+
+      const html = await renderSidebar(true);
+
+      expect(html).toContain('personal-sidebar');
+      expect(html).not.toContain('org-sidebar');
+    });
+  });
 });

@@ -1,10 +1,11 @@
 /* eslint-disable max-lines -- cohesive unit suite for the encrypted-kv open/recovery contract, key validation, and KV behavior */
 /* eslint-disable require-await, @typescript-eslint/require-await -- the fake native lifecycle methods and vi.fn factories settle without await because node:sqlite calls are synchronous */
-/* eslint-disable import/no-nodejs-modules -- node:sqlite is the only way to run real SQL semantics in a node test, and a file-backed database is the only way to prove a reopen keeps the file; the expo-sqlite native module cannot load here */
-import { rmSync } from 'node:fs';
+/* eslint-disable import/no-nodejs-modules -- node:sqlite is the only way to run real SQL semantics in a node test, a file-backed database is the only way to prove a reopen keeps the file, and the structural guard reads the store source; the expo-sqlite native module cannot load here */
+import { readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 /* eslint-enable import/no-nodejs-modules */
 import * as Sentry from '@sentry/react-native';
 import * as Crypto from 'expo-crypto';
@@ -329,7 +330,6 @@ import {
   isValidDbKey,
   listBlankStringCandidates,
   listEntries,
-  listEntryValues,
   listOldestKeys,
   listValues,
   MissingSQLCipherError,
@@ -1858,30 +1858,6 @@ describe('kv behavior', () => {
     }
   });
 
-  it('listEntryValues reads the requested scope with values oldest-first in one statement', async () => {
-    const clock = vi.spyOn(Date, 'now');
-    try {
-      clock.mockReturnValue(2000);
-      await setItem('s', 'newer', 'new');
-      clock.mockReturnValue(1000);
-      await setItem('s', 'older', 'old');
-      await setItem('other', 'older', 'private');
-      sqlLog.length = 0;
-
-      const rows = await listEntryValues('s');
-      expect(rows.map(({ k, v }) => ({ k, v }))).toEqual([
-        { k: 'older', v: 'old' },
-        { k: 'newer', v: 'new' },
-      ]);
-      expect(rows.every(row => typeof row.updatedAt === 'number')).toBe(true);
-      expect(sqlLog).toHaveLength(1);
-      await expect(listEntryValues('missing')).resolves.toEqual([]);
-      await expect(listEntryValues('')).rejects.toThrow(TypeError);
-    } finally {
-      clock.mockRestore();
-    }
-  });
-
   it('setItems writes a batch in one statement, deduplicates last-write-wins, and upserts', async () => {
     await setItem('s', 'existing', 'old');
     sqlLog.length = 0;
@@ -2099,5 +2075,40 @@ describe('kv behavior', () => {
     await expect(listBlankStringCandidates('s', null, 0)).resolves.toEqual([]);
     await expect(listBlankStringCandidates('', null, 1)).rejects.toThrow(TypeError);
     await expect(listBlankStringCandidates('s', null, -1)).rejects.toThrow(RangeError);
+  });
+});
+
+const ENCRYPTED_KV_SOURCE = readFileSync(
+  fileURLToPath(new URL('encrypted-kv.ts', import.meta.url)),
+  'utf8'
+);
+
+/** Offsets of each top-level `export async function <name>(` declaration. */
+function declarationOffsets(source: string, name: string): number[] {
+  const marker = `export async function ${name}(`;
+  const offsets: number[] = [];
+  let at = source.indexOf(marker);
+  while (at !== -1) {
+    offsets.push(at);
+    at = source.indexOf(marker, at + marker.length);
+  }
+  return offsets;
+}
+
+describe('encrypted-kv module structure', () => {
+  it('declares listEntryValues at most once and only after listBlankStringCandidates', () => {
+    const candidates = declarationOffsets(ENCRYPTED_KV_SOURCE, 'listBlankStringCandidates');
+    const readers = declarationOffsets(ENCRYPTED_KV_SOURCE, 'listEntryValues');
+
+    expect(candidates).toHaveLength(1);
+    // The canonical session-attention reader lives with the shared read path
+    // after `listBlankStringCandidates`. A second declaration beside
+    // `listEntries` is the eviction-section duplicate that fails the module
+    // when branches merge, so reject any declaration before the blank-draft
+    // reader instead of relying on the first one winning.
+    expect(readers.length).toBeLessThanOrEqual(1);
+    for (const reader of readers) {
+      expect(reader).toBeGreaterThan(candidates[0] ?? Number.POSITIVE_INFINITY);
+    }
   });
 });

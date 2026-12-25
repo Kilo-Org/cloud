@@ -33,7 +33,13 @@ import {
 } from './live-update';
 import { cardAction, cardFor } from './notification-card';
 import { isNotificationPermissionGranted } from './permission';
-import { lastWidgetSnapshot, renderWidgetNow, translate, widgetPropsFor } from './widget-render';
+import {
+  invalidateWidgetPropsCache,
+  lastWidgetSnapshot,
+  renderWidgetNow,
+  translate,
+  widgetPropsFor,
+} from './widget-render';
 
 // Re-exported because the approve task and the widget suite import them from the
 // sink; the notice state itself lives in `@/lib/glanceable/action-notice`.
@@ -376,6 +382,7 @@ export function _resetAndroidSinkForTests(): void {
   terminalExpiresAt = null;
   inflightStart = null;
   postedAction = NO_ACTION;
+  invalidateWidgetPropsCache();
   setGlanceableActionNotice(null);
   setGlanceableActionApproving(false);
 }

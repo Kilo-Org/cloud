@@ -6,7 +6,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { runCli } from '../cli';
 import { computeReconcilePlan, ProtectedVarConflictError } from '../diff';
 import { loadManifest } from '../load';
-import { reconcileRemoteTargets } from '../reconcile';
+import { reconcileRemoteTargets, selectRemoteTargets, selectWorkerTargets } from '../reconcile';
+import {
+  isRemoteTargetDefinition,
+  isRemoteTargetKind,
+  REMOTE_TARGET_KINDS,
+  TargetDefinitionSchema,
+} from '../schema';
 import { BEGIN_CATALOG_MARKER, END_CATALOG_MARKER, spliceEnvironmentCatalog } from './docs';
 import { applyEasPlan, readEasPlainVars, type EasTargetScope } from './eas';
 import { applyGithubPlan, readGithubVariables } from './github';
@@ -1826,5 +1832,110 @@ vars:
     });
     expect(empty).toEqual([]);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('canonical remote target kinds and selection', () => {
+  it('validates remote kinds through the canonical schema guards', () => {
+    expect(REMOTE_TARGET_KINDS).toEqual(['github-repo', 'github-env', 'vercel', 'eas']);
+    for (const kind of REMOTE_TARGET_KINDS) {
+      expect(isRemoteTargetKind(kind)).toBe(true);
+    }
+    expect(isRemoteTargetKind('github')).toBe(false);
+    expect(isRemoteTargetKind('worker')).toBe(false);
+    expect(isRemoteTargetKind('local')).toBe(false);
+
+    const remoteKinds = new Set<string>(REMOTE_TARGET_KINDS);
+    const definitions = [
+      { kind: 'github-repo', repository: 'Kilo-Org/cloud' },
+      { kind: 'github-env', repository: 'Kilo-Org/cloud', environment: 'production' },
+      { kind: 'vercel', projectName: 'app', projectId: 'prj_123' },
+      { kind: 'eas', projectId: '00000000-0000-4000-8000-000000000001' },
+      { kind: 'worker', wranglerPath: 'services/one/wrangler.jsonc' },
+      { kind: 'local', file: '.env.local' },
+    ];
+    for (const raw of definitions) {
+      const parsed = TargetDefinitionSchema.parse(raw);
+      expect(isRemoteTargetDefinition(parsed)).toBe(remoteKinds.has(parsed.kind));
+    }
+  });
+
+  it('selects remote and worker targets in manifest order with shared filter semantics', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-target-selection-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(
+      path.join(dir, 'env.yaml'),
+      `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+  worker:first:
+    kind: worker
+    wranglerPath: services/one/wrangler.jsonc
+  vercel:app:
+    kind: vercel
+    projectName: app
+    projectId: prj_123
+  local:dev:
+    kind: local
+    file: .env.local
+  worker:second:
+    kind: worker
+    wranglerPath: services/two/wrangler.jsonc
+vars:
+  SHARED:
+    description: Shared var.
+    production: value
+    targets: [github:repo, vercel:app, worker:first, worker:second]
+`,
+      'utf8'
+    );
+    const manifest = loadManifest(path.join(dir, 'env.yaml'));
+
+    expect(selectRemoteTargets(manifest).map(target => target.id)).toEqual([
+      'github:repo',
+      'vercel:app',
+    ]);
+    expect(
+      selectRemoteTargets(manifest, { kindFilter: new Set(['vercel']) }).map(target => target.id)
+    ).toEqual(['vercel:app']);
+    expect(
+      selectRemoteTargets(manifest, {
+        targetFilter: new Set(['github:repo', 'vercel:app']),
+        kindFilter: new Set(['github-repo']),
+      }).map(target => target.id)
+    ).toEqual(['github:repo']);
+    expect(
+      selectRemoteTargets(manifest, {
+        targetFilter: new Set(['github:repo']),
+        kindFilter: new Set(['vercel']),
+      })
+    ).toEqual([]);
+
+    expect(selectWorkerTargets(manifest).map(target => target.id)).toEqual([
+      'worker:first',
+      'worker:second',
+    ]);
+    expect(
+      selectWorkerTargets(manifest, {
+        targetFilter: new Set(['worker:second']),
+      }).map(target => target.id)
+    ).toEqual(['worker:second']);
+
+    const fakeFetch = async (): Promise<Response> =>
+      Response.json({ total_count: 0, variables: [] });
+    const plans = await reconcileRemoteTargets({
+      manifest,
+      repoRoot: dir,
+      apply: false,
+      targetFilter: new Set(['github:repo', 'vercel:app']),
+      kindFilter: new Set(['github-repo']),
+      auth: {
+        githubToken: 'example-auth-value',
+        retry: { fetch: fakeFetch, sleep: async () => undefined },
+      },
+    });
+    expect(plans.map(plan => plan.targetId)).toEqual(['github:repo']);
   });
 });

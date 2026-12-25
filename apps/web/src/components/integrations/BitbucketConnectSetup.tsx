@@ -24,6 +24,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  getBitbucketIntegrationQueryKeys,
+  invalidateBitbucketIntegrationQueries,
+} from './bitbucket-integration-queries';
 
 const CREATE_WORKSPACE_TOKEN_URL =
   'https://support.atlassian.com/bitbucket-cloud/docs/create-a-workspace-access-token/';
@@ -96,15 +100,11 @@ export function BitbucketConnectSetup({
   const [accessToken, setAccessToken] = useState('');
   const [connectError, setConnectError] = useState<string | null>(null);
   const mutationResetRef = useRef<() => void>(() => undefined);
-  const statusInput = { organizationId };
-  const statusQueryKey = trpc.organizations.bitbucket.getStatus.queryKey(statusInput);
-  const repositoryQueryKey =
-    trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey(statusInput);
+  const queryKeys = getBitbucketIntegrationQueryKeys(trpc, organizationId);
+  const statusQueryKey = queryKeys.status;
   const oauthConnectHref = `/api/integrations/bitbucket/connect?organizationId=${encodeURIComponent(
     organizationId
   )}&returnTo=${encodeURIComponent(BITBUCKET_CONNECT_RETURN_PATH(organizationId))}`;
-  const readinessQueryKey =
-    trpc.organizations.reviewAgent.getBitbucketReadiness.queryKey(statusInput);
 
   const connectMutation = useMutation(
     trpc.organizations.bitbucket.connect.mutationOptions({
@@ -116,11 +116,7 @@ export function BitbucketConnectSetup({
           statusQueryKey,
           buildConnectedWorkspaceAccessTokenStatus(result, canManage)
         );
-        void Promise.all([
-          queryClient.invalidateQueries({ queryKey: statusQueryKey }),
-          queryClient.invalidateQueries({ queryKey: repositoryQueryKey }),
-          queryClient.invalidateQueries({ queryKey: readinessQueryKey }),
-        ]);
+        void invalidateBitbucketIntegrationQueries(queryClient, queryKeys);
         toast.success('Bitbucket workspace connected');
       },
       onError: error => {

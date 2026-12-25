@@ -51160,6 +51160,42 @@
     ],
     "searchBlob": "user.getCreditBlocks Get the current user's credit balance breakdown, including credit blocks, deductions enriched with instance names, and auto top-up status. user getcreditblocks"
   },
+  "user.getCreditDeductionHistory": {
+    "path": "user.getCreditDeductionHistory",
+    "kind": "query",
+    "summary": "Fetch a paginated history of the current user's personal credit deductions, such as usage charges, expiries, and adjustments, newest first, with each row's date, amount, reason, and linked purchase.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "type": "object",
+          "properties": {
+            "createdAt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+            }
+          },
+          "required": [
+            "createdAt",
+            "id"
+          ]
+        }
+      }
+    },
+    "tags": [
+      "user",
+      "getcreditdeductionhistory",
+      "cursor"
+    ],
+    "searchBlob": "user.getCreditDeductionHistory Fetch a paginated history of the current user's personal credit deductions, such as usage charges, expiries, and adjustments, newest first, with each row's date, amount, reason, and linked purchase. user getcreditdeductionhistory cursor cursor"
+  },
   "user.getCreditGrantHistory": {
     "path": "user.getCreditGrantHistory",
     "kind": "query",

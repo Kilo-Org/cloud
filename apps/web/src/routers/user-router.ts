@@ -499,13 +499,22 @@ function normalizeCursorTimestamp(value: string): string {
   return `${date}T${time}${sign}${hours}:${minutes}`;
 }
 
+function isPostgresSupportedOffset(value: string): boolean {
+  const match = /([+-])(\d{2}):?(\d{2})?$/.exec(value);
+  if (!match) return true;
+  const hours = Number(match[2]);
+  const minutes = Number(match[3] ?? '0');
+  return hours < 15 || (hours === 15 && minutes <= 59);
+}
+
 const CreditDeductionHistoryCursorSchema = z.object({
   createdAt: z
     .string()
     .min(1)
     .max(64)
     .transform(normalizeCursorTimestamp)
-    .pipe(z.iso.datetime({ offset: true })),
+    .pipe(z.iso.datetime({ offset: true }))
+    .refine(isPostgresSupportedOffset, 'Cursor timestamp offset must be within ±15:59'),
   id: z.guid(),
 });
 

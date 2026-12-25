@@ -180,4 +180,23 @@ describe('useCreditDeductionHistory', () => {
 
     unmount();
   });
+
+  it('reads a server that predates the procedure as an empty first page', async () => {
+    mocks.pageFn = () => {
+      throw Object.assign(
+        new Error('No "query"-procedure on path "user.getCreditDeductionHistory"'),
+        { data: { code: 'NOT_FOUND' } }
+      );
+    };
+
+    const { unmount } = await renderWithProviders(createElement(Probe));
+    await waitFor(() => latest.current?.query.status === 'success');
+
+    expect(latest.current?.deductions).toEqual([]);
+    expect(latest.current?.query.isError).toBe(false);
+    expect(latest.current?.hasMore).toBe(false);
+    expect(latest.current?.isRetentionLimited).toBe(false);
+
+    unmount();
+  });
 });

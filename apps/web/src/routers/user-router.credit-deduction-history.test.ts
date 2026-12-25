@@ -61,8 +61,6 @@ describe('user router - credit deduction history', () => {
 
   const pageStartMs = Date.UTC(2026, 7, 1, 10, 0, 0);
   const pageIds: string[] = [];
-  const pageSourceIds: { source: string; deduction: string }[] = [];
-  const pageInstanceIds: { instance: string; deduction: string }[] = [];
   let sourceAId = '';
   let sourceBId = '';
   let instanceAId = '';
@@ -140,9 +138,9 @@ describe('user router - credit deduction history', () => {
       }),
     ]);
 
-    // 27 deductions paginating at 25: the first page ends inside a millisecond
-    // whose microsecond value is older on the next page, and the last two share
-    // the exact timestamp so the id tie-breaker must order them.
+    // 27 deductions paginating at 25: the first page ends on item25 inside a
+    // millisecond tie with item26 on the next page, so the id tie-breaker must
+    // carry the page boundary; item24 sits below the tie.
     for (let index = 0; index < 23; index += 1) {
       pageIds.push(crypto.randomUUID());
     }
@@ -156,14 +154,6 @@ describe('user router - credit deduction history', () => {
     sourceBId = crypto.randomUUID();
     instanceAId = crypto.randomUUID();
     instanceBId = crypto.randomUUID();
-    pageSourceIds.push(
-      { source: sourceAId, deduction: item23Id },
-      { source: sourceBId, deduction: item25Id }
-    );
-    pageInstanceIds.push(
-      { instance: instanceAId, deduction: pageIds[22] },
-      { instance: instanceBId, deduction: item26Id }
-    );
 
     await db.insert(kiloclaw_instances).values([
       {
@@ -224,21 +214,11 @@ describe('user router - credit deduction history', () => {
         created_at: '2026-07-31T10:00:00.957200Z',
       },
       {
-        id: item24Id,
-        kilo_user_id: pageUser.id,
-        amount_microdollars: -1_000_000,
-        is_free: false,
-        description: 'Usage charge',
-        created_at: '2026-07-31T10:00:00.957100Z',
-      },
-      {
         id: item25Id,
         kilo_user_id: pageUser.id,
         amount_microdollars: -1_000_000,
         is_free: false,
-        description: 'Credits expired',
-        credit_category: 'credits_expired',
-        original_transaction_id: sourceBId,
+        description: 'Usage charge',
         created_at: '2026-07-31T10:00:00.957050Z',
       },
       {
@@ -249,6 +229,16 @@ describe('user router - credit deduction history', () => {
         description: 'KiloClaw standard enrollment',
         credit_category: `kiloclaw-subscription:${instanceBId}:2026-07`,
         created_at: '2026-07-31T10:00:00.957050Z',
+      },
+      {
+        id: item24Id,
+        kilo_user_id: pageUser.id,
+        amount_microdollars: -1_000_000,
+        is_free: false,
+        description: 'Credits expired',
+        credit_category: 'credits_expired',
+        original_transaction_id: sourceBId,
+        created_at: '2026-07-31T10:00:00.957049Z',
       },
     ];
     await db.insert(credit_transactions).values(pageRows);
@@ -318,7 +308,14 @@ describe('user router - credit deduction history', () => {
   it('rejects malformed cursor input before it reaches PostgreSQL', async () => {
     const caller = await createCallerForUser(viewer.id);
 
-    for (const createdAt of ['1', 'foo 1', '2026-02-30T10:00:00Z', '2026-07-02 10:00:00']) {
+    for (const createdAt of [
+      '1',
+      'foo 1',
+      '2026-02-30T10:00:00Z',
+      '2026-07-02 10:00:00',
+      '2026-07-02T10:00:00+16:00',
+      '2026-07-02 10:00:00+16',
+    ]) {
       await expect(
         caller.user.getCreditDeductionHistory({
           cursor: { createdAt, id: crypto.randomUUID() },
@@ -345,7 +342,7 @@ describe('user router - credit deduction history', () => {
 
   it('pages newest first by (created_at, id) without skipping or duplicating rows', async () => {
     const pageCaller = await createCallerForUser(pageUser.id);
-    const expectedIds = [...pageIds, item23Id, item24Id, item25Id, item26Id];
+    const expectedIds = [...pageIds, item23Id, item25Id, item26Id, item24Id];
 
     const first = await captureQueryValues(() => pageCaller.user.getCreditDeductionHistory({}));
 
@@ -353,8 +350,8 @@ describe('user router - credit deduction history', () => {
     expect(first.result.hasMore).toBe(true);
     expect(first.result.deductions.map(row => row.id)).toEqual(expectedIds.slice(0, 25));
     expect(first.result.nextCursor).toEqual({
-      createdAt: '2026-07-31T10:00:00.957100Z',
-      id: item24Id,
+      createdAt: '2026-07-31T10:00:00.957050Z',
+      id: item25Id,
     });
 
     // The source grant and instance name for a later page are not read while
@@ -370,7 +367,7 @@ describe('user router - credit deduction history', () => {
       })
     );
 
-    expect(second.result.deductions.map(row => row.id)).toEqual([item25Id, item26Id]);
+    expect(second.result.deductions.map(row => row.id)).toEqual([item26Id, item24Id]);
     expect(second.result.hasMore).toBe(false);
     expect(second.result.nextCursor).toBeNull();
     expect(second.values).toContain(sourceBId);
@@ -389,10 +386,10 @@ describe('user router - credit deduction history', () => {
       'KiloClaw Hosting - Standard: Enrollment (Page One Instance)'
     );
 
-    const [expiryB, instanceBRow] = second.result.deductions;
-    expect(expiryB?.purchase).toMatchObject({ id: sourceBId, amount_mUsd: 1_000_000 });
+    const [instanceBRow, expiryB] = second.result.deductions;
     expect(instanceBRow?.description).toBe(
       'KiloClaw Hosting - Standard: Enrollment (Page Two Instance)'
     );
+    expect(expiryB?.purchase).toMatchObject({ id: sourceBId, amount_mUsd: 1_000_000 });
   });
 });

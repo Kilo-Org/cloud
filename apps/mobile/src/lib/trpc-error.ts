@@ -79,6 +79,28 @@ export function readTrpcErrorField(
   return undefined;
 }
 
+const ErrorMessageSchema = z.looseObject({ message: z.string() });
+
+/**
+ * Whether the failure is tRPC's own answer for a procedure path the server
+ * does not define.
+ *
+ * `@trpc/server` rejects an unknown path with `NOT_FOUND` and the message
+ * `No "query"-procedure on path "…"`; that message is the signal that tells
+ * it apart from every other `NOT_FOUND`, which must keep surfacing. The
+ * message travels on the error itself (or a plain-object carrier), and under
+ * the serialized envelope for a shaped error.
+ */
+export function isMissingQueryProcedureError(error: unknown): boolean {
+  if (readTrpcErrorField(error, 'code') !== 'NOT_FOUND') {
+    return false;
+  }
+  const carrier = ErrorMessageSchema.safeParse(error);
+  const message =
+    readTrpcErrorField(error, 'message') ?? (carrier.success ? carrier.data.message : undefined);
+  return message?.includes('No "query"-procedure') === true;
+}
+
 /**
  * The tRPC codes whose envelope carries a sentence the application wrote for a
  * person. Everything else the wire can name is a framework or transport code —

@@ -292,6 +292,10 @@ async function rotateSharedWatermarkAndDelete(redis?: RedisClient): Promise<void
     await client.set(LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY, randomUUID());
   } catch (error) {
     warnSharedWindowUsageCacheFailure('write', error);
+    // Without a rotated watermark, a scan that started before this
+    // invalidation can still pass its fence check, so leave the shared entry
+    // to its original bounded TTL instead of reopening the fence with a delete.
+    return;
   }
   // Delete after rotating the watermark: a scan that started before this
   // invalidation sees the new watermark and cannot repopulate stale rows.
@@ -336,7 +340,8 @@ async function readSharedWindowUsageCache(
   const watermark = await readSharedWatermark(redis);
   if (!watermark.ok) return null;
   if (watermark.token !== parsed.data.watermark) {
-    await deleteSharedWindowUsageCache(redis);
+    // Ignore the entry without deleting it: another scan may have written a
+    // fresh entry under the new watermark after this read captured the old one.
     return null;
   }
 
@@ -345,7 +350,7 @@ async function readSharedWindowUsageCache(
       modelProviderRows: parsed.data.modelProviderRows,
       modelUsageRows: parsed.data.modelUsageRows,
     },
-    expiresAt: parsed.data.expiresAt,
+    expiresAt: Math.min(parsed.data.expiresAt, now + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS),
   };
 }
 
@@ -383,14 +388,6 @@ async function writeSharedWindowUsageCache(
     });
   } catch (error) {
     warnSharedWindowUsageCacheFailure('write', error);
-    return;
-  }
-
-  // An invalidation could have rotated the watermark after the pre-write check;
-  // remove the entry this scan wrote so it cannot be served as fresh.
-  const after = await readSharedWatermark(redis);
-  if (!after.ok || after.token !== watermark) {
-    await deleteSharedWindowUsageCache(redis);
   }
 }
 
@@ -448,7 +445,13 @@ function createWindowUsageCache(): CachedFetchGetter<LeaderboardWindowUsageSnaps
     null,
     {
       name: 'leaderboardWindowUsage',
-      ttlMsFor: entry => (entry === null ? 0 : Math.max(0, entry.expiresAt - Date.now())),
+      ttlMsFor: entry =>
+        entry === null
+          ? 0
+          : Math.min(
+              LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS,
+              Math.max(0, entry.expiresAt - Date.now())
+            ),
       onRefreshFailure: ({ error }) => {
         lastRefreshError = error;
       },

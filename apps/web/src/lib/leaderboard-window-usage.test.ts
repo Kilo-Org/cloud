@@ -195,7 +195,7 @@ describe('leaderboard window usage', () => {
     });
   });
 
-  test('drops a shared Redis entry whose watermark was rotated by invalidation', async () => {
+  test('ignores a shared Redis entry whose watermark was rotated by invalidation', async () => {
     await insertLeaderboardUsage([{}]);
     const first = await loadLeaderboardWindowUsage();
     const stored = JSON.parse(redis.store.get(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)!);
@@ -206,6 +206,57 @@ describe('leaderboard window usage', () => {
 
     await expect(loadLeaderboardWindowUsage()).resolves.toEqual(first);
     expect(usageScanSql(executeSpy)).toHaveLength(1);
+  });
+
+  test('caps a shared entry with a far-future expiry at the cache TTL', async () => {
+    await insertLeaderboardUsage([{ requested_model: 'acme/db-model' }]);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    redis.store.set(LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY, 'w1');
+    redis.store.set(
+      LEADERBOARD_WINDOW_USAGE_REDIS_KEY,
+      JSON.stringify({
+        expiresAt: 1_000_000 + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS * 100,
+        watermark: 'w1',
+        modelProviderRows: [
+          {
+            model: 'acme/shared-model',
+            provider: 'particle',
+            sum_cost: 0,
+            sum_tokens: 12_000_000,
+            sum_input_tokens: 10_000_000,
+            sum_cache_hit_tokens: 0,
+            sum_request_count: 100,
+            sum_error_count: 0,
+            served_model: null,
+          },
+        ],
+        modelUsageRows: [],
+      })
+    );
+
+    await jest.isolateModulesAsync(async () => {
+      const freshDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+      const freshLeaderboard = await import('@/lib/leaderboard-window-usage');
+      const freshExecuteSpy = jest.spyOn(freshDrizzle.readDb, 'execute');
+      try {
+        const shared = await freshLeaderboard.loadLeaderboardWindowUsage();
+        expect(shared.modelProviderRows[0]?.model).toBe('acme/shared-model');
+        expect(usageScanSql(freshExecuteSpy)).toHaveLength(0);
+
+        now.mockReturnValue(1_000_000 + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS - 1);
+        await freshLeaderboard.loadLeaderboardWindowUsage();
+        expect(usageScanSql(freshExecuteSpy)).toHaveLength(0);
+
+        redis.store.set(LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY, 'w2');
+        now.mockReturnValue(1_000_000 + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS);
+        const refreshed = await freshLeaderboard.loadLeaderboardWindowUsage();
+        expect(usageScanSql(freshExecuteSpy)).toHaveLength(1);
+        expect(refreshed.modelProviderRows[0]?.model).toBe('acme/db-model');
+      } finally {
+        freshExecuteSpy.mockRestore();
+        await freshDrizzle.closeAllDrizzleConnections();
+      }
+    });
   });
 
   test('does not let a scan started before invalidation repopulate the shared cache', async () => {
@@ -240,6 +291,65 @@ describe('leaderboard window usage', () => {
 
     await expect(load).resolves.toMatchObject({ modelProviderRows: [{ model: 'acme/stale' }] });
     expect(redis.store.has(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)).toBe(false);
+  });
+
+  test('does not delete a fresher shared entry when a stale reader sees a mismatched watermark', async () => {
+    const expiresAt = Date.now() + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS;
+    const providerRow = (model: string) => ({
+      model,
+      provider: 'particle',
+      sum_cost: 0,
+      sum_tokens: 12_000_000,
+      sum_input_tokens: 10_000_000,
+      sum_cache_hit_tokens: 0,
+      sum_request_count: 100,
+      sum_error_count: 0,
+      served_model: null,
+    });
+    redis.store.set(LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY, 'stale-watermark');
+    redis.store.set(
+      LEADERBOARD_WINDOW_USAGE_REDIS_KEY,
+      JSON.stringify({
+        expiresAt,
+        watermark: 'stale-watermark',
+        modelProviderRows: [providerRow('acme/stale-model')],
+        modelUsageRows: [],
+      })
+    );
+
+    const originalGet = redis.client.get;
+    let watermarkReads = 0;
+    redis.client.get = async key => {
+      if (key === LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY) {
+        watermarkReads += 1;
+        if (watermarkReads === 1) {
+          redis.store.set(LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY, 'fresh-watermark');
+          redis.store.set(
+            LEADERBOARD_WINDOW_USAGE_REDIS_KEY,
+            JSON.stringify({
+              expiresAt,
+              watermark: 'fresh-watermark',
+              modelProviderRows: [providerRow('acme/fresh-model')],
+              modelUsageRows: [],
+            })
+          );
+        }
+      }
+      return originalGet(key);
+    };
+    jest
+      .spyOn(readDb, 'execute')
+      .mockImplementation((() =>
+        Promise.reject(new Error('database down'))) as unknown as typeof readDb.execute);
+    try {
+      await expect(loadLeaderboardWindowUsage()).rejects.toThrow('database down');
+
+      const stored = JSON.parse(redis.store.get(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)!);
+      expect(stored.watermark).toBe('fresh-watermark');
+      expect(stored.modelProviderRows[0]?.model).toBe('acme/fresh-model');
+    } finally {
+      redis.client.get = originalGet;
+    }
   });
 
   test('waits for the shared delete before swapping the local cache on invalidation', async () => {
@@ -288,6 +398,97 @@ describe('leaderboard window usage', () => {
       expect(after.modelProviderRows[0]?.model).toBe('acme/fresh-model');
     } finally {
       redis.client.del = originalDel;
+    }
+  });
+
+  test('keeps the shared entry when rotating the watermark fails during invalidation', async () => {
+    await insertLeaderboardUsage([{}]);
+    await loadLeaderboardWindowUsage();
+    const watermark = redis.store.get(LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY);
+    const cached = redis.store.get(LEADERBOARD_WINDOW_USAGE_REDIS_KEY);
+
+    redis.failures.set = new Error('redis secret set message');
+    await invalidateLeaderboardWindowUsageCache();
+
+    expect(redis.client.del).not.toHaveBeenCalled();
+    expect(redis.store.get(LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY)).toBe(watermark);
+    expect(redis.store.get(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)).toBe(cached);
+    const messages = warningMessages().join('\n');
+    expect(messages).toContain('"action":"write"');
+    expect(messages).not.toContain('redis secret set message');
+  });
+
+  test('does not delete a fresher shared entry when a stale scan finishes after invalidation', async () => {
+    redis.store.set(LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY, 'stale-watermark');
+    const pending = Promise.withResolvers<{ rows: unknown[] }>();
+    const executeSpy = jest
+      .spyOn(readDb, 'execute')
+      .mockImplementation((() => pending.promise) as unknown as typeof readDb.execute);
+
+    const load = loadLeaderboardWindowUsage();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+
+    const originalSet = redis.client.set;
+    redis.client.set = async (key, value, options) => {
+      const result = await originalSet(key, value, options);
+      if (key === LEADERBOARD_WINDOW_USAGE_REDIS_KEY) {
+        // Simulate invalidation and a fresh scan writing a valid entry after
+        // the stale scan passed its pre-write check and stored its payload.
+        redis.store.set(LEADERBOARD_WINDOW_USAGE_WATERMARK_REDIS_KEY, 'fresh-watermark');
+        redis.store.set(
+          LEADERBOARD_WINDOW_USAGE_REDIS_KEY,
+          JSON.stringify({
+            expiresAt: Date.now() + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS,
+            watermark: 'fresh-watermark',
+            modelProviderRows: [
+              {
+                model: 'acme/fresh-model',
+                provider: 'particle',
+                sum_cost: 0,
+                sum_tokens: 12_000_000,
+                sum_input_tokens: 10_000_000,
+                sum_cache_hit_tokens: 0,
+                sum_request_count: 100,
+                sum_error_count: 0,
+                served_model: null,
+              },
+            ],
+            modelUsageRows: [],
+          })
+        );
+      }
+      return result;
+    };
+    try {
+      pending.resolve({
+        rows: [
+          {
+            report: 'model_provider',
+            model: 'acme/stale-model',
+            provider: 'particle',
+            usage_date: null,
+            mode: null,
+            sum_cost: 0,
+            sum_tokens: 12_000_000,
+            sum_input_tokens: 10_000_000,
+            sum_cache_hit_tokens: 0,
+            sum_request_count: 100,
+            sum_error_count: 0,
+            served_model: null,
+          },
+        ],
+      });
+      await expect(load).resolves.toMatchObject({
+        modelProviderRows: [{ model: 'acme/stale-model' }],
+      });
+
+      const stored = JSON.parse(redis.store.get(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)!);
+      expect(stored.watermark).toBe('fresh-watermark');
+      expect(stored.modelProviderRows[0]?.model).toBe('acme/fresh-model');
+      expect(redis.client.del).not.toHaveBeenCalledWith(LEADERBOARD_WINDOW_USAGE_REDIS_KEY);
+    } finally {
+      redis.client.set = originalSet;
     }
   });
 
@@ -344,6 +545,36 @@ describe('leaderboard window usage', () => {
             tokens: 12_000_000,
           },
         ]);
+      } finally {
+        freshExecuteSpy.mockRestore();
+        await freshDrizzle.closeAllDrizzleConnections();
+      }
+    });
+  });
+
+  test('does not rebuild a last-known-good report on every request during failure backoff', async () => {
+    await insertLeaderboardUsage([{ requested_model: 'acme/model' }]);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+
+    await jest.isolateModulesAsync(async () => {
+      const freshDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+      const freshReport = await import('@/lib/public-reports/leaderboard-model-usage');
+      const freshExecuteSpy = jest.spyOn(freshDrizzle.readDb, 'execute');
+      try {
+        const first = await freshReport.leaderboardModelUsageReport.loader.loadCached();
+        expect(first).not.toBeNull();
+        expect(usageScanSql(freshExecuteSpy)).toHaveLength(1);
+
+        now.mockReturnValue(1_000_000 + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS);
+        freshExecuteSpy.mockImplementation((() =>
+          Promise.reject(new Error('database down'))) as unknown as typeof readDb.execute);
+        const fallback = await freshReport.leaderboardModelUsageReport.loader.loadCached();
+        expect(fallback).toEqual(first);
+
+        now.mockReturnValue(1_000_000 + LEADERBOARD_WINDOW_USAGE_CACHE_TTL_MS + 1);
+        await expect(freshReport.leaderboardModelUsageReport.loader.loadCached()).resolves.toBe(
+          fallback
+        );
       } finally {
         freshExecuteSpy.mockRestore();
         await freshDrizzle.closeAllDrizzleConnections();

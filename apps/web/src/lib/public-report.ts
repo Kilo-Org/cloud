@@ -19,7 +19,8 @@ export type PublicReportLoadContext = {
   /**
    * Shortens this report's in-memory cache to expire at `expiresAt` (epoch ms),
    * e.g. when the report was built from a shared cache entry with less than
-   * the default TTL remaining.
+   * the default TTL remaining. Deadlines already in the past are ignored so a
+   * last-known-good snapshot falls back to the default TTL.
    */
   setFreshUntil: (expiresAt: number) => void;
 };
@@ -88,7 +89,10 @@ export function createPublicReportLoader<Usage>(
       freshUntil = null;
       return fetchReport(options, {
         setFreshUntil: expiresAt => {
-          freshUntil = expiresAt;
+          // A last-known-good snapshot served after a failed refresh can carry
+          // a deadline that already passed; keeping the default TTL avoids
+          // rebuilding the report on every request during the failure backoff.
+          freshUntil = expiresAt > Date.now() ? expiresAt : null;
         },
       });
     },

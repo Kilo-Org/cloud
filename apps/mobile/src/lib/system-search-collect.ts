@@ -15,7 +15,8 @@ import { type Query, type QueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 
 import { collectUnfilteredPages } from '@/lib/agent-session-pages';
-import { getRecentPrsForIndex } from '@/lib/pr-review/recent-prs';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { getRecentPrsForIndex, subscribeRecentPrsChanges } from '@/lib/pr-review/recent-prs';
 import { dedupeBy } from '@/lib/query/dedupe-by-id';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
 import {
@@ -321,7 +322,7 @@ export async function collectSystemSearchDocuments(
       collections.delete(queryHash);
     }
   }
-  const recents = await recentPrDocuments();
+  const recents = await recentPrDocuments(queryClient);
   documents.push(...recents.documents);
   for (const source of recents.observedSources) {
     observedSources.add(source);
@@ -856,10 +857,66 @@ function queryKeyPath(queryKey: readonly unknown[]): string | null {
   return segments.join('.');
 }
 
-async function recentPrDocuments(): Promise<{
+/** How long a parsed PR recents snapshot stays usable for a client. */
+export const RECENT_PRS_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** How many recents documents one cached snapshot may hold. */
+export const RECENT_PRS_CACHE_MAX_DOCUMENTS = 50;
+
+type RecentPrsSnapshot = {
+  documents: SystemSearchDocument[];
+  observedSources: string[];
+  storedAt: number;
+  generation: number;
+  epoch: number;
+};
+
+/**
+ * Per-client snapshot of the parsed PR recents. WeakMap so the snapshot goes
+ * with the QueryClient it describes, and generation/epoch stamped so every
+ * invalidation applies to every client at once.
+ */
+const recentPrsByClient = new WeakMap<QueryClient, RecentPrsSnapshot>();
+let recentPrsGeneration = 0;
+let recentPrsSubscriptionInstalled = false;
+
+function ensureRecentPrsSubscription(): void {
+  if (recentPrsSubscriptionInstalled) {
+    return;
+  }
+  recentPrsSubscriptionInstalled = true;
+  subscribeRecentPrsChanges(() => {
+    recentPrsGeneration += 1;
+  });
+}
+
+/**
+ * Drop every cached PR recents snapshot. Called at an account boundary so the
+ * next collection re-reads the stored recents instead of reusing the previous
+ * account's list.
+ */
+export function clearRecentPrsCollectionCache(): void {
+  recentPrsGeneration += 1;
+}
+
+async function recentPrDocuments(queryClient: QueryClient): Promise<{
   documents: SystemSearchDocument[];
   observedSources: string[];
 }> {
+  ensureRecentPrsSubscription();
+  const snapshot = recentPrsByClient.get(queryClient);
+  if (snapshot !== undefined) {
+    const age = Date.now() - snapshot.storedAt;
+    if (
+      snapshot.generation === recentPrsGeneration &&
+      snapshot.epoch === currentAuthEpoch() &&
+      age >= 0 &&
+      age < RECENT_PRS_CACHE_TTL_MS
+    ) {
+      return { documents: snapshot.documents, observedSources: snapshot.observedSources };
+    }
+    recentPrsByClient.delete(queryClient);
+  }
   // SecureStore can fail (locked device, corrupt entry); `undefined` is that
   // failed read, and the index then simply carries no recents and observes no
   // recents scope, so nothing is removed on the strength of a read that did not
@@ -869,14 +926,31 @@ async function recentPrDocuments(): Promise<{
   // for this — Bitbucket's inbox is organization-only and GitLab's personal one
   // is absent in an organization context — so a recents entry would otherwise
   // never leave the index.
+  const generation = recentPrsGeneration;
+  const epoch = currentAuthEpoch();
   const recents = await getRecentPrsForIndex();
   if (recents === undefined) {
+    // A failed read proves nothing; never cache it and drop any prior snapshot.
+    recentPrsByClient.delete(queryClient);
     return { documents: [], observedSources: [] };
   }
-  return {
-    documents: recents.map(entry => recentPrSearchDocument(entry)),
+  const result = {
+    documents: recents
+      .slice(0, RECENT_PRS_CACHE_MAX_DOCUMENTS)
+      .map(entry => recentPrSearchDocument(entry)),
     observedSources: recentPrSourceScopes(),
   };
+  // A write or auth-epoch bump that landed while the read was in flight makes
+  // this result stale, so it must not populate the cache.
+  if (recentPrsGeneration === generation && isCurrentAuthEpoch(epoch)) {
+    recentPrsByClient.set(queryClient, {
+      ...result,
+      storedAt: Date.now(),
+      generation,
+      epoch,
+    });
+  }
+  return result;
 }
 
 /**

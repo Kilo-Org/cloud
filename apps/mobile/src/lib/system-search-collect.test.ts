@@ -4,7 +4,10 @@ import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as RecentPrsModule from '@/lib/pr-review/recent-prs';
-import { collectSystemSearchDocuments } from './system-search-collect';
+import {
+  clearRecentPrsCollectionCache,
+  collectSystemSearchDocuments,
+} from './system-search-collect';
 import {
   planSystemSearchUpdate,
   providerInboxSourceScope,
@@ -710,6 +713,62 @@ describe('collectSystemSearchDocuments', () => {
     const { documents } = await collectSystemSearchDocuments(client);
 
     expect(documents).toEqual([]);
+  });
+
+  it('reuses the parsed PR recents across repeated collections for one client', async () => {
+    const client = new QueryClient();
+    recentPrs.getRecentPrsForIndex.mockResolvedValue([
+      {
+        owner: 'octocat',
+        repo: 'hello-world',
+        number: 9,
+        title: 'Cached PR',
+        lastOpenedAt: 1,
+      },
+    ]);
+
+    const first = await collectSystemSearchDocuments(client);
+    const second = await collectSystemSearchDocuments(client);
+
+    expect(recentPrs.getRecentPrsForIndex).toHaveBeenCalledTimes(1);
+    expect(second.documents.map(document => document.id)).toEqual(
+      first.documents.map(document => document.id)
+    );
+    expect(second.observedSources).toEqual(first.observedSources);
+  });
+
+  it('re-reads the PR recents after an explicit cache invalidation', async () => {
+    const client = new QueryClient();
+
+    await collectSystemSearchDocuments(client);
+    clearRecentPrsCollectionCache();
+    await collectSystemSearchDocuments(client);
+
+    expect(recentPrs.getRecentPrsForIndex).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a recents read that finishes after an invalidation', async () => {
+    const client = new QueryClient();
+    let resolveRead: (value: RecentPrsModule.RecentPr[]) => void = () => undefined;
+    recentPrs.getRecentPrsForIndex.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRead = resolve;
+        })
+    );
+
+    const pending = collectSystemSearchDocuments(client);
+    await Promise.resolve();
+    clearRecentPrsCollectionCache();
+    resolveRead([
+      { owner: 'octocat', repo: 'hello-world', number: 9, title: 'Stale PR', lastOpenedAt: 1 },
+    ]);
+    await pending;
+
+    recentPrs.getRecentPrsForIndex.mockResolvedValue([]);
+    await collectSystemSearchDocuments(client);
+
+    expect(recentPrs.getRecentPrsForIndex).toHaveBeenCalledTimes(2);
   });
 
   it('reuses a query’s documents while its payload identity is unchanged', async () => {

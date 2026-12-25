@@ -99,6 +99,165 @@ export function findPartById(messages: readonly StoredMessage[], partId: string)
   return null;
 }
 
+type PartLocation = {
+  readonly part: Part;
+  readonly record: MessageIndexRecord;
+  readonly partIndex: number;
+};
+
+type MessageIndexRecord = {
+  readonly message: StoredMessage;
+  readonly parts: readonly Part[];
+  readonly partSnapshot: readonly Part[];
+  readonly partIds: readonly string[];
+  messageIndex: number;
+};
+
+type LastPartHit = {
+  readonly partId: string;
+  readonly messageIndex: number;
+  readonly partIndex: number;
+  readonly part: Part;
+};
+
+export type PartByIdIndex = {
+  resolve(messages: readonly StoredMessage[], partId: string): Part | null;
+  clear(): void;
+};
+
+/**
+ * Incremental per-host index over a transcript's live messages. Unchanged
+ * messages keep their existing records across streaming publishes, and the
+ * last resolved part is checked in place before syncing so an open sheet
+ * follows tail updates without rescanning the whole transcript.
+ */
+export function createPartByIdIndex(): PartByIdIndex {
+  const byId = new Map<string, PartLocation>();
+  let records: MessageIndexRecord[] = [];
+  let previousMessages: readonly StoredMessage[] | null = null;
+  let lastHit: LastPartHit | null = null;
+
+  const removeRecord = (record: MessageIndexRecord) => {
+    for (const id of record.partIds) {
+      if (byId.get(id)?.record === record) {
+        byId.delete(id);
+      }
+    }
+  };
+
+  const createRecord = (message: StoredMessage, messageIndex: number): MessageIndexRecord => {
+    const parts = message.parts;
+    const partIds: string[] = [];
+    const record: MessageIndexRecord = {
+      message,
+      parts,
+      partSnapshot: [...parts],
+      partIds,
+      messageIndex,
+    };
+    for (const [partIndex, part] of parts.entries()) {
+      partIds.push(part.id);
+      byId.set(part.id, { part, record, partIndex });
+    }
+    return record;
+  };
+
+  const sync = (messages: readonly StoredMessage[]) => {
+    const sameArray = messages === previousMessages;
+    const oldRecords = records;
+    const oldByMessage = new Map<StoredMessage, MessageIndexRecord>();
+    for (const record of oldRecords) {
+      oldByMessage.set(record.message, record);
+    }
+
+    const nextRecords: MessageIndexRecord[] = [];
+    const kept = new Set<MessageIndexRecord>();
+    for (const [messageIndex, message] of messages.entries()) {
+      let record =
+        oldRecords[messageIndex]?.message === message
+          ? oldRecords[messageIndex]
+          : oldByMessage.get(message);
+      if (record && kept.has(record)) {
+        record = undefined;
+      }
+
+      if (!record) {
+        record = createRecord(message, messageIndex);
+      } else {
+        let needsScan = false;
+        // New snapshots reuse unchanged message refs without touching their parts.
+        // Same-reference syncs and tail updates can replace parts in place, so
+        // those records are checked against their last part snapshot.
+        if (sameArray || messageIndex === messages.length - 1) {
+          const parts = message.parts;
+          if (
+            record.parts !== parts ||
+            record.partSnapshot.length !== parts.length ||
+            record.partSnapshot.some((part, partIndex) => part !== parts[partIndex])
+          ) {
+            needsScan = true;
+          }
+        }
+        if (needsScan) {
+          removeRecord(record);
+          record = createRecord(message, messageIndex);
+        } else {
+          record.messageIndex = messageIndex;
+        }
+      }
+
+      nextRecords.push(record);
+      kept.add(record);
+    }
+
+    for (const record of oldRecords) {
+      if (!kept.has(record)) {
+        removeRecord(record);
+      }
+    }
+    records = nextRecords;
+    previousMessages = messages;
+  };
+
+  return {
+    resolve(messages, partId) {
+      const hit = lastHit;
+      if (hit?.partId === partId) {
+        const part = messages[hit.messageIndex]?.parts[hit.partIndex];
+        if (part?.id === partId) {
+          lastHit = {
+            partId,
+            messageIndex: hit.messageIndex,
+            partIndex: hit.partIndex,
+            part,
+          };
+          return part;
+        }
+      }
+
+      sync(messages);
+      const location = byId.get(partId);
+      if (!location) {
+        lastHit = null;
+        return null;
+      }
+      lastHit = {
+        partId,
+        messageIndex: location.record.messageIndex,
+        partIndex: location.partIndex,
+        part: location.part,
+      };
+      return location.part;
+    },
+    clear() {
+      byId.clear();
+      records = [];
+      previousMessages = null;
+      lastHit = null;
+    },
+  };
+}
+
 /** Sheet header title plus the projection's translation provenance. */
 export type PartDetailTitle = {
   /**

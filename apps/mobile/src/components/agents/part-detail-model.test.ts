@@ -8,6 +8,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  createPartByIdIndex,
   findPartById,
   getPartDetailTitle,
   type PartDetailTitle,
@@ -97,6 +98,73 @@ describe('findPartById', () => {
 
   it('returns null for empty messages', () => {
     expect(findPartById([], 'nope')).toBeNull();
+  });
+});
+
+describe('createPartByIdIndex', () => {
+  it('tracks streaming, prepends, deletions, reorders and vanished parts', () => {
+    const index = createPartByIdIndex();
+    const a = makeMessage([makeToolPart()]);
+    const b = makeMessage([makeReasoningPart('first')]);
+    const c = makeMessage([makeTextPart()]);
+
+    expect(index.resolve([a, b], 'r1')?.type).toBe('reasoning');
+
+    // Streaming replaces the tail part while earlier messages keep identity.
+    const streamed = makeMessage([makeReasoningPart('second')]);
+    expect(index.resolve([a, streamed], 'r1')).toEqual(streamed.parts[0]);
+
+    // Prepending shifts message positions without losing existing parts.
+    expect(index.resolve([c, a, streamed], 'tool-1')?.id).toBe('tool-1');
+    expect(index.resolve([c, a, streamed], 'text-1')?.id).toBe('text-1');
+
+    // Deletion makes a part vanish, and reordering keeps the rest resolvable.
+    expect(index.resolve([a, streamed], 'text-1')).toBeNull();
+    expect(index.resolve([streamed, a], 'tool-1')?.id).toBe('tool-1');
+    expect(index.resolve([], 'tool-1')).toBeNull();
+  });
+
+  it('handles same-reference snapshots and in-place tail updates', () => {
+    const index = createPartByIdIndex();
+    const head = makeMessage([makeToolPart()]);
+    const tail = makeMessage([makeReasoningPart('before')]);
+    const messages = [head, tail];
+
+    const before = index.resolve(messages, 'r1');
+    expect(before?.type).toBe('reasoning');
+    expect(index.resolve(messages, 'r1')).toBe(before);
+
+    tail.parts = [makeReasoningPart('after')];
+    const after = index.resolve(messages, 'r1');
+    expect(after).toEqual(tail.parts[0]);
+    expect(after).not.toBe(before);
+  });
+
+  it('does not rescan unchanged messages during tail streaming updates', () => {
+    const index = createPartByIdIndex();
+    const unchangedParts = [makeTextPart()];
+    let unchangedReads = 0;
+    const unchanged = makeMessage(unchangedParts);
+    Object.defineProperty(unchanged, 'parts', {
+      configurable: true,
+      get() {
+        unchangedReads += 1;
+        return unchangedParts;
+      },
+    });
+    const tail = makeMessage([makeReasoningPart('one')]);
+    const messages = [unchanged, tail];
+
+    expect(index.resolve(messages, 'r1')?.type).toBe('reasoning');
+    const readsAfterOpen = unchangedReads;
+
+    const streamedTail = makeMessage([makeReasoningPart('two')]);
+    expect(index.resolve([unchanged, streamedTail], 'r1')).toEqual(streamedTail.parts[0]);
+    expect(unchangedReads).toBe(readsAfterOpen);
+
+    index.clear();
+    expect(index.resolve([unchanged, streamedTail], 'r1')).toEqual(streamedTail.parts[0]);
+    expect(unchangedReads).toBeGreaterThan(readsAfterOpen);
   });
 });
 

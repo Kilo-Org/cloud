@@ -1,4 +1,5 @@
 import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 
 /**
  * One session row as the front-approval picker reads it: the active-sessions
@@ -38,7 +39,8 @@ export function rankApprovableSessions<T extends FrontApprovableRow>(rows: reado
   const ranked: { row: T; at: number; index: number }[] = [];
   for (const [index, row] of rows.entries()) {
     if (row.status === 'permission') {
-      const parsed = row.statusUpdatedAt == null ? Number.NaN : Date.parse(row.statusUpdatedAt);
+      const parsed =
+        row.statusUpdatedAt == null ? Number.NaN : parseTimestamp(row.statusUpdatedAt).getTime();
       ranked.push({ row, at: Number.isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed, index });
     }
   }

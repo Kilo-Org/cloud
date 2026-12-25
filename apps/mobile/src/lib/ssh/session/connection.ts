@@ -36,7 +36,8 @@ async function closeShellQuietly(shellId: string): Promise<void> {
 
 /** Closes the hop sessions an abandoned attempt opened, outermost last. */
 export async function disconnectAll(sessionIds: readonly string[]): Promise<void> {
-  await Promise.all(sessionIds.toReversed().map(sessionId => forgetSession(sessionId)));
+  // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+  await Promise.all([...sessionIds].reverse().map(sessionId => forgetSession(sessionId)));
 }
 
 /**

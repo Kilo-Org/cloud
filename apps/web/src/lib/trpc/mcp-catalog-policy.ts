@@ -52,6 +52,10 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   'organizations.settings.updateBrowserControl': true,
   // Only an org admin in the dashboard may re-enable uploads from members' devices.
   'organizations.settings.updateLocalSessionSync': true,
+  // The group member picker's typeahead is a mobile-only read; MCP callers already
+  // read groups and full rosters through organizations.groups.list/get and
+  // organizations.withMembers.
+  'organizations.groups.searchMembers': true,
   // Profile variable writes store encrypted secrets. Single-variable setVar is already published
   // for MCP callers; withhold the bulk form so a web-editor batching optimization does not widen
   // the MCP secret-writing surface.

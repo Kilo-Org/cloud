@@ -9,6 +9,7 @@ import {
   modelRefsEqual,
   remoteModelCatalogV1Schema,
   remoteModelCatalogWireV1Schema,
+  sortRemoteModelCatalogProviders,
 } from './remote-model-catalog';
 import {
   createCatalogWithSerializedBytes,
@@ -217,6 +218,138 @@ describe('remoteModelCatalogV1Schema', () => {
       'kilo-later',
       'kilo-byok',
     ]);
+  });
+
+  it('skips sorting already-ordered providers and models while preserving array ownership', () => {
+    const opencodeModels = [
+      { id: 'a-model', name: 'A Model', isFree: true },
+      { id: 'z-model', name: 'Z Model', isFree: true },
+    ];
+    const alphaModels = [
+      { id: 'alpha', name: 'Alpha' },
+      { id: 'beta', name: 'Beta' },
+    ];
+    const providers = [
+      { id: 'opencode', name: 'OpenCode', models: opencodeModels },
+      { id: 'alpha-provider', name: 'Alpha Provider', models: alphaModels },
+      { id: 'z-provider', name: 'Zeta Provider', models: Object.freeze([]) },
+    ];
+
+    const sortSpy = jest.spyOn(Array.prototype, 'sort');
+    try {
+      const sorted = sortRemoteModelCatalogProviders(providers);
+      expect(sortSpy).not.toHaveBeenCalled();
+      expect(sorted.map(provider => provider.id)).toEqual([
+        'opencode',
+        'alpha-provider',
+        'z-provider',
+      ]);
+      expect(sorted[0]?.models).not.toBe(opencodeModels);
+      expect(sorted[1]?.models).not.toBe(alphaModels);
+      expect(sorted[0]?.models.map(model => model.id)).toEqual(['a-model', 'z-model']);
+      expect(sorted[1]?.models.map(model => model.id)).toEqual(['alpha', 'beta']);
+
+      sorted[0]?.models.splice(0, 1);
+      expect(opencodeModels).toHaveLength(2);
+    } finally {
+      sortSpy.mockRestore();
+    }
+  });
+
+  it('returns fresh mutable model arrays for already-ordered providers across calls', () => {
+    const models = [{ id: 'alpha', name: 'Alpha' }];
+    const providers = [{ id: 'alpha-provider', name: 'Alpha Provider', models }];
+
+    const first = sortRemoteModelCatalogProviders(providers);
+    const second = sortRemoteModelCatalogProviders(providers);
+
+    expect(first[0]?.models).not.toBe(models);
+    expect(second[0]?.models).not.toBe(models);
+    expect(first[0]?.models).not.toBe(second[0]?.models);
+
+    first[0]?.models.push({ id: 'beta', name: 'Beta' });
+    expect(models).toHaveLength(1);
+  });
+
+  it('constructs the collator lazily once and reuses it across catalog sorts', async () => {
+    const collatorSpy = jest.spyOn(Intl, 'Collator');
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const isolated = await import('./remote-model-order');
+        expect(collatorSpy).not.toHaveBeenCalled();
+
+        isolated.sortRemoteModelCatalogProviders([
+          { id: 'z-provider', name: 'Zeta Provider', models: [] },
+          { id: 'a-provider', name: 'Alpha Provider', models: [] },
+        ]);
+        expect(collatorSpy).toHaveBeenCalledTimes(1);
+
+        isolated.sortRemoteModelCatalogProviders([
+          { id: 'a-provider', name: 'Alpha Provider', models: [] },
+          { id: 'z-provider', name: 'Zeta Provider', models: [] },
+        ]);
+        expect(collatorSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      collatorSpy.mockRestore();
+    }
+  });
+
+  it('orders provider and model names without localeCompare', () => {
+    const localeCompareSpy = jest.spyOn(String.prototype, 'localeCompare');
+    try {
+      sortRemoteModelCatalogProviders([
+        {
+          id: 'z-provider',
+          name: 'Zeta Provider',
+          models: [
+            { id: 'beta', name: 'Beta' },
+            { id: 'alpha', name: 'Alpha' },
+          ],
+        },
+        { id: 'a-provider', name: 'Alpha Provider', models: [] },
+      ]);
+      expect(localeCompareSpy).not.toHaveBeenCalled();
+    } finally {
+      localeCompareSpy.mockRestore();
+    }
+  });
+
+  it('sorts unsorted catalogs without mutating inputs', () => {
+    const models = [
+      { id: 'beta', name: 'Beta' },
+      { id: 'alpha', name: 'Alpha' },
+    ];
+    const providers = [
+      { id: 'z-provider', name: 'Zeta Provider', models },
+      { id: 'alpha-provider', name: 'Alpha Provider', models },
+    ];
+
+    const sorted = sortRemoteModelCatalogProviders(providers);
+
+    expect(sorted.map(item => item.id)).toEqual(['alpha-provider', 'z-provider']);
+    expect(sorted[0]?.models.map(model => model.id)).toEqual(['alpha', 'beta']);
+    expect(providers.map(item => item.id)).toEqual(['z-provider', 'alpha-provider']);
+    expect(models.map(model => model.id)).toEqual(['beta', 'alpha']);
+  });
+
+  it('handles frozen inputs without throwing', () => {
+    const providers = Object.freeze([
+      Object.freeze({
+        id: 'opencode',
+        name: 'OpenCode',
+        models: Object.freeze([
+          Object.freeze({ id: 'b-model', name: 'B Model', isFree: true }),
+          Object.freeze({ id: 'a-model', name: 'A Model', isFree: true }),
+        ]),
+      }),
+      Object.freeze({ id: 'alpha-provider', name: 'Alpha Provider', models: Object.freeze([]) }),
+    ]);
+
+    const sorted = sortRemoteModelCatalogProviders(providers);
+
+    expect(sorted.map(provider => provider.id)).toEqual(['opencode', 'alpha-provider']);
+    expect(sorted[0]?.models.map(model => model.id)).toEqual(['a-model', 'b-model']);
   });
 
   it('rejects duplicate provider IDs and inconsistent model identities', () => {

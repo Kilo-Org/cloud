@@ -8,6 +8,7 @@ import type { ComponentProps, ReactNode } from 'react';
 import { CheckCircle2, Wrench, XCircle } from 'lucide-react';
 import { TimeAgo } from '@/components/shared/TimeAgo';
 import { toSafeHttpUrl } from '@/lib/safe-http-url';
+import { isToolAskSubtype } from '@/lib/cloud-agent/message-utils';
 import type { CloudMessage } from './legacy-session-types';
 
 type LegacyMessageBubbleProps = {
@@ -106,7 +107,7 @@ function AssistantContent({ message }: { message: CloudMessage }) {
   const content = message.text || message.content || '';
   const { ask, say } = message;
 
-  if (ask === 'tool' || ask === 'command' || ask === 'use_mcp_tool') {
+  if (isToolAskSubtype(ask)) {
     return <ToolSummary message={message} />;
   }
 

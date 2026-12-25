@@ -385,6 +385,204 @@ process.exit(1);
   }
 });
 
+test('bake-ami.sh reads Node version and arm64 checksum from custom metadata paths', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-node-metadata-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("node-metadata");\n';
+    writeFileSync(bundle, body);
+    const bundleSha = sha256(body);
+    const nvmrcPath = join(dir, 'custom.nvmrc');
+    writeFileSync(nvmrcPath, '1.2.3\n');
+    const checksum = 'a'.repeat(64);
+    const checksumsPath = join(dir, 'custom-checksums.json');
+    writeFileSync(checksumsPath, JSON.stringify({ 'node-v1.2.3-linux-arm64.tar.xz': checksum }));
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('ami-0ee151111111111');
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [bakeScript], {
+      cwd: workspaceRoot,
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: bundleSha,
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+        EGRESS_LOG_GROUP_NAME: '/kilo/custom-egress',
+        NVMRC_PATH: nvmrcPath,
+        NODE_CHECKSUMS_PATH: checksumsPath,
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'ami-0ee151111111111');
+    assert.match(result.stderr, /node=1\.2\.3/);
+    const scriptSha = sha256(readFileSync(bakeScript));
+    const expectedBuildKey = sha256(
+      `${bundleSha}|1.2.3|${checksum}|ami-0ba5e1234567890|${scriptSha}|/kilo/custom-egress`
+    );
+    assert.match(result.stderr, new RegExp(`BuildKey=${expectedBuildKey}`));
+    const commands = readCalls().map(call => `${call[0]} ${call[1]}`);
+    assert.equal(commands.includes('ec2 describe-images'), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh reads Node metadata from sparse checkout git objects', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-node-metadata-git-'));
+  try {
+    const scriptDir = join(dir, 'services/github-egress/deploy/aws');
+    mkdirSync(scriptDir, { recursive: true });
+    mkdirSync(join(dir, '.github/actions/pnpm-store/node-cache'), { recursive: true });
+    const copiedScript = join(scriptDir, 'bake-ami.sh');
+    writeFileSync(copiedScript, readFileSync(bakeScript));
+    const checksum = 'c'.repeat(64);
+    writeFileSync(join(dir, '.nvmrc'), '2.3.4\n');
+    writeFileSync(
+      join(dir, '.github/actions/pnpm-store/node-cache/checksums.json'),
+      JSON.stringify({ 'node-v2.3.4-linux-arm64.tar.xz': checksum })
+    );
+    const git = (...args) =>
+      spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' },
+      });
+    assert.equal(git('init', '-q').status, 0);
+    assert.equal(git('add', '-A').status, 0);
+    assert.equal(git('commit', '-q', '-m', 'metadata').status, 0);
+    rmSync(join(dir, '.nvmrc'));
+    rmSync(join(dir, '.github'), { recursive: true, force: true });
+
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("node-metadata-git");\n';
+    writeFileSync(bundle, body);
+    const bundleSha = sha256(body);
+    const { binDir } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('ami-0ee151111111111');
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [copiedScript], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        TEMPLATE_PATH: egressTemplatePath,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: bundleSha,
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+        EGRESS_LOG_GROUP_NAME: '/kilo/git-egress',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'ami-0ee151111111111');
+    assert.match(result.stderr, /node=2\.3\.4/);
+    const scriptSha = sha256(readFileSync(copiedScript));
+    const expectedBuildKey = sha256(
+      `${bundleSha}|2.3.4|${checksum}|ami-0ba5e1234567890|${scriptSha}|/kilo/git-egress`
+    );
+    assert.match(result.stderr, new RegExp(`BuildKey=${expectedBuildKey}`));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh fails closed on missing or invalid Node metadata before calling AWS', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-node-metadata-invalid-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("node-metadata-invalid");\n';
+    writeFileSync(bundle, body);
+    const bundleSha = sha256(body);
+    const nvmrcPath = join(dir, 'custom.nvmrc');
+    const checksumsPath = join(dir, 'custom-checksums.json');
+    const run = () => {
+      const { binDir, readCalls } = makeFakeBin(dir, 'process.exit(1);');
+      const result = spawnSync('bash', [bakeScript], {
+        cwd: workspaceRoot,
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          BUNDLE_PATH: bundle,
+          EXPECTED_BUNDLE_SHA256: bundleSha,
+          BAKE_BUCKET: 'test-bucket',
+          BAKE_SUBNET_ID: 'subnet-111',
+          BAKE_SG_ID: 'sg-111',
+          BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+          GIT_SHA: 'abc123def456',
+          NVMRC_PATH: nvmrcPath,
+          NODE_CHECKSUMS_PATH: checksumsPath,
+        },
+        encoding: 'utf8',
+      });
+      return { result, calls: readCalls() };
+    };
+
+    writeFileSync(nvmrcPath, 'v24.24.0\n');
+    writeFileSync(
+      checksumsPath,
+      JSON.stringify({ 'node-v24.24.0-linux-arm64.tar.xz': 'b'.repeat(64) })
+    );
+    const invalidVersion = run();
+    assert.notEqual(invalidVersion.result.status, 0);
+    assert.match(invalidVersion.result.stderr, /invalid Node version/);
+    assert.equal(invalidVersion.calls.length, 0);
+
+    writeFileSync(nvmrcPath, '24.24.0\n');
+    writeFileSync(checksumsPath, JSON.stringify({}));
+    const missingChecksum = run();
+    assert.notEqual(missingChecksum.result.status, 0);
+    assert.match(missingChecksum.result.stderr, /missing Node arm64 checksum/);
+    assert.equal(missingChecksum.calls.length, 0);
+
+    writeFileSync(
+      checksumsPath,
+      JSON.stringify({ 'node-v24.24.0-linux-arm64.tar.xz': 'B'.repeat(64) })
+    );
+    const invalidChecksum = run();
+    assert.notEqual(invalidChecksum.result.status, 0);
+    assert.match(invalidChecksum.result.stderr, /invalid Node arm64 checksum/);
+    assert.equal(invalidChecksum.calls.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('bake-ami.sh refuses to snapshot when console marker is KILO-BAKE-FAILED and cleans up builder + S3', () => {
   const dir = mkdtempSync(join(tmpdir(), 'egress-bake-fail-'));
   try {
@@ -1098,6 +1296,46 @@ test('deploy.sh fails closed on invalid Metadata.KiloImagePurpose before calling
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /invalid Metadata\.KiloImagePurpose/);
     assert.deepEqual(readCalls(), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh prints why resources failed when the stack update fails', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-events-'));
+  try {
+    const { binDir } = makeFakeBin(
+      dir,
+      deployAwsHandler(`
+if (args[0] === 'cloudformation' && args[1] === 'wait') {
+  process.exit(255);
+}
+if (args[0] === 'cloudformation' && args[1] === 'describe-stack-events') {
+  const now = new Date(Date.now() + 1000).toISOString().replace('Z', '000+00:00');
+  console.log(JSON.stringify({ StackEvents: [
+    { Timestamp: now, LogicalResourceId: 'github-egress', ResourceStatus: 'UPDATE_ROLLBACK_COMPLETE' },
+    { Timestamp: now, LogicalResourceId: 'github-egress', ResourceStatus: 'UPDATE_ROLLBACK_IN_PROGRESS', ResourceStatusReason: 'stack reason' },
+    { Timestamp: now, LogicalResourceId: 'LaunchTemplate', ResourceStatus: 'UPDATE_FAILED', ResourceStatusReason: 'example reason' },
+    { Timestamp: '2020-01-01T00:00:00.000000+00:00', LogicalResourceId: 'EgressGroupA', ResourceStatus: 'UPDATE_FAILED', ResourceStatusReason: 'old reason' },
+  ] }));
+  process.exit(0);
+}
+`)
+    );
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        AMI_ID: 'ami-0a0000000000002',
+        POLL_INTERVAL_SECONDS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /LaunchTemplate UPDATE_FAILED: example reason/);
+    assert.match(result.stderr, /github-egress UPDATE_ROLLBACK_IN_PROGRESS: stack reason/);
+    assert.doesNotMatch(result.stderr, /old reason|UPDATE_ROLLBACK_COMPLETE/);
+    assert.match(result.stderr, /stack update of github-egress failed/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

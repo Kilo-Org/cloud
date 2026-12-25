@@ -8,6 +8,7 @@ import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { AGENTS_SESSIONS_INDEX_HREF } from '@/lib/agents-sessions-route';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
+import { parseParam } from '@/lib/route-params';
 import { clearSharePayload } from '@/lib/share-payload';
 import { cn } from '@/lib/utils';
 
@@ -32,7 +33,7 @@ export function NewSessionErrorScreen({ onRetry }: Props) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ shareId?: string | string[] }>();
-  const routeShareId = Array.isArray(params.shareId) ? params.shareId[0] : params.shareId;
+  const routeShareId = parseParam(params.shareId) ?? undefined;
 
   return (
     <View className="flex-1 bg-background">

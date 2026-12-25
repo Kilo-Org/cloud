@@ -1,10 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import {
   AuthorityHoldCancelAnswerSchema,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
   SubjectOperationAnswerSchema,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ACCOUNT_IMPORT_PATH,
+  UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
+  UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
+  UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   UTS_SUBJECT_OPERATIONS,
   UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
@@ -839,6 +845,120 @@ it('requires the unconfirmed mailbox discriminator only on the protected route',
   expect((await call(post(UTS_UNCONFIRMED_MAILBOX_PATH, unconfirmed, token), deps())).status).toBe(
     409
   );
+});
+
+describe('selected organization current-grant routes', () => {
+  const GRANT_ID = '00000000-0000-4000-8000-000000000001';
+  const ORG_ID = '00000000-0000-4000-8000-000000000002';
+  const bearer = `web ${UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE}`;
+  const mcpBody = {
+    subject: 'user-1',
+    grantId: GRANT_ID,
+    organizationId: ORG_ID,
+    clientId: 'https://client.example.com/oauth/client.json',
+    scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  };
+  const mobileBody = {
+    subject: 'user-1',
+    grantId: GRANT_ID,
+    organizationId: ORG_ID,
+    clientId: KILO_MOBILE_CLIENT_ID,
+    scope: KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  };
+
+  it.each([
+    ['selected_org_mcp_current', UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH, mcpBody],
+    ['selected_org_mobile_current', UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH, mobileBody],
+  ] as const)(
+    'logs structured failure attribution for %s without leaking request or error details',
+    async (route, path, body) => {
+      const error = new IdentityStoreError('permanent', {
+        sqlState: '23505',
+        constraint: 'grant_pkey',
+        table: 'org_pending_interactions_grants',
+        systemCode: 'SYS_SECRET_42',
+      });
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const routeDeps: InternalDeps =
+          route === 'selected_org_mcp_current'
+            ? {
+                ...deps(),
+                selectedOrganizationMcpCurrent: async () => {
+                  throw error;
+                },
+              }
+            : {
+                ...deps(),
+                selectedOrganizationMobileCurrent: async () => {
+                  throw error;
+                },
+              };
+        const answer = await call(post(path, body, bearer), routeDeps);
+        expect(answer).toEqual({
+          status: 503,
+          retryAfter: '60',
+          body: { error: 'temporarily_unavailable' },
+        });
+        const logs = errorSpy.mock.calls.map(([line]) => String(line));
+        expect(logs).toHaveLength(1);
+        expect(JSON.parse(logs[0]!)).toEqual({
+          event: 'uts.internal.selected_org_current_failed',
+          route,
+          error: 'IdentityStoreError',
+          failure: 'permanent',
+          sqlState: '23505',
+          constraint: 'grant_pkey',
+          table: 'org_pending_interactions_grants',
+          systemCode: 'SYS_SECRET_42',
+        });
+        expect(logs[0]).not.toContain('user-1');
+        expect(logs[0]).not.toContain(GRANT_ID);
+        expect(logs[0]).not.toContain(ORG_ID);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    }
+  );
+
+  it('logs only the error kind for a generic Error and keeps the successful response', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const failing = await call(
+        post(UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH, mcpBody, bearer),
+        {
+          ...deps(),
+          selectedOrganizationMcpCurrent: async () => {
+            throw new Error('sensitive raw detail');
+          },
+        }
+      );
+      expect(failing.status).toBe(503);
+      expect(errorSpy.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+        {
+          event: 'uts.internal.selected_org_current_failed',
+          route: 'selected_org_mcp_current',
+          error: 'Error',
+        },
+      ]);
+      expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain('sensitive raw detail');
+
+      const response = await handleInternalRequest(
+        post(UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH, mobileBody, bearer),
+        UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
+        {
+          ...deps(),
+          selectedOrganizationMobileCurrent: async () => ({ current: true }),
+        }
+      );
+      expect(response?.status).toBe(200);
+      expect(response?.headers.get('Cache-Control')).toBe('no-store');
+      expect(await response?.json()).toEqual({ current: true });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 it('only enables mirror writes for a scoped Web caller and acknowledges the exact version', async () => {

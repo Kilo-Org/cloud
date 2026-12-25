@@ -105,6 +105,15 @@ export const referralRedeemingBonus = {
   is_idempotent: true,
 };
 
+export const inAppSurveyCreditPromo = {
+  credit_category: 'in-app-5usd',
+  is_idempotent: true,
+  customer_requirement: has_used1usd_andHoldOrPayment,
+  amount_usd: 5,
+  description:
+    'In-app promotional credit for users who have used $1 and have a hold or payment method',
+} as const satisfies NonSelfServicePromoCreditCategoryConfig;
+
 const nonSelfServicePromos: readonly NonSelfServicePromoCreditCategoryConfig[] = [
   // Kilo Pass issuance bonuses and promos.
   // These are not user self-service codes; they are created by backend flows.
@@ -209,14 +218,7 @@ const nonSelfServicePromos: readonly NonSelfServicePromoCreditCategoryConfig[] =
     amount_usd: 30,
     description: 'Tripled payment as part of an anti-Cursor promo',
   },
-  {
-    credit_category: 'in-app-5usd',
-    is_idempotent: true,
-    customer_requirement: has_used1usd_andHoldOrPayment,
-    amount_usd: 5,
-    description:
-      'In-app promotional credit for users who have used $1 and have a hold or payment method',
-  },
+  inAppSurveyCreditPromo,
   {
     credit_category: 'github-superstars-100-usd',
     is_idempotent: true,

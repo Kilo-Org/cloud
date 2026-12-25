@@ -18,6 +18,7 @@ import {
   buildPublicClientMetadata,
   generateOAuthState,
   parseAuthorizationRedirect,
+  validateClientMetadataUrl,
 } from '../../src/shared/remote-mcp-oauth';
 import { assertAllowedRemoteMcpRequestUrl } from '../../src/shared/remote-mcp-url';
 
@@ -130,12 +131,16 @@ export interface RemoteMcpOAuthProvider extends OAuthClientProvider {
 export const createRemoteMcpOAuthProvider = ({
   server,
   storageArea,
+  clientMetadataUrl,
 }: {
   readonly server: RemoteMcpServer;
   readonly storageArea: RemoteMcpStorageArea;
+  readonly clientMetadataUrl?: string;
 }): RemoteMcpOAuthProvider => {
   const redirectUrl = browser.identity.getRedirectURL(REDIRECT_PATH);
   const clientMetadata = buildPublicClientMetadata(redirectUrl);
+  const validatedClientMetadataUrl =
+    clientMetadataUrl === undefined ? undefined : validateClientMetadataUrl(clientMetadataUrl);
   let authorizationCode: string | undefined = undefined;
   let pendingState: string | undefined = undefined;
 
@@ -253,6 +258,9 @@ export const createRemoteMcpOAuthProvider = ({
   };
 
   return {
+    ...(validatedClientMetadataUrl === undefined
+      ? {}
+      : { clientMetadataUrl: validatedClientMetadataUrl }),
     async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
       const state = await readOAuthState();
       return state?.clientInformation;

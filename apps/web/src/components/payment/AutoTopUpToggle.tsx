@@ -30,13 +30,12 @@ import {
   type AutoTopUpAmountCents,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import { formatCents, formatPaymentMethodDescription } from '@/lib/utils';
-import { CreditExpiryNotice, usePaidCreditPolicy } from './CreditExpiryNotice';
+import { CreditExpiryNotice, usePaidCreditPolicyReady } from './CreditExpiryNotice';
 import { AutoTopUpLoadFailure } from './AutoTopUpLoadFailure';
 
 export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?: boolean } = {}) {
   const trpc = useTRPC();
-  const policyQuery = usePaidCreditPolicy();
-  const policyReady = policyQuery.isSuccess && policyQuery.data !== undefined;
+  const policyReady = usePaidCreditPolicyReady();
   const [configureModalOpen, setConfigureModalOpen] = useState(false);
   const queryClient = useQueryClient();
   const {
@@ -252,25 +251,7 @@ export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?
                     >
                       Enable automatic top-up
                     </Button>
-                    {!showExpiryNotice && !policyReady && (
-                      <p className="text-muted-foreground text-xs leading-5" role="status">
-                        {policyQuery.isError ? (
-                          <>
-                            Credit expiration terms are unavailable, so automatic top-up stays
-                            disabled.{' '}
-                            <button
-                              type="button"
-                              className="underline underline-offset-4"
-                              onClick={() => void policyQuery.refetch()}
-                            >
-                              Retry loading terms
-                            </button>
-                          </>
-                        ) : (
-                          'Loading credit expiration terms...'
-                        )}
-                      </p>
-                    )}
+                    {!showExpiryNotice && !policyReady && <CreditExpiryNotice />}
                   </div>
                   <div className="border-border flex flex-1 flex-col justify-between gap-2 border-t pt-4 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-4">
                     <h4 className="font-medium">Remove payment method</h4>

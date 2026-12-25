@@ -406,11 +406,16 @@ export function createCloudAgentReportStore(db: WorkerDb) {
         (existing.container.allocationId ?? null) !== (incoming.container.allocationId ?? null) ||
         (existing.container.instanceId ?? null) !== (incoming.container.instanceId ?? null))
     ) {
-      console.error('Conflicting Cloud Agent container identity ignored');
+      console.error('Conflicting Cloud Agent container identity ignored', {
+        cloudAgentSessionId,
+        messageId: incoming.messageId,
+      });
     }
     const incomingTerminal = isTerminalStatus(incoming.status);
     if (establishedTerminal && incomingTerminal && existing.status !== incoming.status) {
       console.error('Conflicting Cloud Agent terminal report ignored', {
+        cloudAgentSessionId,
+        messageId: incoming.messageId,
         establishedStatus: existing.status,
         incomingStatus: incoming.status,
       });
@@ -424,6 +429,8 @@ export function createCloudAgentReportStore(db: WorkerDb) {
       existing.failureCode !== incoming.failureCode
     ) {
       console.error('Conflicting Cloud Agent failure classification ignored', {
+        cloudAgentSessionId,
+        messageId: incoming.messageId,
         establishedStatus: existing.status,
       });
     }
@@ -435,6 +442,8 @@ export function createCloudAgentReportStore(db: WorkerDb) {
         existing.failureReason !== incoming.failureReason)
     ) {
       console.error('Conflicting Cloud Agent failure responsibility ignored', {
+        cloudAgentSessionId,
+        messageId: incoming.messageId,
         establishedStatus: existing.status,
       });
     }
@@ -443,7 +452,10 @@ export function createCloudAgentReportStore(db: WorkerDb) {
       incoming.wrapperRunId !== undefined &&
       existing.wrapperRunId !== incoming.wrapperRunId
     ) {
-      console.error('Conflicting Cloud Agent wrapper run identity ignored');
+      console.error('Conflicting Cloud Agent wrapper run identity ignored', {
+        cloudAgentSessionId,
+        messageId: incoming.messageId,
+      });
     }
     const mayApplyTerminalFacts = !establishedTerminal && incomingTerminal;
     const mayFillTerminalFacts = mayApplyTerminalFacts || incomingSameTerminal;

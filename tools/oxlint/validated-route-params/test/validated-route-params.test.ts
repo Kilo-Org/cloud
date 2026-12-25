@@ -83,8 +83,18 @@ test('reports a required inline string param even outside a bracketed route file
   await assertReportsOnlyMarkedLines('required-key.tsx');
 });
 
+test('reports optional identifier query params used without a validator', async () => {
+  assert.equal(expectedReportedLines('optional-id.tsx').length, 4);
+  await assertReportsOnlyMarkedLines('optional-id.tsx');
+});
+
 test('accepts parser helpers, safeParse, optional query params, catch-all params, and other hooks', async () => {
-  for (const fixture of ['valid/[id].tsx', '[...identity]/index.tsx', 'custom-hook.tsx']) {
+  for (const fixture of [
+    'valid/[id].tsx',
+    'valid/optional-id.tsx',
+    '[...identity]/index.tsx',
+    'custom-hook.tsx',
+  ]) {
     const { exitCode, stdout } = await runOxlint(fixture);
     const report = JSON.parse(stdout) as OxlintOutput;
     assert.deepEqual(report.diagnostics, []);

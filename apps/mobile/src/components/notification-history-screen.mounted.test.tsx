@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { NotificationHistoryScreen } from '@/components/notification-history-screen';
 import { MotionContext } from '@/lib/a11y/motion-context';
+import { RETIRED_PUSH_TYPE_LIST } from '@/lib/retired-push-types';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 type Row = {
@@ -49,7 +50,7 @@ const state = vi.hoisted(() => {
     preferences,
     gate,
     /** The inputs `infiniteQueryOptions` was built with, newest last. */
-    historyInputs: [] as { category?: string }[],
+    historyInputs: [] as { category?: string; excludePushTypes?: string[] }[],
     /** The option objects the screen built, newest last. */
     historyOptions: [] as Record<string, unknown>[],
     /** Rows on page one while a fixture wants a second page. */
@@ -154,11 +155,14 @@ vi.mock('@/lib/trpc', () => {
         // tRPC's real shapes: the path is the first element, and only the path
         // prefix matches every variant of the read.
         pathKey: () => [HISTORY_PATH],
-        infiniteQueryKey: (input: { category?: string }) => [
+        infiniteQueryKey: (input: { category?: string; excludePushTypes?: string[] }) => [
           HISTORY_PATH,
           { input, type: 'infinite' },
         ],
-        infiniteQueryOptions: (input: { category?: string }, options: Record<string, unknown>) => {
+        infiniteQueryOptions: (
+          input: { category?: string; excludePushTypes?: string[] },
+          options: Record<string, unknown>
+        ) => {
           state.historyInputs.push(input);
           state.historyOptions.push(options);
           return {
@@ -429,6 +433,26 @@ describe('NotificationHistoryScreen', () => {
 
     expect(byType('Cell')).toHaveLength(1);
     expect(byType('Pressable')).toHaveLength(1);
+  });
+
+  it('asks the server to exclude retired push types for its query and cache keys', async () => {
+    state.rows = [row()];
+    const queryClient = staleQueryClient();
+    await mountWith(queryClient);
+    await waitFor(() => byType('Cell').length === 1);
+
+    expect(state.historyInputs.length).toBeGreaterThan(0);
+    expect(
+      state.historyInputs.every(input => input.excludePushTypes === RETIRED_PUSH_TYPE_LIST)
+    ).toBe(true);
+    const entries = queryClient.getQueryCache().findAll({ queryKey: [HISTORY_PATH] });
+    expect(entries.length).toBeGreaterThan(0);
+    for (const entry of entries) {
+      expect(entry.queryKey[1]).toMatchObject({
+        input: { excludePushTypes: RETIRED_PUSH_TYPE_LIST },
+        type: 'infinite',
+      });
+    }
   });
 
   it('reads past a page of retired rows instead of reporting an empty account', async () => {

@@ -314,6 +314,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.groups': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.groups.get': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.groups.list': KILO_API_UTS_SCOPES.organizationsRead,
+  'organizations.groups.searchMembers': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.guardrails.get': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.list': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.modes': KILO_API_UTS_SCOPES.organizationsRead,

@@ -15,6 +15,7 @@ import {
   findBlacklistedEmailHosts,
   type BlockBlacklistedDomainsBackfillResponse,
 } from '@/lib/abuse/block-blacklisted-domains';
+import { BACKFILL_MANIFEST } from '@/lib/backfills/manifest';
 
 export const maxDuration = 180;
 
@@ -41,7 +42,10 @@ export async function GET(): Promise<
 
 // One summary row for the run, plus one row per user a batch blocked.
 export const POST = auditedAdminRoute(
-  { kind: 'declarative', action: 'backfill.block_blacklisted_domains.run' },
+  {
+    kind: 'declarative',
+    action: BACKFILL_MANIFEST['block-blacklisted-domains'].auditAction,
+  },
   async (
     request: Request
   ): Promise<NextResponse<BlockBlacklistedDomainsBackfillResponse | { error: string }>> => {

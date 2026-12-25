@@ -1,4 +1,4 @@
-import { UserDeletionStepKey } from '@kilocode/db/schema-types';
+import { UserDeletionRequestStatus, UserDeletionStepKey } from '@kilocode/db/schema-types';
 import {
   USER_DELETION_CATALOG_VERSION,
   USER_DELETION_ID_ONLY_CATALOG_VERSION,
@@ -382,4 +382,22 @@ export function preReplyStepKeys(
   version: number = USER_DELETION_CATALOG_VERSION
 ): readonly UserDeletionStepKey[] {
   return [...teardownStepKeys(version), UserDeletionStepKey.Anonymize];
+}
+
+export function isCatalogEntryUnlocked(input: {
+  entry: UserDeletionCatalogEntry;
+  requestStatus: UserDeletionRequestStatus | string;
+  materializedStepKeys: ReadonlySet<UserDeletionStepKey>;
+  successfulStepKeys: ReadonlySet<UserDeletionStepKey>;
+}): boolean {
+  if (input.requestStatus === UserDeletionRequestStatus.InProgress) {
+    if (input.entry.phase === UserDeletionPhase.Finalize) return false;
+  } else if (input.requestStatus === UserDeletionRequestStatus.Finalizing) {
+    if (input.entry.phase !== UserDeletionPhase.Finalize) return false;
+  } else {
+    return false;
+  }
+  return input.entry.dependsOn
+    .filter(dep => input.materializedStepKeys.has(dep))
+    .every(dep => input.successfulStepKeys.has(dep));
 }

@@ -120,7 +120,7 @@ describe('ensureScopeAccess', () => {
     });
     await expect(
       ensureScopeAccess(ctx, { ...filters, personalScope: 'personal-only' })
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(false);
   });
 });
 

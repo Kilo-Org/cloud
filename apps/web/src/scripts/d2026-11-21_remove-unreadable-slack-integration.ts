@@ -27,7 +27,11 @@ import '../lib/load-env';
 import { and, eq } from 'drizzle-orm';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { platform_integrations, type SlackOAuthCredential } from '@kilocode/db/schema';
-import { parseKeyedEnvelope, type EnvelopePrivateKeySlots } from '@kilocode/encryption';
+import {
+  hasKeyedEnvelopePrivateKey,
+  parseKeyedEnvelope,
+  type EnvelopePrivateKeySlots,
+} from '@kilocode/encryption';
 import {
   SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   type SlackCredentialOwner,
@@ -114,16 +118,6 @@ function readOwner(integration: {
   return null;
 }
 
-/**
- * Mirrors the private-key lookup in `decryptKeyedEnvelope`: the active slot wins for the
- * active key id, and a `decrypt` slot otherwise. A key id found nowhere means the
- * ciphertext was written under a keyset this process no longer holds.
- */
-function hasPrivateKeyFor(keyId: string, privateKeys: EnvelopePrivateKeySlots): boolean {
-  if (privateKeys.active.keyId === keyId && privateKeys.active.privateKeyPem) return true;
-  return Boolean(privateKeys.decrypt?.some(slot => slot.keyId === keyId && slot.privateKeyPem));
-}
-
 /** Separates "this ciphertext is broken" from "we cannot read it right now". */
 function readEnvelope(
   ciphertext: string,
@@ -137,7 +131,7 @@ function readEnvelope(
     // no decryption to attempt and no key to blame.
     return null;
   }
-  return { keyId, privateKeyPresent: hasPrivateKeyFor(keyId, privateKeys) };
+  return { keyId, privateKeyPresent: hasKeyedEnvelopePrivateKey(keyId, privateKeys) };
 }
 
 /**

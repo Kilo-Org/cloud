@@ -80,9 +80,14 @@ export function OrganizationDashboard({
   plan,
   parentOrganizationId,
 }: Props) {
-  const [showWelcomeMessage, setShowWelcomeMessage] = useState(false);
-  const [showNewOrgWelcome, setShowNewOrgWelcome] = useState(false);
-  const [showTopupSuccess, setShowTopupSuccess] = useState(topupAmount !== 0);
+  const [welcomeDismissals, setWelcomeDismissals] = useState<{
+    organizationId: string;
+    dismissedOrganizationIds: string[];
+  } | null>(null);
+  const [dismissedTopup, setDismissedTopup] = useState<{
+    organizationId: string;
+    topupAmount: number;
+  } | null>(null);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
@@ -91,6 +96,8 @@ export function OrganizationDashboard({
     organizationData !== undefined ? organizationData.parent_organization_id : parentOrganizationId;
 
   const trpc = useTRPC();
+  // Server billing procedures require a real billing-role membership, so
+  // these panels stay role-gated even for Kilo staff with a member row.
   const canBilling = canManageOrganizationBilling(currentRole);
   const { data: activeKiloclaws, isError: activeKiloclawsError } = useQuery({
     ...trpc.organizations.kiloclaw.listActiveInstances.queryOptions({ organizationId }),
@@ -99,42 +106,61 @@ export function OrganizationDashboard({
 
   const hasActiveKiloclaws = activeKiloclaws?.some(i => !i.isSuspended) ?? false;
 
-  // Check localStorage on component mount to determine if welcome banners should be shown
+  // Load persisted welcome-header dismissals after mount so the client markup matches SSR.
   useEffect(() => {
-    const dismissedOrgs = getDismissedOrganizations();
-    const shouldShowBanner = !dismissedOrgs.includes(organizationId);
-    if (!organizationData) {
-      return;
-    }
+    setWelcomeDismissals({
+      organizationId,
+      dismissedOrganizationIds: getDismissedOrganizations(),
+    });
+  }, [organizationId]);
 
+  const hasLoadedWelcomeDismissals =
+    welcomeDismissals !== null && welcomeDismissals.organizationId === organizationId;
+  const isWelcomeDismissed =
+    hasLoadedWelcomeDismissals &&
+    welcomeDismissals !== null &&
+    welcomeDismissals.dismissedOrganizationIds.includes(organizationId);
+  const canShowWelcome =
+    Boolean(organizationData) && hasLoadedWelcomeDismissals && !isWelcomeDismissed;
+
+  let showWelcomeMessage = false;
+  let showNewOrgWelcome = false;
+  if (canShowWelcome && organizationData) {
     // Sales-demo orgs skip the welcome banner chrome entirely.
-    if (isSalesDemoOrganizationSettings(organizationData.settings)) {
-      return;
-    }
-
-    if (shouldShowBanner) {
+    if (!isSalesDemoOrganizationSettings(organizationData.settings)) {
       if (currentRole === 'owner') {
         const orgCreationDate = new Date(organizationData.created_at).getTime();
         // if org was created more than 6 hours ago do not show the new org welcome
         const sixHoursAgo = Date.now() - 6 * 60 * 60 * 1000;
-        if (orgCreationDate < sixHoursAgo) {
-          return;
-        }
-        setShowNewOrgWelcome(true);
+        showNewOrgWelcome = !(orgCreationDate < sixHoursAgo);
       } else {
-        setShowWelcomeMessage(true);
+        showWelcomeMessage = true;
       }
     }
-  }, [organizationId, currentRole, organizationData]);
+  }
+
+  const isTopupDismissed =
+    dismissedTopup?.organizationId === organizationId && dismissedTopup.topupAmount === topupAmount;
+  const showTopupSuccess = topupAmount !== 0 && !isTopupDismissed;
 
   const handleDismissWelcome = () => {
     addDismissedOrganization(organizationId);
-    setShowWelcomeMessage(false);
+    setWelcomeDismissals(previous => {
+      const dismissedOrganizationIds =
+        previous?.organizationId === organizationId
+          ? previous.dismissedOrganizationIds
+          : getDismissedOrganizations();
+      return {
+        organizationId,
+        dismissedOrganizationIds: dismissedOrganizationIds.includes(organizationId)
+          ? dismissedOrganizationIds
+          : [...dismissedOrganizationIds, organizationId],
+      };
+    });
   };
 
-  const handleDismissNewOrgWelcome = () => {
-    addDismissedOrganization(organizationId);
-    setShowNewOrgWelcome(false);
+  const handleDismissTopup = () => {
+    setDismissedTopup({ organizationId, topupAmount });
   };
 
   return (
@@ -150,7 +176,7 @@ export function OrganizationDashboard({
             organizationName={organizationData.name}
             organizationId={organizationId}
             amountUsd={topupAmount.toString()}
-            onDismiss={() => setShowTopupSuccess(false)}
+            onDismiss={handleDismissTopup}
           />
         )}
         {showWelcomeMessage && organizationData && (
@@ -164,7 +190,7 @@ export function OrganizationDashboard({
             organizationId={organizationId}
             organizationName={organizationData.name}
             plan={organizationData.plan}
-            onDismiss={handleDismissNewOrgWelcome}
+            onDismiss={handleDismissWelcome}
           />
         )}
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
@@ -172,10 +198,9 @@ export function OrganizationDashboard({
             <LockableContainer>
               <OrganizationInfoCard organizationId={organizationId} />
             </LockableContainer>
-            {canManageOrganizationBilling(currentRole) &&
-              effectiveParentOrganizationId === null && (
-                <OrganizationChildOrganizationsCard organizationId={organizationId} />
-              )}
+            {canBilling && effectiveParentOrganizationId === null && (
+              <OrganizationChildOrganizationsCard organizationId={organizationId} />
+            )}
             {effectivePlan !== undefined && (
               <>
                 {effectivePlan === 'teams' ? (
@@ -214,10 +239,9 @@ export function OrganizationDashboard({
               <OrganizationAdminMembers organizationId={organizationId} />
             </LockableContainer>
             <SeatUsageCard organizationId={organizationId} />
-            {canManageOrganizationBilling(currentRole) &&
-              effectiveParentOrganizationId === null && (
-                <KiloPassUsageCard organizationId={organizationId} />
-              )}
+            {canBilling && effectiveParentOrganizationId === null && (
+              <KiloPassUsageCard organizationId={organizationId} />
+            )}
             {canBilling && (activeKiloclawsError || hasActiveKiloclaws) && (
               <OrgActiveKiloclawsCard organizationId={organizationId} />
             )}

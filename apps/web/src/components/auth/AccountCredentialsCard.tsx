@@ -156,16 +156,23 @@ export function credentialSignInPath(
   });
 }
 
+const INITIAL_KEYS_STALE_TIME_MS = 15_000;
+const invalidatedInitialKeys = new WeakSet<readonly CredentialRow[]>();
+
 export function AccountCredentialsCard({
   orgId,
   sessionRef,
   canSignIn,
   sandboxAccess,
+  initialKeys,
+  initialKeysFetchedAt,
 }: {
   orgId?: string;
   sessionRef: string | null;
   canSignIn: boolean;
   sandboxAccess?: SandboxCredentialAccess;
+  initialKeys?: CredentialRow[];
+  initialKeysFetchedAt?: number;
 }) {
   const organization = orgId !== undefined;
   const memberOrganizations = sandboxAccess?.organizations ?? [];
@@ -237,11 +244,15 @@ export function AccountCredentialsCard({
     setChangeState({ status: 'idle' });
   }, []);
   const { retired, retire, lifetime } = useUtsCardLifecycle(queryKey, reset);
+  const seedUsable = initialKeys !== undefined && !invalidatedInitialKeys.has(initialKeys);
   const keys = useQuery({
     queryKey,
     enabled: !retired && sessionRef !== null,
     gcTime: 0,
     retry: false,
+    initialData: seedUsable ? { status: 'ready' as const, keys: initialKeys } : undefined,
+    initialDataUpdatedAt: seedUsable ? (initialKeysFetchedAt ?? Date.now()) : undefined,
+    staleTime: seedUsable ? INITIAL_KEYS_STALE_TIME_MS : 0,
     queryFn: async ({
       signal,
     }): Promise<{ status: 'stale' } | Extract<Load, { status: 'ready' }>> => {
@@ -391,14 +402,13 @@ export function AccountCredentialsCard({
         });
         return;
       }
+      if (initialKeys !== undefined) invalidatedInitialKeys.add(initialKeys);
+      let failedMessage: string | null = null;
       if (!response.ok) {
-        setChangeState({
-          status: 'failed',
-          message:
-            response.status === 403
-              ? 'You don’t have permission to manage these keys.'
-              : `Couldn’t ${change.action} the ${credential}. Check the list before trying again.`,
-        });
+        failedMessage =
+          response.status === 403
+            ? 'You don’t have permission to manage these keys.'
+            : `Couldn’t ${change.action} the ${credential}. Check the list before trying again.`;
       } else if (change.action === 'create') {
         const created = CredentialSecretSchema.parse(await response.json());
         signal.throwIfAborted();
@@ -406,12 +416,20 @@ export function AccountCredentialsCard({
         setSecret(created.token);
       }
       await keys.refetch();
+      if (failedMessage !== null && !signal.aborted) {
+        setChangeState({ status: 'failed', message: failedMessage });
+      }
     } catch {
-      if (!signal.aborted)
-        setChangeState({
-          status: 'failed',
-          message: 'Couldn’t confirm the change. Check the list before trying again.',
-        });
+      if (initialKeys !== undefined) invalidatedInitialKeys.add(initialKeys);
+      if (!signal.aborted) {
+        await keys.refetch().catch(() => undefined);
+        if (!signal.aborted) {
+          setChangeState({
+            status: 'failed',
+            message: 'Couldn’t confirm the change. Check the list before trying again.',
+          });
+        }
+      }
     } finally {
       busy.current = false;
       setChangeState(current => (current.status === 'pending' ? { status: 'idle' } : current));

@@ -4,27 +4,177 @@ import {
   type AuthErrorType,
 } from '@kilocode/app-shared/auth';
 
-/** App errors with specific guidance; `true` marks the ones a fresh attempt can clear. */
-const APP_ERROR_RETRYABLE: Readonly<Record<Exclude<AuthErrorType, 'BLOCKED'>, boolean>> = {
-  'DIFFERENT-OAUTH': false,
-  [PENDING_LINK_FAILURES.accountAlreadyLinked]: false,
-  [PENDING_LINK_FAILURES.providerAlreadyLinked]: false,
-  [PENDING_LINK_FAILURES.linkingFailed]: true,
-  'USER-NOT-FOUND': false,
-  'UNKNOWN-ERROR': true,
-  TURNSTILE_REQUIRED: false,
-  SYSTEM_ERROR: true,
-  INVALID_VERIFICATION: false,
-  IP_MISMATCH: false,
-  'SIGNUP-RATE-LIMITED': true,
-  'SIGNUP-STEP-UP': false,
-  'SIGNUP-UNAVAILABLE': true,
-  'EMAIL-ALREADY-USED': false,
-  'EMAIL-SIGNUP-DISABLED': false,
-  ADMISSION_REQUIRED: false,
-  SSO_ERROR: false,
-  'EMAIL-REQUIRED': false,
-  [SIGN_IN_METHOD_SSO_REQUIRED_ERROR]: false,
+/** How an error's body renders without introducing React into this pure module. */
+export type AuthErrorBody =
+  | { kind: 'text'; text: string }
+  | { kind: 'with-support-link'; before: string; after: string }
+  | { kind: 'signup-step-up' }
+  | { kind: 'admission-required'; shellText: string; webText: string }
+  | { kind: 'sign-in-method-change'; code: string };
+
+export type AuthErrorDescriptor = {
+  /** Whether a fresh attempt can clear the error. */
+  retryable: boolean;
+  title: string;
+  body: AuthErrorBody;
+};
+
+/** Single source of truth for shared auth error guidance; `retryable` matches the copy. */
+export const SHARED_AUTH_ERRORS: Readonly<
+  Record<Exclude<AuthErrorType, 'BLOCKED'>, AuthErrorDescriptor>
+> = {
+  'DIFFERENT-OAUTH': {
+    retryable: false,
+    title: 'Error',
+    body: {
+      kind: 'text',
+      text: 'An account already exists with this email, and it already has this type of sign-in method linked. Sign in with the original account for that method.',
+    },
+  },
+  [PENDING_LINK_FAILURES.accountAlreadyLinked]: {
+    retryable: false,
+    title: 'Account Already Linked',
+    body: {
+      kind: 'text',
+      text: 'This account is already linked to another user. Please use a different account or contact support if you believe this is an error.',
+    },
+  },
+  [PENDING_LINK_FAILURES.providerAlreadyLinked]: {
+    retryable: false,
+    title: 'Provider Already Linked',
+    body: {
+      kind: 'text',
+      text: 'You already have this type of account linked. Please unlink the existing account first.',
+    },
+  },
+  [PENDING_LINK_FAILURES.linkingFailed]: {
+    retryable: true,
+    title: 'Account Linking Failed',
+    body: {
+      kind: 'text',
+      text: 'Account linking failed. Please try again or contact support if the problem persists.',
+    },
+  },
+  'USER-NOT-FOUND': {
+    retryable: false,
+    title: 'Account Not Found',
+    body: {
+      kind: 'text',
+      text: 'We could not find an account for that email address. Check the address or create a new account.',
+    },
+  },
+  'UNKNOWN-ERROR': {
+    retryable: true,
+    title: 'Sign-in Error',
+    body: {
+      kind: 'text',
+      text: 'An unexpected error occurred while signing in. Please try again.',
+    },
+  },
+  TURNSTILE_REQUIRED: {
+    retryable: false,
+    title: 'Verification Required',
+    body: {
+      kind: 'text',
+      text: 'Complete the security verification to continue signing in.',
+    },
+  },
+  SYSTEM_ERROR: {
+    retryable: true,
+    title: 'Something Went Wrong',
+    body: {
+      kind: 'text',
+      text: 'A system error occurred while signing in. Please try again in a moment.',
+    },
+  },
+  INVALID_VERIFICATION: {
+    retryable: true,
+    title: 'Verification Failed',
+    body: {
+      kind: 'text',
+      text: 'We could not verify your sign-in attempt. Please try again.',
+    },
+  },
+  IP_MISMATCH: {
+    retryable: true,
+    title: 'Network Changed',
+    body: {
+      kind: 'text',
+      text: 'Your network address changed during sign-in. Return to the same network and try again.',
+    },
+  },
+  'SIGNUP-RATE-LIMITED': {
+    retryable: false,
+    title: 'Signup Blocked',
+    body: {
+      kind: 'with-support-link',
+      before: 'Automated account creation was detected and blocked. If this was a mistake, please ',
+      after: " and we'll get you sorted out.",
+    },
+  },
+  'SIGNUP-STEP-UP': {
+    retryable: false,
+    title: 'Finish Creating Your Account',
+    body: { kind: 'signup-step-up' },
+  },
+  'SIGNUP-UNAVAILABLE': {
+    retryable: true,
+    title: 'Signup Temporarily Unavailable',
+    body: {
+      kind: 'text',
+      text: "We couldn't complete your signup right now. Please try again in a few moments.",
+    },
+  },
+  'EMAIL-ALREADY-USED': {
+    retryable: false,
+    title: 'Account Already Exists',
+    body: {
+      kind: 'with-support-link',
+      before:
+        'An account already exists for this email address. Try signing in with the original login method, or ',
+      after: ' if you need help accessing it.',
+    },
+  },
+  'EMAIL-SIGNUP-DISABLED': {
+    retryable: false,
+    title: 'Email Sign-up Is Paused',
+    body: {
+      kind: 'text',
+      text: "New accounts can't be created with email right now. Please choose one of the other sign-in options. Already have an account? You can still sign in with email.",
+    },
+  },
+  ADMISSION_REQUIRED: {
+    retryable: false,
+    title: 'Device Verification Required',
+    body: {
+      kind: 'admission-required',
+      shellText:
+        'This device could not be verified. Use another sign-in option or sign in with a web browser on another device.',
+      webText:
+        'This device could not be verified. Use another sign-in option or try again on another device.',
+    },
+  },
+  SSO_ERROR: {
+    retryable: false,
+    title: 'Single Sign-on Required',
+    body: {
+      kind: 'text',
+      text: "Your organization requires single sign-on. Please sign in with your organization's SSO provider.",
+    },
+  },
+  'EMAIL-REQUIRED': {
+    retryable: false,
+    title: 'Email Address Required',
+    body: {
+      kind: 'text',
+      text: 'This sign-in method did not share an email address, so it cannot identify an account. Add an email address to the provider, or use a different sign-in method.',
+    },
+  },
+  [SIGN_IN_METHOD_SSO_REQUIRED_ERROR]: {
+    retryable: false,
+    title: 'Single Sign-on Required',
+    body: { kind: 'sign-in-method-change', code: SIGN_IN_METHOD_SSO_REQUIRED_ERROR },
+  },
 };
 
 /** Provider and UTS refusals that carry no specific guidance but cannot clear on a retry. */
@@ -49,7 +199,7 @@ export type AuthErrorClass =
 export function canonicalAuthErrorCode(errorCode: string): string {
   const upper = errorCode.toUpperCase();
   return upper === 'BLOCKED' ||
-    Object.hasOwn(APP_ERROR_RETRYABLE, upper) ||
+    Object.hasOwn(SHARED_AUTH_ERRORS, upper) ||
     Object.hasOwn(NON_RETRYABLE_FLOW_ERRORS, upper)
     ? upper
     : errorCode;
@@ -59,11 +209,11 @@ export function canonicalAuthErrorCode(errorCode: string): string {
 export function classifyAuthError(rawErrorCode: string): AuthErrorClass {
   const errorCode = canonicalAuthErrorCode(rawErrorCode);
   if (errorCode === 'BLOCKED') return { kind: 'blocked' };
-  if (Object.hasOwn(APP_ERROR_RETRYABLE, errorCode)) {
+  if (Object.hasOwn(SHARED_AUTH_ERRORS, errorCode)) {
     return {
       kind: 'failed',
       specificGuidance: true,
-      retryable: APP_ERROR_RETRYABLE[errorCode as Exclude<AuthErrorType, 'BLOCKED'>],
+      retryable: SHARED_AUTH_ERRORS[errorCode as Exclude<AuthErrorType, 'BLOCKED'>].retryable,
     };
   }
   return {

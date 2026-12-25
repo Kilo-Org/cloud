@@ -36,6 +36,7 @@ import {
   useResolveThreadMutation,
   useUnresolveThreadMutation,
 } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
+import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 type DiscussionMutationsValue = {
   readonly resolve: ReturnType<typeof useResolveThreadMutation>['mutate'];
@@ -82,10 +83,16 @@ function createPendingResolveStore(initial: PendingThreadIds): PendingResolveSto
 const DiscussionMutationsContext = createContext<DiscussionMutationsValue | null>(null);
 
 /** Provide the shared discussion mutations to every mounted thread. */
-export function DiscussionMutationsProvider({ children }: { readonly children: ReactNode }) {
-  const resolveMutation = useResolveThreadMutation();
-  const unresolveMutation = useUnresolveThreadMutation();
-  const replyMutation = useReplyToCommentMutation();
+export function DiscussionMutationsProvider({
+  children,
+  prRef,
+}: {
+  readonly children: ReactNode;
+  readonly prRef?: ProviderPrRef;
+}) {
+  const resolveMutation = useResolveThreadMutation(prRef);
+  const unresolveMutation = useUnresolveThreadMutation(prRef);
+  const replyMutation = useReplyToCommentMutation(prRef);
 
   const resolve = resolveMutation.mutate;
   const unresolve = unresolveMutation.mutate;

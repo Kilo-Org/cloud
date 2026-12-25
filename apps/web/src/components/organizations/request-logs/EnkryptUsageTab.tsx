@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type KeyboardEvent } from 'react';
+import { useEffect, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -172,7 +172,7 @@ export function EnkryptUsageTab({
   onFiltersChange: (update: EnkryptFilterParamUpdate) => void;
 }) {
   const trpc = useTRPC();
-  const [selectedRow, setSelectedRow] = useState<EnkryptUsageRow | null>(null);
+  const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [mountedAt] = useState(() => Date.now());
   const startTimeError =
     filters.startTime && !isRequestLogStartTimeInBounds(Date.parse(filters.startTime), mountedAt)
@@ -189,6 +189,10 @@ export function EnkryptUsageTab({
     enabled: startTimeError === null,
   });
   const rows = usageQuery.data ?? [];
+  const selectedRow = rows.find(row => row.id === selectedRowId) ?? null;
+  useEffect(() => {
+    if (selectedRowId !== null && selectedRow === null) setSelectedRowId(null);
+  }, [selectedRowId, selectedRow]);
   const isFiltered =
     filters.userId !== null || filters.outcome !== null || filters.guardrail !== null;
 
@@ -298,8 +302,8 @@ export function EnkryptUsageTab({
                   <EnkryptUsageTableRow
                     key={row.id}
                     row={row}
-                    selected={selectedRow?.id === row.id}
-                    onSelect={setSelectedRow}
+                    selected={selectedRowId === row.id}
+                    onSelect={row => setSelectedRowId(row.id)}
                   />
                 ))
               )}
@@ -312,7 +316,7 @@ export function EnkryptUsageTab({
         organizationId={organizationId}
         call={selectedRow}
         onOpenChange={open => {
-          if (!open) setSelectedRow(null);
+          if (!open) setSelectedRowId(null);
         }}
       />
     </div>

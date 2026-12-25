@@ -107,6 +107,7 @@ export function parseRetryAfterMs(
   if (/^\d+$/u.test(trimmed)) {
     return Number(trimmed) * 1000;
   }
+  // oxlint-disable-next-line no-date-parse/no-date-parse -- Retry-After is an RFC 9110 HTTP-date; parseTimestamp() rewrites its space to 'T' and corrupts it.
   const parsed = Date.parse(trimmed);
   if (Number.isNaN(parsed)) {
     return undefined;

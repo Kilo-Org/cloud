@@ -16,6 +16,7 @@ import {
   emptyHomeWidgetDetails,
   type HomeWidgetDetails,
 } from '@kilocode/app-shared/home-widget';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 
 import { isGlanceableFixtureHeld } from './fixture-hold';
 import { getFollowedSessionIds, rememberSnapshotRows } from './followed-sessions';
@@ -545,7 +546,7 @@ export class GlanceablePublisher {
       this.lastEmitContext = ctx;
     }
     if (writeGlanceableFrame(this.sinks, snapshot, ctx)) {
-      this.lastPublishedAt = Date.parse(snapshot.updatedAt);
+      this.lastPublishedAt = parseTimestamp(snapshot.updatedAt).getTime();
       this.writeFailures = 0;
       return;
     }
@@ -605,7 +606,7 @@ export class GlanceablePublisher {
 
   /** Publish an expired snapshot (zero counts) once the current one lapses. */
   private applyExpiry(now: number, ctx: GlanceablePublisherContext): boolean {
-    if (this.current === null || now < Date.parse(this.current.expiresAt)) {
+    if (this.current === null || now < parseTimestamp(this.current.expiresAt).getTime()) {
       return false;
     }
     const snapshot = buildGlanceableSnapshot({

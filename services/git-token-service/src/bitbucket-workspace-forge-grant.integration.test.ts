@@ -1,4 +1,10 @@
-import { testSts } from './sts-test-fixture';
+import {
+  createEd25519KeyPair,
+  signStsTestToken,
+  stsTestJwks,
+  testSts,
+  type Ed25519TestKeyPair,
+} from './sts-test-fixture';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDrizzleClient } from '@kilocode/db/client';
@@ -44,20 +50,6 @@ vi.mock('../../cloud-agent-next/src/container-usage.js', () => ({ MeteredSandbox
 import worker from './index.js';
 
 const encoder = new TextEncoder();
-const base64Url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
-
-async function ed25519() {
-  const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
-  if (!('privateKey' in pair)) throw new Error('no key pair');
-  const exported = await crypto.subtle.exportKey('jwk', pair.privateKey);
-  if (!('x' in exported) || !('d' in exported)) throw new Error('no JWK');
-  const { x, d } = exported;
-  return {
-    pair,
-    publicJwk: { kty: 'OKP', crv: 'Ed25519', x },
-    privateJwk: { kty: 'OKP', crv: 'Ed25519', x, d },
-  };
-}
 
 const RELEASE_PATH = '/internal/bitbucket/workspace-access-token';
 const ORIGIN = 'http://127.0.0.1:8802';
@@ -88,37 +80,19 @@ describe.skipIf(!databaseUrl)(
     });
     let database: ReturnType<typeof createDrizzleClient>;
     let uts: UtsFixture;
-    let stsKey: Awaited<ReturnType<typeof ed25519>>;
-    let webKey: Awaited<ReturnType<typeof ed25519>>;
+    let stsKey: Ed25519TestKeyPair;
+    let webKey: Ed25519TestKeyPair;
     let env: Record<string, unknown>;
     let integrationId: string;
     let grantId: string;
 
-    async function stsToken() {
-      const now = Math.floor(Date.now() / 1000);
-      const input = [
-        { alg: 'EdDSA', typ: 'at+jwt', kid: 'fixture-sts-key' },
-        {
-          iss: STS_ISSUERS.development,
-          aud: 'git-token-service',
-          sub: 'service:web',
-          client_id: 'web',
-          iat: now,
-          exp: now + 300,
-          jti: randomUUID(),
-          scope: STS_GIT_TOKEN_SERVICE_ROUTES[RELEASE_PATH].scope,
-          req: 'web',
-          env: 'development',
-        },
-      ]
-        .map(part => base64Url(encoder.encode(JSON.stringify(part))))
-        .join('.');
-      const signature = await crypto.subtle.sign(
-        'Ed25519',
-        stsKey.pair.privateKey,
-        encoder.encode(input)
-      );
-      return `${input}.${base64Url(new Uint8Array(signature))}`;
+    function stsToken() {
+      return signStsTestToken({
+        privateKey: stsKey.pair.privateKey,
+        kid: 'fixture-sts-key',
+        audience: 'git-token-service',
+        scope: STS_GIT_TOKEN_SERVICE_ROUTES[RELEASE_PATH].scope,
+      });
     }
 
     /** A token as UTS mints it from the web app's `git-forge` grant `grant` of `sub`. */
@@ -241,8 +215,8 @@ describe.skipIf(!databaseUrl)(
         { organization_id: otherOrganizationId, kilo_user_id: outsider, role: 'owner' },
       ]);
       uts = await createUtsFixture();
-      stsKey = await ed25519();
-      webKey = await ed25519();
+      stsKey = await createEd25519KeyPair();
+      webKey = await createEd25519KeyPair();
     });
 
     beforeEach(async () => {
@@ -255,9 +229,9 @@ describe.skipIf(!databaseUrl)(
         UTS_FEED: uts.feed,
         STS_ENVIRONMENT: 'development',
         STS_RESOURCE_ORIGIN: `https://${randomUUID()}.git-token-verifier.test`,
-        GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
-          keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
-        }),
+        GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify(
+          stsTestJwks(webKey.publicJwk, 'fixture-web-key', {})
+        ),
         STS: testSts({}),
         BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString(
           'base64'
@@ -265,7 +239,7 @@ describe.skipIf(!databaseUrl)(
         BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
         BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(rsa.publicKey).toString('base64'),
       };
-      const jwks = { keys: [{ ...stsKey.publicJwk, kid: 'fixture-sts-key' }] };
+      const jwks = stsTestJwks(stsKey.publicJwk, 'fixture-sts-key', {});
       vi.stubGlobal(
         'fetch',
         vi.fn(async (input: RequestInfo | URL) => {

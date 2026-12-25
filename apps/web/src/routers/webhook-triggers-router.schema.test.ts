@@ -22,6 +22,7 @@ import type {
   deleteWorkerTrigger as deleteWorkerTriggerType,
   invokeWorkerScheduledTrigger as invokeWorkerScheduledTriggerType,
   listWorkerRequests as listWorkerRequestsType,
+  listWorkerRequestSummaries as listWorkerRequestSummariesType,
   getWorkerRequestDetails as getWorkerRequestDetailsType,
   TriggerConfigResponse,
 } from '@/lib/webhook-agent/webhook-agent-client';
@@ -79,6 +80,7 @@ const mockUpdateWorkerTrigger = jest.fn<typeof updateWorkerTriggerType>();
 const mockDeleteWorkerTrigger = jest.fn<typeof deleteWorkerTriggerType>();
 const mockInvokeWorkerScheduledTrigger = jest.fn<typeof invokeWorkerScheduledTriggerType>();
 const mockListWorkerRequests = jest.fn<typeof listWorkerRequestsType>();
+const mockListWorkerRequestSummaries = jest.fn<typeof listWorkerRequestSummariesType>();
 const mockGetWorkerRequestDetails = jest.fn<typeof getWorkerRequestDetailsType>();
 const mockIsWebhookAgentConfigured = jest.fn(() => true);
 const mockDbInsert = jest.fn();
@@ -166,6 +168,7 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   deleteWorkerTrigger: mockDeleteWorkerTrigger,
   invokeWorkerScheduledTrigger: mockInvokeWorkerScheduledTrigger,
   listWorkerRequests: mockListWorkerRequests,
+  listWorkerRequestSummaries: mockListWorkerRequestSummaries,
   getWorkerRequestDetails: mockGetWorkerRequestDetails,
 }));
 
@@ -2476,6 +2479,7 @@ describe('webhook trigger request listing', () => {
     ]);
     mockEnsureOrganizationAccess.mockResolvedValue('owner');
     mockListWorkerRequests.mockResolvedValue({ success: true, requests: [] });
+    mockListWorkerRequestSummaries.mockResolvedValue({ success: true, requests: [] });
   });
 
   it('returns captured requests for a paused trigger without changing the trigger record', async () => {
@@ -2604,13 +2608,23 @@ describe('webhook trigger request listing', () => {
       contentType: 'application/json',
       sourceIp: '198.51.100.7',
     };
-    mockListWorkerRequests.mockResolvedValueOnce({ success: true, requests: [request] });
+    mockListWorkerRequestSummaries.mockResolvedValueOnce({
+      success: true,
+      requests: [request],
+    });
     mockSelectV2Sessions.mockResolvedValueOnce([{ cloudAgentSessionId, sessionId }]);
 
     const summaries = await createCaller({ user }).listRequestSummaries({
       triggerId: 'trigger-id',
     });
 
+    expect(mockListWorkerRequestSummaries).toHaveBeenCalledWith(
+      'user-1',
+      undefined,
+      'trigger-id',
+      50
+    );
+    expect(mockListWorkerRequests).not.toHaveBeenCalled();
     expect(summaries).toEqual([
       {
         id: request.id,

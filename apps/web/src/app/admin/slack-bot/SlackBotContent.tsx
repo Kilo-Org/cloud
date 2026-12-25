@@ -1,6 +1,15 @@
 'use client';
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
+import {
+  slackBotStatsResponseSchema,
+  type DailyStats,
+  type ErrorSummary,
+  type OverviewStats,
+  type RequestLog,
+  type UsageByOrg,
+  type UsageByUser,
+} from '@/lib/admin/slack-bot-stats';
 
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -24,81 +33,6 @@ import {
 } from 'recharts';
 import { format, parseISO } from 'date-fns';
 import { Badge } from '@/components/ui/badge';
-
-type OverviewStats = {
-  totalRequests: number;
-  successfulRequests: number;
-  failedRequests: number;
-  successRate: number;
-  avgResponseTimeMs: number;
-  uniqueTeams: number;
-  uniqueUsers: number;
-  cloudAgentSessions: number;
-  requestsLast24h: number;
-  requestsLast7d: number;
-  weeklyActiveUsers: number;
-};
-
-type DailyStats = {
-  date: string;
-  totalRequests: number;
-  successfulRequests: number;
-  failedRequests: number;
-  avgResponseTimeMs: number;
-};
-
-type UsageByOrg = {
-  organizationId: string;
-  organizationName: string;
-  totalRequests: number;
-  successfulRequests: number;
-  failedRequests: number;
-  uniqueUsers: number;
-  lastRequestAt: string;
-};
-
-type UsageByUser = {
-  slackUserId: string;
-  slackTeamId: string;
-  slackTeamName: string | null;
-  totalRequests: number;
-  successfulRequests: number;
-  failedRequests: number;
-  lastRequestAt: string;
-};
-
-type RequestLog = {
-  id: string;
-  createdAt: string;
-  slackTeamId: string;
-  slackTeamName: string | null;
-  slackChannelId: string;
-  slackUserId: string;
-  eventType: string;
-  userMessageTruncated: string | null;
-  status: string;
-  errorMessage: string | null;
-  responseTimeMs: number | null;
-  modelUsed: string | null;
-  toolCallsMade: string[] | null;
-  cloudAgentSessionId: string | null;
-  organizationName: string | null;
-};
-
-type ErrorSummary = {
-  errorMessage: string;
-  count: number;
-  lastOccurrence: string;
-};
-
-type SlackBotStatsResponse = {
-  overview: OverviewStats;
-  dailyStats: DailyStats[];
-  usageByOrg: UsageByOrg[];
-  usageByUser: UsageByUser[];
-  recentRequests: RequestLog[];
-  errorSummary: ErrorSummary[];
-};
 
 function OverviewStatsCards({ data }: { data: OverviewStats }) {
   return (
@@ -541,7 +475,7 @@ export function SlackBotContent() {
         throw new Error('Failed to fetch Slack bot statistics');
       }
 
-      return (await response.json()) as SlackBotStatsResponse;
+      return slackBotStatsResponseSchema.parse(await response.json());
     },
     refetchInterval: 60000,
   });

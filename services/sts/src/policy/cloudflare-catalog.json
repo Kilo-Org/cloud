@@ -35,6 +35,11 @@
       "name": "D1 Write",
       "scope": "account"
     },
+    "workersKvStorageWrite": {
+      "id": "f7f0eda5697f475c90846e879bab8666",
+      "name": "Workers KV Storage Write",
+      "scope": "account"
+    },
     "workersR2StorageWrite": {
       "id": "bf7481a1826f439697cb59a20b22293e",
       "name": "Workers R2 Storage Write",

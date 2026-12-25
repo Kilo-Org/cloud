@@ -87,10 +87,14 @@ describe('smart-folder order dispatch', () => {
       folderId: 'folder',
       worktreeIds: ids,
     });
-    expect(mockInvalidateQueries).toHaveBeenCalledTimes(1);
-    expect(mockInvalidateQueries).toHaveBeenCalledWith({
-      queryKey: ['workspaceFolders', 'list'],
-    });
+    expect(mockInvalidateQueries).toHaveBeenCalledTimes(3);
+    expect(invalidatedQueryKeys()).toEqual(
+      expect.arrayContaining([
+        ['workspaceFolders', 'list'],
+        ['listWorkspaces'],
+        ['workspaceSummaries'],
+      ])
+    );
     expect(toast.success).toHaveBeenCalledWith('Workspace order saved');
     expect(toast.error).not.toHaveBeenCalled();
   });
@@ -135,13 +139,10 @@ describe('worktree position initialization', () => {
 
 describe('scoped query invalidation', () => {
   it('invalidates only the folder list for folder metadata mutations', async () => {
-    const worktreeId = `worktree_${crypto.randomUUID()}`;
     const actions = [
       () => folderController().saveFolder(null, { name: 'Folder', color: 'default' }),
       () => folderController().saveFolder('folder', { name: 'Renamed', color: 'blue' }),
       () => folderController().setFolderColor('folder', 'red'),
-      () => folderController().reorderFolders(['first', 'second']),
-      () => folderController().reorderSmartFolderWorktrees('folder', [worktreeId]),
     ];
     for (const action of actions) {
       mockInvalidateQueries.mockClear();
@@ -155,6 +156,8 @@ describe('scoped query invalidation', () => {
     const actions = [
       () => folderController().deleteFolder('folder'),
       () => folderController().moveWorktree(worktreeId, 'folder'),
+      () => folderController().reorderFolders(['first', 'second']),
+      () => folderController().reorderSmartFolderWorktrees('folder', [worktreeId]),
       () => folderController().refresh(),
     ];
     for (const action of actions) {

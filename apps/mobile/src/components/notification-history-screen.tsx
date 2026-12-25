@@ -32,7 +32,7 @@ import {
   notificationHistoryTarget,
 } from '@/lib/notification-history';
 import { useNotificationMasterGate } from '@/lib/hooks/use-notification-master-gate';
-import { isRetiredPushType } from '@/lib/retired-push-types';
+import { isRetiredPushType, RETIRED_PUSH_TYPE_LIST } from '@/lib/retired-push-types';
 import { type HistoryRow, HistoryRowView } from '@/components/notification-history-row';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
 import { useTabBarBottomPadding } from '@/components/tab-screen';
@@ -201,7 +201,11 @@ function NotificationHistoryView({
   const query = useInfiniteQuery(
     withInfiniteRetention(
       trpc.user.getNotificationHistory.infiniteQueryOptions(
-        { category: category ?? undefined, limit: PAGE_SIZE },
+        {
+          category: category ?? undefined,
+          excludePushTypes: RETIRED_PUSH_TYPE_LIST,
+          limit: PAGE_SIZE,
+        },
         {
           enabled: hasSession,
           // A cached entry's reopen reads page one through the reconcile
@@ -238,6 +242,7 @@ function NotificationHistoryView({
     }
     const key = trpc.user.getNotificationHistory.infiniteQueryKey({
       category: category ?? undefined,
+      excludePushTypes: RETIRED_PUSH_TYPE_LIST,
       limit: PAGE_SIZE,
     });
     const entry = queryClient.getQueryCache().find({ queryKey: key, exact: true });
@@ -365,6 +370,7 @@ function NotificationHistoryView({
         const path = trpc.user.getNotificationHistory.pathKey();
         const key = trpc.user.getNotificationHistory.infiniteQueryKey({
           category: category ?? undefined,
+          excludePushTypes: RETIRED_PUSH_TYPE_LIST,
           limit: PAGE_SIZE,
         });
         await reconcileFirstPage(queryClient, path);

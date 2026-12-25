@@ -21310,15 +21310,19 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "includeRepositoriesPreview": {
+          "type": "boolean"
         }
       }
     },
     "tags": [
       "gitlab",
       "getinstallation",
-      "organizationid"
+      "organizationid",
+      "includerepositoriespreview"
     ],
-    "searchBlob": "gitlab.getInstallation Check whether a GitLab integration is installed for the current user or organization, and get details like instance URL, auth type, token expiration, and synced repositories. gitlab getinstallation organizationid organizationId"
+    "searchBlob": "gitlab.getInstallation Check whether a GitLab integration is installed for the current user or organization, and get details like instance URL, auth type, token expiration, and synced repositories. gitlab getinstallation organizationid includerepositoriespreview organizationId includeRepositoriesPreview"
   },
   "gitlab.listBranches": {
     "path": "gitlab.listBranches",
@@ -51392,6 +51396,15 @@
           "minLength": 1,
           "maxLength": 64
         },
+        "excludePushTypes": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
         "cursor": {
           "type": "string",
           "minLength": 1,
@@ -51408,10 +51421,11 @@
       "user",
       "getnotificationhistory",
       "category",
+      "excludepushtypes",
       "cursor",
       "limit"
     ],
-    "searchBlob": "user.getNotificationHistory List the signed-in user's past notifications, optionally filtered by category, with pagination for older entries. user getnotificationhistory category cursor limit category cursor limit"
+    "searchBlob": "user.getNotificationHistory List the signed-in user's past notifications, optionally filtered by category, with pagination for older entries. user getnotificationhistory category excludepushtypes cursor limit category excludePushTypes cursor limit"
   },
   "user.getNotificationPreferences": {
     "path": "user.getNotificationPreferences",

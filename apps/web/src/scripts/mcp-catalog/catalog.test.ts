@@ -157,6 +157,11 @@ describe('mcp-catalog catalog', () => {
       // Webhook request details carry raw captured headers/body, so they stay web-internal.
       expect(isDenylistedPath('webhookTriggers.listRequestSummaries')).toBe(true);
       expect(isDenylistedPath('webhookTriggers.getRequestDetails')).toBe(true);
+      // The mobile group member picker's typeahead stays out of MCP; groups and
+      // full rosters are already exposed through the group list/get and
+      // withMembers reads.
+      expect(isDenylistedPath('organizations.groups.searchMembers')).toBe(true);
+      expect(isDenylistedPath('organizations.groups.list')).toBe(false);
       // Start fresh discards workspace changes behind an in-app confirmation.
       expect(isDenylistedPath('cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);
       expect(isDenylistedPath('organizations.cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);
@@ -681,6 +686,30 @@ describe('mcp-catalog catalog', () => {
         minLength: 1,
         maxLength: 200,
       });
+    });
+
+    it('publishes the bounded excludePushTypes notification-history contract', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            inputSchema?: {
+              properties?: Record<string, unknown>;
+              required?: string[];
+            };
+          }
+        | undefined
+      >;
+      const schema = catalog['user.getNotificationHistory']?.inputSchema;
+      expect(schema?.properties?.['excludePushTypes']).toMatchObject({
+        type: 'array',
+        maxItems: 50,
+        items: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 64,
+        },
+      });
+      expect(schema?.required ?? []).not.toContain('excludePushTypes');
     });
   });
 

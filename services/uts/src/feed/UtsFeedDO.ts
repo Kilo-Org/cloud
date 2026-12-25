@@ -75,10 +75,10 @@ const FEED_BACKFILL_CONNECT_TIMEOUT_MS = 5 * 1000;
 
 /**
  * Total time a cold head may spend authorizing and waiting for the backfill started on object
- * load. FeedReads gives a head at most `FEED_HEAD_OBJECT_CALL_DEADLINE_MS` (1.1 s) after a
- * bundle mint that can take 500 ms, while the whole head call has 1.35 s, so 600 ms leaves room
- * for cold object load and RPC overhead. A slower backfill leaves the head fail-closed as
- * `unavailable`, logged as `uts_feed.head.startup_wait_timed_out`.
+ * load. FeedReads gives a head 1.35 s in total (`FEED_HEAD_TOTAL_CALL_DEADLINE_MS`), including a
+ * bundle mint that can take 500 ms, so 600 ms leaves room for cold object load and RPC overhead.
+ * A slower backfill leaves the head fail-closed as `unavailable`, logged as
+ * `uts_feed.head.startup_wait_timed_out`.
  */
 export const HEAD_BACKFILL_WAIT_MS = 600;
 

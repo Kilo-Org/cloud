@@ -6,6 +6,7 @@ import {
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
+import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   createInternalServiceReceiver,
   type InternalRouteContract,
@@ -79,6 +80,17 @@ function receiverRoute(route: AdminRoute): InternalRouteContract {
 const RECEIVER_ROUTES: readonly InternalRouteContract[] = ADMIN_ROUTE_NAMES.map(receiverRoute);
 
 /**
+ * The STS workload verified for each admitted request. Request-scoped so concurrent requests
+ * never overwrite each other's caller attribution.
+ */
+const verifiedStsWorkloads = new WeakMap<Request, string>();
+
+/** The STS workload verified for `request`, or undefined when it was not admitted via STS. */
+export function getVerifiedStsWorkload(request: Request): string | undefined {
+  return verifiedStsWorkloads.get(request);
+}
+
+/**
  * The deployment settings the admin routes read, only from the Worker's own configuration:
  * `STS_ENVIRONMENT`, the one `env` claim and issuer STS tokens must carry.
  */
@@ -133,6 +145,10 @@ export function createAdminAuth(): AdminAuth {
         const env: Env & AdminCredentialEnv = c.env;
         const refusal = await receiver.admitSts(c.req.raw, env, contract, {
           waitUntil: promise => honoExecutionCtx(c)?.waitUntil(promise),
+          onStsVerified: workload => {
+            verifiedStsWorkloads.set(c.req.raw, workload);
+            observeInternalAuth('o11y', contract.label, 'sts', workload);
+          },
         });
         return refusal ?? (await next());
       };

@@ -5,6 +5,7 @@ import { cleanupDbForTest, db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { slackBotStatsResponseSchema } from '@/lib/admin/slack-bot-stats';
 import { GET } from './route';
 
 const mockRedisGet = jest.fn();
@@ -209,7 +210,7 @@ describe('GET /admin/api/slack-bot/stats', () => {
     const response = await GET(request('days=not-a-number&limit=not-a-number'));
 
     expect(response.status).toBe(200);
-    const body = await response.json();
+    const body = slackBotStatsResponseSchema.parse(await response.json());
     expect(body.overview.totalRequests).toBe(2);
     expect(body.overview.failedRequests).toBe(1);
     expect(body.overview.requestsLast7d).toBe(2);

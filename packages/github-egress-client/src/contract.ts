@@ -27,9 +27,13 @@ export const GITHUB_EGRESS_REST_AUDIENCE = STS_GITHUB_EGRESS_REST_AUDIENCE;
 /** Authorizes git smart-HTTP calls to `github.com`. */
 export const GITHUB_EGRESS_GIT_AUDIENCE = STS_GITHUB_EGRESS_GIT_AUDIENCE;
 
-export type GitHubEgressAudience =
-  | typeof GITHUB_EGRESS_REST_AUDIENCE
-  | typeof GITHUB_EGRESS_GIT_AUDIENCE;
+/** Every audience the GitHub egress accepts. */
+export const GITHUB_EGRESS_AUDIENCES = [
+  GITHUB_EGRESS_REST_AUDIENCE,
+  GITHUB_EGRESS_GIT_AUDIENCE,
+] as const;
+
+export type GitHubEgressAudience = (typeof GITHUB_EGRESS_AUDIENCES)[number];
 
 /** The exact hosts the egress forwards to. A host outside this list is refused. */
 export const GITHUB_EGRESS_HOSTS = ['api.github.com', 'github.com'] as const;

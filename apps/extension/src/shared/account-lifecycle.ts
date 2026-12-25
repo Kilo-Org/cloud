@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ACCOUNT_SCOPED_STORE_KEYS } from './account-scope';
 
 const grantSchema = z.object({ grantId: z.uuid(), subject: z.string().min(1) });
 const markerTextSchema = z.string().min(1);
@@ -41,6 +42,7 @@ export type AccountState =
 export const ACCOUNT_STORES_LOCK = 'kilo-account-stores';
 export const ACCOUNT_OWNER_KEY = 'local:kiloAccountOwner';
 export const ACCOUNT_CLEANUP_KEY = 'local:kiloAccountCleanup';
+export const ACCOUNT_MIGRATION_KEY = 'local:kiloAccountMigration';
 
 /** Every marker this module writes is a string or a boolean; an absent key reads as null or undefined. */
 export type StoredMarker = boolean | string | null | undefined;
@@ -102,6 +104,56 @@ export const markCleanup = async (
 
 export const clearCleanupMarker = (storage: MarkerStorageArea): Promise<void> =>
   Promise.resolve(storage.removeItem(ACCOUNT_CLEANUP_KEY));
+
+const migrationMarkerSchema = z.object({
+  stores: z.array(z.string().min(1)),
+  subject: z.string().min(1),
+});
+
+/** Scoped stores a completed migration covers; a key addition invalidates the marker. */
+const SCOPED_STORES = Object.freeze(
+  ACCOUNT_SCOPED_STORE_KEYS.map(key => key.slice('local:'.length)).toSorted()
+);
+
+/** True only when the marker proves this subject's current scoped stores were migrated. */
+export const isMigrationComplete = async (
+  storage: MarkerStorageArea,
+  subject: string
+): Promise<boolean> => {
+  const raw = await storage.getItem(ACCOUNT_MIGRATION_KEY);
+  if (raw === undefined || raw === null) {
+    return false;
+  }
+  const stored = markerTextSchema.safeParse(raw);
+  if (!stored.success) {
+    return false;
+  }
+  const parsed = (() => {
+    try {
+      return migrationMarkerSchema.safeParse(JSON.parse(stored.data));
+    } catch {
+      return migrationMarkerSchema.safeParse(null);
+    }
+  })();
+  if (!parsed.success || parsed.data.subject !== subject) {
+    return false;
+  }
+  return (
+    parsed.data.stores.length === SCOPED_STORES.length &&
+    parsed.data.stores.every((name, index) => name === SCOPED_STORES[index])
+  );
+};
+
+export const markMigrationComplete = async (
+  storage: MarkerStorageArea,
+  subject: string
+): Promise<void> => {
+  const parsed = migrationMarkerSchema.safeParse({ stores: SCOPED_STORES, subject });
+  if (!parsed.success) {
+    throw new Error('The account migration marker is not valid.');
+  }
+  await storage.setItem(ACCOUNT_MIGRATION_KEY, JSON.stringify(parsed.data));
+};
 
 export const readPendingCleanup = async (
   storage: MarkerStorageArea

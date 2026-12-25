@@ -21,6 +21,7 @@ import {
 } from '@/components/agents/use-new-session-prefill';
 import { useAutoSelectModel } from '@/lib/hooks/use-auto-select-model';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
+import { parseParam } from '@/lib/route-params';
 import { act, TestRenderer } from '@/test/renderer';
 
 import '@/i18n';
@@ -30,7 +31,8 @@ import { TodoListScreen } from './todo-list-screen';
 const handoff = getHandoff();
 
 function NewSessionConsumer() {
-  const { organizationId } = useLocalSearchParams<{ organizationId?: string }>();
+  const { organizationId: rawOrganizationId } = useLocalSearchParams<{ organizationId?: string }>();
+  const organizationId = parseParam(rawOrganizationId) ?? undefined;
   const prefill = useNewSessionPrefill();
   const { mode, setMode, model, setModel, variant, setVariant } = useNewSessionModelState();
   const { models } = useAvailableModels(organizationId);
@@ -67,7 +69,8 @@ function NewSessionConsumer() {
 }
 
 function NewSessionEntry() {
-  const { organizationId } = useLocalSearchParams<{ organizationId?: string }>();
+  const { organizationId: rawOrganizationId } = useLocalSearchParams<{ organizationId?: string }>();
+  const organizationId = parseParam(rawOrganizationId) ?? undefined;
   return (
     <NewSessionModelProvider organizationId={organizationId}>
       <NewSessionConsumer />

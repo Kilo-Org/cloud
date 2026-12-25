@@ -20,7 +20,7 @@ export function CreditExpiryNotice({ purchase = 'credits' }: { purchase?: 'credi
   const policy = policyQuery.data;
   const expiryPolicy = purchase === 'pass' ? policy?.passExpiryPolicy : policy?.creditExpiryPolicy;
 
-  if (!policyQuery.isSuccess) {
+  if (!policyQuery.isSuccess || policy === undefined) {
     return (
       <p className="text-muted-foreground text-xs leading-5" role="status">
         {policyQuery.isError ? (

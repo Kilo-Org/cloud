@@ -1,5 +1,4 @@
 import {
-  AuditEventSchema,
   InternalReadProxyPprofResultSchema,
   InternalReadProxyTraceWaterfallResultSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
@@ -7,21 +6,17 @@ import {
   STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
   type BundleResult,
 } from '@kilocode/sts-contracts';
-import {
-  createExecutionContext,
-  env,
-  runInDurableObject,
-  waitOnExecutionContext,
-} from 'cloudflare:test';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
-import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import {
   invalidateSentryProjectIdCache,
   SentryProjectIdCache,
 } from '../../src/perf-profile/client';
 import { projectSentrySpans } from '../../src/perf-profile/traces';
+import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
 const CONFIG = readConfig(env);
@@ -133,29 +128,6 @@ async function setup(
       return { status: response.status, text, body: JSON.parse(text) as unknown };
     },
   };
-}
-
-async function queryAudit(service: 'perf-profile', tokenId: string) {
-  const events = [];
-  const sources = [
-    tokenLedgerStub(env, CONFIG, service),
-    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, CONFIG, shard)),
-  ];
-  for (const source of sources) {
-    const rows = await runInDurableObject(source, (_instance, state) =>
-      state.storage.sql
-        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
-        .toArray()
-    );
-    for (const row of rows) {
-      const event = AuditEventSchema.parse(JSON.parse(row.event));
-      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
-        events.push(event);
-      }
-    }
-  }
-  events.sort((a, b) => a.time.localeCompare(b.time));
-  return events;
 }
 
 function varint(value: number | bigint): Uint8Array {
@@ -408,7 +380,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope },
       expect.anything()
     );
-    const events = await queryAudit('perf-profile', JTI);
+    const events = await queryAuditEvents(env, CONFIG, 'perf-profile', JTI);
     expect(events.map(event => event.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -504,7 +476,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope },
       expect.anything()
     );
-    const events = await queryAudit('perf-profile', JTI);
+    const events = await queryAuditEvents(env, CONFIG, 'perf-profile', JTI);
     expect(events.map(event => event.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -1425,7 +1397,7 @@ describe('projectSentrySpans redaction memoization', () => {
     expect(counts.get('span-a')).toBe(1);
   });
 
-  it('falls back to direct redaction for keys longer than the memo cap', () => {
+  it('memoizes long field keys within the shared character budget', () => {
     const { redact, counts } = trackedRedactor();
     const longName = `op-${'x'.repeat(300)}`;
     const payload = {
@@ -1435,7 +1407,7 @@ describe('projectSentrySpans redaction memoization', () => {
     };
     const result = projectSentrySpans([payload], allowed, redact);
     expect(result).not.toBeNull();
-    expect(counts.get(longName)).toBe(3);
+    expect(counts.get(longName)).toBe(1);
   });
 
   it('does not retain memoized redactions across calls', () => {

@@ -21,6 +21,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   USER_DELETION_CATALOG_VERSION,
+  USER_DELETION_HISTORICAL_MAX_BATCH_SIZE,
+  USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH,
   USER_DELETION_ID_ONLY_CATALOG_VERSION,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
@@ -288,6 +290,84 @@ describe('adminUserDeletionQueueRouter', () => {
     expect(listedRow?.userId).toBeNull();
   });
 
+  it('projects phase and server unlock state on detail tasks without changing list payloads', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const [enqueued] = await caller.admin.userDeletionQueue.submit({
+      entries: [{ email: targetUser.google_user_email }],
+    });
+    expect(enqueued?.status).toBe('enqueued');
+    if (enqueued?.status !== 'enqueued') throw new Error('expected enqueued');
+    requestIds.push(enqueued.requestId);
+
+    await db
+      .update(user_deletion_requests)
+      .set({ status: UserDeletionRequestStatus.InProgress })
+      .where(eq(user_deletion_requests.id, enqueued.requestId));
+    await db
+      .update(user_deletion_steps)
+      .set({ status: UserDeletionStepStatus.Succeeded })
+      .where(eq(user_deletion_steps.request_id, enqueued.requestId));
+
+    const detail = await caller.admin.userDeletionQueue.detail({ requestId: enqueued.requestId });
+    const byKey = new Map(detail.tasks.map(task => [task.stepKey, task]));
+    expect(byKey.get(UserDeletionStepKey.Posthog)).toMatchObject({
+      phase: 'teardown',
+      unlocked: true,
+    });
+    expect(byKey.get(UserDeletionStepKey.Anonymize)).toMatchObject({
+      phase: 'anonymize',
+      unlocked: true,
+    });
+    expect(byKey.get(UserDeletionStepKey.PylonReply)).toMatchObject({
+      phase: 'finalize',
+      unlocked: false,
+    });
+
+    const listed = await caller.admin.userDeletionQueue.list({
+      tab: 'in_progress',
+      searchEmail: targetUser.google_user_email,
+    });
+    const listedRequest = listed.rows.find(row => row.id === enqueued.requestId);
+    expect(listedRequest).toBeDefined();
+    expect(listedRequest?.tasks[0]).not.toHaveProperty('phase');
+    expect(listedRequest?.tasks[0]).not.toHaveProperty('unlocked');
+  });
+
+  it('does not unlock a legacy v2 catalog step without a materialized row', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const [request] = await db
+      .insert(user_deletion_requests)
+      .values({
+        status: UserDeletionRequestStatus.Finalizing,
+        catalog_version: 2,
+        target_email: `legacy-v2-${crypto.randomUUID()}@example.com`,
+        cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+      })
+      .returning({ id: user_deletion_requests.id });
+    if (!request) throw new Error('expected legacy request');
+    requestIds.push(request.id);
+    await db.insert(user_deletion_steps).values(
+      catalogForVersion(2)
+        .filter(entry => entry.stepKey !== UserDeletionStepKey.CompletionEmail)
+        .map(entry => ({
+          request_id: request.id,
+          step_key: entry.stepKey,
+          status: UserDeletionStepStatus.Succeeded,
+        }))
+    );
+
+    const detail = await caller.admin.userDeletionQueue.detail({ requestId: request.id });
+    const byKey = new Map(detail.tasks.map(task => [task.stepKey, task]));
+    expect(byKey.get(UserDeletionStepKey.CompletionEmail)).toMatchObject({
+      status: UserDeletionStepStatus.Pending,
+      unlocked: false,
+    });
+    expect(byKey.get(UserDeletionStepKey.PylonReply)).toMatchObject({
+      status: UserDeletionStepStatus.Succeeded,
+      unlocked: true,
+    });
+  });
+
   it('preview rejects an already queued email and the actor themselves', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     const [enqueued] = await caller.admin.userDeletionQueue.submit({
@@ -424,7 +504,7 @@ describe('adminUserDeletionQueueRouter', () => {
         const invalidIds = [
           '',
           '   ',
-          'x'.repeat(1025),
+          'x'.repeat(USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH + 1),
           '\nuser',
           'user\n',
           'user\r\nother',
@@ -439,7 +519,7 @@ describe('adminUserDeletionQueueRouter', () => {
         ];
         const invalidBatches = [
           [],
-          Array<string>(101).fill(user.id),
+          Array<string>(USER_DELETION_HISTORICAL_MAX_BATCH_SIZE + 1).fill(user.id),
           ...invalidIds.map(id => [user.id, id]),
         ];
         for (const userIds of invalidBatches) {
@@ -469,11 +549,25 @@ describe('adminUserDeletionQueueRouter', () => {
         expect(await queueState()).toEqual(before);
       });
 
-      it('accepts 100 input IDs and a 1024-character opaque ID', async () => {
+      it('accepts IDs at the shared batch and length limits', async () => {
+        const modulePath = '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+        const actualConstants =
+          jest.requireActual<
+            Record<
+              | 'USER_DELETION_HISTORICAL_MAX_BATCH_SIZE'
+              | 'USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH',
+              number
+            >
+          >(modulePath);
+        expect(actualConstants.USER_DELETION_HISTORICAL_MAX_BATCH_SIZE).toBe(100);
+        expect(actualConstants.USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH).toBe(1024);
+
         const caller = await createSessionCallerForUser(admin.id);
-        const userId = 'oauth/Provider/'.padEnd(1024, 'x');
+        const userId = 'oauth/Provider/'.padEnd(USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH, 'x');
         await expect(
-          caller.admin.userDeletionQueue[method]({ userIds: Array<string>(100).fill(userId) })
+          caller.admin.userDeletionQueue[method]({
+            userIds: Array<string>(USER_DELETION_HISTORICAL_MAX_BATCH_SIZE).fill(userId),
+          })
         ).resolves.toEqual([{ userId, status: 'refused', code: 'user_not_found' }]);
       });
     });

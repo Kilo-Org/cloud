@@ -1,24 +1,36 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-import { aasaComponents } from '@kilocode/app-shared/universal-links';
+import {
+  ANDROID_PACKAGE_NAME,
+  ANDROID_PLAY_INTEGRITY_CERT_FINGERPRINTS,
+  ANDROID_RELEASE_CERT_FINGERPRINTS,
+  aasaComponents,
+  androidAssetLinksDocument,
+  androidPlayIntegrityCertDigestsBase64Url,
+  androidReleaseWebAuthnOrigins,
+} from '@kilocode/app-shared/universal-links';
+import type { AasaComponent } from '@kilocode/app-shared/universal-links';
+import { load as loadYaml } from 'js-yaml';
+import { GET, HEAD } from '@/app/.well-known/apple-app-site-association/route';
 
 const wellKnownDir = join(__dirname, '../../public/.well-known');
+const repoRoot = join(__dirname, '../../../..');
 
-// EAS upload certificate: covers internal-distribution and dev-client builds.
-const ANDROID_UPLOAD_CERT_FINGERPRINT =
-  '39:87:0D:39:0E:45:88:4F:B8:B0:2D:A5:0C:E4:97:9B:EC:67:B2:CF:5F:69:D9:A8:84:79:5E:65:FD:B8:85:E7';
-// Google Play app signing certificate: covers everything installed from the store.
-const ANDROID_PLAY_SIGNING_CERT_FINGERPRINT =
-  '89:8E:D2:CA:DA:01:0D:76:D1:CE:B4:98:A1:40:0D:E4:51:42:D3:E0:47:07:0C:CE:B6:0E:CB:E7:73:38:9D:6B';
+type EnvManifest = {
+  vars: Record<string, { production?: unknown }>;
+};
+
+function readEnvManifest(path: string): EnvManifest {
+  return loadYaml(readFileSync(join(repoRoot, path), 'utf8')) as EnvManifest;
+}
 
 describe('apple-app-site-association', () => {
-  const raw = readFileSync(join(wellKnownDir, 'apple-app-site-association'), 'utf8');
-  const parsed = JSON.parse(raw) as {
+  type AssociationDocument = {
     applinks: {
       details: Array<{
         appIDs: string[];
-        components: ReturnType<typeof aasaComponents>;
+        components: AasaComponent[];
       }>;
     };
     webcredentials?: {
@@ -26,20 +38,41 @@ describe('apple-app-site-association', () => {
     };
   };
 
-  it('parses as JSON with a single applinks.details entry', () => {
+  async function fetchAssociation() {
+    const response = GET();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    return {
+      response,
+      parsed: (await response.json()) as AssociationDocument,
+    };
+  }
+
+  it('serves JSON with a single applinks.details entry', async () => {
+    const { parsed } = await fetchAssociation();
     expect(parsed.applinks.details).toHaveLength(1);
   });
 
-  it('targets the Kilo iOS app ID', () => {
+  it('targets the Kilo iOS app ID', async () => {
+    const { parsed } = await fetchAssociation();
     expect(parsed.applinks.details[0]?.appIDs).toEqual(['X96D76J65Z.com.kilocode.kiloapp']);
   });
 
-  it('components match aasaComponents() from app-shared', () => {
+  it('components match aasaComponents() from app-shared', async () => {
+    const { parsed } = await fetchAssociation();
     expect(parsed.applinks.details[0]?.components).toEqual(aasaComponents());
   });
 
-  it('declares webcredentials for the Kilo iOS app ID', () => {
+  it('declares webcredentials for the Kilo iOS app ID', async () => {
+    const { parsed } = await fetchAssociation();
     expect(parsed.webcredentials?.apps).toEqual(['X96D76J65Z.com.kilocode.kiloapp']);
+  });
+
+  it('answers HEAD with the same headers and an empty body', async () => {
+    const response = HEAD();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    expect(await response.text()).toBe('');
   });
 });
 
@@ -63,13 +96,37 @@ describe('assetlinks.json', () => {
     expect(entry?.relation).toContain('delegate_permission/common.handle_all_urls');
     expect(entry?.relation).toContain('delegate_permission/common.get_login_creds');
     expect(entry?.target.namespace).toBe('android_app');
-    expect(entry?.target.package_name).toBe('com.kilocode.kiloapp');
+    expect(entry?.target.package_name).toBe(ANDROID_PACKAGE_NAME);
   });
 
   it('lists the upload and Play app signing certificate fingerprints', () => {
     expect(parsed[0]?.target.sha256_cert_fingerprints).toEqual([
-      ANDROID_UPLOAD_CERT_FINGERPRINT,
-      ANDROID_PLAY_SIGNING_CERT_FINGERPRINT,
+      ...ANDROID_RELEASE_CERT_FINGERPRINTS,
     ]);
+  });
+
+  it('matches androidAssetLinksDocument() from app-shared', () => {
+    expect(parsed).toEqual(androidAssetLinksDocument());
+  });
+});
+
+describe('deployment Android identity parity', () => {
+  it('keeps Vercel env manifest package name and Play Integrity digests in sync', () => {
+    const vercel = readEnvManifest('config/env/vercel.yaml');
+    expect(vercel.vars.GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME?.production).toBe(ANDROID_PACKAGE_NAME);
+    expect(vercel.vars.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS?.production).toBe(
+      androidPlayIntegrityCertDigestsBase64Url().join(',')
+    );
+  });
+
+  it('keeps Worker env manifest package name, cert digests, and WebAuthn origins in sync', () => {
+    const workers = readEnvManifest('config/env/workers.yaml');
+    expect(workers.vars.ATTEST_PLAY_INTEGRITY_PACKAGE_NAME?.production).toBe(ANDROID_PACKAGE_NAME);
+    expect(workers.vars.ATTEST_PLAY_INTEGRITY_CERT_DIGESTS?.production).toBe(
+      ANDROID_PLAY_INTEGRITY_CERT_FINGERPRINTS.join(',')
+    );
+    expect(workers.vars.WEBAUTHN_ANDROID_ORIGINS?.production).toBe(
+      androidReleaseWebAuthnOrigins().join(',')
+    );
   });
 });

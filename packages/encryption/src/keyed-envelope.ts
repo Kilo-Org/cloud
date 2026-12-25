@@ -113,6 +113,15 @@ export function decryptKeyedEnvelope<Scheme extends string>(
   return decryptWithPrivateKey(envelope.ciphertext, key.privateKeyPem, aad);
 }
 
+export function hasKeyedEnvelopePrivateKey(keyId: string, keys: EnvelopePrivateKeySlots): boolean {
+  try {
+    return Boolean(selectPrivateKey(keyId, keys).privateKeyPem);
+  } catch (error) {
+    if (error instanceof EncryptionFormatError) return false;
+    throw error;
+  }
+}
+
 function selectPrivateKey(keyId: string, keys: EnvelopePrivateKeySlots): EnvelopePrivateKeySlot {
   const decryptSlot = keys.decrypt?.find(slot => slot.keyId === keyId);
   if (keys.active.keyId === keyId) {

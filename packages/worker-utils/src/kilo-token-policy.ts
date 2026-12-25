@@ -6,6 +6,7 @@ import {
   KILO_TOKEN_VERSION,
   assertKiloTokenLifetimeWithinCap,
   kiloTokenPayload,
+  ssoOrganizationIdSchema,
 } from './kilo-token';
 import type { KiloTokenPayload } from './kilo-token';
 import { validateCloudAgentAuthorityClaims } from './cloud-agent-authority';
@@ -92,6 +93,22 @@ const policyClaims = kiloTokenPayload
         message: 'Only human API tokens may permit credential exchange',
         path: ['credentialExchange'],
       });
+    }
+    if (claims.ssoOrganizationId !== undefined) {
+      if (
+        claims.tokenPurpose !== 'human-api' ||
+        claims.credentialExchange !== false ||
+        claims.aud === undefined ||
+        (Array.isArray(claims.aud) && claims.aud.length !== 1) ||
+        claims.deviceSessionId !== undefined
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            'SSO organization provenance requires a sole-audience non-exchangeable human-api control token',
+          path: ['ssoOrganizationId'],
+        });
+      }
     }
   });
 
@@ -290,9 +307,35 @@ function hasOnlyExchangeSafeClaims(claimNames: readonly string[]): boolean {
   return claimNames.every(name => KILO_EXCHANGE_SAFE_CLAIM_NAMES.has(name));
 }
 
-function hasSoleKiloApiAudience(audience: unknown): boolean {
-  if (typeof audience === 'string') return audience === KILO_API_AUDIENCE;
-  return Array.isArray(audience) && audience.length === 1 && audience[0] === KILO_API_AUDIENCE;
+function hasSoleAudience(audience: unknown, expectedAudience: string): boolean {
+  if (typeof audience === 'string') return audience === expectedAudience;
+  return Array.isArray(audience) && audience.length === 1 && audience[0] === expectedAudience;
+}
+
+const verifiedControlTokenSsoSchema = z
+  .object({
+    aud: audienceClaim,
+    tokenPurpose: z.literal('human-api'),
+    credentialExchange: z.literal(false),
+    deviceSessionId: z.unknown().optional(),
+    ssoOrganizationId: ssoOrganizationIdSchema,
+  })
+  .refine(claims => claims.deviceSessionId === undefined);
+
+/**
+ * Extracts verified WorkOS SSO organization provenance from an already signature-verified
+ * non-exchangeable `human-api` control token bound solely to `expectedAudience`. Returns
+ * `undefined` for legacy tokens, device tokens, exchangeable API keys, or other audiences.
+ */
+export function readVerifiedControlTokenSsoOrganizationId(
+  claims: unknown,
+  expectedAudience: string
+): string | undefined {
+  const parsed = verifiedControlTokenSsoSchema.safeParse(claims);
+  if (!parsed.success) return undefined;
+  return hasSoleAudience(parsed.data.aud, expectedAudience)
+    ? parsed.data.ssoOrganizationId
+    : undefined;
 }
 
 function hasExchangeSafeCredentialClaims(
@@ -317,7 +360,7 @@ export function isKiloCredentialExchangeEligible(
     return (
       claims.tokenPurpose === 'human-api' &&
       claims.credentialExchange === true &&
-      hasSoleKiloApiAudience(claims.aud)
+      hasSoleAudience(claims.aud, KILO_API_AUDIENCE)
     );
   }
   if (!auth.claimNames.every(name => legacyExchangeSafeClaimNames.has(name))) return false;
@@ -372,7 +415,7 @@ const modernClaims = policyClaims
       .filter(([, value]) => value !== undefined)
       .map(([name]) => name);
     if (
-      !hasSoleKiloApiAudience(claims.aud) ||
+      !hasSoleAudience(claims.aud, KILO_API_AUDIENCE) ||
       !hasExchangeSafeCredentialClaims(claims, serializedClaimNames)
     ) {
       ctx.addIssue({

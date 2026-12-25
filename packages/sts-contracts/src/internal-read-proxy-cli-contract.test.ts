@@ -10,6 +10,7 @@ import {
   INTERNAL_READ_PROXY_PATHS,
   INTERNAL_READ_PROXY_R2_BUCKETS,
   INTERNAL_READ_PROXY_SQL_MAX_BYTES,
+  POSTHOG_MAX_OFFSET,
   InternalReadProxyAxiomAplRequestSchema,
   InternalReadProxyAeSqlRequestSchema,
   InternalReadProxyDbQueryRequestSchema,
@@ -39,6 +40,7 @@ import {
 } from './internal-read-proxy-pylon';
 import {
   INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
+  INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT,
   INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH,
 } from './internal-read-proxy-r2';
 import { PosthogFlagIdSchema, PosthogFlagsListRequestSchema } from './internal-read-proxy-posthog';
@@ -176,6 +178,7 @@ describe('internal-read-proxy CLI shared contract', () => {
   });
 
   it('enforces the shared PostHog flag id and list bounds', () => {
+    expect(POSTHOG_MAX_OFFSET).toBe(bounds.posthog.maxOffset);
     expect(PosthogFlagIdSchema.safeParse(bounds.posthog.maxFlagId).success).toBe(true);
     expect(PosthogFlagIdSchema.safeParse(bounds.posthog.maxFlagId + 1).success).toBe(false);
     expect(PosthogFlagIdSchema.safeParse(bounds.posthog.minFlagId - 1).success).toBe(false);
@@ -202,6 +205,15 @@ describe('internal-read-proxy CLI shared contract', () => {
   it('enforces the shared R2, Axiom, Analytics Engine, and DB schema bounds', () => {
     expect(INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH).toBe(bounds.r2.defaultGetLength);
     expect(INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH).toBe(bounds.r2.maxGetLength);
+    expect(INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT).toBe(bounds.r2.defaultListLimit);
+    expect(bounds.r2.minListLimit).toBeLessThanOrEqual(bounds.r2.defaultListLimit);
+    expect(bounds.r2.defaultListLimit).toBeLessThanOrEqual(bounds.r2.maxListLimit);
+    expect(
+      InternalReadProxyR2ListRequestSchema.safeParse({
+        bucket: BUCKET,
+        limit: INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT,
+      }).success
+    ).toBe(true);
     expect(INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS).toBe(bounds.maxResultColumns);
     expect(INTERNAL_READ_PROXY_AE_MAX_COLUMNS).toBe(bounds.maxResultColumns);
 

@@ -30,7 +30,7 @@ import {
   type Dimension,
   type FilterDirection,
 } from './types';
-import { useResolveOrgUsers, type DateRange, type PersonalScope, type UsageFilters } from './hooks';
+import type { DateRange, PersonalScope, UsageFilters } from './hooks';
 import type { Granularity } from './types';
 
 type FilterGeneratorPopoverProps = {
@@ -115,40 +115,20 @@ export function FilterGeneratorPopover({
     enabled: open,
   });
 
-  const suggestionKeys = useMemo(
-    () => (breakdown?.breakdown ?? []).filter(i => i.key).map(i => i.key),
-    [breakdown]
-  );
-  const userSuggestionIds = useMemo(
-    () => (dimension === 'user' ? suggestionKeys : []),
-    [dimension, suggestionKeys]
-  );
-  const resolutionOrgIds = useMemo(
-    () => scopeOrganizationIds ?? (organizationId ? [organizationId] : []),
-    [scopeOrganizationIds, organizationId]
-  );
-  const { data: userSuggestionResolution, isLoading: userSuggestionResolutionLoading } =
-    useResolveOrgUsers(resolutionOrgIds, userSuggestionIds);
-  const isResolvingUserSuggestions =
-    dimension === 'user' && userSuggestionIds.length > 0 && userSuggestionResolutionLoading;
-  const resolvedUsersById = useMemo(
-    () => new Map(userSuggestionResolution?.users.map(user => [user.id, user]) ?? []),
-    [userSuggestionResolution]
-  );
-
   const suggestions = useMemo(
     () =>
-      suggestionKeys.map(key => {
-        const resolvedUser = resolvedUsersById.get(key);
-        return {
-          key,
+      (breakdown?.breakdown ?? [])
+        .filter(item => item.key)
+        .map(item => ({
+          key: item.key,
           label:
-            resolvedUser?.email ||
-            resolvedUser?.name ||
-            (labelForDimensionValue ? labelForDimensionValue(dimension, key) : key),
-        };
-      }),
-    [dimension, labelForDimensionValue, resolvedUsersById, suggestionKeys]
+            item.label && item.label !== item.key
+              ? item.label
+              : labelForDimensionValue
+                ? labelForDimensionValue(dimension, item.key)
+                : item.key,
+        })),
+    [breakdown, dimension, labelForDimensionValue]
   );
 
   const activeSet = useMemo(() => {
@@ -211,7 +191,7 @@ export function FilterGeneratorPopover({
         <Command>
           <CommandInput placeholder={`Search ${DIMENSION_LABELS[dimension].toLowerCase()}…`} />
           <CommandList>
-            {isLoading || isResolvingUserSuggestions ? (
+            {isLoading ? (
               <div className="text-muted-foreground px-2 py-6 text-center text-sm">Loading…</div>
             ) : (
               <>

@@ -8,9 +8,10 @@ import { createDefaultCodeReviewConfig } from '@/lib/code-reviews/core/default-c
 import { withPlatformRepositoryMode } from '@/lib/code-reviews/core/repository-mode';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { agent_configs } from '@kilocode/db/schema';
+import { type CodeReviewAnalyticsPlatform } from '@kilocode/app-shared/code-review';
 
 export type ReviewAnalyticsOwner = { type: 'org'; id: string };
-export type ReviewAnalyticsPlatform = 'github' | 'gitlab';
+export type ReviewAnalyticsPlatform = CodeReviewAnalyticsPlatform;
 
 const REVIEW_ANALYTICS_ENABLED_CONFIG_KEY = 'review_analytics_enabled' as const;
 const REVIEW_ANALYTICS_ENABLED_JSONB_PATH = `'{${REVIEW_ANALYTICS_ENABLED_CONFIG_KEY}}'`;

@@ -6,7 +6,7 @@
  * Workers auto-tracing stays disabled in wrangler.jsonc (STS policy forbids
  * outbound-URL traces); this helper extracts only caller-supplied W3C trace
  * context and logs closed-vocabulary MCP metadata (method, published tool name,
- * protocol version, traceId) — never tokens, raw arguments, query text, or URLs.
+ * protocol version, traceId, spanId) — never tokens, raw arguments, query text, or URLs.
  */
 
 import {
@@ -19,6 +19,8 @@ import type { ToolErrorClass } from './analytics';
 export type TraceContext = {
   traceparent: string;
   traceId: string;
+  spanId: string;
+  traceFlags?: string;
   tracestate?: string;
   baggage?: string;
 };
@@ -67,6 +69,11 @@ export function extractTraceContext(params: unknown, request?: Request): TraceCo
   return {
     traceparent: parsed.traceparent,
     traceId: parsed.traceId,
+    // parseTraceparent validated `version-traceId-parentId-flags`; parent-id is
+    // the caller's span id at fixed offsets 36..52.
+    spanId: parsed.traceparent.slice(36, 52),
+    // W3C trace-flags field at fixed offsets 53..55 (exact two hex chars, preserving bits).
+    traceFlags: parsed.traceparent.slice(53, 55),
     ...(tracestate !== undefined ? { tracestate } : {}),
     ...(baggage !== undefined ? { baggage } : {}),
   };
@@ -120,6 +127,8 @@ export function logTracedMcpOperation(input: {
     JSON.stringify({
       event: 'mcp.server.operation',
       traceId: input.trace.traceId,
+      spanId: input.trace.spanId,
+      traceFlags: input.trace.traceFlags ?? input.trace.traceparent.slice(53, 55),
       'mcp.method.name': input.method,
       'mcp.protocol.version': input.protocolVersion,
       ...(input.toolName !== undefined ? { 'gen_ai.tool.name': input.toolName } : {}),

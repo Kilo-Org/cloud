@@ -6,7 +6,6 @@
  */
 
 import { hasVisibleText } from '@kilocode/app-shared/text';
-import { foldForSearch } from '@/i18n/fold-for-search';
 import * as z from 'zod';
 
 /** `OrganizationGroupMetadataSchema.name` bound, and the field's `maxLength`. */
@@ -14,6 +13,24 @@ export const ORG_GROUP_NAME_MAX_LENGTH = 80;
 
 /** `OrganizationGroupMetadataSchema.description` bound, and the field's `maxLength`. */
 export const ORG_GROUP_DESCRIPTION_MAX_LENGTH = 500;
+
+/** The longest member search query the server accepts. */
+export const ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH = 100;
+
+/** How long a typed member search waits before asking the server. */
+export const ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS = 300;
+
+/** The narrow member row the group picker renders. */
+export type OrgGroupMemberOption = Readonly<{
+  id: string;
+  name: string;
+  email: string;
+}>;
+
+/** Trim and clamp a member search query to the server's accepted bound. */
+export function normalizeOrgGroupMemberSearchQuery(query: string): string {
+  return query.trim().slice(0, ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH);
+}
 
 /** A group form's durable draft: its two texts, its member selection and search. */
 export type OrgGroupFormDraft = {
@@ -184,9 +201,13 @@ export function orgGroupFormExit({
 }>): OrgGroupFormExit {
   // The nearest list beneath: the pop-to truncates the stack to it, so its key
   // is the scene the leave reveals.
-  const listIndex = routes
-    .slice(0, Math.max(currentIndex, 0))
-    .findLastIndex(route => route.name === listRouteName);
+  let listIndex = -1;
+  for (let index = Math.min(Math.max(currentIndex, 0), routes.length) - 1; index >= 0; index -= 1) {
+    if (routes[index]?.name === listRouteName) {
+      listIndex = index;
+      break;
+    }
+  }
   if (listIndex !== -1) {
     const route = routes[listIndex];
     if (route !== undefined) {
@@ -194,20 +215,4 @@ export function orgGroupFormExit({
     }
   }
   return currentIndex <= 0 ? { kind: 'push-list' } : { kind: 'back' };
-}
-
-/**
- * The members a group form's search keeps, in the server's order. Folds case
- * and diacritics on both sides, so a query for "anais" keeps "Anaís" and a
- * query for the email still matches.
- */
-export function filterOrgGroupMembers<T extends Readonly<{ name: string; email: string }>>(
-  members: readonly T[],
-  query: string
-): readonly T[] {
-  const needle = foldForSearch(query.trim());
-  if (needle.length === 0) {
-    return members;
-  }
-  return members.filter(member => foldForSearch(`${member.name} ${member.email}`).includes(needle));
 }

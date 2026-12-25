@@ -4,6 +4,7 @@ import {
   type SandboxDestination,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { AWS_EC2_INSTANCE_CAPACITY, AWS_EC2_INSTANCE_TYPES } from '@kilocode/worker-utils/aws-ec2';
 import {
   formatSandboxCapacity,
   formatSandboxInstance,
@@ -34,6 +35,19 @@ describe('formatSandboxCapacity', () => {
     'reports the vCPU and memory a destination runs with: %j',
     (destination, label) => {
       expect(formatSandboxCapacity(destination)).toBe(label);
+    }
+  );
+
+  it.each(AWS_EC2_INSTANCE_TYPES)(
+    'derives the AWS instance capacity from the shared table: %s',
+    instanceType => {
+      const { vcpus, memoryGib } = AWS_EC2_INSTANCE_CAPACITY[instanceType];
+      expect(
+        formatSandboxCapacity({
+          provider: { id: 'aws-ec2', account: 'byoc' },
+          instanceType,
+        })
+      ).toBe(`${vcpus} vCPU · ${memoryGib} GiB`);
     }
   );
 });

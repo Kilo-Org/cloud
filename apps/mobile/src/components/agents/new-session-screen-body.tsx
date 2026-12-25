@@ -67,6 +67,7 @@ import { FormFieldLabel } from '@/components/ui/form-field-label';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
+import { parseParam } from '@/lib/route-params';
 import { useNewSessionDiscardGuard } from '@/components/agents/use-new-session-discard-guard';
 import { AGENT_ATTACHMENT_MAX_FILES } from '@/lib/agent-attachments/constants';
 import {
@@ -180,8 +181,7 @@ export function NewSessionScreenBody() {
     preselectRunOn?: string;
   }>();
   const { organizationId, isCloneEntry } = useNewSessionOrganization();
-  const shareIdParam = searchParams.shareId;
-  const shareId: string | undefined = Array.isArray(shareIdParam) ? shareIdParam[0] : shareIdParam;
+  const shareId = parseParam(searchParams.shareId) ?? undefined;
   const cloneFromKiloSessionId = readCloneFromKiloSessionId(searchParams);
   const cloneSourceTitle = readCloneSourceTitle(searchParams);
   // "Fork from here": the inclusive cut, and a forked user message's text for

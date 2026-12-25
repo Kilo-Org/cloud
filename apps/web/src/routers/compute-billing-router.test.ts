@@ -699,6 +699,26 @@ describe('customer compute billing PostgreSQL queries', () => {
   });
 });
 
+describe('compute charges date range bounds', () => {
+  it('accepts the shared maximum range and rejects one millisecond more', () => {
+    const startDate = '2026-01-01T00:00:00.000Z';
+    const startMs = Date.parse(startDate);
+    const maxRangeMs = 366 * 86_400_000;
+    expect(
+      computeChargesInputSchema.safeParse({
+        startDate,
+        endDate: new Date(startMs + maxRangeMs).toISOString(),
+      }).success
+    ).toBe(true);
+    expect(
+      computeChargesInputSchema.safeParse({
+        startDate,
+        endDate: new Date(startMs + maxRangeMs + 1).toISOString(),
+      }).success
+    ).toBe(false);
+  });
+});
+
 describe('compute charge pagination bounds', () => {
   it('rejects offsets beyond the report limit', () => {
     expect(computeChargesInputSchema.safeParse({ ...range, page: 20 }).success).toBe(true);

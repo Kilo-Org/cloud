@@ -3,6 +3,7 @@ import {
   isBitbucketCodeReviewSummaryBody,
   parseBitbucketCodeReviewWebhookCallbackPath,
 } from '@kilocode/worker-utils';
+import { BitbucketWorkspaceSlugSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { z } from 'zod';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
@@ -43,12 +44,7 @@ const CanonicalBitbucketUuidSchema = z
   .string()
   .uuid()
   .refine(value => normalizeBitbucketUuid(value) === value);
-const BitbucketPathSegmentSchema = z
-  .string()
-  .min(1)
-  .max(255)
-  .regex(/^[a-z0-9][a-z0-9_.-]*$/)
-  .refine(value => value !== '.' && value !== '..');
+const BitbucketPathSegmentSchema = BitbucketWorkspaceSlugSchema;
 const BitbucketRepositoryFullNameSchema = z
   .string()
   .min(3)

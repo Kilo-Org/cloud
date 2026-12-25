@@ -19,6 +19,7 @@ import {
   SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE,
   SECURITY_SYNC_PRECONDITION_CODES,
 } from '@kilocode/app-shared/security-agent';
+import type { isSecurityLedgerIntent as isSecurityLedgerIntentType } from '@kilocode/app-shared/analytics';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import type { SecurityFindingWithRemediation } from '../db/security-remediation';
 import { parseSecurityAgentConfig } from '../core/constants';
@@ -118,15 +119,21 @@ jest.mock('../services/manual-remediation-client', () => ({
   submitManualRemediationStart: mockSubmitManualRemediationStart,
   submitRemediationCancellation: mockSubmitRemediationCancellation,
 }));
-jest.mock('@kilocode/db/operation-ledger', () => ({
-  admitOperation: mockAdmitOperation,
-  getOperation: mockGetOperation,
-  isTerminalOperationStatus: (status: string) =>
-    ['completed', 'failed', 'no_op', 'interrupted', 'superseded'].includes(status),
-  markReconcilePending: mockMarkReconcilePending,
-  recordOperationAcceptance: mockRecordOperationAcceptance,
-  settleOperation: mockSettleOperation,
-}));
+jest.mock('@kilocode/db/operation-ledger', () => {
+  const { isSecurityLedgerIntent } = jest.requireActual<{
+    isSecurityLedgerIntent: typeof isSecurityLedgerIntentType;
+  }>('@kilocode/app-shared/analytics');
+  return {
+    admitOperation: mockAdmitOperation,
+    getOperation: mockGetOperation,
+    isSecurityLedgerIntent,
+    isTerminalOperationStatus: (status: string) =>
+      ['completed', 'failed', 'no_op', 'interrupted', 'superseded'].includes(status),
+    markReconcilePending: mockMarkReconcilePending,
+    recordOperationAcceptance: mockRecordOperationAcceptance,
+    settleOperation: mockSettleOperation,
+  };
+});
 jest.mock('../github/permissions', () => ({
   hasSecurityReviewPermissions: (integration: unknown) =>
     mockHasSecurityReviewPermissions(integration),

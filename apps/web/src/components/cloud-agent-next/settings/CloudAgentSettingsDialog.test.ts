@@ -99,7 +99,9 @@ jest.mock('./RepositoryOverridesSection', () => ({
   RepositoryOverridesSection: () => createElement('div', null, 'Repository overrides'),
 }));
 
-jest.mock('./EnvironmentsSection', () => ({ EnvironmentsSection: () => null }));
+jest.mock('./EnvironmentsSection', () => ({
+  EnvironmentsSection: () => createElement('div', { 'data-section': 'environments' }),
+}));
 jest.mock('./WebSearchSection', () => ({
   WebSearchSection: () => createElement('div', null, 'Web search'),
 }));
@@ -655,6 +657,97 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
     act(() => toggle.click());
 
     expect(personalSwitch().getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('updates the active section and mounts unvisited sections from external URL changes', () => {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+    const onSectionChange = jest.fn();
+    const render = (initialSection: 'general' | 'environments' | 'preferences') =>
+      act(() => {
+        root.render(
+          createElement(CloudAgentSettingsDialog, {
+            organizationId: undefined,
+            open: true,
+            onOpenChange: () => undefined,
+            initialSection,
+            onSectionChange,
+          })
+        );
+      });
+
+    render('general');
+    expect(domDocument.querySelector('[data-section="environments"]')).toBeNull();
+
+    render('environments');
+    expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
+      'Environments'
+    );
+    expect(domDocument.querySelector('[data-section="environments"]')).not.toBeNull();
+
+    render('preferences');
+    expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
+      'Preferences'
+    );
+
+    render('environments');
+    expect(domDocument.querySelector('[data-section="environments"]')).not.toBeNull();
+    expect(onSectionChange).not.toHaveBeenCalled();
+  });
+
+  it('preserves visited profile drafts when external URL changes switch sections', () => {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+    const render = (initialSection: 'profiles' | 'personal-profiles') =>
+      act(() => {
+        root.render(
+          createElement(CloudAgentSettingsDialog, {
+            organizationId: 'org-1',
+            open: true,
+            onOpenChange: () => undefined,
+            initialSection,
+          })
+        );
+      });
+
+    render('profiles');
+    const organizationPanel = activePanel();
+    act(() => panelButton('New profile').click());
+    fillProfileName('Shared draft');
+
+    render('personal-profiles');
+    expect(organizationPanel.hidden).toBe(true);
+    const personalPanel = activePanel();
+    act(() => panelButton('New profile').click());
+    fillProfileName('Personal draft');
+
+    render('profiles');
+    expect(personalPanel.hidden).toBe(true);
+    expect(profileName(activePanel()).value).toBe('Shared draft');
+
+    render('personal-profiles');
+    expect(profileName(activePanel()).value).toBe('Personal draft');
+  });
+
+  it('resolves personal-profiles to profiles outside organization scope', () => {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+    act(() => {
+      root.render(
+        createElement(CloudAgentSettingsDialog, {
+          organizationId: undefined,
+          open: true,
+          onOpenChange: () => undefined,
+          initialSection: 'personal-profiles',
+        })
+      );
+    });
+
+    expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
+      'Profiles'
+    );
+    expect(
+      Array.from(domDocument.querySelectorAll('[role="tab"]')).some(
+        tab => tab.textContent?.trim() === 'Personal profiles'
+      )
+    ).toBe(false);
   });
 
   it('reports section changes so callers can sync the URL', () => {

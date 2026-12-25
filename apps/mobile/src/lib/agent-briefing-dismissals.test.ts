@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRIEFING_DISMISSALS_KEY, readBriefingDismissals } from './agent-briefing-dismissals';
+import {
+  BRIEFING_DISMISSALS_KEY,
+  briefingDismissalReverts,
+  readBriefingDismissals,
+  revertBriefingDismissalUpdate,
+} from './agent-briefing-dismissals';
 import { readCacheScope } from '@/lib/persist/cache-scope';
 
 const auth = vi.hoisted(() => ({ epoch: 1, signingOut: false }));
@@ -19,6 +24,42 @@ const dismissal = {
   expiresAt: '2099-10-15T12:00:00.000Z',
   synced: false,
 };
+
+describe('briefing dismissal rollback conflicts', () => {
+  const base = {
+    reportId: 'report-1',
+    organizationId: 'org-1',
+    expiresAt: '2099-10-15T12:00:00.000Z',
+    synced: false,
+  };
+
+  it('keeps a later modification of the same report when an older write fails', () => {
+    const optimistic = [{ ...base, synced: true }];
+    const reverts = briefingDismissalReverts([base], optimistic);
+    expect(reverts).toEqual([{ reportId: 'report-1', previous: base, optimistic: optimistic[0] }]);
+
+    const later = [{ ...base, expiresAt: '2099-10-16T12:00:00.000Z' }];
+    expect(revertBriefingDismissalUpdate(later, reverts)).toEqual(later);
+  });
+
+  it('keeps a later removal or modification of a report an older write added', () => {
+    const reverts = briefingDismissalReverts([], [base]);
+
+    expect(revertBriefingDismissalUpdate([], reverts)).toEqual([]);
+
+    const later = [{ ...base, expiresAt: '2099-10-16T12:00:00.000Z' }];
+    expect(revertBriefingDismissalUpdate(later, reverts)).toEqual(later);
+  });
+
+  it('restores a removed report only while it is still missing', () => {
+    const reverts = briefingDismissalReverts([base], []);
+
+    expect(revertBriefingDismissalUpdate([], reverts)).toEqual([base]);
+
+    const later = [{ ...base, expiresAt: '2099-10-16T12:00:00.000Z' }];
+    expect(revertBriefingDismissalUpdate(later, reverts)).toEqual(later);
+  });
+});
 
 describe('briefing dismissal read boundary', () => {
   beforeEach(() => {

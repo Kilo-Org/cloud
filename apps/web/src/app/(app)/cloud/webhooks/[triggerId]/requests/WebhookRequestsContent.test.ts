@@ -69,7 +69,7 @@ type RefetchIntervalQuery = {
 
 type ListQueryOptions = {
   queryKey: string[];
-  refetchOnMount?: unknown;
+  refetchOnMount?: boolean | 'always' | ((query: RefetchIntervalQuery) => boolean | 'always');
   refetchInterval?: number | false | ((query: RefetchIntervalQuery) => number | false);
 };
 
@@ -108,18 +108,25 @@ it('polls both request queries while any request is still active', () => {
 
   for (const options of getListQueryOptions()) {
     expect(typeof options.refetchInterval).toBe('function');
-    expect(options.refetchOnMount).toBe('always');
+    expect(typeof options.refetchOnMount).toBe('function');
     const refetchInterval = options.refetchInterval as (
       query: RefetchIntervalQuery
     ) => number | false;
-    const interval = (statuses: Array<'captured' | 'inprogress' | 'success' | 'failed'>) =>
-      refetchInterval({
-        state: { data: statuses.map(processStatus => ({ processStatus })), error: null },
-      });
+    const refetchOnMount = options.refetchOnMount as (
+      query: RefetchIntervalQuery
+    ) => boolean | 'always';
+    const queryWith = (
+      statuses: Array<'captured' | 'inprogress' | 'success' | 'failed'>
+    ): RefetchIntervalQuery => ({
+      state: { data: statuses.map(processStatus => ({ processStatus })), error: null },
+    });
 
-    expect(interval(['captured'])).toBe(10_000);
-    expect(interval(['inprogress'])).toBe(10_000);
-    expect(interval(['success', 'inprogress'])).toBe(10_000);
+    expect(refetchInterval(queryWith(['captured']))).toBe(10_000);
+    expect(refetchInterval(queryWith(['inprogress']))).toBe(10_000);
+    expect(refetchInterval(queryWith(['success', 'inprogress']))).toBe(10_000);
+    expect(refetchOnMount(queryWith(['captured']))).toBe('always');
+    expect(refetchOnMount(queryWith(['inprogress']))).toBe('always');
+    expect(refetchOnMount(queryWith(['success', 'inprogress']))).toBe('always');
   }
 });
 
@@ -327,9 +334,13 @@ it('stops polling both request queries when no request is active or the query fa
   render({ organizationId: 'org', adminPathBase: '/admin/webhooks' });
 
   for (const options of getListQueryOptions()) {
+    expect(typeof options.refetchOnMount).toBe('function');
     const refetchInterval = options.refetchInterval as (
       query: RefetchIntervalQuery
     ) => number | false;
+    const refetchOnMount = options.refetchOnMount as (
+      query: RefetchIntervalQuery
+    ) => boolean | 'always';
     const queryWith = (
       statuses?: Array<'captured' | 'inprogress' | 'success' | 'failed'>,
       error: unknown = null
@@ -346,5 +357,12 @@ it('stops polling both request queries when no request is active or the query fa
     expect(refetchInterval(queryWith([]))).toBe(false);
     expect(refetchInterval(queryWith(undefined))).toBe(false);
     expect(refetchInterval(queryWith(['inprogress'], new Error('boom')))).toBe(false);
+
+    expect(refetchOnMount(queryWith(['success']))).toBe(true);
+    expect(refetchOnMount(queryWith(['failed']))).toBe(true);
+    expect(refetchOnMount(queryWith(['success', 'failed']))).toBe(true);
+    expect(refetchOnMount(queryWith([]))).toBe(true);
+    expect(refetchOnMount(queryWith(undefined))).toBe(true);
+    expect(refetchOnMount(queryWith(['inprogress'], new Error('boom')))).toBe(true);
   }
 });

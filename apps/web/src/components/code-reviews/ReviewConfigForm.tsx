@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { useTRPC } from '@/lib/trpc/utils';
+import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -165,36 +166,12 @@ export const REVIEW_STYLES = REVIEW_STYLE_VALUES.map(value => ({
   ...REVIEW_STYLE_COPY[value],
 }));
 
-const NON_RETRYABLE_ERROR_CODES = new Set([
-  'BAD_REQUEST',
-  'FORBIDDEN',
-  'METHOD_NOT_SUPPORTED',
-  'NOT_FOUND',
-  'PAYLOAD_TOO_LARGE',
-  'UNAUTHORIZED',
-]);
-
-function queryErrorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  const candidate = error as {
-    data?: { code?: unknown };
-    shape?: { data?: { code?: unknown } };
-  };
-  const code = candidate.data?.code ?? candidate.shape?.data?.code;
-  return typeof code === 'string' ? code : undefined;
-}
-
-function isRetryableQueryError(error: unknown): boolean {
-  const code = queryErrorCode(error);
-  return code === undefined || !NON_RETRYABLE_ERROR_CODES.has(code);
-}
-
 function queryErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
 function nonRetryableQueryErrorMessage(error: unknown, accessMessage: string): string {
-  if (queryErrorCode(error) === 'PAYLOAD_TOO_LARGE') {
+  if (getQueryErrorCode(error) === 'PAYLOAD_TOO_LARGE') {
     return queryErrorMessage(
       error,
       'This integration has more repositories than can be listed here. Limit its repository access and reload the page.'

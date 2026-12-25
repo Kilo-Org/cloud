@@ -209,6 +209,42 @@ it('rejects a header-selected SSO organization for a personal control token', as
   expect(mockBalance).not.toHaveBeenCalled();
 });
 
+it('admits a header-selected SSO organization when an unbound control token carries matching verified WorkOS provenance', async () => {
+  mockSsoPolicy.mockResolvedValue({
+    status: 'required',
+    organizationId,
+    source: 'self',
+    sourceOrganizationId: organizationId,
+    domains: ['example.com'],
+    workosOrganizationId: 'org_workos_match',
+  });
+  requestWith(controlToken({ organizationId: undefined, ssoOrganizationId: 'org_workos_match' }), {
+    'X-KiloCode-OrganizationId': organizationId,
+  });
+  const response = await GET();
+  expect(response.status).toBe(200);
+  expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
+  expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
+});
+
+it('rejects a header-selected SSO organization when an unbound control token carries foreign WorkOS provenance', async () => {
+  mockSsoPolicy.mockResolvedValue({
+    status: 'required',
+    organizationId,
+    source: 'self',
+    sourceOrganizationId: organizationId,
+    domains: ['example.com'],
+    workosOrganizationId: 'org_workos_match',
+  });
+  requestWith(controlToken({ organizationId: undefined, ssoOrganizationId: 'org_workos_other' }), {
+    'X-KiloCode-OrganizationId': organizationId,
+  });
+  const response = await GET();
+  expect(response.status).toBe(403);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(mockBalance).not.toHaveBeenCalled();
+});
+
 it('rejects a header-selected organization with uppercase UUID when SSO policy is misconfigured', async () => {
   const mixedCaseOrganizationId = '11111111-1111-4111-8111-11111111111a';
   mockSsoPolicy.mockResolvedValue({

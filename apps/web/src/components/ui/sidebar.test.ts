@@ -1,6 +1,7 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import React, { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { parseSidebarStateCookie } from '@/components/ui/sidebar-cookie';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -24,6 +25,17 @@ jest.mock('next/link', () => {
       [key: string]: unknown;
     }) => ReactActual.createElement('a', { href, ...props }, children),
   };
+});
+
+describe('parseSidebarStateCookie', () => {
+  it.each([
+    { value: 'false', expected: false },
+    { value: 'true', expected: true },
+    { value: undefined, expected: true },
+    { value: 'invalid', expected: true },
+  ])('parses $value as $expected', ({ value, expected }) => {
+    expect(parseSidebarStateCookie(value)).toBe(expected);
+  });
 });
 
 describe('Sidebar section labels', () => {

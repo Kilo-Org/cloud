@@ -12,9 +12,15 @@ import {
   readableBriefingOrganizationIds,
 } from '@/lib/agent-briefing-state';
 import {
+  applyBriefingDismissalUpdate,
   BRIEFING_DISMISSALS_KEY,
   type BriefingDismissal,
+  briefingDismissalReverts,
+  type BriefingDismissalSaveContext,
+  type BriefingDismissalUpdate,
+  lockDismissalWrites,
   readBriefingDismissals,
+  revertBriefingDismissalUpdate,
 } from '@/lib/agent-briefing-dismissals';
 import { useAuth } from '@/lib/auth/auth-context';
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
@@ -26,6 +32,7 @@ import { useRouteFocused } from '@/lib/navigation/route-focus';
 import { readCacheScope } from '@/lib/persist/cache-scope';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { useTRPC } from '@/lib/trpc';
+import { parseTimestamp } from '@/lib/utils';
 
 export type BriefingReport = inferRouterOutputs<MobileRouter>['agentBriefing']['get'];
 export type BriefingPreferences = inferRouterOutputs<MobileRouter>['agentBriefing']['preferences'];
@@ -98,43 +105,92 @@ export function useBriefingDismissals() {
   });
   const save = useMutation({
     networkMode: 'always',
-    mutationFn: async (items: BriefingDismissal[]) => {
+    // The mutation scope delays mutationFn, while the account lock also delays
+    // onMutate so concurrent optimistic dismissals cannot overlap a write.
+    scope: { id: `agent-briefing-dismissals:${userId ?? 'anonymous'}` },
+    mutationFn: async (_update: BriefingDismissalUpdate) => {
       if (!userId || !isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
         return;
       }
-      await encryptedKv.setItem(
-        readCacheScope(userId),
-        BRIEFING_DISMISSALS_KEY,
-        JSON.stringify(items)
-      );
+      const scope = readCacheScope(userId);
+      const items = client.getQueryData<BriefingDismissal[]>(queryKey);
+      // An unhydrated journal cannot be merged safely: persisting a partial
+      // cache would replace queued dismissals already stored on disk.
+      if (items === undefined) {
+        return;
+      }
+      await encryptedKv.setItem(scope, BRIEFING_DISMISSALS_KEY, JSON.stringify(items));
       if (!isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
-        await encryptedKv.removeItem(readCacheScope(userId), BRIEFING_DISMISSALS_KEY);
+        await encryptedKv.removeItem(scope, BRIEFING_DISMISSALS_KEY);
       }
     },
-    onMutate: async items => {
-      await client.cancelQueries({ queryKey });
-      const previous = client.getQueryData<BriefingDismissal[]>(queryKey);
-      client.setQueryData(queryKey, items);
-      return { previous };
+    onMutate: async (update: BriefingDismissalUpdate): Promise<BriefingDismissalSaveContext> => {
+      if (!userId || !isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
+        return { skipped: true };
+      }
+      const release = await lockDismissalWrites(client, userId);
+      try {
+        if (!isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
+          release();
+          return { skipped: true };
+        }
+        const previous = client.getQueryData<BriefingDismissal[]>(queryKey);
+        if (previous === undefined) {
+          // Cancelling the in-flight read or writing an optimistic entry here
+          // would drop the unread persisted journal.
+          release();
+          return { skipped: true };
+        }
+        await client.cancelQueries({ queryKey });
+        if (!isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
+          release();
+          return { skipped: true };
+        }
+        const base = client.getQueryData<BriefingDismissal[]>(queryKey) ?? previous;
+        const optimistic = applyBriefingDismissalUpdate(update, base);
+        client.setQueryData(queryKey, optimistic);
+        return { skipped: false, reverts: briefingDismissalReverts(base, optimistic), release };
+      } catch (error) {
+        release();
+        throw error;
+      }
     },
-    onError: (_error, _items, context) => {
-      client.setQueryData(queryKey, context?.previous);
-      toast.error(i18n.t('common.couldNotSaveSetting'));
+    onError: (_error, _update, context) => {
+      if (!context || context.skipped) {
+        return;
+      }
+      try {
+        if (!isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
+          return;
+        }
+        const current = client.getQueryData<BriefingDismissal[]>(queryKey) ?? [];
+        client.setQueryData(queryKey, revertBriefingDismissalUpdate(current, context.reverts));
+        toast.error(i18n.t('common.couldNotSaveSetting'));
+      } finally {
+        context.release();
+      }
+    },
+    onSettled: (...args) => {
+      const context = args[3];
+      if (context && !context.skipped) {
+        context.release();
+      }
     },
   });
   return {
     ...query,
     save,
     dismiss: (report: BriefingReport) => {
-      save.mutate([
-        ...(client.getQueryData<BriefingDismissal[]>(queryKey) ?? []).filter(
-          item => item.reportId !== report.id
-        ),
+      if (client.getQueryData<BriefingDismissal[]>(queryKey) === undefined) {
+        return;
+      }
+      save.mutate((current: BriefingDismissal[]) => [
+        ...current.filter(item => item.reportId !== report.id),
         {
           reportId: report.id,
           organizationId: report.context.organizationId,
           expiresAt: new Date(
-            Date.parse(report.morningEndAt) + 30 * 24 * 60 * 60 * 1000
+            parseTimestamp(report.morningEndAt).getTime() + 30 * 24 * 60 * 60 * 1000
           ).toISOString(),
           synced: false,
         },

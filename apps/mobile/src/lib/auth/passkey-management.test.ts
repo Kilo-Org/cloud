@@ -4,16 +4,21 @@ import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
 import { postAuth, type PostAuthFailure } from '@/lib/auth/auth-fetch';
 import {
   authorizePasskeyManagementWithCode,
+  authorizePasskeyManagementWithTicket,
   collectPasskeyManagementSso,
   requestManagementCode,
   startPasskeyManagementSso,
 } from '@/lib/auth/passkey-management';
 import { resolveAdmission } from '@/lib/auth/resolve-admission';
 
+const { tokenMock } = vi.hoisted(() => ({
+  tokenMock: vi.fn(() => Promise.resolve('token')),
+}));
+
 vi.mock('@/lib/auth/auth-fetch', () => ({ postAuth: vi.fn() }));
 vi.mock('@/lib/auth/auth-header', () => ({ buildAuthHeaders: () => ({}) }));
 // The management routes mint their authorization from the grant, which a Node test has none of.
-vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: () => Promise.resolve('token') }));
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: tokenMock }));
 vi.mock('@/lib/auth/resolve-admission', () => ({ resolveAdmission: vi.fn() }));
 
 const postAuthMock = vi.mocked(postAuth);
@@ -38,6 +43,7 @@ function refusal(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  tokenMock.mockImplementation(() => Promise.resolve('token'));
   resolveAdmissionMock.mockResolvedValue({ admission: ADMISSION });
 });
 
@@ -316,4 +322,140 @@ describe('SSO approval wire', () => {
       failure: 'expired',
     });
   });
+});
+
+describe('admission and token overlap', () => {
+  const CODE_AUTH = {
+    operation: 'rename' as const,
+    email: 'person@example.com',
+    code: '123456',
+    challengeId: 'challenge-1',
+  };
+  const admittedActions = [
+    { action: 'requestManagementCode', run: () => requestManagementCode('person@example.com') },
+    {
+      action: 'authorizePasskeyManagementWithCode',
+      run: () => authorizePasskeyManagementWithCode(CODE_AUTH),
+    },
+    {
+      action: 'authorizePasskeyManagementWithTicket',
+      run: () => authorizePasskeyManagementWithTicket({ operation: 'rename', ticket: 'ticket-1' }),
+    },
+    {
+      action: 'startPasskeyManagementSso',
+      run: () => startPasskeyManagementSso({ operation: 'enroll' }),
+    },
+  ];
+
+  it.each(admittedActions)(
+    'acquires the token while admission is pending and waits for both before posting: $action',
+    async ({ run }) => {
+      postAuthMock.mockResolvedValue(
+        ok({
+          success: true,
+          challengeId: 'challenge-1',
+          authorization: 'grant-1',
+          expiresIn: 300,
+          requestId: 'request-1',
+          approvalUrl: 'https://app.kilo.ai/passkey-approval?request=request-1',
+        })
+      );
+
+      const admission = Promise.withResolvers<Awaited<ReturnType<typeof resolveAdmission>>>();
+      const token = Promise.withResolvers<string>();
+      resolveAdmissionMock.mockReturnValueOnce(admission.promise);
+      tokenMock.mockReturnValueOnce(token.promise);
+      const pending = run();
+
+      expect(tokenMock).toHaveBeenCalledTimes(1);
+      expect(postAuthMock).not.toHaveBeenCalled();
+      admission.resolve({ admission: ADMISSION });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(postAuthMock).not.toHaveBeenCalled();
+      token.resolve('token');
+      await expect(pending).resolves.toBeDefined();
+      expect(postAuthMock).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([
+    {
+      action: 'authorizePasskeyManagementWithCode',
+      run: () => authorizePasskeyManagementWithCode(CODE_AUTH),
+      expected: { status: 'error', failure: 'retryable', reported: true },
+    },
+    {
+      action: 'requestManagementCode',
+      run: () => requestManagementCode('person@example.com'),
+      expected: { status: 'error', failure: 'retryable', reported: true },
+    },
+    {
+      action: 'startPasskeyManagementSso',
+      run: () => startPasskeyManagementSso({ operation: 'enroll' }),
+      expected: { status: 'error', failure: 'reported' },
+    },
+  ])(
+    'returns admission failures immediately and handles a late token rejection: $action',
+    async ({ run, expected }) => {
+      const token = Promise.withResolvers<string>();
+      tokenMock.mockReturnValueOnce(token.promise);
+      resolveAdmissionMock.mockRejectedValueOnce(new Error('challenge failed'));
+
+      await expect(run()).resolves.toEqual(expected);
+      expect(postAuthMock).not.toHaveBeenCalled();
+      expect(tokenMock).toHaveBeenCalledTimes(1);
+      token.reject(new Error('token failed'));
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    }
+  );
+
+  it('returns admission-required immediately when the device cannot attest', async () => {
+    const token = Promise.withResolvers<string>();
+    tokenMock.mockReturnValueOnce(token.promise);
+    resolveAdmissionMock.mockResolvedValueOnce({ admission: undefined });
+
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'admission-required',
+    });
+    expect(postAuthMock).not.toHaveBeenCalled();
+    expect(tokenMock).toHaveBeenCalledTimes(1);
+    token.reject(new Error('token failed'));
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+  });
+
+  it.each(admittedActions)(
+    'rethrows the original token error when token acquisition fails before admission settles: $action',
+    async ({ run }) => {
+      const tokenError = new Error('token unavailable');
+      const admission = Promise.withResolvers<Awaited<ReturnType<typeof resolveAdmission>>>();
+      resolveAdmissionMock.mockReturnValueOnce(admission.promise);
+      tokenMock.mockRejectedValueOnce(tokenError);
+      const pending = run();
+      admission.resolve({ admission: ADMISSION });
+      await expect(pending).rejects.toBe(tokenError);
+      expect(postAuthMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(admittedActions)(
+    'rethrows the original token error when token acquisition fails after admission settles: $action',
+    async ({ run }) => {
+      const tokenError = new Error('token unavailable');
+      const admission = Promise.withResolvers<Awaited<ReturnType<typeof resolveAdmission>>>();
+      const token = Promise.withResolvers<string>();
+      resolveAdmissionMock.mockReturnValueOnce(admission.promise);
+      tokenMock.mockReturnValueOnce(token.promise);
+      const pending = run();
+      admission.resolve({ admission: ADMISSION });
+      token.reject(tokenError);
+      await expect(pending).rejects.toBe(tokenError);
+      expect(postAuthMock).not.toHaveBeenCalled();
+    }
+  );
 });

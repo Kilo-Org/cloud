@@ -22,6 +22,7 @@ import {
   type GlanceableSink,
   type GlanceableSinkContext,
 } from '@/lib/glanceable/sink-registry';
+import { parseTimestamp } from '@/lib/utils';
 import { ensureAndroidNotificationChannels } from './ensure-notification-channels';
 import {
   end as endLiveUpdate,
@@ -123,7 +124,7 @@ function hasCurrentWork(snapshot: GlanceableAgentsSnapshot): boolean {
   return (
     (snapshot.status === 'happy' || snapshot.status === 'stale') &&
     isStartableGlanceableWork(snapshot) &&
-    Date.parse(snapshot.expiresAt) > Date.now()
+    parseTimestamp(snapshot.expiresAt).getTime() > Date.now()
   );
 }
 

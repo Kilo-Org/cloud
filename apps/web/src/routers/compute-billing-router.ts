@@ -7,6 +7,7 @@ import {
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { COMPUTE_CHARGES_MAX_RANGE_MS } from '@kilocode/app-shared/cloud-agent';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
@@ -41,7 +42,7 @@ export const computeChargesInputSchema = z
   })
   .refine(input => {
     const duration = Date.parse(input.endDate) - Date.parse(input.startDate);
-    return duration > 0 && duration <= 366 * 86_400_000;
+    return duration > 0 && duration <= COMPUTE_CHARGES_MAX_RANGE_MS;
   }, 'Choose a date range of at most one year.');
 
 export const computeBillingRouter = createTRPCRouter({

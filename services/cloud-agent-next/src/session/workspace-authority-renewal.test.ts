@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime-authorization';
+import type * as SecretsModule from '../secrets.js';
+import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 
 const { describeWorkspace, reauthorize, createAuthorization, readSecret, sealAuthorization } =
@@ -20,7 +23,8 @@ vi.mock('@kilocode/worker-utils/runtime-authorization', async importActual => ({
   sealRuntimeAuthorization: sealAuthorization,
 }));
 
-vi.mock('../secrets.js', () => ({
+vi.mock('../secrets.js', async importActual => ({
+  ...(await importActual<typeof SecretsModule>()),
   readCloudAgentNextSecret: readSecret,
 }));
 
@@ -86,6 +90,23 @@ async function expectFulfilled(tracked: ReturnType<typeof track>): Promise<void>
   expect(tracked.outcome()).toBe('fulfilled');
   expect(tracked.resolvedValue()).toBeUndefined();
   await expect(tracked.promise).resolves.toBeUndefined();
+}
+
+type LogLine = { level: string; fields: Record<string, unknown>; message: string };
+
+function captureLogs() {
+  const lines: LogLine[] = [];
+  const spy = vi.spyOn(logger, 'withFields').mockImplementation(((
+    fields: Record<string, unknown>
+  ) => ({
+    info: (message: string) => lines.push({ level: 'info', fields, message }),
+    warn: (message: string) => lines.push({ level: 'warn', fields, message }),
+    error: (message: string) => lines.push({ level: 'error', fields, message }),
+  })) as unknown as typeof logger.withFields);
+  return {
+    lines,
+    restore: () => spy.mockRestore(),
+  };
 }
 
 beforeEach(() => {
@@ -199,6 +220,158 @@ describe('workspace authority renewal on a user send', () => {
       })
     ).resolves.toBeUndefined();
     expect(reauthorize).not.toHaveBeenCalled();
+  });
+
+  it('logs typed signing-secret read refusals without failing the send', async () => {
+    const logs = captureLogs();
+    try {
+      readSecret.mockRejectedValueOnce(
+        new SecretUnavailableError('unavailable', { secretName: 'NEXTAUTH_SECRET' })
+      );
+      await expect(
+        renewWorkspaceAuthorityForUserSend({
+          env,
+          userId,
+          authToken: userAdmission,
+          workspaceSessionId,
+        })
+      ).resolves.toBeUndefined();
+      expect(createAuthorization).not.toHaveBeenCalled();
+      expect(reauthorize).not.toHaveBeenCalled();
+      expect(logs.lines).toContainEqual({
+        level: 'warn',
+        message: 'Workspace Cloud Agent authority renewal signing secret unavailable',
+        fields: {
+          workspaceSessionId,
+          secretReason: 'unavailable',
+          retryable: true,
+          error: 'SecretUnavailableError',
+        },
+      });
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('logs unclassified signing-secret read failures with bounded fields only', async () => {
+    const logs = captureLogs();
+    try {
+      readSecret.mockRejectedValueOnce(new Error('raw secret failure detail'));
+      await expect(
+        renewWorkspaceAuthorityForUserSend({
+          env,
+          userId,
+          authToken: userAdmission,
+          workspaceSessionId,
+        })
+      ).resolves.toBeUndefined();
+      expect(createAuthorization).not.toHaveBeenCalled();
+      expect(reauthorize).not.toHaveBeenCalled();
+      expect(logs.lines).toContainEqual({
+        level: 'warn',
+        message: 'Workspace Cloud Agent authority renewal signing secret unavailable',
+        fields: {
+          workspaceSessionId,
+          secretReason: 'unclassified',
+          retryable: false,
+          error: 'Error',
+        },
+      });
+      expect(JSON.stringify(logs.lines)).not.toContain('raw secret failure detail');
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('logs an empty signing secret without failing the send', async () => {
+    const logs = captureLogs();
+    try {
+      readSecret.mockResolvedValueOnce('');
+      await expect(
+        renewWorkspaceAuthorityForUserSend({
+          env,
+          userId,
+          authToken: userAdmission,
+          workspaceSessionId,
+        })
+      ).resolves.toBeUndefined();
+      expect(createAuthorization).not.toHaveBeenCalled();
+      expect(reauthorize).not.toHaveBeenCalled();
+      expect(logs.lines).toContainEqual({
+        level: 'warn',
+        message: 'Workspace Cloud Agent authority renewal signing secret unavailable',
+        fields: {
+          workspaceSessionId,
+          secretReason: 'empty',
+          retryable: false,
+          error: 'EmptySecret',
+        },
+      });
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('does not log a signing-secret warning after invalidation cancels the renewal', async () => {
+    vi.useFakeTimers();
+    const logs = captureLogs();
+    try {
+      const readGate = deferred<string>();
+      readSecret.mockReturnValueOnce(readGate.promise);
+      const renewal = track(
+        renewWorkspaceAuthorityForUserSend({
+          env,
+          userId,
+          authToken: userAdmission,
+          decodedClaims: jwt.decode(userAdmission),
+          workspaceSessionId,
+        })
+      );
+      await flushMicrotasks();
+      expect(readSecret).toHaveBeenCalledTimes(1);
+
+      invalidateWorkspaceAuthorityStatus(userId, workspaceSessionId);
+      await flushMicrotasks();
+      await expectFulfilled(renewal);
+
+      readGate.reject(new SecretUnavailableError('denied', { secretName: 'NEXTAUTH_SECRET' }));
+      await flushMicrotasks();
+      expect(logs.lines.filter(line => 'secretReason' in line.fields)).toEqual([]);
+    } finally {
+      logs.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not log a signing-secret warning after the renewal times out', async () => {
+    vi.useFakeTimers();
+    const logs = captureLogs();
+    try {
+      const readGate = deferred<string>();
+      readSecret.mockReturnValueOnce(readGate.promise);
+      const renewal = track(
+        renewWorkspaceAuthorityForUserSend({
+          env,
+          userId,
+          authToken: userAdmission,
+          decodedClaims: jwt.decode(userAdmission),
+          workspaceSessionId,
+        })
+      );
+      await flushMicrotasks();
+      expect(readSecret).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await flushMicrotasks();
+      await expectFulfilled(renewal);
+
+      readGate.reject(new Error('late signing-secret failure'));
+      await flushMicrotasks();
+      expect(logs.lines.filter(line => 'secretReason' in line.fields)).toEqual([]);
+    } finally {
+      logs.restore();
+      vi.useRealTimers();
+    }
   });
 
   it('does nothing for a chat that cannot launch children', async () => {

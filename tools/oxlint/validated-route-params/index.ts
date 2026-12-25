@@ -110,12 +110,16 @@ function callTypeArguments(call: ESTree.CallExpression): readonly ESTree.TSType[
   return typeArguments?.params ?? [];
 }
 
-function requiredStringTypeKeys(call: ESTree.CallExpression): Set<string> {
+function isIdentifierParamName(name: string): boolean {
+  return name === 'id' || name.endsWith('Id') || name.endsWith('-id');
+}
+
+function typeParamKeys(call: ESTree.CallExpression): Set<string> {
   const keys = new Set<string>();
   const [typeArgument] = callTypeArguments(call);
   if (typeArgument?.type !== 'TSTypeLiteral') return keys;
   for (const member of typeArgument.members) {
-    if (member.type !== 'TSPropertySignature' || member.optional === true) continue;
+    if (member.type !== 'TSPropertySignature') continue;
     const computed = (member as { readonly computed?: boolean }).computed === true;
     const key = member.key;
     let name: string | null = null;
@@ -125,6 +129,11 @@ function requiredStringTypeKeys(call: ESTree.CallExpression): Set<string> {
       name = key.value;
     }
     if (name === null) continue;
+    if (isIdentifierParamName(name)) {
+      keys.add(name);
+      continue;
+    }
+    if (member.optional === true) continue;
     const annotation = member.typeAnnotation?.typeAnnotation;
     if (annotation?.type === 'TSStringKeyword') {
       keys.add(name);
@@ -299,7 +308,7 @@ export const requireParsedParamRule = defineRule({
 
     const dynamicKeysForCall = (call: ESTree.CallExpression): Set<string> => {
       const keys = new Set(dynamicParams);
-      for (const key of requiredStringTypeKeys(call)) {
+      for (const key of typeParamKeys(call)) {
         if (!pathParams.catchAll.has(key)) keys.add(key);
       }
       return keys;

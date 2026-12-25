@@ -7,6 +7,7 @@ import {
   UtsBrowserStatusContext,
   type UtsBrowserStatus,
 } from '@/components/auth/uts-browser-status-context';
+import type { ClientUser } from '@/lib/user/client-user';
 import { useUser } from './useUser';
 
 type LinkedomModule = {
@@ -39,7 +40,7 @@ const viewerUser = {
   google_user_name: 'Viewer',
   google_user_email: 'viewer@example.com',
   is_admin: true,
-};
+} as unknown as ClientUser;
 
 function activeStatus(overrides: Partial<UtsBrowserStatus> = {}): UtsBrowserStatus {
   return {
@@ -370,6 +371,7 @@ describe('useUser', () => {
         viewerAttempt: null,
         checkSettled: true,
         seedRetired: true,
+        viewerUser,
       })
     );
     expect(probe()).toMatchObject({
@@ -384,6 +386,7 @@ describe('useUser', () => {
         viewerAttempt: 'attempt-2',
         checkSettled: true,
         seedRetired: true,
+        viewerUser,
       })
     );
     expect(probe()).toMatchObject({
@@ -425,6 +428,7 @@ describe('useUser', () => {
         checkSettled: true,
         seedRetired: true,
         viewerRetained: false,
+        viewerUser,
       })
     );
     expect(probe()).toMatchObject({
@@ -441,9 +445,14 @@ describe('useUser', () => {
         checkSettled: true,
         seedRetired: true,
         viewerRetained: true,
+        viewerUser,
       })
     );
-    expect(probe()).toMatchObject({ state: 'undefined', loading: 'true', text: 'none' });
+    expect(probe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'viewer@example.com',
+    });
   });
 
   test('withholds the SSR seed once a stale check answers without signaling signed_in', async () => {
@@ -494,6 +503,7 @@ describe('useUser', () => {
         viewerAttempt: 'attempt-2',
         checkSettled: true,
         seedRetired: true,
+        viewerUser,
       })
     );
     expect(probe()).toMatchObject({ state: 'user', text: 'viewer@example.com' });

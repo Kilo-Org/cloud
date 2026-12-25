@@ -259,6 +259,12 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     reason: 'metered_proxy',
     rationale: 'Metered, billable first-party user/org HTTP proxy to upstream Exa search API.',
   },
+  '/api/foreign-rsc': {
+    status: 'excluded',
+    reason: 'internal_or_infra',
+    rationale:
+      'Next.js beforeFiles rewrite target returning 204 for cross-origin foreign RSC requests.',
+  },
   '/api/kfactory-auth/access': {
     status: 'excluded',
     reason: 'internal_or_infra',

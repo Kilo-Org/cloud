@@ -16,13 +16,13 @@ import { isSensitiveOutputColumn } from '../sensitive-aliases';
 import { sha256Hex } from '../token-ledger';
 import {
   UPSTREAM_UNAVAILABLE,
-  assignRedactedProperty,
-  isSensitiveFieldKey,
+  createMemoizedRedactor,
   mapUpstreamStatus,
   readBoundedResponse,
   readRequiredProxySecret,
   redactLiteralPreview,
   redactSensitive,
+  redactSensitiveDeep,
   utf8ByteLength,
 } from '../upstream';
 import { applyAeLimit, guardAeSql, isAllowedAeDataset } from './sql-guard';
@@ -79,12 +79,6 @@ export class BoundedUtf8Writer {
   }
 }
 
-// The allowlisted datasets are for operational counters and non-secret dimensions (such as
-// model, status, and timing). Output scrubbing is defense in depth, not a guarantee about
-// sensitive data in free-form dimensions or a substitute for keeping secrets out of telemetry.
-const MAX_REDACTION_DEPTH = 32;
-const REDACTED_SECRET = '[secret]';
-
 const UpstreamResultSchema = z.object({
   meta: z.array(InternalReadProxyAeColumnSchema).max(INTERNAL_READ_PROXY_AE_MAX_COLUMNS),
   data: z.array(
@@ -103,49 +97,6 @@ const GuardedRequestSchema = InternalReadProxyAeSqlRequestSchema.transform((body
   return { ...body, query };
 });
 type GuardedRequest = z.infer<typeof GuardedRequestSchema>;
-
-const REDACT_MEMO_MAX_ENTRIES = 2048;
-const REDACT_MEMO_MAX_CHARS = 256;
-
-function redactAeText(text: string, memo: Map<string, string>): string {
-  if (text.length > REDACT_MEMO_MAX_CHARS) return redactSensitive(text);
-  const hit = memo.get(text);
-  if (hit !== undefined) return hit;
-  const redacted = redactSensitive(text);
-  if (memo.size < REDACT_MEMO_MAX_ENTRIES) memo.set(text, redacted);
-  return redacted;
-}
-
-function redactAeField(
-  key: string,
-  value: unknown,
-  memo: Map<string, string>,
-  depth = 0,
-  sensitive?: boolean
-): unknown {
-  if (value !== null && value !== undefined && (sensitive ?? isSensitiveFieldKey(key))) {
-    return REDACTED_SECRET;
-  }
-  return redactAeValue(value, memo, depth);
-}
-
-function redactAeValue(value: unknown, memo: Map<string, string>, depth = 0): unknown {
-  if (typeof value === 'string') return redactAeText(value, memo);
-  if (value === null || typeof value !== 'object') return value;
-  if (depth >= MAX_REDACTION_DEPTH) return '[truncated]';
-  if (Array.isArray(value)) return value.map(item => redactAeValue(item, memo, depth + 1));
-  const out: Record<string, unknown> = {};
-  const nextSuffix = new Map<string, number>();
-  for (const [key, item] of Object.entries(value)) {
-    assignRedactedProperty(
-      out,
-      redactAeText(key, memo),
-      redactAeField(key, item, memo, depth + 1),
-      nextSuffix
-    );
-  }
-  return out;
-}
 
 async function executeQuery(
   body: GuardedRequest,
@@ -170,7 +121,7 @@ async function executeQueryWithSignal(
   signal: AbortSignal
 ): Promise<RouteExecutionOutput> {
   const maxRows = body.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
-  const redactMemo = new Map<string, string>();
+  const redact = createMemoizedRedactor(redactSensitive);
   try {
     const response = await fetchImpl(AE_SQL_URL, {
       method: 'POST',
@@ -207,12 +158,15 @@ async function executeQueryWithSignal(
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     }
 
+    // The allowlisted datasets are for operational counters and non-secret dimensions (such as
+    // model, status, and timing). Output scrubbing is defense in depth, not a guarantee about
+    // sensitive data in free-form dimensions or a substitute for keeping secrets out of telemetry.
     const sensitiveCols = meta.map(column =>
       isSensitiveOutputColumn(column.name, body.query.sensitiveNames)
     );
     const columns = meta.map(({ name, type }) => ({
-      name: redactAeText(name, redactMemo),
-      type: redactAeText(type, redactMemo),
+      name: redact(name),
+      type: redact(type),
     }));
     const writer = new BoundedUtf8Writer(MAX_RESPONSE_BYTES, bounded.bytes.byteLength);
     if (!writer.write(`{"status":"ok","columns":${JSON.stringify(columns)},"rows":[`)) {
@@ -225,9 +179,12 @@ async function executeQueryWithSignal(
       if (++visibleRows > maxRows) break;
       if (!meta.every(column => Object.hasOwn(record, column.name)))
         return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
-      const row = meta.map((column, columnIndex) =>
-        redactAeField(column.name, record[column.name], redactMemo, 0, sensitiveCols[columnIndex])
-      );
+      const row = meta.map((column, columnIndex) => {
+        const value = record[column.name];
+        return sensitiveCols[columnIndex] === true && value !== null && value !== undefined
+          ? '[secret]'
+          : redactSensitiveDeep(value, 0, redact);
+      });
       if (rowCount > 0 && !writer.write(',')) {
         return encodeRouteOutput({ status: 'response_too_large' });
       }

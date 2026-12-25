@@ -18,9 +18,8 @@ import {
   upgradeContributorChampionTier,
   upsertContributorSelectedTier,
 } from '@/lib/contributor-champions/service';
+import { CONTRIBUTOR_TIER_SCHEMA } from '@/lib/contributor-champions/constants';
 import * as z from 'zod';
-
-const TierSchema = z.enum(['contributor', 'ambassador', 'champion']);
 
 export const contributorChampionsRouter = createTRPCRouter({
   syncNow: adminProcedure
@@ -62,7 +61,7 @@ export const contributorChampionsRouter = createTRPCRouter({
     .input(
       z.object({
         contributorId: z.string().uuid(),
-        selectedTier: TierSchema,
+        selectedTier: CONTRIBUTOR_TIER_SCHEMA,
       })
     )
     .mutation(async ({ input }) => {
@@ -82,7 +81,7 @@ export const contributorChampionsRouter = createTRPCRouter({
     .input(
       z.object({
         contributorId: z.string().uuid(),
-        tier: TierSchema.nullable().optional(),
+        tier: CONTRIBUTOR_TIER_SCHEMA.nullable().optional(),
       })
     )
     .mutation(async ({ input }) => {
@@ -118,7 +117,7 @@ export const contributorChampionsRouter = createTRPCRouter({
     .input(
       z.object({
         contributorId: z.string().uuid(),
-        newTier: TierSchema,
+        newTier: CONTRIBUTOR_TIER_SCHEMA,
       })
     )
     .mutation(async ({ input }) => {
@@ -165,7 +164,7 @@ export const contributorChampionsRouter = createTRPCRouter({
       z.object({
         email: z.string().email(),
         githubLogin: z.string().nullable(),
-        tier: TierSchema,
+        tier: CONTRIBUTOR_TIER_SCHEMA,
         kiloUserId: z.string().uuid().nullable(),
       })
     )

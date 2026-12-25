@@ -26,14 +26,7 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import { useTRPC } from '@/lib/trpc/utils';
-import {
-  exceedsRequestLoggingOptInLimit,
-  getOptInExpiryError,
-  isOptInExpired,
-  isStartBeforeExpiry,
-  MAX_REQUEST_LOGGING_OPT_IN_DURATION_DAYS,
-  MAX_REQUEST_LOGGING_OPT_INS,
-} from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins.shared';
+import * as optInRules from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins.shared';
 
 export default function RequestLoggingOptInsContent() {
   const trpc = useTRPC();
@@ -54,13 +47,14 @@ export default function RequestLoggingOptInsContent() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const now = useNowTicker(10_000);
   const optInCount = optIns?.length ?? 0;
-  const isOverCapacity = exceedsRequestLoggingOptInLimit(optIns ?? []);
-  const activeOptInCount = optIns?.filter(entry => !isOptInExpired(entry, now)).length ?? 0;
-  const isAtLimit = activeOptInCount >= MAX_REQUEST_LOGGING_OPT_INS;
-  const expiryError = getOptInExpiryError(expiresAt, now);
+  const isOverCapacity = optInRules.exceedsRequestLoggingOptInLimit(optIns ?? []);
+  const activeOptInCount =
+    optIns?.filter(entry => !optInRules.isOptInExpired(entry, now)).length ?? 0;
+  const isAtLimit = activeOptInCount >= optInRules.MAX_REQUEST_LOGGING_OPT_INS;
+  const expiryError = optInRules.getOptInExpiryError(expiresAt, now);
   const isExpiryInvalid = expiryError !== null;
   const showExpiryError = expiryTouched && isExpiryInvalid;
-  const isStartAfterEnd = !isStartBeforeExpiry(startsAt, expiresAt);
+  const isStartAfterEnd = !optInRules.isStartBeforeExpiry(startsAt, expiresAt);
 
   const invalidateList = () => queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
   const createMutation = useMutation(
@@ -200,7 +194,7 @@ export default function RequestLoggingOptInsContent() {
                 value={targetId}
                 onChange={event => setTargetId(event.target.value)}
                 required
-                maxLength={255}
+                maxLength={optInRules.MAX_REQUEST_LOGGING_OPT_IN_TARGET_ID_LENGTH}
               />
             </div>
             <div className="grid gap-2">
@@ -222,7 +216,7 @@ export default function RequestLoggingOptInsContent() {
                 value={reason}
                 onChange={event => setReason(event.target.value)}
                 required
-                maxLength={1000}
+                maxLength={optInRules.MAX_REQUEST_LOGGING_OPT_IN_REASON_LENGTH}
                 className="min-h-9"
               />
             </div>
@@ -243,7 +237,7 @@ export default function RequestLoggingOptInsContent() {
                 }
               >
                 {isStartAfterEnd
-                  ? 'Start date must be before the end date.'
+                  ? optInRules.REQUEST_LOGGING_OPT_IN_MESSAGES.startNotBeforeExpiry
                   : 'Leave blank to start immediately.'}
               </p>
             </div>
@@ -266,7 +260,7 @@ export default function RequestLoggingOptInsContent() {
               >
                 {showExpiryError
                   ? expiryError
-                  : `Logs stop automatically. Maximum ${MAX_REQUEST_LOGGING_OPT_IN_DURATION_DAYS} days.`}
+                  : `Logs stop automatically. Maximum ${optInRules.MAX_REQUEST_LOGGING_OPT_IN_DURATION_DAYS} days.`}
               </p>
             </div>
             <Button
@@ -288,7 +282,7 @@ export default function RequestLoggingOptInsContent() {
           <p id="opt-in-limit" className="text-muted-foreground mt-4 text-sm" role="status">
             {isLoading
               ? 'Loading opt-ins…'
-              : `${activeOptInCount} of ${MAX_REQUEST_LOGGING_OPT_INS} active or scheduled opt-ins.`}{' '}
+              : `${activeOptInCount} of ${optInRules.MAX_REQUEST_LOGGING_OPT_INS} active or scheduled opt-ins.`}{' '}
             {isAtLimit
               ? 'Delete an active or scheduled opt-in, or wait for one to expire, to enable logging.'
               : 'Scheduled opt-ins count toward this limit; expired opt-ins do not.'}
@@ -296,7 +290,7 @@ export default function RequestLoggingOptInsContent() {
           {isOverCapacity && (
             <p className="text-destructive mt-2 text-sm" role="status">
               Request logging is disabled while {optInCount} opt-ins are stored. Delete opt-ins
-              until {MAX_REQUEST_LOGGING_OPT_INS} or fewer remain.
+              until {optInRules.MAX_REQUEST_LOGGING_OPT_INS} or fewer remain.
             </p>
           )}
         </CardContent>

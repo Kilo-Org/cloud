@@ -152,7 +152,7 @@ test.each([
   }
 );
 
-test('keeps the partner training policy under a provider that trains by default', async () => {
+test('keeps the training policy of each model under a provider that trains by default', async () => {
   const providers = await render([partner('trains', { may_train_on_prompts: false })]);
   const noTraining = new Map(
     providers
@@ -163,7 +163,7 @@ test('keeps the partner training policy under a provider that trains by default'
     new Map([
       [id, true],
       [alias, true],
-      ['other/model', false],
+      ['other/model', true],
     ])
   );
 });

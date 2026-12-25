@@ -368,11 +368,15 @@ export function getStackUrgency(status: string | null | undefined): StackUrgency
 
 export function getMostUrgentStackStatus(
   statuses: Iterable<string | null | undefined>
-): StackUrgency {
-  let selected: StackUrgency = 'idle';
+): string | null {
+  let selected: string | null = null;
+  let selectedUrgency: StackUrgency = 'idle';
   for (const status of statuses) {
     const urgency = getStackUrgency(status);
-    if (URGENCY_PRIORITY[urgency] > URGENCY_PRIORITY[selected]) selected = urgency;
+    if (URGENCY_PRIORITY[urgency] > URGENCY_PRIORITY[selectedUrgency]) {
+      selected = status ?? null;
+      selectedUrgency = urgency;
+    }
   }
   return selected;
 }

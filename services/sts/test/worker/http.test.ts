@@ -254,15 +254,21 @@ describe('bundle HTTP route', () => {
   });
 
   it.each(['bearer', 'BEARER'])('accepts the %s scheme case-insensitively', async scheme => {
-    const response = await SELF.fetch(`${config.issuer}/v1/bundle`, {
-      method: 'POST',
-      headers: {
-        authorization: `${scheme} ${unsignedToken({
-          iss: 'https://oidc.fly.io/acme',
-          aud: config.issuer,
-        })}`,
-      },
+    const token = unsignedToken({
+      iss: 'https://oidc.fly.io/acme',
+      aud: config.issuer,
     });
+    const verify = vi.spyOn(IdentityVerifier.prototype, 'verify');
+    const response = await handleRequest(
+      new Request(`${config.issuer}/v1/bundle`, {
+        method: 'POST',
+        headers: { authorization: `${scheme} ${token}` },
+      }),
+      env,
+      createExecutionContext()
+    );
+    expect(verify).toHaveBeenCalledOnce();
+    expect(verify).toHaveBeenCalledWith(token);
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
   });

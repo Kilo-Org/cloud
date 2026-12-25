@@ -47,6 +47,15 @@ import {
   getCodingPlanPrice,
   isCodingPlanDisabledForNewSignups,
 } from '@/lib/coding-plans/pricing';
+import {
+  CODING_PLAN_EXTENSION_DAYS_MAX,
+  CODING_PLAN_EXTENSION_DAYS_MIN,
+  CODING_PLAN_INSIGHTS_RANGE_DAYS,
+  CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX,
+  CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN,
+  CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES,
+  type InsightsRangeDays,
+} from '@/lib/coding-plans/admin-contract';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -77,12 +86,7 @@ const BillingHistoryInputSchema = z.object({
   cursor: z.string().optional(),
 });
 const ADMIN_SUBSCRIPTION_PAGE_SIZE = 20;
-const AdminSubscriptionDisplayStatusSchema = z.enum([
-  'active',
-  'pending_cancellation',
-  'past_due',
-  'canceled',
-]);
+const AdminSubscriptionDisplayStatusSchema = z.enum(CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES);
 const AdminListSubscriptionsInputSchema = z.object({
   page: z.number().int().min(1).max(10_000).default(1),
   search: z
@@ -93,9 +97,13 @@ const AdminListSubscriptionsInputSchema = z.object({
     .transform(value => (value && value.length > 0 ? value : undefined)),
   status: AdminSubscriptionDisplayStatusSchema.optional(),
 });
-const AdminInsightsRangeDaysSchema = z.union([z.literal(7), z.literal(14), z.literal(30)]);
+const AdminInsightsRangeDaysSchema = z.union([
+  z.literal(CODING_PLAN_INSIGHTS_RANGE_DAYS[0]),
+  z.literal(CODING_PLAN_INSIGHTS_RANGE_DAYS[1]),
+  z.literal(CODING_PLAN_INSIGHTS_RANGE_DAYS[2]),
+]);
 const AdminInsightsInputSchema = z.object({
-  rangeDays: AdminInsightsRangeDaysSchema.default(7),
+  rangeDays: AdminInsightsRangeDaysSchema.default(CODING_PLAN_INSIGHTS_RANGE_DAYS[0]),
 });
 
 const CodingPlanUsageOutputSchema = z.object({
@@ -393,7 +401,7 @@ function sumAdminInsightTotals(plans: readonly AdminInsightPlanRow[]) {
   );
 }
 
-async function getAdminInsights(rangeDays: 7 | 14 | 30) {
+async function getAdminInsights(rangeDays: InsightsRangeDays) {
   const catalogPlanValues = sql.join(
     CODING_PLAN_IDS.map((planId, index) => sql`(${planId}, ${index + 1})`),
     sql`, `
@@ -929,7 +937,11 @@ export const codingPlansRouter = createTRPCRouter({
     .input(
       z.object({
         planId: CodingPlanIdSchema,
-        count: z.number().int().min(1).max(1000),
+        count: z
+          .number()
+          .int()
+          .min(CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN)
+          .max(CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX),
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -998,7 +1010,11 @@ export const codingPlansRouter = createTRPCRouter({
     .input(
       z.object({
         subscriptionId: SubscriptionIdSchema,
-        days: z.number().int().min(1).max(90),
+        days: z
+          .number()
+          .int()
+          .min(CODING_PLAN_EXTENSION_DAYS_MIN)
+          .max(CODING_PLAN_EXTENSION_DAYS_MAX),
       })
     )
     .mutation(async ({ input, ctx }) => {

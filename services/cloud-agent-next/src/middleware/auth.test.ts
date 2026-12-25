@@ -1609,6 +1609,9 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       'answerPermission',
       'interruptSession',
       'rejectQuestion',
+      'createTerminal',
+      'resizeTerminal',
+      'closeTerminal',
     ]) {
       const options = { path: `/trpc/${path}`, method: 'POST' };
       const admitted = await request(write, options);
@@ -2586,6 +2589,104 @@ describe('legacy Kilo token organization SSO enforcement', () => {
       organizationId: organization,
       amr: undefined,
       tokenOrganizationId: organization,
+    });
+  });
+
+  it('passes verified browser SSO provenance on a human-api control token into middleware and downstream SSO checks', async () => {
+    const workosOrgId = 'org_workos_synthetic_1';
+    const { response, handlerCalled, observedSso } = await requestLegacy(
+      {
+        success: true,
+        userId: 'user-1',
+        token: 'browser-control-token',
+        organizationId: organization,
+        tokenPurpose: 'human-api',
+        tokenSource: 'cloud-agent',
+        runtimeAdmissionSource: 'user',
+        ssoOrganizationId: workosOrgId,
+      },
+      {
+        path: '/trpc/prepareSession',
+        method: 'POST',
+        onCall: async c => {
+          await requireInteractiveSessionSso(c.env, organization);
+        },
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(handlerCalled).toBe(true);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledTimes(1);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      ssoOrganizationId: workosOrgId,
+      tokenOrganizationId: organization,
+    });
+    expect(observedSso).toEqual({
+      amr: ['sso'],
+      ssoOrganizationId: workosOrgId,
+      tokenOrganizationId: organization,
+      admittedOrganizationId: organization,
+    });
+  });
+
+  it('refuses a human-api control token whose verified SSO provenance the live org policy rejects', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const workosOrgId = 'org_workos_foreign';
+    const { response, handlerCalled } = await requestLegacy(
+      {
+        success: true,
+        userId: 'user-1',
+        token: 'browser-control-token',
+        organizationId: organization,
+        tokenPurpose: 'human-api',
+        tokenSource: 'cloud-agent',
+        runtimeAdmissionSource: 'user',
+        ssoOrganizationId: workosOrgId,
+      },
+      { path: '/trpc/prepareSession', method: 'POST' }
+    );
+
+    expect(response.status).toBe(403);
+    expect(handlerCalled).toBe(false);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      ssoOrganizationId: workosOrgId,
+      tokenOrganizationId: organization,
+    });
+  });
+
+  it('propagates verified SSO provenance from an unbound human-api control token into downstream requireInteractiveSessionSso', async () => {
+    const workosOrgId = 'org_workos_synthetic_1';
+    const { response, observedSso } = await requestLegacy(
+      {
+        success: true,
+        userId: 'user-1',
+        token: 'personal-browser-control-token',
+        tokenPurpose: 'human-api',
+        tokenSource: 'cloud-agent',
+        runtimeAdmissionSource: 'user',
+        ssoOrganizationId: workosOrgId,
+      },
+      {
+        onCall: async c => {
+          await requireInteractiveSessionSso(c.env, organization);
+        },
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(observedSso).toEqual({
+      amr: ['sso'],
+      ssoOrganizationId: workosOrgId,
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      ssoOrganizationId: workosOrgId,
     });
   });
 

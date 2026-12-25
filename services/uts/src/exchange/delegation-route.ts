@@ -13,7 +13,12 @@ import {
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
 import type { UtsConfig } from '../env';
-import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import {
+  classifyFailure,
+  failureResponse,
+  oauthError,
+  temporarilyUnavailable,
+} from '../oauth/errors';
 import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
@@ -60,10 +65,14 @@ async function withSharedStore<Result>(
 
 type StoreAttempt<Result> = { ok: true; value: Result } | { ok: false };
 
-async function storeAttempt<Result>(work: () => Promise<Result>): Promise<StoreAttempt<Result>> {
+async function storeAttempt<Result>(
+  work: () => Promise<Result>,
+  endpoint: string
+): Promise<StoreAttempt<Result>> {
   try {
     return { ok: true, value: await work() };
-  } catch {
+  } catch (error) {
+    classifyFailure(error, endpoint);
     return { ok: false };
   }
 }
@@ -112,8 +121,9 @@ export async function handleRuntimeDelegation(
     if (operation === 'revoke') {
       const botRuntime = deps.botRuntime;
       const revoked = await withSharedStore(deps, async store => {
-        const personal = await storeAttempt(() =>
-          runtime === undefined ? Promise.resolve([]) : runtime.store.revoke(input, store)
+        const personal = await storeAttempt(
+          () => (runtime === undefined ? Promise.resolve([]) : runtime.store.revoke(input, store)),
+          'runtime_delegation_revoke_personal'
         );
         // A personal lease (or its still-live runtime_lease revocation) owns this id; revoking it
         // in the bot store too would write a spurious tombstone that blocks future registration.
@@ -121,11 +131,17 @@ export async function handleRuntimeDelegation(
           return { personal, bot: undefined };
         return {
           personal,
-          bot: await storeAttempt(() => botRuntime.store.revoke(input, store)),
+          bot: await storeAttempt(
+            () => botRuntime.store.revoke(input, store),
+            'runtime_delegation_revoke_bot'
+          ),
         };
       }).then(
         value => ({ ok: true as const, value }),
-        () => ({ ok: false as const })
+        error => {
+          classifyFailure(error, 'runtime_delegation_revoke_store');
+          return { ok: false as const };
+        }
       );
       if (!revoked.ok) return temporarilyUnavailable();
       const { personal, bot } = revoked.value;

@@ -8,6 +8,7 @@ import {
   CLOUD_AGENT_SANDBOX_SMALL_SERVICE,
   usageServiceForSandboxClass,
 } from '@kilocode/worker-utils/cloud-agent-compute';
+import { AWS_EC2_INSTANCE_CAPACITY } from '@kilocode/worker-utils/aws-ec2';
 import {
   containerCapacityForService,
   formatContainerCapacity,
@@ -29,7 +30,10 @@ const cloudflareServices: Partial<Record<SandboxDestination['instanceType'], str
   'standard-4': usageServiceForSandboxClass('SandboxContainersStandard4'),
 };
 
-const instanceLabels: Record<SandboxDestination['instanceType'], string> = {
+type InstanceType = SandboxDestination['instanceType'];
+type AwsInstanceType = keyof typeof AWS_EC2_INSTANCE_CAPACITY;
+
+const instanceLabels: Record<Exclude<InstanceType, AwsInstanceType>, string> = {
   single: 'Small',
   shared: 'Large · Shared',
   'isolated-standard': 'Large',
@@ -39,10 +43,6 @@ const instanceLabels: Record<SandboxDestination['instanceType'], string> = {
   small: 'Small',
   large: 'Medium',
   default: 'Provider default',
-  'm7i.large': '2 vCPU · 8 GiB',
-  'c7i.large': '2 vCPU · 4 GiB',
-  'c7i.xlarge': '4 vCPU · 8 GiB',
-  'm7i.xlarge': '4 vCPU · 16 GiB',
 };
 
 export function formatSandboxProvider(provider: SandboxDestination['provider']): string {
@@ -54,15 +54,6 @@ export function formatSandboxProviderName(provider: SandboxDestination['provider
   return providerLabels[provider.id];
 }
 
-function sandboxDestinationCapacity(destination: SandboxDestination): string | null {
-  const service = cloudflareServices[destination.instanceType];
-  if (service) {
-    const capacity = containerCapacityForService(service);
-    return capacity ? formatContainerCapacity(capacity) : null;
-  }
-  return null;
-}
-
 /**
  * Splits an instance into the capacity every provider can be compared by and the
  * tenancy tier only the provider names on top of it.
@@ -71,8 +62,13 @@ function getSandboxInstanceLabels(destination: SandboxDestination): {
   capacity: string;
   tier?: string;
 } {
-  const name = instanceLabels[destination.instanceType];
-  const capacity = sandboxDestinationCapacity(destination);
+  const awsCapacity = AWS_EC2_INSTANCE_CAPACITY[destination.instanceType as AwsInstanceType];
+  const name = awsCapacity
+    ? `${awsCapacity.vcpus} vCPU · ${awsCapacity.memoryGib} GiB`
+    : instanceLabels[destination.instanceType as Exclude<InstanceType, AwsInstanceType>];
+  const service = cloudflareServices[destination.instanceType];
+  const containerCapacity = service ? containerCapacityForService(service) : null;
+  const capacity = containerCapacity ? formatContainerCapacity(containerCapacity) : null;
   return capacity ? { capacity, tier: name } : { capacity: name };
 }
 

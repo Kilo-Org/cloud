@@ -25,3 +25,47 @@ export function getReasoningVariantKeys(
     )
     .map(([key]) => key);
 }
+
+/** Minimal catalog entry shape needed to resolve an alias to its concrete model. */
+export type BenchmarkCatalogAliasModel = {
+  id: string;
+  alias_target?: unknown;
+};
+
+/**
+ * Resolve a catalog id to its concrete (non-`~`) model. Aliases resolve only
+ * through a non-blank string target that exists as another concrete entry, so
+ * malformed, blank, dangling, and alias-to-alias targets return undefined.
+ */
+export function resolveConcreteCatalogModel<T extends BenchmarkCatalogAliasModel>(
+  modelId: string,
+  modelsById: ReadonlyMap<string, T>
+): T | undefined {
+  const selected = modelsById.get(modelId);
+  if (!selected) return undefined;
+  if (!selected.id.startsWith('~')) return selected;
+  const target = selected.alias_target;
+  if (typeof target !== 'string') return undefined;
+  const trimmed = target.trim();
+  if (trimmed.length === 0) return undefined;
+  const resolved = modelsById.get(trimmed);
+  return resolved && !resolved.id.startsWith('~') ? resolved : undefined;
+}
+
+/** Variant keys to benchmark efforts: the keys themselves, or [null] for the default effort. */
+export function benchmarkEffortsForVariantKeys(variantKeys: readonly string[]): (string | null)[] {
+  const keys = variantKeys.filter(key => key.trim().length > 0);
+  return keys.length > 0 ? [...keys] : [null];
+}
+
+/** Variant model shape needed to derive benchmark efforts from its OpenCode variants. */
+export type BenchmarkEffortVariantModel = {
+  opencode?: { variants?: z.infer<typeof BenchmarkCatalogVariantsSchema> } | null;
+};
+
+/** Current catalog reasoning variants for a concrete catalog model, or [null]. */
+export function getBenchmarkEffortVariants(
+  model: BenchmarkEffortVariantModel | undefined
+): (string | null)[] {
+  return benchmarkEffortsForVariantKeys(getReasoningVariantKeys(model?.opencode?.variants));
+}

@@ -12,3 +12,25 @@ export function resolveNotificationEmails(emails: string[], pendingEmail: string
 
   return [...emails, trimmedEmail];
 }
+
+type SpendingAlertSettings =
+  | {
+      minimum_balance?: number;
+      minimum_balance_alert_email?: string[] | null;
+    }
+  | undefined;
+
+export function isSpendingAlertsEnabled(settings: SpendingAlertSettings): boolean {
+  return (
+    settings?.minimum_balance !== undefined &&
+    (settings.minimum_balance_alert_email?.length ?? 0) > 0
+  );
+}
+
+export function getSpendingAlertRecipientCount(settings: SpendingAlertSettings): number {
+  if (settings?.minimum_balance === undefined) {
+    return 0;
+  }
+
+  return settings.minimum_balance_alert_email?.length ?? 0;
+}

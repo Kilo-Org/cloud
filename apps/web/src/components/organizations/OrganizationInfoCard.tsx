@@ -33,8 +33,8 @@ import {
   Clock,
 } from 'lucide-react';
 import {
+  useCanManageOrganizationBilling,
   useIsKiloAdmin,
-  useUserOrganizationRole,
 } from '@/components/organizations/OrganizationContext';
 import BuyOrganizationCreditsDialog from '@/components/payment/BuyOrganizationCreditsDialog';
 import { SeatsRequirementDialog } from '@/app/admin/components/OrganizationAdmin/SeatsRequirementDialog';
@@ -44,7 +44,6 @@ import { TrialEndDateDialog } from '@/app/admin/components/OrganizationAdmin/Tri
 import { OssSponsorshipDialog } from '@/app/admin/components/OrganizationAdmin/OssSponsorshipDialog';
 import { Badge } from '@/components/ui/badge';
 import Link from 'next/link';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { formatDollars, formatIsoDateTime_IsoOrderNoSeconds } from '@/lib/utils';
@@ -54,6 +53,7 @@ import { useExpiringCredits } from './useExpiringCredits';
 import { useAdminOrganizationHierarchy } from '@/app/admin/api/organizations/hooks';
 import { OrganizationSalesDemoResetButton } from './OrganizationSalesDemoResetButton';
 import { isSalesDemoOrganizationSettings } from '@/lib/organizations/sales-demo-sort';
+import { OSS_TIER_CONFIG, isOssTier } from '@/lib/oss-sponsorship/constants';
 
 const formatDate = (dateString: string) => {
   return new Date(dateString).toLocaleDateString('en-US', {
@@ -64,19 +64,6 @@ const formatDate = (dateString: string) => {
     minute: '2-digit',
   });
 };
-
-// OSS Tier names: 1 = Premier, 2 = Growth, 3 = Seed
-const OSS_TIER_NAMES: Record<number, string> = {
-  1: 'Premier',
-  2: 'Growth',
-  3: 'Seed',
-};
-
-function useCanManageBilling() {
-  const isKiloAdmin = useIsKiloAdmin();
-  const orgRole = useUserOrganizationRole();
-  return isKiloAdmin || canManageOrganizationBilling(orgRole);
-}
 
 type InnerProps = {
   info: OrganizationWithMembersResponse;
@@ -189,7 +176,7 @@ function Inner(props: InnerProps) {
   const updateAllowNonSsoSignInMethods = useUpdateAllowNonSsoSignInMethods();
 
   const isKiloAdmin = useIsKiloAdmin();
-  const canManageBilling = useCanManageBilling();
+  const canManageBilling = useCanManageOrganizationBilling();
   const expiringCreditGroups = useExpiringCredits(id, { enabled: canManageBilling });
 
   const handleSave = async () => {
@@ -635,8 +622,9 @@ function Inner(props: InnerProps) {
                 {info.settings?.oss_sponsorship_tier ? (
                   <>
                     <Badge className="bg-green-500/20 text-green-400">
-                      {OSS_TIER_NAMES[info.settings.oss_sponsorship_tier] ||
-                        `Tier ${info.settings.oss_sponsorship_tier}`}
+                      {isOssTier(info.settings.oss_sponsorship_tier)
+                        ? OSS_TIER_CONFIG[info.settings.oss_sponsorship_tier].name
+                        : `Tier ${info.settings.oss_sponsorship_tier}`}
                     </Badge>
                     {info.settings.oss_monthly_credit_amount_microdollars !== null &&
                       info.settings.oss_monthly_credit_amount_microdollars !== undefined &&

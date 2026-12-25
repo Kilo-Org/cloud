@@ -9,6 +9,8 @@ export const INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH =
   internalReadProxyCliContract.bounds.r2.defaultGetLength;
 export const INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH =
   internalReadProxyCliContract.bounds.r2.maxGetLength;
+export const INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT =
+  internalReadProxyCliContract.bounds.r2.defaultListLimit;
 
 // In Unicode mode the surrogate range matches only lone surrogates, which cannot encode a key.
 // eslint-disable-next-line no-control-regex -- reject control characters in R2 paths

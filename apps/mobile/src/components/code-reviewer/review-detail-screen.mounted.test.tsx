@@ -80,7 +80,7 @@ const spectatorQueries = vi.hoisted(() => ({
     data: null as unknown,
     refetch: vi.fn(),
   },
-  queryOptionsInputs: [] as { reviewId: string; cursor?: string }[],
+  queryOptionsInputs: [] as { reviewId: string; cursor?: string; includeStreamInfo?: boolean }[],
   queryFnContexts: [] as unknown[],
   cachedData: undefined as unknown,
   sessionMessagesResponse: undefined as unknown,
@@ -325,7 +325,11 @@ vi.mock('@/lib/trpc', () => ({
         queryOptions: () => ({ queryKey: ['codeReviews.getReviewStreamInfo'] }),
       },
       getSessionMessages: {
-        queryOptions: (input: { reviewId: string; cursor?: string }) => {
+        queryOptions: (input: {
+          reviewId: string;
+          cursor?: string;
+          includeStreamInfo?: boolean;
+        }) => {
           spectatorQueries.queryOptionsInputs.push(input);
           return {
             queryKey: ['codeReviews.getSessionMessages', input],
@@ -1625,9 +1629,51 @@ describe('ReviewDetailScreen spectator transcript', () => {
 
     expect(spectatorStream.createReviewSpectatorStream).not.toHaveBeenCalled();
     expect(spectatorQueries.sessionMessagesQuery?.enabled).toBe(true);
-    expect(spectatorQueries.sessionMessagesQuery?.refetchInterval).toBe(2000);
+    const refetchInterval = spectatorQueries.sessionMessagesQuery?.refetchInterval;
+    expect(typeof refetchInterval).toBe('function');
+    expect(
+      (refetchInterval as (query: { state: { data: unknown } }) => unknown)({
+        state: { data: spectatorQueries.sessionMessages.data },
+      })
+    ).toBe(2000);
+    expect(spectatorQueries.queryOptionsInputs.at(-1)).toMatchObject({
+      reviewId: 'rev-1',
+      includeStreamInfo: true,
+    });
     const items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
     expect(items?.map(item => item.message)).toEqual(['Tool: read']);
+  });
+
+  it('stops polling organization transcripts when carried stream metadata is terminal', () => {
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'agent-1',
+      organizationId: 'org-1',
+    });
+    spectatorQueries.sessionMessages.data = {
+      success: true,
+      entries: [{ timestamp: 't1', message: 'Tool: read', eventType: 'tool' }],
+      streamInfo: makeStreamInfo({
+        status: 'completed',
+        cloudAgentSessionId: 'agent-1',
+        organizationId: 'org-1',
+      }),
+    };
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    renderScreen(true);
+
+    const refetchInterval = spectatorQueries.sessionMessagesQuery?.refetchInterval;
+    expect(typeof refetchInterval).toBe('function');
+    expect(
+      (refetchInterval as (query: { state: { data: unknown } }) => unknown)({
+        state: { data: spectatorQueries.sessionMessages.data },
+      })
+    ).toBe(false);
   });
 
   it('forwards the cached cursor and merges an incremental poll delta', async () => {
@@ -1658,22 +1704,32 @@ describe('ReviewDetailScreen spectator transcript', () => {
 
     renderScreen(true);
 
-    expect(spectatorQueries.queryOptionsInputs).toContainEqual({ reviewId: 'rev-1' });
+    expect(spectatorQueries.queryOptionsInputs).toContainEqual({
+      reviewId: 'rev-1',
+      includeStreamInfo: true,
+    });
     const queryFn = spectatorQueries.sessionMessagesQuery?.queryFn;
     expect(queryFn).toBeDefined();
     let result: unknown = undefined;
     await act(async () => {
       result = await queryFn?.({
-        queryKey: ['codeReviews.getSessionMessages', { reviewId: 'rev-1' }],
+        queryKey: [
+          'codeReviews.getSessionMessages',
+          { reviewId: 'rev-1', includeStreamInfo: true },
+        ],
       });
     });
 
     expect(spectatorQueries.queryOptionsInputs).toContainEqual({
       reviewId: 'rev-1',
       cursor: 'v1:1:abc',
+      includeStreamInfo: true,
     });
     expect(spectatorQueries.queryFnContexts.at(-1)).toMatchObject({
-      queryKey: ['codeReviews.getSessionMessages', { reviewId: 'rev-1', cursor: 'v1:1:abc' }],
+      queryKey: [
+        'codeReviews.getSessionMessages',
+        { reviewId: 'rev-1', cursor: 'v1:1:abc', includeStreamInfo: true },
+      ],
     });
     expect(result).toMatchObject({
       success: true,

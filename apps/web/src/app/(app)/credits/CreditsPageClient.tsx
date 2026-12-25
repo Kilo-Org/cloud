@@ -26,6 +26,7 @@ import { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { PageLayout } from '@/components/PageLayout';
 import { useTRPC } from '@/lib/trpc/utils';
+import { isRetryableQueryError } from '@/lib/trpc/query-error';
 import { TRPCClientError } from '@trpc/client';
 import CreditPurchaseOptions from '@/components/payment/CreditPurchaseOptions';
 import { AutoTopUpToggle } from '@/components/payment/AutoTopUpToggle';
@@ -78,24 +79,6 @@ const CREDIT_GRANT_KIND_LABELS: Readonly<Record<CreditGrantReason, string>> = {
   contributor_champion: 'Contributor champion credit',
   adjustment: 'Adjustment',
 };
-
-const NON_RETRYABLE_QUERY_ERROR_CODES = new Set([
-  'BAD_REQUEST',
-  'FORBIDDEN',
-  'METHOD_NOT_SUPPORTED',
-  'NOT_FOUND',
-  'UNAUTHORIZED',
-]);
-
-function isRetryableQueryError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return true;
-  const candidate = error as {
-    data?: { code?: unknown };
-    shape?: { data?: { code?: unknown } };
-  };
-  const code = candidate.data?.code ?? candidate.shape?.data?.code;
-  return typeof code !== 'string' || !NON_RETRYABLE_QUERY_ERROR_CODES.has(code);
-}
 
 function formatSignedCreditAmount(amount_mUsd: number): string {
   const amount = formatMicrodollars(Math.abs(amount_mUsd));

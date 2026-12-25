@@ -174,7 +174,9 @@ import {
   markReconcilePending,
   recordOperationAcceptance,
   settleOperation,
+  isSecurityLedgerIntent,
   type OutboxEventInput,
+  type SecurityLedgerIntent,
 } from '@kilocode/db/operation-ledger';
 
 type Owner = CanonicalOwner & { userId: string };
@@ -392,23 +394,6 @@ async function assembleAuditReportResponse<TExtra>(params: {
 // `reconcile_pending` so a same-key retry re-submits instead of re-executing
 // blind.
 
-type SecurityLedgerIntent =
-  | 'manual_sync'
-  | 'dismiss_finding'
-  | 'start_analysis'
-  | 'apply_auto_remediation';
-
-const SECURITY_LEDGER_INTENTS: readonly SecurityLedgerIntent[] = [
-  'manual_sync',
-  'dismiss_finding',
-  'start_analysis',
-  'apply_auto_remediation',
-];
-
-function isSecurityLedgerIntent(value: string): value is SecurityLedgerIntent {
-  return (SECURITY_LEDGER_INTENTS as readonly string[]).includes(value);
-}
-
 /** The Worker's acceptance receipt and correlation ids. */
 type AcceptedCommandIds = {
   accepted: true;
@@ -490,7 +475,7 @@ function submissionKeyDigest(value: string, length: number): string {
 
 type SubmissionScope = {
   owner: SecurityReviewOwner;
-  intent: 'manual_sync' | 'dismiss_finding';
+  intent: Extract<SecurityLedgerIntent, 'manual_sync' | 'dismiss_finding'>;
   resourceKey: string;
 };
 

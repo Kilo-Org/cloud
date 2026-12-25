@@ -22,11 +22,9 @@ const MODEL_SLUG = 'nvidia/nemotron-3-super-120b-a12b';
 
 /** Normalizes the providers the way `syncProviders` stores them. */
 function toSnapshot(data: ProviderModelData): NormalizedOpenRouterResponse {
-  const providers = data.map(({ provider, models, trainingPolicySource }) => ({
+  const providers = data.map(({ provider, models }) => ({
     ...provider,
-    models: models.map(model =>
-      withSnapshotDataPolicy(model, provider.dataPolicy, trainingPolicySource)
-    ),
+    models: models.map(model => withSnapshotDataPolicy(model, provider.dataPolicy)),
   }));
   return {
     providers,
@@ -1002,22 +1000,26 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
     expect(buildDataCollectionRequiredModelIds(toSnapshot(data))).toEqual(new Set());
   });
 
-  test("does not let endpoint guarantees override the provider's own data policy", async () => {
-    const tencent = tencentProviderData();
-    tencent.provider.dataPolicy.noTraining = false;
-    const data = [tencent];
-    await injectVercelOnlyModel(data, [
-      { provider_name: 'tencent', has_no_training: true, has_zdr: true },
-    ]);
+  test.each([
+    ['without ZDR', false],
+    ['with ZDR', true],
+  ])(
+    'trusts a no-training Vercel endpoint of a provider that trains by default, %s',
+    async (_label, zdr) => {
+      const tencent = tencentProviderData();
+      tencent.provider.dataPolicy.noTraining = false;
+      const data = [tencent];
+      await injectVercelOnlyModel(data, [
+        { provider_name: 'tencent', has_no_training: true, has_zdr: zdr },
+      ]);
 
-    expect(data[0]?.models[0]?.endpoint?.data_policy).toEqual({
-      noTraining: false,
-      zdr: true,
-    });
-    expect(buildDataCollectionRequiredModelIds(toSnapshot(data))).toEqual(
-      new Set([VERCEL_ONLY_MODEL])
-    );
-  });
+      expect(toSnapshot(data).providers[0]?.models[0]?.endpoint?.data_policy).toEqual({
+        noTraining: true,
+        zdr,
+      });
+      expect(buildDataCollectionRequiredModelIds(toSnapshot(data))).toEqual(new Set());
+    }
+  );
 
   test.each([
     ['guaranteed endpoint first', [true, false]],

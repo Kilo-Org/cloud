@@ -3,6 +3,7 @@ import {
   type SecretChangeOperation,
   type SecretCrudRefusalReason,
 } from '@kilocode/sts-contracts';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { ManagerEntry } from '../infisical/client';
 import { hasSecretReferenceSyntax } from '../infisical/reference';
 import { bundleFolder, SHARED_FOLDER_PATH, type Policy } from '../policy/schema';
@@ -211,11 +212,6 @@ export function checkProductionValue(
 ): GateResult {
   if (params.value.includes('${')) return { ok: false, reason: 'reference_not_allowed' };
   return checkLiteralWriteTarget(policies, params.folder, params.key);
-}
-
-export async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /**

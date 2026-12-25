@@ -6,7 +6,7 @@
  * and revoked; a web-app-only scope refused to the CLI at `/authorize`; an owner-or-member scope
  * refused to an org admin at `/authorize` and minted for a member with the `org` claim, then
  * refused at refresh once the member is an admin again: the `/authorize` refusal writes no audit
- * row, while the refresh refusal schedules an asynchronous `ai.kilo.uts.token.denied` audit row;
+ * row, while the refresh refusal logs `uts.token.refused` at warn and writes no audit row either;
  * the membership and role come from the development organization fixture
  * (`POST /__dev/authority/organizations`); then the audit rows from the database, checked for
  * credential values and hashes and for each token's lifetime. It mints only scopes the registry

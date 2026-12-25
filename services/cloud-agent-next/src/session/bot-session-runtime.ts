@@ -32,7 +32,11 @@ type BotRuntimeSnapshot = {
   stopped: boolean;
 };
 
-export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessionId: string) {
+export function createBotSessionRuntime(
+  ctx: DurableObjectState,
+  env: Env,
+  sessionId: BotReservation['sessionId']
+) {
   let pendingRenewal: Promise<string> | undefined;
   let cache: BotRuntimeSnapshot | undefined;
   let cacheVersion = 0;
@@ -176,7 +180,6 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
       ctx.storage.get(LOCAL_STOP),
     ]);
     if (saved === undefined) return 'confirmed';
-    const reservation = botReservationSchema.parse(saved);
     if (status === undefined) await putCached(STOP, 'pending', markStopped);
     let localStopped = localStatus === 'confirmed';
     if (!localStopped) {
@@ -185,7 +188,7 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     }
     if (status !== 'revoked') {
       try {
-        await revokeBotRuntime(env, ctx, reservation.sessionId);
+        await revokeBotRuntime(env, ctx, sessionId);
       } catch (error) {
         if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') return 'retry';
         throw error;

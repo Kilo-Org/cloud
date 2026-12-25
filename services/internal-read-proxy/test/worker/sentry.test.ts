@@ -1,22 +1,21 @@
 import {
-  AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
   INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS,
   InternalReadProxySentryResultSchema,
+  SentryEventProjectionSchema,
+  SentryIssueProjectionSchema,
+  SentryProjectProjectionSchema,
+  SentryReleaseProjectionSchema,
   isInternalReadProxyAuditEvent,
   type BundleResult,
 } from '@kilocode/sts-contracts';
-import {
-  createExecutionContext,
-  env,
-  runInDurableObject,
-  waitOnExecutionContext,
-} from 'cloudflare:test';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { createSentryProjections, projectText } from '../../src/sentry/project';
 import { sha256Hex } from '../../src/token-ledger';
+import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
 const Event = createSentryProjections().Event;
@@ -103,30 +102,6 @@ async function setup(fetchUpstream: typeof fetch, configured = true) {
       };
     },
   };
-}
-
-async function queryAudit(tokenId: string) {
-  const events = [];
-  // Admitted events commit in the ledger outbox; executed/failed events stay in the audit shards.
-  const sources = [
-    tokenLedgerStub(env, CONFIG, 'sentry'),
-    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, CONFIG, shard)),
-  ];
-  for (const source of sources) {
-    const rows = await runInDurableObject(source, (_instance, state) =>
-      state.storage.sql
-        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
-        .toArray()
-    );
-    for (const row of rows) {
-      const event = AuditEventSchema.parse(JSON.parse(row.event));
-      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
-        events.push(event);
-      }
-    }
-  }
-  events.sort((a, b) => a.time.localeCompare(b.time));
-  return events;
 }
 
 describe('Sentry internal read proxy', () => {
@@ -235,7 +210,7 @@ describe('Sentry internal read proxy', () => {
     });
     expect(otherResult.status).toBe(200);
 
-    const events = await queryAudit(proxy.tokenId);
+    const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId);
     expect(events.map(event => event.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -329,7 +304,7 @@ describe('Sentry internal read proxy', () => {
         });
       }
 
-      const events = await queryAudit(proxy.tokenId);
+      const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId);
       expect(events.map(event => event.type)).toEqual([
         'ai.kilo.internal_read_proxy.query.admitted',
         'ai.kilo.internal_read_proxy.query.executed',
@@ -396,7 +371,7 @@ describe('Sentry internal read proxy', () => {
       environment,
     });
     expect(result.status).toBe(200);
-    const events = await queryAudit(proxy.tokenId);
+    const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId);
     const audit = JSON.stringify(events);
     expect(audit).toContain('environment=[secret]');
     expect(audit).not.toContain(environment);
@@ -411,7 +386,7 @@ describe('Sentry internal read proxy', () => {
     expect(result.body).toMatchObject({ status: 'invalid_request' });
     expect(fetchUpstream).not.toHaveBeenCalled();
     expect(result.text).not.toContain(project);
-    const events = await queryAudit(proxy.tokenId);
+    const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId);
     expect(JSON.stringify(events)).not.toContain(project);
   });
 
@@ -824,7 +799,7 @@ describe('Sentry internal read proxy', () => {
     expect(result.status).toBe(503);
     expect(result.body).toEqual({ status: 'not_configured' });
     expect(fetchUpstream).not.toHaveBeenCalled();
-    expect(await queryAudit(proxy.tokenId)).toEqual([]);
+    expect(await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId)).toEqual([]);
   });
 
   it('cancels a streaming response over 2 MiB and returns no payload', async () => {
@@ -861,7 +836,7 @@ describe('Sentry internal read proxy', () => {
       const result = await proxy.post(PATHS.sentryProjectsList, {});
       expect(result.status).toBe(503);
       expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
-      const events = await queryAudit(proxy.tokenId);
+      const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId);
       expect(events.map(event => event.type)).toEqual([
         'ai.kilo.internal_read_proxy.query.admitted',
         'ai.kilo.internal_read_proxy.query.failed',
@@ -913,7 +888,7 @@ describe('Sentry internal read proxy', () => {
     const second = await proxy.post(PATHS.sentryIssuesList, { query: 'is:resolved level:warning' });
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
-    const events = (await queryAudit(proxy.tokenId)).filter(
+    const events = (await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId)).filter(
       e => e.type === 'ai.kilo.internal_read_proxy.query.admitted'
     );
     expect(events.length).toBeGreaterThanOrEqual(2);
@@ -1177,7 +1152,7 @@ describe('Sentry internal read proxy', () => {
       status: 'ok',
       release: { version: 'v0.0.1', lastCommit: null },
     });
-    const events = await queryAudit(proxy.tokenId);
+    const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId);
     expect(events.map(event => event.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -1261,7 +1236,7 @@ describe('Sentry internal read proxy', () => {
       version: 'cloud-agent-wrapper@abcdef0123456789abcdef0123456789abcdef01',
     });
     expect(shaVersion.status).toBe(200);
-    const events = (await queryAudit(proxy.tokenId)).filter(
+    const events = (await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId)).filter(
       event => event.type === 'ai.kilo.internal_read_proxy.query.admitted'
     );
     expect(events).toHaveLength(3);
@@ -1599,6 +1574,81 @@ describe('Sentry internal read proxy', () => {
         projects: [{ slug: 'kilocode-web' }, { slug: 'other' }],
       }).lastCommit
     ).toBeUndefined();
+  });
+
+  it('derives every projected Sentry field from the shared response contracts', () => {
+    const contractKeys = (schema: { shape: object }) => Object.keys(schema.shape).sort();
+    const withUndefinedKeys = (
+      schema: { shape: object },
+      required: Record<string, unknown> = {}
+    ) => ({
+      ...Object.fromEntries(Object.keys(schema.shape).map(key => [key, undefined])),
+      ...required,
+    });
+    const projections = createSentryProjections();
+
+    const project = projections.Project.parse(
+      withUndefinedKeys(SentryProjectProjectionSchema, {
+        id: '5',
+        slug: 'kilocode-web',
+        extra: 'drop-me',
+      })
+    );
+    expect(Object.keys(project).sort()).toEqual(contractKeys(SentryProjectProjectionSchema));
+
+    const issueShape = SentryIssueProjectionSchema.shape;
+    const issueProjectShape = issueShape.project.unwrap();
+    const issueMetadataShape = issueShape.metadata.unwrap();
+    const issue = projections.Issue.parse(
+      withUndefinedKeys(SentryIssueProjectionSchema, {
+        id: '32',
+        shortId: 'WEB-1',
+        project: withUndefinedKeys(issueProjectShape, {
+          id: '5',
+          slug: 'kilocode-web',
+        }),
+        metadata: withUndefinedKeys(issueMetadataShape),
+        extra: 'drop-me',
+      })
+    );
+    expect(Object.keys(issue).sort()).toEqual(contractKeys(SentryIssueProjectionSchema));
+    expect(Object.keys(issue.project!).sort()).toEqual(contractKeys(issueProjectShape));
+    expect(Object.keys(issue.metadata!).sort()).toEqual(contractKeys(issueMetadataShape));
+
+    const releaseShape = SentryReleaseProjectionSchema.shape;
+    const releaseCommitShape = releaseShape.lastCommit.unwrap().unwrap();
+    const release = projections.Release.parse({
+      ...withUndefinedKeys(SentryReleaseProjectionSchema, {
+        version: 'v1',
+        lastCommit: withUndefinedKeys(releaseCommitShape, { id: 'abc123' }),
+        extra: 'drop-me',
+      }),
+      projects: [{ slug: 'kilocode-web' }],
+    });
+    expect(Object.keys(release).sort()).toEqual(
+      [...contractKeys(SentryReleaseProjectionSchema), 'inScope'].sort()
+    );
+    expect(Object.keys(release.lastCommit!).sort()).toEqual(contractKeys(releaseCommitShape));
+
+    const eventShape = SentryEventProjectionSchema.shape;
+    const stacktraceShape = eventShape.stacktrace.unwrap();
+    const frameShape = stacktraceShape.shape.frames.element;
+    const event = projections.Event.parse(
+      withUndefinedKeys(SentryEventProjectionSchema, {
+        eventID: EVENT_ID,
+        entries: [
+          {
+            type: 'stacktrace',
+            data: withUndefinedKeys(stacktraceShape, {
+              frames: [withUndefinedKeys(frameShape, { filename: 'a.ts' })],
+            }),
+          },
+        ],
+        extra: 'drop-me',
+      })
+    );
+    expect(Object.keys(event).sort()).toEqual(contractKeys(SentryEventProjectionSchema));
+    expect(Object.keys(event.stacktrace!.frames[0]!).sort()).toEqual(contractKeys(frameShape));
   });
 
   it('stops array projection at the 2 MiB envelope without projecting later elements', async () => {

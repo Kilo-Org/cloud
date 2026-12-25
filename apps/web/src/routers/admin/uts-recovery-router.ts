@@ -10,7 +10,10 @@ import {
 } from '@kilocode/db/schema';
 import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
 import { mintOperatorBrowserToken, utsRefusalCode } from '@/lib/admin/operator-browser-token';
-import { UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE } from '@/lib/admin/uts-recovery-messages';
+import {
+  UTS_RECOVERY_CLEAR_REASON_MAX,
+  UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE,
+} from '@/lib/admin/uts-recovery-messages';
 import {
   addAdminAuditMetadata,
   inputFieldTarget,
@@ -189,7 +192,7 @@ export const adminUtsRecoveryRouter = createTRPCRouter({
     .input(
       z.strictObject({
         userId: z.string().min(1).max(200),
-        reason: z.string().trim().min(1).max(500),
+        reason: z.string().trim().min(1).max(UTS_RECOVERY_CLEAR_REASON_MAX),
         /** The receipt key: a caller retry passes the same id so UTS replays instead of clearing twice. */
         operationId: z.uuid(),
       })

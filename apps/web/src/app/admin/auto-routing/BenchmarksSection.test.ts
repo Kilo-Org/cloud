@@ -147,6 +147,23 @@ describe('platform model selection', () => {
     ).toBe('All 2 efforts: instant, thinking · Measurement status unavailable');
   });
 
+  it('excludes blank reasoning variant keys from the supported efforts label', () => {
+    expect(
+      effortCoverageForModel({
+        id: 'model',
+        name: 'Model',
+        reasoningVariants: ['', '  ', 'low'],
+      })
+    ).toBe('All 1 efforts: low · Measurement status unavailable');
+    expect(
+      effortCoverageForModel({
+        id: 'model',
+        name: 'Model',
+        reasoningVariants: ['', '   '],
+      })
+    ).toBe('Default (no configurable effort) · Measurement status unavailable');
+  });
+
   it('counts measured exact efforts and shows pending/failed efforts without counting stale or other-model entries', () => {
     const result = effortCoverageForModel(
       {

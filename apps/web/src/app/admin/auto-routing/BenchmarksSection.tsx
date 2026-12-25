@@ -197,10 +197,11 @@ export function effortCoverageForModel(
 ): string {
   if (model?.reasoningVariants === undefined) return 'Effort coverage unavailable';
   const measuredModelId = model.measuredModelId ?? model.id;
-  const efforts = benchmarkEffortsForVariantKeys(model.reasoningVariants);
+  const variantKeys = model.reasoningVariants.filter(key => key.trim().length > 0);
+  const efforts = benchmarkEffortsForVariantKeys(variantKeys);
   const supported =
-    model.reasoningVariants.length > 0
-      ? `All ${efforts.length} efforts: ${model.reasoningVariants.join(', ')}`
+    variantKeys.length > 0
+      ? `All ${variantKeys.length} efforts: ${variantKeys.join(', ')}`
       : 'Default (no configurable effort)';
   if (entries === undefined) return `${supported} · Measurement status unavailable`;
   const statuses = efforts.map(variant => ({

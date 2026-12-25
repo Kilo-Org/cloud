@@ -6,10 +6,18 @@ import {
   getKiloPassReferralEligibilityPresentation,
   KiloPassReferralPageContent,
 } from './KiloPassReferralPageContent';
-import type { KiloPassReferralRewardSummary } from './KiloPassReferralPageContent';
+import type {
+  KiloPassReferralRewardStatus,
+  KiloPassReferralRewardSummary,
+} from './KiloPassReferralPageContent';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  ImpactReferralBeneficiaryRole,
+  ImpactReferralRewardStatus,
+} from '@kilocode/db/schema-types';
 
 const emptySummary: KiloPassReferralRewardSummary = {
+  subscriptionContext: null,
   totals: {
     totalRewards: 0,
     pendingRewards: 0,
@@ -184,6 +192,7 @@ describe('KiloPassReferralPageContent', () => {
     const html = renderToStaticMarkup(
       React.createElement(KiloPassReferralPageContent, {
         summary: {
+          subscriptionContext: null,
           totals: {
             totalRewards: 3,
             pendingRewards: 1,
@@ -248,5 +257,68 @@ describe('KiloPassReferralPageContent', () => {
     expect(html).toContain('Needs review');
     expect(html).toContain('May 10, 2026');
     expect(html).toContain('Jun 1, 2026');
+  });
+
+  it('renders every reward status and role with safe unknown fallbacks', () => {
+    const baseReward: KiloPassReferralRewardSummary['rewards'][number] = {
+      id: 'reward',
+      role: ImpactReferralBeneficiaryRole.Referrer,
+      status: ImpactReferralRewardStatus.Pending,
+      rewardAmountUsd: 24.5,
+      earnedAt: '2026-05-10T00:00:00.000Z',
+      appliedAt: null,
+      expiresAt: null,
+      sourceTier: null,
+      reviewReason: null,
+    };
+    const renderReward = (reward: KiloPassReferralRewardSummary['rewards'][number]) =>
+      renderToStaticMarkup(
+        React.createElement(KiloPassReferralPageContent, {
+          summary: {
+            ...emptySummary,
+            totals: {
+              ...emptySummary.totals,
+              totalRewards: 1,
+              totalRewardAmountUsd: reward.rewardAmountUsd,
+            },
+            rewards: [reward],
+          },
+        })
+      );
+
+    const expectedStatusLabels: Record<ImpactReferralRewardStatus, string> = {
+      [ImpactReferralRewardStatus.Pending]:
+        'Pending, applies automatically at future eligible monthly issuance',
+      [ImpactReferralRewardStatus.Earned]:
+        'Pending, applies automatically at future eligible monthly issuance',
+      [ImpactReferralRewardStatus.Applied]: 'Applied',
+      [ImpactReferralRewardStatus.Expired]: 'Expired',
+      [ImpactReferralRewardStatus.Canceled]: 'Canceled',
+      [ImpactReferralRewardStatus.Reversed]: 'Reversed',
+      [ImpactReferralRewardStatus.ReviewRequired]: 'Needs review',
+    };
+    for (const status of Object.values(ImpactReferralRewardStatus)) {
+      expect(renderReward({ ...baseReward, status })).toContain(expectedStatusLabels[status]);
+    }
+
+    const expectedRoleLabels: Record<ImpactReferralBeneficiaryRole, string> = {
+      [ImpactReferralBeneficiaryRole.Referrer]: 'Referral you shared',
+      [ImpactReferralBeneficiaryRole.Referee]: 'Referral you used',
+    };
+    for (const role of Object.values(ImpactReferralBeneficiaryRole)) {
+      expect(renderReward({ ...baseReward, role })).toContain(expectedRoleLabels[role]);
+    }
+
+    const unknownStatusReward = renderReward({
+      ...baseReward,
+      status: 'future_status' as KiloPassReferralRewardStatus,
+    });
+    expect(unknownStatusReward).toContain('Unknown');
+
+    const unknownRoleReward = renderReward({
+      ...baseReward,
+      role: 'future_role' as ImpactReferralBeneficiaryRole,
+    });
+    expect(unknownRoleReward).toContain('>Referral</div>');
   });
 });

@@ -2,6 +2,7 @@
 
 import React, { useEffect, type ReactNode } from 'react';
 import Link from 'next/link';
+import type { inferRouterOutputs } from '@trpc/server';
 import { CalendarDays, Gift, History, Info, Sparkles } from 'lucide-react';
 import { usePostHog } from 'posthog-js/react';
 
@@ -15,51 +16,23 @@ import {
   isKiloPassSubscriptionEndedStatus,
 } from '@kilocode/app-shared/commerce';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  ImpactReferralBeneficiaryRole,
+  ImpactReferralRewardStatus,
+} from '@kilocode/db/schema-types';
 import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
+import type { RootRouter } from '@/routers/root-router';
 
 const SHARE_WIDGET_ANCHOR_ID = 'kilo-pass-referral-share';
 
-export type KiloPassReferralSubscriptionContext = {
-  status: string;
-  cadence: KiloPassCadence;
-  cancelAtPeriodEnd: boolean;
-} | null;
+type RouterOutputs = inferRouterOutputs<RootRouter>;
 
-export type KiloPassReferralRewardStatus =
-  | 'pending'
-  | 'earned'
-  | 'applied'
-  | 'expired'
-  | 'canceled'
-  | 'reversed'
-  | 'review_required';
+export type KiloPassReferralRewardSummary = RouterOutputs['kiloPass']['getReferralRewardSummary'];
 
-export type KiloPassReferralRewardSummary = {
-  totals: {
-    totalRewards: number;
-    pendingRewards: number;
-    appliedRewards: number;
-    totalRewardAmountUsd: number;
-    pendingRewardAmountUsd: number;
-    appliedRewardAmountUsd: number;
-  };
-  referrerCap: {
-    grantedRewards: number;
-    limit: number;
-    reached: boolean;
-  };
-  rewards: Array<{
-    id: string;
-    role: 'referrer' | 'referee';
-    status: KiloPassReferralRewardStatus;
-    rewardAmountUsd: number;
-    earnedAt: string;
-    appliedAt: string | null;
-    expiresAt: string | null;
-    sourceTier: string | null;
-    reviewReason: string | null;
-  }>;
-};
+export type KiloPassReferralSubscriptionContext =
+  KiloPassReferralRewardSummary['subscriptionContext'];
+
+export type KiloPassReferralRewardStatus = ImpactReferralRewardStatus;
 
 type KiloPassReferralPageContentProps = {
   summary: KiloPassReferralRewardSummary | null;
@@ -103,44 +76,58 @@ function formatTier(tier: string | null): string {
   return 'monthly tier';
 }
 
-function roleLabel(role: 'referrer' | 'referee'): string {
-  return role === 'referrer' ? 'Referral you shared' : 'Referral you used';
+function roleLabel(role: ImpactReferralBeneficiaryRole): string {
+  switch (role) {
+    case ImpactReferralBeneficiaryRole.Referrer:
+      return 'Referral you shared';
+    case ImpactReferralBeneficiaryRole.Referee:
+      return 'Referral you used';
+  }
+  const unreachable: never = role;
+  void unreachable;
+  return 'Referral';
 }
 
 function rewardStatusPresentation(status: KiloPassReferralRewardStatus): StatusPresentation {
   switch (status) {
-    case 'applied':
+    case ImpactReferralRewardStatus.Applied:
       return {
         label: 'Applied',
         className: 'bg-emerald-500/20 text-emerald-400 ring-emerald-500/20',
       };
-    case 'earned':
-    case 'pending':
+    case ImpactReferralRewardStatus.Earned:
+    case ImpactReferralRewardStatus.Pending:
       return {
         label: 'Pending, applies automatically at future eligible monthly issuance',
         className: 'bg-yellow-500/20 text-yellow-400 ring-yellow-500/20',
       };
-    case 'expired':
+    case ImpactReferralRewardStatus.Expired:
       return {
         label: 'Expired',
         className: 'bg-zinc-500/20 text-zinc-400 ring-zinc-500/20',
       };
-    case 'canceled':
+    case ImpactReferralRewardStatus.Canceled:
       return {
         label: 'Canceled',
         className: 'bg-zinc-500/20 text-zinc-400 ring-zinc-500/20',
       };
-    case 'reversed':
+    case ImpactReferralRewardStatus.Reversed:
       return {
         label: 'Reversed',
         className: 'bg-red-500/20 text-red-400 ring-red-500/20',
       };
-    case 'review_required':
+    case ImpactReferralRewardStatus.ReviewRequired:
       return {
         label: 'Needs review',
         className: 'bg-orange-500/20 text-orange-400 ring-orange-500/20',
       };
   }
+  const unreachable: never = status;
+  void unreachable;
+  return {
+    label: 'Unknown',
+    className: 'bg-zinc-500/20 text-zinc-400 ring-zinc-500/20',
+  };
 }
 
 export function getKiloPassReferralEligibilityPresentation(
@@ -525,7 +512,7 @@ function RewardRow({ reward }: { reward: KiloPassReferralRewardSummary['rewards'
               {formatIsoDateString_UsaDateOnlyFormat(reward.expiresAt)}
             </span>
           </div>
-        ) : reward.status === 'review_required' ? (
+        ) : reward.status === ImpactReferralRewardStatus.ReviewRequired ? (
           <div>Support review required before this reward changes.</div>
         ) : (
           <div>

@@ -1,11 +1,11 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import * as Device from 'expo-device';
 import { Paths } from 'expo-file-system';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { hfGet, retryHfQuery } from './hf-request';
 import { type DeviceBudget, maxParametersFor } from './device-fit';
-import { useGgufModels } from './gguf-models';
+import { useGgufIsDownloading, useGgufModelRecords } from './gguf-models';
 import {
   hfListUrl,
   type HfModelDetail,
@@ -20,13 +20,13 @@ import {
 
 /** Free storage is read again when a model lands, goes, or a download starts or ends. */
 export function useDeviceBudget(): DeviceBudget {
-  const { models, download } = useGgufModels();
-  const downloading = download !== null;
+  const models = useGgufModelRecords();
+  const downloading = useGgufIsDownloading();
   const [freeBytes, setFreeBytes] = useState(() => Paths.availableDiskSpace);
   useEffect(() => {
     setFreeBytes(Paths.availableDiskSpace);
   }, [models, downloading]);
-  return { memoryBytes: Device.totalMemory, freeBytes };
+  return useMemo(() => ({ memoryBytes: Device.totalMemory, freeBytes }), [freeBytes]);
 }
 
 export function useHfModelSearch(input: {

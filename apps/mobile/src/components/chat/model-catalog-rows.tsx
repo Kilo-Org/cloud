@@ -14,7 +14,6 @@ import {
   fitsDevice,
 } from '@/lib/chat/device-fit';
 import { type CatalogModel } from '@/lib/chat/gguf-catalog';
-import { useGgufModels } from '@/lib/chat/gguf-models';
 import { type HfListedModel, hfModelName } from '@/lib/chat/hf-catalog';
 import { useHfSmallestDownload } from '@/lib/chat/use-hf-catalog';
 import { useIsLargeFontScale } from '@/lib/font-scale/system-font-scale-context';
@@ -43,7 +42,6 @@ export function RecommendedRow({
 }: Readonly<{ model: CatalogModel; budget: DeviceBudget }>) {
   const { t, i18n } = useTranslation();
   const router = useRouter();
-  const snapshot = useGgufModels();
   const download = useCatalogDownload();
   const fit = deviceFit(downloadBytes(model), budget);
   const [, owner, repo] = new URL(model.url).pathname.split('/');
@@ -101,7 +99,6 @@ export function RecommendedRow({
       <GgufDownloadControls
         fileId={model.fileId}
         name={model.name}
-        snapshot={snapshot}
         downloadDetail={displayName}
         onDownload={
           fit === 'noStorage'

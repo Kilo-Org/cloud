@@ -15,7 +15,9 @@ import { toSetupAllocations, toSetupTerms } from './mappers';
 import { OrgKiloPassSetupView } from './OrgKiloPassSetupView';
 import {
   childAllocationInput,
+  clearOrgKiloPassSelection,
   loadOrgKiloPassSelection,
+  reconcileOrgKiloPassSelection,
   saveOrgKiloPassSelection,
 } from './selection';
 import type { OrgKiloPassAllocation, OrgKiloPassTerms, OrgKiloPassTier } from './types';
@@ -76,17 +78,17 @@ export function OrgKiloPassSetup({
             }
           }
         }
+        clearOrgKiloPassSelection(organizationId);
         router.replace(`/organizations/${organizationId}/subscriptions/kilo-pass`);
       },
       onError: error => toast.error(error.message || 'Could not start checkout.'),
     })
   );
-  const savedSelection =
-    typeof window === 'undefined' ? null : loadOrgKiloPassSelection(organizationId);
-  const [tier, setTier] = useState<OrgKiloPassTier>(savedSelection?.tier ?? 'tier_19');
-  const [allocations, setAllocations] = useState<OrgKiloPassAllocation[] | null>(
-    savedSelection?.allocations ?? null
+  const [savedSelection] = useState(() =>
+    typeof window === 'undefined' ? null : loadOrgKiloPassSelection(organizationId)
   );
+  const [tier, setTier] = useState<OrgKiloPassTier | null>(null);
+  const [allocations, setAllocations] = useState<OrgKiloPassAllocation[] | null>(null);
   const setup = setupQuery.data;
 
   if (setupQuery.isError)
@@ -106,23 +108,37 @@ export function OrgKiloPassSetup({
   if (setupQuery.isPending || !setup) return <OrgKiloPassSetupLoading />;
 
   const terms = toSetupTerms(setup);
-  const currentAllocations =
-    allocations ?? toSetupAllocations(organizationId, organizationName, setup.children);
+  const reconciledSelection = savedSelection
+    ? reconcileOrgKiloPassSelection(savedSelection, {
+        ...setup,
+        parent: { organizationId, organizationName },
+      })
+    : null;
+  const selectedTier =
+    tier && terms.some(option => option.tier === tier)
+      ? tier
+      : (reconciledSelection?.tier ?? terms[0]?.tier ?? 'tier_19');
+  const initialAllocations =
+    reconciledSelection?.allocations ??
+    toSetupAllocations(organizationId, organizationName, setup.children);
+  const currentAllocations = allocations ?? initialAllocations;
   const onChildAllocationChange = (childOrganizationId: string, passCount: number) => {
     setAllocations(current =>
-      (current ?? toSetupAllocations(organizationId, organizationName, setup.children)).map(
-        allocation =>
-          allocation.organizationId === childOrganizationId
-            ? { ...allocation, passCount }
-            : allocation
+      (current ?? initialAllocations).map(allocation =>
+        allocation.organizationId === childOrganizationId
+          ? { ...allocation, passCount }
+          : allocation
       )
     );
   };
   const onContinueToStripe = () => {
-    saveOrgKiloPassSelection(organizationId, { tier, allocations: currentAllocations });
+    saveOrgKiloPassSelection(organizationId, {
+      tier: selectedTier,
+      allocations: currentAllocations,
+    });
     checkout.mutate({
       organizationId,
-      tier,
+      tier: selectedTier,
       allocations: childAllocationInput(currentAllocations),
     });
   };
@@ -134,10 +150,10 @@ export function OrgKiloPassSetup({
       paidSeats={setup.paidSeatCount}
       cadence={setup.cadence === 'yearly' ? 'annual' : 'monthly'}
       renewalDate={formatDateLabel(setup.renewalAt)}
-      selectedTier={tier}
+      selectedTier={selectedTier}
       terms={terms}
       allocations={currentAllocations}
-      quote={quote(terms, tier, setup.paidSeatCount, setup.cadence)}
+      quote={quote(terms, selectedTier, setup.paidSeatCount, setup.cadence)}
       isSubmitting={checkout.isPending}
       onTierChange={setTier}
       onChildAllocationChange={onChildAllocationChange}

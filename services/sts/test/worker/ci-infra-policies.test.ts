@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
-import { bundleFolder, cloudflareDeployGrant } from '../../src/policy/schema';
+import { bundleFolder } from '../../src/policy/schema';
 import { createProvider, providerFetch, signToken } from './support';
 
 // The OpenTofu plan and daily drift jobs: infra-apply.yml on main, environment production.
@@ -17,22 +17,14 @@ const POLICIES = [
     repository: { name: 'cloud', id: '1145038391' },
     events: ['schedule', 'workflow_dispatch'],
     secrets: [],
-    cloudflareGroups: [
-      'Access: Apps and Policies Read',
-      'D1 Read',
-      'Hyperdrive Read',
-      'Queues Read',
-      'Workers KV Storage Read',
-      'Workers R2 Storage Read',
-      'Zone Read',
-    ],
+    cloudflareGrants: 1,
   },
   {
     workload: 'ci-infra-byok-apply',
     repository: { name: 'byok_lambda', id: '1437566158' },
     events: ['schedule'],
     secrets: [WEBHOOK],
-    cloudflareGroups: undefined,
+    cloudflareGrants: 0,
   },
 ];
 
@@ -77,16 +69,14 @@ async function verify(body: Record<string, string>): Promise<VerifyOutcome> {
 }
 
 describe.each(POLICIES)('shipped $workload policy', shipped => {
-  const { workload, repository, events, secrets, cloudflareGroups } = shipped;
-  it('grants only read-only Cloudflare groups and the listed secrets, in production', () => {
+  const { workload, repository, events, secrets, cloudflareGrants } = shipped;
+  it('grants only the listed secrets and Cloudflare grant, in production', () => {
     const policy = policyIndex.get('production', workload);
     if (policy === null) throw new Error(`${workload} is not served in production`);
     expect(policy.secrets).toEqual(secrets);
     expect(policy.scopes).toEqual([]);
-    expect(policy.dynamic).toHaveLength(cloudflareGroups === undefined ? 0 : 1);
-    expect(cloudflareDeployGrant(policy)?.permissionGroups.map(group => group.name)).toEqual(
-      cloudflareGroups
-    );
+    // ci-infra-plan-policies.test.ts pins the groups and zones of each Cloudflare grant.
+    expect(policy.dynamic).toHaveLength(cloudflareGrants);
     expect(bundleFolder(policy).path).toBe(`/ci/${workload}`);
     expect(policyIndex.get('development', workload)).toBeNull();
   });

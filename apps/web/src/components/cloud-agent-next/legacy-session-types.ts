@@ -7,6 +7,7 @@
 
 import type { Images } from '@/lib/images-schema';
 import type { ToolExecution } from './types';
+import { isToolAskSubtype } from '@/lib/cloud-agent/message-utils';
 
 /**
  * Cloud agent message (V1 format)
@@ -119,11 +120,7 @@ export function convertToCloudMessages(dbMessages: Array<Record<string, unknown>
   }
 
   const shouldParseTextMetadata = (ask?: string, say?: string) =>
-    ask === 'tool' ||
-    ask === 'use_mcp_tool' ||
-    ask === 'command' ||
-    say === 'api_req_started' ||
-    say === 'tool';
+    isToolAskSubtype(ask) || say === 'api_req_started' || say === 'tool';
 
   const parseTextMetadata = (rawText?: string): Record<string, unknown> | undefined => {
     if (!rawText) return undefined;

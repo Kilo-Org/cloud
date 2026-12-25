@@ -94,12 +94,11 @@ export function AdvancedConfigPanel({
 }: Readonly<AdvancedConfigPanelProps>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const list = useAgentProfileList(organizationId);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const list = useAgentProfileList(organizationId, { enabled: isExpanded });
   // The save's refusal is stated by the open sheet, so the create must not also
   // toast it: one failure surface, one sentence.
   const { create } = useAgentProfileMutations(organizationId, { quietCreateErrorToast: true });
-
-  const [isExpanded, setIsExpanded] = useState(false);
   const [createdProfile, setCreatedProfile] = useState<ProfileSelectorProfile | null>(null);
   const [saveSheetInstance, setSaveSheetInstance] = useState<number | null>(null);
   // Open-instance ownership: a late settlement from a sheet that has since

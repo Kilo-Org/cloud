@@ -174,11 +174,13 @@ type MutationsResult = ReturnType<typeof useAgentProfileMutations>;
 function ListProbe({
   holder,
   organizationId,
+  enabled,
 }: {
   holder: { current: ListResult | null };
   organizationId?: string;
+  enabled?: boolean;
 }) {
-  holder.current = useAgentProfileList(organizationId);
+  holder.current = useAgentProfileList(organizationId, enabled === undefined ? {} : { enabled });
   return null;
 }
 
@@ -262,6 +264,46 @@ describe('useAgentProfileList', () => {
     expect(current(holder).effectiveDefaultId).toBe('personal-2');
     expect(current(holder).isError).toBe(false);
     expect(mocks.queries.listCombined).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('defers both list queries while disabled and fetches once enabled', async () => {
+    mocks.queries.list.mockResolvedValue([summary({ id: 'personal-1', isDefault: true })]);
+
+    const holder: { current: ListResult | null } = { current: null };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(ListProbe, { holder, enabled: false })
+    );
+
+    expect(mocks.queries.list).not.toHaveBeenCalled();
+    expect(mocks.queries.listCombined).not.toHaveBeenCalled();
+    expect(current(holder).isLoading).toBe(true);
+
+    await act(async () => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(ListProbe, { holder, enabled: true })
+        )
+      );
+      await Promise.resolve();
+    });
+
+    await waitFor(() => current(holder).personalProfiles.length === 1);
+    expect(mocks.queries.list).toHaveBeenCalledTimes(1);
+    expect(mocks.queries.listCombined).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('org context defers listCombined while disabled', async () => {
+    const holder: { current: ListResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(ListProbe, { holder, organizationId: 'org-1', enabled: false })
+    );
+
+    expect(mocks.queries.listCombined).not.toHaveBeenCalled();
+    expect(mocks.queries.list).not.toHaveBeenCalled();
     unmount();
   });
 

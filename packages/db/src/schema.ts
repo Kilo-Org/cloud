@@ -8753,6 +8753,15 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
       )
       .concurrently(),
+    // Supports workspaceFolders.moveSession, which updates unlinked child
+    // sessions by owner, organization, and scope while holding the worktree
+    // row lock. Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_cloud_agent_scope_unlinked')
+      .on(table.kilo_user_id, table.cloud_agent_session_scope_id)
+      .where(
+        sql`${table.cloud_agent_worktree_id} IS NULL AND ${table.cloud_agent_session_scope_id} IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 
@@ -14353,6 +14362,14 @@ export const operation_ledgers = pgTable(
       .concurrently()
       .where(
         sql`${table.domain} = 'session' AND ${table.intent} = 'delete_hosted_session' AND ${table.status} IN ('admitted', 'reconcile_pending')`
+      ),
+    // Partial expression index: workspace folder materialization seeds runtime
+    // locations from create_cloud session ledger results by owner and session.
+    index('IDX_operation_ledgers_create_cloud_session_id')
+      .on(table.kilo_user_id, sql`("canonical_result"->>'cloudAgentSessionId')`)
+      .concurrently()
+      .where(
+        sql`${table.domain} = 'session' AND ${table.intent} = 'create_cloud' AND ${table.resource_key} IS NULL`
       ),
   ]
 );

@@ -46,6 +46,11 @@ import {
   WorkOsOrganizationLinkError,
   linkWorkOsOrganization,
 } from '@/lib/organizations/workos-organization-link';
+import {
+  invalidateAllOrganizationSsoStatus,
+  readOrganizationSsoStatus,
+} from '@/lib/organizations/sso-status';
+import { invalidateAllSsoDiscoveryWorkosFallback } from '@/lib/auth/sso-discovery-workos-fallback';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
@@ -75,6 +80,11 @@ describe('organization SSO router', () => {
   let admin: User;
   let sameDomainUser: User;
   let organization: Organization;
+
+  beforeEach(() => {
+    invalidateAllOrganizationSsoStatus();
+    invalidateAllSsoDiscoveryWorkosFallback();
+  });
 
   beforeAll(async () => {
     admin = await insertTestUser({
@@ -321,6 +331,20 @@ describe('organization SSO router', () => {
       });
     });
 
+    test('requests one connection and serves repeated reads from cache', async () => {
+      const caller = await createCallerWithRole('member');
+
+      await caller.organizations.sso.getConfig({ organizationId: organization.id });
+      await caller.organizations.sso.getConfig({ organizationId: organization.id });
+
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+      expect(listConnections).toHaveBeenCalledTimes(1);
+      expect(listConnections).toHaveBeenCalledWith({
+        organizationId: 'workos_org_read',
+        limit: 1,
+      });
+    });
+
     test('denies a Kilo admin outside the organization without a support grant', async () => {
       const kiloAdmin = await insertTestUser({
         google_user_email: `sso-read-kilo-admin-${crypto.randomUUID()}@example.com`,
@@ -437,6 +461,7 @@ describe('organization SSO router', () => {
     beforeEach(() => {
       getOrganizationByExternalId.mockReset();
       createWorkOSOrganization.mockReset();
+      listConnections.mockReset();
       getOrganizationByExternalId.mockResolvedValue(null);
     });
 
@@ -485,9 +510,77 @@ describe('organization SSO router', () => {
       });
       expect(createWorkOSOrganization).not.toHaveBeenCalled();
     });
+
+    test('invalidates cached SSO status when link cleanup fails after creating the provider', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const target = await createSsoOrganization('Created Cleanup Failure Organization', null);
+      getOrganizationByExternalId.mockResolvedValueOnce(null);
+      await expect(caller.organizations.sso.getConfig({ organizationId: target.id })).resolves.toBe(
+        false
+      );
+
+      createWorkOSOrganization.mockResolvedValue({
+        id: 'workos-created-cleanup-failure',
+        name: 'Created Cleanup Failure Organization',
+        domains: [],
+        externalId: target.id,
+      });
+      deleteOrganization.mockReset();
+      deleteOrganization.mockRejectedValue(new Error('cleanup delete failed'));
+      listConnections.mockResolvedValue({ data: [{ id: 'connection_after_failure' }] });
+      const transaction = jest
+        .spyOn(db, 'transaction')
+        .mockRejectedValueOnce(new Error('database unavailable'));
+      try {
+        await expect(
+          caller.organizations.sso.createConfig({ organizationId: target.id })
+        ).rejects.toThrow('database unavailable');
+      } finally {
+        transaction.mockRestore();
+      }
+
+      expect(deleteOrganization).toHaveBeenCalledWith('workos-created-cleanup-failure');
+
+      getOrganizationByExternalId.mockResolvedValue({
+        id: 'workos_org_after_failure',
+        externalId: target.id,
+        name: 'WorkOS Organization After Failure',
+        domains: [],
+      });
+      await expect(
+        caller.organizations.sso.getConfig({ organizationId: target.id })
+      ).resolves.toMatchObject({ hasConnection: true });
+      expect(listConnections).toHaveBeenCalledWith({
+        organizationId: 'workos_org_after_failure',
+        limit: 1,
+      });
+    });
   });
 
   describe('linkWorkOsOrganization', () => {
+    beforeEach(() => {
+      getOrganizationByExternalId.mockReset();
+      listConnections.mockReset();
+    });
+
+    test('invalidates cached SSO status when it links the organization', async () => {
+      const target = await createSsoOrganization('Linked Cache Organization', null);
+      const workosOrgId = `workos_org_${crypto.randomUUID()}`;
+      getOrganizationByExternalId.mockResolvedValue({
+        id: workosOrgId,
+        externalId: target.id,
+        name: 'Linked Cache WorkOS Organization',
+        domains: [],
+      });
+      listConnections.mockResolvedValue({ data: [] });
+
+      await readOrganizationSsoStatus(target.id);
+      await linkWorkOsOrganization(target.id, workosOrgId);
+      await readOrganizationSsoStatus(target.id);
+
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(2);
+    });
+
     test('refuses to replace a different WorkOS organization link', async () => {
       const target = await createSsoOrganization('Linked Elsewhere Organization', null);
       await db
@@ -557,6 +650,7 @@ describe('organization SSO router', () => {
       getOrganizationByExternalId.mockReset();
       getOrganization.mockReset();
       deleteOrganization.mockReset();
+      listConnections.mockReset();
       getOrganizationByExternalId.mockResolvedValue(null);
       getOrganization.mockRejectedValue(
         Object.assign(new Error('WorkOS organization not found'), { status: 404 })
@@ -687,6 +781,34 @@ describe('organization SSO router', () => {
       await expect(readSsoDomains(target.id)).resolves.toEqual(['workos-failure.test']);
       await expect(readDomainAudits(target.id)).resolves.toEqual([]);
       await expect(readAdminActions(target.id)).resolves.toEqual([]);
+    });
+
+    test('invalidates cached SSO status when local cleanup fails after the remote delete', async () => {
+      const target = await createSsoOrganization('Delete Cache Invalidation Organization', null);
+      const caller = await createSessionCallerForUser(admin.id);
+      getOrganizationByExternalId.mockResolvedValue({
+        id: 'workos_org_cache_delete',
+        externalId: target.id,
+        domains: [],
+      });
+      listConnections.mockResolvedValue({ data: [] });
+      await caller.organizations.sso.getConfig({ organizationId: target.id });
+
+      const transaction = jest
+        .spyOn(db, 'transaction')
+        .mockRejectedValueOnce(new Error('database unavailable'));
+      try {
+        await expect(
+          caller.organizations.sso.deleteConfig({ organizationId: target.id })
+        ).rejects.toThrow('database unavailable');
+      } finally {
+        transaction.mockRestore();
+      }
+
+      getOrganizationByExternalId.mockResolvedValue(null);
+      await expect(caller.organizations.sso.getConfig({ organizationId: target.id })).resolves.toBe(
+        false
+      );
     });
 
     test('records the WorkOS deletion when a later step fails, and names it in the failure row', async () => {

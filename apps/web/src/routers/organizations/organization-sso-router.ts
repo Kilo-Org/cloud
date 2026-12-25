@@ -42,6 +42,7 @@ import { lockOrganizationWorkosLink, WORKOS_LINK_BUDGET } from '@/lib/organizati
 import { isWorkosNotFound, lookupSso } from '@/lib/organizations/workos-authority';
 import {
   getWorkOsOrganizationByExternalId,
+  invalidateOrganizationSsoStatus,
   readOrganizationSsoStatus,
 } from '@/lib/organizations/sso-status';
 import {
@@ -212,6 +213,11 @@ export const organizationSsoRouter = createTRPCRouter({
             throw new TRPCError({ code: 'CONFLICT', message: error.message });
           }
           throw error;
+        } finally {
+          // Invalidate even when the cleanup delete fails: the provider or local
+          // binding may already have changed.
+          invalidateOrganizationSsoStatus(organizationId);
+          invalidateAllSsoDiscoveryWorkosFallback();
         }
         await recordAdminAction(opts.ctx, {
           action: 'organization.sso.config.create',
@@ -311,52 +317,57 @@ export const organizationSsoRouter = createTRPCRouter({
           target,
           message: 'Deleted SSO configuration',
         });
-      await deleteProvider();
+      try {
+        await deleteProvider();
 
-      // Release whatever domains the organization records, and audit them.
-      await withWebAuthorityWriter(async tx => {
-        // Take the move's advisory lock before the organization row lock, as `linkWorkos` does, so a
-        // concurrent move and this delete can never acquire the two in opposite order.
-        if (staleBinding !== null) {
-          await lockOrganizationWorkosLink(tx, staleBinding);
-          if (await workosNamesOrganization(organizationId, staleBinding)) {
-            throw new TRPCError({
-              code: 'SERVICE_UNAVAILABLE',
-              message: 'The SSO configuration changed. Try again shortly.',
-            });
+        // Release whatever domains the organization records, and audit them.
+        await withWebAuthorityWriter(async tx => {
+          // Take the move's advisory lock before the organization row lock, as `linkWorkos` does, so a
+          // concurrent move and this delete can never acquire the two in opposite order.
+          if (staleBinding !== null) {
+            await lockOrganizationWorkosLink(tx, staleBinding);
+            if (await workosNamesOrganization(organizationId, staleBinding)) {
+              throw new TRPCError({
+                code: 'SERVICE_UNAVAILABLE',
+                message: 'The SSO configuration changed. Try again shortly.',
+              });
+            }
           }
-        }
-        await releaseSsoDomains(tx, organizationId, opts.ctx.user);
-        if (workOSOrg) {
-          await tx
-            .update(organizations)
-            .set({ external_org_id: null })
-            .where(
-              and(
-                eq(organizations.id, organizationId),
-                eq(organizations.external_org_id, workOSOrg.id)
-              )
-            );
-          await advanceOrganizationAuthorityVersion(tx, organizationId);
-        } else if (staleBinding !== null) {
-          // No provider record is left to clear the binding it set, and the locked read above
-          // proved WorkOS no longer names this organization, so the local delete clears it.
-          await tx
-            .update(organizations)
-            .set({ external_org_id: null })
-            .where(
-              and(
-                eq(organizations.id, organizationId),
-                eq(organizations.external_org_id, staleBinding),
-                isNull(organizations.directory_id)
-              )
-            );
-          await advanceOrganizationAuthorityVersion(tx, organizationId);
-        }
-      });
+          await releaseSsoDomains(tx, organizationId, opts.ctx.user);
+          if (workOSOrg) {
+            await tx
+              .update(organizations)
+              .set({ external_org_id: null })
+              .where(
+                and(
+                  eq(organizations.id, organizationId),
+                  eq(organizations.external_org_id, workOSOrg.id)
+                )
+              );
+            await advanceOrganizationAuthorityVersion(tx, organizationId);
+          } else if (staleBinding !== null) {
+            // No provider record is left to clear the binding it set, and the locked read above
+            // proved WorkOS no longer names this organization, so the local delete clears it.
+            await tx
+              .update(organizations)
+              .set({ external_org_id: null })
+              .where(
+                and(
+                  eq(organizations.id, organizationId),
+                  eq(organizations.external_org_id, staleBinding),
+                  isNull(organizations.directory_id)
+                )
+              );
+            await advanceOrganizationAuthorityVersion(tx, organizationId);
+          }
+        });
 
-      if (!workOSOrg) await recordLocalDeletion();
-      invalidateAllSsoDiscoveryWorkosFallback();
+        if (!workOSOrg) await recordLocalDeletion();
+      } finally {
+        // Invalidate even when cleanup fails after the remote delete succeeded.
+        invalidateOrganizationSsoStatus(organizationId);
+        invalidateAllSsoDiscoveryWorkosFallback();
+      }
 
       return successResult({ message: 'SSO configuration deleted successfully' });
     }),

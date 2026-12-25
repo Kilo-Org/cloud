@@ -1324,6 +1324,8 @@ export async function reconcilePaidUsageReceipts(
     now?: number;
     /** Exact model requests to inspect (the bounded per-payer path); omitted = fair scan. */
     modelRequestIds?: readonly string[];
+    /** Sub-second re-read delays after a pending first read; `[]` reads exactly once per pass. */
+    pollDelaysMs?: readonly number[];
     /** Caller's abort, e.g. a disconnected request: stops the pass, including awaits. */
     signal?: AbortSignal;
     /** Hard wall-clock budget for this pass, awaited reads included. */
@@ -1387,7 +1389,7 @@ export async function reconcilePaidUsageReceipts(
   const remainingMs = () => (options.deadline ?? Number.POSITIVE_INFINITY) - Date.now();
   const spent = () => options.signal?.aborted === true || remainingMs() <= 0;
   let receipts = await readUsageReceipts(env, usageIds, fetchImpl, readOptions, options.ctx);
-  for (const delayMs of RECEIPT_POLL_DELAYS_MS) {
+  for (const delayMs of options.pollDelaysMs ?? RECEIPT_POLL_DELAYS_MS) {
     if (receipts === null) break;
     if (receipts.every(receipt => receipt.status === 'recorded')) break;
     if (spent()) break;
@@ -1933,6 +1935,7 @@ export async function reconcilePaidBenchmarkRequests(
     limit: 50,
     fetchImpl: options.fetchImpl,
     ctx: options.ctx,
+    pollDelaysMs: [],
   });
   return { ...summary, receipts };
 }

@@ -51,16 +51,63 @@ export function computePolicyLabel(status: {
 
 export type ComputeBillingMode = 'shadow' | 'paid';
 
+export type ComputeRate = { hourlyUsd: number | null; available: boolean };
+
+export type ComputePolicyStatus = {
+  policy?: 'charged' | 'shadow' | 'exempt';
+  admitted?: boolean;
+  billingMode?: ComputeBillingMode;
+};
+
+export type ComputeRatePresentation =
+  | { kind: 'policy'; label: string }
+  | { kind: 'price'; billingMode: ComputeBillingMode; label: string; price: string }
+  | { kind: 'unavailable' }
+  | { kind: 'pending' };
+
 /** Shadow-mode usage is metered but not charged yet, so its price is an upcoming one. */
 export function computePriceLabel(billingMode: ComputeBillingMode): string {
   return billingMode === 'shadow' ? 'Upcoming compute price' : 'Compute price';
 }
 
+/** One policy, availability and billing-mode decision for every compute rate surface. */
+export function resolveComputeRatePresentation(
+  status: ComputePolicyStatus | undefined,
+  rate: ComputeRate | undefined
+): ComputeRatePresentation {
+  if (!status) return { kind: 'pending' };
+  const label = computePolicyLabel(status);
+  if (label) return { kind: 'policy', label };
+  if (!status.billingMode) return { kind: 'pending' };
+  if (!rate?.available || !isKnownHourlyRate(rate.hourlyUsd)) return { kind: 'unavailable' };
+  return {
+    kind: 'price',
+    billingMode: status.billingMode,
+    label: computePriceLabel(status.billingMode),
+    price: formatComputePrice(rate.hourlyUsd),
+  };
+}
+
+/** Inline rate text; shadow-mode prices are explicitly labeled as upcoming. */
+export function formatComputeRatePresentation(
+  presentation: ComputeRatePresentation | undefined
+): string | undefined {
+  if (!presentation || presentation.kind === 'pending') return undefined;
+  if (presentation.kind === 'policy') return presentation.label;
+  if (presentation.kind === 'unavailable') return 'Price unavailable';
+  return presentation.billingMode === 'shadow'
+    ? `${presentation.label}: ${presentation.price}`
+    : presentation.price;
+}
+
 /** The price to show before a session starts, or null when the billing mode or price is unknown. */
 export function computePriceNote(
   billingMode: ComputeBillingMode | undefined,
-  rate: { hourlyUsd: number | null; available: boolean } | undefined
+  rate: ComputeRate | undefined
 ): { label: string; price: string } | null {
-  if (!billingMode || !rate?.available || !isKnownHourlyRate(rate.hourlyUsd)) return null;
-  return { label: computePriceLabel(billingMode), price: formatComputePrice(rate.hourlyUsd) };
+  if (!billingMode) return null;
+  const presentation = resolveComputeRatePresentation({ policy: 'charged', billingMode }, rate);
+  return presentation.kind === 'price'
+    ? { label: presentation.label, price: presentation.price }
+    : null;
 }

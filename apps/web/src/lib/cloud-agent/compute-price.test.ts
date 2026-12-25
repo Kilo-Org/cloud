@@ -1,6 +1,12 @@
 import { describe, expect, it } from '@jest/globals';
 import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
-import { computePolicyLabel, computePriceNote, kiloContainersInstance } from './compute-price';
+import {
+  computePolicyLabel,
+  computePriceNote,
+  formatComputeRatePresentation,
+  kiloContainersInstance,
+  resolveComputeRatePresentation,
+} from './compute-price';
 
 describe('kiloContainersInstance', () => {
   it('returns the instance of a Kilo-hosted container only', () => {
@@ -42,4 +48,68 @@ it('distinguishes included, rollout and unavailable compute', () => {
   expect(computePolicyLabel({ policy: 'shadow', admitted: true })).toBe('No charge (rollout)');
   expect(computePolicyLabel({ policy: 'shadow', admitted: false })).toBe('Unavailable');
   expect(computePolicyLabel({ policy: 'charged', admitted: true })).toBeUndefined();
+});
+
+describe('resolveComputeRatePresentation', () => {
+  const charged = { policy: 'charged', billingMode: 'paid' } as const;
+
+  it('gives policy labels precedence over rate availability', () => {
+    expect(resolveComputeRatePresentation({ policy: 'exempt', admitted: true }, undefined)).toEqual(
+      { kind: 'policy', label: 'Included' }
+    );
+    expect(
+      resolveComputeRatePresentation(
+        { policy: 'shadow', admitted: true, billingMode: 'shadow' },
+        { hourlyUsd: 0.18, available: false }
+      )
+    ).toEqual({ kind: 'policy', label: 'No charge (rollout)' });
+    expect(
+      resolveComputeRatePresentation(
+        { policy: 'shadow', admitted: false, billingMode: 'shadow' },
+        rate
+      )
+    ).toEqual({ kind: 'policy', label: 'Unavailable' });
+  });
+
+  it('labels shadow pricing as upcoming and paid pricing as a current price', () => {
+    const shadow = resolveComputeRatePresentation({ ...charged, billingMode: 'shadow' }, rate);
+    const paid = resolveComputeRatePresentation(charged, rate);
+    expect(shadow).toEqual({
+      kind: 'price',
+      billingMode: 'shadow',
+      label: 'Upcoming compute price',
+      price: '~$0.18/hr',
+    });
+    expect(paid).toEqual({
+      kind: 'price',
+      billingMode: 'paid',
+      label: 'Compute price',
+      price: '~$0.18/hr',
+    });
+    expect(formatComputeRatePresentation(shadow)).toBe('Upcoming compute price: ~$0.18/hr');
+    expect(formatComputeRatePresentation(paid)).toBe('~$0.18/hr');
+  });
+
+  it.each([
+    ['the rate is missing', undefined],
+    ['the SKU accepts no new usage', { hourlyUsd: 0.18, available: false }],
+    ['the SKU has no price', { hourlyUsd: null, available: true }],
+    ['the price is zero', { hourlyUsd: 0, available: true }],
+    ['the price is not finite', { hourlyUsd: Number.NaN, available: true }],
+  ] as const)('reports unavailable pricing when %s', (_case, candidate) => {
+    expect(resolveComputeRatePresentation(charged, candidate)).toEqual({ kind: 'unavailable' });
+    expect(formatComputeRatePresentation(resolveComputeRatePresentation(charged, candidate))).toBe(
+      'Price unavailable'
+    );
+  });
+
+  it('stays pending while the policy status or billing mode is unknown', () => {
+    expect(resolveComputeRatePresentation(undefined, rate)).toEqual({ kind: 'pending' });
+    expect(resolveComputeRatePresentation({ policy: 'charged', admitted: true }, rate)).toEqual({
+      kind: 'pending',
+    });
+    expect(formatComputeRatePresentation(resolveComputeRatePresentation(undefined, rate))).toBe(
+      undefined
+    );
+  });
 });

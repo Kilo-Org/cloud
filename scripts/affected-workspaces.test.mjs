@@ -1398,11 +1398,16 @@ test('a vitest alias closure resolves tsconfig path aliases across web files', t
   assert.deepEqual(helper.deploy_dirs, ['apps/web']);
 });
 
-test('expo/tsconfig.base.json stays alias-free for the no-node_modules skip', () => {
+test('expo/tsconfig.base.json stays alias-free for the no-node_modules skip', t => {
   const basePath = fileURLToPath(
     new URL('../apps/mobile/node_modules/expo/tsconfig.base.json', import.meta.url)
   );
-  if (!existsSync(basePath)) return;
+  if (!existsSync(basePath)) {
+    t.skip(
+      'apps/mobile node_modules not installed; enforced in apps/mobile/src/lib/expo-tsconfig-contract.test.ts'
+    );
+    return;
+  }
   const parsed = JSON.parse(readFileSync(basePath, 'utf8'));
   assert.equal(parsed.extends, undefined);
   assert.equal(parsed.compilerOptions?.baseUrl, undefined);

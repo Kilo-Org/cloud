@@ -797,8 +797,9 @@ function stripJsonc(raw) {
 // `compilerOptions.baseUrl`, or further `extends`. When `node_modules/` is not
 // installed (the CI `changes` job), these are skipped instead of failing
 // closed to a workspace-wide closure. When installed, they are still parsed
-// so any future aliases are honored; the contract test in
-// `affected-workspaces.test.mjs` fails loudly if this stops holding.
+// so any future aliases are honored; the CI-enforced contract test in
+// `apps/mobile/src/lib/expo-tsconfig-contract.test.ts` fails loudly if this
+// stops holding.
 const ALIAS_FREE_EXTERNAL_TSCONFIGS = new Set(['expo/tsconfig.base.json']);
 
 // Collect path aliases and their targets from a workspace's tsconfig.json and

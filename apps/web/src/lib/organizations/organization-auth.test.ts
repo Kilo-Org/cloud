@@ -1168,6 +1168,31 @@ describe('getAuthorizedOrgContext', () => {
       }
     });
 
+    test('keeps a non-member 404 when the concurrent browser SSO policy read fails', async () => {
+      const outsider = await insertTestUser({ is_admin: false });
+      await requireOrganizationSso(
+        testOrganizationId,
+        'browser-sso-nonmember-failure.example.test'
+      );
+      mockSsoUnavailable = true;
+      try {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride: browserSessionAuth(outsider),
+        });
+
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.nextResponse.status).toBe(404);
+          expect(result.browserSessionSsoRequired).toBeUndefined();
+          await expect(result.nextResponse.json()).resolves.toEqual({
+            error: 'Organization not found',
+          });
+        }
+      } finally {
+        mockSsoUnavailable = false;
+      }
+    });
+
     test('should deny non-admin users with wrong role when roles are specified', async () => {
       const regularUser = await insertTestUser({ is_admin: false });
 

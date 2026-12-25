@@ -623,6 +623,57 @@ test('lightweight sidecar-free jobs prefer the fast-lane runners', () => {
     assert.equal(ciJobs[id].services, undefined, `${id}: no service containers on the fast lane`);
     assert.equal(ciJobs[id]['runs-on'], lane(fallback), `${id} prefers the fast lane`);
   }
+  for (const id of ['i18n-leftover', 'i18n-catalogs']) {
+    assert.equal(
+      kiloAppJobs[id].services,
+      undefined,
+      `${id}: no service containers on the fast lane`
+    );
+    assert.equal(
+      kiloAppJobs[id]['runs-on'],
+      lane("vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404'"),
+      `${id} prefers the fast lane`
+    );
+  }
+  assert.equal(
+    kiloAppJobs['i18n-leftover']['runs-on'],
+    kiloAppJobs['mobile-changes']['runs-on'],
+    'i18n-leftover matches the mobile-changes fast lane'
+  );
+  assert.equal(
+    kiloAppJobs['i18n-catalogs']['runs-on'],
+    kiloAppJobs['mobile-changes']['runs-on'],
+    'i18n-catalogs matches the mobile-changes fast lane'
+  );
+});
+
+test('cloudflare-latency-ingest is a fast workspace-tests row with no service containers', () => {
+  const step = ciJobs.changes.steps.find(candidate => candidate.id === 'workspaces');
+  assert.match(
+    step.run,
+    /elif \$n == "cloudflare-latency-ingest" then\s+\(\. \+ \{runner:\$default, fast:true\}\)/,
+    'cloudflare-latency-ingest gets fast:true on the default runner'
+  );
+  assert.equal(
+    ciJobs['workspace-tests'].services,
+    undefined,
+    'workspace-tests: no service containers, so the fast lane needs no sidecars'
+  );
+  const runsOn = ciJobs['workspace-tests']['runs-on'];
+  assert.match(
+    runsOn,
+    /matrix\.workspace\.fast == true && startsWith\(vars\.KWF_FAST_RUNNER_LABEL/
+  );
+  assert.match(
+    runsOn,
+    /matrix\.workspace\.fast == true && startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL/
+  );
+  assert.match(runsOn, /startsWith\(vars\.KWF_WARM_RUNNER_LABEL/);
+  assert.match(runsOn, /startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL/);
+  assert.match(
+    runsOn,
+    /matrix\.workspace\.runner \|\| vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-2vcpu-ubuntu-2404'/
+  );
 });
 
 test('the required CI check runs the scoped webhook execution callback fixtures', () => {
@@ -2036,7 +2087,7 @@ test('workspace-tests sizes heavy rows on medium and the rest on default', () =>
   );
   assert.equal(
     ciJobs['workspace-tests']['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}"
   );
 });
 

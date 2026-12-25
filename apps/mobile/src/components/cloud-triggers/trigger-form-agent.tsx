@@ -57,7 +57,8 @@ export function TriggerFormAgent({
   const { t } = useTranslation();
   const models = useAvailableModels(organizationId, 'shared_services');
   // A saved name is resolved up front so the row can show it before the picker
-  // opens; the list itself is only needed then.
+  // opens; the list itself is only needed then, and the picker shows its own
+  // pending and failed states while that deferred read runs.
   const environmentsEnabled =
     openSheet === 'environment' || (draft.environmentId !== null && draft.environmentId.length > 0);
   const environments = useTriggerEnvironments(
@@ -65,6 +66,12 @@ export function TriggerFormAgent({
     draft.repository,
     environmentsEnabled
   );
+  // A no-data refetch resets a failed query to `pending` and clears `isError`
+  // in TanStack Query v5. Hold the failure row through the retry so the picker
+  // keeps its retry control and busy state until the request settles.
+  const environmentsFailed =
+    (environments.isError || (environments.isLoading && environments.isFetched)) &&
+    environments.environments.length === 0;
   // The server checks a profile against the run's owner: a trigger that runs as
   // its creator takes the caller's own profiles, never the organization's.
   const profilesEnabled =
@@ -73,6 +80,9 @@ export function TriggerFormAgent({
     draft.runAsCreator ? undefined : organizationId,
     profilesEnabled
   );
+  const profilesFailed =
+    (profiles.isError || (profiles.isLoading && profiles.isFetched)) &&
+    profiles.profiles.length === 0;
   const isCustomAgent = !BUILTIN_AGENT_MODES.some(mode => mode === draft.agent);
   const { markTouched, shownProblem } = useTouchedProblems(problems);
   // TanStack Query v5 resets a no-data query to `pending` when it refetches,
@@ -204,6 +214,13 @@ export function TriggerFormAgent({
           })),
         ]}
         selected={draft.environmentId}
+        isLoading={environments.isLoading && !environmentsFailed}
+        isError={environmentsFailed}
+        onRetry={() => {
+          environments.refetch();
+        }}
+        isRetrying={environmentsFailed && environments.isFetching}
+        errorTitle={t('agentChat.environment.couldNotLoadEnvironments')}
         onSelect={value => {
           onDraftChange({ ...draft, environmentId: value });
         }}
@@ -222,6 +239,13 @@ export function TriggerFormAgent({
           })),
         ]}
         selected={draft.profileId}
+        isLoading={profiles.isLoading && !profilesFailed}
+        isError={profilesFailed}
+        onRetry={() => {
+          profiles.refetch();
+        }}
+        isRetrying={profilesFailed && profiles.isFetching}
+        errorTitle={t('profiles.loadFailed')}
         onSelect={value => {
           onDraftChange({ ...draft, profileId: value });
         }}

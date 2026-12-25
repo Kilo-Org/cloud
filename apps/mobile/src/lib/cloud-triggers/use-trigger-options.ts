@@ -76,6 +76,8 @@ export function useTriggerEnvironments(
   return {
     environments,
     isLoading: queryEnabled && query.isPending,
+    isFetching: queryEnabled && query.isFetching,
+    isFetched: query.isFetched,
     isError: query.isError,
     refetch: () => {
       void query.refetch();
@@ -100,6 +102,8 @@ export function useTriggerProfiles(organizationId: string | undefined, enabled: 
   return {
     profiles,
     isLoading: enabled && query.isPending,
+    isFetching: enabled && query.isFetching,
+    isFetched: query.isFetched,
     isError: query.isError,
     refetch: () => {
       void query.refetch();

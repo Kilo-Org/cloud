@@ -10,8 +10,9 @@
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { i18n } from '@/i18n';
 import { createTriggerDraft, type TriggerDraft } from '@/lib/cloud-triggers/trigger-draft';
-import { act } from '@/test/renderer';
+import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 import { type TriggerAgentSheet, TriggerFormAgent } from './trigger-form-agent';
@@ -59,6 +60,8 @@ const reads = vi.hoisted(() => ({
   agentProfiles: 0,
   environmentInputs: [] as unknown[],
   profileInputs: [] as unknown[],
+  cloudEnvironmentsResponse: null as null | (() => Promise<unknown>),
+  agentProfilesResponse: null as null | (() => Promise<unknown>),
 }));
 
 function listOptions(
@@ -72,7 +75,9 @@ function listOptions(
     queryKey: [`${key}.list`, input],
     queryFn: () => {
       reads[key] += 1;
-      return Promise.resolve([]);
+      const response =
+        key === 'cloudEnvironments' ? reads.cloudEnvironmentsResponse : reads.agentProfilesResponse;
+      return response === null ? Promise.resolve([]) : response();
     },
     enabled: options?.enabled,
   };
@@ -124,7 +129,19 @@ beforeEach(() => {
   reads.agentProfiles = 0;
   reads.environmentInputs = [];
   reads.profileInputs = [];
+  reads.cloudEnvironmentsResponse = null;
+  reads.agentProfilesResponse = null;
 });
+
+function visibleChoiceSheet(root: ReactTestRenderer['root']) {
+  const sheet = root
+    .findAll(node => String(node.type) === 'TriggerChoiceSheet')
+    .find(node => node.props.visible === true);
+  if (!sheet) {
+    throw new Error('expected one visible choice sheet');
+  }
+  return sheet;
+}
 
 describe('trigger form agent option reads', () => {
   it('runs no environment or profile query on open without saved ids or an open sheet', async () => {
@@ -210,6 +227,56 @@ describe('trigger form agent option reads', () => {
       expect(reads.profileInputs.at(-1)).toEqual({ organizationId: 'org-1' });
     } finally {
       organization.unmount();
+    }
+  });
+
+  it('passes the pending state to the sheet while the deferred environment read runs', async () => {
+    const pending = Promise.withResolvers<unknown[]>();
+    reads.cloudEnvironmentsResponse = () => pending.promise;
+    const view = await mountAgent(draftWith({ repository: 'acme/widgets' }), 'environment');
+    try {
+      const sheet = visibleChoiceSheet(view.renderer.root);
+      expect(sheet.props.isLoading).toBe(true);
+      expect(sheet.props.isError).toBe(false);
+      expect(sheet.props.isRetrying).toBe(false);
+    } finally {
+      pending.resolve([]);
+      view.unmount();
+    }
+  });
+
+  it('keeps the failure row with a busy retry while the profile read retries', async () => {
+    let calls = 0;
+    const retry = Promise.withResolvers<unknown[]>();
+    reads.agentProfilesResponse = () => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.reject(new Error('profile read failed'));
+      }
+      return retry.promise;
+    };
+    const view = await mountAgent(draftWith({ repository: 'acme/widgets' }), 'profile');
+    try {
+      await waitFor(() => visibleChoiceSheet(view.renderer.root).props.isError === true);
+      const failed = visibleChoiceSheet(view.renderer.root);
+      expect(failed.props.isLoading).toBe(false);
+      expect(failed.props.isRetrying).toBe(false);
+      expect(typeof failed.props.onRetry).toBe('function');
+      expect(failed.props.errorTitle).toBe(i18n.t('profiles.loadFailed'));
+
+      act(() => {
+        (failed.props.onRetry as () => void)();
+      });
+      await waitFor(() => {
+        const sheet = visibleChoiceSheet(view.renderer.root);
+        return sheet.props.isRetrying === true;
+      });
+      const retrying = visibleChoiceSheet(view.renderer.root);
+      expect(retrying.props.isError).toBe(true);
+      expect(retrying.props.isLoading).toBe(false);
+    } finally {
+      retry.resolve([]);
+      view.unmount();
     }
   });
 });

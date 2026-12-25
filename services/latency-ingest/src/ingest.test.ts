@@ -3,6 +3,10 @@ import { readFileSync } from 'node:fs';
 // so import Node's explicitly to keep the two types identical.
 import { fileURLToPath, URL } from 'node:url';
 import { isVersionBelow } from '@kilocode/app-shared/app-version';
+import {
+  MAX_PROCEDURE_LENGTH,
+  MAX_PROCEDURES_PER_SAMPLE,
+} from '@kilocode/app-shared/observability';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
@@ -251,6 +255,34 @@ describe('handleLatencyIngest body validation', () => {
     expect(durationLines(lines)).toMatchObject([{ status: 400, outcome: 'invalid_body' }]);
   });
 
+  it('rejects invalid sample identifiers before logging any client line', async () => {
+    const invalidSamples = [
+      sample({ requestId: 'r'.repeat(65) }),
+      sample({ requestId: 'bad id' }),
+      sample({ requestId: 'bad/id' }),
+      sample({
+        procedures: Array.from(
+          { length: MAX_PROCEDURES_PER_SAMPLE + 1 },
+          (_, index) => `p${index}`
+        ),
+      }),
+      sample({ procedures: ['p'.repeat(MAX_PROCEDURE_LENGTH + 1)] }),
+      sample({ procedures: ['user/getMe'] }),
+      sample({ procedures: ['user.get Me'] }),
+    ];
+
+    for (const invalid of invalidSamples) {
+      const { deps, lines } = makeDeps();
+      const response = await handleLatencyIngest(post({ samples: [invalid] }), deps);
+
+      expect(response.status).toBe(400);
+      expect(sampleLines(lines)).toHaveLength(0);
+      expect(durationLines(lines)).toMatchObject([
+        { route: '/v1/latency', method: 'POST', status: 400, outcome: 'invalid_body' },
+      ]);
+    }
+  });
+
   it('returns 400 on an unknown extra key', async () => {
     const { deps } = makeDeps();
     const request = post({ samples: [sample()], userId: 'should-not-be-accepted' });
@@ -404,6 +436,28 @@ describe('handleLatencyIngest body validation', () => {
 });
 
 describe('handleLatencyIngest accepted batches', () => {
+  it('accepts UUID and fallback request ids and dot-separated procedure paths', async () => {
+    const { deps, lines } = makeDeps();
+    const samples = [
+      sample({
+        requestId: '2f1c0d3e-4a5b-6789:00.11_a',
+        procedures: ['organization.members.list', 'agent_session.read'],
+      }),
+      sample({ requestId: 'req-abc-123', procedures: [] }),
+    ];
+
+    const response = await handleLatencyIngest(post({ samples }), deps);
+
+    expect(response.status).toBe(204);
+    expect(sampleLines(lines)).toMatchObject([
+      {
+        requestId: '2f1c0d3e-4a5b-6789:00.11_a',
+        procedures: ['organization.members.list', 'agent_session.read'],
+      },
+      { requestId: 'req-abc-123', procedures: [] },
+    ]);
+  });
+
   it('returns 204 and logs one line per sample', async () => {
     const { deps, lines } = makeDeps();
     const samples = [sample(), sample({ requestId: 'req-2', procedures: ['activeSessions.list'] })];

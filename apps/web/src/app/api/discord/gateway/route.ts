@@ -30,14 +30,25 @@ const GATEWAY_DURATION_MS = 770 * 1000; // ~12.8 minutes (30s buffer before 800s
 const HEARTBEAT_INTERVAL_MS = 10_000; // 10 seconds
 const MAX_IN_FLIGHT_FORWARDS = 8;
 const FORWARD_TIMEOUT_MS = 10_000;
+const MAX_CAUSE_DEPTH = 5;
 
-function serializeError(error: unknown): Record<string, unknown> {
+function serializeError(
+  error: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet()
+): Record<string, unknown> {
   if (error instanceof Error) {
+    seen.add(error);
+    const cause = error.cause;
+    const includeCause =
+      cause !== undefined &&
+      depth < MAX_CAUSE_DEPTH &&
+      !(cause instanceof Error && seen.has(cause));
     return {
       name: error.name,
       message: error.message,
       stack: error.stack,
-      ...(error.cause !== undefined ? { cause: serializeError(error.cause) } : {}),
+      ...(includeCause ? { cause: serializeError(cause, depth + 1, seen) } : {}),
     };
   }
   return { name: typeof error, message: String(error) };

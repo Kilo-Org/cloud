@@ -1,5 +1,6 @@
-import { type ReactNode } from 'react';
-import { useAtomValue } from 'jotai';
+/* eslint-disable max-lines -- the subagent card, its scoped subscription, and nested transcript rows share one contract */
+import { memo, type ReactNode, useMemo } from 'react';
+import { atom, useAtomValue } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 import { Bot, Loader2 } from '@/components/ui/icons';
@@ -30,6 +31,7 @@ import {
 } from './child-session-card-state';
 import { getChildSessionModelLabel } from './child-session-model';
 import { ChildSessionModelLabel } from './child-session-model-label';
+import { areStoredMessageListsEqual } from './child-session-sheet-memo';
 import { MessageErrorBoundary } from './message-error-boundary';
 import { partRendersContent } from './message-visibility';
 import { isToolPart } from './part-types';
@@ -37,6 +39,7 @@ import { useOptionalSessionManager } from './session-manager-context';
 import { toolStatusLabel } from './tool-status-label';
 
 const MAX_NESTING_DEPTH = 5;
+const EMPTY_CHILD_MESSAGES: StoredMessage[] = [];
 
 type ChildSessionStatus = ToolPart['state']['status'];
 
@@ -57,7 +60,7 @@ type ChildSessionSectionProps = {
   modelOptions?: SessionModelOption[];
 };
 
-export function ChildSessionSection({
+function ChildSessionSectionView({
   part,
   childMessages,
   onOpenChildSession,
@@ -146,6 +149,24 @@ export function ChildSessionSection({
   );
 }
 
+function areChildSessionSectionPropsEqual(
+  previous: Readonly<ChildSessionSectionProps>,
+  next: Readonly<ChildSessionSectionProps>
+): boolean {
+  return (
+    previous.part === next.part &&
+    areStoredMessageListsEqual(previous.childMessages, next.childMessages) &&
+    previous.onOpenChildSession === next.onOpenChildSession &&
+    previous.modelOptions === next.modelOptions
+  );
+}
+
+const MemoizedChildSessionSection = memo(ChildSessionSectionView, areChildSessionSectionPropsEqual);
+
+export function ChildSessionSection(props: Readonly<ChildSessionSectionProps>) {
+  return <MemoizedChildSessionSection {...props} />;
+}
+
 type LiveChildSessionSectionProps = {
   part: ToolPart;
   /** Resolves the child transcript. Read on every render so the caller's projection applies. */
@@ -166,13 +187,14 @@ type LiveChildSessionSectionProps = {
  * Outside the session screen (tests, lighter hosts) there is no manager and the
  * card renders the resolved list the caller already produced, exactly as before.
  */
-export function LiveChildSessionSection({
+function LiveChildSessionSectionView({
   part,
   getChildMessages,
   onOpenChildSession,
   modelOptions,
 }: Readonly<LiveChildSessionSectionProps>) {
   const manager = useOptionalSessionManager();
+  const sessionId = getTaskToolSessionId(part);
   if (!manager) {
     return (
       <ChildSessionSection
@@ -183,9 +205,20 @@ export function LiveChildSessionSection({
       />
     );
   }
+  if (!sessionId) {
+    return (
+      <ChildSessionSection
+        part={part}
+        childMessages={EMPTY_CHILD_MESSAGES}
+        onOpenChildSession={onOpenChildSession}
+        modelOptions={modelOptions}
+      />
+    );
+  }
   return (
     <SubscribedChildSessionSection
       manager={manager}
+      sessionId={sessionId}
       part={part}
       getChildMessages={getChildMessages}
       onOpenChildSession={onOpenChildSession}
@@ -194,20 +227,62 @@ export function LiveChildSessionSection({
   );
 }
 
+const MemoizedLiveChildSessionSection = memo(LiveChildSessionSectionView);
+
+export function LiveChildSessionSection(props: Readonly<LiveChildSessionSectionProps>) {
+  return <MemoizedLiveChildSessionSection {...props} />;
+}
+
+type SubscribedChildSessionSectionProps = LiveChildSessionSectionProps & {
+  manager: SessionManager;
+  sessionId: KiloSessionId;
+};
+
+function createScopedChildMessagesAtom(manager: SessionManager, sessionId: KiloSessionId) {
+  let previous: StoredMessage[] | null = null;
+  return atom(get => {
+    // Read this session's raw rows straight from the manager getter. Calling a
+    // caller-supplied projection here would read a ref that still holds the
+    // previous publish while the store recomputes this atom.
+    const next = get(manager.atoms.childMessages)(sessionId);
+    if (previous !== null && areStoredMessageListsEqual(previous, next)) {
+      return previous;
+    }
+    previous = next;
+    return next;
+  });
+}
+
 function SubscribedChildSessionSection({
   manager,
+  sessionId,
   part,
   getChildMessages,
   onOpenChildSession,
   modelOptions,
-}: Readonly<LiveChildSessionSectionProps & { manager: SessionManager }>) {
-  // Subscribe for re-render only; the list itself is read through the caller's
-  // accessor so a hidden-thinking projection still applies.
-  useAtomValue(manager.atoms.childMessages);
+}: Readonly<SubscribedChildSessionSectionProps>) {
+  const childMessagesAtom = useMemo(
+    () => createScopedChildMessagesAtom(manager, sessionId),
+    [manager, sessionId]
+  );
+  // Subscribe to this child session only; the derived atom keeps its previous
+  // array identity when another session streams and this session's messages
+  // are unchanged, so the store does not notify this card.
+  const storedChildMessages = useAtomValue(childMessagesAtom);
+  // A caller can change its projection (for example toggling hidden thinking
+  // rows) without publishing to the store, leaving the derived atom's cached
+  // value stale until the next child-message publish. Resolve the current
+  // projection on render and keep the stored array only while it still matches
+  // element-wise, so projection-only changes apply immediately while unchanged
+  // lists preserve their identity for the memoized card.
+  const projectedChildMessages = getChildMessages(sessionId);
+  const childMessages = areStoredMessageListsEqual(storedChildMessages, projectedChildMessages)
+    ? storedChildMessages
+    : projectedChildMessages;
   return (
     <ChildSessionSection
       part={part}
-      childMessages={resolveChildMessages(part, getChildMessages)}
+      childMessages={childMessages}
       onOpenChildSession={onOpenChildSession}
       modelOptions={modelOptions}
     />
@@ -219,7 +294,7 @@ function resolveChildMessages(
   getChildMessages: (sessionId: string) => StoredMessage[]
 ): StoredMessage[] {
   const sessionId = getTaskToolSessionId(part);
-  return sessionId ? getChildMessages(sessionId) : [];
+  return sessionId ? getChildMessages(sessionId) : EMPTY_CHILD_MESSAGES;
 }
 
 export function ChildSessionMessage({

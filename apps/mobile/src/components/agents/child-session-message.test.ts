@@ -60,8 +60,6 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('./message-error-boundary', () => ({
   MessageErrorBoundary: ({ children }: { children?: unknown }) => children,
 }));
-// Two cases below invoke `ChildSessionSection` directly (outside React); stub the
-// translation hook so the direct call does not trip the rules of hooks.
 vi.mock('@/lib/tool-summary-translation/use-translated-tool-summary', () => ({
   useTranslatedToolSummary: (text: string) => text,
 }));
@@ -323,42 +321,47 @@ describe('ChildSessionMessage completion', () => {
 });
 
 describe('ChildSessionSection model label', () => {
-  it('renders the model label when child messages carry model data', () => {
+  it('renders the model label when child messages carry model data', async () => {
     const childMessages = [makeMessage([makeTextPart('child text')])];
     const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
     const part = makeToolPart('task', taskCompletedState);
-
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ChildSessionSection({
-      part,
-      childMessages,
-      modelOptions: [modelOption],
-      onOpenChildSession,
-    });
-
-    const labels = findByType(root, ChildSessionModelLabel);
-    expect(labels).toHaveLength(1);
-    expect(labels[0]?.props).toMatchObject({ modelLabel: 'Test Model' });
+    const { renderer, unmount } = await renderWithProviders(
+      React.createElement(ChildSessionSection, {
+        part,
+        childMessages,
+        modelOptions: [modelOption],
+        onOpenChildSession,
+      })
+    );
+    try {
+      const labels = renderer.root.findAllByType(ChildSessionModelLabel);
+      expect(labels).toHaveLength(1);
+      expect(labels[0]?.props).toMatchObject({ modelLabel: 'Test Model' });
+    } finally {
+      unmount();
+    }
   });
 
-  it('hides the model label when child messages are empty and still renders the card', () => {
+  it('hides the model label when child messages are empty and still renders the card', async () => {
     const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
     const part = makeToolPart('task', taskCompletedState);
-
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ChildSessionSection({
-      part,
-      childMessages: [],
-      modelOptions: [modelOption],
-      onOpenChildSession,
-    });
-
-    expect(findByType(root, ChildSessionModelLabel)).toHaveLength(0);
-    const taskNameTexts = findAll(
-      root,
-      el => el.type === Text && textChildren(el) === 'child task'
+    const { renderer, unmount } = await renderWithProviders(
+      React.createElement(ChildSessionSection, {
+        part,
+        childMessages: [],
+        modelOptions: [modelOption],
+        onOpenChildSession,
+      })
     );
-    expect(taskNameTexts).toHaveLength(1);
+    try {
+      expect(renderer.root.findAllByType(ChildSessionModelLabel)).toHaveLength(0);
+      const taskNameTexts = renderer.root
+        .findAllByType(Text)
+        .filter(el => el.props.children === 'child task');
+      expect(taskNameTexts).toHaveLength(1);
+    } finally {
+      unmount();
+    }
   });
 
   it('passes modelOptions through to the nested ChildSessionSection', () => {

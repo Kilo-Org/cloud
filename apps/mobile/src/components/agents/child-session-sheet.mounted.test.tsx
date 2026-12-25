@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the sheet surface, hydration states, and incremental transcript derivation share one mounted harness */
 import { act } from '@/test/renderer';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -21,7 +22,9 @@ import {
 } from './child-session-sheet-test-helpers';
 import { QueryError } from '@/components/query-error';
 import { i18n } from '@/i18n';
+import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { ChildSessionModelLabel } from './child-session-model-label';
+import { deriveChildSessionSheetMessageSnapshot } from './child-session-sheet-memo';
 
 vi.mock('@/components/agents/session-detail-skeleton', () => ({
   SessionSkeletonMessages: 'SessionSkeletonMessages',
@@ -133,6 +136,108 @@ describe('ChildSessionSheet title layout', () => {
   });
 });
 
+function modelOption(name: string): SessionModelOption {
+  return {
+    id: 'kilo/model',
+    name,
+    displayId: 'model',
+    variants: [],
+    isPreferred: false,
+    showGatewayMetadata: false,
+    provider: { id: 'kilo', name: 'Kilo' },
+    modelRef: { providerID: 'kilo', modelID: 'model' },
+  };
+}
+
+describe('deriveChildSessionSheetMessageSnapshot', () => {
+  it('keeps rowMessages identity across invisible tail updates and matches full filtering', () => {
+    const visible = makeAssistantMessage('m1', 'child text');
+    const hidden = makeAssistantMessage('m2', '');
+    const options = [modelOption('First')];
+    const first = deriveChildSessionSheetMessageSnapshot(null, {
+      sessionId: 'child-1',
+      messages: [visible, hidden],
+      modelOptions: options,
+    });
+    expect(first.rowMessages).toEqual([visible]);
+
+    const hiddenUpdated = makeAssistantMessage('m2', '   ');
+    const second = deriveChildSessionSheetMessageSnapshot(first, {
+      sessionId: 'child-1',
+      messages: [visible, hiddenUpdated],
+      modelOptions: options,
+    });
+    expect(second.rowMessages).toBe(first.rowMessages);
+    expect(second.rowMessages).toEqual([visible]);
+    expect(second.modelLabel).toBe('First');
+
+    const visibleUpdated = makeAssistantMessage('m1', 'child text updated');
+    const third = deriveChildSessionSheetMessageSnapshot(second, {
+      sessionId: 'child-1',
+      messages: [visibleUpdated, hiddenUpdated],
+      modelOptions: options,
+    });
+    expect(third.rowMessages).not.toBe(second.rowMessages);
+    expect(third.rowMessages).toEqual([visibleUpdated]);
+    expect(third.modelLabel).toBe('First');
+  });
+
+  it('matches full filtering and model labels across prepends, appends, session switches, and model option changes', () => {
+    const optionsA = [modelOption('First')];
+    const optionsB = [modelOption('Second')];
+    const base = makeAssistantMessage('m2', 'child text');
+    const first = deriveChildSessionSheetMessageSnapshot(null, {
+      sessionId: 'child-1',
+      messages: [base],
+      modelOptions: optionsA,
+    });
+
+    const olderHidden = makeAssistantMessage('m0', '');
+    const prepended = deriveChildSessionSheetMessageSnapshot(first, {
+      sessionId: 'child-1',
+      messages: [olderHidden, base],
+      modelOptions: optionsA,
+    });
+    expect(prepended.rowMessages).toBe(first.rowMessages);
+    expect(prepended.rowMessages).toEqual([base]);
+    expect(prepended.modelLabel).toBe('First');
+
+    const olderVisible = makeAssistantMessage('m0v', 'older text');
+    const prependedVisible = deriveChildSessionSheetMessageSnapshot(first, {
+      sessionId: 'child-1',
+      messages: [olderVisible, base],
+      modelOptions: optionsA,
+    });
+    expect(prependedVisible.rowMessages).toEqual([olderVisible, base]);
+    expect(prependedVisible.modelLabel).toBe('First');
+
+    const appended = makeAssistantMessage('m3', 'appended text');
+    const appendedSnapshot = deriveChildSessionSheetMessageSnapshot(prepended, {
+      sessionId: 'child-1',
+      messages: [olderHidden, base, appended],
+      modelOptions: optionsA,
+    });
+    expect(appendedSnapshot.rowMessages).toEqual([base, appended]);
+    expect(appendedSnapshot.modelLabel).toBe('First');
+
+    const switched = deriveChildSessionSheetMessageSnapshot(appendedSnapshot, {
+      sessionId: 'child-2',
+      messages: [olderHidden, base, appended],
+      modelOptions: optionsA,
+    });
+    expect(switched.rowMessages).toEqual([base, appended]);
+    expect(switched.modelLabel).toBe('First');
+
+    const optionsChanged = deriveChildSessionSheetMessageSnapshot(switched, {
+      sessionId: 'child-2',
+      messages: [olderHidden, base, appended],
+      modelOptions: optionsB,
+    });
+    expect(optionsChanged.rowMessages).toBe(switched.rowMessages);
+    expect(optionsChanged.modelLabel).toBe('Second');
+  });
+});
+
 describe('ChildSessionSheet mounted', () => {
   it.each([true, false])(
     'passes the child live state %s to its message parts',
@@ -213,6 +318,27 @@ describe('ChildSessionSheet mounted', () => {
       node => node.props.accessibilityLabel === 'Model: Test Model'
     );
     expect(a11yNodes).toHaveLength(1);
+  });
+
+  it('keeps list item and footer callbacks stable when sheet state updates', async () => {
+    const messages = [makeAssistantMessage()];
+    const props = buildProps({
+      getChildMessages: () => messages,
+      hydrationState: readyState,
+    });
+    const renderer = await renderSheet(props);
+    const list = host(renderer.root, 'FlashList');
+    const keyExtractor = list.props.keyExtractor;
+    const renderItem = list.props.renderItem;
+    const footer = list.props.ListFooterComponent;
+
+    await updateSheet(renderer, { ...props, title: 'Updated subagent' });
+
+    const updatedList = host(renderer.root, 'FlashList');
+    expect(updatedList.props.data).toBe(list.props.data);
+    expect(updatedList.props.keyExtractor).toBe(keyExtractor);
+    expect(updatedList.props.renderItem).toBe(renderItem);
+    expect(updatedList.props.ListFooterComponent).toBe(footer);
   });
 
   it('renders no model row for an empty transcript', async () => {

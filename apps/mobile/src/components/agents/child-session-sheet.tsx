@@ -1,4 +1,5 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+/* eslint-disable max-lines -- the sheet keeps its transcript derivation, held-load retry, and list callbacks beside its state machine */
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -24,10 +25,13 @@ import {
   type RenderPartFn,
 } from './child-session-section';
 import { describeChildHistoryFailure } from './child-session-history-failure';
-import { getChildSessionModelLabel } from './child-session-model';
 import { ChildSessionModelLabel } from './child-session-model-label';
+import {
+  areStoredMessageListsEqual,
+  type ChildSessionSheetMessageSnapshot,
+  deriveChildSessionSheetMessageSnapshot,
+} from './child-session-sheet-memo';
 import { MessageErrorBoundary } from './message-error-boundary';
-import { partRendersContent } from './message-visibility';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 import { getChildSessionSheetState } from './child-session-sheet-state';
 import { SessionMessageList } from './session-message-list';
@@ -76,6 +80,10 @@ type ChildSessionSheetProps = {
  */
 export const HELD_CHILD_LOAD_RETRY_MS = 2000;
 
+function childSessionRowKey(message: StoredMessage): string {
+  return message.info.id;
+}
+
 export function ChildSessionSheet({
   visible,
   sessionId,
@@ -99,10 +107,22 @@ export function ChildSessionSheet({
 }: Readonly<ChildSessionSheetProps>) {
   const messages = getChildMessages(sessionId);
   const indicatorMessages = getIndicatorMessages(sessionId);
+  const indicatorMessagesRef = useRef(indicatorMessages);
+  if (!areStoredMessageListsEqual(indicatorMessagesRef.current, indicatorMessages)) {
+    indicatorMessagesRef.current = indicatorMessages;
+  }
+  const stableIndicatorMessages = indicatorMessagesRef.current;
   // A reasoning-only message keeps its place in `messages` so the sheet stays in
   // the content state and the footer spinner reads "Thinking", but it renders no
   // row. Drop it from the list so its padded wrapper cannot leave an empty row.
-  const rowMessages = messages.filter(message => message.parts.some(partRendersContent));
+  const messageSnapshotRef = useRef<ChildSessionSheetMessageSnapshot | null>(null);
+  const messageSnapshot = deriveChildSessionSheetMessageSnapshot(messageSnapshotRef.current, {
+    sessionId,
+    messages,
+    modelOptions,
+  });
+  messageSnapshotRef.current = messageSnapshot;
+  const { rowMessages, modelLabel } = messageSnapshot;
   const sheetState = getChildSessionSheetState(hydrationState, messages.length, sessionError);
   const { t } = useTranslation();
   // Hydration drops its error while retrying. Retain this child's failure —
@@ -184,7 +204,31 @@ export function ChildSessionSheet({
       clearTimeout(timer);
     };
   }, [heldFailedLoad]);
-  const modelLabel = getChildSessionModelLabel(messages, modelOptions ?? []);
+  const renderChildSessionMessage = useCallback(
+    ({ item }: { item: StoredMessage }) => (
+      <MessageErrorBoundary>
+        <View className="px-4 py-1">
+          <ChildSessionMessage
+            message={item}
+            isStreaming={isStreaming}
+            depth={0}
+            // Nested task cards are status indicators too: resolve their
+            // activity from the raw list so a reasoning stream reads
+            // "Thinking" instead of a stale activity.
+            getChildMessages={getIndicatorMessages}
+            renderPart={renderPart}
+            onOpenChildSession={onOpenChildSession}
+            modelOptions={modelOptions}
+          />
+        </View>
+      </MessageErrorBoundary>
+    ),
+    [getIndicatorMessages, isStreaming, modelOptions, onOpenChildSession, renderPart]
+  );
+  const listFooter = useMemo(
+    () => <WorkingIndicator messages={stableIndicatorMessages} isStreaming={isStreaming} />,
+    [isStreaming, stableIndicatorMessages]
+  );
   // The runtime error is a failed agent run, not a failed first-page load, so
   // it resolves through the same copy the transcript's error banner shows
   // rather than the hydration classifier's page-load fallback.
@@ -240,33 +284,14 @@ export function ChildSessionSheet({
         <SessionMessageList
           sessionId={sessionId}
           items={rowMessages}
-          keyExtractor={message => message.info.id}
+          keyExtractor={childSessionRowKey}
           hasOlderMessages={hasOlderMessages}
           isLoadingOlderMessages={isLoadingOlderMessages}
           olderMessagesError={olderMessagesError}
           olderMessagesOmittedItemCount={olderMessagesOmittedItemCount}
           onLoadOlderMessages={onLoadOlderMessages}
-          renderItem={({ item }) => (
-            <MessageErrorBoundary>
-              <View className="px-4 py-1">
-                <ChildSessionMessage
-                  message={item}
-                  isStreaming={isStreaming}
-                  depth={0}
-                  // Nested task cards are status indicators too: resolve their
-                  // activity from the raw list so a reasoning stream reads
-                  // "Thinking" instead of a stale activity.
-                  getChildMessages={getIndicatorMessages}
-                  renderPart={renderPart}
-                  onOpenChildSession={onOpenChildSession}
-                  modelOptions={modelOptions}
-                />
-              </View>
-            </MessageErrorBoundary>
-          )}
-          ListFooterComponent={
-            <WorkingIndicator messages={indicatorMessages} isStreaming={isStreaming} />
-          }
+          renderItem={renderChildSessionMessage}
+          ListFooterComponent={listFooter}
           contentBottomInset={sheetBottomInset}
         />
       </View>

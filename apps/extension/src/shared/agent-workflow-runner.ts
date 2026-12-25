@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   MAX_WORKFLOW_PAGES_PER_RUN,
   MAX_WORKFLOW_STATE_LENGTH,
+  WORKFLOW_NAVIGATION_TIMEOUT_MS,
   findMissingRequiredParams,
   formatMissingParamsError,
   formatWorkflowScope,
@@ -32,10 +33,17 @@ interface WorkflowScriptState {
   readonly [key: string]: unknown;
 }
 
+export interface WaitForNavigationOptions {
+  readonly previousUrl?: string | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly timeoutMs?: number | undefined;
+}
+
 interface WorkflowRunnerDeps {
   evalInTab(tabId: number, code: string, expectedOrigin: string): Promise<EvalTabResult>;
   getTabUrl(tabId: number): Promise<string>;
   navigateTab(tabId: number, url: string): Promise<void>;
+  waitForNavigation?(tabId: number, options: WaitForNavigationOptions): Promise<void>;
 }
 
 // CDP surfaces a mid-eval page navigation as one of these context errors.
@@ -567,6 +575,56 @@ interface RunWorkflowOptions {
 
 const isRunStopped = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
 
+const NAVIGATION_RECOVERY_FALLBACK_MS = 1500;
+
+/**
+ * Wait for the navigation a click started. Callers with a tab-event transport
+ * wait for the tab load to settle; callers without one keep the bounded 1.5 s
+ * settle delay, which abort stops immediately.
+ */
+const waitForNavigationOrFallback = async (
+  deps: WorkflowRunnerDeps,
+  tabId: number,
+  previousUrl: string,
+  signal: AbortSignal | undefined
+): Promise<void> => {
+  if (isRunStopped(signal)) {
+    return;
+  }
+  if (deps.waitForNavigation !== undefined) {
+    await deps.waitForNavigation(tabId, {
+      previousUrl,
+      signal,
+      timeoutMs: WORKFLOW_NAVIGATION_TIMEOUT_MS,
+    });
+    return;
+  }
+
+  // eslint-disable-next-line promise/avoid-new -- An abort-aware bounded timer has no promise-returning primitive to defer to.
+  await new Promise<void>(resolve => {
+    let settled = false;
+    // oxlint-disable-next-line unicorn/no-useless-undefined -- init-declarations requires an initializer; the handle is assigned before any completion path can run.
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined = undefined;
+    const finish = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timeoutHandle !== undefined) {
+        clearTimeout(timeoutHandle);
+      }
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    timeoutHandle = setTimeout(finish, NAVIGATION_RECOVERY_FALLBACK_MS);
+    if (signal?.aborted === true) {
+      finish();
+      return;
+    }
+    signal?.addEventListener('abort', finish, { once: true });
+  });
+};
+
 /**
  * Echo a short preview of an invalid script return value so the caller can
  * see what the script actually produced, plus the two valid shapes.
@@ -798,13 +856,11 @@ export const runWorkflow = async (
         return { error: 'Run stopped.', ok: false };
       }
       if (!evalResult.ok) {
-        // A real click can navigate the page mid-eval; the destroyed execution context IS the navigation the script wanted. Re-run the script on the landed page with the same state, exactly like the { navigate } path. Fixed 1.5 s settle and a 3-recovery cap; add a load-complete dep if flaky pages surface.
+        // A real click can navigate the page mid-eval; the destroyed execution context IS the navigation the script wanted. Re-run the script on the landed page with the same state, exactly like the { navigate } path. Event-driven when available, bounded fallback otherwise, and a 3-recovery cap.
         if (!dryRun && isNavigationDestroyedEval(evalResult.error) && navigationRecoveries < 3) {
           navigationRecoveries += 1;
-          // eslint-disable-next-line no-await-in-loop, promise/avoid-new -- Sequential workflow execution by design; a plain settle delay has no promise-returning primitive to defer to.
-          await new Promise<void>(resolve => {
-            setTimeout(resolve, 1500);
-          });
+          // eslint-disable-next-line no-await-in-loop -- Sequential workflow execution by design.
+          await waitForNavigationOrFallback(deps, tabId, url, signal);
           // eslint-disable-next-line no-continue -- Mirrors the { navigate } path: same state, next page iteration.
           continue;
         }

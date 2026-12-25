@@ -112,6 +112,7 @@ vi.mock('./agent-workflow-runtime', () => ({
   evalInTab: vi.fn(),
   getTabUrl: vi.fn(),
   navigateTab: vi.fn(),
+  waitForNavigation: vi.fn(),
 }));
 
 vi.mock('./agent-workflow-tool-runtime', () => ({

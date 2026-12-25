@@ -1,5 +1,5 @@
 import type { BundleResult, MintRequest, MintResult } from '@kilocode/sts-contracts';
-import { INTERNAL_READ_PROXY_TOKEN_PREFIX } from '@kilocode/sts-contracts';
+import { INTERNAL_READ_PROXY_TOKEN_PREFIX, StsTransportError } from '@kilocode/sts-contracts';
 import type * as StsContractsModule from '@kilocode/sts-contracts';
 import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify';
 import type * as VerifyModule from '@kilocode/verify';
@@ -19,6 +19,7 @@ import {
   readBoundedBody,
   readBoundedResponse,
   readRequiredProxySecret,
+  readRequiredProxySecrets,
   redactEmailAddresses,
   redactLiteralPreview,
   redactSensitive,
@@ -927,6 +928,102 @@ describe('readRequiredProxySecret', () => {
         'IRP_AXIOM_QUERY_TOKEN'
       )
     ).toEqual({ ok: false, refusal: UPSTREAM_UNAVAILABLE });
+  });
+});
+
+describe('secret-bundle read failure logs', () => {
+  const withBundle = (getBundle: () => Promise<BundleResult>): Env => ({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    ...env,
+    STS: {
+      mintTokens: vi.fn(async () => {
+        throw new Error('no mint expected');
+      }),
+      getBundle,
+    },
+  });
+
+  const captureErrors = () => vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+  it('logs one structured record when readRequiredProxySecret fails, without the raw error message', async () => {
+    const errorSpy = captureErrors();
+    try {
+      const result = await readRequiredProxySecret(
+        withBundle(async () => {
+          throw new Error('bundle transport down for axiom-secret-value');
+        }),
+        'IRP_AXIOM_QUERY_TOKEN'
+      );
+      expect(result).toEqual({ ok: false, refusal: UPSTREAM_UNAVAILABLE });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const logged = JSON.parse(String(errorSpy.mock.calls[0]?.[0]));
+      expect(logged).toEqual({
+        event: 'irp.secret_bundle.read_failed',
+        secrets: ['IRP_AXIOM_QUERY_TOKEN'],
+        error: 'SecretUnavailableError',
+        reason: 'unavailable',
+        code: 'upstream_unavailable',
+        retryable: true,
+      });
+      expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain('axiom-secret-value');
+      expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain('bundle transport down');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('logs bounded SecretUnavailableError attribution for readRequiredProxySecrets', async () => {
+    const errorSpy = captureErrors();
+    try {
+      const result = await readRequiredProxySecrets(
+        withBundle(async () => {
+          throw new StsTransportError('timeout', 'bundle transport timed out', {
+            retryAfterSeconds: 7,
+          });
+        }),
+        ['IRP_AXIOM_QUERY_TOKEN', 'IRP_SENTRY_READ_TOKEN']
+      );
+      expect(result).toEqual([
+        { ok: false, refusal: UPSTREAM_UNAVAILABLE },
+        { ok: false, refusal: UPSTREAM_UNAVAILABLE },
+      ]);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+        event: 'irp.secret_bundle.read_failed',
+        secrets: ['IRP_AXIOM_QUERY_TOKEN', 'IRP_SENTRY_READ_TOKEN'],
+        error: 'SecretUnavailableError',
+        reason: 'unavailable',
+        code: 'timeout',
+        retryable: true,
+        retryAfterSeconds: 7,
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('does not log for present or not_configured outcomes', async () => {
+    const errorSpy = captureErrors();
+    try {
+      await readRequiredProxySecret(
+        withBundle(async () => bundleWith('axiom-secret')),
+        'IRP_AXIOM_QUERY_TOKEN'
+      );
+      await readRequiredProxySecret(
+        withBundle(async () => bundleWith(null)),
+        'IRP_AXIOM_QUERY_TOKEN'
+      );
+      await readRequiredProxySecrets(
+        withBundle(async () => bundleWith('axiom-secret')),
+        ['IRP_AXIOM_QUERY_TOKEN']
+      );
+      expect(
+        await readRequiredProxySecrets({ ...env, STS: undefined }, ['IRP_AXIOM_QUERY_TOKEN'])
+      ).toEqual([{ ok: false, refusal: { status: 'not_configured' } }]);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
 

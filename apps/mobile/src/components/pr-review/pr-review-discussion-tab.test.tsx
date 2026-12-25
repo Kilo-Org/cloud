@@ -190,6 +190,25 @@ describe('PrReviewDiscussionTab full-body states', () => {
     const list = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
     expect(list.props.laterPageError).toBe(true);
     expect(renderer.root.findAll(node => String(node.type) === 'QueryError')).toHaveLength(0);
+    act(() => {
+      (list.props.onRetryLoadMore as () => void)();
+    });
+    expect(discussionState.query.refetch).toHaveBeenCalledOnce();
+    expect(discussionState.query.fetchNextPage).not.toHaveBeenCalled();
+  });
+
+  it('refetches instead of appending a page when a cached-page refetch fails', () => {
+    discussionState.conversation = [{ nodeId: 'c1', createdAt: null }];
+    discussionState.laterPageError = true;
+    discussionState.query.hasNextPage = true;
+    const renderer = mountTab();
+    const list = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
+    expect(list.props.laterPageError).toBe(true);
+    act(() => {
+      (list.props.onRetryLoadMore as () => void)();
+    });
+    expect(discussionState.query.refetch).toHaveBeenCalledOnce();
+    expect(discussionState.query.fetchNextPage).not.toHaveBeenCalled();
   });
 
   it.each(['load-more', 'loading', 'retry'] as const)(
@@ -197,6 +216,7 @@ describe('PrReviewDiscussionTab full-body states', () => {
     state => {
       discussionState.query.hasNextPage = state !== 'retry';
       discussionState.query.isFetchingNextPage = state === 'loading';
+      discussionState.query.isFetchNextPageError = state === 'retry';
       discussionState.laterPageError = state === 'retry';
       const renderer = mountTab();
       const list = renderer.root.find(node => String(node.type) === 'PrReviewDiscussionList');
@@ -209,9 +229,8 @@ describe('PrReviewDiscussionTab full-body states', () => {
         act(() => {
           (list.props[state === 'retry' ? 'onRetryLoadMore' : 'onLoadMore'] as () => void)();
         });
-        expect(
-          state === 'retry' ? discussionState.query.refetch : discussionState.query.fetchNextPage
-        ).toHaveBeenCalledOnce();
+        expect(discussionState.query.fetchNextPage).toHaveBeenCalledOnce();
+        expect(discussionState.query.refetch).not.toHaveBeenCalled();
       }
       renderer.unmount();
     }

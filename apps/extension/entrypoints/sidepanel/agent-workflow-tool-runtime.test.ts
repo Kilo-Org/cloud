@@ -53,6 +53,7 @@ const createBaseCtx = (overrides: Partial<WorkflowToolContext> = {}): WorkflowTo
     removeItem: vi.fn().mockResolvedValue(undefined),
     setItem: vi.fn().mockResolvedValue(undefined),
   },
+  waitForNavigation: vi.fn().mockResolvedValue(undefined),
   ...overrides,
 });
 
@@ -1115,6 +1116,7 @@ describe('run_workflow', () => {
         evalInTab: expect.any(Function),
         getTabUrl: ctx.getTabUrl,
         navigateTab: ctx.navigateTab,
+        waitForNavigation: ctx.waitForNavigation,
       }),
       expect.objectContaining({
         dryRun: false,

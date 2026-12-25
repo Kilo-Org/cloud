@@ -79,7 +79,13 @@ import { loadWorkflowSettings } from '@/src/shared/agent-workflows-storage';
 import { loadWebMcpSettings } from '@/src/shared/web-mcp-settings';
 import { executeWorkflowToolCall } from './agent-workflow-tool-runtime';
 import type { WorkflowToolContext } from './agent-workflow-tool-runtime';
-import { claimTab, evalInTab, getTabUrl, navigateTab } from './agent-workflow-runtime';
+import {
+  claimTab,
+  evalInTab,
+  getTabUrl,
+  navigateTab,
+  waitForNavigation,
+} from './agent-workflow-runtime';
 import { disposeBrowserCaller, releaseBrowserCaller } from './browser-tool-runtime';
 import { BrowserTabTakeOverCard } from './browser-tab-takeover-card';
 import type { BrowserCaller } from '@/src/shared/browser-caller';
@@ -342,6 +348,7 @@ const createWorkflowToolContext = ({
   selectedTabUrl: runTab.selectedTabUrl,
   signal,
   storage,
+  waitForNavigation,
 });
 
 const hasAtomFamilyParam = (

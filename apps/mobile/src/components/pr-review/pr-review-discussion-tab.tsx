@@ -639,7 +639,14 @@ export function PrReviewDiscussionTab({
             void query.fetchNextPage();
           }}
           onRetryLoadMore={() => {
-            void query.refetch();
+            // `laterPageError` also covers a failed refetch of cached pages,
+            // which must re-run `refetch()` rather than append the next page
+            // (or do nothing once the last loaded page has no next cursor).
+            if (!retainedContentError && query.isFetchNextPageError) {
+              void query.fetchNextPage();
+            } else {
+              void query.refetch();
+            }
           }}
           onReplyInputFocus={handleReplyInputFocus}
           onViewportLayout={handleViewportLayout}

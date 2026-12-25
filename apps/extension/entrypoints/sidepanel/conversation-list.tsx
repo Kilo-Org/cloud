@@ -6,6 +6,7 @@ import { elementScroll, useVirtualizer } from '@tanstack/react-virtual';
 import { getConversationScrollKey } from '@/src/shared/agent-conversation';
 import type {
   ConversationErrorEvent,
+  ConversationItemList,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
 import {
@@ -86,8 +87,8 @@ const readScrollPosition = (element: HTMLElement): ScrollPosition => ({
   scrollTop: element.scrollTop,
 });
 const isScrollable = (element: HTMLElement): boolean => element.scrollHeight > element.clientHeight;
-const getConversationEnds = (items: GroupedConversationItem[]): ConversationEnds | null => {
-  const [first] = items;
+const getConversationEnds = (items: ConversationItemList): ConversationEnds | null => {
+  const first = items.at(0);
   const last = items.at(-1);
 
   return first === undefined || last === undefined
@@ -161,7 +162,7 @@ export const ConversationList = ({
 }: {
   conversationId?: string | undefined;
   emptyHint?: string | undefined;
-  items: GroupedConversationItem[];
+  items: ConversationItemList;
   onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
   streamingMessageId?: string | undefined;
   streamingThinkingMessageId?: string | undefined;
@@ -412,7 +413,7 @@ export const ConversationList = ({
         ) : null}
         <div className="relative w-full" style={getListSpacerStyle(totalSize)}>
           {virtualItems.map(virtualItem => {
-            const item = items[virtualItem.index];
+            const item = items.at(virtualItem.index);
 
             if (item === undefined) {
               return null;

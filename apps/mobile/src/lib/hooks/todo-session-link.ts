@@ -35,14 +35,19 @@ export async function linkStartedTodoSession(input: {
   const epoch = currentAuthEpoch();
   const isCurrent = () => isCurrentAuthEpoch(epoch) && !isSignOutActive();
   const link = { id: todoId, sessionId, origin: 'started' as const };
+  const linkSession = async () => {
+    const linked: { listId?: string } = await trpcClient.todos.items.linkSession.mutate(link);
+    return linked.listId;
+  };
+  let listId: string | undefined = undefined;
   try {
-    await trpcClient.todos.items.linkSession.mutate(link);
+    listId = await linkSession();
   } catch {
     if (!isCurrent()) {
       return;
     }
     try {
-      await trpcClient.todos.items.linkSession.mutate(link);
+      listId = await linkSession();
     } catch {
       if (isCurrent()) {
         toast.error(i18n.t('todos.item.linkFailed'));
@@ -76,5 +81,13 @@ export async function linkStartedTodoSession(input: {
     rememberUserSessionTitle(sessionId, sessionTitle);
     await invalidateAgentSessionQueries(queryClient, trpc);
   };
-  await Promise.all([invalidateTodoQueries(queryClient, trpc), rename()]);
+  await Promise.all([
+    invalidateTodoQueries(queryClient, trpc, {
+      kind: 'items.linkSession',
+      listId,
+      itemId: todoId,
+      sessionId,
+    }),
+    rename(),
+  ]);
 }

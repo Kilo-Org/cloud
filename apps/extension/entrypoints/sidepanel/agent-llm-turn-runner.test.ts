@@ -82,6 +82,7 @@ const makeWorkflowCtx = (mode: 'dangerous' | 'safe' = 'dangerous') => ({
   mode,
   navigateTab: vi.fn(),
   requestApproval: vi.fn(),
+  waitForNavigation: vi.fn(),
   selectedTabId: 7,
   selectedTabTitle: 'Test',
   selectedTabUrl: 'https://example.com',

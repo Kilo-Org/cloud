@@ -323,8 +323,7 @@ function GitHubIntegrationDetailsContent({
     );
   }, [openRouterModels]);
 
-  // Track selected model
-  const [selectedModel, setSelectedModel] = useState<string>('');
+  const displayedModel = installationData?.installation?.modelSlug ?? '';
   const installationDetectedRef = useRef(false);
   const launchedInstallStates = useRef(new Set<string>());
 
@@ -407,13 +406,6 @@ function GitHubIntegrationDetailsContent({
 
   const mintInstallState = useMutation(trpc.githubApps.mintInstallState.mutationOptions());
 
-  // Initialize selected model from installation data
-  useEffect(() => {
-    if (installationData?.installation?.modelSlug) {
-      setSelectedModel(installationData.installation.modelSlug);
-    }
-  }, [installationData?.installation?.modelSlug]);
-
   useEffect(() => {
     if (!appReturnPath) return;
 
@@ -438,7 +430,6 @@ function GitHubIntegrationDetailsContent({
   }, [appReturnPath, isInstalled, onInstallationDetected]);
 
   const handleModelChange = (modelSlug: string) => {
-    setSelectedModel(modelSlug);
     updateModel.mutate(
       { modelSlug, organizationId, integrationId: installationData?.installation?.id },
       {
@@ -906,7 +897,7 @@ function GitHubIntegrationDetailsContent({
                   label="AI Model"
                   helperText="Select the AI model to use when responding to GitHub bot mentions"
                   models={modelOptions}
-                  value={selectedModel}
+                  value={displayedModel}
                   onValueChange={handleModelChange}
                   isLoading={isLoadingModels}
                   placeholder="Select a model"

@@ -1142,4 +1142,54 @@ describe('reconcileReviewListFirstPage', () => {
     expect(setQueryDataMock).not.toHaveBeenCalled();
     expect(refetchQueriesMock).not.toHaveBeenCalled();
   });
+
+  it('publishes a network refusal even when a newer cache write landed during the fetch', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    const probeMerged = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    const refusal = new Error('UNAUTHORIZED');
+    const pending = Promise.withResolvers<ReviewPage>();
+    getQueryDataMock.mockReturnValueOnce(existing).mockReturnValue(probeMerged);
+    listForUserQueryMock.mockImplementationOnce(() => pending.promise);
+    // The page-one probe writes its merge into the same key while the
+    // refresh request is in flight, then the request fails with a refusal.
+    const reconcile = reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal');
+    pending.reject(refusal);
+    await reconcile;
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    const published = queryMock.mock.calls[0]?.[0] as { queryFn: () => Promise<unknown> };
+    await expect(published.queryFn()).rejects.toBe(refusal);
+    expect(setOptionsMock).toHaveBeenCalledWith(fakeQuery.options);
+  });
+
+  it('publishes a reported page refusal even when a newer cache write landed during the fetch', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    const probeMerged = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [0, 2]
+    );
+    const pending = Promise.withResolvers<ReviewPage>();
+    getQueryDataMock.mockReturnValueOnce(existing).mockReturnValue(probeMerged);
+    listForUserQueryMock.mockImplementationOnce(() => pending.promise);
+    const reconcile = reconcileReviewListFirstPage(queryClientStub(), LIST_KEY, 'personal');
+    pending.resolve({ success: false, reviews: [], error: 'forbidden' });
+    await reconcile;
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    const published = queryMock.mock.calls[0]?.[0] as { queryFn: () => Promise<unknown> };
+    await expect(published.queryFn()).rejects.toThrow('forbidden');
+  });
 });

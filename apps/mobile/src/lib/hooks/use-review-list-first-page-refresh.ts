@@ -97,8 +97,11 @@ async function publishReconcileFailure(
  * active list query so page offsets stay contiguous. Failures are published on
  * the list query (and routed through `QueryCache.onError`) while the cached
  * pages stay in place, so the screen shows its stale/offline notice and Retry.
- * A superseded attempt, or one racing a newer cache write such as the page-one
- * probe, leaves the newer data untouched.
+ * Failure publication runs even when a newer cache write such as the page-one
+ * probe landed during the request: a failed query fetch keeps its cached data,
+ * so the newer rows stay while the refusal still reaches the cache handlers. A
+ * superseded attempt, or a successful refresh racing a newer cache write,
+ * leaves the newer data untouched.
  */
 export async function reconcileReviewListFirstPage(
   queryClient: QueryClient,
@@ -128,10 +131,7 @@ export async function reconcileReviewListFirstPage(
       (error: unknown) => ({ ok: false as const, error })
     );
     if (!result.ok) {
-      if (
-        attempt.isCurrent() &&
-        queryClient.getQueryData<ReviewListData>(listQueryKey) === existing
-      ) {
+      if (attempt.isCurrent()) {
         await publishReconcileFailure(queryClient, listQueryKey, result.error);
       }
       return;
@@ -141,9 +141,7 @@ export async function reconcileReviewListFirstPage(
       return;
     }
     if (!page.success) {
-      if (queryClient.getQueryData<ReviewListData>(listQueryKey) === existing) {
-        await publishReconcileFailure(queryClient, listQueryKey, new Error(page.error));
-      }
+      await publishReconcileFailure(queryClient, listQueryKey, new Error(page.error));
       return;
     }
     const current = queryClient.getQueryData<ReviewListData>(listQueryKey);

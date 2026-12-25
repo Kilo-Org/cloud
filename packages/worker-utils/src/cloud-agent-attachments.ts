@@ -64,6 +64,45 @@ export const CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION: Record<
   'text/csv': 'csv',
 };
 
+export type CloudAgentAttachmentBrowserFile = {
+  readonly name: string;
+  readonly type: string;
+};
+
+/**
+ * Classify a browser File-like value into the attachment MIME accepted by the
+ * upload protocol. Document extensions accept only text-compatible browser
+ * MIME values (or an empty type); untrusted/incompatible types are rejected
+ * before any MIME fallback.
+ */
+export function classifyCloudAgentAttachmentType(
+  file: CloudAgentAttachmentBrowserFile
+): CloudAgentAttachmentAllowedType | null {
+  if (/\.md$/i.test(file.name)) {
+    return !file.type || file.type === 'text/plain' || file.type === 'text/markdown'
+      ? 'text/markdown'
+      : null;
+  }
+  if (/\.txt$/i.test(file.name) && (!file.type || file.type === 'text/plain')) return 'text/plain';
+  if (/\.csv$/i.test(file.name) && (!file.type || file.type === 'text/csv')) return 'text/csv';
+  if (/\.pdf$/i.test(file.name) && (!file.type || file.type === 'application/pdf')) {
+    return 'application/pdf';
+  }
+  if (file.type === 'text/plain' || file.type === 'text/markdown' || file.type === 'text/csv') {
+    return null;
+  }
+
+  return (
+    CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES.find(contentType => contentType === file.type) ?? null
+  );
+}
+
+export function getUnsupportedCloudAgentAttachmentTypeMessage(
+  file: CloudAgentAttachmentBrowserFile
+): string {
+  return `File type not supported: ${file.type || file.name}. Attach PNG, JPEG, WebP, GIF, PDF, TXT, MD, or CSV files.`;
+}
+
 /**
  * Canonical message-UUID schema shared by upload validation and worker
  * download validation.

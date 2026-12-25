@@ -6,12 +6,13 @@ import { toast } from 'sonner';
 import { v4 as uuidv4 } from 'uuid';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
-  CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES,
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_IMAGE_ALLOWED_TYPES,
   CLOUD_AGENT_IMAGE_MAX_DIMENSION_PX,
   CLOUD_AGENT_IMAGE_MAX_ORIGINAL_SIZE_BYTES,
+  classifyCloudAgentAttachmentType,
+  getUnsupportedCloudAgentAttachmentTypeMessage,
   type CloudAgentAttachmentAllowedType,
   type CloudAgentAttachments,
 } from '@/lib/cloud-agent/constants';
@@ -85,27 +86,7 @@ export type UseCloudAgentAttachmentUploadReturn = {
   };
 };
 
-export function classifyCloudAgentAttachmentType(
-  file: File
-): CloudAgentAttachmentAllowedType | null {
-  if (/\.md$/i.test(file.name)) {
-    return !file.type || file.type === 'text/plain' || file.type === 'text/markdown'
-      ? 'text/markdown'
-      : null;
-  }
-  if (/\.txt$/i.test(file.name) && (!file.type || file.type === 'text/plain')) return 'text/plain';
-  if (/\.csv$/i.test(file.name) && (!file.type || file.type === 'text/csv')) return 'text/csv';
-  if (/\.pdf$/i.test(file.name) && (!file.type || file.type === 'application/pdf')) {
-    return 'application/pdf';
-  }
-  if (file.type === 'text/plain' || file.type === 'text/markdown' || file.type === 'text/csv') {
-    return null;
-  }
-
-  return (
-    CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES.find(contentType => contentType === file.type) ?? null
-  );
-}
+export { classifyCloudAgentAttachmentType };
 
 export async function preprocessCloudAgentAttachmentFile(
   file: File,
@@ -113,9 +94,7 @@ export async function preprocessCloudAgentAttachmentFile(
 ): Promise<Pick<CloudAgentAttachmentFile, 'file' | 'contentType' | 'kind'>> {
   const contentType = classifyCloudAgentAttachmentType(file);
   if (!contentType) {
-    throw new Error(
-      `File type not supported: ${file.type || file.name}. Attach PNG, JPEG, WebP, GIF, PDF, TXT, MD, or CSV files.`
-    );
+    throw new Error(getUnsupportedCloudAgentAttachmentTypeMessage(file));
   }
 
   if (contentType.startsWith('image/')) {
@@ -404,9 +383,7 @@ export function useCloudAgentAttachmentUpload(
     const processing = selected.acceptedFiles.flatMap(file => {
       const contentType = classifyCloudAgentAttachmentType(file);
       if (!contentType) {
-        toast.error(
-          `File type not supported: ${file.type || file.name}. Attach PNG, JPEG, WebP, GIF, PDF, TXT, MD, or CSV files.`
-        );
+        toast.error(getUnsupportedCloudAgentAttachmentTypeMessage(file));
         return [];
       }
       const kind = contentType.startsWith('image/') ? ('image' as const) : ('document' as const);

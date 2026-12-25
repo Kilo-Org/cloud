@@ -99,6 +99,18 @@ describe('cloud agent attachment preprocessing', () => {
     });
   });
 
+  it('uses the shared unsupported-type message for rejected files', async () => {
+    const unsupported = createFile('archive.zip', 'application/zip');
+    const untyped = createFile('archive.zip', '');
+
+    await expect(preprocessCloudAgentAttachmentFile(unsupported, jest.fn())).rejects.toThrow(
+      'File type not supported: application/zip. Attach PNG, JPEG, WebP, GIF, PDF, TXT, MD, or CSV files.'
+    );
+    await expect(preprocessCloudAgentAttachmentFile(untyped, jest.fn())).rejects.toThrow(
+      'File type not supported: archive.zip. Attach PNG, JPEG, WebP, GIF, PDF, TXT, MD, or CSV files.'
+    );
+  });
+
   it('does not transform documents and enforces the final upload size limit', async () => {
     const file = createFile('notes.md', 'text/plain');
     const processImage = jest.fn();

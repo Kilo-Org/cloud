@@ -42,6 +42,8 @@ export {
   AttachmentsSchema,
   isDeniedAttachmentExtension,
   isActiveAttachmentContentType,
+  classifyCloudAgentAttachmentType,
+  getUnsupportedCloudAgentAttachmentTypeMessage,
   getPromptMimeForExtension,
   getPromptMimeForFilename,
   normalizeAttachmentExtension,

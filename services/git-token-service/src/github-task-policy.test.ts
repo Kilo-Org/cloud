@@ -228,6 +228,52 @@ describe('GitHub repository write boundary', () => {
       false
     );
   });
+
+  it('enforces the same field validation on REST and GraphQL task mutations', () => {
+    const createPullRequest =
+      'mutation($input:CreatePullRequestInput!){createPullRequest(input:$input){pullRequest{id}}}';
+    const input = {
+      repositoryId: grant.repository.nodeId,
+      headRefName: 'main',
+      baseRefName: 'main',
+      title: 'PR',
+    };
+    const invalid = { allowed: false, reason: 'invalid_upstream_request' };
+
+    expect(authorize(json(`${repository}/pulls`, { title: 'PR', head: '', base: 'main' }))).toEqual(
+      invalid
+    );
+    expect(graphql(createPullRequest, { input: { ...input, headRefName: '' } })).toEqual(invalid);
+    expect(graphql(createPullRequest, { input: { ...input, repositoryId: '' } })).toEqual(invalid);
+    expect(
+      authorize(json(`${repository}/pulls`, { title: '', head: 'main', base: 'main' }))
+    ).toEqual(invalid);
+    expect(graphql(createPullRequest, { input: { ...input, title: '' } })).toEqual(invalid);
+    expect(authorize(json(`${repository}/pulls`, { title: 'PR', head: 'main', base: '' }))).toEqual(
+      invalid
+    );
+    expect(graphql(createPullRequest, { input: { ...input, baseRefName: '' } })).toEqual(invalid);
+    expect(
+      authorize(
+        json(`${repository}/pulls/7/reviews`, {
+          event: 'INVALID',
+          commit_id: 'a'.repeat(40),
+        })
+      )
+    ).toEqual(invalid);
+    expect(
+      graphql(
+        'mutation($input:AddPullRequestReviewInput!){addPullRequestReview(input:$input){pullRequestReview{id}}}',
+        {
+          input: {
+            pullRequestId: 'PR_1',
+            event: 'INVALID',
+            commitOID: 'a'.repeat(40),
+          },
+        }
+      )
+    ).toEqual(invalid);
+  });
 });
 
 describe('GitHub repository reads', () => {

@@ -116,12 +116,12 @@ export default function SessionDetailScreen() {
   // the user tapped, not from when SessionDetailContent happens to mount.
   // Keyed on the session id: a reused route instance opening a different
   // session restarts the clock.
-  const openStart = useRef({ sessionId: rawSessionId, startedAt: Date.now() });
-  if (openStart.current.sessionId !== rawSessionId) {
-    openStart.current = { sessionId: rawSessionId, startedAt: Date.now() };
+  const openStart = useRef({ sessionId, startedAt: Date.now() });
+  if (openStart.current.sessionId !== sessionId) {
+    openStart.current = { sessionId, startedAt: Date.now() };
   }
   const sessionRendered = useRef<string | null>(null);
-  if (sessionRendered.current !== null && sessionRendered.current !== rawSessionId) {
+  if (sessionRendered.current !== null && sessionRendered.current !== sessionId) {
     // A reused route instance opening a different session restarts the
     // rendered guard with the clock.
     sessionRendered.current = null;
@@ -305,7 +305,7 @@ export default function SessionDetailScreen() {
   // beside), and the guard must be armed from that data. A previous mount's
   // cached row carries an earlier `dataUpdatedAt`, so it never arms.
   if (sessionQuery.data != null && sessionQuery.dataUpdatedAt >= openStart.current.startedAt) {
-    sessionRendered.current = rawSessionId;
+    sessionRendered.current = sessionId;
   }
   // A failed background refresh does not invalidate owner-scoped cached
   // metadata. Keep its provider mounted; only an authoritative denial retires it.
@@ -321,7 +321,7 @@ export default function SessionDetailScreen() {
     (routeOrganizationId === undefined &&
       sessionQuery.isError &&
       metadataAccessDenied &&
-      sessionRendered.current !== rawSessionId)
+      sessionRendered.current !== sessionId)
   ) {
     // An identity failure stays retriable. An authoritative metadata denial
     // (NOT_FOUND / UNAUTHORIZED / FORBIDDEN) and an id the store cannot address

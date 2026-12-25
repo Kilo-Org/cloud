@@ -981,6 +981,7 @@ async function claimAndExecuteProtectedRequest(options: {
         {
           webBaseUrl: deps.webBaseUrl,
           ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+          ...(trace ? { trace } : {}),
         },
         grantKiloToken(auth.authorization)
       );
@@ -2011,6 +2012,7 @@ async function handleRpcMessage(
                   catalog: deps.catalog,
                   webBaseUrl: deps.webBaseUrl,
                   ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+                  ...(trace ? { trace } : {}),
                 })
               ),
               ...environmentSetupTools(auth.cloudAgentAuthority),

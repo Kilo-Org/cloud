@@ -133,6 +133,48 @@ const manyFrames = (count: number) => {
   };
 };
 
+const heldPart = () => {
+  // eslint-disable-next-line init-declarations -- the promise executor assigns the resolver synchronously
+  let settle: (part: ScriptingSnapshotPart | undefined) => void;
+  // eslint-disable-next-line promise/avoid-new -- the test holds a frame read open to observe prefetching
+  const promise = new Promise<ScriptingSnapshotPart | undefined>(resolve => {
+    settle = resolve;
+  });
+
+  return {
+    promise,
+    resolve: (part: ScriptingSnapshotPart | undefined) => {
+      settle(part);
+    },
+  };
+};
+
+const heldFrameReads = (
+  parts: ReadonlyMap<number, ScriptingSnapshotPart>,
+  heldFrameIds: readonly number[]
+) => {
+  const held = new Map<number, ReturnType<typeof heldPart>>();
+  const readFrame = vi.fn((frameId: number) => {
+    if (heldFrameIds.includes(frameId)) {
+      const deferred = heldPart();
+
+      held.set(frameId, deferred);
+
+      return deferred.promise;
+    }
+
+    return Promise.resolve(parts.get(frameId));
+  });
+
+  return { held, readFrame };
+};
+
+const flushMicrotasks = (): Promise<void> =>
+  // eslint-disable-next-line promise/avoid-new -- macrotask flush lets started reads run or open their gate
+  new Promise<void>(resolve => {
+    setTimeout(resolve, 0);
+  });
+
 describe('scripting snapshot frame splice', () => {
   it('splices a readable frame under its line and withholds every other one', async () => {
     const readFrame = vi.fn(async (_frameId: number) => PAY_FRAME);
@@ -814,6 +856,288 @@ describe('scripting snapshot frame splice', () => {
     expect(readFrame).not.toHaveBeenCalled();
     expect(renderedLines(result.lines.slice(-1))).toStrictEqual([
       '- iframe [ref=e1] [origin withheld: https://pay.example.com]',
+    ]);
+  });
+
+  it('prefetches sibling frames with readable children while their reads are held', async () => {
+    const root: ScriptingSnapshotPart = {
+      frames: [4, 5, 6].map((_id, index) => ({
+        depth: 0,
+        line: index,
+        owner: index,
+        ref: `e${String(index + 1)}`,
+      })),
+      lines: [4, 5, 6].map((_id, index) => lineOf('iframe', '', { ref: `e${String(index + 1)}` })),
+      refs: [],
+    };
+    const siblingPart = (id: number): ScriptingSnapshotPart => ({
+      frames: [{ depth: 0, line: 1, owner: 0, ref: 'e4' }],
+      lines: [
+        lineOf('button', `Sibling ${String(id)}`, { ref: 'e3' }),
+        lineOf('iframe', '', { ref: 'e4' }),
+      ],
+      origin: 'https://pay.example.com',
+      refs: [],
+    });
+    const parts = new Map<number, ScriptingSnapshotPart>([
+      [4, siblingPart(4)],
+      [5, siblingPart(5)],
+      [6, siblingPart(6)],
+      [
+        7,
+        {
+          frames: [],
+          lines: [lineOf('button', 'Child 7')],
+          origin: 'https://pay.example.com',
+          refs: [],
+        },
+      ],
+      [
+        8,
+        {
+          frames: [],
+          lines: [lineOf('button', 'Child 8')],
+          origin: 'https://pay.example.com',
+          refs: [],
+        },
+      ],
+      [
+        9,
+        {
+          frames: [],
+          lines: [lineOf('button', 'Child 9')],
+          origin: 'https://pay.example.com',
+          refs: [],
+        },
+      ],
+    ]);
+    const { held, readFrame } = heldFrameReads(parts, [4, 5, 6]);
+    const splicing = spliceScriptingFrames(
+      root,
+      undefined,
+      scopeOf(
+        probeOf({
+          0: { origin: 'https://shop.example.com', owners: [4, 5, 6] },
+          4: { origin: 'https://pay.example.com', owners: [7], parent: 0 },
+          5: { origin: 'https://pay.example.com', owners: [8], parent: 0 },
+          6: { origin: 'https://pay.example.com', owners: [9], parent: 0 },
+          7: { origin: 'https://pay.example.com', owners: [], parent: 4 },
+          8: { origin: 'https://pay.example.com', owners: [], parent: 5 },
+          9: { origin: 'https://pay.example.com', owners: [], parent: 6 },
+        }),
+        readFrame,
+        ['https://pay.example.com']
+      )
+    );
+
+    await flushMicrotasks();
+    expect(readFrame.mock.calls.map(([frameId]) => frameId)).toStrictEqual([4, 5, 6]);
+
+    for (const frameId of [6, 5, 4]) {
+      held.get(frameId)?.resolve(parts.get(frameId));
+    }
+
+    await splicing;
+  });
+
+  it('assembles concurrent sibling subtrees in document order when reads finish out of order', async () => {
+    const root: ScriptingSnapshotPart = {
+      frames: [4, 5, 6].map((_id, index) => ({
+        depth: 0,
+        line: index,
+        owner: index,
+        ref: `e${String(index + 1)}`,
+      })),
+      lines: [4, 5, 6].map((_id, index) => lineOf('iframe', '', { ref: `e${String(index + 1)}` })),
+      refs: [],
+    };
+    const siblingPart = (id: number): ScriptingSnapshotPart => ({
+      frames: [{ depth: 0, line: 1, owner: 0, ref: 'e4' }],
+      lines: [
+        lineOf('button', `Sibling ${String(id)}`, { ref: 'e3' }),
+        lineOf('iframe', '', { ref: 'e4' }),
+      ],
+      origin: 'https://pay.example.com',
+      refs: [{ ref: 'e3', selector: `#sibling-${String(id)}` }],
+    });
+    const childPart = (id: number): ScriptingSnapshotPart => ({
+      frames: [],
+      lines: [lineOf('button', `Child ${String(id)}`, { ref: 'e1' })],
+      origin: 'https://pay.example.com',
+      refs: [{ ref: 'e1', selector: `#child-${String(id)}` }],
+    });
+    const parts = new Map<number, ScriptingSnapshotPart>([
+      [4, siblingPart(4)],
+      [5, siblingPart(5)],
+      [6, siblingPart(6)],
+      [7, childPart(7)],
+      [8, childPart(8)],
+      [9, childPart(9)],
+    ]);
+    const { held, readFrame } = heldFrameReads(parts, [4, 5, 6, 7, 8, 9]);
+    let allocated = 100;
+    const splicing = spliceScriptingFrames(root, undefined, {
+      ...scopeOf(
+        probeOf({
+          0: { origin: 'https://shop.example.com', owners: [4, 5, 6] },
+          4: { origin: 'https://pay.example.com', owners: [7], parent: 0 },
+          5: { origin: 'https://pay.example.com', owners: [8], parent: 0 },
+          6: { origin: 'https://pay.example.com', owners: [9], parent: 0 },
+          7: { origin: 'https://pay.example.com', owners: [], parent: 4 },
+          8: { origin: 'https://pay.example.com', owners: [], parent: 5 },
+          9: { origin: 'https://pay.example.com', owners: [], parent: 6 },
+        }),
+        readFrame,
+        ['https://pay.example.com']
+      ),
+      allocateRef: () => {
+        allocated += 1;
+
+        return `e${String(allocated)}`;
+      },
+    });
+
+    await flushMicrotasks();
+    expect(readFrame.mock.calls.map(([frameId]) => frameId)).toStrictEqual([4, 5, 6]);
+
+    for (const frameId of [6, 5, 4]) {
+      held.get(frameId)?.resolve(parts.get(frameId));
+    }
+
+    await flushMicrotasks();
+    expect([...held.keys()].toSorted((left, right) => left - right)).toStrictEqual([4, 5, 6, 7]);
+
+    for (const frameId of [7, 8, 9]) {
+      // eslint-disable-next-line no-await-in-loop -- each child read starts after its sibling subtree renders
+      await flushMicrotasks();
+      expect([...held.keys()].toSorted((left, right) => left - right)).toStrictEqual([
+        4,
+        5,
+        6,
+        ...Array.from({ length: frameId - 6 }, (_slot, index) => 7 + index),
+      ]);
+      held.get(frameId)?.resolve(parts.get(frameId));
+    }
+
+    const result = await splicing;
+
+    expect(renderedLines(result.lines)).toStrictEqual([
+      '- iframe',
+      '  - button "Sibling 4" [ref=e101]',
+      '  - iframe',
+      '    - button "Child 7" [ref=e103]',
+      '- iframe',
+      '  - button "Sibling 5" [ref=e104]',
+      '  - iframe',
+      '    - button "Child 8" [ref=e106]',
+      '- iframe',
+      '  - button "Sibling 6" [ref=e107]',
+      '  - iframe',
+      '    - button "Child 9" [ref=e109]',
+    ]);
+    expect(result.readableFrameIds).toStrictEqual([0, 4, 7, 5, 8, 6, 9]);
+    expect(result.refs).toStrictEqual([
+      { frameId: 4, ref: 'e101', selector: '#sibling-4' },
+      { frameId: 7, ref: 'e103', selector: '#child-7' },
+      { frameId: 5, ref: 'e104', selector: '#sibling-5' },
+      { frameId: 8, ref: 'e106', selector: '#child-8' },
+      { frameId: 6, ref: 'e107', selector: '#sibling-6' },
+      { frameId: 9, ref: 'e109', selector: '#child-9' },
+    ]);
+  });
+
+  it('withholds the sibling past the frame cap when an earlier subtree leaves one read spare', async () => {
+    const childIds = Array.from(
+      { length: MAX_SCRIPTING_FRAME_READS - 2 },
+      (_slot, index) => 100 + index
+    );
+    const root: ScriptingSnapshotPart = {
+      frames: [4, 5, 6].map((_id, index) => ({
+        depth: 0,
+        line: index,
+        owner: index,
+        ref: `e${String(index + 1)}`,
+      })),
+      lines: [4, 5, 6].map((_id, index) => lineOf('iframe', '', { ref: `e${String(index + 1)}` })),
+      refs: [],
+    };
+    const parentPart: ScriptingSnapshotPart = {
+      frames: childIds.map((_id, index) => ({
+        depth: 0,
+        line: index,
+        owner: index,
+        ref: `e${String(index + 1)}`,
+      })),
+      lines: childIds.map((_id, index) => lineOf('iframe', '', { ref: `e${String(index + 1)}` })),
+      origin: 'https://pay.example.com',
+      refs: [],
+    };
+    const parts = new Map<number, ScriptingSnapshotPart>([
+      [4, parentPart],
+      [
+        5,
+        {
+          frames: [],
+          lines: [lineOf('button', 'Sibling 5')],
+          origin: 'https://pay.example.com',
+          refs: [],
+        },
+      ],
+      [
+        6,
+        {
+          frames: [],
+          lines: [lineOf('button', 'Sibling 6')],
+          origin: 'https://pay.example.com',
+          refs: [],
+        },
+      ],
+      ...childIds.map(
+        id =>
+          [
+            id,
+            {
+              frames: [],
+              lines: [lineOf('button', `Frame ${String(id)}`)],
+              origin: 'https://pay.example.com',
+              refs: [],
+            },
+          ] as const
+      ),
+    ]);
+    const { held, readFrame } = heldFrameReads(parts, [4, 5]);
+    const splicing = spliceScriptingFrames(
+      root,
+      undefined,
+      scopeOf(
+        probeOf({
+          0: { origin: 'https://shop.example.com', owners: [4, 5, 6] },
+          4: { origin: 'https://pay.example.com', owners: childIds, parent: 0 },
+          5: { origin: 'https://pay.example.com', owners: [], parent: 0 },
+          6: { origin: 'https://pay.example.com', owners: [], parent: 0 },
+          ...Object.fromEntries(
+            childIds.map(id => [id, { origin: 'https://pay.example.com', owners: [], parent: 4 }])
+          ),
+        }),
+        readFrame,
+        ['https://pay.example.com']
+      )
+    );
+
+    await flushMicrotasks();
+    expect(readFrame.mock.calls.map(([frameId]) => frameId)).toStrictEqual([4, 5]);
+
+    for (const frameId of [4, 5]) {
+      held.get(frameId)?.resolve(parts.get(frameId));
+    }
+
+    const result = await splicing;
+    const ids = readFrame.mock.calls.map(([frameId]) => frameId);
+
+    expect(ids).toHaveLength(MAX_SCRIPTING_FRAME_READS);
+    expect(ids).not.toContain(6);
+    expect(renderedLines(result.lines.slice(-1))).toStrictEqual([
+      '- iframe [ref=e3] [origin withheld: https://pay.example.com]',
     ]);
   });
 });

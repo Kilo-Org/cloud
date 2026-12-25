@@ -1,7 +1,78 @@
-import { type ModelRequest } from '@kilocode/harness-sdk';
+import { type ModelRequest, type ToolDefinition } from '@kilocode/harness-sdk';
 
 import { type NativeTool, nativeTools } from './native-tool-schema';
 import { offeredTools } from './offered-tools';
+
+/** How long a converted tool schema stays reusable. */
+export const NATIVE_TOOL_SCHEMA_CACHE_TTL_MS = 5 * 60_000;
+/** The most converted tool schemas kept before the least recently used is evicted. */
+export const NATIVE_TOOL_SCHEMA_CACHE_MAX_ENTRIES = 128;
+/** Keys longer than this are not cached, so an oversized schema cannot grow memory. */
+export const NATIVE_TOOL_SCHEMA_CACHE_MAX_KEY_LENGTH = 32 * 1024;
+
+type ToolSchemaCacheEntry = {
+  readonly tool: NativeTool | undefined;
+  readonly storedAt: number;
+};
+
+const toolSchemaCache = new Map<string, ToolSchemaCacheEntry>();
+
+/** Drops every cached converted tool schema. */
+export function clearNativeToolSchemaCache(): void {
+  toolSchemaCache.clear();
+}
+
+function toolSchemaKey(tool: ToolDefinition): string | undefined {
+  try {
+    const key = JSON.stringify([tool.name, tool.description, tool.parameters]);
+    return key.length > NATIVE_TOOL_SCHEMA_CACHE_MAX_KEY_LENGTH ? undefined : key;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One tool's native conversion, memoized against its offered definition.
+ *
+ * A tool that Foundation Models cannot take is cached as `undefined` too, so
+ * its omission is not parsed and logged again on every request.
+ */
+function cachedNativeTool(tool: ToolDefinition): NativeTool | undefined {
+  const key = toolSchemaKey(tool);
+  if (key === undefined) {
+    return nativeTools([tool]).tools[0];
+  }
+  const now = Date.now();
+  const entry = toolSchemaCache.get(key);
+  if (entry !== undefined) {
+    if (now - entry.storedAt >= NATIVE_TOOL_SCHEMA_CACHE_TTL_MS) {
+      toolSchemaCache.delete(key);
+    } else {
+      // A hit refreshes recency, so eviction drops the least recently used schema.
+      toolSchemaCache.delete(key);
+      toolSchemaCache.set(key, entry);
+      return entry.tool;
+    }
+  }
+  const toolSchema = nativeTools([tool]).tools[0];
+  toolSchemaCache.delete(key);
+  toolSchemaCache.set(key, { tool: toolSchema, storedAt: now });
+  while (toolSchemaCache.size > NATIVE_TOOL_SCHEMA_CACHE_MAX_ENTRIES) {
+    const oldest = toolSchemaCache.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    toolSchemaCache.delete(oldest);
+  }
+  return toolSchema;
+}
+
+function convertedNativeTools(tools: readonly ToolDefinition[]): readonly NativeTool[] {
+  return tools.flatMap(tool => {
+    const converted = cachedNativeTool(tool);
+    return converted === undefined ? [] : [converted];
+  });
+}
 
 /**
  * What a model gets in place of an image over its per-request limit. The
@@ -138,7 +209,7 @@ export function nativeRequest(request: ModelRequest, options: RequestOptions): N
     }
   }
   const toolSchemas =
-    tools && request.tools !== undefined ? nativeTools(offeredTools(request.tools)).tools : [];
+    tools && request.tools !== undefined ? convertedNativeTools(offeredTools(request.tools)) : [];
   return {
     id,
     system: request.prompt.system.map(block => block.text).join('\n\n'),

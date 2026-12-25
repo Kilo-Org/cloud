@@ -396,7 +396,7 @@ export const AgentsSessionView = ({
       sessionConfig,
     ]
   );
-  const setLastSelectedMutation = useMutation({
+  const { mutate: setLastSelected } = useMutation({
     mutationFn: (input: { model: string }) =>
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC mutation input union
       trpcClient.modelPreferences.setLastSelected.mutate(input as never),
@@ -428,16 +428,10 @@ export const AgentsSessionView = ({
       }
       // Model preferences are keyed by gateway model id; a CLI id would poison them.
       if (isGatewayModelId(modelId)) {
-        setLastSelectedMutation.mutate({ model: modelId });
+        setLastSelected({ model: modelId });
       }
     },
-    [
-      manager,
-      picker.disabledReason,
-      picker.target,
-      remoteModelState.catalog,
-      setLastSelectedMutation,
-    ]
+    [manager, picker.disabledReason, picker.target, remoteModelState.catalog, setLastSelected]
   );
 
   // Memoized like the browser tab's own donut slot, so the composer sees a stable node.

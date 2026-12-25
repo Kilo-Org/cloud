@@ -1,9 +1,11 @@
 import {
   AccountTypeSchema,
   CostSourceSchema,
+  DIMENSION_FILTER_FIELDS,
   DimensionSchema,
   GranularitySchema,
   MetricSchema,
+  UsageAnalyticsFiltersObjectSchema,
 } from '@/routers/usage-analytics-schemas';
 import {
   ACCOUNT_FILTER_LABELS,
@@ -11,6 +13,7 @@ import {
   DIMENSION_LABELS,
   GRANULARITY_LABELS,
   METRIC_LABELS,
+  USAGE_DIMENSIONS,
   parseAccountFilter,
   parseCostSource,
   type Dimension,
@@ -40,6 +43,18 @@ describe('usage analytics types', () => {
       (dimension): dimension is Dimension => dimension !== 'autoModel' && dimension !== 'provider'
     );
     expect(Object.keys(DIMENSION_LABELS).sort()).toEqual([...uiDimensions].sort());
+    expect(USAGE_DIMENSIONS).toEqual(Object.keys(DIMENSION_LABELS));
+  });
+
+  it('maps every router dimension to filter fields on the filters schema', () => {
+    expect(Object.keys(DIMENSION_FILTER_FIELDS).sort()).toEqual(
+      [...DimensionSchema.options].sort()
+    );
+    const filterFieldKeys = Object.keys(UsageAnalyticsFiltersObjectSchema.shape);
+    for (const fields of Object.values(DIMENSION_FILTER_FIELDS)) {
+      expect(filterFieldKeys).toContain(fields.include);
+      expect(filterFieldKeys).toContain(fields.exclude);
+    }
   });
 
   it('parses valid account filters and falls back to all', () => {

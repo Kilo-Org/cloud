@@ -170,6 +170,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'cloudAgentNext.listPreviewServices',
       'cloudEnvironments.buildLogs',
       'cloudEnvironments.buildStatus',
+      'cloudEnvironments.buildStatuses',
       'cloudEnvironments.list',
       'organizations.cloudAgentNext.getSandboxStatus',
       'organizations.cloudAgentNext.getSession',

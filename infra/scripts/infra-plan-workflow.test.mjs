@@ -24,7 +24,10 @@ test('infra-plan stays read-only and credential-free for fork pull requests', ()
 
 test('validate job runs the self-serve diff and mocked plan on pull requests', () => {
   assert.match(WORKFLOW, /infra\/self-serve/);
-  assert.match(WORKFLOW, /- name: Check self-serve resource diff\n {8}if: github\.event_name == 'pull_request'/);
+  assert.match(
+    WORKFLOW,
+    /- name: Check self-serve resource diff\n {8}if: github\.event_name == 'pull_request'/
+  );
   assert.match(WORKFLOW, /node infra\/scripts\/check-self-serve-diff\.mjs/);
   assert.match(
     WORKFLOW,

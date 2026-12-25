@@ -137,7 +137,11 @@ test('CLI accepts create, refuses other actions, and rejects bad flags', () => {
       /cloudflare_queue\.self_serve\["<redacted>"\] \(update\) \[action\]/
     );
 
-    for (const args of [[planPath, '--unknown'], [planPath, '--root'], [planPath, '--root', '--x']]) {
+    for (const args of [
+      [planPath, '--unknown'],
+      [planPath, '--root'],
+      [planPath, '--root', '--x'],
+    ]) {
       assert.equal(spawnSync(process.execPath, [script, ...args]).status, 2);
     }
   } finally {

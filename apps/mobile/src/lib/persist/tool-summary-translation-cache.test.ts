@@ -44,6 +44,21 @@ const kvMock = vi.hoisted(() => {
     clearScope: vi.fn(async (scope: string) => {
       scopes.delete(scope);
     }),
+    evictOldestEntries: vi.fn(async (scope: string, maxEntries: number) => {
+      const bucket = scopes.get(scope);
+      if (!bucket) {
+        return 0;
+      }
+      const entries = [...bucket.entries()].toSorted(([, a], [, b]) => a.updatedAt - b.updatedAt);
+      const overflow = entries.length - maxEntries;
+      if (overflow <= 0) {
+        return 0;
+      }
+      for (const [k] of entries.slice(0, overflow)) {
+        bucket.delete(k);
+      }
+      return overflow;
+    }),
     listEntries: vi.fn(async (scope: string) =>
       [...(scopes.get(scope)?.entries() ?? [])]
         .map(([k, entry]) => ({ k, updatedAt: entry.updatedAt }))
@@ -63,6 +78,7 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   removeItems: kvMock.removeItems,
   removeItemIfValue: kvMock.removeItemIfValue,
   clearScope: kvMock.clearScope,
+  evictOldestEntries: kvMock.evictOldestEntries,
   listEntries: kvMock.listEntries,
   listValues: kvMock.listValues,
 }));
@@ -221,12 +237,13 @@ describe('tool summary translation cache', () => {
     expect(keys).toContain(`tt:de:kilo-auto/small:item-${total - 1}:Ran the tests`);
   });
 
-  it('persists a batch in one setItems call and evicts once with one removeItems call', async () => {
+  it('persists a batch in one setItems call and evicts through the bounded scope helper', async () => {
     const seeded = Array.from({ length: TOOL_SUMMARY_TRANSLATION_CACHE_CAP }, (_, index) =>
       makeEntry({ itemId: `item-${index}` })
     );
     await writeToolSummaryTranslations(seeded);
     kvMock.setItems.mockClear();
+    kvMock.evictOldestEntries.mockClear();
     kvMock.listEntries.mockClear();
     kvMock.removeItems.mockClear();
 
@@ -237,12 +254,17 @@ describe('tool summary translation cache', () => {
 
     expect(kvMock.setItems).toHaveBeenCalledTimes(1);
     expect(kvMock.setItems.mock.calls[0]?.[1]).toHaveLength(2);
-    expect(kvMock.listEntries).toHaveBeenCalledTimes(1);
-    expect(kvMock.removeItems).toHaveBeenCalledTimes(1);
-    expect(kvMock.removeItems).toHaveBeenCalledWith(SCOPE, [
-      'tt:de:kilo-auto/small:item-0:Ran the tests',
-      'tt:de:kilo-auto/small:item-1:Ran the tests',
-    ]);
+    expect(kvMock.evictOldestEntries).toHaveBeenCalledTimes(1);
+    expect(kvMock.evictOldestEntries).toHaveBeenCalledWith(
+      SCOPE,
+      TOOL_SUMMARY_TRANSLATION_CACHE_CAP
+    );
+    expect(kvMock.listEntries).not.toHaveBeenCalled();
+    expect(kvMock.removeItems).not.toHaveBeenCalled();
+    const keys = [...(kvMock.scopes.get(SCOPE)?.keys() ?? [])];
+    expect(keys).not.toContain('tt:de:kilo-auto/small:item-0:Ran the tests');
+    expect(keys).not.toContain('tt:de:kilo-auto/small:item-1:Ran the tests');
+    expect(keys).toContain('tt:de:kilo-auto/small:item-new-2:Ran the tests');
   });
 
   it('drops malformed entries without failing valid siblings in the same batch', async () => {
@@ -295,6 +317,7 @@ describe('tool summary translation cache', () => {
     await writeToolSummaryTranslations([{ ...makeEntry(), storedAt: Number.NaN }]);
 
     expect(kvMock.setItems).not.toHaveBeenCalled();
+    expect(kvMock.evictOldestEntries).not.toHaveBeenCalled();
     expect(kvMock.listEntries).not.toHaveBeenCalled();
   });
 

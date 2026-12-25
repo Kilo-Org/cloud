@@ -992,6 +992,43 @@ export async function clearScopePrefix(prefix: string): Promise<void> {
 }
 
 /**
+ * Keeps at most `maxEntries` rows in one scope by deleting the oldest rows by
+ * `updated_at`. Returns the number of rows removed.
+ *
+ * The count runs on the `(scope, k)` primary key, so it is answered from the
+ * index without reading table rows. Only an overflowing scope runs a delete,
+ * and that delete selects and removes the oldest overflow rows inside one
+ * SQLite statement, so no keys are marshaled to JS and no async gap opens
+ * between the count and the delete.
+ */
+export async function evictOldestEntries(scope: string, maxEntries: number): Promise<number> {
+  validateScope(scope);
+  if (!Number.isInteger(maxEntries) || maxEntries < 0) {
+    throw new RangeError('encrypted-kv: maxEntries must be a non-negative integer');
+  }
+  const db = await openDatabase();
+  const row = db
+    .select({ count: sql<number>`count(*)` })
+    .from(kv)
+    .where(eq(kv.scope, scope))
+    .get();
+  const count = row?.count ?? 0;
+  if (count <= maxEntries) {
+    return 0;
+  }
+  if (maxEntries === 0) {
+    return db.delete(kv).where(eq(kv.scope, scope)).run().changes;
+  }
+  const overflow = count - maxEntries;
+  return db
+    .delete(kv)
+    .where(
+      sql`scope = ${scope} and k in (select k from kv where scope = ${scope} order by updated_at asc limit ${overflow})`
+    )
+    .run().changes;
+}
+
+/**
  * Lists one scope's entries oldest-first (by `updated_at`), without values —
  * the eviction read path.
  */

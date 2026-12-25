@@ -28,7 +28,11 @@ import {
   type AdminActionContext,
   type AdminActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
+import {
+  catalogEntryFor,
+  catalogForVersion,
+  isCatalogEntryUnlocked,
+} from '@/lib/user/deletion-queue/deletion-catalog';
 import {
   USER_DELETION_BULK_RETRY_MAX,
   USER_DELETION_CATALOG_VERSION,
@@ -64,6 +68,7 @@ import {
   ATTENTION_TASK_STATUSES,
   DELETION_QUEUE_TAB_VALUES,
   isTerminalRequestStatus,
+  SUCCESSFUL_TASK_STATUSES,
   type DeletionQueueTab,
 } from '@/lib/user/deletion-queue/deletion-types';
 
@@ -591,14 +596,28 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
     ]);
 
     const serialized = serializeRequest(request, tasks, asOf);
+    const materializedStepKeys = new Set(tasks.map(row => row.step_key));
+    const successfulStepKeys = new Set(
+      tasks
+        .filter(row => (SUCCESSFUL_TASK_STATUSES as readonly string[]).includes(row.status))
+        .map(row => row.step_key)
+    );
     return {
       asOf,
       request: serialized,
       tasks: serialized.tasks.map(task => {
         const step = tasks.find(row => row.step_key === task.stepKey);
+        const entry = catalogEntryFor(request.catalog_version, task.stepKey);
         const evidence = step?.manual_evidence_json;
         return {
           ...task,
+          phase: entry.phase,
+          unlocked: isCatalogEntryUnlocked({
+            entry,
+            requestStatus: request.status,
+            materializedStepKeys,
+            successfulStepKeys,
+          }),
           manualEvidence: evidence
             ? {
                 reason: evidence.reason,

@@ -288,6 +288,49 @@ describe('adminUserDeletionQueueRouter', () => {
     expect(listedRow?.userId).toBeNull();
   });
 
+  it('projects phase and server unlock state on detail tasks without changing list payloads', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const [enqueued] = await caller.admin.userDeletionQueue.submit({
+      entries: [{ email: targetUser.google_user_email }],
+    });
+    expect(enqueued?.status).toBe('enqueued');
+    if (enqueued?.status !== 'enqueued') throw new Error('expected enqueued');
+    requestIds.push(enqueued.requestId);
+
+    await db
+      .update(user_deletion_requests)
+      .set({ status: UserDeletionRequestStatus.InProgress })
+      .where(eq(user_deletion_requests.id, enqueued.requestId));
+    await db
+      .update(user_deletion_steps)
+      .set({ status: UserDeletionStepStatus.Succeeded })
+      .where(eq(user_deletion_steps.request_id, enqueued.requestId));
+
+    const detail = await caller.admin.userDeletionQueue.detail({ requestId: enqueued.requestId });
+    const byKey = new Map(detail.tasks.map(task => [task.stepKey, task]));
+    expect(byKey.get(UserDeletionStepKey.Posthog)).toMatchObject({
+      phase: 'teardown',
+      unlocked: true,
+    });
+    expect(byKey.get(UserDeletionStepKey.Anonymize)).toMatchObject({
+      phase: 'anonymize',
+      unlocked: true,
+    });
+    expect(byKey.get(UserDeletionStepKey.PylonReply)).toMatchObject({
+      phase: 'finalize',
+      unlocked: false,
+    });
+
+    const listed = await caller.admin.userDeletionQueue.list({
+      tab: 'in_progress',
+      searchEmail: targetUser.google_user_email,
+    });
+    const listedRequest = listed.rows.find(row => row.id === enqueued.requestId);
+    expect(listedRequest).toBeDefined();
+    expect(listedRequest?.tasks[0]).not.toHaveProperty('phase');
+    expect(listedRequest?.tasks[0]).not.toHaveProperty('unlocked');
+  });
+
   it('preview rejects an already queued email and the actor themselves', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     const [enqueued] = await caller.admin.userDeletionQueue.submit({

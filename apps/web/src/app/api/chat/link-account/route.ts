@@ -111,14 +111,14 @@ async function verifyLinkRequest(token: string | null) {
  * platform installation. For org-owned integrations the user must be
  * an org member; for user-owned integrations only the owner may link.
  */
-async function verifyIntegrationAccess(identity: PlatformIdentity, kiloUserId: string) {
+async function verifyIntegrationAccess(identity: PlatformIdentity, user: User) {
   const integration = await getPlatformIntegration(identity);
 
   if (!integration) {
     return { ok: false as const, error: 'No matching integration found for this platform.' };
   }
 
-  if (!(await canKiloUserAccessPlatformIntegration(integration, kiloUserId))) {
+  if (!(await canKiloUserAccessPlatformIntegration(integration, user.id, user))) {
     return { ok: false as const, error: 'This integration has invalid ownership data.' };
   }
 
@@ -162,7 +162,7 @@ export async function GET(request: Request) {
   }
 
   // Verify the user is allowed to link to this integration
-  const access = await verifyIntegrationAccess(identity, user.id);
+  const access = await verifyIntegrationAccess(identity, user);
   if (!access.ok) {
     return errorPage('Access Denied', access.error, 403);
   }
@@ -241,7 +241,7 @@ export async function POST(request: Request) {
     return Response.redirect(signInUrl.toString());
   }
 
-  const access = await verifyIntegrationAccess(identity, user.id);
+  const access = await verifyIntegrationAccess(identity, user);
   if (!access.ok) {
     return errorPage('Access Denied', access.error, 403);
   }

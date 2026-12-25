@@ -47,14 +47,36 @@ const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
   [['webhookTriggers']],
 ];
 
+/**
+ * The non-paginated organization reads the screens under this stack render:
+ * the profile tab's organization rows and balance, the organization hub,
+ * billing, members, groups, modes, guardrails, model access, request logs and
+ * the credits card. Organization sub-screens own the paginated organization
+ * reads (credit activity, invoices) so this stack layout never replays every
+ * retained page on foreground or focus regain.
+ */
+const PROFILE_ORGANIZATION_REFRESH_KEYS: readonly (readonly unknown[])[] = [
+  [['organizations', 'list']],
+  [['organizations', 'withMembers']],
+  [['organizations', 'usageStats']],
+  [['organizations', 'kiloPass', 'summary']],
+  [['organizations', 'subscription', 'get']],
+  [['organizations', 'seats']],
+  [['organizations', 'autoTopUp', 'getConfig']],
+  [['organizations', 'getCreditBlocks']],
+  [['organizations', 'groups', 'list']],
+  [['organizations', 'groups', 'get']],
+  [['organizations', 'modes', 'list']],
+  [['organizations', 'guardrails', 'get']],
+  [['organizations', 'settings', 'listAvailableModels']],
+  [['organizations', 'settings', 'getGatewaySettings']],
+  [['organizations', 'requestLogs', 'list']],
+];
+
 export default function ProfileLayout() {
   useRouteForegroundRefresh([
     [['user']],
-    // The profile tab's organization row and balance read the membership list.
-    // Organization sub-screens own the paginated organization reads (credit
-    // activity, invoices) so this broad stack layout never replays every
-    // retained page on foreground or focus regain.
-    [['organizations', 'list']],
+    ...PROFILE_ORGANIZATION_REFRESH_KEYS,
     [['personalReviewAgent']],
     [['securityAgent']],
     [['kiloPass']],

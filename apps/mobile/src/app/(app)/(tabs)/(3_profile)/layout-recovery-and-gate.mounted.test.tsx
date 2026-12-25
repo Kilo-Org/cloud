@@ -114,32 +114,50 @@ it('keeps the recovery boundary around the navigator that the gate covers', () =
   });
 });
 
-it('refreshes only organizations.list so organization page lists keep their own page-one refresh', async () => {
+it('refreshes non-paginated organization reads while page lists keep their own refresh', async () => {
   const renderer = mount();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const listKey = [['organizations', 'list'], { input: {}, type: 'query' }];
-  const creditKey = [
+  const nonPaginatedOrganizationPaths = [
+    ['organizations', 'list'],
+    ['organizations', 'withMembers'],
+    ['organizations', 'usageStats'],
+    ['organizations', 'kiloPass', 'summary'],
+    ['organizations', 'subscription', 'get'],
+    ['organizations', 'seats'],
+    ['organizations', 'autoTopUp', 'getConfig'],
+    ['organizations', 'getCreditBlocks'],
+    ['organizations', 'groups', 'list'],
+    ['organizations', 'groups', 'get'],
+    ['organizations', 'modes', 'list'],
+    ['organizations', 'guardrails', 'get'],
+    ['organizations', 'settings', 'listAvailableModels'],
+    ['organizations', 'settings', 'getGatewaySettings'],
+    ['organizations', 'requestLogs', 'list'],
+  ];
+  const paginatedOrganizationPaths = [
     ['organizations', 'creditTransactionsPage'],
-    { input: { organizationId: 'org-1' }, type: 'query' },
-  ];
-  const invoicesKey = [
     ['organizations', 'invoicesPage'],
-    { input: { organizationId: 'org-1', period: 'year' }, type: 'query' },
   ];
-  queryClient.setQueryData(listKey, []);
-  queryClient.setQueryData(creditKey, { pages: [], pageParams: [] });
-  queryClient.setQueryData(invoicesKey, { pages: [], pageParams: [] });
+  const queryKeyFor = (path: string[]) => [path, { input: {}, type: 'query' }];
+  for (const path of [...nonPaginatedOrganizationPaths, ...paginatedOrganizationPaths]) {
+    queryClient.setQueryData(queryKeyFor(path), []);
+  }
 
-  expect(foregroundRefresh.keys).toContainEqual([['organizations', 'list']]);
   expect(foregroundRefresh.keys).not.toContainEqual([['organizations']]);
+  for (const path of nonPaginatedOrganizationPaths) {
+    expect(foregroundRefresh.keys).toContainEqual([path]);
+  }
 
   await Promise.all(
     foregroundRefresh.keys.map(queryKey => queryClient.invalidateQueries({ queryKey }))
   );
 
-  expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true);
-  expect(queryClient.getQueryState(creditKey)?.isInvalidated).not.toBe(true);
-  expect(queryClient.getQueryState(invoicesKey)?.isInvalidated).not.toBe(true);
+  for (const path of nonPaginatedOrganizationPaths) {
+    expect(queryClient.getQueryState(queryKeyFor(path))?.isInvalidated).toBe(true);
+  }
+  for (const path of paginatedOrganizationPaths) {
+    expect(queryClient.getQueryState(queryKeyFor(path))?.isInvalidated).not.toBe(true);
+  }
   act(() => {
     renderer.unmount();
   });

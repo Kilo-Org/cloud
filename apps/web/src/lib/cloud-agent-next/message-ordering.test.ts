@@ -34,6 +34,20 @@ describe('sortSessionMessagesForDisplay', () => {
     ]);
   });
 
+  it('sorts parts with optional ids deterministically without mutating input', () => {
+    const input = [
+      {
+        info: { id: 'msg_1' },
+        parts: [{ id: undefined }, { id: 'part_2' }, {}, { id: 'part_1' }],
+      },
+    ];
+
+    const sorted = sortSessionMessagesForDisplay(input);
+
+    expect(sorted[0]?.parts.map(p => p.id)).toEqual([undefined, undefined, 'part_1', 'part_2']);
+    expect(input[0]?.parts.map(p => p.id)).toEqual([undefined, 'part_2', undefined, 'part_1']);
+  });
+
   it('does not mutate the input messages or parts arrays', () => {
     const input = [message('msg_2', ['part_2', 'part_1']), message('msg_1')];
 

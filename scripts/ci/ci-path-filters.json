@@ -133,6 +133,7 @@
     "apps/web/next.config*.mjs",
     "apps/web/src/app/**/route.ts",
     "apps/ai-gateway/src/app/**/route.ts",
+    "apps/ai-gateway/scripts/**",
     "apps/web/src/lib/load-env.ts",
     "apps/web/.env.development.local.example",
     "apps/mobile/src/lib/design-gate/**",

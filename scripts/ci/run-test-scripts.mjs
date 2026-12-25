@@ -20,6 +20,8 @@ const SUITES = [
     ],
   ],
   ['test:firewall-rules', ['pnpm', 'run', 'test:firewall-rules']],
+  ['test:dev-env', ['node', '--test', 'scripts/dev-env.test.mjs']],
+  ['test:ai-gateway-dev', ['node', '--test', 'apps/ai-gateway/scripts/dev.test.mjs']],
   // `test:dev-local` as one entry serializes ~45 files behind the slowest
   // file's process tree (36.9s). One entry per file runs the exact same files
   // under this runner's concurrency; the root script is unchanged for direct

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  chmodSync,
   mkdtempSync,
   mkdirSync,
   writeFileSync,
@@ -16,6 +17,7 @@ import { spawnSync } from 'node:child_process';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 const DEV_ENV = join(REPO_ROOT, 'scripts', 'dev-env.sh');
+const DEV_SCRIPT = join(REPO_ROOT, 'scripts', 'dev.sh');
 const DEFAULT_HOST = ['local', 'host'].join('');
 
 function runBash(script, { cwd, env = {} }) {
@@ -159,6 +161,64 @@ test('read_env_value follows search order, skips empty values, and strips quotes
       env: { REPO_ROOT: repo },
     });
     assert.equal(out.trim(), 'repo-local');
+  });
+});
+
+test('web dev script links repo env files and exports shared defaults', () => {
+  withTempDir(dir => {
+    const repo = join(dir, 'repo');
+    const webDir = join(repo, 'apps', 'web');
+    const stubBin = join(dir, 'bin');
+    mkdirSync(join(repo, 'scripts'), { recursive: true });
+    mkdirSync(webDir, { recursive: true });
+    mkdirSync(stubBin, { recursive: true });
+
+    writeFileSync(join(repo, 'scripts', 'dev-env.sh'), readFileSync(DEV_ENV, 'utf8'));
+    writeFileSync(join(repo, '.env.local'), 'REDIS_URL=redis://repo-local.example.test:6379\n');
+    writeFileSync(join(webDir, '.env.development.local'), 'FROM=web-dev\n');
+
+    writeFileSync(join(stubBin, 'git'), '#!/usr/bin/env bash\nprintf "%s\\n" "$STUB_REPO_ROOT"\n');
+    chmodSync(join(stubBin, 'git'), 0o755);
+    writeFileSync(
+      join(stubBin, 'next'),
+      [
+        '#!/usr/bin/env bash',
+        'printf "REDIS=%s\\n" "$REDIS_URL"',
+        'printf "APP=%s\\n" "$APP_URL_OVERRIDE"',
+        'printf "NEXTAUTH=%s\\n" "$NEXTAUTH_URL"',
+        'printf "ARGS=%s\\n" "$*"',
+      ].join('\n')
+    );
+    chmodSync(join(stubBin, 'next'), 0o755);
+
+    const result = spawnSync('bash', [DEV_SCRIPT], {
+      cwd: webDir,
+      env: {
+        PATH: `${stubBin}:${process.env.PATH}`,
+        STUB_REPO_ROOT: repo,
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+
+    const port = readFileSync(join(repo, '.dev-port'), 'utf8').trim();
+    assert.equal(readlinkSync(join(webDir, '.env.local')), join(repo, '.env.local'));
+    assert.equal(readFileSync(join(webDir, '.env.development.local'), 'utf8'), 'FROM=web-dev\n');
+
+    const output = Object.fromEntries(
+      result.stdout
+        .trim()
+        .split('\n')
+        .filter(line => line.includes('='))
+        .map(line => {
+          const i = line.indexOf('=');
+          return [line.slice(0, i), line.slice(i + 1)];
+        })
+    );
+    assert.equal(output.REDIS, 'redis://repo-local.example.test:6379');
+    assert.equal(output.APP, `http://${DEFAULT_HOST}:${port}`);
+    assert.equal(output.NEXTAUTH, output.APP);
+    assert.equal(output.ARGS, `dev -H 0.0.0.0 -p ${port}`);
   });
 });
 

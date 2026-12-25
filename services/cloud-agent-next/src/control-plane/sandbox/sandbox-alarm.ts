@@ -222,7 +222,7 @@ export async function runSandboxAlarm(
     ]);
     const prefetchedDeadline = await prefetchPromise;
     const deferredArm = renewalDue;
-    await platform.enqueue(async () => {
+    const maintenance = platform.enqueue(async () => {
       try {
         await runAlarmObligation(
           platform,
@@ -419,43 +419,56 @@ export async function runSandboxAlarm(
           async () => expireWorkspacePrepareGrant(platform, db)
         );
       } finally {
-        owners.teardown.postponeDueRetry();
-        if (!deferredArm) {
-          await armSandboxAlarm(
-            platform,
-            storage,
-            db,
-            owners,
-            backoff,
-            await owners.allocation.read(),
-            prefetchedDeadline
-          );
+        try {
+          owners.teardown.postponeDueRetry();
+        } finally {
+          if (!deferredArm) {
+            await armSandboxAlarm(
+              platform,
+              storage,
+              db,
+              owners,
+              backoff,
+              await owners.allocation.read(),
+              prefetchedDeadline
+            );
+          }
         }
       }
     });
-    if (deferredArm) {
-      await runAlarmObligation(
-        platform,
-        backoff,
-        SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants,
-        async () => owners.credentials.renewDue(await owners.allocation.read())
-      );
-      await platform.enqueue(async () => {
+    try {
+      await maintenance;
+    } finally {
+      if (deferredArm) {
         try {
-          // Renewal outcomes are committed; re-arm from the updated grants.
-        } finally {
-          owners.teardown.postponeDueRetry();
-          await armSandboxAlarm(
+          await runAlarmObligation(
             platform,
-            storage,
-            db,
-            owners,
             backoff,
-            await owners.allocation.read(),
-            prefetchedDeadline
+            SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants,
+            async () => owners.credentials.renewDue(await owners.allocation.read())
           );
+        } finally {
+          await platform.enqueue(async () => {
+            try {
+              // Renewal outcomes are committed; re-arm from the updated grants.
+            } finally {
+              try {
+                owners.teardown.postponeDueRetry();
+              } finally {
+                await armSandboxAlarm(
+                  platform,
+                  storage,
+                  db,
+                  owners,
+                  backoff,
+                  await owners.allocation.read(),
+                  prefetchedDeadline
+                );
+              }
+            }
+          });
         }
-      });
+      }
     }
     if (statusFailure.failed) throw statusFailure.error;
   } finally {

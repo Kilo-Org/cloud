@@ -902,7 +902,7 @@ export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
     });
     expired.push(route);
   }
-  await Promise.all(
+  const outcomes = await Promise.allSettled(
     expired.map(route =>
       ctx.notify(route.sessionId, {
         state: 'failed',
@@ -911,7 +911,15 @@ export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
       })
     )
   );
-  if (expired.length > 0) await notifyWorkspacePreparationSettled(ctx);
+  if (expired.length > 0) {
+    try {
+      await notifyWorkspacePreparationSettled(ctx);
+      outcomes.push({ status: 'fulfilled', value: undefined });
+    } catch (reason) {
+      outcomes.push({ status: 'rejected', reason });
+    }
+  }
+  throwNotificationFailures(outcomes);
 }
 
 /** Whether any preparing route still has attempt time, so a create may retry. */
@@ -1042,7 +1050,18 @@ export async function notifyWorkspacePreparationSettled(
 ): Promise<void> {
   const routes = await listRoutes(ctx.db);
   if (routes.some(route => route.state === 'preparing')) return;
-  await Promise.all(
+  const outcomes = await Promise.allSettled(
     routes.map(route => ctx.notify(route.sessionId, { state: 'workspace-preparation-settled' }))
   );
+  throwNotificationFailures(outcomes);
+}
+
+/** Waits for every notification to settle, then reports any failures. */
+function throwNotificationFailures(outcomes: readonly PromiseSettledResult<unknown>[]): void {
+  const failures: unknown[] = [];
+  for (const outcome of outcomes) {
+    if (outcome.status === 'rejected') failures.push(outcome.reason as unknown);
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, 'Route notifications failed');
 }

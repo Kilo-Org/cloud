@@ -253,6 +253,15 @@ function createCredentialState(
     /** Earliest retry per grant scope after a failed renewal; in memory, so eviction retries once. */
     renewalRetries: new Map() as CredentialRenewalRetries,
     /**
+     * Single-flight grant re-issues keyed by the route snapshot. The alarm attempts a renewal
+     * off the serial queue, while `deliver` can renew the same ready route on it; joining the
+     * in-flight attempt keeps one issuance instead of discarding the loser's broker work.
+     */
+    renewalFlights: new Map() as Map<
+      string,
+      { grant: SessionCredentialGrant; promise: Promise<RouteGrantReissueAttempt> }
+    >,
+    /**
      * Expiry (seconds) of the newest workspace MCP credential sent to this
      * allocation, per workspace. In memory: after eviction the next delivery
      * offers one fresh credential, which the wrapper keeps only if it is newer.
@@ -614,7 +623,7 @@ function grantNeedsReissue(platform: Platform, grant: SessionCredentialGrant): b
   return grant.expiresAt - Date.now() < platform.timers().credentialGrantReissueBelowMs;
 }
 
-type RouteGrantReissueAttempt =
+export type RouteGrantReissueAttempt =
   | { kind: 'skipped' }
   | { kind: 'released' }
   | { kind: 'revoked' }
@@ -627,7 +636,7 @@ type RouteGrantReissueAttempt =
       cloudAgentMcp: CloudAgentMcpGrant | undefined;
     };
 
-type RouteGrantReissueCommit =
+export type RouteGrantReissueCommit =
   | { kind: 'issued'; route: RouteRecord }
   | { kind: 'stale' }
   | { kind: 'inactive' }
@@ -636,11 +645,20 @@ type RouteGrantReissueCommit =
   | { kind: 'unavailable' }
   | { kind: 'failed' };
 
+export type CredentialMcpSentState = { sentMcpExpiresAt: Map<string, number> };
+
 function sameRouteGrantContents(a: SessionCredentialGrant, b: SessionCredentialGrant): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-function isSameRenewalRoute(
+function sameCredentialSourceContents(
+  a: ControlPlaneCredentialSource | null,
+  b: ControlPlaneCredentialSource | null
+): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
+export function isSameRenewalRoute(
   snapshot: RouteRecord,
   current: RouteRecord | null
 ): current is RouteRecord {
@@ -656,10 +674,77 @@ function isSameRenewalRoute(
 }
 
 /**
+ * A revocation may still retire a route whose shared scope membership changed, but only the
+ * attempt and credential source that proved it; a released or replaced route is not touched.
+ */
+function isSameRevocationRoute(
+  snapshot: RouteRecord,
+  current: RouteRecord | null
+): current is RouteRecord {
+  return (
+    current !== null &&
+    current.sessionId === snapshot.sessionId &&
+    current.state === 'ready' &&
+    current.attemptId === snapshot.attemptId &&
+    sameCredentialSourceContents(current.credentialSource, snapshot.credentialSource)
+  );
+}
+
+/** Carries the issued route projection but keeps the latest recovery saved on the stored route. */
+function withCurrentWorktreeRecovery(
+  issued: ControlPlaneRouteSpec,
+  current: ControlPlaneRouteSpec
+): ControlPlaneRouteSpec {
+  const { worktreeRecovery: _snapshotRecovery, ...rest } = issued;
+  const worktreeRecovery = current.worktreeRecovery;
+  return worktreeRecovery === undefined ? rest : { ...rest, worktreeRecovery };
+}
+
+function routeGrantReissueKey(route: RouteRecord, grant: SessionCredentialGrant): string {
+  return [
+    route.sessionId,
+    route.attemptId,
+    grant.scopeId,
+    String(grant.preparedAt),
+    String(grant.expiresAt),
+  ].join('\0');
+}
+
+/**
  * Performs the external half of a warm route's grant re-issue: membership, broker and MCP
- * calls. The caller commits the result on the serial queue.
+ * calls. The caller commits the result on the serial queue. Concurrent callers for the same
+ * route snapshot join one attempt rather than issuing duplicate credentials.
  */
 async function attemptRouteGrantReissue(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: RouteDatabase,
+  cred: CredentialState,
+  owners: CredentialOwners,
+  route: RouteRecord,
+  state: AllocationState
+): Promise<RouteGrantReissueAttempt> {
+  const grant = route.grant;
+  if (grant === null) {
+    return performRouteGrantReissue(platform, storage, db, cred, owners, route, state);
+  }
+  const key = routeGrantReissueKey(route, grant);
+  const inFlight = cred.renewalFlights.get(key);
+  if (inFlight !== undefined && sameRouteGrantContents(inFlight.grant, grant)) {
+    return inFlight.promise;
+  }
+  const flight = {
+    grant,
+    promise: performRouteGrantReissue(platform, storage, db, cred, owners, route, state),
+  };
+  flight.promise = flight.promise.finally(() => {
+    if (cred.renewalFlights.get(key) === flight) cred.renewalFlights.delete(key);
+  });
+  cred.renewalFlights.set(key, flight);
+  return flight.promise;
+}
+
+async function performRouteGrantReissue(
   platform: Platform,
   storage: DurableObjectStorage,
   db: RouteDatabase,
@@ -702,26 +787,26 @@ async function attemptRouteGrantReissue(
  * allocation/connection and stored route grant still match the snapshot the attempt was made for.
  * A proven revocation still retires the matching route even when sibling membership changed.
  */
-async function commitReissuedRouteGrant(
+export async function commitReissuedRouteGrant(
   platform: Platform,
   storage: DurableObjectStorage,
   db: RouteDatabase,
-  cred: CredentialState,
+  cred: CredentialMcpSentState,
   owners: CredentialOwners,
   route: RouteRecord,
   state: AllocationState,
   attempt: RouteGrantReissueAttempt
 ): Promise<RouteGrantReissueCommit> {
+  const currentRoute = await readRoute(db, route.sessionId);
   if (attempt.kind === 'revoked') {
+    if (!isSameRevocationRoute(route, currentRoute)) return { kind: 'stale' };
     await owners.routes.retire(route.sessionId);
     return { kind: 'released' };
   }
   if (attempt.kind !== 'issued') {
-    const currentRoute = await readRoute(db, route.sessionId);
     if (!isSameRenewalRoute(route, currentRoute)) return { kind: 'stale' };
     return { kind: attempt.kind };
   }
-  const currentRoute = await readRoute(db, route.sessionId);
   if (!isSameRenewalRoute(route, currentRoute)) return { kind: 'stale' };
   const allocation = await owners.allocation.read();
   if (
@@ -735,7 +820,11 @@ async function commitReissuedRouteGrant(
   if (repositories.kind === 'unavailable') return { kind: 'unavailable' };
   const socket = owners.wrapper.bound(allocation);
   if (socket === null) return { kind: 'inactive' };
-  const next: RouteRecord = { ...currentRoute, grant: attempt.grant, spec: attempt.spec };
+  const next: RouteRecord = {
+    ...currentRoute,
+    grant: attempt.grant,
+    spec: withCurrentWorktreeRecovery(attempt.spec, currentRoute.spec),
+  };
   publishRouteGrant(db, next);
   // Git/alias material is independent of the runtime-proxy handle, so a
   // re-issue still sends the frame even when the handle string did not change.
@@ -880,8 +969,9 @@ async function renewDueRouteGrants(
   const admission = requiresSandboxV1(db)
     ? await workspaceComputeAdmission(platform, db, owners, state.allocationId)
     : undefined;
-  await Promise.all(
-    [...dueByScope.entries()].map(([scopeId, members]) =>
+  const entries = [...dueByScope.entries()];
+  const outcomes = await Promise.allSettled(
+    entries.map(([scopeId, members]) =>
       renewDueScope(
         platform,
         storage,
@@ -896,6 +986,22 @@ async function renewDueRouteGrants(
       )
     )
   );
+  for (const [index, outcome] of outcomes.entries()) {
+    if (outcome.status !== 'rejected') continue;
+    const entry = entries[index];
+    if (entry === undefined) continue;
+    const [scopeId] = entry;
+    // Keep the healthy scopes' commits intact, log the failed scope, and
+    // retry it later instead of backing off the whole alarm obligation.
+    cred.renewalRetries.set(scopeId, Date.now() + platform.timers().credentialGrantRenewalRetryMs);
+    logger
+      .withFields({
+        sandboxId: platform.sandboxId,
+        scopeId,
+        ...errorLogFields(outcome.reason),
+      })
+      .error('Route grant renewal failed for scope');
+  }
 }
 
 async function renewDueScope(
@@ -2257,7 +2363,7 @@ async function tryIssueCloudAgentMcpGrant(
 }
 
 function recordCloudAgentMcpSent(
-  cred: CredentialState,
+  cred: CredentialMcpSentState,
   route: RouteRecord,
   grant: CloudAgentMcpGrant | undefined
 ): void {

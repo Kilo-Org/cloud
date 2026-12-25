@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { initialAllocationState, type AllocationState } from './allocation.js';
-import { failExpiredRoutes, type RouteContext } from './routes.js';
+import {
+  failExpiredRoutes,
+  notifyWorkspacePreparationSettled,
+  type RouteContext,
+} from './routes.js';
 import { runSandboxAlarm } from './sandbox-alarm.js';
 import { routes as routesTable } from './sqlite-schema.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
@@ -385,9 +389,126 @@ describe('sandbox alarm external obligations', () => {
     expect(allocationDeadline).toHaveBeenCalledTimes(1);
     expect(h.storage.setAlarm).toHaveBeenCalledWith(deadlineAt);
   });
+
+  it('discards a prefetched provider deadline after the allocation identity changes', async () => {
+    const h = alarmHarness();
+    const staleDeadline = {
+      at: Date.now() - 1_000,
+      reason: 'provider_lifetime_exhausted' as const,
+    };
+    const freshDeadline = {
+      at: Date.now() + 60_000,
+      reason: 'provider_lifetime_exhausted' as const,
+    };
+    const allocationDeadline = vi.fn(async () => {
+      if (allocationDeadline.mock.calls.length === 1) {
+        h.state.allocationId = 'alloc-2';
+        return staleDeadline;
+      }
+      return freshDeadline;
+    });
+    h.adapter.allocationDeadline = allocationDeadline;
+
+    await runAlarm(h);
+    await Promise.all(h.pending);
+    expect(allocationDeadline.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(h.platform.dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'provider-failed' })
+    );
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(freshDeadline.at);
+  });
+
+  it('renews and re-arms after the first serialized pass throws with renewal deferred', async () => {
+    const h = alarmHarness();
+    const dueAt = Date.now();
+    h.owners.credentials.nextRenewalAt.mockReturnValueOnce(dueAt).mockReturnValue(dueAt + 60_000);
+    const failure = new Error('allocation read failed');
+    h.owners.allocation.read
+      .mockResolvedValueOnce(h.state)
+      .mockResolvedValueOnce(h.state)
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValue(h.state);
+
+    await expect(runAlarm(h)).rejects.toBe(failure);
+    await Promise.all(h.pending);
+    expect(h.owners.credentials.renewDue).toHaveBeenCalledTimes(1);
+    expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(dueAt + 60_000);
+  });
+
+  it('renews and re-arms when teardown retry postponement throws with renewal deferred', async () => {
+    const h = alarmHarness();
+    const dueAt = Date.now();
+    h.owners.credentials.nextRenewalAt.mockReturnValueOnce(dueAt).mockReturnValue(dueAt + 60_000);
+    const failure = new Error('teardown retry postponement failed');
+    h.owners.teardown.postponeDueRetry.mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    await expect(runAlarm(h)).rejects.toBe(failure);
+    await Promise.all(h.pending);
+    expect(h.owners.credentials.renewDue).toHaveBeenCalledTimes(1);
+    expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('expired route notifications', () => {
+  it('still notifies workspace preparation settled when a failed notification rejects', async () => {
+    const now = Date.now();
+    const expiredAt = now - 1_000;
+    const first = routeRow('workspace_first', expiredAt);
+    const second = routeRow('workspace_second', expiredAt);
+    const { db } = fakeDb([first, second]);
+    const states: string[] = [];
+    const failure = new Error('session notification failed');
+    const notify = vi.fn(async (sessionId: string, update: { state: string }) => {
+      states.push(`${sessionId}:${update.state}`);
+      if (sessionId === 'workspace_first' && update.state === 'failed') throw failure;
+    });
+    const ctx = {
+      db,
+      acceptedHandles: {},
+      now: () => now,
+      routePreparationMs: 60_000,
+      sendPrepare: () => {},
+      releasePreparation: () => {},
+      notify,
+      markInteractive: () => {},
+      issueGrant: async () => {
+        throw new Error('unexpected grant issuance');
+      },
+      publishGrant: () => {},
+      announceRestart: () => {},
+    } as unknown as RouteContext;
+
+    await expect(failExpiredRoutes(ctx)).rejects.toBe(failure);
+    expect(states).toContain('workspace_first:failed');
+    expect(states).toContain('workspace_second:failed');
+    expect(states).toContain('workspace_first:workspace-preparation-settled');
+    expect(states).toContain('workspace_second:workspace-preparation-settled');
+    expect(states.indexOf('workspace_first:workspace-preparation-settled')).toBeGreaterThan(
+      states.indexOf('workspace_second:failed')
+    );
+  });
+
+  it('waits for every workspace-preparation-settled notification before reporting failures', async () => {
+    const now = Date.now();
+    const first = { ...routeRow('workspace_first', now), state: 'ready' };
+    const second = { ...routeRow('workspace_second', now), state: 'ready' };
+    const { db } = fakeDb([first, second]);
+    const failure = new Error('session notification failed');
+    const pending = deferred<void>();
+    const notify = vi.fn((sessionId: string) => {
+      if (sessionId === 'workspace_first') return Promise.reject(failure);
+      return pending.promise;
+    });
+    const running = notifyWorkspacePreparationSettled({ db, notify });
+    await flushMicrotasks();
+    expect(notify).toHaveBeenCalledTimes(2);
+    pending.resolve();
+    await expect(running).rejects.toBe(failure);
+  });
+
   it('commits all expiries before notifying concurrently and settles workspace preparation once', async () => {
     const now = Date.now();
     const expiredAt = now - 1_000;

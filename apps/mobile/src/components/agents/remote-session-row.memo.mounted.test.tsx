@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- relative-time bucketing and memoisation share one mounted row harness. */
 import { createElement, type ReactElement } from 'react';
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, TestRenderer } from '@/test/renderer';
@@ -49,9 +50,6 @@ vi.mock('expo-haptics', () => ({
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ mutedSoft: '#777777' }),
-}));
-vi.mock('@/lib/hooks/use-session-mutations', () => ({
-  useSessionMutations: () => ({ renameSession: vi.fn() }),
 }));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: null, isLoaded: true }),
@@ -200,6 +198,90 @@ describe('RemoteSessionRow memoisation', () => {
         renderer.unmount();
       });
     } finally {
+      resetNowTickersForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not re-render the row on sub-minute ticks when its relative label is unchanged', async () => {
+    vi.useFakeTimers();
+    resetNowTickersForTests();
+    try {
+      vi.setSystemTime(new Date('2026-08-28T12:00:00.000Z').getTime());
+      const session = makeCached({
+        id: 'bucket-1',
+        status: 'busy',
+        title: 'Bucket work',
+        createdOnPlatform: 'cli',
+        updatedAt: '2026-08-28T11:55:00.000Z',
+      });
+      const onPress = vi.fn<(session: ActiveSession) => void>();
+      const renderer = mountTree(
+        createElement(QueryClientProvider, { client }, createElement(Parent, { session, onPress }))
+      );
+      expect(sessionRowRenders.count).toBe(1);
+      expect(spokenCostCalls.count).toBe(1);
+      const metaBefore = rowMeta(renderer);
+      const labelBefore = rowLabel(renderer);
+
+      // Five 10-second ticks inside the same minute bucket leave the label and
+      // its derivations untouched.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50_000);
+      });
+      expect(sessionRowRenders.count).toBe(1);
+      expect(spokenCostCalls.count).toBe(1);
+      expect(rowMeta(renderer)).toBe(metaBefore);
+      expect(rowLabel(renderer)).toBe(labelBefore);
+
+      // The next tick crosses the minute boundary: both visible and spoken
+      // labels update from the same clock.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(sessionRowRenders.count).toBe(2);
+      expect(spokenCostCalls.count).toBe(2);
+      expect(rowMeta(renderer)).not.toBe(metaBefore);
+      expect(rowLabel(renderer)).not.toBe(labelBefore);
+
+      act(() => {
+        renderer.unmount();
+      });
+    } finally {
+      resetNowTickersForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not subscribe or re-render when the session has no valid timestamp', async () => {
+    vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    resetNowTickersForTests();
+    try {
+      const session = makeCached({
+        id: 'no-clock-1',
+        status: 'busy',
+        title: 'No clock work',
+        createdOnPlatform: 'cli',
+        updatedAt: 'not-a-timestamp',
+      });
+      const onPress = vi.fn<(session: ActiveSession) => void>();
+      const renderer = mountTree(
+        createElement(QueryClientProvider, { client }, createElement(Parent, { session, onPress }))
+      );
+      expect(sessionRowRenders.count).toBe(1);
+      expect(setIntervalSpy).not.toHaveBeenCalledWith(expect.any(Function), 10_000);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(sessionRowRenders.count).toBe(1);
+
+      act(() => {
+        renderer.unmount();
+      });
+    } finally {
+      setIntervalSpy.mockRestore();
       resetNowTickersForTests();
       vi.useRealTimers();
     }

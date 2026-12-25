@@ -34,7 +34,7 @@ function ModelSelectionActions({
           disabled={disabled}
           onClick={onCancel}
           size="sm"
-          className="flex items-center gap-2 max-sm:h-10 max-sm:flex-1"
+          className="flex items-center gap-2 max-sm:h-11 max-sm:flex-1"
         >
           <X className="h-4 w-4" />
           Discard changes
@@ -44,7 +44,7 @@ function ModelSelectionActions({
           disabled={disabled}
           onClick={onSave}
           size="sm"
-          className="flex items-center gap-2 max-sm:h-10 max-sm:flex-1"
+          className="flex items-center gap-2 max-sm:h-11 max-sm:flex-1"
         >
           <Save className="h-4 w-4" />
           Save changes

@@ -70,7 +70,9 @@ export function PolicyExplanation({ children }: { children: ReactNode }) {
       <Button
         type="button"
         variant="link"
-        className="h-11 px-0 md:h-8"
+        // The default size's custom height utility would override `h-11`.
+        size={null}
+        className="h-11 md:h-8"
         aria-expanded={expanded}
         aria-controls={id}
         onClick={() => setExpanded(current => !current)}
@@ -278,10 +280,15 @@ export function OfferingSummary({
 }) {
   return (
     <div className="mt-1 space-y-1.5 md:hidden">
-      <div className="text-muted-foreground text-xs font-normal tabular-nums">
-        {byok
-          ? 'Billed by provider'
-          : `In ${offering.promptPrice} • Out ${offering.completionPrice}`}
+      <div className="text-muted-foreground text-xs font-normal whitespace-normal tabular-nums">
+        {byok ? (
+          'Billed by provider'
+        ) : (
+          <>
+            In <OfferingPrice price={offering.promptPrice} /> • Out{' '}
+            <OfferingPrice price={offering.completionPrice} />
+          </>
+        )}
       </div>
       <div className="flex flex-wrap items-center gap-1.5 empty:hidden">
         <ProviderPolicyTags provider={offering} />

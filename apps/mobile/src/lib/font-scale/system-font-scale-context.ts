@@ -34,7 +34,7 @@ export const LayoutFontScaleContext = createContext<number | null>(null);
 export function useLiveFontScale(): number {
   const provided = useContext(LayoutFontScaleContext);
   // Providers are fixed ancestors, so a consumer never gains or loses one.
-  // oxlint-disable-next-line react/rules-of-hooks
+  // oxlint-disable-next-line react/rules-of-hooks -- provider presence is fixed per consumer
   return provided ?? useWindowDimensions().fontScale;
 }
 

@@ -3,7 +3,12 @@ import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SystemFontScaleProvider } from './system-font-scale';
-import { useLiveFontScale, useSystemFontScale } from './system-font-scale-context';
+import {
+  LayoutFontScaleContext,
+  SystemFontScaleContext,
+  useLiveFontScale,
+  useSystemFontScale,
+} from './system-font-scale-context';
 
 const nativeFontScale = vi.hoisted(() => {
   let value: number | null = null;
@@ -41,7 +46,11 @@ const appState = vi.hoisted(() => {
   return {
     addEventListener: (_type: string, listener: (state: string) => void) => {
       listeners.add(listener);
-      return { remove: () => listeners.delete(listener) };
+      return {
+        remove: () => {
+          listeners.delete(listener);
+        },
+      };
     },
     emit: (state: string) => {
       for (const listener of listeners) {
@@ -51,15 +60,23 @@ const appState = vi.hoisted(() => {
     reset: () => {
       listeners.clear();
     },
+    hasListeners: () => listeners.size > 0,
   };
 });
 
+type WindowDimensionsSnapshot = {
+  width: number;
+  height: number;
+  scale: number;
+  fontScale: number;
+};
+
 const windowDimensions = vi.hoisted(() => {
-  let snapshot = { width: 400, height: 800, scale: 1, fontScale: 1 };
+  let snapshot: WindowDimensionsSnapshot = { width: 400, height: 800, scale: 1, fontScale: 1 };
   const listeners = new Set<() => void>();
   return {
     get: () => snapshot,
-    set: (patch: Partial<typeof snapshot>) => {
+    set: (patch: Partial<WindowDimensionsSnapshot>) => {
       snapshot = { ...snapshot, ...patch };
       for (const listener of listeners) {
         listener();
@@ -67,7 +84,9 @@ const windowDimensions = vi.hoisted(() => {
     },
     subscribe: (listener: () => void) => {
       listeners.add(listener);
-      return () => listeners.delete(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
     reset: () => {
       snapshot = { width: 400, height: 800, scale: 1, fontScale: 1 };
@@ -162,6 +181,7 @@ describe('SystemFontScaleProvider consumers', () => {
 
     renderer.unmount();
     expect(nativeFontScale.hasListener()).toBe(false);
+    expect(appState.hasListeners()).toBe(false);
   });
 
   it('falls back to the window scale when the native value is unavailable', () => {
@@ -193,6 +213,13 @@ describe('SystemFontScaleProvider consumers', () => {
 
     expect(scalesById([1, 2])).toEqual([1, 1]);
 
+    for (const invalid of [0, Number.NaN]) {
+      act(() => {
+        nativeFontScale.emit(invalid);
+      });
+      expect(scalesById([1, 2])).toEqual([1, 1]);
+    }
+
     act(() => {
       nativeFontScale.emit(1.5);
     });
@@ -203,6 +230,44 @@ describe('SystemFontScaleProvider consumers', () => {
       appState.emit('active');
     });
     expect(scalesById([1, 2])).toEqual([1.8, 1.8]);
+
+    renderer.unmount();
+  });
+
+  it('re-reads the native scale only when the app becomes active', () => {
+    nativeFontScale.set(1);
+    const renderer = mount(
+      <SystemFontScaleProvider>
+        <FontScaleProbe id={1} />
+      </SystemFontScaleProvider>
+    );
+
+    nativeFontScale.set(1.6);
+    act(() => {
+      appState.emit('background');
+    });
+    expect(scalesById([1])).toEqual([1]);
+
+    act(() => {
+      appState.emit('active');
+    });
+    expect(scalesById([1])).toEqual([1.6]);
+
+    renderer.unmount();
+  });
+
+  it('reads the resolved layout scale from context instead of the raw live scale', () => {
+    const renderer = mount(
+      <SystemFontScaleContext.Provider value={2}>
+        <LayoutFontScaleContext.Provider value={1.25}>
+          <FontScaleProbe id={1} />
+          <FontScaleProbe id={2} />
+        </LayoutFontScaleContext.Provider>
+      </SystemFontScaleContext.Provider>
+    );
+
+    expect(scalesById([1, 2])).toEqual([1.25, 1.25]);
+    expect(windowDimensions.counts.useWindowDimensions).toBe(0);
 
     renderer.unmount();
   });

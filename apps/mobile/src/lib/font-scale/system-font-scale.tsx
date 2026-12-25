@@ -23,7 +23,13 @@ export function SystemFontScaleProvider({ children }: { readonly children: React
   const { fontScale: windowFontScale } = useWindowDimensions();
 
   useEffect(() => {
-    const subscription = subscribeToFontScale(setFontScale);
+    const subscription = subscribeToFontScale(next => {
+      // Native events follow the same valid-scale contract as a live read:
+      // a zero or non-finite value during a transition must not collapse text.
+      if (Number.isFinite(next) && next > 0) {
+        setFontScale(next);
+      }
+    });
     // A resume re-reads the same value: a change may have landed while the app
     // was in the background, where the module's callback is not delivered.
     const appStateSubscription = AppState.addEventListener('change', state => {

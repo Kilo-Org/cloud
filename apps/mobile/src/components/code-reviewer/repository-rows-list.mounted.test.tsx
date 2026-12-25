@@ -129,6 +129,38 @@ describe('RepositoryRowsList search', () => {
   });
 });
 
+describe('RepositoryRowsList selection', () => {
+  it('resolves selected rows from a Set without rescanning the id list per row', async () => {
+    let includesCalls = 0;
+    const selectedIds = [1, 3];
+    const originalIncludes = selectedIds.includes.bind(selectedIds);
+    selectedIds.includes = (searchElement: number, fromIndex?: number) => {
+      includesCalls += 1;
+      return originalIncludes(searchElement, fromIndex);
+    };
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(RepositoryRowsList, {
+        repositories: ROWS,
+        selectedIds,
+        disabled: false,
+        onToggle: () => undefined,
+        searchable: false,
+        header: null,
+        headerGapClass: 'pb-2',
+        style: {},
+        onLayout: () => undefined,
+      })
+    );
+
+    const selected = renderer.root
+      .findAll(node => String(node.type) === 'RepoToggleRow')
+      .map(node => node.props.selected);
+    expect(selected).toEqual([true, false, true]);
+    expect(includesCalls).toBe(0);
+    unmount();
+  });
+});
+
 describe('RepositoryRowsList footer', () => {
   it('keeps a full-bleed footer at the page gutter', async () => {
     const { renderer, unmount } = await renderWithProviders(

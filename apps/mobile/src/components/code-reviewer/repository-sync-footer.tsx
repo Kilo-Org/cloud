@@ -5,7 +5,24 @@ import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { LINE_ACTION_BOX_CLASS, LINE_ACTION_HIT_SLOP } from '@/lib/a11y/tap-target';
 import { type ManageRepositoryAccess } from '@/lib/hooks/use-manage-repository-access';
-import { cn } from '@/lib/utils';
+import { useNowTicker } from '@/lib/hooks/use-now-ticker';
+import { cn, parseTimestamp, timeAgo } from '@/lib/utils';
+
+/**
+ * The relative sync time owns the ticker so its periodic updates re-render only
+ * this label, never the screen or the virtualized list around it.
+ */
+function SyncedAtLabel({ syncedAt }: Readonly<{ syncedAt: string }>) {
+  const { t } = useTranslation();
+  const now = useNowTicker(10_000);
+  return (
+    <Text variant="muted" className="shrink text-xs">
+      {t('securityAgent.dashboard.lastSynced', {
+        time: timeAgo(parseTimestamp(syncedAt), undefined, now),
+      })}
+    </Text>
+  );
+}
 
 /**
  * What a non-empty repository list offers below its rows: how old the shown
@@ -20,13 +37,13 @@ import { cn } from '@/lib/utils';
  * where these matter, so they cannot live in the empty state alone.
  */
 export function RepositorySyncFooter({
-  syncedLabel,
+  syncedAt,
   refreshing,
   onRefresh,
   manageAccess,
   className,
 }: Readonly<{
-  syncedLabel: string | null;
+  syncedAt: string | null;
   refreshing: boolean;
   onRefresh: () => void;
   manageAccess?: ManageRepositoryAccess | undefined;
@@ -37,16 +54,9 @@ export function RepositorySyncFooter({
   return (
     <View className={cn('gap-6', className)}>
       <View
-        className={cn(
-          'flex-row items-center gap-3',
-          syncedLabel ? 'justify-between' : 'justify-end'
-        )}
+        className={cn('flex-row items-center gap-3', syncedAt ? 'justify-between' : 'justify-end')}
       >
-        {syncedLabel && (
-          <Text variant="muted" className="shrink text-xs">
-            {syncedLabel}
-          </Text>
-        )}
+        {syncedAt && <SyncedAtLabel syncedAt={syncedAt} />}
         <Button
           variant="link"
           size="sm"

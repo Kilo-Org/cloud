@@ -1,12 +1,19 @@
+import { type RepositoryModelOverrideInput } from '@kilocode/app-shared/code-review';
 import { type Href } from 'expo-router';
 import { FolderGit2, ShieldCheck } from '@/components/ui/icons';
-import { type ReactNode } from 'react';
+import { type ReactNode, useMemo } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { repositoryEmptyCopy } from '@/components/code-reviewer/repository-empty-copy';
-import { RepositoryModelOverrides } from '@/components/code-reviewer/repository-model-overrides';
-import { RepositoryRowsList } from '@/components/code-reviewer/repository-rows-list';
+import {
+  type OverridableRepository,
+  RepositoryModelOverrides,
+} from '@/components/code-reviewer/repository-model-overrides';
+import {
+  type RepositoryRow,
+  RepositoryRowsList,
+} from '@/components/code-reviewer/repository-rows-list';
 import { RepositorySyncFooter } from '@/components/code-reviewer/repository-sync-footer';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { InvalidRouteState } from '@/components/invalid-route-state';
@@ -34,12 +41,15 @@ import {
 } from '@/lib/hooks/use-code-reviewer';
 import { useRepositoryAccessSync } from '@/lib/hooks/use-repository-access-sync';
 import { useRepoSelectionToggle } from '@/lib/hooks/use-code-reviewer-repo-selection';
-import { useNowTicker } from '@/lib/hooks/use-now-ticker';
 import { useReviewerModels } from '@/lib/hooks/use-reviewer-models';
 import { queryBodyFailure, useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import { useReviewerRouteParams } from '@/lib/hooks/use-reviewer-route-params';
 import { isRetryableTrpcError, trpcErrorVariant } from '@/lib/trpc-error';
-import { parseTimestamp, timeAgo } from '@/lib/utils';
+
+const EMPTY_REPOSITORY_ROWS: RepositoryRow[] = [];
+const EMPTY_SELECTED_IDS: (number | string)[] = [];
+const EMPTY_OVERRIDABLE_REPOSITORIES: OverridableRepository[] = [];
+const EMPTY_MODEL_OVERRIDES: RepositoryModelOverrideInput[] = [];
 
 export default function ReposRoute() {
   const params = useReviewerRouteParams();
@@ -63,28 +73,32 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   const mode = data?.repositorySelectionMode ?? 'all';
   const githubRepos = useGitHubRepositories(scope, platform === 'github');
   const gitlabRepos = useGitLabRepositories(scope, platform === 'gitlab');
-  const bitbucketReadiness = useBitbucketReadiness(scope);
+  const bitbucketReadiness = useBitbucketReadiness(scope, platform === 'bitbucket');
   // The readiness read describes workspace access tokens only, so the
   // integration status beside it names a Bitbucket OAuth connection.
   const bitbucketStatus = useBitbucketIntegrationStatus(scope, platform === 'bitbucket');
-  const bitbucketRepos =
-    bitbucketReadiness.data?.repositoryCache.status === 'available'
-      ? bitbucketReadiness.data.repositoryCache.repositories.map(repo => ({
-          id: repo.id,
-          fullName: repo.fullName,
-          private: repo.private,
-        }))
-      : [];
+  const bitbucketRepositoryCache = bitbucketReadiness.data?.repositoryCache;
+  const bitbucketRepos = useMemo<RepositoryRow[]>(
+    () =>
+      bitbucketRepositoryCache?.status === 'available'
+        ? bitbucketRepositoryCache.repositories.map(repo => ({
+            id: repo.id,
+            fullName: repo.fullName,
+            private: repo.private,
+          }))
+        : EMPTY_REPOSITORY_ROWS,
+    [bitbucketRepositoryCache]
+  );
   const reposByPlatform = {
     github: {
       query: githubRepos,
       syncedAt: githubRepos.data?.syncedAt ?? null,
-      rows: githubRepos.data?.repositories ?? [],
+      rows: githubRepos.data?.repositories ?? EMPTY_REPOSITORY_ROWS,
     },
     gitlab: {
       query: gitlabRepos,
       syncedAt: gitlabRepos.data?.syncedAt ?? null,
-      rows: gitlabRepos.data?.repositories ?? [],
+      rows: gitlabRepos.data?.repositories ?? EMPTY_REPOSITORY_ROWS,
     },
     bitbucket: {
       query: bitbucketReadiness,
@@ -116,7 +130,8 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   const reposFetching = reposQuery.isFetching || statusFailure?.isRetrying === true;
   const refetchRepos = () => void reposQuery.refetch();
 
-  const selectedIds = data?.selectedRepositoryIds ?? [];
+  const selectedIds = data?.selectedRepositoryIds ?? EMPTY_SELECTED_IDS;
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const configDisabled = data == null;
   // Only GitHub offers the all/selected choice, and the config read decides
   // which body is real: an explanation shown while it is pending would
@@ -150,15 +165,6 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
       void resync();
     }
   };
-  // The label is relative, so it must be derived from a clock the render
-  // traces: a live `Date.now()` read inside render is memoized with unchanged
-  // props and the on-screen text freezes at its first value.
-  const now = useNowTicker(10_000);
-  const syncedLabel = syncedAt
-    ? t('securityAgent.dashboard.lastSynced', {
-        time: timeAgo(parseTimestamp(syncedAt), undefined, now),
-      })
-    : null;
   const emptyStateCopy = repositoryEmptyCopy(platform, t, {
     githubAppInstalled: githubIntegrationInstalled,
   });
@@ -286,14 +292,20 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   // Per-repository model + effort (the web form's Advanced section): GitLab has
   // no 'all' mode, so it always offers this; GitHub offers it in 'selected' mode
   // only, which is the screen's own gate for the repository rows.
-  const repositoryModelOverrides = data?.repositoryModelOverrides ?? [];
-  const overridableRepositories = rowsBody
-    ? repoRows
-        .filter(repo => selectedIds.includes(repo.id))
-        .map(repo => ({ id: repo.id, fullName: repo.fullName }))
-    : [];
-  const { set: handleSetRepositoryOverride, remove: handleRemoveRepositoryOverride } =
-    repositoryModelOverrideHandlers(repositoryModelOverrides, save.mutate);
+  const repositoryModelOverrides = data?.repositoryModelOverrides ?? EMPTY_MODEL_OVERRIDES;
+  const overridableRepositories = useMemo(
+    () =>
+      rowsBody
+        ? repoRows
+            .filter(repo => selectedIdSet.has(repo.id))
+            .map(repo => ({ id: repo.id, fullName: repo.fullName }))
+        : EMPTY_OVERRIDABLE_REPOSITORIES,
+    [rowsBody, repoRows, selectedIdSet]
+  );
+  const { set: handleSetRepositoryOverride, remove: handleRemoveRepositoryOverride } = useMemo(
+    () => repositoryModelOverrideHandlers(repositoryModelOverrides, save.mutate),
+    [repositoryModelOverrides, save.mutate]
+  );
 
   const listFooter = (
     <>
@@ -303,7 +315,7 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
           // continues it at the small gap the explanation and the count share;
           // selected mode starts a section below its list.
           className={allMode ? 'mt-2' : 'mt-6'}
-          syncedLabel={syncedLabel}
+          syncedAt={syncedAt}
           refreshing={refreshing}
           onRefresh={refreshRepositories}
           manageAccess={manageAccess}

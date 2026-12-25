@@ -5,6 +5,7 @@
 // settings page that widens installation access, and a resync that ignores the
 // snapshot. A non-empty list is exactly where the old screen offered neither.
 
+import { QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type ReactNode, type Ref } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -38,6 +39,12 @@ const state = vi.hoisted(() => ({
   readinessRefetch: vi.fn(),
   readinessFetching: false,
   readiness: null as unknown,
+  readinessEnabledCalls: [] as boolean[],
+  tickerIntervals: [] as number[],
+  tickerNow: 0,
+  tickerListeners: new Set<() => void>(),
+  flashListRenders: 0,
+  overrideRepositoryProps: [] as unknown[],
   manageAccess: undefined as { handlePress: () => void; pending: boolean } | undefined,
   accessHandlers: null as { onOpen?: () => void; onReturn?: () => void } | null,
   appStateHandler: null as AppStateHandler | null,
@@ -166,6 +173,7 @@ vi.mock('@shopify/flash-list', async () => {
       },
       ref: Ref<unknown>
     ) {
+      state.flashListRenders += 1;
       // The screen resets its offset when the query changes.
       useImperativeHandle(ref, () => ({ scrollToOffset: () => undefined }), []);
       const data = props.data ?? [];
@@ -187,8 +195,27 @@ vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
 vi.mock('@/lib/utils', () => ({
   cn: (...values: (string | undefined | false)[]) => values.filter(Boolean).join(' '),
   parseTimestamp: (value: string) => new Date(value),
-  timeAgo: () => '2 days ago',
+  timeAgo: (_date: Date, _locale: string | undefined, now?: number) =>
+    now ? `${now} seconds ago` : '2 days ago',
 }));
+vi.mock('@/lib/hooks/use-now-ticker', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    useNowTicker: (intervalMs: number) => {
+      state.tickerIntervals.push(intervalMs);
+      return useSyncExternalStore(
+        listener => {
+          state.tickerListeners.add(listener);
+          return () => {
+            state.tickerListeners.delete(listener);
+          };
+        },
+        () => state.tickerNow
+      );
+    },
+    useRelativeTimeNow: () => 0,
+  };
+});
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   useCommittedConnectivityStatus: () => 'online',
 }));
@@ -238,13 +265,16 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
       syncedAt: state.syncedAt,
     },
   }),
-  useBitbucketReadiness: () => ({
-    isLoading: false,
-    isError: false,
-    isFetching: state.readinessFetching,
-    refetch: state.readinessRefetch,
-    data: state.readiness,
-  }),
+  useBitbucketReadiness: (_scope: string, enabled = true) => {
+    state.readinessEnabledCalls.push(enabled);
+    return {
+      isLoading: false,
+      isError: false,
+      isFetching: state.readinessFetching,
+      refetch: state.readinessRefetch,
+      data: state.readiness,
+    };
+  },
   useBitbucketIntegrationStatus: (_scope: string, enabled = true) => ({
     isLoading: false,
     isPending: !enabled,
@@ -290,7 +320,10 @@ vi.mock('@/lib/hooks/use-reviewer-models', () => ({
   useReviewerModels: () => ({ models: [], isLoading: false }),
 }));
 vi.mock('@/components/code-reviewer/repository-model-overrides', () => ({
-  RepositoryModelOverrides: 'RepositoryModelOverrides',
+  RepositoryModelOverrides: (props: { repositories: unknown[] }) => {
+    state.overrideRepositoryProps.push(props.repositories);
+    return null;
+  },
 }));
 // The screen's busy states draw the shared ActivityIndicator, whose
 // reduced-motion read loads `expo-battery` and the Expo runtime with it; Node
@@ -365,6 +398,12 @@ beforeEach(() => {
   state.readinessRefetch.mockClear();
   state.readinessFetching = false;
   state.readiness = null;
+  state.readinessEnabledCalls = [];
+  state.tickerIntervals = [];
+  state.tickerNow = 0;
+  state.tickerListeners.clear();
+  state.flashListRenders = 0;
+  state.overrideRepositoryProps = [];
   state.manageAccess = { handlePress: vi.fn<() => void>(), pending: false };
   state.accessHandlers = null;
   state.appStateHandler = null;
@@ -799,6 +838,116 @@ describe('all repositories mode body', () => {
     expect(texts(renderer)).not.toContain(ORGANIZATION_EXPLANATION);
     expect(texts(renderer)).not.toContain(PERSONAL_EXPLANATION);
     expect(button(renderer, 'Refresh')).toBeUndefined();
+    unmount();
+  });
+});
+
+describe('repository picker optimization', () => {
+  function textValues(renderer: Mounted['renderer']) {
+    return renderer.root
+      .findAll(node => String(node.type) === 'Text')
+      .map(node => node.props.children)
+      .filter((text): text is string => typeof text === 'string');
+  }
+
+  it.each(['github', 'gitlab'] as const)(
+    'does not enable Bitbucket readiness on the %s screen',
+    async platform => {
+      state.platform = platform;
+      const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+      await waitFor(() => buttons(renderer).length > 0);
+
+      expect(state.readinessEnabledCalls.at(-1)).toBe(false);
+      unmount();
+    }
+  );
+
+  it('enables Bitbucket readiness only on the Bitbucket screen', async () => {
+    state.platform = 'bitbucket';
+    state.manageAccess = undefined;
+    state.readiness = {
+      repositoryCache: {
+        status: 'available',
+        repositories: [{ id: 'uuid-1', fullName: 'acme/api', private: true }],
+      },
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => buttons(renderer).length > 0);
+
+    expect(state.readinessEnabledCalls.at(-1)).toBe(true);
+    unmount();
+  });
+
+  it('does not subscribe to the relative-time ticker without a sync time', async () => {
+    state.syncedAt = null;
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => buttons(renderer).length > 0);
+
+    expect(state.tickerIntervals).toEqual([]);
+    unmount();
+  });
+
+  it('keeps ticker updates inside the sync label without re-rendering the list', async () => {
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => buttons(renderer).length > 0);
+    expect(state.tickerIntervals).toEqual([10_000]);
+
+    const rendersBefore = state.flashListRenders;
+    act(() => {
+      state.tickerNow = 30;
+      for (const listener of state.tickerListeners) {
+        listener();
+      }
+    });
+
+    expect(state.flashListRenders).toBe(rendersBefore);
+    expect(textValues(renderer)).toContain('Last synced 30 seconds ago');
+    unmount();
+  });
+
+  it('does not rescan selected ids for each row or override projection', async () => {
+    const [firstRepository] = REPOSITORIES;
+    if (!firstRepository) {
+      throw new Error('the repository fixture is empty');
+    }
+    const selectedIds = [firstRepository.id];
+    const includesSpy = vi.spyOn(selectedIds, 'includes');
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: selectedIds,
+    };
+
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(
+      () => renderer.root.findAll(node => String(node.type) === 'RepoToggleRow').length === 2
+    );
+
+    expect(includesSpy).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('keeps the override projection stable across an unchanged re-render', async () => {
+    const [firstRepository] = REPOSITORIES;
+    if (!firstRepository) {
+      throw new Error('the repository fixture is empty');
+    }
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [firstRepository.id],
+    };
+    const { renderer, queryClient, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => state.overrideRepositoryProps.length > 0);
+
+    const first = state.overrideRepositoryProps.at(-1);
+    const renderCount = state.overrideRepositoryProps.length;
+    act(() => {
+      renderer.update(
+        createElement(QueryClientProvider, { client: queryClient }, createElement(ReposRoute))
+      );
+    });
+
+    expect(state.overrideRepositoryProps.length).toBe(renderCount + 1);
+    expect(state.overrideRepositoryProps.at(-1)).toBe(first);
     unmount();
   });
 });

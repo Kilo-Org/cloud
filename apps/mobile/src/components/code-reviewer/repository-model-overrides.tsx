@@ -1,4 +1,5 @@
 import { type RepositoryModelOverrideInput } from '@kilocode/app-shared/code-review';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -54,6 +55,13 @@ export function RepositoryModelOverrides({
 }>) {
   const { t } = useTranslation();
   const pushOnce = useSinglePushRoute();
+  const overridesByRepositoryId = useMemo(
+    () =>
+      new Map<number | string, RepositoryModelOverrideInput>(
+        overrides.map(entry => [entry.repositoryId, entry])
+      ),
+    [overrides]
+  );
 
   if (repositories.length === 0) {
     return null;
@@ -96,7 +104,7 @@ export function RepositoryModelOverrides({
       </Text>
       <RowGroup>
         {repositories.map(repo => {
-          const override = overrides.find(entry => entry.repositoryId === repo.id);
+          const override = overridesByRepositoryId.get(repo.id);
           return (
             <View key={String(repo.id)} className="flex-row items-center gap-3 px-4 py-3">
               <Pressable

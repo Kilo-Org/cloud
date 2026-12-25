@@ -37,11 +37,13 @@ export type PendingLinkClientSummary =
 export async function loadPendingLinkClientSummary(): Promise<PendingLinkClientSummary | null> {
   const secret = await readPendingLinkSecret();
   if (!secret) return null;
-  const [row, session] = await Promise.all([
-    getPendingLinkBySecret(secret),
-    getUserFromSessionForCredentialIssuance(),
-  ]);
+  const rowPromise = getPendingLinkBySecret(secret);
+  const sessionPromise = getUserFromSessionForCredentialIssuance();
+  // Keep an overlapped session rejection handled when the row is missing.
+  void sessionPromise.catch(() => undefined);
+  const row = await rowPromise;
   if (!row) return null;
+  const session = await sessionPromise;
 
   // Only the target account's own session proves ownership. Anyone else (no
   // session, a different user, or a session check that could not complete)

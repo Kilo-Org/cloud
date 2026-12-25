@@ -217,6 +217,7 @@ export function ChatHeader({
         <PreviewPortDialog {...preview.dialog} onCloseAutoFocus={restoreMoreOptionsFocus} />
       )}
       <FeedbackDialog
+        currentUserId={currentUserId}
         open={showFeedback}
         onOpenChange={setShowFeedback}
         onCloseAutoFocus={restoreMoreOptionsFocus}

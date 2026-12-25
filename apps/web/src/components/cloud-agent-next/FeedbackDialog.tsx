@@ -19,11 +19,14 @@ import type { ResolvedSession } from '@kilocode/cloud-agent-sdk';
 import type { StoredMessage } from './types';
 import { isTextPart } from './types';
 import { formatFeedbackTimestamp } from './feedback-history';
+import { sidebarUserQueryKey } from './hooks/sidebar-queries';
 
 /** How many prior submissions the dialog shows. */
 const FEEDBACK_HISTORY_LIMIT = 5;
 
 type FeedbackDialogProps = {
+  /** The signed-in user: feedback history is cached per user and organization. */
+  currentUserId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
@@ -32,6 +35,7 @@ type FeedbackDialogProps = {
 };
 
 export function FeedbackDialog({
+  currentUserId,
   open,
   onOpenChange,
   onCloseAutoFocus,
@@ -55,8 +59,19 @@ export function FeedbackDialog({
   // Prior submissions from this account, so the dialog can show that feedback
   // was already sent instead of starting blank every time. Only fetched while
   // the dialog is open.
+  const historyOptions = trpc.cloudAgentNextFeedback.list.queryOptions({
+    limit: FEEDBACK_HISTORY_LIMIT,
+  });
+  const historyBaseKey: readonly unknown[] = [
+    historyOptions.queryKey[0],
+    {
+      ...(historyOptions.queryKey[1] as Record<string, unknown>),
+      organizationId: organizationId ?? null,
+    },
+  ];
   const historyQuery = useQuery({
-    ...trpc.cloudAgentNextFeedback.list.queryOptions({ limit: FEEDBACK_HISTORY_LIMIT }),
+    ...historyOptions,
+    queryKey: sidebarUserQueryKey(historyBaseKey, currentUserId),
     enabled: open,
   });
   const history = historyQuery.data ?? [];

@@ -572,6 +572,14 @@ type ActivityReconciliation = {
 /** The server's per-request token limit for both the lookup and the versioned delete. */
 const ACTIVITY_TOKENS_PER_REQUEST = 100;
 
+/** APNs device tokens are hexadecimal and the server matches them case-insensitively. */
+const APNS_DEVICE_TOKEN_PATTERN = /^[a-fA-F0-9]{32,512}$/;
+
+/** Lowercase an APNs hex token; leave every other activity token spelling untouched. */
+function canonicalizeActivityToken(token: string): string {
+  return APNS_DEVICE_TOKEN_PATTERN.test(token) ? token.toLowerCase() : token;
+}
+
 /** The record's activity tokens in at-most-limit chunks: the server refuses more per request. */
 function activityTokenChunks(tokens: readonly string[]): string[][] {
   const chunks: string[][] = [];
@@ -626,7 +634,32 @@ async function reconcileActivityChunk(
     const pending = new Set(
       'pendingRegistrationIds' in answer ? answer.pendingRegistrationIds : []
     );
-    const pendingRows = activity.filter(version => pending.has(version.id));
+    // The server may return a legacy mixed-case spelling of a hex token while
+    // the record holds its original spelling. Alias each pending row back to
+    // the requested spelling so the merge keeps the still-pending obligation.
+    const requestedByCanonical = new Map<string, string>();
+    for (const token of tokens) {
+      const canonical = canonicalizeActivityToken(token);
+      if (!requestedByCanonical.has(canonical)) {
+        requestedByCanonical.set(canonical, token);
+      }
+    }
+    const pendingRows: ObservedRegistrationVersion[] = [];
+    for (const version of activity) {
+      if (pending.has(version.id)) {
+        const requested = requestedByCanonical.get(canonicalizeActivityToken(version.token));
+        pendingRows.push(
+          requested === undefined || requested === version.token
+            ? version
+            : {
+                token: requested,
+                sessionId: version.sessionId,
+                id: version.id,
+                updatedAt: version.updatedAt,
+              }
+        );
+      }
+    }
     return {
       tokens: [...new Set(pendingRows.map(version => version.token))],
       pendingRegistrations: pendingRows,

@@ -497,6 +497,45 @@ describe('attemptLogoutReconciliation', () => {
     ]);
   });
 
+  it.each([
+    ['requested uppercase, server lowercase', 'A1B2C3D4'.repeat(8), 'a1b2c3d4'.repeat(8)],
+    ['requested lowercase, server mixed-case legacy', 'a1b2c3d4'.repeat(8), 'a1B2c3D4'.repeat(8)],
+  ])(
+    'retains a still-pending activity token across server spelling differences (%s)',
+    async (_label, requestedToken, serverToken) => {
+      cleanupMock.readState.records = [
+        makeRecord({
+          pushLookupPending: false,
+          needsActivityUnregister: true,
+          activityTokens: [requestedToken],
+          activityRegistrations: [],
+        }),
+      ];
+      trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+        expo: null,
+        activity: [{ token: serverToken, sessionId: null, id: 'registration-1', updatedAt: '10' }],
+      });
+      trpcMock.unregisterActivityToken.mutate.mockResolvedValue({
+        success: false,
+        pendingRegistrationIds: ['registration-1'],
+      });
+
+      const outcome = await attemptLogoutReconciliation('u1');
+
+      expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+      expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
+        makeRecord({
+          pushLookupPending: false,
+          needsActivityUnregister: true,
+          activityTokens: [requestedToken],
+          activityRegistrations: [
+            { token: requestedToken, sessionId: null, id: 'registration-1', updatedAt: '10' },
+          ],
+        }),
+      ]);
+    }
+  );
+
   it('clears the activity part after success while the push part stays outstanding', async () => {
     const failedAt = Date.now();
     cleanupMock.readState.records = [

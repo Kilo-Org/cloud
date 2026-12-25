@@ -23,6 +23,7 @@ import {
   logWebhookEvent,
   releaseWebhookEvent,
   updateWebhookEvent,
+  type WebhookEventRef,
 } from '@/lib/integrations/db/webhook-events';
 import type { Owner } from '@/lib/integrations/core/types';
 import { redactSensitiveHeaders } from '@kilocode/worker-utils/redact-headers';
@@ -48,6 +49,22 @@ const projectWebhookMetadata = z.object({
  * The token is configured per-project in GitLab and stored in our integration metadata.
  */
 export async function POST(request: NextRequest) {
+  let claimedDelivery: { event: WebhookEventRef; signature: string } | undefined;
+
+  const releaseClaimedDelivery = async () => {
+    if (!claimedDelivery) return;
+    const { event, signature } = claimedDelivery;
+    claimedDelivery = undefined;
+    try {
+      await releaseWebhookEvent(event, signature);
+    } catch (error) {
+      logExceptInTest('Error releasing webhook event:', error);
+      captureException(error, {
+        tags: { source: 'gitlab_webhook_event_release' },
+      });
+    }
+  };
+
   try {
     // 1. Get the webhook token from header
     const webhookToken = request.headers.get('x-gitlab-token');
@@ -235,6 +252,9 @@ export async function POST(request: NextRequest) {
       if (logResult.isDuplicate) {
         return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
       }
+      if (logResult.webhookEvent) {
+        claimedDelivery = { event: logResult.webhookEvent, signature: deliverySignature };
+      }
 
       const result = binding
         ? await handleMergeRequest(parseResult.data, integration, binding)
@@ -254,8 +274,10 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      if (logResult?.webhookEvent && result.status === 503) {
-        await releaseWebhookEvent(logResult.webhookEvent, deliverySignature);
+      // Transient server failures must remain retryable: release the claim so a GitLab retry
+      // runs the handler instead of being short-circuited as a duplicate.
+      if (!result.ok && result.status >= 500) {
+        await releaseClaimedDelivery();
       }
 
       return result;
@@ -283,6 +305,7 @@ export async function POST(request: NextRequest) {
     logExceptInTest('Unhandled GitLab event type:', eventType);
     return NextResponse.json({ message: 'Event received' }, { status: 200 });
   } catch (error) {
+    await releaseClaimedDelivery();
     logExceptInTest('GitLab webhook error:', error);
     captureException(error, {
       tags: { source: 'gitlab_webhook_handler' },

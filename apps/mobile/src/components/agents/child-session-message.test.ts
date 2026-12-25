@@ -16,7 +16,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
-import { ChildSessionMessage, ChildSessionSection } from './child-session-section';
+import {
+  ChildSessionMessage,
+  ChildSessionSection,
+  LiveChildSessionSection,
+} from './child-session-section';
 import { ChildSessionModelLabel } from './child-session-model-label';
 import { MessageErrorBoundary } from './message-error-boundary';
 
@@ -154,9 +158,8 @@ const textChildren = (el: React.ReactElement): unknown =>
   (el.props as { children?: unknown }).children;
 
 describe('ChildSessionMessage routing seam', () => {
-  it('renders a task part directly through ChildSessionSection, never through renderPart', () => {
-    const childMessages = [makeMessage([makeTextPart('child text')])];
-    const getChildMessages = vi.fn((id: string) => (id === 'child-1' ? childMessages : []));
+  it('routes a task part through a live child session section, never through renderPart', () => {
+    const getChildMessages = vi.fn<() => StoredMessage[]>(() => []);
     const renderPart = vi.fn();
     const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
 
@@ -169,17 +172,16 @@ describe('ChildSessionMessage routing seam', () => {
       onOpenChildSession,
     });
 
-    expect(getChildMessages).toHaveBeenCalledWith('child-1');
     expect(renderPart).not.toHaveBeenCalled();
-    const sections = findByType(root, ChildSessionSection);
+    const sections = findByType(root, LiveChildSessionSection);
     expect(sections).toHaveLength(1);
     const section = sections[0];
     if (!section) {
-      throw new Error('expected ChildSessionSection');
+      throw new Error('expected LiveChildSessionSection');
     }
     expect(section.props).toMatchObject({
       part: expect.objectContaining({ id: 'task-1', tool: 'task' }),
-      childMessages,
+      getChildMessages,
       onOpenChildSession,
     });
   });
@@ -206,7 +208,7 @@ describe('ChildSessionMessage routing seam', () => {
     expect(findByType(root, MessageErrorBoundary)).toHaveLength(1);
   });
 
-  it('mixes direct child-session rendering with renderPart for sibling parts', () => {
+  it('mixes live child-session rendering with renderPart for sibling parts', () => {
     const getChildMessages = vi.fn<() => StoredMessage[]>(() => []);
     const renderPart = vi.fn(() => null);
     const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
@@ -220,7 +222,7 @@ describe('ChildSessionMessage routing seam', () => {
       onOpenChildSession,
     });
 
-    expect(findByType(root, ChildSessionSection)).toHaveLength(1);
+    expect(findByType(root, LiveChildSessionSection)).toHaveLength(1);
     expect(renderPart).toHaveBeenCalledTimes(1);
     expect(renderPart).toHaveBeenCalledWith(
       expect.objectContaining({ part: expect.objectContaining({ id: 't1', type: 'text' }) })
@@ -364,9 +366,8 @@ describe('ChildSessionSection model label', () => {
     }
   });
 
-  it('passes modelOptions through to the nested ChildSessionSection', () => {
-    const childMessages = [makeMessage([makeTextPart('child text')])];
-    const getChildMessages = vi.fn((id: string) => (id === 'child-1' ? childMessages : []));
+  it('passes modelOptions through to the nested LiveChildSessionSection', () => {
+    const getChildMessages = vi.fn<() => StoredMessage[]>(() => []);
     const renderPart = vi.fn();
     const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
 
@@ -380,12 +381,15 @@ describe('ChildSessionSection model label', () => {
       modelOptions: [modelOption],
     });
 
-    const sections = findByType(root, ChildSessionSection);
+    const sections = findByType(root, LiveChildSessionSection);
     expect(sections).toHaveLength(1);
     const section = sections[0];
     if (!section) {
-      throw new Error('expected ChildSessionSection');
+      throw new Error('expected LiveChildSessionSection');
     }
-    expect(section.props).toMatchObject({ modelOptions: [modelOption] });
+    expect(section.props).toMatchObject({
+      getChildMessages,
+      modelOptions: [modelOption],
+    });
   });
 });

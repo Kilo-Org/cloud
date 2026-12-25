@@ -336,14 +336,14 @@ export function ChildSessionMessage({
     <View className="gap-1 border-s-2 border-hair-soft ps-3 py-1">
       {visibleParts.map(p => {
         if (isToolPart(p) && p.tool === 'task') {
-          const nestedSessionId = getTaskToolSessionId(p);
-          const nestedMessages = nestedSessionId ? getChildMessages(nestedSessionId) : [];
-
+          // Subscribe the nested card to its own child transcript so a
+          // grandchild streaming publish refreshes this card even when the
+          // containing sheet row keeps its memoized props.
           return (
-            <ChildSessionSection
+            <LiveChildSessionSection
               key={p.id}
               part={p}
-              childMessages={nestedMessages}
+              getChildMessages={getChildMessages}
               onOpenChildSession={onOpenChildSession}
               modelOptions={modelOptions}
             />

@@ -766,6 +766,62 @@ describe('LiveChildSessionSection child session scoping', () => {
     );
   });
 
+  it('refreshes a nested task card when its grandchild session streams', async () => {
+    const { manager, storage, store } = await createTaskManager(
+      vi.fn<NonNullable<SessionManagerConfig['fetchSnapshotPage']>>()
+    );
+    const parentMessage: StoredMessage = {
+      ...rootAssistantMessage(),
+      parts: [taskPartForSession('prt-task-nested', CHILD_SESSION)],
+    };
+    const getChildMessages = vi.fn((sessionId: string) =>
+      store.get(manager.atoms.childMessages)(sessionId)
+    );
+    const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
+    const renderMessage = () =>
+      createElement(
+        JotaiProvider,
+        { store },
+        createElement(
+          SessionManagerContext.Provider,
+          { value: manager },
+          createElement(ChildSessionMessage, {
+            message: parentMessage,
+            depth: 0,
+            getChildMessages,
+            renderPart: () => null,
+            onOpenChildSession,
+          })
+        )
+      );
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    await act(async () => {
+      await Promise.resolve();
+      ref.current = TestRenderer.create(renderMessage());
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    mountedCards.push(renderer);
+
+    expect(textValues(renderer.root)).toContain(i18n.t('agentChat.partDetail.thinking'));
+
+    await act(async () => {
+      seedChildMessage({
+        storage,
+        sessionId: CHILD_SESSION,
+        messageId: 'msg-grandchild',
+        text: 'grandchild streaming',
+        eventTime: 200,
+      });
+      await Promise.resolve();
+    });
+
+    expect(textValues(renderer.root)).toContain(i18n.t('agentChat.computeStatus.writingResponse'));
+    expect(textValues(renderer.root)).not.toContain(i18n.t('agentChat.partDetail.thinking'));
+  });
+
   it('does not subscribe a task card without a child session id', async () => {
     const childB = 'ses-child-b' as KiloSessionId;
     const { manager, storage, store } = await createTaskManager(

@@ -6,6 +6,7 @@ import { getSafeCacheFilename } from '@/lib/share-remote-file';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
 import { type CloudAgentAttachmentRef, parseCloudAgentAttachmentUrl } from './file-part-preview';
+import { __resetPreviewCopyCacheForTests, clearPreviewCopyCache } from './file-part-preview-cache';
 import { createPartSubscriptions } from './part-subscriptions';
 import { RenewableDeadlineQueue } from './renewable-deadline-queue';
 import { stripDataUrlBase64Prefix } from './tool-card-image-cache';
@@ -572,6 +573,7 @@ export function isUsableFilePartUrl(url: string): boolean {
  * sees the bumped generation and publishes nothing.
  */
 export function clearFilePartCache(): void {
+  clearPreviewCopyCache();
   try {
     const directory = new Directory(Paths.cache, CACHE_DIR_NAME);
     if (directory.exists) {
@@ -591,6 +593,7 @@ export function clearFilePartCache(): void {
 
 /** Test-only: clear in-memory state between cases. */
 export function __resetFilePartCacheForTests(): void {
+  __resetPreviewCopyCacheForTests();
   cacheGeneration += 1;
   cacheDiskGeneration = inFlightDiskWrites > 0 ? cacheDiskGeneration + 1 : 0;
   activeSubscriberCounts.clear();

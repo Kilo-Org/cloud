@@ -67,8 +67,12 @@ export function invalidateSecurityAgentCommandObserver(
     return;
   }
   const agent = trpc.organizations.securityAgent;
-  void queryClient.invalidateQueries({ queryKey: agent.getCommandStatuses.queryKey() });
-  void queryClient.invalidateQueries({ queryKey: agent.listActiveCommands.queryKey() });
+  void queryClient.invalidateQueries({
+    queryKey: agent.getCommandStatuses.queryKey({ organizationId: scope }),
+  });
+  void queryClient.invalidateQueries({
+    queryKey: agent.listActiveCommands.queryKey({ organizationId: scope }),
+  });
 }
 
 // Invalidates only the query families mapped to `scopes`, branching on personal vs. organization

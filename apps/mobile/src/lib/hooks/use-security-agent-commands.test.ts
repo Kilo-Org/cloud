@@ -3,6 +3,7 @@
 // poll interval, the terminal reconciliation (omission-equals-NOT_FOUND), and
 // the push invalidation target. The hook wiring (enabled gating, no
 // conditional hook call, reconnect defaults) is asserted in the mounted test.
+import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -55,14 +56,16 @@ function trpcError(code: string, message: string): unknown {
   return { message, data: { code } };
 }
 
-type QueryKeyStub = { queryKey: () => string[] };
+type QueryKeyStub = { queryKey: (input?: unknown) => readonly unknown[] };
 type SecurityAgentQueryKeyStub = Record<'getCommandStatuses' | 'listActiveCommands', QueryKeyStub>;
 type InvalidationTrpcStub = {
   securityAgent: SecurityAgentQueryKeyStub;
   organizations: { securityAgent: SecurityAgentQueryKeyStub };
 };
 
-const makeStub = (key: string[]): QueryKeyStub => ({ queryKey: () => key });
+const makeStub = (key: string[]): QueryKeyStub => ({
+  queryKey: (input?: unknown) => (input === undefined ? key : [...key, input]),
+});
 
 function makeTrpcStub(): InvalidationTrpcStub {
   return {
@@ -77,6 +80,20 @@ function makeTrpcStub(): InvalidationTrpcStub {
       },
     },
   };
+}
+
+function reconcile(
+  trackedIds: readonly string[],
+  overrides: Partial<Parameters<typeof reconcileCommandStatuses>[0]> = {}
+) {
+  return reconcileCommandStatuses({
+    trackedIds,
+    batchIds: trackedIds,
+    batchSettled: true,
+    perCommandResults: [],
+    processedTerminalIds: new Set(),
+    ...overrides,
+  });
 }
 
 describe('splitTrackedCommandIds (100-id slice)', () => {
@@ -168,12 +185,8 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
 
   it('collects a terminal command once', () => {
     const terminal = makeCommand({ id: 'cmd-1', status: 'succeeded' });
-    const result = reconcileCommandStatuses({
-      trackedIds: ['cmd-1'],
-      batchIds: ['cmd-1'],
+    const result = reconcile(['cmd-1'], {
       batchCommands: [terminal],
-      batchSettled: true,
-      perCommandResults: [],
       processedTerminalIds: processed,
     });
 
@@ -182,12 +195,8 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
   });
 
   it('skips a terminal command whose id is already processed (no second toast)', () => {
-    const result = reconcileCommandStatuses({
-      trackedIds: ['cmd-1'],
-      batchIds: ['cmd-1'],
+    const result = reconcile(['cmd-1'], {
       batchCommands: [makeCommand({ id: 'cmd-1', status: 'succeeded' })],
-      batchSettled: true,
-      perCommandResults: [],
       processedTerminalIds: new Set(['cmd-1']),
     });
 
@@ -196,12 +205,8 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
   });
 
   it('does not drop an already-processed id the settled batch omitted', () => {
-    const result = reconcileCommandStatuses({
-      trackedIds: ['cmd-1'],
-      batchIds: ['cmd-1'],
+    const result = reconcile(['cmd-1'], {
       batchCommands: [],
-      batchSettled: true,
-      perCommandResults: [],
       processedTerminalIds: new Set(['cmd-1']),
     });
 
@@ -210,12 +215,8 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
   });
 
   it('purges a batch id the settled batch omitted (omission-equals-NOT_FOUND)', () => {
-    const result = reconcileCommandStatuses({
-      trackedIds: ['cmd-1', 'cmd-2'],
-      batchIds: ['cmd-1', 'cmd-2'],
+    const result = reconcile(['cmd-1', 'cmd-2'], {
       batchCommands: [makeCommand({ id: 'cmd-1', status: 'accepted' })],
-      batchSettled: true,
-      perCommandResults: [],
       processedTerminalIds: processed,
     });
 
@@ -224,12 +225,8 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
   });
 
   it('does not purge a batch id while the batch is still loading', () => {
-    const result = reconcileCommandStatuses({
-      trackedIds: ['cmd-1'],
-      batchIds: ['cmd-1'],
-      batchCommands: undefined,
+    const result = reconcile(['cmd-1'], {
       batchSettled: false,
-      perCommandResults: [],
       processedTerminalIds: processed,
     });
 
@@ -237,11 +234,9 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
   });
 
   it('purges an overflow id only when its per-command query is NOT_FOUND', () => {
-    const result = reconcileCommandStatuses({
-      trackedIds: ['cmd-100', 'cmd-101'],
+    const result = reconcile(['cmd-100', 'cmd-101'], {
       batchIds: ['cmd-100'],
       batchCommands: [makeCommand({ id: 'cmd-100', status: 'accepted' })],
-      batchSettled: true,
       perCommandResults: [{ id: 'cmd-101', result: { error: { data: { code: 'NOT_FOUND' } } } }],
       processedTerminalIds: processed,
     });
@@ -250,11 +245,9 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
   });
 
   it('purges by id when the paired results arrive in another order', () => {
-    const result = reconcileCommandStatuses({
-      trackedIds: ['cmd-100', 'cmd-101'],
+    const result = reconcile(['cmd-100', 'cmd-101'], {
       batchIds: ['cmd-100'],
       batchCommands: [makeCommand({ id: 'cmd-100', status: 'accepted' })],
-      batchSettled: true,
       perCommandResults: [
         { id: 'cmd-102', result: {} },
         { id: 'cmd-101', result: { error: { data: { code: 'NOT_FOUND' } } } },
@@ -267,11 +260,9 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
 
   it('keeps a loading overflow id and a terminal overflow command', () => {
     const terminal = makeCommand({ id: 'cmd-101', status: 'failed' });
-    const result = reconcileCommandStatuses({
-      trackedIds: ['cmd-100', 'cmd-101', 'cmd-102'],
+    const result = reconcile(['cmd-100', 'cmd-101', 'cmd-102'], {
       batchIds: ['cmd-100'],
       batchCommands: [makeCommand({ id: 'cmd-100', status: 'accepted' })],
-      batchSettled: true,
       perCommandResults: [
         { id: 'cmd-101', result: { data: terminal } },
         { id: 'cmd-102', result: {} },
@@ -284,13 +275,11 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
   });
 
   it('only purges an omitted id after its own batch chunk settles', () => {
-    const result = reconcileCommandStatuses({
-      trackedIds: ['cmd-1', 'cmd-2'],
+    const result = reconcile(['cmd-1', 'cmd-2'], {
       batchChunks: [
         { ids: ['cmd-1'], commands: [], settled: true },
         { ids: ['cmd-2'], commands: undefined, settled: false },
       ],
-      perCommandResults: [],
       processedTerminalIds: processed,
     });
     expect(result.unavailableIds).toEqual(['cmd-1']);
@@ -298,8 +287,7 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
 
   it('collects terminal commands from every chunk once and skips processed ids', () => {
     const terminal = makeCommand({ id: 'cmd-2', status: 'succeeded' });
-    const result = reconcileCommandStatuses({
-      trackedIds: ['cmd-1', 'cmd-2', 'cmd-3', 'cmd-4'],
+    const result = reconcile(['cmd-1', 'cmd-2', 'cmd-3', 'cmd-4'], {
       batchChunks: [
         { ids: ['cmd-1'], commands: [makeCommand({ status: 'accepted' })], settled: true },
         {
@@ -308,7 +296,6 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
           settled: true,
         },
       ],
-      perCommandResults: [],
       processedTerminalIds: new Set(['cmd-3']),
     });
     expect(result.terminalCommands).toEqual([terminal]);
@@ -335,17 +322,33 @@ describe('invalidateSecurityAgentCommandObserver (push hint)', () => {
     });
   });
 
-  it('invalidates the organization batch and active-command queries', () => {
-    const invalidateQueries = vi.fn();
-    const queryClient = { invalidateQueries };
+  it('invalidates only the pushed organization command-observer cache', async () => {
+    const queryClient = new QueryClient();
+    const org = (name: string, organizationId: string): readonly unknown[] => [
+      'organizations',
+      'securityAgent',
+      name,
+      { organizationId },
+    ];
+    const targeted = [org('getCommandStatuses', 'org_1'), org('listActiveCommands', 'org_1')];
+    const untouched = [
+      org('getCommandStatuses', 'org_2'),
+      org('listActiveCommands', 'org_2'),
+      ['securityAgent', 'getCommandStatuses'],
+      ['securityAgent', 'listActiveCommands'],
+    ];
+    for (const queryKey of [...targeted, ...untouched]) {
+      queryClient.setQueryData(queryKey, []);
+    }
 
-    invalidateSecurityAgentCommandObserver(queryClient as never, makeTrpcStub() as never, 'org_1');
+    invalidateSecurityAgentCommandObserver(queryClient, makeTrpcStub() as never, 'org_1');
+    await Promise.resolve();
 
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: ['organizations', 'securityAgent', 'getCommandStatuses'],
-    });
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: ['organizations', 'securityAgent', 'listActiveCommands'],
-    });
+    const cache = queryClient.getQueryCache();
+    const invalidated = (queryKey: readonly unknown[]) =>
+      cache.find({ queryKey })?.state.isInvalidated;
+    expect(targeted.map(queryKey => invalidated(queryKey))).toEqual([true, true]);
+    expect(untouched.map(queryKey => invalidated(queryKey))).toEqual([false, false, false, false]);
+    queryClient.clear();
   });
 });

@@ -172,6 +172,15 @@ export function getKFactoryConfigurationForOwner(ownerId: string, configurationI
   );
 }
 
+export function listKFactoryConfigurationRevisionsForOwner(
+  ownerId: string,
+  configurationId: string
+) {
+  return withKFactoryDatabase(db =>
+    kfactoryConfigurations.listKFactoryConfigurationRevisions(db, ownerId, configurationId)
+  );
+}
+
 export function createKFactoryConfigurationForOwner(
   ownerId: string,
   idempotencyKey: string,

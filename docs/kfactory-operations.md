@@ -153,6 +153,25 @@ a default store, or expose either store to Preview, Development, or the AI gatew
    next request cannot retrieve content, including with the old session. Recheck after sign-in.
    Removal of platform admin access also clears the permission.
 
+## Read-only viewer
+
+`/kfactory` is the owner-scoped Production viewer for persisted KFactory work. It reuses
+`getKFactoryBrowserAccess` and the same owner-authorized reads as the API, and renders no create,
+edit, transition, dispatch or Cloud Agent controls. The account menu item stays hidden for denied,
+disabled or unavailable admission; direct links return a generic 404, unavailable retry state or
+scoped stale notice without revealing foreign content, object keys or provider URLs.
+
+The viewer lists the owner's profiles and plans. Selecting a plan shows its pinned profile revision,
+current and prior prompt versions, direct and milestone-grouped units, checklists, graph readiness,
+transition evidence and reasons, documents, publications with consumer drift, handoffs, messages
+and the paged journal. Profile, document, handoff, message and version selections use validated
+`/kfactory` query parameters; saved text is loaded only for the selected item or immutable version.
+Use **Refresh** after API changes to re-read fresh owner-scoped data. All saved text is rendered
+inertly as text, never as HTML, Markdown, links or fetched references. Viewer reads perform no
+writes, do not append journal entries and do not mutate idempotency or content state. Keep the
+account permission flow above for grant and revocation; the viewer adds no alternative
+authorization path.
+
 ## Owner-scoped personal API
 
 The KFactory API prefix is `/api/kfactory`. Every request rechecks the switch, the active unblocked

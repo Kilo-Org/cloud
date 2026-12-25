@@ -1,0 +1,166 @@
+import { randomUUID } from 'node:crypto';
+import {
+  buildKFactoryViewerHref,
+  clearTaskHref,
+  configurationHref,
+  configurationJournalCursorHref,
+  documentHref,
+  documentsCursorHref,
+  handoffHref,
+  handoffsCursorHref,
+  journalCursorHref,
+  messageHref,
+  messagesCursorHref,
+  messagesViewHref,
+  parseKFactoryViewerQuery,
+  promptRevisionHref,
+  refreshHref,
+  taskHref,
+} from './viewer-query';
+
+describe('KFactory viewer query handling', () => {
+  it('parses valid selection parameters and ignores unrecognized keys', () => {
+    const task = randomUUID();
+    const revision = randomUUID();
+    const document = randomUUID();
+    const cursor = randomUUID();
+    const parsed = parseKFactoryViewerQuery({
+      task,
+      revision,
+      document,
+      documentRevision: document,
+      journalCursor: cursor,
+      messagesView: 'open-questions',
+      ignored: 'value',
+    });
+
+    expect(parsed.invalid.size).toBe(0);
+    expect(parsed.query).toEqual({
+      task,
+      revision,
+      document,
+      documentRevision: document,
+      journalCursor: cursor,
+      messagesView: 'open-questions',
+    });
+  });
+
+  it('records invalid ids and ambiguous repeated parameters without placing them in the query', () => {
+    const valid = randomUUID();
+    const parsed = parseKFactoryViewerQuery({
+      task: 'not-a-uuid',
+      revision: [valid, randomUUID()],
+      document: '',
+      messagesView: 'unknown',
+      configuration: valid,
+    });
+
+    expect(parsed.query).toEqual({ configuration: valid });
+    expect([...parsed.invalid].sort()).toEqual(
+      ['document', 'messagesView', 'revision', 'task'].sort()
+    );
+  });
+
+  it('builds deterministic internal hrefs and omits invalid/unknown selection', () => {
+    const task = randomUUID();
+    const configuration = randomUUID();
+    expect(
+      buildKFactoryViewerHref(
+        { task, configuration, messagesView: 'open-questions' },
+        { document: randomUUID() }
+      )
+    ).toMatch(new RegExp(`^/kfactory\\?task=${task}&configuration=${configuration}`));
+    expect(buildKFactoryViewerHref({}, {})).toBe('/kfactory');
+    expect(refreshHref({ task, document: undefined })).toBe(`/kfactory?task=${task}`);
+  });
+
+  it('drops task-scoped state when selecting a task and keeps profile state', () => {
+    const configuration = randomUUID();
+    const revision = randomUUID();
+    const document = randomUUID();
+    const handoff = randomUUID();
+    const message = randomUUID();
+    const task = randomUUID();
+    const cursor = randomUUID();
+    const query = {
+      configuration,
+      revision,
+      document,
+      documentRevision: document,
+      documentsCursor: cursor,
+      handoff,
+      handoffRevision: handoff,
+      handoffsCursor: cursor,
+      message,
+      messagesCursor: cursor,
+      messagesView: 'open-questions' as const,
+      journalCursor: cursor,
+      task: randomUUID(),
+    };
+
+    const href = taskHref(query, task);
+    const parsed = parseKFactoryViewerQuery(
+      Object.fromEntries(new URL(href, 'http://localhost').searchParams.entries())
+    );
+
+    expect(parsed.query).toEqual({ configuration, task });
+    expect(clearTaskHref(query)).toBe(`/kfactory?configuration=${configuration}`);
+  });
+
+  it('keeps and clears selection helpers for versions, paging and views', () => {
+    const task = randomUUID();
+    const revision = randomUUID();
+    const configuration = randomUUID();
+    const configurationRevision = randomUUID();
+    const document = randomUUID();
+    const documentRevision = randomUUID();
+    const handoff = randomUUID();
+    const handoffRevision = randomUUID();
+    const message = randomUUID();
+    const cursor = randomUUID();
+
+    expect(promptRevisionHref({ task }, revision)).toBe(
+      `/kfactory?task=${task}&revision=${revision}`
+    );
+    expect(
+      configurationHref(
+        { task, configuration, configurationJournalCursor: cursor },
+        configuration,
+        configurationRevision
+      )
+    ).toBe(
+      `/kfactory?task=${task}&configuration=${configuration}&configurationRevision=${configurationRevision}`
+    );
+    expect(configurationJournalCursorHref({ task, configuration }, cursor)).toBe(
+      `/kfactory?task=${task}&configuration=${configuration}&configurationJournalCursor=${cursor}`
+    );
+    expect(documentHref({ task }, document, documentRevision)).toBe(
+      `/kfactory?task=${task}&document=${document}&documentRevision=${documentRevision}`
+    );
+    expect(documentHref({ task, document }, document)).toBe(
+      `/kfactory?task=${task}&document=${document}`
+    );
+    expect(documentsCursorHref({ task }, cursor)).toBe(
+      `/kfactory?task=${task}&documentsCursor=${cursor}`
+    );
+    expect(handoffHref({ task }, handoff, handoffRevision)).toBe(
+      `/kfactory?task=${task}&handoff=${handoff}&handoffRevision=${handoffRevision}`
+    );
+    expect(handoffsCursorHref({ task }, cursor)).toBe(
+      `/kfactory?task=${task}&handoffsCursor=${cursor}`
+    );
+    expect(messageHref({ task }, message)).toBe(`/kfactory?task=${task}&message=${message}`);
+    expect(
+      messagesViewHref({ task, messagesView: 'open-questions', messagesCursor: cursor }, 'all')
+    ).toBe(`/kfactory?task=${task}`);
+    expect(messagesViewHref({ task }, 'open-questions')).toBe(
+      `/kfactory?task=${task}&messagesView=open-questions`
+    );
+    expect(messagesCursorHref({ task, messagesView: 'open-questions' }, cursor)).toBe(
+      `/kfactory?task=${task}&messagesCursor=${cursor}&messagesView=open-questions`
+    );
+    expect(journalCursorHref({ task }, cursor)).toBe(
+      `/kfactory?task=${task}&journalCursor=${cursor}`
+    );
+  });
+});

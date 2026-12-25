@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import type { KFactoryViewerData } from './viewer-data';
 
 const mockGetUserFromAuth = jest.fn();
 const mockGetKFactoryAccess = jest.fn();
+const mockLoadKFactoryViewer = jest.fn();
 const mockRedirect = jest.fn((path: string) => {
   throw new Error(`Redirect to ${path}`);
 });
@@ -18,11 +21,702 @@ jest.mock('next/navigation', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: mockGetUserFromAuth }));
 jest.mock('@/lib/kfactory/runtime', () => ({ getKFactoryAccess: mockGetKFactoryAccess }));
+jest.mock('./viewer-data', () => ({ loadKFactoryViewer: mockLoadKFactoryViewer }));
 jest.mock('@/components/SetPageTitle', () => ({
   SetPageTitle: ({ title }: { title: string }) => React.createElement('h1', null, title),
 }));
 
 const user = { id: 'oauth/factory-user', is_admin: true };
+
+const emptyViewerData: KFactoryViewerData = {
+  status: 'ready',
+  configurations: [],
+  tasks: [],
+  configuration: { kind: 'none' },
+  task: { kind: 'none' },
+};
+
+const untrusted = {
+  prompt:
+    '<script>alert("prompt")</script>\n[click](https://evil.example/private) https://provider.example/secret',
+  milestonePlan: '<img src=x onerror=alert(1)>',
+  milestoneExit: '<svg onload=alert(1)>exit</svg>',
+  unitDescription: '<iframe src="https://evil.example"></iframe>',
+  checklistLabel: '<b onmouseover=alert(1)>checklist</b>',
+  documentName: '<object data="https://evil.example/document"></object>',
+  documentContent: '<script>alert("document")</script>\nOld document text',
+  messageBody: '<a href="https://evil.example/message">message link</a>',
+  handoffSummary: '<style>body{display:none}</style>Handoff summary',
+  handoffNotes: '<script>alert("handoff")</script>Handoff notes',
+  profilePrompt: '<script>alert("profile")</script>Profile prompt',
+  skillText: '<img src=x onerror=alert(2)>Skill text',
+};
+
+function buildFullViewerData() {
+  const ids = {
+    owner: 'oauth/viewer-owner',
+    configuration: randomUUID(),
+    configurationRevisionCurrent: randomUUID(),
+    configurationRevisionPrior: randomUUID(),
+    task: randomUUID(),
+    taskRevisionCurrent: randomUUID(),
+    taskRevisionPrior: randomUUID(),
+    unitDirect: randomUUID(),
+    document: randomUUID(),
+    documentRevisionCurrent: randomUUID(),
+    documentRevisionPrior: randomUUID(),
+    publication: randomUUID(),
+    handoff: randomUUID(),
+    handoffRevisionCurrent: randomUUID(),
+    handoffRevisionPrior: randomUUID(),
+    message: randomUUID(),
+    journal: randomUUID(),
+    documentsCursor: randomUUID(),
+    consumption: randomUUID(),
+  };
+
+  const now = '2026-01-02T00:00:00.000Z';
+  const earlier = '2026-01-01T00:00:00.000Z';
+
+  const taskSummary = {
+    id: ids.task,
+    version: 2,
+    currentRevisionId: ids.taskRevisionCurrent,
+    configurationId: ids.configuration,
+    configurationRevisionId: ids.configurationRevisionCurrent,
+    machineVersion: 1,
+    createdAt: earlier,
+    updatedAt: now,
+  };
+  const milestones = [
+    {
+      id: 'm1',
+      position: 1,
+      plan: untrusted.milestonePlan,
+      exitCriteria: untrusted.milestoneExit,
+      outline: false,
+    },
+  ];
+  const units = [
+    {
+      id: 'a',
+      position: 1,
+      milestoneId: 'm1',
+      description: untrusted.unitDescription,
+      machineVersion: 1,
+      state: 'pending',
+      version: 1,
+      checklist: [
+        {
+          id: randomUUID(),
+          position: 1,
+          label: untrusted.checklistLabel,
+          done: false,
+          completedBy: null,
+          completedAt: null,
+        },
+      ],
+      conditions: [{ condition: 'builtin:work_item_state', workItemId: 'b', state: 'done' }],
+    },
+    {
+      id: 'b',
+      position: 2,
+      milestoneId: null,
+      description: 'Direct unit',
+      machineVersion: 1,
+      state: 'done',
+      version: 1,
+      checklist: [],
+      conditions: [],
+    },
+  ];
+  const graph = {
+    roots: ['a'],
+    children: { a: ['b'] },
+    prerequisites: { b: ['a'] },
+    joins: ['b'],
+    ready: ['a'],
+    waiting: {
+      b: [
+        {
+          condition: 'builtin:work_item_state',
+          workItemId: 'a',
+          expectedState: 'done',
+          currentState: 'pending',
+          reason: 'work_item_state_unsatisfied',
+        },
+      ],
+    },
+  };
+  const task = {
+    ...taskSummary,
+    revisions: [
+      {
+        id: ids.taskRevisionPrior,
+        version: 1,
+        configurationId: ids.configuration,
+        configurationRevisionId: ids.configurationRevisionPrior,
+        machineVersion: 1,
+        createdAt: earlier,
+      },
+      {
+        id: ids.taskRevisionCurrent,
+        version: 2,
+        configurationId: ids.configuration,
+        configurationRevisionId: ids.configurationRevisionCurrent,
+        machineVersion: 1,
+        createdAt: now,
+      },
+    ],
+    taskMachineVersion: 1,
+    state: 'planned',
+    prompt: untrusted.prompt,
+    milestones,
+    units,
+    graph,
+  };
+  const taskRevision = {
+    id: ids.taskRevisionCurrent,
+    taskId: ids.task,
+    version: 2,
+    configurationId: ids.configuration,
+    configurationRevisionId: ids.configurationRevisionCurrent,
+    machineVersion: 1,
+    taskMachineVersion: 1,
+    state: 'planned',
+    createdAt: now,
+    prompt: untrusted.prompt,
+    milestones,
+    units,
+    graph,
+  };
+  const conditionEvaluation = {
+    conditionId: 'review-complete',
+    implementation: 'manual:assertion',
+    bindings: { manual: true },
+    satisfied: false,
+    status: 'unsatisfied',
+    reason: 'Waiting on review',
+    evidence: { simulation: 'local', contractPublicationId: ids.publication },
+  };
+  const baseTarget = {
+    target: { kind: 'task' },
+    state: 'planned',
+    machineVersion: 1,
+    version: 2,
+    terminal: false,
+    graphReady: true,
+    dependencyWaitingReasons: [],
+    pendingEdges: [],
+    readyTransitions: ['start'],
+    commandEdges: [],
+    waitingReasons: [],
+    evidence: [],
+    assertions: [],
+    drift: [],
+  };
+  const taskTarget = {
+    ...baseTarget,
+    waitingReasons: [
+      {
+        kind: 'condition',
+        conditionId: 'review-complete',
+        status: 'unsatisfied',
+        reason: 'Waiting on review',
+      },
+    ],
+    evidence: [conditionEvaluation],
+    assertions: [
+      {
+        id: randomUUID(),
+        conditionId: 'review-complete',
+        asserted: false,
+        version: 1,
+        namespace: 'planning',
+        simulation: null,
+        createdBy: ids.owner,
+        createdAt: now,
+      },
+    ],
+    drift: [
+      {
+        documentId: ids.document,
+        consumptionId: ids.consumption,
+        pinnedPublicationId: ids.publication,
+        pinnedPublicationVersion: 1,
+        latestPublicationId: ids.publication,
+        latestPublicationVersion: 1,
+        policy: 'revalidate',
+        requiredAction: 'revalidate',
+        acknowledged: false,
+        blocking: false,
+        reason: 'Consumer needs revalidation',
+      },
+    ],
+    pendingEdges: [
+      {
+        id: 'start',
+        from: 'planned',
+        to: 'building',
+        priority: 1,
+        kind: 'conditional',
+        ready: false,
+        conditions: [conditionEvaluation],
+        dependencyWaitingReasons: [],
+        driftBlocking: false,
+        waitingReasons: [
+          {
+            kind: 'condition',
+            conditionId: 'review-complete',
+            status: 'unsatisfied',
+            reason: 'Waiting on review',
+          },
+        ],
+      },
+    ],
+  };
+  const unitTarget = {
+    ...baseTarget,
+    target: { kind: 'unit', unitId: 'a' },
+    machineVersion: 1,
+    version: 1,
+    pendingEdges: [
+      {
+        id: 'ship',
+        from: 'pending',
+        to: 'done',
+        priority: 2,
+        kind: 'command',
+        ready: true,
+        conditions: [
+          {
+            conditionId: 'unit-ready',
+            implementation: 'builtin:work_item_state',
+            bindings: { workItemId: 'a', state: 'pending' },
+            satisfied: true,
+            status: 'satisfied',
+            reason: null,
+            evidence: { workItemId: 'a' },
+          },
+        ],
+        dependencyWaitingReasons: [],
+        driftBlocking: false,
+        waitingReasons: [],
+      },
+    ],
+    readyTransitions: ['ship'],
+  };
+
+  const publication = {
+    id: ids.publication,
+    taskId: ids.task,
+    producerUnitId: 'a',
+    documentId: ids.document,
+    documentName: untrusted.documentName,
+    documentScope: 'task',
+    documentUnitId: null,
+    documentRetiredAt: null,
+    version: 1,
+    revision: {
+      id: ids.documentRevisionCurrent,
+      documentId: ids.document,
+      version: 2,
+      role: 'report',
+      mediaType: 'text/markdown',
+      createdBy: ids.owner,
+      createdAt: now,
+    },
+    supersedesPublicationId: null,
+    acceptance: {
+      accepted: true,
+      status: 'accepted',
+      version: 1,
+      decidedAt: now,
+      decidedBy: ids.owner,
+    },
+    createdBy: ids.owner,
+    createdAt: now,
+    objectKey: 'private/object-key',
+    providerUrl: 'https://provider.example/secret-provider-url',
+  };
+  const pointer = {
+    publicationId: ids.publication,
+    publicationVersion: 1,
+    documentId: ids.document,
+    documentRevisionId: ids.documentRevisionCurrent,
+    documentRevisionVersion: 2,
+    revisionUrl: '/api/kfactory/private-provider-secret',
+    downloadUrl: 'https://provider.example/secret-url',
+  };
+
+  const data = {
+    status: 'ready',
+    configurations: [
+      {
+        id: ids.configuration,
+        version: 2,
+        currentRevisionId: ids.configurationRevisionCurrent,
+        createdAt: earlier,
+        updatedAt: now,
+      },
+    ],
+    tasks: [taskSummary],
+    configuration: {
+      kind: 'ready',
+      configuration: {
+        id: ids.configuration,
+        version: 2,
+        currentRevisionId: ids.configurationRevisionCurrent,
+        createdAt: earlier,
+        updatedAt: now,
+      },
+      revisions: [
+        {
+          id: ids.configurationRevisionPrior,
+          configurationId: ids.configuration,
+          version: 1,
+          createdAt: earlier,
+        },
+        {
+          id: ids.configurationRevisionCurrent,
+          configurationId: ids.configuration,
+          version: 2,
+          createdAt: now,
+        },
+      ],
+      revision: {
+        kind: 'revision',
+        revision: {
+          id: ids.configurationRevisionPrior,
+          configurationId: ids.configuration,
+          version: 1,
+          createdAt: earlier,
+          prompt: untrusted.profilePrompt,
+          skills: [{ name: 'skill-one', text: untrusted.skillText }],
+          workflow: { name: 'default', version: 1 },
+        },
+      },
+      journal: {
+        items: [
+          {
+            id: ids.journal,
+            timestamp: now,
+            actor: { kind: 'user', userId: ids.owner },
+            action: 'revise_configuration',
+            target: `configuration:${ids.configuration}`,
+            outcome: 'accepted',
+            planId: null,
+            configurationId: ids.configuration,
+            revisionId: ids.configurationRevisionPrior,
+          },
+        ],
+        nextCursor: null,
+        cursorStale: false,
+      },
+    },
+    task: {
+      kind: 'ready',
+      task,
+      promptRevision: { kind: 'current', revision: taskRevision },
+      transitions: {
+        taskId: ids.task,
+        version: 2,
+        currentRevisionId: ids.taskRevisionCurrent,
+        configurationId: ids.configuration,
+        configurationRevisionId: ids.configurationRevisionCurrent,
+        consumerChangePolicy: 'revalidate',
+        readyUnits: ['a'],
+        task: taskTarget,
+        units: [unitTarget],
+      },
+      documents: {
+        items: [
+          {
+            id: ids.document,
+            taskId: ids.task,
+            scope: 'task',
+            unitId: null,
+            name: untrusted.documentName,
+            version: 2,
+            currentRevision: {
+              id: ids.documentRevisionCurrent,
+              version: 2,
+              role: 'report',
+              mediaType: 'text/markdown',
+              createdBy: ids.owner,
+              createdAt: now,
+            },
+            retiredAt: null,
+            createdAt: earlier,
+            updatedAt: now,
+          },
+        ],
+        nextCursor: ids.documentsCursor,
+        cursorStale: false,
+      },
+      document: {
+        kind: 'ready',
+        document: {
+          id: ids.document,
+          taskId: ids.task,
+          scope: 'task',
+          unitId: null,
+          name: untrusted.documentName,
+          version: 2,
+          currentRevision: {
+            id: ids.documentRevisionCurrent,
+            version: 2,
+            role: 'report',
+            mediaType: 'text/markdown',
+            createdBy: ids.owner,
+            createdAt: now,
+          },
+          revisions: [
+            {
+              id: ids.documentRevisionPrior,
+              version: 1,
+              role: 'report',
+              mediaType: 'text/markdown',
+              createdBy: ids.owner,
+              createdAt: earlier,
+            },
+            {
+              id: ids.documentRevisionCurrent,
+              version: 2,
+              role: 'report',
+              mediaType: 'text/markdown',
+              createdBy: ids.owner,
+              createdAt: now,
+            },
+          ],
+          retiredAt: null,
+          content: 'Current document text',
+          createdAt: earlier,
+          updatedAt: now,
+        },
+        revision: {
+          kind: 'revision',
+          revision: {
+            id: ids.documentRevisionPrior,
+            documentId: ids.document,
+            taskId: ids.task,
+            version: 1,
+            role: 'report',
+            mediaType: 'text/markdown',
+            content: untrusted.documentContent,
+            createdBy: ids.owner,
+            createdAt: earlier,
+          },
+        },
+      },
+      publications: {
+        items: [
+          {
+            publication,
+            consumers: {
+              publication,
+              policy: 'revalidate',
+              affectedCount: 1,
+              consumers: [
+                {
+                  consumerUnitId: 'b',
+                  relation: 'input',
+                  affected: true,
+                  requiredAction: 'revalidate',
+                  acknowledged: false,
+                  acknowledgment: null,
+                  pinned: pointer,
+                  target: pointer,
+                  consumption: {
+                    id: ids.consumption,
+                    consumerUnitId: 'b',
+                    relation: 'input',
+                    version: 1,
+                    publicationId: ids.publication,
+                    publicationVersion: 1,
+                    documentRevisionId: ids.documentRevisionCurrent,
+                    documentRevisionVersion: 2,
+                    createdBy: ids.owner,
+                    createdAt: now,
+                    attemptId: null,
+                    objectKey: 'private/consumption-object-key',
+                  },
+                },
+              ],
+            },
+          },
+        ],
+        nextCursor: null,
+        cursorStale: false,
+      },
+      handoffs: {
+        items: [
+          {
+            id: ids.handoff,
+            taskId: ids.task,
+            producerUnitId: 'a',
+            version: 2,
+            currentRevision: {
+              id: ids.handoffRevisionCurrent,
+              handoffId: ids.handoff,
+              taskId: ids.task,
+              producerUnitId: 'a',
+              version: 2,
+              kind: 'final',
+              attemptId: null,
+              outputPublicationIds: [ids.publication],
+              implementationRefs: [{ kind: 'path', value: 'src/lib/example.ts' }],
+              createdBy: ids.owner,
+              createdAt: now,
+            },
+            createdAt: earlier,
+            updatedAt: now,
+          },
+        ],
+        nextCursor: null,
+        cursorStale: false,
+      },
+      handoff: {
+        kind: 'ready',
+        handoff: {
+          id: ids.handoff,
+          taskId: ids.task,
+          producerUnitId: 'a',
+          version: 2,
+          currentRevision: {
+            id: ids.handoffRevisionCurrent,
+            handoffId: ids.handoff,
+            taskId: ids.task,
+            producerUnitId: 'a',
+            version: 2,
+            kind: 'final',
+            attemptId: null,
+            outputPublicationIds: [ids.publication],
+            implementationRefs: [{ kind: 'path', value: 'src/lib/example.ts' }],
+            createdBy: ids.owner,
+            createdAt: now,
+            summary: untrusted.handoffSummary,
+            notes: untrusted.handoffNotes,
+            outputs: [publication],
+          },
+          revisions: [
+            {
+              id: ids.handoffRevisionPrior,
+              handoffId: ids.handoff,
+              taskId: ids.task,
+              producerUnitId: 'a',
+              version: 1,
+              kind: 'attempt',
+              attemptId: 'attempt-1',
+              outputPublicationIds: [],
+              implementationRefs: [],
+              createdBy: ids.owner,
+              createdAt: earlier,
+            },
+            {
+              id: ids.handoffRevisionCurrent,
+              handoffId: ids.handoff,
+              taskId: ids.task,
+              producerUnitId: 'a',
+              version: 2,
+              kind: 'final',
+              attemptId: null,
+              outputPublicationIds: [ids.publication],
+              implementationRefs: [{ kind: 'path', value: 'src/lib/example.ts' }],
+              createdBy: ids.owner,
+              createdAt: now,
+            },
+          ],
+          createdAt: earlier,
+          updatedAt: now,
+        },
+        revision: {
+          kind: 'revision',
+          revision: {
+            id: ids.handoffRevisionPrior,
+            handoffId: ids.handoff,
+            taskId: ids.task,
+            producerUnitId: 'a',
+            version: 1,
+            kind: 'attempt',
+            attemptId: 'attempt-1',
+            outputPublicationIds: [],
+            implementationRefs: [],
+            createdBy: ids.owner,
+            createdAt: earlier,
+            summary: untrusted.handoffSummary,
+            notes: untrusted.handoffNotes,
+            outputs: [],
+          },
+        },
+      },
+      messages: {
+        items: [
+          {
+            id: ids.message,
+            taskId: ids.task,
+            kind: 'question',
+            actor: { kind: 'user', userId: ids.owner },
+            sourceUnitId: 'a',
+            targetUnitId: 'b',
+            replyToMessageId: null,
+            threadId: randomUUID(),
+            documentId: ids.document,
+            documentRevisionId: ids.documentRevisionCurrent,
+            version: 1,
+            createdAt: now,
+          },
+        ],
+        nextCursor: null,
+        cursorStale: false,
+      },
+      messagesView: 'all',
+      message: {
+        kind: 'ready',
+        message: {
+          id: ids.message,
+          taskId: ids.task,
+          kind: 'question',
+          actor: { kind: 'user', userId: ids.owner },
+          sourceUnitId: 'a',
+          targetUnitId: 'b',
+          replyToMessageId: null,
+          threadId: randomUUID(),
+          documentId: ids.document,
+          documentRevisionId: ids.documentRevisionCurrent,
+          version: 1,
+          createdAt: now,
+          body: untrusted.messageBody,
+        },
+      },
+      journal: {
+        items: [
+          {
+            id: ids.journal,
+            timestamp: now,
+            actor: { kind: 'user', userId: ids.owner },
+            action: 'create_task',
+            target: `task:${ids.task}`,
+            outcome: 'accepted',
+            planId: null,
+            taskId: ids.task,
+            taskRevisionId: ids.taskRevisionCurrent,
+            version: 2,
+            evidence: { workItemId: 'a' },
+          },
+        ],
+        nextCursor: null,
+        cursorStale: false,
+      },
+    },
+  };
+
+  return { data: data as unknown as KFactoryViewerData, ids };
+}
+
+function searchParamsFromQuery(query: Record<string, string>) {
+  return Promise.resolve(query);
+}
 
 describe('KFactoryPage', () => {
   beforeEach(() => {
@@ -33,6 +727,7 @@ describe('KFactoryPage', () => {
       authFailedResponse: null,
     });
     mockGetKFactoryAccess.mockResolvedValue('allowed');
+    mockLoadKFactoryViewer.mockResolvedValue(emptyViewerData);
   });
 
   it('uses the Cloud PageLayout for an allowed UTS browser session', async () => {
@@ -46,17 +741,125 @@ describe('KFactoryPage', () => {
     const html = renderToStaticMarkup(await KFactoryPage());
 
     expect(html).toContain('<h1>KFactory</h1>');
+    expect(html).toContain('No KFactory profiles yet.');
     expect(html).toContain('No KFactory plans yet.');
+    expect(html).toContain('Read-only view of saved KFactory planning work.');
+    expect(html).toContain('Refresh');
     expect(mockGetKFactoryAccess).toHaveBeenCalledWith(user.id);
+    expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(user.id, { query: {}, invalid: new Set() });
   });
 
   it('shows a generic retry state when KFactory is unavailable', async () => {
     mockGetKFactoryAccess.mockResolvedValue('unavailable');
     const { default: KFactoryPage } = await import('./page');
 
-    expect(renderToStaticMarkup(await KFactoryPage())).toContain(
-      'KFactory is temporarily unavailable.'
+    const html = renderToStaticMarkup(await KFactoryPage());
+
+    expect(html).toContain('KFactory is temporarily unavailable.');
+    expect(mockLoadKFactoryViewer).not.toHaveBeenCalled();
+  });
+
+  it('renders the read-only viewer with inert untrusted text and no leaked private fields', async () => {
+    const { data, ids } = buildFullViewerData();
+    mockLoadKFactoryViewer.mockResolvedValue(data);
+    const { default: KFactoryPage } = await import('./page');
+
+    const html = renderToStaticMarkup(
+      await KFactoryPage({
+        searchParams: searchParamsFromQuery({
+          configuration: ids.configuration,
+          configurationRevision: ids.configurationRevisionPrior,
+          task: ids.task,
+          document: ids.document,
+          documentRevision: ids.documentRevisionPrior,
+          handoff: ids.handoff,
+          handoffRevision: ids.handoffRevisionPrior,
+          message: ids.message,
+        }),
+      })
     );
+
+    expect(html).toContain('<h1>KFactory</h1>');
+    expect(html).toContain('Profile detail');
+    expect(html).toContain('Plan detail');
+    expect(html).toContain('Transition readiness and evidence');
+    expect(html).toContain('Consumer drift');
+    expect(html).toContain('Waiting on review');
+    expect(html).toContain('Journal entries');
+    expect(html).toContain(ids.configurationRevisionPrior);
+    expect(html).toContain(ids.documentRevisionPrior);
+    expect(html).toContain(ids.handoffRevisionPrior);
+
+    expect(html).toContain('&lt;script&gt;');
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(html).toContain('&lt;iframe src=&quot;https://evil.example&quot;&gt;');
+    expect(html).not.toMatch(/<(script|img|svg|iframe|object|style)[\s>]/i);
+    expect(html).not.toContain('href="https://evil.example');
+    expect(html).not.toContain('href="https://provider.example');
+    expect(html).not.toContain('private/object-key');
+    expect(html).not.toContain('private/consumption-object-key');
+    expect(html).not.toContain('private-provider-secret');
+    expect(html).not.toContain('https://provider.example/secret-url');
+    expect(html).not.toContain('https://provider.example/secret-provider-url');
+    expect(html).not.toContain('https://provider.example/secret-evidence');
+
+    expect(html).not.toContain('<form');
+    expect(html).not.toContain('<button');
+    expect(html).not.toContain('method="post"');
+
+    expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(
+      user.id,
+      expect.objectContaining({
+        query: expect.objectContaining({
+          configuration: ids.configuration,
+          configurationRevision: ids.configurationRevisionPrior,
+          task: ids.task,
+          document: ids.document,
+          documentRevision: ids.documentRevisionPrior,
+          handoff: ids.handoff,
+          handoffRevision: ids.handoffRevisionPrior,
+          message: ids.message,
+        }),
+      })
+    );
+  });
+
+  it('shows generic stale notices for unavailable selections', async () => {
+    mockLoadKFactoryViewer.mockResolvedValue({
+      status: 'ready',
+      configurations: [],
+      tasks: [],
+      configuration: { kind: 'stale', reason: 'not_available' },
+      task: { kind: 'stale', reason: 'not_available' },
+    } satisfies KFactoryViewerData);
+    const { default: KFactoryPage } = await import('./page');
+
+    const html = renderToStaticMarkup(
+      await KFactoryPage({
+        searchParams: searchParamsFromQuery({
+          configuration: randomUUID(),
+          task: randomUUID(),
+        }),
+      })
+    );
+
+    expect(html).toContain('The selected profile is not available.');
+    expect(html).toContain('The selected plan is not available.');
+    expect(html).toContain('Clear profile selection');
+    expect(html).toContain('Clear plan selection');
+  });
+
+  it('passes invalid selection parameters to the loader as invalid instead of querying them', async () => {
+    const { default: KFactoryPage } = await import('./page');
+
+    await KFactoryPage({
+      searchParams: searchParamsFromQuery({ task: 'not-a-uuid', messagesView: 'other' }),
+    });
+
+    expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(user.id, {
+      query: {},
+      invalid: new Set(['task', 'messagesView']),
+    });
   });
 
   it('does not bypass a denied KFactory permission for a Cloud admin', async () => {
@@ -64,6 +867,7 @@ describe('KFactoryPage', () => {
     const { default: KFactoryPage } = await import('./page');
 
     await expect(KFactoryPage()).rejects.toThrow('Not found');
+    expect(mockLoadKFactoryViewer).not.toHaveBeenCalled();
   });
 
   it('does not check the permission for a non-browser credential', async () => {
@@ -76,6 +880,7 @@ describe('KFactoryPage', () => {
 
     await expect(KFactoryPage()).rejects.toThrow('Not found');
     expect(mockGetKFactoryAccess).not.toHaveBeenCalled();
+    expect(mockLoadKFactoryViewer).not.toHaveBeenCalled();
   });
 
   it('sends an unauthenticated visitor to sign-in with the KFactory callback', async () => {
@@ -86,6 +891,7 @@ describe('KFactoryPage', () => {
       'Redirect to /users/sign_in?callbackPath=/kfactory'
     );
     expect(mockGetKFactoryAccess).not.toHaveBeenCalled();
+    expect(mockLoadKFactoryViewer).not.toHaveBeenCalled();
   });
 
   it('preserves the existing retry boundary for an unchecked browser session', async () => {

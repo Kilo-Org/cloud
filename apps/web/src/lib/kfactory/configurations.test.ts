@@ -14,6 +14,7 @@ import {
   createKFactoryConfigurationInputSchema,
   getKFactoryConfiguration,
   listKFactoryConfigurations,
+  listKFactoryConfigurationRevisions,
   readKFactoryConfigurationRevision,
   reviseKFactoryConfiguration,
   updateKFactoryConfigurationInputSchema,
@@ -1655,6 +1656,49 @@ describe('KFactory personal configurations with real PostgreSQL', () => {
     const readyStream = await readKFactoryContent(db, store, ownerId, readyId);
     if (!readyStream) throw new Error('Expected ready content');
     expect(await new Response(readyStream).text()).toBe('ready text');
+  });
+
+  it('lists configuration revision indexes in version order only for the owned configuration', async () => {
+    const { store } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const otherOwnerId = `owner-${randomUUID()}`;
+    const created = await appliedCreate(db, store, ownerId);
+    const edited = await reviseKFactoryConfiguration(db, store, {
+      ownerId,
+      configurationId: created.id,
+      idempotencyKey: `revise-${randomUUID()}`,
+      expectedVersion: 1,
+      prompt: 'Updated prompt',
+    });
+    if (edited.status !== 'applied') throw new Error(`Expected applied edit, got ${edited.status}`);
+    const other = await appliedCreate(db, store, ownerId);
+
+    const revisions = await listKFactoryConfigurationRevisions(db, ownerId, created.id);
+    expect(revisions).toEqual([
+      {
+        id: created.currentRevisionId,
+        configurationId: created.id,
+        version: 1,
+        createdAt: expect.any(String),
+      },
+      {
+        id: edited.response.currentRevisionId,
+        configurationId: created.id,
+        version: 2,
+        createdAt: expect.any(String),
+      },
+    ]);
+    expect(revisions?.every(revision => !Number.isNaN(Date.parse(revision.createdAt)))).toBe(true);
+    expect(await listKFactoryConfigurationRevisions(db, ownerId, other.id)).toEqual([
+      {
+        id: other.currentRevisionId,
+        configurationId: other.id,
+        version: 1,
+        createdAt: expect.any(String),
+      },
+    ]);
+    expect(await listKFactoryConfigurationRevisions(db, otherOwnerId, created.id)).toBeNull();
+    expect(await listKFactoryConfigurationRevisions(db, ownerId, randomUUID())).toBeNull();
   });
 
   it('rejects foreign owner reads cross-configuration revisions and cross-owner content references', async () => {

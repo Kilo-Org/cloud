@@ -58,3 +58,39 @@ it('never tries the SDK default store when the dedicated store ID is missing', a
   await expect(kfactoryBlobStore()).rejects.toThrow('dedicated store ID');
   expect(getVercelOidcToken).not.toHaveBeenCalled();
 });
+
+it('routes private reads through a non-production Blob API override', async () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    FACTORY_BLOB_STORE_ID: 'store_fixture',
+    VERCEL_BLOB_API_URL: 'http://localhost:4310',
+  });
+  const store = await kfactoryBlobStore();
+  await store.get('content/version');
+
+  expect(get).toHaveBeenCalledWith(
+    'http://localhost:4310/content/version',
+    expect.objectContaining({
+      storeId: 'store_fixture',
+      oidcToken: 'oidc-fixture',
+      access: 'private',
+      useCache: false,
+    })
+  );
+});
+
+it('ignores the Blob API override in production', async () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    NODE_ENV: 'production',
+    FACTORY_BLOB_STORE_ID: 'store_fixture',
+    VERCEL_BLOB_API_URL: 'http://localhost:4310',
+  });
+  const store = await kfactoryBlobStore();
+  await store.get('content/version');
+
+  expect(get).toHaveBeenCalledWith(
+    'content/version',
+    expect.objectContaining({ storeId: 'store_fixture', oidcToken: 'oidc-fixture' })
+  );
+});

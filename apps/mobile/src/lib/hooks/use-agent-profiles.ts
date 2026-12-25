@@ -55,7 +55,10 @@ export function keepPreviousDataForQueryKey<TQueryData>(
  * access denial is not a server fault) instead of reporting every failure the
  * same way.
  */
-export function useAgentProfileList(organizationId?: string) {
+export function useAgentProfileList(
+  organizationId?: string,
+  { enabled = true }: { enabled?: boolean } = {}
+) {
   const trpc = useTRPC();
   const isOrganization = organizationId !== undefined;
 
@@ -66,7 +69,7 @@ export function useAgentProfileList(organizationId?: string) {
 
   const personal = useQuery({
     ...personalOptions,
-    enabled: !isOrganization,
+    enabled: enabled && !isOrganization,
     placeholderData: keepPreviousDataForQueryKey(personalOptions.queryKey),
     networkMode: 'always',
     // `networkMode: 'always'` also disables the derived reconnect refetch
@@ -78,7 +81,7 @@ export function useAgentProfileList(organizationId?: string) {
   });
   const combined = useQuery({
     ...combinedOptions,
-    enabled: isOrganization,
+    enabled: enabled && isOrganization,
     placeholderData: keepPreviousDataForQueryKey(combinedOptions.queryKey),
     networkMode: 'always',
     refetchOnReconnect: 'always',

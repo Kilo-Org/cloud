@@ -1027,16 +1027,15 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-bouncer-env-sync-github` | production | `production-env-sync` (`Kilo-Org/bouncer`) | `Kilo-Org/cloud`'s `reconcile-env-vars.yml` (called by `Kilo-Org/bouncer`'s `sync-env-vars.yml`) | `push`, `schedule`, `workflow_dispatch` | none (`kilo-env-sync` `actions_variables: write` grant on `Kilo-Org/bouncer` only) |
 | `ci-eas-env-sync` | production | `production-eas-env-sync` | `reconcile-env-vars.yml` (called by `sync-env-vars.yml`) | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `SENTRY_AUTH_TOKEN` (exported only in apply mode) |
 
-OpenTofu plan and daily drift jobs (STS environment `production` only, on `refs/heads/main`). Each runs
-in its repository's `infra-apply.yml` and the GitHub environment `production`, except
-`ci-infra-bouncer-drift`, which runs in `infra-drift.yml` and the GitHub environment `infra-drift`:
+Infrastructure plan and daily drift jobs (STS environment `production` only, on `refs/heads/main`):
 
-| Workload | Repository | Events | Cloudflare token | Secrets |
-|---|---|---|---|---|
-| `ci-infra-cloud-apply` | `Kilo-Org/cloud` | `schedule`, `workflow_dispatch` | read-only | none |
-| `ci-infra-bouncer-apply` | `Kilo-Org/bouncer` | `workflow_dispatch` | read-only | `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
-| `ci-infra-byok-apply` | `Kilo-Org/byok_lambda` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
-| `ci-infra-bouncer-drift` | `Kilo-Org/bouncer` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
+| Workload | Repository | Workflow file | GitHub environment | Events | Cloudflare token | Secrets |
+|---|---|---|---|---|---|---|
+| `ci-infra-cloud-apply` | `Kilo-Org/cloud` | `infra-apply.yml` | `production` | `schedule`, `workflow_dispatch` | read-only | none |
+| `ci-infra-bouncer-apply` | `Kilo-Org/bouncer` | `infra-apply.yml` | `production` | `workflow_dispatch` | read-only | `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
+| `ci-infra-byok-apply` | `Kilo-Org/byok_lambda` | `infra-apply.yml` | `production` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
+| `ci-infra-bouncer-drift` | `Kilo-Org/bouncer` | `infra-drift.yml` | `infra-drift` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
+| `ci-kwf-infra-drift` | `Kilo-Org/kilo-workflow` | `infra-drift.yml` | `production` | `schedule`, `workflow_dispatch` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 
 The Vercel stage and decision jobs read no STS bundle: they exchange their GitHub OIDC token for a
 short-lived Vercel token through `.github/actions/vercel-oidc-token`, with one Vercel OIDC policy

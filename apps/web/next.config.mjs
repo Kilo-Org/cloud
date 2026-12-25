@@ -4,6 +4,7 @@ import { readFileSync, statSync } from 'fs';
 import { resolve } from 'path';
 import NextBundleAnalyzer from '@next/bundle-analyzer';
 import { buildAiGatewayRewrites } from './ai-gateway-rewrites.mjs';
+import { FOREIGN_RSC_REWRITE } from './foreign-rsc-rewrite.mjs';
 
 const withBundleAnalyzer = NextBundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
@@ -122,7 +123,7 @@ const nextConfig = {
     // take precedence over filesystem routes.
     // See: https://nextjs.org/docs/app/api-reference/config/next-config-js/rewrites
     return {
-      beforeFiles: buildAiGatewayRewrites(process.env),
+      beforeFiles: [...buildAiGatewayRewrites(process.env), FOREIGN_RSC_REWRITE],
       afterFiles: [
         // /config.json is handled by src/app/config.json/route.ts which merges
         // Kilo-specific schema additions on top of the upstream opencode schema.
@@ -197,6 +198,7 @@ const nextConfig = {
       },
       {
         source: '/api-docs/swagger-ui/:path*',
+        missing: [{ type: 'header', key: 'rsc', value: '1' }],
         headers: [
           {
             key: 'Cache-Control',

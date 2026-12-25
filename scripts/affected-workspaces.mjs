@@ -34,9 +34,15 @@
 //
 // A test file that reads another workspace's files as data (a relative path
 // that is not a module specifier) does not make its workspace affected: the
-// data cannot change its types, lint results or exports. When a file in the
-// workspace it reads changes, only the reader's tests need to run
-// (`test_only_*`), and nothing that reads the reader follows.
+// data cannot change its types, lint results or exports. When the exact data
+// the test reads changes, only the reader's tests need to run
+// (`test_only_*`), and nothing that reads the reader follows. A data-file
+// target scopes by the changed file reaching the target path. Code,
+// directory, and extensionless-module targets also scope by their collected
+// module closure, and stay
+// workspace-wide when no closure proves the change is outside it, because a
+// test can execute a code target through a variable (`import(url)`, a spawned
+// script) that the module-specifier classifier cannot see.
 //
 // The other direction narrows the same way: a change whose files in a workspace
 // are all test files selects that workspace, so its own typecheck, lint and test
@@ -209,6 +215,20 @@ const isTestPath = file => TEST_FILE.test(file) || TEST_CONFIG.test(file);
 // or the same path with an extension counts.
 const reaches = (target, file) =>
   file === target || file.startsWith(`${target}/`) || file.startsWith(`${target}.`);
+
+// Extensions a test can execute when it loads a target through a variable
+// instead of a module specifier. A target with one of these extensions (or an
+// extensionless regular file, such as a shell script) is code, not data.
+const CODE_TARGET_EXTENSION = /\.[cm]?[tj]sx?$/;
+const SCRIPT_TARGET_EXTENSION = /\.(?:sh|bash|zsh|py)$/;
+const statKind = (target, root = process.cwd()) => {
+  try {
+    const stat = statSync(join(root, target));
+    return stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : 'other';
+  } catch {
+    return 'none';
+  }
+};
 
 // Calls whose first argument is a module specifier.
 const MODULE_CALLS = new Set([
@@ -1018,10 +1038,12 @@ function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Se
   };
   const closures = {};
   const seen = new Set();
-  for (const [file, target, asPath] of references) {
+  for (const [file, target] of references) {
     const from = ownerOf(file);
     const to = ownerOf(target);
-    if (!to || from === to || (asPath && TEST_FILE.test(file))) continue;
+    // Test data reads collect closures too: a code target a test executes
+    // through a variable scopes by the files its closure covers.
+    if (!to || from === to) continue;
     if (dirtyWorkspaces.has(to)) continue;
     if (seen.has(target)) continue;
     seen.add(target);
@@ -1038,6 +1060,7 @@ export function selectAffected({
   references,
   targetClosures,
   deletedFiles = [],
+  root = process.cwd(),
 }) {
   const dirs = items.map(item => item.dir);
   const ownerOf = ownerLookup(dirs);
@@ -1354,18 +1377,51 @@ export function selectAffected({
   for (const dir of narrowedRefSelected) affected.add(dir);
   // Workspaces that only need their tests run, with the test files that read
   // changed data.
-  const narrowedSet = new Set(narrowed);
   const testOnly = new Map();
   for (const [reader, files] of extraTestReaders) {
     if (!readers.has(reader) || affected.has(reader)) continue;
     testOnly.set(reader, new Set(files));
   }
+  // Whether a changed file in the target workspace can change what a test
+  // data read observes. A data-extension target covers only files the target
+  // path reaches. Code, directory, and extensionless-module targets also
+  // cover their collected closure (including its dependency workspaces), and
+  // cover every change when no closure proves otherwise: an unscoped or
+  // uncollectable target, a deleted file in the target's owning workspace, or
+  // a manifest change in that workspace that can re-resolve the closure.
+  // Shell/Python scripts and extensionless regular files always cover: the
+  // module closure cannot see the siblings they may source or run.
+  const testReadCovers = (target, workspace, file) => {
+    if (reaches(target, file)) return true;
+    const kind = statKind(target, root);
+    const extensionless = !target.slice(target.lastIndexOf('/') + 1).includes('.');
+    if (SCRIPT_TARGET_EXTENSION.test(target)) return true;
+    if (kind === 'file' && extensionless) return true;
+    const codeLike = CODE_TARGET_EXTENSION.test(target) || kind === 'dir' || extensionless;
+    if (!codeLike) return false;
+    const targetOwner = ownerOf(target) ?? workspace;
+    if (
+      deletedFiles.some(deleted => ownerOf(deleted) === targetOwner) ||
+      changedFiles.some(
+        changed =>
+          changed === `${targetOwner}/package.json` ||
+          (changed.startsWith(`${targetOwner}/tsconfig`) && changed.endsWith('.json'))
+      )
+    ) {
+      return true;
+    }
+    const closure = lookupClosure(target);
+    if (!closure) return true;
+    if (closure.files.includes(file)) return true;
+    const fileOwner = ownerOf(file);
+    return fileOwner !== null && (closure.workspaces ?? []).includes(fileOwner);
+  };
   for (const { reader, readerFile, target, workspace, changed: file } of tested) {
     if (!reader || affected.has(reader)) continue;
-    // A narrowed change touches only test files, so it leaves the data a reader
-    // reads unchanged: the reader's tests run only when its reference reaches the
-    // changed file itself.
-    if (narrowedSet.has(workspace) && !reaches(target, file)) continue;
+    // The reader's tests run only when the changed file can reach the data
+    // (or the executed closure) the reference names. Root reads keep the
+    // workspace-wide rule: no closure is collected for a root target.
+    if (workspace && !testReadCovers(target, workspace, file)) continue;
     testOnly.set(reader, (testOnly.get(reader) ?? new Set()).add(readerFile));
   }
   return {
@@ -1568,6 +1624,12 @@ function detect(base, worktree) {
   const targetClosures = hitsGlobal
     ? {}
     : collectTargetClosures(items, dirs, references, dirtyWorkspaces);
+  let repoRoot = process.cwd();
+  try {
+    repoRoot = git('rev-parse', '--show-toplevel').trim() || process.cwd();
+  } catch {
+    repoRoot = process.cwd();
+  }
   console.log(
     JSON.stringify({
       base,
@@ -1582,6 +1644,7 @@ function detect(base, worktree) {
         references,
         targetClosures,
         deletedFiles,
+        root: repoRoot,
       }),
     })
   );

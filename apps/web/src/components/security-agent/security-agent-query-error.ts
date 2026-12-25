@@ -1,14 +1,16 @@
-export const NON_RETRYABLE_SECURITY_AGENT_QUERY_ERROR_CODES = [
-  'UNAUTHORIZED',
-  'FORBIDDEN',
-  'NOT_FOUND',
-  'BAD_REQUEST',
-] as const;
+import { getQueryErrorCode, NON_RETRYABLE_QUERY_ERROR_CODES } from '@/lib/trpc/query-error';
 
 export type SecurityAgentQueryOperation = 'permission' | 'config';
 
 export type SecurityAgentQueryErrorPresentation = {
-  kind: 'unauthorized' | 'forbidden' | 'not_found' | 'bad_request' | 'unavailable';
+  kind:
+    | 'unauthorized'
+    | 'forbidden'
+    | 'not_found'
+    | 'bad_request'
+    | 'method_not_supported'
+    | 'payload_too_large'
+    | 'unavailable';
   title: string;
   description: string;
   guidance: string;
@@ -21,22 +23,7 @@ function getStructuredErrorCode(error: unknown): string | undefined {
   const directCode = Reflect.get(error, 'code');
   if (typeof directCode === 'string') return directCode;
 
-  const data = Reflect.get(error, 'data');
-  if (typeof data === 'object' && data !== null) {
-    const dataCode = Reflect.get(data, 'code');
-    if (typeof dataCode === 'string') return dataCode;
-  }
-
-  const shape = Reflect.get(error, 'shape');
-  if (typeof shape === 'object' && shape !== null) {
-    const shapeData = Reflect.get(shape, 'data');
-    if (typeof shapeData === 'object' && shapeData !== null) {
-      const shapeCode = Reflect.get(shapeData, 'code');
-      if (typeof shapeCode === 'string') return shapeCode;
-    }
-  }
-
-  return undefined;
+  return getQueryErrorCode(error);
 }
 
 function getErrorHttpStatus(error: unknown): number | undefined {
@@ -79,6 +66,10 @@ function codeForHttpStatus(status: number | undefined): string | undefined {
       return 'FORBIDDEN';
     case 404:
       return 'NOT_FOUND';
+    case 405:
+      return 'METHOD_NOT_SUPPORTED';
+    case 413:
+      return 'PAYLOAD_TOO_LARGE';
     default:
       return undefined;
   }
@@ -113,10 +104,7 @@ export function getSecurityAgentQueryErrorCode(error: unknown): string | undefin
 
 export function isNonRetryableSecurityAgentQueryError(error: unknown): boolean {
   const code = getSecurityAgentQueryErrorCode(error);
-  return (
-    code !== undefined &&
-    (NON_RETRYABLE_SECURITY_AGENT_QUERY_ERROR_CODES as readonly string[]).includes(code)
-  );
+  return code !== undefined && NON_RETRYABLE_QUERY_ERROR_CODES.has(code);
 }
 
 export function shouldRetrySecurityAgentQuery(failureCount: number, error: unknown): boolean {
@@ -206,6 +194,27 @@ export function getSecurityAgentQueryErrorPresentation(
       description: 'The page requested invalid workspace context for Security Agent.',
       guidance:
         'Reopen Security Agent from the navigation. If the problem continues, contact support.',
+      retryable: false,
+    };
+  }
+
+  if (code === 'METHOD_NOT_SUPPORTED') {
+    return {
+      kind: 'method_not_supported',
+      title: 'Security Agent request is not supported',
+      description: 'This Security Agent action is not available in the current environment.',
+      guidance: 'Reopen Security Agent from the navigation or contact support if this continues.',
+      retryable: false,
+    };
+  }
+
+  if (code === 'PAYLOAD_TOO_LARGE') {
+    return {
+      kind: 'payload_too_large',
+      title: 'Security Agent response could not be loaded',
+      description: 'The Security Agent response was too large to display on this page.',
+      guidance:
+        'Reload the page or narrow the workspace scope, then contact support if this continues.',
       retryable: false,
     };
   }

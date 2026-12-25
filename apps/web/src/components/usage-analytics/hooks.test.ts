@@ -307,9 +307,21 @@ describe('shouldRetryUsageQuery', () => {
       { data: { code: 'FORBIDDEN' } },
       { data: { code: 'BAD_REQUEST' } },
       { data: { code: 'NOT_FOUND' } },
+      { data: { code: 'METHOD_NOT_SUPPORTED' } },
+      { data: { code: 'PAYLOAD_TOO_LARGE' } },
       { data: { code: 'PRECONDITION_FAILED' } },
       { data: { code: 'INTERNAL_SERVER_ERROR', stepUp: { code: 'MFA_REQUIRED' } } },
       { data: { code: 'PARSE_ERROR' } },
+    ]) {
+      expect(shouldRetryUsageQuery(0, error)).toBe(false);
+    }
+  });
+
+  it('fails fast on canonical codes even with a transient status or nested shape', () => {
+    for (const error of [
+      { data: { code: 'PAYLOAD_TOO_LARGE', httpStatus: 503 } },
+      { shape: { data: { code: 'METHOD_NOT_SUPPORTED' } } },
+      { shape: { data: { code: 'UNAUTHORIZED' } } },
     ]) {
       expect(shouldRetryUsageQuery(0, error)).toBe(false);
     }

@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { getQueryErrorCode, NON_RETRYABLE_QUERY_ERROR_CODES } from '@/lib/trpc/query-error';
 import type { BreakdownDimension } from '@/routers/usage-analytics-schemas';
 import type { Dimension, Granularity, MetricKey, PeriodOption } from './types';
 import type { DateRange } from './date-range';
@@ -65,14 +66,6 @@ const RETRYABLE_USAGE_ERROR_CODES = new Set([
   'TOO_MANY_REQUESTS',
 ]);
 
-const NON_RETRYABLE_USAGE_ERROR_CODES = new Set([
-  'UNAUTHORIZED',
-  'FORBIDDEN',
-  'BAD_REQUEST',
-  'NOT_FOUND',
-  'PRECONDITION_FAILED',
-]);
-
 /**
  * Retry transient usage query failures (a bounded 2 retries) so a momentary
  * read-pool contention blip recovers without showing the error state, while
@@ -82,9 +75,11 @@ export function shouldRetryUsageQuery(failureCount: number, error: unknown): boo
   if (failureCount >= 2) return false;
   const data = usageQueryErrorData(error);
   if (data?.stepUp != null) return false;
-  const code = data?.code;
+  const code = getQueryErrorCode(error);
   if (code !== undefined) {
-    if (NON_RETRYABLE_USAGE_ERROR_CODES.has(code)) return false;
+    if (NON_RETRYABLE_QUERY_ERROR_CODES.has(code) || code === 'PRECONDITION_FAILED') {
+      return false;
+    }
     if (RETRYABLE_USAGE_ERROR_CODES.has(code)) return true;
     // Unknown explicit error codes are not known to be transient.
     const status = usageQueryHttpStatus(error, data);

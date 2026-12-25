@@ -15,22 +15,11 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useTRPC } from '@/lib/trpc/utils';
+import { getQueryErrorCode, NON_RETRYABLE_QUERY_ERROR_CODES } from '@/lib/trpc/query-error';
 
 type IntegrationsHubProps = {
   organizationId?: string;
 };
-
-const NON_RETRYABLE_ERROR_CODES = new Set(['FORBIDDEN', 'UNAUTHORIZED', 'NOT_FOUND']);
-
-function getQueryErrorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  const candidate = error as {
-    data?: { code?: unknown };
-    shape?: { data?: { code?: unknown } };
-  };
-  const code = candidate.data?.code ?? candidate.shape?.data?.code;
-  return typeof code === 'string' ? code : undefined;
-}
 
 function getErrorContent(code: string | undefined, organizationId?: string) {
   if (code === 'UNAUTHORIZED') {
@@ -54,6 +43,26 @@ function getErrorContent(code: string | undefined, organizationId?: string) {
       description: organizationId
         ? 'This organization could not be found. Open it again from your dashboard and try again.'
         : 'Integrations could not be found for this account. Reload the page or contact support if this continues.',
+    };
+  }
+  if (code === 'BAD_REQUEST') {
+    return {
+      title: 'Integration request could not be completed',
+      description: 'The page requested invalid integration details. Reload the page and try again.',
+    };
+  }
+  if (code === 'METHOD_NOT_SUPPORTED') {
+    return {
+      title: 'Integrations could not be loaded',
+      description:
+        'Integrations are not available in this environment. Contact support if this continues.',
+    };
+  }
+  if (code === 'PAYLOAD_TOO_LARGE') {
+    return {
+      title: 'Integrations response could not be loaded',
+      description:
+        'The integration status was too large to display. Reload the page and try again.',
     };
   }
   return {
@@ -100,7 +109,7 @@ function IntegrationsErrorState({
   isRetrying: boolean;
   onRetry: () => void;
 }) {
-  const retryable = !NON_RETRYABLE_ERROR_CODES.has(errorCode ?? '');
+  const retryable = !NON_RETRYABLE_QUERY_ERROR_CODES.has(errorCode ?? '');
   const { title, description } = getErrorContent(retryable ? undefined : errorCode, organizationId);
 
   return (
@@ -180,8 +189,9 @@ export function IntegrationsHub({ organizationId }: IntegrationsHubProps) {
   if (failedErrors.length > 0) {
     const failedErrorCodes = failedErrors.map(getQueryErrorCode);
     const errorCode =
-      failedErrorCodes.find(code => code !== undefined && NON_RETRYABLE_ERROR_CODES.has(code)) ??
-      failedErrorCodes.find(Boolean);
+      failedErrorCodes.find(
+        code => code !== undefined && NON_RETRYABLE_QUERY_ERROR_CODES.has(code)
+      ) ?? failedErrorCodes.find(Boolean);
     const isRetrying =
       (installationStatusesQuery.isError && installationStatusesQuery.isFetching) ||
       (!organizationId && githubAuthorizationQuery.isError && githubAuthorizationQuery.isFetching);

@@ -9,6 +9,10 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { decodeJwt } from 'jose';
 import { billingSubjectSchema, type BillingPolicyAdmission } from '@kilocode/container-usage';
+import type {
+  CodeReviewBillingStatus,
+  ContainersBillingStatus,
+} from '@kilocode/worker-utils/cloud-agent-compute';
 import { captureCloudAgentException, instrumentCloudAgentWorker } from './sentry.js';
 import type { Context, Next } from 'hono';
 import { trpcServer } from '@hono/trpc-server';
@@ -409,7 +413,13 @@ app.get('/internal/code-review/billing/:type/:id', async (c: Context<HonoContext
       ) {
         // BYOC compute is billed by the customer's cloud provider, not by Kilo.
         const policy: BillingPolicyAdmission['policy'] = 'exempt';
-        return c.json({ enabled: false, policy, admitted: true, placement: 'byoc' }, 200, {
+        const status: CodeReviewBillingStatus = {
+          enabled: false,
+          policy,
+          admitted: true,
+          placement: 'byoc',
+        };
+        return c.json(status, 200, {
           'Cache-Control': 'no-store',
         });
       }
@@ -419,16 +429,13 @@ app.get('/internal/code-review/billing/:type/:id', async (c: Context<HonoContext
     service: CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
     subject: subject.data,
   });
-  return c.json(
-    {
-      enabled: admission.policy === 'charged',
-      policy: admission.policy,
-      admitted: admission.admitted,
-      placement: 'dedicated',
-    },
-    200,
-    { 'Cache-Control': 'no-store' }
-  );
+  const status: CodeReviewBillingStatus = {
+    enabled: admission.policy === 'charged',
+    policy: admission.policy,
+    admitted: admission.admitted,
+    placement: 'dedicated',
+  };
+  return c.json(status, 200, { 'Cache-Control': 'no-store' });
 });
 
 app.get('/internal/containers/billing/:type/:id/:instance', async (c: Context<HonoContext>) => {
@@ -445,15 +452,12 @@ app.get('/internal/containers/billing/:type/:id/:instance', async (c: Context<Ho
     service: containersBillingIdentity(instance.data).service,
     subject: subject.data,
   });
-  return c.json(
-    {
-      billingMode: admission.policy === 'charged' ? 'paid' : 'shadow',
-      policy: admission.policy,
-      admitted: admission.admitted,
-    },
-    200,
-    { 'Cache-Control': 'no-store' }
-  );
+  const status: ContainersBillingStatus = {
+    billingMode: admission.policy === 'charged' ? 'paid' : 'shadow',
+    policy: admission.policy,
+    admitted: admission.admitted,
+  };
+  return c.json(status, 200, { 'Cache-Control': 'no-store' });
 });
 
 app.get('/sandbox-control/:sandboxId', async (c: Context<HonoContext>) => {

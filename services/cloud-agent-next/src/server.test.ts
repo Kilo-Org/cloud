@@ -2,6 +2,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { FixedLengthStreamStub } from '../test/stubs/fixed-length-stream.js';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
+import {
+  billingModeSchema as containerUsageBillingModeSchema,
+  computeBillingPolicySchema as containerUsagePolicySchema,
+} from '@kilocode/container-usage';
+import {
+  computeBillingPolicySchema,
+  containerBillingModeSchema,
+} from '@kilocode/worker-utils/cloud-agent-compute';
 import type { Env } from './types.js';
 import {
   USER_AUTH_OBSERVATION_EVENT,
@@ -4568,6 +4576,13 @@ describe('server preview host dispatch', () => {
     const previewHost = await fetchWorker(new Request(`https://${HOST}/preview/open`), env);
     expect(previewHost.status).toBe(401);
     expect(previewHost.headers.get('cache-control')).toBeNull();
+  });
+});
+
+describe('shared compute billing contract', () => {
+  it('keeps billing mode and policy enums aligned with @kilocode/container-usage', () => {
+    expect(containerBillingModeSchema.options).toEqual(containerUsageBillingModeSchema.options);
+    expect(computeBillingPolicySchema.options).toEqual(containerUsagePolicySchema.options);
   });
 });
 

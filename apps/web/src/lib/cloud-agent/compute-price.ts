@@ -1,4 +1,8 @@
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
+import type {
+  ComputeBillingPolicy,
+  ContainerBillingMode,
+} from '@kilocode/worker-utils/cloud-agent-compute';
 import {
   CLOUDFLARE_CONTAINERS_INSTANCES,
   type CloudflareContainersInstance,
@@ -40,16 +44,13 @@ export function formatHourlyRate(hourlyUsd: number): string {
   }).format(hourlyUsd)}/hr`;
 }
 
-export function computePolicyLabel(status: {
-  policy?: 'charged' | 'shadow' | 'exempt';
-  admitted?: boolean;
-}) {
+export function computePolicyLabel(status: { policy?: ComputeBillingPolicy; admitted?: boolean }) {
   if (status.policy === 'exempt') return 'Included';
   if (status.policy === 'shadow') return status.admitted ? 'No charge (rollout)' : 'Unavailable';
   return undefined;
 }
 
-export type ComputeBillingMode = 'shadow' | 'paid';
+export type ComputeBillingMode = ContainerBillingMode;
 
 /** Shadow-mode usage is metered but not charged yet, so its price is an upcoming one. */
 export function computePriceLabel(billingMode: ComputeBillingMode): string {

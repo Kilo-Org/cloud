@@ -3,6 +3,11 @@ import { computeMemberId, computeMemberMetadata } from './compute-member';
 import {
   CLOUD_AGENT_CONTAINER_SKUS,
   billingCapacityForSandboxClass,
+  codeReviewBillingPlacementSchema,
+  codeReviewBillingStatusSchema,
+  computeBillingPolicySchema,
+  containerBillingModeSchema,
+  containersBillingStatusSchema,
   isCloudAgentContainersService,
   isCloudAgentService,
   sandboxCapacityForService,
@@ -63,6 +68,31 @@ describe('compute member attribution', () => {
     for (const service of ['unknown', 'toString', 'constructor', '__proto__']) {
       expect(sandboxCapacityForService(service)).toBeNull();
     }
+  });
+  it('shares one billing mode, policy, placement, and response status contract', () => {
+    expect(containerBillingModeSchema.options).toEqual(['shadow', 'paid']);
+    expect(computeBillingPolicySchema.options).toEqual(['charged', 'exempt', 'shadow']);
+    expect(codeReviewBillingPlacementSchema.options).toEqual(['dedicated', 'byoc']);
+    expect(
+      containersBillingStatusSchema.parse({
+        billingMode: 'paid',
+        policy: 'charged',
+        admitted: true,
+      })
+    ).toEqual({ billingMode: 'paid', policy: 'charged', admitted: true });
+    expect(
+      codeReviewBillingStatusSchema.parse({
+        enabled: false,
+        policy: 'exempt',
+        admitted: true,
+        placement: 'byoc',
+      })
+    ).toEqual({ enabled: false, policy: 'exempt', admitted: true, placement: 'byoc' });
+    expect(containersBillingStatusSchema.safeParse({ billingMode: 'free' }).success).toBe(false);
+    expect(
+      codeReviewBillingStatusSchema.safeParse({ enabled: false, placement: 'somewhere-else' })
+        .success
+    ).toBe(false);
   });
   it('classifies Cloud Agent services by exact name or dash prefix', () => {
     expect(isCloudAgentService('cloud-agent-next')).toBe(true);

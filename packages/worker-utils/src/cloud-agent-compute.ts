@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 export const SANDBOX_USAGE_SKUS = {
   SandboxContainment: 'cloud-agent-standard-2026-07',
   SandboxSmallContainment: 'cloud-agent-small-2026-07',
@@ -91,6 +93,30 @@ export function billingCapacityForSandboxClass(
 export const CODE_REVIEW_CONTAINERS_BILLING_SERVICE = usageServiceForSandboxClass(
   'SandboxContainersCodeReview'
 );
+
+export const containerBillingModeSchema = z.enum(['shadow', 'paid']);
+export type ContainerBillingMode = z.infer<typeof containerBillingModeSchema>;
+
+export const computeBillingPolicySchema = z.enum(['charged', 'exempt', 'shadow']);
+export type ComputeBillingPolicy = z.infer<typeof computeBillingPolicySchema>;
+
+export const codeReviewBillingPlacementSchema = z.enum(['dedicated', 'byoc']);
+export type CodeReviewBillingPlacement = z.infer<typeof codeReviewBillingPlacementSchema>;
+
+export const containersBillingStatusSchema = z.object({
+  billingMode: containerBillingModeSchema,
+  policy: computeBillingPolicySchema.optional(),
+  admitted: z.boolean().optional(),
+});
+export type ContainersBillingStatus = z.infer<typeof containersBillingStatusSchema>;
+
+export const codeReviewBillingStatusSchema = z.object({
+  enabled: z.boolean(),
+  policy: computeBillingPolicySchema.optional(),
+  admitted: z.boolean().optional(),
+  placement: codeReviewBillingPlacementSchema.optional(),
+});
+export type CodeReviewBillingStatus = z.infer<typeof codeReviewBillingStatusSchema>;
 
 const SANDBOX_CLASS_BY_USAGE_SERVICE = new Map<string, SandboxClassName>(
   (Object.keys(SANDBOX_USAGE_SKUS) as SandboxClassName[]).map(className => [

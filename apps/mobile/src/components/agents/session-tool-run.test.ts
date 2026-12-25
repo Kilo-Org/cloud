@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- grouping, label, and per-part cache contracts share one pure-suite harness. */
 import {
   type Part,
   type ReasoningPart,
@@ -5,17 +6,33 @@ import {
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
 import { type TFunction } from 'i18next';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import type * as ToolCardDisplay from './tool-card-display';
 
 import {
   buildToolRunCountLabel,
   buildToolRunLabel,
   buildToolRunRows,
   groupMessageParts,
+  invalidateToolRunRowCache,
   isCondensableToolPart,
+  TOOL_RUN_ROW_CACHE_MAX_ENTRIES,
+  TOOL_RUN_ROW_CACHE_TTL_MS,
 } from './session-tool-run';
+
+const { getToolDisplaySpy } = vi.hoisted(() => ({ getToolDisplaySpy: vi.fn() }));
+vi.mock('./tool-card-display', async importOriginal => {
+  const actual = await importOriginal<typeof ToolCardDisplay>();
+  return {
+    ...actual,
+    getToolDisplay: (part: ToolPart) => {
+      getToolDisplaySpy(part);
+      return actual.getToolDisplay(part);
+    },
+  };
+});
 
 // tool-card-display imports the Lucide icon components; the pure project cannot
 // parse the Flow-sourced react-native runtime, so stub the module.
@@ -36,6 +53,11 @@ vi.mock('@/components/ui/icons', () => ({
 }));
 
 const t = i18n.t as TFunction;
+
+beforeEach(() => {
+  getToolDisplaySpy.mockClear();
+  invalidateToolRunRowCache();
+});
 
 function makeToolPart(id: string, tool: string, input: Record<string, unknown> = {}): ToolPart {
   return {
@@ -106,9 +128,7 @@ describe('groupMessageParts', () => {
       makeToolPart('t2', 'bash', { command: 'ls' }),
       makeToolPart('t3', 'grep', { pattern: 'foo' }),
     ];
-
     const groups = groupMessageParts(parts, { condense: true });
-
     expect(groups).toHaveLength(1);
     expect(groups[0]?.kind).toBe('tool-run');
     expect(groups[0]?.parts.map(part => part.id)).toEqual(['t1', 't2', 't3']);
@@ -120,7 +140,6 @@ describe('groupMessageParts', () => {
       makeToolPart('t2', 'bash', { description: 'List files' }),
       makeToolPart('t3', 'edit', { filePath: '/repo/b.ts' }),
     ]);
-
     expect(rows.map(row => row.id)).toEqual(['t1', 't2', 't3']);
     expect(rows.map(row => row.label)).toEqual(['app.ts', 'List files', 'b.ts']);
     expect(rows.every(row => row.status === 'completed')).toBe(true);
@@ -131,7 +150,6 @@ describe('groupMessageParts', () => {
       makeToolPart('t1', 'read', { filePath: '/repo/app.ts' }),
       makeToolPart('t2', 'todoread'),
     ]);
-
     expect(rows.map(row => row.translatable)).toEqual([true, false]);
   });
 
@@ -141,7 +159,6 @@ describe('groupMessageParts', () => {
       makeToolPart('t2', 'bash', { description: 'List files' }),
       makeToolPart('t3', 'edit', { filePath: '/repo/b.ts' }),
     ]);
-
     expect(buildToolRunLabel(rows, t)).toBe('3 items; b.ts');
   });
 
@@ -151,7 +168,6 @@ describe('groupMessageParts', () => {
       makeToolPart('t2', 'bash', { description: 'List files' }),
       makeToolPart('t3', 'edit', { filePath: '/repo/b.ts' }),
     ]);
-
     expect(buildToolRunLabel(rows, t, 'Nouveau fichier')).toBe('3 items; Nouveau fichier');
   });
 
@@ -161,7 +177,6 @@ describe('groupMessageParts', () => {
       makeToolPart('t2', 'bash', { description: 'List files' }),
       makeToolPart('t3', 'edit', { filePath: '/repo/b.ts' }),
     ]);
-
     expect(buildToolRunCountLabel(rows, t)).toBe('3 items');
   });
 
@@ -175,7 +190,6 @@ describe('groupMessageParts', () => {
       ],
       { condense: true }
     );
-
     expect(groups.map(group => group.kind)).toEqual(['tool-run', 'parts', 'parts']);
     expect(groups[0]?.parts.map(part => part.id)).toEqual(['t1', 't2']);
     expect(groups[1]?.parts.map(part => part.id)).toEqual(['x']);
@@ -192,7 +206,6 @@ describe('groupMessageParts', () => {
       ],
       { condense: true }
     );
-
     expect(groups.map(group => group.kind)).toEqual(['parts', 'parts', 'tool-run']);
     expect(groups[2]?.parts.map(part => part.id)).toEqual(['t2', 't3']);
   });
@@ -209,7 +222,6 @@ describe('groupMessageParts', () => {
       ],
       { condense: true }
     );
-
     expect(groups.map(group => group.kind)).toEqual([
       'tool-run',
       'parts',
@@ -231,7 +243,6 @@ describe('groupMessageParts', () => {
 
   it('keeps a lone tool part as a parts group of one', () => {
     const groups = groupMessageParts([makeToolPart('t1', 'read')], { condense: true });
-
     expect(groups).toHaveLength(1);
     expect(groups[0]?.kind).toBe('parts');
     expect(groups[0]?.parts.map(part => part.id)).toEqual(['t1']);
@@ -242,7 +253,6 @@ describe('groupMessageParts', () => {
       [makeToolPart('t1', 'read'), makeToolPart('t2', 'read'), makeToolPart('t3', 'read')],
       { condense: false }
     );
-
     expect(groups.map(group => group.kind)).toEqual(['parts', 'parts', 'parts']);
     expect(groups.map(group => group.parts[0]?.id)).toEqual(['t1', 't2', 't3']);
   });
@@ -252,9 +262,98 @@ describe('groupMessageParts', () => {
       [makeStepStartPart('s1'), makeToolPart('t1', 'read'), makeToolPart('t2', 'read')],
       { condense: true }
     );
-
     expect(groups).toHaveLength(1);
     expect(groups[0]?.kind).toBe('tool-run');
     expect(groups[0]?.parts.map(part => part.id)).toEqual(['t1', 't2']);
+  });
+});
+
+describe('buildToolRunRows cache', () => {
+  it('reuses cached rows for unchanged parts across streaming updates', () => {
+    const first = makeToolPart('t1', 'read', { filePath: '/repo/app.ts' });
+    const second = makeToolPart('t2', 'bash', { description: 'List files' });
+    const initial = buildToolRunRows([first]);
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(1);
+    expect(initial.map(row => row.label)).toEqual(['app.ts']);
+    const streamed = buildToolRunRows([first, second]);
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(2);
+    expect(streamed.map(row => row.label)).toEqual(['app.ts', 'List files']);
+    expect(streamed[0]).toEqual(initial[0]);
+    const replacement = makeToolPart('t2', 'bash', { description: 'List changed' });
+    const updated = buildToolRunRows([first, replacement]);
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(3);
+    expect(updated[0]).toEqual(initial[0]);
+    expect(updated[1]?.label).toBe('List changed');
+  });
+
+  it('invalidates cached rows when the active language changes', async () => {
+    const part = makeToolPart('t1', 'todoread');
+    const before = buildToolRunRows([part]);
+    expect(before[0]?.label).toBe('Read plan');
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(1);
+    buildToolRunRows([part]);
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(1);
+    await i18n.changeLanguage('fr');
+    try {
+      const after = buildToolRunRows([part]);
+      expect(getToolDisplaySpy).toHaveBeenCalledTimes(2);
+      expect(after[0]?.label).not.toBe(before[0]?.label);
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
+  it('invalidates cached rows through invalidateToolRunRowCache', () => {
+    const part = makeToolPart('t1', 'read', { filePath: '/repo/app.ts' });
+    buildToolRunRows([part]);
+    buildToolRunRows([part]);
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(1);
+    invalidateToolRunRowCache();
+    buildToolRunRows([part]);
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires cached rows after the TTL', () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const part = makeToolPart('t1', 'read', { filePath: '/repo/app.ts' });
+      buildToolRunRows([part]);
+      expect(getToolDisplaySpy).toHaveBeenCalledTimes(1);
+      now += TOOL_RUN_ROW_CACHE_TTL_MS - 1;
+      buildToolRunRows([part]);
+      expect(getToolDisplaySpy).toHaveBeenCalledTimes(1);
+      now += 1;
+      buildToolRunRows([part]);
+      expect(getToolDisplaySpy).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('bounds cached rows with LRU eviction at the maximum size', () => {
+    const first = makeToolPart('t0', 'read', { filePath: '/repo/f0.ts' });
+    const parts = [
+      first,
+      ...Array.from({ length: TOOL_RUN_ROW_CACHE_MAX_ENTRIES - 1 }, (_, index) =>
+        makeToolPart(`t${index + 1}`, 'read', { filePath: `/repo/f${index + 1}.ts` })
+      ),
+    ];
+    const second = parts[1];
+    if (second === undefined) {
+      throw new Error('expected a second part');
+    }
+    buildToolRunRows(parts);
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(TOOL_RUN_ROW_CACHE_MAX_ENTRIES);
+    // Refresh the first part so the second becomes the oldest entry.
+    buildToolRunRows([first]);
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(TOOL_RUN_ROW_CACHE_MAX_ENTRIES);
+    const extra = makeToolPart('extra', 'read', { filePath: '/repo/extra.ts' });
+    buildToolRunRows([extra]);
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(TOOL_RUN_ROW_CACHE_MAX_ENTRIES + 1);
+    buildToolRunRows([first]);
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(TOOL_RUN_ROW_CACHE_MAX_ENTRIES + 1);
+    buildToolRunRows([second]);
+    expect(getToolDisplaySpy).toHaveBeenCalledTimes(TOOL_RUN_ROW_CACHE_MAX_ENTRIES + 2);
   });
 });

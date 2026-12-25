@@ -1,4 +1,5 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import type * as StsContractsModule from '@kilocode/sts-contracts';
 import {
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   SECRET_CRUD_PATHS,
@@ -21,6 +22,7 @@ import {
   STS_SECRET_CRUD_OPEN_SLOT_PATH,
   STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
   STS_SECRET_CRUD_VALIDATE_CREATE_PATH,
+  TOKEN_CLOCK_SKEW_SECONDS,
   type SecretCrudPath,
 } from '@kilocode/sts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -55,6 +57,7 @@ import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
 import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
 import { loadPolicies } from '../../src/policy/load';
 import { PublicTokenJwkSchema, type TokenJwk } from '../../src/tokens/key-ring';
+import type * as SecretCrudHttpModule from '../../src/secret-crud/http';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
 import {
   axiomMaxSeqApl,
@@ -4077,6 +4080,131 @@ describe('secret-crud serve flow', () => {
       }
     }
   );
+
+  it('HTTP route accepts a workload token expired within the clock skew and refuses one past it', async () => {
+    const { privateKey, publicKey } = await generateKeyPair('EdDSA', {
+      crv: 'Ed25519',
+      extractable: true,
+    });
+    const exported = await exportJWK(publicKey);
+    const kid = 'sts-http-clock-skew-1';
+    const workloadJwk = PublicTokenJwkSchema.parse({ ...exported, kid, alg: 'EdDSA', use: 'sig' });
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const signWorkloadToken = async (exp: number) =>
+      await new SignJWT({
+        iss: config.issuer,
+        aud: STS_SECRET_CRUD.audience,
+        sub: 'service:web',
+        client_id: 'web',
+        req: 'web',
+        scope: STS_SECRET_CRUD.scope,
+        env: config.environment,
+        iat: exp - 120,
+        exp,
+        jti: 'http-clock-skew',
+      })
+        .setProtectedHeader({ alg: 'EdDSA', typ: ACCESS_TOKEN_TYPE, kid })
+        .sign(privateKey);
+    const requestWith = async (workloadToken: string) =>
+      await handleSecretCrudRequest({
+        request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${workloadToken}`,
+            'x-uts-staff-authorization': 'Bearer staff-token',
+          },
+          body: JSON.stringify({ environment: 'production' }),
+        }),
+        env,
+        config,
+        policies: loadPolicies({}),
+        loadTokenJwks: async () => [workloadJwk],
+        readBody: async () => ({ status: 'ok', text: '{}' }),
+        waitUntil: () => undefined,
+      });
+
+    // Within the skew window the workload token verifies and the request reaches the staff
+    // verifier, which is unavailable without a feed binding; past it the route refuses at 401.
+    const withinSkew = await requestWith(
+      await signWorkloadToken(nowSeconds - TOKEN_CLOCK_SKEW_SECONDS + 30)
+    );
+    expect(withinSkew.status).toBe(503);
+    const pastSkew = await requestWith(
+      await signWorkloadToken(nowSeconds - TOKEN_CLOCK_SKEW_SECONDS - 5)
+    );
+    expect(pastSkew.status).toBe(401);
+    await expect(pastSkew.json()).resolves.toEqual({ status: 'identity_rejected' });
+  });
+
+  it('HTTP route follows TOKEN_CLOCK_SKEW_SECONDS from @kilocode/sts-contracts for workload tokens', async () => {
+    const customSkew = 15;
+    const actual = await vi.importActual<typeof StsContractsModule>('@kilocode/sts-contracts');
+    vi.doMock('@kilocode/sts-contracts', () => ({
+      ...actual,
+      TOKEN_CLOCK_SKEW_SECONDS: customSkew,
+    }));
+    try {
+      const moduleSpecifier = '../../src/secret-crud/http?clock-skew-drift';
+      const { handleSecretCrudRequest: mockedHandleSecretCrudRequest } = (await import(
+        /* @vite-ignore */ moduleSpecifier
+      )) as typeof SecretCrudHttpModule;
+      const { privateKey, publicKey } = await generateKeyPair('EdDSA', {
+        crv: 'Ed25519',
+        extractable: true,
+      });
+      const exported = await exportJWK(publicKey);
+      const kid = 'sts-http-clock-skew-drift-1';
+      const workloadJwk = PublicTokenJwkSchema.parse({
+        ...exported,
+        kid,
+        alg: 'EdDSA',
+        use: 'sig',
+      });
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const signWorkloadToken = async (exp: number) =>
+        await new SignJWT({
+          iss: config.issuer,
+          aud: STS_SECRET_CRUD.audience,
+          sub: 'service:web',
+          client_id: 'web',
+          req: 'web',
+          scope: STS_SECRET_CRUD.scope,
+          env: config.environment,
+          iat: exp - 120,
+          exp,
+          jti: 'http-clock-skew-drift',
+        })
+          .setProtectedHeader({ alg: 'EdDSA', typ: ACCESS_TOKEN_TYPE, kid })
+          .sign(privateKey);
+      const requestWith = async (workloadToken: string) =>
+        await mockedHandleSecretCrudRequest({
+          request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${workloadToken}`,
+              'x-uts-staff-authorization': 'Bearer staff-token',
+            },
+            body: JSON.stringify({ environment: 'production' }),
+          }),
+          env,
+          config,
+          policies: loadPolicies({}),
+          loadTokenJwks: async () => [workloadJwk],
+          readBody: async () => ({ status: 'ok', text: '{}' }),
+          waitUntil: () => undefined,
+        });
+
+      const withinSkew = await requestWith(await signWorkloadToken(nowSeconds - customSkew + 8));
+      expect(withinSkew.status).toBe(503);
+      const pastSkew = await requestWith(await signWorkloadToken(nowSeconds - customSkew - 10));
+      expect(pastSkew.status).toBe(401);
+      await expect(pastSkew.json()).resolves.toEqual({ status: 'identity_rejected' });
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+    }
+  });
 
   it('HTTP route rejects a DPoP-bound (cnf.jkt) workload token presented as plain Bearer', async () => {
     const { privateKey, publicKey } = await generateKeyPair('EdDSA', {

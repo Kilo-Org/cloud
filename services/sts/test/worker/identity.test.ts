@@ -1,3 +1,5 @@
+import type * as StsContractsModule from '@kilocode/sts-contracts';
+import { TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 import {
   base64url,
   exportJWK,
@@ -7,6 +9,7 @@ import {
   type JWTPayload,
 } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as IdentityVerifyModule from '../../src/identity/verify';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { loadPolicies } from '../../src/policy/load';
 import {
@@ -569,12 +572,102 @@ describe('Fly machine identity', () => {
 
   it('refuses a token issued more than the clock skew in the future', async () => {
     const { verify, provider } = await fixture('production');
-    const issuedAt = Math.floor(Date.now() / 1000) + 120;
+    const issuedAt = Math.floor(Date.now() / 1000) + TOKEN_CLOCK_SKEW_SECONDS + 5;
     const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS, {
       issuedAt,
       expiresAt: issuedAt + 900,
     });
     expect(await verify(token)).toEqual({ status: 'denied', reason: 'identity_rejected' });
+  });
+
+  it('accepts a token issued within the clock skew and refuses one past it', async () => {
+    const { verify, provider } = await fixture('production');
+    const now = Math.floor(Date.now() / 1000);
+    const withinFutureIat = await signToken(provider(FLY_ISSUER), FLY_CLAIMS, {
+      issuedAt: now + TOKEN_CLOCK_SKEW_SECONDS - 5,
+      expiresAt: now + 900,
+    });
+    expect(await verify(withinFutureIat)).toMatchObject({ status: 'verified' });
+    const pastFutureIat = await signToken(provider(FLY_ISSUER), FLY_CLAIMS, {
+      issuedAt: now + TOKEN_CLOCK_SKEW_SECONDS + 5,
+      expiresAt: now + 900,
+    });
+    expect(await verify(pastFutureIat)).toEqual({ status: 'denied', reason: 'identity_rejected' });
+  });
+
+  it('accepts a token expired within the clock skew and refuses one past it', async () => {
+    const { verify, provider } = await fixture('production');
+    const now = Math.floor(Date.now() / 1000);
+    const withinExpired = await signToken(provider(FLY_ISSUER), FLY_CLAIMS, {
+      issuedAt: now - 900,
+      expiresAt: now - TOKEN_CLOCK_SKEW_SECONDS + 30,
+    });
+    expect(await verify(withinExpired)).toMatchObject({ status: 'verified' });
+    const pastExpired = await signToken(provider(FLY_ISSUER), FLY_CLAIMS, {
+      issuedAt: now - 900,
+      expiresAt: now - TOKEN_CLOCK_SKEW_SECONDS - 5,
+    });
+    expect(await verify(pastExpired)).toEqual({ status: 'denied', reason: 'identity_rejected' });
+  });
+
+  it('follows TOKEN_CLOCK_SKEW_SECONDS from @kilocode/sts-contracts across expiry and future-iat checks', async () => {
+    const customSkew = 15;
+    const actual = await vi.importActual<typeof StsContractsModule>('@kilocode/sts-contracts');
+    vi.doMock('@kilocode/sts-contracts', () => ({
+      ...actual,
+      TOKEN_CLOCK_SKEW_SECONDS: customSkew,
+    }));
+    try {
+      const moduleSpecifier = '../../src/identity/verify?clock-skew-drift';
+      const {
+        IdentityVerifier: MockedIdentityVerifier,
+        attestationExpired: mockedAttestationExpired,
+      } = (await import(/* @vite-ignore */ moduleSpecifier)) as typeof IdentityVerifyModule;
+      const expBase = 1_700_000_000;
+      expect(mockedAttestationExpired('fly', expBase, expBase + customSkew - 1)).toBe(false);
+      expect(mockedAttestationExpired('fly', expBase, expBase + customSkew)).toBe(true);
+      expect(mockedAttestationExpired('gcp', expBase, expBase - 1)).toBe(false);
+      expect(mockedAttestationExpired('gcp', expBase, expBase)).toBe(true);
+
+      const flyProvider = await createProvider(FLY_ISSUER, STS_ISSUER);
+      const local = providerFetch([flyProvider]);
+      const verifier = new MockedIdentityVerifier({
+        policies: policies.all(),
+        environment: 'production',
+        audience: STS_ISSUER,
+        fetch: local.fetch,
+      });
+      const now = Math.floor(Date.now() / 1000);
+      const withinFutureIat = await signToken(flyProvider, FLY_CLAIMS, {
+        issuedAt: now + customSkew - 7,
+        expiresAt: now + 900,
+      });
+      expect(await verifier.verify(withinFutureIat)).toMatchObject({ status: 'verified' });
+      const pastFutureIat = await signToken(flyProvider, FLY_CLAIMS, {
+        issuedAt: now + customSkew + 10,
+        expiresAt: now + 900,
+      });
+      expect(await verifier.verify(pastFutureIat)).toEqual({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+
+      const withinExpired = await signToken(flyProvider, FLY_CLAIMS, {
+        issuedAt: now - 900,
+        expiresAt: now - customSkew + 8,
+      });
+      expect(await verifier.verify(withinExpired)).toMatchObject({ status: 'verified' });
+      const pastExpired = await signToken(flyProvider, FLY_CLAIMS, {
+        issuedAt: now - 900,
+        expiresAt: now - customSkew - 10,
+      });
+      expect(await verifier.verify(pastExpired)).toEqual({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+    }
   });
 
   it('refuses an app with the policy name but another app id', async () => {

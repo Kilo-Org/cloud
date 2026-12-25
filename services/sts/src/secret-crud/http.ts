@@ -5,6 +5,7 @@ import {
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER,
   ServiceTokenClaimsSchema,
+  TOKEN_CLOCK_SKEW_SECONDS,
   UTS_STAFF_AUTHORIZATION_HEADER,
   secretCrudResultHttpStatus,
   serviceSubject,
@@ -87,7 +88,7 @@ async function verifyWorkloadToken(
       issuer: config.issuer,
       audience: STS_SECRET_CRUD.audience,
       algorithms: [...ACCESS_TOKEN_ALGORITHMS],
-      clockTolerance: 60,
+      clockTolerance: TOKEN_CLOCK_SKEW_SECONDS,
       typ: ACCESS_TOKEN_TYPE,
     });
     const claims = ServiceTokenClaimsSchema.safeParse(payload);

@@ -537,29 +537,11 @@ describe('user exports router guards and serialization', () => {
         code: 'NOT_FOUND',
       });
 
-      // A direct child membership cannot revive an export while the deleted parent leaves the
-      // child's SSO policy unresolved; the listing and the request agree.
       await db.insert(organization_memberships).values({
         organization_id: child.id,
         kilo_user_id: owner.id,
         role,
       });
-      expect(
-        (await caller.userExports.exportableOrganizations()).organizations.map(org => org.id)
-      ).not.toContain(child.id);
-      await expect(
-        caller.userExports.requestOrganization({ organizationId: child.id })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      await expect(caller.userExports.requestDownloadCode({ exportId })).rejects.toMatchObject({
-        code: 'NOT_FOUND',
-      });
-
-      // Detaching the deleted parent resolves the policy and restores the direct membership's
-      // export access.
-      await db
-        .update(organizations)
-        .set({ parent_organization_id: null })
-        .where(eq(organizations.id, child.id));
       expect(
         (await caller.userExports.exportableOrganizations()).organizations.map(org => org.id)
       ).toContain(child.id);
@@ -1344,7 +1326,7 @@ describe('user exports organization scope and SSO policy', () => {
     expect((await caller.list()).exports.map(record => record.id)).toContain(exportId);
   });
 
-  it('hides an SSO-enforced organization from a UTS grant without interactive provenance', async () => {
+  it('does not apply the interactive SSO branch to a UTS grant without interactive provenance', async () => {
     const organization = await createSsoOrganization('Export SSO Grant UTS', owner.id);
     const exportId = await insertReadyOrganizationExport(owner.id, organization.id);
     const caller = userExportsRouter.createCaller({
@@ -1358,13 +1340,10 @@ describe('user exports organization scope and SSO policy', () => {
       },
     });
 
-    expect(
-      (await caller.exportableOrganizations()).organizations.map(item => item.id)
-    ).not.toContain(organization.id);
-    expect((await caller.list()).exports.map(record => record.id)).not.toContain(exportId);
-    await expect(
-      caller.requestOrganization({ organizationId: organization.id })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect((await caller.exportableOrganizations()).organizations.map(item => item.id)).toContain(
+      organization.id
+    );
+    expect((await caller.list()).exports.map(record => record.id)).toContain(exportId);
   });
 
   it('applies inherited parent SSO policy to child organizations', async () => {

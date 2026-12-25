@@ -21,6 +21,7 @@ export async function PrefetchedBitbucketIntegrationDetails({
         import('@kilocode/web-shared/lib/trpc/init'),
         import('@/routers/root-router'),
       ]);
+      if (Date.now() >= deadlineAt) return;
       const ctx = await createTRPCContext();
       if (Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });

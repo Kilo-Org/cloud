@@ -134,6 +134,26 @@ describe('PrefetchedBitbucketIntegrationDetails', () => {
     }
   });
 
+  it('skips context creation when loading modules outlives the deadline', async () => {
+    const PrefetchedBitbucketIntegrationDetails = await loadHelper();
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(0);
+    try {
+      const pending = PrefetchedBitbucketIntegrationDetails({ organizationId: 'org-1' });
+      nowSpy.mockReturnValue(2000);
+      const node = await pending;
+
+      expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockGetBitbucketStatus).not.toHaveBeenCalled();
+      expect(hydratedQueryData(node, STATUS_QUERY_KEY)).toBeUndefined();
+      expect(
+        collectElements(node).some(element => element.type === mockBitbucketIntegrationDetails)
+      ).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('skips the status query when context creation outlives the deadline', async () => {
     jest.useFakeTimers();
     mockCreateTRPCContext.mockImplementationOnce(

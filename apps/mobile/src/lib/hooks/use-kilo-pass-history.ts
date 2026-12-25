@@ -85,6 +85,13 @@ function buildKiloPassCreditHistoryQueryOptions(trpc: ReturnType<typeof useTRPC>
 }
 
 /**
+ * A reconnect retry of a cold open asks for page one only. The option is only
+ * typed on `queryClient.infiniteQuery`, so it joins the fetch options by spread
+ * rather than as a written property.
+ */
+const FIRST_PAGE_ONLY = { pages: 1 };
+
+/**
  * Reconcile page one when an enabled ledger reopens or reconnects with stale
  * retained pages. Keeping the refresh to page one avoids re-requesting every
  * cached page, and `reconcileFirstPage` leaves the cached rows on screen until
@@ -108,9 +115,26 @@ function useReconcileStaleFirstPage(queryKey: readonly unknown[], enabled: boole
       if (current === undefined) {
         return;
       }
-      if (current.state.data !== undefined && current.isStale()) {
-        void reconcileFirstPage(queryClient, queryKey, { exact: true });
+      if (current.state.data !== undefined) {
+        if (current.isStale()) {
+          void reconcileFirstPage(queryClient, queryKey, { exact: true });
+        }
+        return;
       }
+      if (current.state.status !== 'error') {
+        // A first load still in flight is left to finish; retrying here would
+        // cancel or duplicate the request the screen is already waiting on.
+        return;
+      }
+      const retryFirstPage = async () => {
+        try {
+          await current.fetch({ ...current.options, ...FIRST_PAGE_ONLY }, { cancelRefetch: false });
+        } catch {
+          // A failed reconnect keeps the failure surface as it was; the next
+          // reconnect or Retry asks again.
+        }
+      };
+      void retryFirstPage();
     });
   }, [enabled, queryClient, queryKey]);
 }

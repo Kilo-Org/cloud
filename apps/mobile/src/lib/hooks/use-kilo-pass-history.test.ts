@@ -29,6 +29,7 @@ const state = vi.hoisted(() => {
   const requests: LedgerRequest[] = [];
   const holdPageOne = new Set<Ledger>();
   const heldPageOne = new Map<Ledger, () => void>();
+  const failColdPageOne = new Set<Ledger>();
 
   function createLedger(ledger: Ledger): LedgerConfig {
     const key = ['kiloPass', ledger === 'billing' ? 'getBillingHistory' : 'getCreditHistory'];
@@ -40,6 +41,9 @@ const state = vi.hoisted(() => {
         initialPageParam: null,
         queryFn: async ({ pageParam }: { pageParam: unknown }) => {
           requests.push({ ledger, pageParam });
+          if (pageParam === null && failColdPageOne.has(ledger)) {
+            throw new Error(`${ledger} cold load failed`);
+          }
           if (pageParam === null && holdPageOne.has(ledger)) {
             await new Promise<void>(resolve => {
               heldPageOne.set(ledger, resolve);
@@ -62,7 +66,7 @@ const state = vi.hoisted(() => {
     },
   };
 
-  return { requests, holdPageOne, heldPageOne, mockTrpc };
+  return { requests, holdPageOne, heldPageOne, failColdPageOne, mockTrpc };
 });
 
 vi.mock('@/lib/trpc', () => ({ useTRPC: () => state.mockTrpc }));
@@ -154,6 +158,7 @@ afterEach(() => {
   onlineManager.setOnline(true);
   state.requests.length = 0;
   state.holdPageOne.clear();
+  state.failColdPageOne.clear();
   releaseHeldPageOne();
   vi.restoreAllMocks();
 });
@@ -257,6 +262,40 @@ describe('use-kilo-pass-history', () => {
     expect(state.requests).toHaveLength(0);
     act(() => {
       disabled.unmount();
+    });
+  });
+
+  it('retries page one for each ledger when a cold load failed and the app reconnects', async () => {
+    const queryClient = createQueryClient(0);
+    const probe: Probe = {};
+    state.failColdPageOne.add('billing');
+    state.failColdPageOne.add('credit');
+    onlineManager.setOnline(false);
+    const renderer = mount(queryClient, probe);
+
+    await waitFor(() => {
+      expect(probe.billing?.query.isError).toBe(true);
+      expect(probe.credit?.query.isError).toBe(true);
+    });
+    expect(state.requests).toHaveLength(2);
+    expect(probe.billing?.entries).toEqual([]);
+    expect(probe.credit?.entries).toEqual([]);
+
+    state.failColdPageOne.clear();
+    state.requests.length = 0;
+    act(() => {
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => {
+      expect(probe.billing?.entries).toHaveLength(1);
+      expect(probe.credit?.entries).toHaveLength(1);
+    });
+    await settle(queryClient);
+    expect(state.requests).toHaveLength(2);
+    expect(state.requests.map(request => request.ledger).sort()).toEqual(['billing', 'credit']);
+    expect(state.requests.map(request => request.pageParam)).toEqual([null, null]);
+    act(() => {
+      renderer.unmount();
     });
   });
 

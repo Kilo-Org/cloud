@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- the sheet surface, hydration states, and incremental transcript derivation share one mounted harness */
+import { createElement } from 'react';
 import { act } from '@/test/renderer';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -22,7 +23,10 @@ import {
 } from './child-session-sheet-test-helpers';
 import { QueryError } from '@/components/query-error';
 import { i18n } from '@/i18n';
+import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
+
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+import { ChildSessionMessage, type RenderPartFn } from './child-session-section';
 import { ChildSessionModelLabel } from './child-session-model-label';
 import { deriveChildSessionSheetMessageSnapshot } from './child-session-sheet-memo';
 
@@ -180,6 +184,15 @@ describe('deriveChildSessionSheetMessageSnapshot', () => {
     expect(third.rowMessages).not.toBe(second.rowMessages);
     expect(third.rowMessages).toEqual([visibleUpdated]);
     expect(third.modelLabel).toBe('First');
+
+    // A fresh array of the same rows (what the manager getter returns) reuses
+    // the snapshot instead of re-running alignment and allocating new arrays.
+    const equalFreshArray = deriveChildSessionSheetMessageSnapshot(third, {
+      sessionId: 'child-1',
+      messages: [visibleUpdated, hiddenUpdated],
+      modelOptions: options,
+    });
+    expect(equalFreshArray).toBe(third);
   });
 
   it('matches full filtering and model labels across prepends, appends, session switches, and model option changes', () => {
@@ -328,17 +341,75 @@ describe('ChildSessionSheet mounted', () => {
     });
     const renderer = await renderSheet(props);
     const list = host(renderer.root, 'FlashList');
+    const data = list.props.data;
     const keyExtractor = list.props.keyExtractor;
     const renderItem = list.props.renderItem;
     const footer = list.props.ListFooterComponent;
 
-    await updateSheet(renderer, { ...props, title: 'Updated subagent' });
+    await updateSheet(renderer, {
+      ...props,
+      title: 'Updated subagent',
+      // Production passes an inline renderer and a manager getter whose
+      // identity churns on child projections; neither may recreate renderItem.
+      renderPart: ({ part }) =>
+        part.type === 'text' ? createElement('Text', null, part.text) : null,
+      getIndicatorMessages: () => [...messages],
+    });
 
     const updatedList = host(renderer.root, 'FlashList');
-    expect(updatedList.props.data).toBe(list.props.data);
+    expect(updatedList.props.data).toBe(data);
     expect(updatedList.props.keyExtractor).toBe(keyExtractor);
     expect(updatedList.props.renderItem).toBe(renderItem);
     expect(updatedList.props.ListFooterComponent).toBe(footer);
+  });
+
+  it('keeps mounted row callbacks stable and forwards them to the latest props', async () => {
+    const messages = [makeAssistantMessage()];
+    const initialRenderPart = vi.fn<RenderPartFn>(() => null);
+    const nextRenderPart = vi.fn<RenderPartFn>(() => null);
+    const initialIndicator = messages;
+    const nextIndicator = [makeAssistantMessage('m2', 'updated indicator')];
+    const initialGetIndicator = vi.fn(() => initialIndicator);
+    const nextGetIndicator = vi.fn(() => nextIndicator);
+    const props = {
+      ...buildProps({ getChildMessages: () => messages, hydrationState: readyState }),
+      renderPart: initialRenderPart,
+      getIndicatorMessages: initialGetIndicator,
+    };
+    const renderer = await renderSheet(props);
+    const row = renderer.root.findAllByType(ChildSessionMessage)[0];
+    if (!row) {
+      throw new Error('row was not rendered');
+    }
+    const rowRenderPart = row.props.renderPart as RenderPartFn;
+    const rowGetIndicatorMessages = row.props.getChildMessages as (
+      sessionId: string
+    ) => StoredMessage[];
+    const firstPart = messages[0]?.parts[0];
+    if (!firstPart) {
+      throw new Error('text part was not rendered');
+    }
+    expect(rowGetIndicatorMessages('child-1')).toBe(initialIndicator);
+
+    await updateSheet(renderer, {
+      ...props,
+      renderPart: nextRenderPart,
+      getIndicatorMessages: nextGetIndicator,
+    });
+
+    const updatedRow = renderer.root.findAllByType(ChildSessionMessage)[0];
+    expect(updatedRow?.props.renderPart).toBe(rowRenderPart);
+    expect(updatedRow?.props.getChildMessages).toBe(rowGetIndicatorMessages);
+
+    initialRenderPart.mockClear();
+    nextRenderPart.mockClear();
+    nextGetIndicator.mockClear();
+    void rowRenderPart({ part: firstPart });
+    expect(nextRenderPart).toHaveBeenCalledTimes(1);
+    expect(initialRenderPart).not.toHaveBeenCalled();
+    expect(rowGetIndicatorMessages('nested')).toBe(nextIndicator);
+    expect(nextGetIndicator).toHaveBeenCalledWith('nested');
+    expect(initialGetIndicator).not.toHaveBeenCalledWith('nested');
   });
 
   it('renders no model row for an empty transcript', async () => {

@@ -204,6 +204,24 @@ export function ChildSessionSheet({
       clearTimeout(timer);
     };
   }, [heldFailedLoad]);
+  // The parent recreates `renderPart` inline and the manager's indicator getter
+  // changes identity on any child projection. Keep both behind refs so it is
+  // not a dependency of the row renderer and FlashList's `renderItem` stays
+  // stable across streaming publishes; row re-renders still see the latest.
+  const renderPartRef = useRef(renderPart);
+  renderPartRef.current = renderPart;
+  const getIndicatorMessagesRef = useRef(getIndicatorMessages);
+  getIndicatorMessagesRef.current = getIndicatorMessages;
+  // Stable forwarders keep the already-mounted row's props identical while
+  // still invoking the latest parent callbacks when a nested subscriber or
+  // inner row re-renders. Passing the ref values directly would capture the
+  // closures from the row's first render, because a stable `renderItem`/`data`
+  // lets FlashList skip re-rendering unchanged rows.
+  const renderPartForwarder = useCallback<RenderPartFn>(props => renderPartRef.current(props), []);
+  const getIndicatorMessagesForwarder = useCallback(
+    (id: string) => getIndicatorMessagesRef.current(id),
+    []
+  );
   const renderChildSessionMessage = useCallback(
     ({ item }: { item: StoredMessage }) => (
       <MessageErrorBoundary>
@@ -215,15 +233,21 @@ export function ChildSessionSheet({
             // Nested task cards are status indicators too: resolve their
             // activity from the raw list so a reasoning stream reads
             // "Thinking" instead of a stale activity.
-            getChildMessages={getIndicatorMessages}
-            renderPart={renderPart}
+            getChildMessages={getIndicatorMessagesForwarder}
+            renderPart={renderPartForwarder}
             onOpenChildSession={onOpenChildSession}
             modelOptions={modelOptions}
           />
         </View>
       </MessageErrorBoundary>
     ),
-    [getIndicatorMessages, isStreaming, modelOptions, onOpenChildSession, renderPart]
+    [
+      getIndicatorMessagesForwarder,
+      isStreaming,
+      modelOptions,
+      onOpenChildSession,
+      renderPartForwarder,
+    ]
   );
   const listFooter = useMemo(
     () => <WorkingIndicator messages={stableIndicatorMessages} isStreaming={isStreaming} />,

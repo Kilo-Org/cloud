@@ -227,10 +227,13 @@ function LiveChildSessionSectionView({
   );
 }
 
-const MemoizedLiveChildSessionSection = memo(LiveChildSessionSectionView);
-
+// Not memoized: the caller's `getChildMessages` accessor is allowed to return a
+// different projection while keeping one function identity, so skipping a
+// parent render here would leave that projection stale. The inner
+// `ChildSessionSection` still compares resolved messages element-wise and bails
+// out when the transcript is unchanged.
 export function LiveChildSessionSection(props: Readonly<LiveChildSessionSectionProps>) {
-  return <MemoizedLiveChildSessionSection {...props} />;
+  return <LiveChildSessionSectionView {...props} />;
 }
 
 type SubscribedChildSessionSectionProps = LiveChildSessionSectionProps & {

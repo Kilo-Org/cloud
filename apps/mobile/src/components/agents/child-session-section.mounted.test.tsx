@@ -19,7 +19,10 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
-import { setConfig } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
+import {
+  resetToolSummaryTranslationRuntimeForTests,
+  setConfig,
+} from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 
 import {
   ChildSessionMessage,
@@ -594,6 +597,14 @@ async function createTaskManager(
   return { manager, storage: created.value, store };
 }
 
+beforeEach(() => {
+  // Translation is opt-in per test. Resetting before each case keeps one
+  // suite's enabled config, queued flush, and mock resolution from leaking
+  // into the cards mounted here.
+  resetToolSummaryTranslationRuntimeForTests();
+  requestMock.mockReset();
+});
+
 afterEach(async () => {
   await act(async () => {
     await Promise.resolve();
@@ -604,6 +615,8 @@ afterEach(async () => {
       manager.destroy();
     }
   });
+  resetToolSummaryTranslationRuntimeForTests();
+  requestMock.mockReset();
 });
 
 describe('LiveChildSessionSection child session scoping', () => {
@@ -708,10 +721,14 @@ describe('LiveChildSessionSection child session scoping', () => {
       eventTime: 200,
     });
     const part = taskPartForSession('prt-task-projection', CHILD_SESSION);
-    const rawChildMessages = (sessionId: string) =>
-      store.get(manager.atoms.childMessages)(sessionId);
+    const projection = {
+      current: store.get(manager.atoms.childMessages)(CHILD_SESSION),
+    };
+    // One accessor identity whose returned projection changes without a store
+    // publish exercises the projection-refresh contract directly.
+    const getChildMessages = vi.fn(() => projection.current);
     const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
-    const renderWithProjection = (getChildMessages: (sessionId: string) => StoredMessage[]) =>
+    const renderWithProjection = () =>
       createElement(
         JotaiProvider,
         { store },
@@ -728,7 +745,7 @@ describe('LiveChildSessionSection child session scoping', () => {
     const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
     await act(async () => {
       await Promise.resolve();
-      ref.current = TestRenderer.create(renderWithProjection(rawChildMessages));
+      ref.current = TestRenderer.create(renderWithProjection());
     });
     const renderer = ref.current;
     if (!renderer) {
@@ -738,8 +755,9 @@ describe('LiveChildSessionSection child session scoping', () => {
 
     expect(textValues(renderer.root)).toContain(i18n.t('agentChat.computeStatus.writingResponse'));
 
+    projection.current = [];
     await act(() => {
-      renderer.update(renderWithProjection(() => []));
+      renderer.update(renderWithProjection());
     });
 
     expect(textValues(renderer.root)).toContain(i18n.t('agentChat.partDetail.thinking'));

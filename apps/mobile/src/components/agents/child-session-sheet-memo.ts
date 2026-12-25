@@ -238,7 +238,14 @@ export function deriveChildSessionSheetMessageSnapshot(
     };
   }
 
-  if (previous.messages === messages && previous.modelOptions === modelOptions) {
+  // The manager's child getter allocates a fresh array on every call, so an
+  // unchanged transcript reaches this function with new array identity. Reuse
+  // the snapshot element-wise so both the snapshot and its derived arrays keep
+  // their identity across unrelated renders.
+  if (
+    previous.modelOptions === modelOptions &&
+    areStoredMessageListsEqual(previous.messages, messages)
+  ) {
     return previous;
   }
 

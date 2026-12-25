@@ -17,7 +17,11 @@ import { z } from 'zod';
 
 import { type ChatUsage, parseChatUsage } from './chat-usage';
 import { effortOf } from './effort';
-import { derivedChatText } from './title';
+import {
+  clearDerivedChatTextCache,
+  DERIVED_CHAT_TEXT_SOURCE_WINDOW,
+  derivedChatText,
+} from './title';
 
 /** The tool names the SDK's store writes for a session: a JSON array of names. */
 const toolsSchema = z.array(z.string());
@@ -87,7 +91,7 @@ const LIST = `
     chats.updated_at,
     chats.title as stored_title,
     coalesce(chats.title, (
-      select parts.body from parts
+      select substr(parts.body, 1, ?) from parts
       join turns on parts.turn_id = turns.id
       where turns.session_id = chats.session_id
         and parts.session_id = chats.session_id
@@ -95,7 +99,7 @@ const LIST = `
       order by parts.id limit 1
     )) as title,
     (
-      select parts.body from parts
+      select substr(parts.body, 1, ?) from parts
       join turns on parts.turn_id = turns.id
       where turns.session_id = chats.session_id
         and parts.session_id = chats.session_id and parts.kind = 'text'
@@ -108,16 +112,22 @@ const LIST = `
 `;
 
 export function listChats(db: ChatDatabase, scope: string): ChatSummary[] {
-  return db.getAllSync<SummaryRow>(LIST, [scope]).map(row => ({
-    sessionId: row.session_id,
-    model: row.model,
-    // A name someone gave the chat is theirs and is shown as typed; the first
-    // thing said stands in for a name, and that is a message body, so it is
-    // reduced to one short line rather than handed to the header whole.
-    title: row.stored_title ?? derivedChatText(row.title ?? ''),
-    preview: derivedChatText(row.preview ?? ''),
-    updatedAt: row.updated_at,
-  }));
+  return db
+    .getAllSync<SummaryRow>(LIST, [
+      DERIVED_CHAT_TEXT_SOURCE_WINDOW,
+      DERIVED_CHAT_TEXT_SOURCE_WINDOW,
+      scope,
+    ])
+    .map(row => ({
+      sessionId: row.session_id,
+      model: row.model,
+      // A name someone gave the chat is theirs and is shown as typed; the first
+      // thing said stands in for a name, and that is a message body, so it is
+      // reduced to one short line rather than handed to the header whole.
+      title: row.stored_title ?? derivedChatText(row.title ?? ''),
+      preview: derivedChatText(row.preview ?? ''),
+      updatedAt: row.updated_at,
+    }));
 }
 
 /** The scope a chat belongs to, or null when the chat is not one of ours. */
@@ -290,6 +300,7 @@ export function forgetSession(db: ChatDatabase, sessionId: string): void {
 export function deleteChat(db: ChatDatabase, sessionId: string): void {
   forgetSession(db, sessionId);
   db.runSync('delete from chats where session_id = ?', [sessionId]);
+  clearDerivedChatTextCache();
 }
 
 /**
@@ -380,5 +391,6 @@ export async function wipeChats(
     db.runSync(`delete from sessions where id in ${owned}`, account.args);
     db.runSync(`delete from chats ${account.where}`, account.args);
   });
+  clearDerivedChatTextCache();
   return stored;
 }

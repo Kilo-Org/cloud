@@ -1,6 +1,9 @@
 import { type MarkedToken, type Token } from 'marked';
 
-import { lexMarkdown } from '@/components/agents/markdown-parse-cache';
+import {
+  lexMarkdown,
+  registerMarkdownParseCacheClearer,
+} from '@/components/agents/markdown-parse-cache';
 import { i18n } from '@/i18n';
 import { boundedOneLineExcerpt } from '@/lib/format';
 
@@ -145,6 +148,80 @@ function markedTokenText(token: MarkedToken): string {
   }
 }
 
+/** Most derived labels kept in memory at once. */
+export const DERIVED_CHAT_TEXT_CACHE_MAX_ENTRIES = 256;
+
+/** Most characters (source plus label, locale included) kept across the cache. */
+export const DERIVED_CHAT_TEXT_CACHE_MAX_CHARACTERS = 1_000_000;
+
+/** How long a cached label stays valid before it is derived again. */
+export const DERIVED_CHAT_TEXT_CACHE_TTL_MS = 5 * 60_000;
+
+type DerivedChatTextCacheEntry = {
+  readonly value: string;
+  readonly weight: number;
+  readonly expiresAt: number;
+};
+
+const derivedChatTextCache = new Map<string, DerivedChatTextCacheEntry>();
+let derivedChatTextCacheWeight = 0;
+
+function removeDerivedChatTextEntry(key: string): void {
+  const entry = derivedChatTextCache.get(key);
+  if (entry === undefined) {
+    return;
+  }
+  derivedChatTextCache.delete(key);
+  derivedChatTextCacheWeight -= entry.weight;
+}
+
+function readDerivedChatTextCache(key: string, now: number): string | undefined {
+  const entry = derivedChatTextCache.get(key);
+  if (entry === undefined) {
+    return undefined;
+  }
+  if (entry.expiresAt <= now) {
+    removeDerivedChatTextEntry(key);
+    return undefined;
+  }
+  // Refresh recency: Map iterates in insertion order, so re-inserting moves the
+  // entry to the newest end and eviction drops the least recently used one.
+  derivedChatTextCache.delete(key);
+  derivedChatTextCache.set(key, entry);
+  return entry.value;
+}
+
+function writeDerivedChatTextCache(key: string, value: string, now: number): void {
+  removeDerivedChatTextEntry(key);
+  const weight = key.length + value.length;
+  derivedChatTextCache.set(key, {
+    value,
+    weight,
+    expiresAt: now + DERIVED_CHAT_TEXT_CACHE_TTL_MS,
+  });
+  derivedChatTextCacheWeight += weight;
+  // Keep the newest entry even when it alone exceeds the character budget.
+  while (
+    derivedChatTextCache.size > 1 &&
+    (derivedChatTextCache.size > DERIVED_CHAT_TEXT_CACHE_MAX_ENTRIES ||
+      derivedChatTextCacheWeight > DERIVED_CHAT_TEXT_CACHE_MAX_CHARACTERS)
+  ) {
+    const oldest = derivedChatTextCache.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    removeDerivedChatTextEntry(oldest);
+  }
+}
+
+/** Drops every cached derived chat label; the parse caches call this on reset. */
+export function clearDerivedChatTextCache(): void {
+  derivedChatTextCache.clear();
+  derivedChatTextCacheWeight = 0;
+}
+
+registerMarkdownParseCacheClearer(clearDerivedChatTextCache);
+
 /**
  * A message reduced to one short line derived from its start, at most
  * {@link DERIVED_CHAT_TEXT_SOURCE_WINDOW} code units of it (one more when the
@@ -154,11 +231,28 @@ function markedTokenText(token: MarkedToken): string {
  * {@link DERIVED_CHAT_TEXT_MAX_LENGTH} characters is cut short at that cap with
  * a trailing ellipsis. A line that fits keeps its characters: the ellipsis
  * means a cut happened, never that the cap was counted in a different unit.
+ *
+ * Results are memoized by active locale and windowed source in a bounded
+ * LRU+TTL cache: a list refresh derives the same unchanged titles and previews
+ * without re-lexing or re-segmenting them.
  */
 export function derivedChatText(text: string): string {
-  return boundedOneLineExcerpt(
-    chatPlainText(windowStart(text)),
+  if (text.length === 0) {
+    return '';
+  }
+  const source = windowStart(text);
+  const locale = i18n.language;
+  const key = `${locale}\u0000${source}`;
+  const now = Date.now();
+  const cached = readDerivedChatTextCache(key, now);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const derived = boundedOneLineExcerpt(
+    chatPlainText(source),
     DERIVED_CHAT_TEXT_MAX_LENGTH,
-    i18n.language
+    locale
   );
+  writeDerivedChatTextCache(key, derived, now);
+  return derived;
 }

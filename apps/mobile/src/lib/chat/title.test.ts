@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearMarkdownParseCachesForTests } from '@/components/agents/markdown-parse-cache';
 import type * as MarkdownParseCache from '@/components/agents/markdown-parse-cache';
 import {
+  clearDerivedChatTextCache,
+  DERIVED_CHAT_TEXT_CACHE_MAX_CHARACTERS,
+  DERIVED_CHAT_TEXT_CACHE_MAX_ENTRIES,
+  DERIVED_CHAT_TEXT_CACHE_TTL_MS,
   DERIVED_CHAT_TEXT_MAX_LENGTH,
   DERIVED_CHAT_TEXT_SOURCE_WINDOW,
   derivedChatText,
@@ -12,6 +16,15 @@ import {
 // are hoisted above this file's imports, so the recorder lives in a hoisted
 // object the factory can reach.
 const lexedLengths = vi.hoisted(() => [] as number[]);
+const activeLanguage = vi.hoisted(() => ({ value: 'en' }));
+
+vi.mock('@/i18n', () => ({
+  i18n: {
+    get language() {
+      return activeLanguage.value;
+    },
+  },
+}));
 
 vi.mock('@/components/agents/markdown-parse-cache', async () => {
   const actual = await vi.importActual<typeof MarkdownParseCache>(
@@ -31,6 +44,7 @@ const cutTo = (grapheme: string, count: number) => `${grapheme.repeat(count)}…
 
 beforeEach(() => {
   lexedLengths.length = 0;
+  activeLanguage.value = 'en';
   clearMarkdownParseCachesForTests();
 });
 
@@ -47,6 +61,11 @@ describe('derivedChatText', () => {
 
   it('answers empty for a message with nothing but whitespace', () => {
     expect(derivedChatText(' \n\t ')).toBe('');
+  });
+
+  it('answers empty for an empty message without lexing it', () => {
+    expect(derivedChatText('')).toBe('');
+    expect(lexedLengths).toEqual([]);
   });
 
   it('keeps a message that is exactly the cap, with no ellipsis', () => {
@@ -95,6 +114,82 @@ describe('derivedChatText', () => {
 
   it('counts a digit outside the BMP as one character', () => {
     expect(derivedChatText('😀'.repeat(200))).toBe(cutTo('😀', DERIVED_CHAT_TEXT_MAX_LENGTH - 1));
+  });
+});
+
+describe('derivedChatText cache', () => {
+  it('derives an unchanged message only once while it stays cached', () => {
+    expect(derivedChatText('hello')).toBe('hello');
+    expect(derivedChatText('hello')).toBe('hello');
+    expect(lexedLengths).toEqual(['hello'.length]);
+  });
+
+  it('keys cached labels by the active locale', () => {
+    expect(derivedChatText('hello')).toBe('hello');
+    activeLanguage.value = 'de';
+
+    expect(derivedChatText('hello')).toBe('hello');
+    expect(lexedLengths).toEqual(['hello'.length, 'hello'.length]);
+  });
+
+  it('evicts the least recently used label once the entry bound is reached', () => {
+    for (let index = 0; index < DERIVED_CHAT_TEXT_CACHE_MAX_ENTRIES; index += 1) {
+      derivedChatText(`message ${index}`);
+    }
+    lexedLengths.length = 0;
+
+    expect(derivedChatText('message 0')).toBe('message 0');
+    expect(derivedChatText('message overflow')).toBe('message overflow');
+    expect(derivedChatText('message 1')).toBe('message 1');
+    expect(derivedChatText('message 0')).toBe('message 0');
+
+    expect(lexedLengths).toEqual(['message overflow'.length, 'message 1'.length]);
+  });
+
+  it('evicts the least recently used label once the character bound is reached', () => {
+    const entryWeight =
+      'en\0'.length + DERIVED_CHAT_TEXT_SOURCE_WINDOW + DERIVED_CHAT_TEXT_MAX_LENGTH;
+    const count = Math.floor(DERIVED_CHAT_TEXT_CACHE_MAX_CHARACTERS / entryWeight) + 1;
+    expect(count).toBeLessThan(DERIVED_CHAT_TEXT_CACHE_MAX_ENTRIES);
+    const source = (index: number) =>
+      `${String(index).padStart(6, '0')}${'x'.repeat(DERIVED_CHAT_TEXT_SOURCE_WINDOW - 6)}`;
+    for (let index = 0; index < count; index += 1) {
+      derivedChatText(source(index));
+    }
+    lexedLengths.length = 0;
+
+    expect(derivedChatText(source(1))).toHaveLength(DERIVED_CHAT_TEXT_MAX_LENGTH);
+    derivedChatText(source(0));
+
+    expect(lexedLengths).toEqual([DERIVED_CHAT_TEXT_SOURCE_WINDOW]);
+  });
+
+  it('derives a label again once its cache entry expires', () => {
+    vi.useFakeTimers();
+    try {
+      expect(derivedChatText('hello')).toBe('hello');
+      expect(derivedChatText('hello')).toBe('hello');
+      vi.advanceTimersByTime(DERIVED_CHAT_TEXT_CACHE_TTL_MS);
+
+      expect(derivedChatText('hello')).toBe('hello');
+      expect(lexedLengths).toEqual(['hello'.length, 'hello'.length]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops cached labels on explicit invalidation and on parse-cache reset', () => {
+    derivedChatText('hello');
+    derivedChatText('hello');
+    expect(lexedLengths).toHaveLength(1);
+
+    clearDerivedChatTextCache();
+    derivedChatText('hello');
+    expect(lexedLengths).toHaveLength(2);
+
+    clearMarkdownParseCachesForTests();
+    derivedChatText('hello');
+    expect(lexedLengths).toHaveLength(3);
   });
 });
 

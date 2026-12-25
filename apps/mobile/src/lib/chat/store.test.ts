@@ -22,7 +22,11 @@ import {
   toolsOfSession,
   wipeChats,
 } from './store';
-import { DERIVED_CHAT_TEXT_MAX_LENGTH } from './title';
+import {
+  DERIVED_CHAT_TEXT_MAX_LENGTH,
+  DERIVED_CHAT_TEXT_SOURCE_WINDOW,
+  derivedChatText,
+} from './title';
 
 /**
  * The list and the delete run against the real schema of both owners: the SDK's
@@ -230,6 +234,39 @@ describe('listChats', () => {
     renameChat(db, 'named', '  Composer notes  ');
 
     expect(listChats(db, 'me:personal')[0]?.title).toBe('  Composer notes  ');
+  });
+
+  it('reads only the excerpt window of each message body for the title and preview', async () => {
+    const body = 'tell me about the composer '.repeat(200);
+    await write(conversation('long', 'kilo/one', body));
+    rememberChat(db, { sessionId: 'long', scope: 'me:personal', at: 1 });
+    const recording = recordingDatabase(database);
+
+    const [row] = listChats(recording.db, 'me:personal');
+
+    expect(recording.queries).toHaveLength(1);
+    const query = recording.queries[0];
+    if (!query) {
+      throw new Error('the list did not query the database');
+    }
+    expect(query.source.match(/substr\(parts\.body, 1, \?\)/g)).toHaveLength(2);
+    expect(query.params).toEqual([
+      DERIVED_CHAT_TEXT_SOURCE_WINDOW,
+      DERIVED_CHAT_TEXT_SOURCE_WINDOW,
+      'me:personal',
+    ]);
+    expect(row?.title.startsWith('tell me about the composer')).toBe(true);
+  });
+
+  it('derives the same label from the windowed body when a surrogate pair straddles the window', async () => {
+    const body = `${' '.repeat(DERIVED_CHAT_TEXT_SOURCE_WINDOW - 1)}😀tail`;
+    await write(conversation('emoji', 'kilo/one', body));
+    rememberChat(db, { sessionId: 'emoji', scope: 'me:personal', at: 1 });
+
+    const [row] = listChats(db, 'me:personal');
+
+    expect(row?.title).toBe('😀');
+    expect(row?.title).toBe(derivedChatText(body));
   });
 
   it('answers both subqueries from the parts session index without scanning or sorting', () => {

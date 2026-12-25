@@ -2,10 +2,11 @@ import {
   DEFAULT_SECURITY_FINDING_FILTERS,
   type SecurityFindingFilters,
 } from '@kilocode/app-shared/security-agent';
-import { act, createElement, Fragment, type ReactNode, useState } from 'react';
+import { createElement, Fragment, type ReactNode, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 import type * as RowGroupModule from '@/components/ui/row-group';
 
@@ -106,6 +107,17 @@ function choiceRows(renderer: TestRenderer, label: string) {
   );
 }
 
+function nearestRowGroup(node: ReactTestInstance | undefined): ReactTestInstance | undefined {
+  let current = node?.parent;
+  while (
+    current &&
+    !(typeof current.type === 'string' && (current.type as string) === 'RowGroup')
+  ) {
+    current = current.parent;
+  }
+  return current ?? undefined;
+}
+
 async function pressChoice(renderer: TestRenderer, label: string) {
   const [row] = choiceRows(renderer, label);
   if (!row) {
@@ -200,7 +212,19 @@ describe('FindingFilterModal repository section', () => {
     const renderer = await mount([{ fullName: 'acme/one' }, { fullName: 'acme/two' }]);
 
     expect(testDoubles.flashRenders).toHaveLength(0);
-    expect(renderer.root.findAllByType('RowGroup').length).toBeGreaterThan(0);
+    const [allRepositories] = choiceRows(renderer, i18n.t('common.allRepositories'));
+    const [one] = choiceRows(renderer, 'acme/one');
+    const [two] = choiceRows(renderer, 'acme/two');
+
+    const repositoryGroup = nearestRowGroup(one);
+    expect(repositoryGroup?.type).toBe('RowGroup');
+    expect(nearestRowGroup(allRepositories)).toBe(repositoryGroup);
+    expect(nearestRowGroup(two)).toBe(repositoryGroup);
+    expect(
+      repositoryGroup
+        ?.findAll(n => typeof n.type === 'string' && (n.type as string) === 'ChoiceRow')
+        .map(n => n.props.accessibleName)
+    ).toEqual([i18n.t('common.allRepositories'), 'acme/one', 'acme/two']);
   });
 
   it('windows large repository lists with a bounded FlashList viewport', async () => {
@@ -218,7 +242,11 @@ describe('FindingFilterModal repository section', () => {
     expect(props.nestedScrollEnabled).toBe(true);
     expect(props.style).toMatchObject({ flex: 0 });
     expect(props.style).toHaveProperty('height');
-    expect((props.style as { height: number }).height).toBeGreaterThan(0);
+    const height = (props.style as { height: number }).height;
+    // Eight rows at the RowFrame 48pt minimum fit without clipping, while
+    // the 21-option content cannot be rendered at full height.
+    expect(height).toBeGreaterThanOrEqual(8 * 48);
+    expect(height).toBeLessThan(21 * 48);
     expect(props.extraData).toBeNull();
     expect(renderer.root.findAllByType('RowGroupItem')).toHaveLength(21);
 
@@ -226,6 +254,12 @@ describe('FindingFilterModal repository section', () => {
     expect(keyExtractor({ value: null, label: 'All repositories' }, 0)).not.toBe(
       keyExtractor({ value: 'null', label: 'null' }, 1)
     );
+
+    const renderItem = props.renderItem as (info: {
+      item: FilterOption | undefined;
+      index: number;
+    }) => ReactNode;
+    expect(renderItem({ item: undefined, index: 21 })).toBeNull();
 
     await pressChoice(renderer, 'acme/repo-1');
     expect(testDoubles.flashRenders.at(-1)?.props.extraData).toBe('acme/repo-1');

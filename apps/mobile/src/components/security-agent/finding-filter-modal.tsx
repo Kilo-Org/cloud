@@ -87,7 +87,10 @@ const SLA_STATUS_OPTIONS = [
 
 /** Repository lists up to this length stay in a natural-height group. */
 const INLINE_REPOSITORY_LIMIT = 12;
-const REPOSITORY_ROW_HEIGHT = 44;
+// Each ChoiceRow renders RowFrame at min-h-[48px] and non-last RowGroupItem
+// cells add a 0.5pt separator, so a row occupies up to 49pt. Sizing the
+// viewport at 49pt keeps all REPOSITORY_VISIBLE_ROWS fully visible.
+const REPOSITORY_ROW_HEIGHT = 49;
 const REPOSITORY_VISIBLE_ROWS = 8;
 const ALL_REPOSITORIES_OPTION_KEY = 'all-repositories';
 const REPOSITORY_OPTION_KEY_PREFIX = 'repository:';
@@ -102,6 +105,11 @@ type FilterOption<T> = {
 };
 
 type RepositoryFilterOption = FilterOption<string | null>;
+
+type RepositoryFilterRenderInfo = {
+  item: RepositoryFilterOption | undefined;
+  index: number;
+};
 
 type FindingFilterModalProps = {
   filters: SecurityFindingFilters;
@@ -244,21 +252,28 @@ const RepositoryFilterSection = memo(function RepositoryFilterSection({
           data={options}
           extraData={selected}
           keyExtractor={repositoryOptionKey}
-          renderItem={({ item, index }) => (
-            <RowGroupItem
-              position={rowGroupPosition({
-                first: index === 0,
-                last: index === options.length - 1,
-              })}
-            >
-              <FilterOptionRow
-                value={item.value}
-                label={item.label}
-                selected={item.value === selected}
-                onSelect={onSelect}
-              />
-            </RowGroupItem>
-          )}
+          renderItem={({ item, index }: RepositoryFilterRenderInfo) => {
+            // FlashList can call renderItem with a stale index past the end of
+            // the rows when the repository options shrink while the sheet is open.
+            if (item === undefined) {
+              return null;
+            }
+            return (
+              <RowGroupItem
+                position={rowGroupPosition({
+                  first: index === 0,
+                  last: index === options.length - 1,
+                })}
+              >
+                <FilterOptionRow
+                  value={item.value}
+                  label={item.label}
+                  selected={item.value === selected}
+                  onSelect={onSelect}
+                />
+              </RowGroupItem>
+            );
+          }}
         />
       </RadioGroup>
     </Section>

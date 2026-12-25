@@ -1,3 +1,10 @@
+import { type shouldPolyfill as shouldPolyfillDurationFormat } from '@formatjs/intl-durationformat/should-polyfill.js';
+import { type shouldPolyfill as shouldPolyfillListFormat } from '@formatjs/intl-listformat/should-polyfill.js';
+import { type shouldPolyfill as shouldPolyfillLocale } from '@formatjs/intl-locale/should-polyfill.js';
+import { type shouldPolyfill as shouldPolyfillNumberFormat } from '@formatjs/intl-numberformat/should-polyfill.js';
+import { type shouldPolyfill as shouldPolyfillPluralRules } from '@formatjs/intl-pluralrules/should-polyfill.js';
+import { type shouldPolyfill as shouldPolyfillRelativeTimeFormat } from '@formatjs/intl-relativetimeformat/should-polyfill.js';
+import { type shouldPolyfill as shouldPolyfillSegmenter } from '@formatjs/intl-segmenter/should-polyfill.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -10,6 +17,52 @@ import {
   relativeTimeFormat,
   segmenter,
 } from './intl-cache';
+
+const probeCounter = vi.hoisted(() => {
+  const state = { count: 0 };
+  return {
+    state,
+    wrap<Args extends unknown[], Result>(
+      actual: (...args: Args) => Result
+    ): (...args: Args) => Result {
+      return (...args) => {
+        state.count += 1;
+        return actual(...args);
+      };
+    },
+  };
+});
+
+vi.mock('@formatjs/intl-durationformat/should-polyfill.js', async importOriginal => {
+  const actual = await importOriginal<{ shouldPolyfill: typeof shouldPolyfillDurationFormat }>();
+  return { ...actual, shouldPolyfill: probeCounter.wrap(actual.shouldPolyfill) };
+});
+vi.mock('@formatjs/intl-listformat/should-polyfill.js', async importOriginal => {
+  const actual = await importOriginal<{ shouldPolyfill: typeof shouldPolyfillListFormat }>();
+  return { ...actual, shouldPolyfill: probeCounter.wrap(actual.shouldPolyfill) };
+});
+vi.mock('@formatjs/intl-locale/should-polyfill.js', async importOriginal => {
+  const actual = await importOriginal<{ shouldPolyfill: typeof shouldPolyfillLocale }>();
+  return { ...actual, shouldPolyfill: probeCounter.wrap(actual.shouldPolyfill) };
+});
+vi.mock('@formatjs/intl-numberformat/should-polyfill.js', async importOriginal => {
+  const actual = await importOriginal<{ shouldPolyfill: typeof shouldPolyfillNumberFormat }>();
+  return { ...actual, shouldPolyfill: probeCounter.wrap(actual.shouldPolyfill) };
+});
+vi.mock('@formatjs/intl-pluralrules/should-polyfill.js', async importOriginal => {
+  const actual = await importOriginal<{ shouldPolyfill: typeof shouldPolyfillPluralRules }>();
+  return { ...actual, shouldPolyfill: probeCounter.wrap(actual.shouldPolyfill) };
+});
+vi.mock('@formatjs/intl-relativetimeformat/should-polyfill.js', async importOriginal => {
+  const actual = await importOriginal<{
+    shouldPolyfill: typeof shouldPolyfillRelativeTimeFormat;
+  }>();
+  return { ...actual, shouldPolyfill: probeCounter.wrap(actual.shouldPolyfill) };
+});
+vi.mock('@formatjs/intl-segmenter/should-polyfill.js', async importOriginal => {
+  const actual = await importOriginal<{ shouldPolyfill: typeof shouldPolyfillSegmenter }>();
+  return { ...actual, shouldPolyfill: probeCounter.wrap(actual.shouldPolyfill) };
+});
 
 /** Stands in for a formatter Hermes does not provide. */
 function failingFormat(): never {
@@ -161,6 +214,33 @@ describe('intl-cache', () => {
     expect(durationFormat('en', { style: 'short' }).format({ hours: 1 })).toContain('1');
     expect([...segmenter('en', { granularity: 'grapheme' }).segment('👨‍👩‍👧‍👦X')]).toHaveLength(2);
     expect(Intl.Locale).toBeTypeOf('function');
+  });
+
+  it('skips polyfill probes on formatter cache hits', async () => {
+    // A fresh module instance gives this case its own empty caches and
+    // one-time polyfill flags, so earlier cases cannot hide a miss probe.
+    vi.resetModules();
+    const fresh = await import('./intl-cache');
+    const cases: [string, () => unknown][] = [
+      [
+        'numberFormat',
+        () => fresh.numberFormat('da', { style: 'percent', maximumFractionDigits: 1 }),
+      ],
+      ['relativeTimeFormat', () => fresh.relativeTimeFormat('fi', { numeric: 'always' })],
+      ['listFormat', () => fresh.listFormat('nb', { type: 'unit', style: 'narrow' })],
+      ['durationFormat', () => fresh.durationFormat('cs', { style: 'long' })],
+      ['segmenter', () => fresh.segmenter('hu', { granularity: 'word' })],
+    ];
+    for (const [name, format] of cases) {
+      const beforeMiss = probeCounter.state.count;
+      const first = format();
+      const afterMiss = probeCounter.state.count;
+      expect(afterMiss, `${name} should probe on a cache miss`).toBeGreaterThan(beforeMiss);
+
+      const second = format();
+      expect(probeCounter.state.count, `${name} should not probe on a cache hit`).toBe(afterMiss);
+      expect(second, `${name} should return the cached instance`).toBe(first);
+    }
   });
 
   it('prewarms the duration formatter once and swallows its failure', () => {

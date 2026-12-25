@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   getSecurityAnalysisCapacityState,
+  getSecurityFindingsPagesCapacityState,
   SECURITY_ANALYSIS_CAPACITY_POLL_MS,
 } from '@/lib/security-analysis-capacity';
 
@@ -75,5 +76,70 @@ describe('Security Agent analysis capacity state', () => {
   it('polls on a bounded interval while at the limit', () => {
     expect(SECURITY_ANALYSIS_CAPACITY_POLL_MS).toBeGreaterThan(0);
     expect(SECURITY_ANALYSIS_CAPACITY_POLL_MS).toBeLessThanOrEqual(10_000);
+  });
+});
+
+describe('getSecurityFindingsPagesCapacityState', () => {
+  const settled = { isLoading: false, isError: false, isFetchNextPageError: false };
+
+  it('derives capacity from the most recently fetched page', () => {
+    expect(
+      getSecurityFindingsPagesCapacityState({
+        ...settled,
+        pages: [
+          { runningCount: 0, concurrencyLimit: 1 },
+          { runningCount: 1, concurrencyLimit: 1 },
+        ],
+      })
+    ).toBe('full');
+    expect(
+      getSecurityFindingsPagesCapacityState({
+        ...settled,
+        pages: [
+          { runningCount: 1, concurrencyLimit: 1 },
+          { runningCount: 0, concurrencyLimit: 1 },
+        ],
+      })
+    ).toBe('available');
+  });
+
+  it('stays loading while no page has delivered counters', () => {
+    expect(getSecurityFindingsPagesCapacityState({ ...settled, pages: undefined })).toBe('loading');
+    expect(getSecurityFindingsPagesCapacityState({ ...settled, pages: [] })).toBe('loading');
+    expect(
+      getSecurityFindingsPagesCapacityState({
+        ...settled,
+        pages: [{}],
+      })
+    ).toBe('loading');
+  });
+
+  it('reports a page-one refetch failure as an error', () => {
+    expect(
+      getSecurityFindingsPagesCapacityState({
+        ...settled,
+        pages: [{ runningCount: 0, concurrencyLimit: 3 }],
+        isError: true,
+      })
+    ).toBe('error');
+  });
+
+  it('preserves delivered capacity when the next page fails', () => {
+    expect(
+      getSecurityFindingsPagesCapacityState({
+        ...settled,
+        pages: [{ runningCount: 0, concurrencyLimit: 3 }],
+        isError: true,
+        isFetchNextPageError: true,
+      })
+    ).toBe('available');
+    expect(
+      getSecurityFindingsPagesCapacityState({
+        ...settled,
+        pages: [{ runningCount: 3, concurrencyLimit: 3 }],
+        isError: true,
+        isFetchNextPageError: true,
+      })
+    ).toBe('full');
   });
 });

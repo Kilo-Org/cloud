@@ -47,3 +47,39 @@ export function getSecurityAnalysisCapacityState(
   }
   return runningCount < concurrencyLimit ? 'available' : 'full';
 }
+
+export type SecurityFindingsPagesCapacityInput = {
+  pages?:
+    | readonly {
+        runningCount?: number | undefined;
+        concurrencyLimit?: number | undefined;
+      }[]
+    | undefined;
+  isLoading: boolean;
+  isError: boolean;
+  isFetchNextPageError: boolean;
+};
+
+/**
+ * Derive capacity from the `listFindings` pages the findings list already
+ * fetched, using the most recent page's counters (pages are appended in order
+ * and trimmed from the oldest end once the retention bound is exceeded).
+ *
+ * A failed page-one refetch surfaces as `error`, while a failed next-page
+ * fetch keeps the counters from the delivered pages so pagination never turns
+ * into a false capacity-blocking notice.
+ */
+export function getSecurityFindingsPagesCapacityState({
+  pages,
+  isLoading,
+  isError,
+  isFetchNextPageError,
+}: SecurityFindingsPagesCapacityInput): SecurityAnalysisCapacityState {
+  const lastPage = pages?.at(-1);
+  return getSecurityAnalysisCapacityState({
+    runningCount: lastPage?.runningCount,
+    concurrencyLimit: lastPage?.concurrencyLimit,
+    isLoading,
+    isError: isError && !isFetchNextPageError,
+  });
+}

@@ -188,6 +188,41 @@ describe('fetchSessionSnapshot', () => {
     });
   });
 
+  it('accepts message parts whose id is omitted or malformed while preserving valid ids', async () => {
+    const snapshot = {
+      info: {},
+      messages: [
+        {
+          info: { id: 'msg_0', role: 'assistant' },
+          parts: [
+            { type: 'text', text: 'no id' },
+            { id: 'part_1', type: 'text', text: 'valid id' },
+            { id: 42, type: 'text', text: 'malformed id' },
+          ],
+        },
+      ],
+    };
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve(snapshot),
+    });
+
+    await expect(fetchSessionSnapshot('ses_abc123', 'user_123')).resolves.toEqual({
+      info: {},
+      messages: [
+        {
+          info: { id: 'msg_0', role: 'assistant' },
+          parts: [
+            { type: 'text', text: 'no id' },
+            { id: 'part_1', type: 'text', text: 'valid id' },
+            { id: undefined, type: 'text', text: 'malformed id' },
+          ],
+        },
+      ],
+    });
+  });
+
   it('returns null on 404', async () => {
     mockFetch.mockResolvedValue({ ok: false, status: 404, statusText: 'Not Found' });
 

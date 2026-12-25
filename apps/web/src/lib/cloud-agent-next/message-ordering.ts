@@ -3,7 +3,7 @@ import { orderMessageIds } from '@kilocode/cloud-agent-sdk/storage/helpers';
 
 type IdentifiedSessionMessage = {
   info: { id: string };
-  parts: Array<{ id: string }>;
+  parts: Array<{ id?: string }>;
 };
 
 /**
@@ -23,8 +23,12 @@ type IdentifiedSessionMessage = {
 export function sortSessionMessagesForDisplay<T extends IdentifiedSessionMessage>(
   messages: T[]
 ): T[] {
-  const byIdAscending = (a: { id: string }, b: { id: string }) =>
-    a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  const byIdAscending = (a: { id?: string }, b: { id?: string }) => {
+    if (a.id === b.id) return 0;
+    if (a.id === undefined) return 1;
+    if (b.id === undefined) return -1;
+    return a.id < b.id ? -1 : 1;
+  };
 
   const sorted = messages
     .map(message => ({ ...message, parts: [...message.parts].sort(byIdAscending) }))

@@ -31,7 +31,7 @@ export const SessionSnapshotSchema = z.object({
       }),
       parts: z.array(
         z.looseObject({
-          id: z.string(),
+          id: z.string().optional().catch(undefined),
           type: z.string().optional().catch(undefined),
           text: z.string().optional().catch(undefined),
         })

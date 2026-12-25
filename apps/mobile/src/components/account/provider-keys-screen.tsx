@@ -1,4 +1,11 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+/* eslint-disable max-lines -- provider key screen keeps optimistic toggle tracking, key testing, and removal flows in one component */
+import {
+  hashKey,
+  type QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { type ReactNode, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -18,6 +25,8 @@ import { KeyRound, Plus } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   providerKeyAddHref,
   providerKeyNewHref,
@@ -27,6 +36,10 @@ import {
 } from '@/lib/byok/provider-key-scope';
 import { announceTestOutcome } from '@/lib/byok/key-test-outcome';
 import { providerKeyName } from '@/lib/byok/provider-key-name';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -42,6 +55,49 @@ const SKELETON_ROWS = [0, 1];
  * never moves when the skeletons are replaced by the settled state.
  */
 const BODY_BAND_CLASS = 'min-h-64 gap-3';
+
+/**
+ * Per-row toggle state shared by overlapping setEnabled requests. Each request
+ * keeps its own generation, while the track retains the last confirmed row so
+ * two failures do not roll back to an intermediate optimistic value.
+ */
+type ToggleTrack = {
+  baseline: ProviderKey | undefined;
+  authEpoch: number;
+  pending: Set<number>;
+  confirmedGeneration: number;
+};
+
+/**
+ * Tracks live per query client so a remounted screen shares pending and
+ * confirmed generations with the screen it replaced. The key adds the scope,
+ * row id and auth epoch, keeping responses tied to the account that issued them.
+ */
+const toggleTracksByClient = new WeakMap<QueryClient, Map<string, ToggleTrack>>();
+
+function toggleTracksFor(queryClient: QueryClient): Map<string, ToggleTrack> {
+  let tracks = toggleTracksByClient.get(queryClient);
+  if (!tracks) {
+    tracks = new Map();
+    toggleTracksByClient.set(queryClient, tracks);
+  }
+  return tracks;
+}
+
+function dropPendingToggle(
+  tracks: Map<string, ToggleTrack>,
+  trackKey: string,
+  generation: number
+): void {
+  const track = tracks.get(trackKey);
+  if (!track) {
+    return;
+  }
+  track.pending.delete(generation);
+  if (track.pending.size === 0 && tracks.get(trackKey) === track) {
+    tracks.delete(trackKey);
+  }
+}
 
 /**
  * The keys of one scope: the caller's own, or an organization's.
@@ -74,27 +130,104 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
   const listKey = trpc.byok.list.queryKey(scopeInput);
 
   const keys = useQuery(trpc.byok.list.queryOptions(scopeInput));
-  const invalidate = () => {
-    void queryClient.invalidateQueries({ queryKey: listKey });
-  };
+  const listHash = hashKey(listKey);
+  const toggleTracks = toggleTracksFor(queryClient);
+  const rowMutationKey = (id: string) => `${listHash}:${id}`;
+  const toggleTrackKey = (id: string, authEpoch: number) => `${listHash}:${id}:${authEpoch}`;
 
   const setEnabled = useMutation(
     trpc.byok.setEnabled.mutationOptions({
       onMutate: async input => {
+        const authEpoch = currentAuthEpoch();
+        const signingOut = isSignOutActive();
         await queryClient.cancelQueries({ queryKey: listKey });
-        const previous = queryClient.getQueryData<ProviderKey[]>(listKey);
+        if (signingOut || !isCurrentAuthEpoch(authEpoch) || isSignOutActive()) {
+          return undefined;
+        }
+        const generation = nextMutationGeneration(rowMutationKey(input.id));
+        const trackKey = toggleTrackKey(input.id, authEpoch);
+        const currentRows = queryClient.getQueryData<ProviderKey[]>(listKey);
+        const existing = toggleTracks.get(trackKey);
+        const track: ToggleTrack = existing ?? {
+          baseline: currentRows?.find(row => row.id === input.id),
+          authEpoch,
+          pending: new Set<number>(),
+          confirmedGeneration: 0,
+        };
+        track.pending.add(generation);
+        toggleTracks.set(trackKey, track);
         queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
           rows?.map(row => (row.id === input.id ? { ...row, is_enabled: input.is_enabled } : row))
         );
-        return { previous };
+        return { previousRow: track.baseline, generation, authEpoch };
       },
-      onError: (error, _input, context) => {
-        if (context?.previous) {
-          queryClient.setQueryData(listKey, context.previous);
+      onSuccess: async (updated, input, context) => {
+        if (!context) {
+          return;
+        }
+        const trackKey = toggleTrackKey(input.id, context.authEpoch);
+        const track = toggleTracks.get(trackKey);
+        if (
+          track &&
+          track.authEpoch === context.authEpoch &&
+          isCurrentAuthEpoch(context.authEpoch) &&
+          !isSignOutActive()
+        ) {
+          if (context.generation > track.confirmedGeneration) {
+            track.baseline = updated;
+            track.confirmedGeneration = context.generation;
+          }
+          if (
+            track.confirmedGeneration === context.generation &&
+            ![...track.pending].some(pending => pending > context.generation)
+          ) {
+            await queryClient.cancelQueries({ queryKey: listKey });
+            if (
+              toggleTracks.get(trackKey) === track &&
+              track.confirmedGeneration === context.generation &&
+              ![...track.pending].some(pending => pending > context.generation) &&
+              isCurrentAuthEpoch(context.authEpoch) &&
+              !isSignOutActive()
+            ) {
+              queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+                rows?.map(row => (row.id === input.id ? updated : row))
+              );
+            }
+          }
+        }
+        dropPendingToggle(toggleTracks, trackKey, context.generation);
+      },
+      onError: async (error, input, context) => {
+        if (context) {
+          const trackKey = toggleTrackKey(input.id, context.authEpoch);
+          const generationKey = rowMutationKey(input.id);
+          const track = toggleTracks.get(trackKey);
+          if (
+            track &&
+            track.authEpoch === context.authEpoch &&
+            isCurrentAuthEpoch(context.authEpoch) &&
+            isLatestMutationGeneration(generationKey, context.generation)
+          ) {
+            await queryClient.cancelQueries({ queryKey: listKey });
+            if (
+              toggleTracks.get(trackKey) === track &&
+              track.authEpoch === context.authEpoch &&
+              isCurrentAuthEpoch(context.authEpoch) &&
+              !isSignOutActive() &&
+              isLatestMutationGeneration(generationKey, context.generation)
+            ) {
+              const baseline = track.baseline;
+              if (baseline) {
+                queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+                  rows?.map(row => (row.id === input.id ? baseline : row))
+                );
+              }
+            }
+          }
+          dropPendingToggle(toggleTracks, trackKey, context.generation);
         }
         toast.error(error.message);
       },
-      onSettled: invalidate,
     })
   );
 
@@ -110,8 +243,20 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
 
   const remove = useMutation(
     trpc.byok.delete.mutationOptions({
-      onSuccess: () => {
-        invalidate();
+      onMutate: async () => {
+        const authEpoch = currentAuthEpoch();
+        await queryClient.cancelQueries({ queryKey: listKey });
+        return { authEpoch };
+      },
+      onSuccess: async (_result, input, context) => {
+        if (isCurrentAuthEpoch(context.authEpoch) && !isSignOutActive()) {
+          await queryClient.cancelQueries({ queryKey: listKey });
+          if (isCurrentAuthEpoch(context.authEpoch) && !isSignOutActive()) {
+            queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+              rows?.filter(row => row.id !== input.id)
+            );
+          }
+        }
         announcingToast.success(t('profile.providerKeys.removed'));
       },
       onError: error => toast.error(error.message),

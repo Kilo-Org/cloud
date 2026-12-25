@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one suite covers both hidden lists, reveal actions, stale notices, and local cache reconciliation against one mocked data layer. */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
@@ -5,10 +6,13 @@ import {
   BUTTON,
   mount,
   resetState,
+  startDelayedRead,
   screenState as state,
   texts,
   unmountBlockedPeople,
 } from './blocked-people-screen.test-helpers';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { act } from '@/test/renderer';
 
 beforeEach(() => {
@@ -82,11 +86,12 @@ describe('BlockedPeopleScreen', () => {
     await mount();
 
     act(() => {
-      state.mutations.unblock?.onSettled?.();
       state.mutations.unblock?.onError?.(new Error('That account is no longer hidden'));
+      state.mutations.unblock?.onSettled?.();
     });
 
     expect(state.toastError).toHaveBeenCalledWith('That account is no longer hidden');
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
   });
 
   it('has one empty state when nobody is hidden', async () => {
@@ -187,9 +192,200 @@ describe('BlockedPeopleScreen', () => {
     }
     expect(control.props.refreshing).toBe(false);
     expect(control.props.onRefresh).toBeTypeOf('function');
+    (control.props.onRefresh as () => void)();
+    expect(state.refetch).toHaveBeenCalledTimes(1);
     state.isRefetching = true;
     const refreshing = await mount();
     expect(state.lastRefreshControl?.props.refreshing).toBe(true);
     expect(refreshing.findAll(node => Object.is(node.type, 'QueryError'))).toHaveLength(0);
+  });
+
+  it('retries a failed read through hidden.refetch', async () => {
+    state.error = true;
+    const root = await mount();
+
+    const notice = root.find(node => Object.is(node.type, 'QueryError'));
+    act(() => {
+      (notice.props.onRetry as () => void)();
+    });
+    expect(state.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('filters an unblocked login out of only the cached blocked list', async () => {
+    state.queryData = {
+      blockedLogins: ['Spammer', 'other'],
+      mutedLogins: ['spammer', 'loudmouth'],
+    };
+    await mount();
+    const unblock = state.mutations.unblock;
+    if (!unblock) {
+      throw new Error('the unblock mutation was never created');
+    }
+
+    const context = await unblock.onMutate?.();
+    expect(state.client.cancelQueries).toHaveBeenCalledWith({ queryKey: [] });
+    await act(async () => {
+      await unblock.onSuccess?.({ ok: true }, { githubLogin: 'SPAMMER' }, context);
+      unblock.onSettled?.();
+    });
+
+    expect(state.queryData).toEqual({
+      blockedLogins: ['other'],
+      mutedLogins: ['spammer', 'loudmouth'],
+    });
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('filters an unmuted login out of only the cached muted list', async () => {
+    state.queryData = {
+      blockedLogins: ['loudmouth', 'spammer'],
+      mutedLogins: ['LoudMouth', 'other'],
+    };
+    await mount();
+    const unmute = state.mutations.unmute;
+    if (!unmute) {
+      throw new Error('the unmute mutation was never created');
+    }
+
+    const context = await unmute.onMutate?.();
+    expect(state.client.cancelQueries).toHaveBeenCalledWith({ queryKey: [] });
+    await act(async () => {
+      await unmute.onSuccess?.({ ok: true }, { githubLogin: 'loudmouth' }, context);
+      unmute.onSettled?.();
+    });
+
+    expect(state.queryData).toEqual({
+      blockedLogins: ['loudmouth', 'spammer'],
+      mutedLogins: ['other'],
+    });
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('leaves an unpopulated cache undefined and an error untouched', async () => {
+    await mount();
+    const unblock = state.mutations.unblock;
+    const unmute = state.mutations.unmute;
+    if (!unblock || !unmute) {
+      throw new Error('the reveal mutations were never created');
+    }
+
+    const context = await unblock.onMutate?.();
+    await act(async () => {
+      await unblock.onSuccess?.({ ok: true }, { githubLogin: 'ghost' }, context);
+      unblock.onSettled?.();
+    });
+    expect(state.queryData).toBeUndefined();
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+
+    state.queryData = { blockedLogins: ['spammer'], mutedLogins: ['loudmouth'] };
+    act(() => {
+      unmute.onError?.(new Error('That account is no longer muted'));
+      unmute.onSettled?.();
+    });
+    expect(state.queryData).toEqual({ blockedLogins: ['spammer'], mutedLogins: ['loudmouth'] });
+    expect(state.toastError).toHaveBeenCalledWith('That account is no longer muted');
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('does not update the hidden cache when the account changes', async () => {
+    state.queryData = {
+      blockedLogins: ['spammer', 'other'],
+      mutedLogins: ['loudmouth'],
+    };
+    await mount();
+    const unblock = state.mutations.unblock;
+    const unmute = state.mutations.unmute;
+    if (!unblock || !unmute) {
+      throw new Error('the reveal mutations were never created');
+    }
+
+    const unblockContext = await unblock.onMutate?.();
+    bumpAuthEpoch();
+    await act(async () => {
+      await unblock.onSuccess?.({ ok: true }, { githubLogin: 'spammer' }, unblockContext);
+      unblock.onSettled?.();
+    });
+    expect(state.queryData).toEqual({
+      blockedLogins: ['spammer', 'other'],
+      mutedLogins: ['loudmouth'],
+    });
+
+    state.queryData = {
+      blockedLogins: ['spammer'],
+      mutedLogins: ['LoudMouth', 'other'],
+    };
+    const unmuteContext = await unmute.onMutate?.();
+    setSignOutActive(true);
+    try {
+      await act(async () => {
+        await unmute.onSuccess?.({ ok: true }, { githubLogin: 'loudmouth' }, unmuteContext);
+        unmute.onSettled?.();
+      });
+      expect(state.queryData).toEqual({
+        blockedLogins: ['spammer'],
+        mutedLogins: ['LoudMouth', 'other'],
+      });
+    } finally {
+      setSignOutActive(false);
+    }
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('cancels a refresh started while unblock is pending before filtering the cache', async () => {
+    state.queryData = {
+      blockedLogins: ['spammer', 'other'],
+      mutedLogins: ['loudmouth'],
+    };
+    await mount();
+    const unblock = state.mutations.unblock;
+    if (!unblock) {
+      throw new Error('the unblock mutation was never created');
+    }
+
+    const context = await unblock.onMutate?.();
+    const deliverStaleRead = startDelayedRead({
+      blockedLogins: ['spammer', 'other'],
+      mutedLogins: ['loudmouth'],
+    });
+    await act(async () => {
+      await unblock.onSuccess?.({ ok: true }, { githubLogin: 'spammer' }, context);
+      unblock.onSettled?.();
+    });
+    deliverStaleRead();
+
+    expect(state.queryData).toEqual({
+      blockedLogins: ['other'],
+      mutedLogins: ['loudmouth'],
+    });
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('cancels a refresh started while unmute is pending before filtering the cache', async () => {
+    state.queryData = {
+      blockedLogins: ['spammer'],
+      mutedLogins: ['loudmouth', 'other'],
+    };
+    await mount();
+    const unmute = state.mutations.unmute;
+    if (!unmute) {
+      throw new Error('the unmute mutation was never created');
+    }
+
+    const context = await unmute.onMutate?.();
+    const deliverStaleRead = startDelayedRead({
+      blockedLogins: ['spammer'],
+      mutedLogins: ['loudmouth', 'other'],
+    });
+    await act(async () => {
+      await unmute.onSuccess?.({ ok: true }, { githubLogin: 'loudmouth' }, context);
+      unmute.onSettled?.();
+    });
+    deliverStaleRead();
+
+    expect(state.queryData).toEqual({
+      blockedLogins: ['spammer'],
+      mutedLogins: ['other'],
+    });
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
   });
 });

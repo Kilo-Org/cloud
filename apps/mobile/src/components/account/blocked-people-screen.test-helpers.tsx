@@ -14,8 +14,15 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import { BlockedPeopleScreen } from './blocked-people-screen';
 import type * as ReactQuery from '@tanstack/react-query';
 
+export type HiddenUsers = { blockedLogins: string[]; mutedLogins: string[] };
+type DelayedRead = { snapshot: HiddenUsers; canceled: boolean };
 type MutationOptions = {
-  onSuccess?: (result: unknown, input: { githubLogin: string }) => void;
+  onMutate?: () => Promise<{ authEpoch: number }> | { authEpoch: number };
+  onSuccess?: (
+    result: unknown,
+    input: { githubLogin: string },
+    context?: { authEpoch: number }
+  ) => Promise<void> | void;
   onError?: (error: Error) => void;
   onSettled?: () => void;
 };
@@ -23,6 +30,8 @@ type MutationOptions = {
 type ScreenState = {
   blockedLogins: string[];
   mutedLogins: string[];
+  queryData: HiddenUsers | undefined;
+  pendingReads: DelayedRead[];
   error: boolean;
   hasData: boolean;
   fetchStatus: 'fetching' | 'paused' | 'idle';
@@ -35,12 +44,21 @@ type ScreenState = {
   pendingVariables: { githubLogin: string } | null;
   calls: { name: string; input: unknown }[];
   toastError: Mock;
+  refetch: Mock;
+  client: {
+    invalidateQueries: Mock;
+    cancelQueries: Mock;
+    setQueryData: Mock;
+    getQueryData: Mock;
+  };
   lastRefreshControl: { props: { refreshing: boolean; onRefresh: unknown } } | null;
 };
 
 const state = vi.hoisted((): ScreenState => ({
   blockedLogins: [],
   mutedLogins: [],
+  queryData: undefined,
+  pendingReads: [],
   error: false,
   hasData: true,
   fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
@@ -53,6 +71,13 @@ const state = vi.hoisted((): ScreenState => ({
   pendingVariables: null,
   calls: [],
   toastError: vi.fn(),
+  refetch: vi.fn(),
+  client: {
+    invalidateQueries: vi.fn(),
+    cancelQueries: vi.fn(),
+    setQueryData: vi.fn(),
+    getQueryData: vi.fn(),
+  },
   lastRefreshControl: null as { props: { refreshing: boolean; onRefresh: unknown } } | null,
 }));
 
@@ -82,7 +107,7 @@ vi.mock('@tanstack/react-query', async importOriginal => {
       error: state.error
         ? Object.assign(new Error('refetch failed'), { data: { code: state.errorCode } })
         : null,
-      refetch: vi.fn(),
+      refetch: state.refetch,
     }),
     useMutation: (options: { kind: string } & MutationOptions) => {
       state.mutations[options.kind] = options;
@@ -95,7 +120,7 @@ vi.mock('@tanstack/react-query', async importOriginal => {
         variables: pending ? state.pendingVariables : undefined,
       };
     },
-    useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+    useQueryClient: () => state.client,
   };
 });
 vi.mock('sonner-native', () => ({
@@ -179,6 +204,8 @@ export function resetState() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   state.blockedLogins = ['spammer'];
   state.mutedLogins = ['loudmouth'];
+  state.queryData = undefined;
+  state.pendingReads = [];
   state.error = false;
   state.hasData = true;
   state.fetchStatus = 'idle';
@@ -191,7 +218,44 @@ export function resetState() {
   state.pending = null;
   state.pendingVariables = null;
   state.toastError.mockClear();
+  state.refetch.mockReset();
+  state.client.invalidateQueries.mockReset();
+  state.client.invalidateQueries.mockResolvedValue(undefined);
+  state.client.cancelQueries.mockReset();
+  state.client.cancelQueries.mockImplementation(() => {
+    for (const read of state.pendingReads) {
+      read.canceled = true;
+    }
+    state.pendingReads = [];
+    return Promise.resolve();
+  });
+  state.client.setQueryData.mockReset();
+  state.client.setQueryData.mockImplementation((_key: unknown, updater: unknown) => {
+    state.queryData =
+      typeof updater === 'function'
+        ? (updater as (data: HiddenUsers | undefined) => HiddenUsers | undefined)(state.queryData)
+        : (updater as HiddenUsers | undefined);
+    return state.queryData;
+  });
+  state.client.getQueryData.mockReset();
+  state.client.getQueryData.mockImplementation(() => state.queryData);
   state.lastRefreshControl = null;
+}
+
+/**
+ * Simulates a list read that started while a mutation was in flight. The
+ * returned delivery applies its old snapshot only if no cancellation reached
+ * the query client first, matching an uncancelled refetch overwriting the
+ * cache after the mutation's local update.
+ */
+export function startDelayedRead(snapshot: HiddenUsers) {
+  const read: DelayedRead = { snapshot, canceled: false };
+  state.pendingReads.push(read);
+  return () => {
+    if (!read.canceled) {
+      state.queryData = read.snapshot;
+    }
+  };
 }
 
 export function unmountBlockedPeople() {

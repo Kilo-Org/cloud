@@ -1,3 +1,4 @@
+import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -18,6 +19,8 @@ import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
@@ -25,6 +28,8 @@ import { isRetryableTrpcError, trpcErrorVariant, type TrpcErrorVariant } from '@
 import { useTRPC } from '@/lib/trpc';
 
 const SKELETON_ROWS = [0, 1];
+
+type HiddenUsers = inferRouterOutputs<MobileRouter>['moderation']['listHiddenUsers'];
 
 /** One GitHub login the reader has hidden, with the action that reveals it again. */
 function HiddenLoginRow({
@@ -129,12 +134,30 @@ export function BlockedPeopleScreen() {
   // Reactive: a connectivity commit re-picks the failure notice's variant.
   const committedConnectivity = useCommittedConnectivityStatus();
 
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: listKey });
-
   const unblock = useMutation(
     trpc.moderation.unblockUser.mutationOptions({
-      onSuccess: (_result, input) => {
-        refresh();
+      onMutate: async () => {
+        const authEpoch = currentAuthEpoch();
+        await queryClient.cancelQueries({ queryKey: listKey });
+        return { authEpoch };
+      },
+      onSuccess: async (_result, input, context) => {
+        if (isCurrentAuthEpoch(context.authEpoch) && !isSignOutActive()) {
+          await queryClient.cancelQueries({ queryKey: listKey });
+          if (isCurrentAuthEpoch(context.authEpoch) && !isSignOutActive()) {
+            const login = input.githubLogin.toLowerCase();
+            queryClient.setQueryData<HiddenUsers>(listKey, data =>
+              data
+                ? {
+                    ...data,
+                    blockedLogins: data.blockedLogins.filter(
+                      blocked => blocked.toLowerCase() !== login
+                    ),
+                  }
+                : data
+            );
+          }
+        }
         announcingToast.success(t('profile.blockedPeople.unblocked', { login: input.githubLogin }));
       },
       onError: error => toast.error(error.message),
@@ -143,8 +166,26 @@ export function BlockedPeopleScreen() {
 
   const unmute = useMutation(
     trpc.moderation.unmuteUser.mutationOptions({
-      onSuccess: (_result, input) => {
-        refresh();
+      onMutate: async () => {
+        const authEpoch = currentAuthEpoch();
+        await queryClient.cancelQueries({ queryKey: listKey });
+        return { authEpoch };
+      },
+      onSuccess: async (_result, input, context) => {
+        if (isCurrentAuthEpoch(context.authEpoch) && !isSignOutActive()) {
+          await queryClient.cancelQueries({ queryKey: listKey });
+          if (isCurrentAuthEpoch(context.authEpoch) && !isSignOutActive()) {
+            const login = input.githubLogin.toLowerCase();
+            queryClient.setQueryData<HiddenUsers>(listKey, data =>
+              data
+                ? {
+                    ...data,
+                    mutedLogins: data.mutedLogins.filter(muted => muted.toLowerCase() !== login),
+                  }
+                : data
+            );
+          }
+        }
         announcingToast.success(t('profile.blockedPeople.unmuted', { login: input.githubLogin }));
       },
       onError: error => toast.error(error.message),

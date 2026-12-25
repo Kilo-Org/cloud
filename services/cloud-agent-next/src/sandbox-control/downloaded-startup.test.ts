@@ -1,6 +1,11 @@
 import { Hono } from 'hono';
 import jwt from 'jsonwebtoken';
 import { describe, expect, it, vi } from 'vitest';
+import {
+  ISOLATED_REPOSITORY_INFERENCE_VERSION,
+  IsolatedRepositoryInferenceReadySchema,
+  isIsolatedRepositoryInferenceReady,
+} from '@kilocode/uts-contracts';
 import type { Env } from '../types.js';
 import type { HonoContext } from '../hono-context.js';
 import { RUNTIME_BUN_PATH, selectedRuntimeCli } from '../shared/runtime-distribution.js';
@@ -528,12 +533,36 @@ describe('runtime harness selection', () => {
     );
     vi.stubGlobal('fetch', gateway);
     await expect(supportsIsolatedReadOnlyRepository(env, isolatedSandboxId)).resolves.toBe(true);
+    gateway.mockImplementationOnce(() =>
+      Promise.resolve(
+        new Response('{ "isolatedRepositoryInferenceVersion" : 1 }', {
+          headers: { 'content-type': 'application/json' },
+        })
+      )
+    );
+    await expect(supportsIsolatedReadOnlyRepository(env, isolatedSandboxId)).resolves.toBe(true);
+    gateway.mockImplementationOnce(() =>
+      Promise.resolve(Response.json({ isolatedRepositoryInferenceVersion: '1' }))
+    );
+    await expect(supportsIsolatedReadOnlyRepository(env, isolatedSandboxId)).resolves.toBe(false);
     expect(gateway).toHaveBeenCalledWith(
       expect.objectContaining({ pathname: '/api/v1/isolated/ready' }),
       expect.objectContaining({ redirect: 'manual' })
     );
     gateway.mockImplementationOnce(() =>
       Promise.resolve(Response.json({ isolatedRepositoryInferenceVersion: 0 }))
+    );
+    await expect(supportsIsolatedReadOnlyRepository(env, isolatedSandboxId)).resolves.toBe(false);
+    gateway.mockImplementationOnce(() =>
+      Promise.resolve(Response.json({ isolatedRepositoryInferenceVersion: 1, unexpected: true }))
+    );
+    await expect(supportsIsolatedReadOnlyRepository(env, isolatedSandboxId)).resolves.toBe(false);
+    gateway.mockImplementationOnce(() =>
+      Promise.resolve(
+        new Response('{"isolatedRepositoryInferenceVersion":1', {
+          headers: { 'content-type': 'application/json' },
+        })
+      )
     );
     await expect(supportsIsolatedReadOnlyRepository(env, isolatedSandboxId)).resolves.toBe(false);
     await expect(
@@ -543,6 +572,28 @@ describe('runtime harness selection', () => {
       )
     ).resolves.toBe(false);
     vi.unstubAllGlobals();
+  });
+  it('validates the shared isolated repository inference readiness contract', () => {
+    const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+    expect(ISOLATED_REPOSITORY_INFERENCE_VERSION).toBe(1);
+    expect(
+      IsolatedRepositoryInferenceReadySchema.safeParse({
+        isolatedRepositoryInferenceVersion: ISOLATED_REPOSITORY_INFERENCE_VERSION,
+      }).success
+    ).toBe(true);
+    for (const payload of [
+      {},
+      { isolatedRepositoryInferenceVersion: 0 },
+      { isolatedRepositoryInferenceVersion: '1' },
+      { isolatedRepositoryInferenceVersion: 1, unexpected: true },
+    ]) {
+      expect(IsolatedRepositoryInferenceReadySchema.safeParse(payload).success).toBe(false);
+      expect(isIsolatedRepositoryInferenceReady(encode(payload))).toBe(false);
+    }
+    expect(
+      isIsolatedRepositoryInferenceReady(encode({ isolatedRepositoryInferenceVersion: 1 }))
+    ).toBe(true);
+    expect(isIsolatedRepositoryInferenceReady(new TextEncoder().encode('{'))).toBe(false);
   });
   it('selects v2 only for web routes that all belong to one listed organization', () => {
     expect(newSandboxHarness(kilo2Env, 'cloudflare-containers', webCohort)).toBe('kilo2');

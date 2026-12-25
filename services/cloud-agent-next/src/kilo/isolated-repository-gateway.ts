@@ -1,4 +1,8 @@
-import { resourceOriginOf, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
+import {
+  isIsolatedRepositoryInferenceReady,
+  resourceOriginOf,
+  UtsEnvironmentSchema,
+} from '@kilocode/uts-contracts';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 
 export const ISOLATED_REPOSITORY_INFERENCE_PREFIX = '/api/isolated-repository-inference';
@@ -25,16 +29,11 @@ export async function supportsIsolatedRepositoryInference(environment: unknown):
     signal: AbortSignal.timeout(2_000),
     cache: 'no-store',
   });
-  if (
-    !response.ok ||
-    response.headers.get('content-type')?.split(';', 1)[0] !== 'application/json'
-  ) {
+  const contentType = response.headers.get('content-type');
+  if (!response.ok || contentType?.split(';', 1)[0] !== 'application/json') {
     void response.body?.cancel().catch(() => {});
     return false;
   }
   const body = response.body && (await readBoundedBody(response.body, 100, { deadlineMs: 2_000 }));
-  return (
-    body?.ok === true &&
-    new TextDecoder().decode(body.bytes) === '{"isolatedRepositoryInferenceVersion":1}'
-  );
+  return body?.ok === true && isIsolatedRepositoryInferenceReady(body.bytes);
 }

@@ -260,6 +260,64 @@ describe('scoped interrupt dispatch', () => {
   });
 });
 
+describe('scoped interrupt failure logging', () => {
+  it('logs redacted structured attribution for a ticket-mint database failure', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failure = Object.assign(
+      new Error(`select failed for ${USER} ${SID} in ${ORGANIZATION}`),
+      { code: '40001' }
+    );
+    readInterruptFence.mockRejectedValue(failure);
+
+    const response = await mintTicket();
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith({
+      event: 'session_ingest_tenant_interrupt_failed',
+      operation: 'interrupt_ticket',
+      errorClass: 'Error',
+      sqlState: '40001',
+      reason: 'serialization',
+    });
+    const captured = JSON.stringify(log.mock.calls);
+    expect(captured).not.toContain(USER);
+    expect(captured).not.toContain(SID);
+    expect(captured).not.toContain(ORGANIZATION);
+    expect(captured).not.toContain('select failed');
+    log.mockRestore();
+  });
+
+  it('logs redacted structured attribution for a dispatch Durable Object failure', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failure = Object.assign(
+      new Error(`durable object failed for ${USER} ${SID} ticket ${OBJECT_ID}`),
+      { code: 'ECONNRESET' }
+    );
+    dispatchInterrupt.mockRejectedValue(failure);
+
+    const response = await interrupt();
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith({
+      event: 'session_ingest_tenant_interrupt_failed',
+      operation: 'interrupt_dispatch',
+      errorClass: 'Error',
+      sqlState: null,
+      reason: 'connection_lost',
+    });
+    const captured = JSON.stringify(log.mock.calls);
+    expect(captured).not.toContain(USER);
+    expect(captured).not.toContain(SID);
+    expect(captured).not.toContain(OBJECT_ID);
+    expect(captured).not.toContain('durable object failed');
+    log.mockRestore();
+  });
+});
+
 describe('scoped interrupt ticket signing secret availability', () => {
   it('answers retryable without allocating or consuming when the signing secret is unavailable', async () => {
     const idFromName = vi.fn(() => ({ toString: () => OBJECT_ID }));

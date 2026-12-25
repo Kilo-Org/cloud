@@ -15,6 +15,7 @@ import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
 import { requestContext } from '../request-context';
 import { readSessionIngestSecret } from '../secrets';
 import { readInterruptFence } from '../services/live-roster';
+import { describeDbFailure } from '../util/db-failure';
 
 const ticketPath = '/sessions/active/scoped/interrupt-ticket';
 const dispatchPath = '/sessions/active/scoped/interrupt';
@@ -33,6 +34,21 @@ const interruptSelectionSchema = interruptTicketRequestSchema;
 const interruptRequestSchema = z.strictObject({
   ticket: z.string().refine(isConnectionTicketFormat, { message: 'Invalid connection ticket' }),
 });
+const interruptFailureOperation = {
+  ticket: 'interrupt_ticket',
+  dispatch: 'interrupt_dispatch',
+} as const;
+
+function logInterruptFailure(
+  operation: (typeof interruptFailureOperation)[keyof typeof interruptFailureOperation],
+  error: unknown
+) {
+  console.error({
+    event: 'session_ingest_tenant_interrupt_failed',
+    operation,
+    ...describeDbFailure(error),
+  });
+}
 
 type InterruptContext = Context<{ Bindings: Env; Variables: KiloJwtAuthVariables }>;
 
@@ -103,7 +119,8 @@ tenantInterruptApi.post(ticketPath, interruptBodyLimit, async c => {
       target: { ...selection, instanceId: resolved.instanceId },
     });
     return c.json({ ticket }, 201);
-  } catch {
+  } catch (error) {
+    logInterruptFailure(interruptFailureOperation.ticket, error);
     return c.json({ error: 'Roster unavailable' }, 503);
   }
 });
@@ -169,7 +186,8 @@ tenantInterruptApi.post(dispatchPath, interruptBodyLimit, async c => {
       ticket.target.organizationId
     ).dispatchInterrupt(ticket);
     return respondToDispatch(c, result);
-  } catch {
+  } catch (error) {
+    logInterruptFailure(interruptFailureOperation.dispatch, error);
     return c.json({ error: 'Roster unavailable' }, 503);
   }
 });

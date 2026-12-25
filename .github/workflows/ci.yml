@@ -418,6 +418,12 @@ jobs:
                 (. + {suite:"rest-4", runner:$med}),
                 (. + {suite:"rest-5", runner:$med}),
                 (. + {suite:"rest-6", runner:$med}),
+                (. + {suite:"rest-7", runner:$med}),
+                (. + {suite:"rest-8", runner:$med}),
+                (. + {suite:"rest-9", runner:$med}),
+                (. + {suite:"rest-10", runner:$med}),
+                (. + {suite:"rest-11", runner:$med}),
+                (. + {suite:"rest-12", runner:$med}),
                 (. + {suite:"node-1", runner:$med}),
                 (. + {suite:"node-2", runner:$med})
               elif $n == "cloudflare-uts" then
@@ -3433,7 +3439,7 @@ jobs:
   sts-db-lease-postgres:
     needs: changes
     if: needs.changes.outputs.sts_db_lease == 'true'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
 
     services:
@@ -3921,7 +3927,7 @@ jobs:
           SUITE: ${{ matrix.workspace.suite }}
         run: |
           SHARD="${SUITE#rest-}"
-          pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/6"
+          pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/12"
 
       - name: Run STS repo and runtime tests
         if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'

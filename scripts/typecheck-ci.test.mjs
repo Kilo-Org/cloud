@@ -2824,7 +2824,7 @@ test('the typecheck script caps the native compiler threads per workspace', () =
 test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   // The four mint files run in one row, the rest of the Workers suite runs in
-  // six shards and the node suite in two shards.
+  // twelve shards and the node suite in two shards.
   const suites = [
     'mint',
     'rest-1',
@@ -2833,6 +2833,12 @@ test('the STS suite partitions are in the required test fan-in', () => {
     'rest-4',
     'rest-5',
     'rest-6',
+    'rest-7',
+    'rest-8',
+    'rest-9',
+    'rest-10',
+    'rest-11',
+    'rest-12',
     'node-1',
     'node-2',
   ];
@@ -2870,7 +2876,7 @@ test('the STS suite partitions are in the required test fan-in', () => {
   assert.equal(rest?.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     rest?.run,
-    /SHARD="\$\{SUITE#rest-\}"\s+pnpm --filter cloudflare-sts run test:workers --exclude 'test\/worker\/mint-\*\.test\.ts' --shard="\$SHARD\/6"/
+    /SHARD="\$\{SUITE#rest-\}"\s+pnpm --filter cloudflare-sts run test:workers --exclude 'test\/worker\/mint-\*\.test\.ts' --shard="\$SHARD\/12"/
   );
 
   const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');

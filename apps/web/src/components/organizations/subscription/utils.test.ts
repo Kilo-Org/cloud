@@ -95,7 +95,7 @@ describe('deriveSubscriptionBillingState', () => {
     expect(withoutItemPeriod.effectiveDateLabel).toBe(formatDate(SUBSCRIPTION_PERIOD_END));
   });
 
-  it('prefers the paid seat item for interval and sums paid seat quantities', () => {
+  it('prefers the paid seat item for interval and ignores paid add-ons in the seat count', () => {
     const state = deriveSubscriptionBillingState(
       makeSubscription({
         items: {
@@ -120,7 +120,78 @@ describe('deriveSubscriptionBillingState', () => {
 
     expect(state.currentBillingInterval).toBe('year');
     expect(state.isMonthly).toBe(false);
-    expect(state.subscriptionQuantity).toBe(7);
+    expect(state.subscriptionQuantity).toBe(3);
+  });
+
+  it('counts only the seat line item when a paid Kilo Pass item shares the seat quantity', () => {
+    const state = deriveSubscriptionBillingState(
+      makeSubscription({
+        items: {
+          data: [
+            makeItem({
+              id: 'si_seat',
+              price: {
+                id: 'price_year',
+                product: 'prod_seat',
+                unit_amount: 10000,
+                recurring: { interval: 'year' },
+              },
+              quantity: 5,
+            }),
+            makeItem({
+              id: 'si_pass',
+              price: {
+                id: 'price_pass',
+                product: 'prod_pass',
+                unit_amount: 20000,
+                recurring: { interval: 'year' },
+              },
+              quantity: 5,
+            }),
+          ],
+        } as never,
+      }),
+      'owner',
+      'si_seat'
+    );
+
+    expect(state.subscriptionQuantity).toBe(5);
+  });
+
+  it('uses the paid seat item id when a paid add-on precedes the seat line item', () => {
+    const state = deriveSubscriptionBillingState(
+      makeSubscription({
+        items: {
+          data: [
+            makeItem({
+              id: 'si_pass',
+              price: {
+                id: 'price_pass',
+                product: 'prod_pass',
+                unit_amount: 20000,
+                recurring: { interval: 'year' },
+              },
+              quantity: 5,
+            }),
+            makeItem({
+              id: 'si_seat',
+              price: {
+                id: 'price_year',
+                product: 'prod_seat',
+                unit_amount: 10000,
+                recurring: { interval: 'year' },
+              },
+              quantity: 5,
+            }),
+          ],
+        } as never,
+      }),
+      'owner',
+      'si_seat'
+    );
+
+    expect(state.subscriptionQuantity).toBe(5);
+    expect(state.currentBillingInterval).toBe('year');
   });
 
   it('falls back to items[0] for interval when no paid seat item exists', () => {

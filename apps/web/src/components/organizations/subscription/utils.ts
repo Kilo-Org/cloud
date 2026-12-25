@@ -24,15 +24,34 @@ export const canManageBilling = canManageOrganizationBilling;
 
 /** Find the paid seat item in a subscription (unit_amount > 0). */
 export function findPaidSeatItem(
-  items: Stripe.SubscriptionItem[]
+  items: Stripe.SubscriptionItem[],
+  paidSeatItemId?: string | null
 ): Stripe.SubscriptionItem | undefined {
+  if (paidSeatItemId) {
+    const bound = items.find(
+      item => item.id === paidSeatItemId && (item.price?.unit_amount ?? 0) > 0
+    );
+    if (bound) return bound;
+  }
   return items.find(item => (item.price?.unit_amount ?? 0) > 0);
 }
 
-/** Sum paid seat quantities across subscription items (unit_amount > 0). */
-export function paidSeatQuantity(items: Stripe.SubscriptionItem[]): number {
+/**
+ * Paid seat quantity derived from the paid seat item. Other paid items (such
+ * as a Kilo Pass add-on) must not inflate the seat count.
+ */
+export function paidSeatQuantity(
+  items: Stripe.SubscriptionItem[],
+  paidSeatItemId?: string | null
+): number {
+  const paidSeatItem = findPaidSeatItem(items, paidSeatItemId);
+  if (!paidSeatItem) return 0;
+  const seatProductId = paidSeatItem.price?.product;
+  if (typeof seatProductId !== 'string' || seatProductId.trim() === '') {
+    return paidSeatItem.quantity ?? 0;
+  }
   return items
-    .filter(item => (item.price?.unit_amount ?? 0) > 0)
+    .filter(item => (item.price?.unit_amount ?? 0) > 0 && item.price?.product === seatProductId)
     .reduce((total, item) => total + (item.quantity ?? 0), 0);
 }
 
@@ -107,7 +126,8 @@ export type SubscriptionBillingState = {
  */
 export function deriveSubscriptionBillingState(
   subscription: SubscriptionWithPeriod,
-  userRole: OrganizationRole
+  userRole: OrganizationRole,
+  paidSeatItemId?: string | null
 ): SubscriptionBillingState {
   const items = subscription.items?.data ?? [];
   const firstItem = items[0] as SubscriptionItemWithPeriod | undefined;
@@ -116,7 +136,8 @@ export function deriveSubscriptionBillingState(
 
   // Prefer the paid seat item so free promotional items with a different
   // cadence do not drive billing interval display.
-  const currentBillingInterval = (findPaidSeatItem(items) ?? items[0])?.price?.recurring?.interval;
+  const currentBillingInterval = (findPaidSeatItem(items, paidSeatItemId) ?? items[0])?.price
+    ?.recurring?.interval;
 
   const willCancelAtPeriodEnd = Boolean(
     subscription.cancel_at || subscription.cancel_at_period_end
@@ -134,7 +155,7 @@ export function deriveSubscriptionBillingState(
     currentPeriodEnd,
     currentBillingInterval,
     isMonthly: currentBillingInterval === 'month',
-    subscriptionQuantity: paidSeatQuantity(items),
+    subscriptionQuantity: paidSeatQuantity(items, paidSeatItemId),
     billingAccess,
     canCancelSubscription,
     canStopCancellation,

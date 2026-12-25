@@ -23,10 +23,12 @@ export function SubscriptionQuickActions({
   subscription,
   organizationId,
   userRole,
+  paidSeatItemId,
 }: {
   subscription: SubscriptionWithPeriod;
   organizationId: string;
   userRole: OrganizationRole;
+  paidSeatItemId?: string | null;
 }) {
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [showSeatChangeModal, setShowSeatChangeModal] = useState(false);
@@ -83,7 +85,7 @@ export function SubscriptionQuickActions({
     canChangeSeatCount,
     canChangeBillingCycle,
     effectiveDateLabel,
-  } = deriveSubscriptionBillingState(subscription, userRole);
+  } = deriveSubscriptionBillingState(subscription, userRole, paidSeatItemId);
 
   return (
     <>

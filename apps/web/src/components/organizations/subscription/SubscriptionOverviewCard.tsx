@@ -59,12 +59,14 @@ export function SubscriptionOverviewCard({
   userRole,
   seatsUsed,
   totalSeats,
+  paidSeatItemId,
 }: {
   subscription: SubscriptionWithPeriod;
   organizationId: string;
   userRole: OrganizationRole;
   seatsUsed: number;
   totalSeats: number;
+  paidSeatItemId?: string | null;
 }) {
   const {
     willCancelAtPeriodEnd,
@@ -75,7 +77,7 @@ export function SubscriptionOverviewCard({
     billingAccess,
     canStopCancellation,
     pendingCycleChange,
-  } = deriveSubscriptionBillingState(subscription, userRole);
+  } = deriveSubscriptionBillingState(subscription, userRole, paidSeatItemId);
 
   const stopCancellation = useStopOrganizationSubscriptionCancellation();
   const subscriptionLink = useOrganizationSubscriptionLink();

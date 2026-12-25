@@ -7,8 +7,11 @@ describe('truncateDismissComment', () => {
     expect(MAX_DISMISS_COMMENT_LENGTH).toBe(280);
   });
 
-  it('returns undefined unchanged', () => {
+  it('returns undefined and null unchanged', () => {
     expect(truncateDismissComment(undefined)).toBeUndefined();
+    expect(truncateDismissComment(null)).toBeNull();
+    const absent: string | null = null;
+    expect(truncateDismissComment(absent)).toBeNull();
   });
 
   it('returns empty and under-limit comments unchanged', () => {

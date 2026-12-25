@@ -621,6 +621,23 @@ describe('dependabot-api', () => {
       );
     });
 
+    it('passes a null dismissal comment through for legacy callers', async () => {
+      const { dismissDependabotAlert } = await import('./dependabot-api');
+
+      await dismissDependabotAlert(
+        'null-comment-installation',
+        'acme',
+        'widgets',
+        1,
+        'not_used',
+        null as unknown as string
+      );
+
+      expect(mockUpdateAlert).toHaveBeenCalledWith(
+        expect.objectContaining({ dismissed_comment: null })
+      );
+    });
+
     it('preserves comments at the 280-character boundary for both dismissal paths', async () => {
       const { dismissDependabotAlert, dismissDependabotAlertByRepositoryId } =
         await import('./dependabot-api');

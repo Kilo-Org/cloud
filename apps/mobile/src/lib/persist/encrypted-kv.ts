@@ -1089,6 +1089,21 @@ export async function listEntries(scope: string): Promise<KVPair[]> {
 }
 
 /**
+ * Lists one scope's entries with their values oldest-first (by `updated_at`),
+ * for callers that hydrate a whole scope in one read.
+ */
+export async function listEntryValues(scope: string): Promise<KVValuePair[]> {
+  validateScope(scope);
+  const db = await openDatabase();
+  return db
+    .select({ k: kv.k, v: kv.v, updatedAt: kv.updatedAt })
+    .from(kv)
+    .where(eq(kv.scope, scope))
+    .orderBy(asc(kv.updatedAt))
+    .all();
+}
+
+/**
  * The partial-index predicate for string drafts with no visible ASCII text.
  * It is a sound superset of the draft layer's blank-text check: every JSON
  * string that holds no visible text also holds no printable ASCII character,

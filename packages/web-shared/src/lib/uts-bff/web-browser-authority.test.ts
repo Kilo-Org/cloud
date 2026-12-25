@@ -670,6 +670,31 @@ describe('scoped browser binding selection', () => {
     expect(hasBrowserBinding('kilo-web-binding-abc=local', {})).toBe(true);
   });
 
+  test.each([
+    ['confirmed production labels', { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }],
+    ['production NODE_ENV', { NODE_ENV: 'production' }],
+    ['an HTTPS app origin override', { APP_URL_OVERRIDE: 'https://app.example.test' }],
+  ])('binding presence ignores bare cookies on an HTTPS runtime (%s)', (_label, runtime) => {
+    expect(hasBrowserBinding('kilo-web-binding-abc=planted', runtime)).toBe(false);
+    expect(hasBrowserBinding('__Host-kilo-web-binding-abc=real', runtime)).toBe(true);
+  });
+
+  test('binding presence keeps bare cookies when an explicit HTTP override serves development', () => {
+    const runtime = { NODE_ENV: 'production', APP_URL_OVERRIDE: 'http://app.example.test' };
+    expect(hasBrowserBinding('kilo-web-binding-abc=local', runtime)).toBe(true);
+    expect(hasBrowserBinding('__Host-kilo-web-binding-abc=real', runtime)).toBe(true);
+  });
+
+  test('binding presence defaults to the process runtime environment', () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+    });
+    expect(hasBrowserBinding('kilo-web-binding-abc=planted')).toBe(false);
+    expect(hasBrowserBinding('__Host-kilo-web-binding-abc=real')).toBe(true);
+  });
+
   test('an authority cookie without its binding cookie reads as signed out and is expired', async () => {
     const candidate = await bootstrap();
     const binding = responsePair(candidate.result);

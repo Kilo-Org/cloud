@@ -2120,7 +2120,12 @@ export const createBrowserRuntime = ({
   /** Tabs explicitly disarmed before the record was read, so a late restore cannot arm them again. */
   const disarmedTabsBeforeHydration = new Set<number>();
   const interceptHydration = Promise.withResolvers<void>();
-  /** Serializes whole-record writes so a woken worker's later state is the last one stored. */
+  /**
+   * At most one whole-record write is in flight; changes that arrive while it or hydration is pending coalesce into
+   * the next snapshot, so a woken worker's later state is the last one stored.
+   */
+  let interceptWriteDirty = false;
+  let interceptWriteActive = false;
   let interceptWriteTail: Promise<void> = Promise.resolve();
   const releasedInterceptorTabs = createReleasedInterceptorTabs((session, tabId) =>
     groups.isTabAllowed(session, tabId)
@@ -2495,21 +2500,32 @@ export const createBrowserRuntime = ({
       return;
     }
 
-    const previous = interceptWriteTail;
+    interceptWriteDirty = true;
+
+    if (interceptWriteActive) {
+      return;
+    }
+
+    interceptWriteActive = true;
     const tail = Promise.withResolvers<void>();
 
     interceptWriteTail = tail.promise;
     void (async (): Promise<void> => {
       try {
-        await previous;
         await interceptHydration.promise;
 
-        if (!interceptHydrationFailed) {
-          await responseInterceptPersistence.write(snapshotInterceptState());
+        while (interceptWriteDirty && !interceptHydrationFailed) {
+          interceptWriteDirty = false;
+
+          try {
+            await responseInterceptPersistence.write(snapshotInterceptState());
+          } catch {
+            // A write that fails leaves the previous record: a later change retries the whole record.
+          }
         }
-      } catch {
-        // A write that fails leaves the previous record: a later change retries the whole record.
       } finally {
+        interceptWriteDirty = false;
+        interceptWriteActive = false;
         tail.resolve();
       }
     })();

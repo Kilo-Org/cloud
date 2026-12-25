@@ -967,6 +967,37 @@ type CachedResolver = {
   workCount: () => number;
 };
 
+const CACHED_FILENAME_MAX_BYTES = 200;
+const utf8Encoder = new TextEncoder();
+const utf8ByteLength = (value: string): number => utf8Encoder.encode(value).length;
+
+/** Swift's `ArtifactFileName.splitExtension`: the stem and the dot-extension. */
+function splitFilenameExtension(name: string): { stem: string; extension: string } {
+  const start = name.lastIndexOf('.');
+  if (start > 0 && start < name.length - 1) {
+    return { stem: name.slice(0, start), extension: name.slice(start) };
+  }
+  return { stem: name, extension: '' };
+}
+
+/** Swift's `ArtifactFileName.truncateUtf8`: trim without splitting a code point. */
+function truncateUtf8Bytes(value: string, maxBytes: number): string {
+  if (utf8ByteLength(value) <= maxBytes) {
+    return value;
+  }
+  let result = '';
+  let used = 0;
+  for (const character of value) {
+    const bytes = utf8ByteLength(character);
+    if (used + bytes > maxBytes) {
+      break;
+    }
+    result += character;
+    used += bytes;
+  }
+  return result;
+}
+
 /**
  * The mirror's per-session filename cache as a value, including the manifest
  * stamp gate, TTL (negative elapsed expires), bounded LRU order and explicit
@@ -1030,11 +1061,18 @@ function createCachedFilenameResolver(options: {
       work += 1;
       let name = options.sanitize(file);
       if (taken.has(name)) {
-        let suffix = 2;
-        while (taken.has(`${name} (${suffix})`)) {
-          suffix += 1;
+        const { stem, extension } = splitFilenameExtension(name);
+        const boundedExtension = truncateUtf8Bytes(extension, CACHED_FILENAME_MAX_BYTES / 2);
+        for (let index = 2; index <= taken.size + 2; index += 1) {
+          const suffix = ` (${index})`;
+          const stemBudget =
+            CACHED_FILENAME_MAX_BYTES - utf8ByteLength(boundedExtension) - utf8ByteLength(suffix);
+          const candidate = `${truncateUtf8Bytes(stem, stemBudget)}${suffix}${boundedExtension}`;
+          if (!taken.has(candidate)) {
+            name = candidate;
+            break;
+          }
         }
-        name = `${name} (${suffix})`;
       }
       taken.add(name);
       ordered.push(name);
@@ -1334,8 +1372,9 @@ describe('artifacts File Provider per-session filename cache', () => {
 
     const enumerated = resolver.items('session-a');
     expect(enumerated).toHaveLength(cachedFiles.length);
-    // Duplicate names take ordered counter suffixes, matching the sanitizer.
-    expect(enumerated.slice(0, 3)).toEqual(['report.txt', 'report.txt (2)', 'report.txt (3)']);
+    // Duplicate names take ordered counter suffixes before the extension,
+    // matching Swift's `ArtifactFileName.unique`.
+    expect(enumerated.slice(0, 3)).toEqual(['report.txt', 'report (2).txt', 'report (3).txt']);
     // One O(N) pass, and duplicate file ids resolve to the last entry's name
     // exactly as the previous full-session loop did.
     expect(resolver.workCount()).toBe(cachedFiles.length);
@@ -1347,7 +1386,7 @@ describe('artifacts File Provider per-session filename cache', () => {
       );
     }
     expect(resolver.workCount()).toBe(cachedFiles.length);
-    expect(resolver.resolvedFilename(cachedFileAt(0), 'session-a')).toBe('report.txt (2)');
+    expect(resolver.resolvedFilename(cachedFileAt(0), 'session-a')).toBe('report (2).txt');
     expect(resolver.workCount()).toBe(cachedFiles.length);
 
     // A changed manifest stamp invalidates the cache and resolves the new
@@ -1440,12 +1479,12 @@ describe('artifacts File Provider per-session filename cache', () => {
     ];
     resolver.setRead('stamp:same', { sessions: [{ id: 'session', files }] });
     const enumerated = resolver.items('session');
-    expect(enumerated).toEqual(['safe-a.txt', 'safe-a.txt (2)', 'safe-b.txt']);
+    expect(enumerated).toEqual(['safe-a.txt', 'safe-a (2).txt', 'safe-b.txt']);
     const duplicate = files[1];
     if (duplicate === undefined) {
       throw new Error('missing duplicate file');
     }
-    expect(resolver.resolvedFilename(duplicate, 'session')).toBe('safe-a.txt (2)');
+    expect(resolver.resolvedFilename(duplicate, 'session')).toBe('safe-a (2).txt');
     // A file from a missing session falls back to a safe sanitized name.
     expect(
       resolver.resolvedFilename({ id: 'x', name: 'x.txt', mime: 'text/plain', size: 1 }, 'missing')

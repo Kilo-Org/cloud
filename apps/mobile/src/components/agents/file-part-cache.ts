@@ -13,6 +13,9 @@ import { stripDataUrlBase64Prefix } from './tool-card-image-cache';
 const CACHE_DIR_NAME = 'session-file-parts';
 /** Maximum number of settled (non-pending) file-part entries kept in memory. */
 const MAX_FILE_PART_CACHE_ENTRIES = 300;
+/** Maximum total bytes held by settled cached attachments: persisted `data:`
+ *  file bodies plus inline `data:` URL fallbacks. */
+const MAX_FILE_PART_CACHE_BYTES = 50 * 1024 * 1024;
 /** Inactivity window after which a cache entry is evicted. */
 const FILE_PART_CACHE_TTL_MS = 30 * 60 * 1000;
 
@@ -44,6 +47,7 @@ export type FilePartCacheEntry = {
 type CachedFilePart = {
   entry: FilePartCacheEntry;
   lastAccessAt: number;
+  bytes: number;
   diskFile?: File;
 };
 
@@ -52,6 +56,9 @@ const entriesByPartId = new Map<string, CachedFilePart>();
 /** Number of settled (non-pending) records, kept incrementally for O(1) cap
  *  checks. */
 let settledEntryCount = 0;
+/** Total bytes held by settled records, kept incrementally for O(1) budget
+ *  checks. */
+let settledBytes = 0;
 const renewableDeadlines = new RenewableDeadlineQueue();
 const subscriptions = createPartSubscriptions();
 /** Part ids whose `data:` body is still being written; keeps first write wins
@@ -72,6 +79,8 @@ let cacheDiskGeneration = 0;
 /** Number of `data:` writes in flight, so a test reset with an unresolved write
  *  cannot reuse a generation that write still owns. */
 let inFlightDiskWrites = 0;
+/** Whether this process has swept files an earlier one left behind. */
+let leftoversChecked = false;
 
 function emitChange(partId: string): void {
   subscriptions.notify(partId);
@@ -87,6 +96,45 @@ function isPending(partId: string, record: CachedFilePart): boolean {
 
 function hasActiveSubscribers(partId: string): boolean {
   return (activeSubscriberCounts.get(partId) ?? 0) > 0;
+}
+
+/** Decoded byte count of a base64 payload, from its length and padding. */
+function base64DecodedByteLength(payload: string): number {
+  let padding = 0;
+  if (payload.endsWith('==')) {
+    padding = 2;
+  } else if (payload.endsWith('=')) {
+    padding = 1;
+  }
+  return Math.max(0, Math.floor((payload.length * 3) / 4) - padding);
+}
+
+/** Files from an earlier process are reused by name but not counted by this
+ *  one, so a directory already past the byte budget starts over. Minimal
+ *  Directory implementations without `list` are left alone. */
+function sweepOversizedLeftovers(directory: Directory): void {
+  if (leftoversChecked) {
+    return;
+  }
+  const list = (directory as { list?: () => unknown[] }).list;
+  if (list === undefined) {
+    return;
+  }
+  leftoversChecked = true;
+  try {
+    let bytes = 0;
+    for (const entry of list.call(directory)) {
+      if (entry instanceof File) {
+        bytes += entry.size;
+      }
+    }
+    if (bytes > MAX_FILE_PART_CACHE_BYTES) {
+      directory.delete();
+      directory.create({ idempotent: true, intermediates: true });
+    }
+  } catch {
+    // Best-effort cache hygiene; the caller's write reports a real failure.
+  }
 }
 
 function deleteDiskFile(file: File | undefined): void {
@@ -119,6 +167,7 @@ function evictRecord(partId: string, record: CachedFilePart): void {
   entriesByPartId.delete(partId);
   if (isSettled(record)) {
     settledEntryCount -= 1;
+    settledBytes -= record.bytes;
   }
   renewableDeadlines.delete(partId);
   deleteDiskFile(record.diskFile);
@@ -161,17 +210,21 @@ function pruneExpired(now = Date.now()): void {
   notifyEvictions(evictedPartIds);
 }
 
-/** Evict least-recently-used settled entries until the cap is respected. */
+/** Evict least-recently-used settled entries until both the entry cap and the
+ *  byte budget are respected. When only the byte budget is exceeded, zero-byte
+ *  entries are skipped because evicting them would not free any bytes. */
 function enforceCapacity(now = Date.now()): void {
   const hotPartIds: string[] = [];
   let evictedPartIds: string[] | undefined = undefined;
   for (const [partId, record] of entriesByPartId) {
-    if (settledEntryCount <= MAX_FILE_PART_CACHE_ENTRIES) {
+    const entriesOver = settledEntryCount > MAX_FILE_PART_CACHE_ENTRIES;
+    const bytesOver = settledBytes > MAX_FILE_PART_CACHE_BYTES;
+    if (!entriesOver && !bytesOver) {
       break;
     }
     if (hasActiveSubscribers(partId)) {
       hotPartIds.push(partId);
-    } else if (!isPending(partId, record)) {
+    } else if (!isPending(partId, record) && (entriesOver || record.bytes > 0)) {
       evictRecord(partId, record);
       (evictedPartIds ??= []).push(partId);
     }
@@ -191,8 +244,14 @@ function touchRecord(partId: string, record: CachedFilePart, now = Date.now()): 
   entriesByPartId.set(partId, record);
 }
 
-function storeRecord(partId: string, entry: FilePartCacheEntry, diskFile?: File): void {
+function storeRecord(
+  partId: string,
+  entry: FilePartCacheEntry,
+  persisted?: Readonly<{ diskFile?: File; bytes?: number }>
+): void {
   const now = Date.now();
+  const diskFile = persisted?.diskFile;
+  const bytes = persisted?.bytes ?? 0;
   const existing = entriesByPartId.get(partId);
   if (existing !== undefined) {
     if (existing.diskFile !== undefined && existing.diskFile.uri !== diskFile?.uri) {
@@ -200,17 +259,20 @@ function storeRecord(partId: string, entry: FilePartCacheEntry, diskFile?: File)
     }
     if (isSettled(existing)) {
       settledEntryCount -= 1;
+      settledBytes -= existing.bytes;
     }
   }
   entriesByPartId.delete(partId);
   const record: CachedFilePart = {
     entry,
     lastAccessAt: now,
+    bytes,
     ...(diskFile !== undefined ? { diskFile } : {}),
   };
   entriesByPartId.set(partId, record);
   if (isSettled(record)) {
     settledEntryCount += 1;
+    settledBytes += bytes;
   }
   pruneExpired(now);
   enforceCapacity(now);
@@ -236,15 +298,16 @@ async function persistDataUrl(
   partId: string,
   payload: Readonly<{ url: string; mime: string; filename?: string }>,
   diskGeneration: number
-): Promise<{ url: string; diskFile?: File }> {
+): Promise<{ url: string; diskFile?: File; bytes: number }> {
   const stripped = stripDataUrlBase64Prefix(payload.url, payload.mime);
   if (stripped === undefined) {
-    return { url: payload.url };
+    return { url: payload.url, bytes: payload.url.length };
   }
   let file: File | undefined = undefined;
   try {
     const directory = new Directory(Paths.cache, CACHE_DIR_NAME);
     directory.create({ idempotent: true, intermediates: true });
+    sweepOversizedLeftovers(directory);
     file = new File(
       directory,
       getSafeCacheFilename({
@@ -253,12 +316,12 @@ async function persistDataUrl(
       })
     );
     await file.write(stripped, { encoding: 'base64' });
-    return { url: file.uri, diskFile: file };
+    return { url: file.uri, diskFile: file, bytes: base64DecodedByteLength(stripped) };
   } catch {
     if (!isDiskFileReferenced(file)) {
       deleteDiskFile(file);
     }
-    return { url: payload.url };
+    return { url: payload.url, bytes: payload.url.length };
   }
 }
 
@@ -278,7 +341,7 @@ function entryFor(
 function persistAndPublish(
   partId: string,
   payload: Readonly<{ url: string; mime: string; filename?: string }>,
-  publish: (url: string, diskFile?: File) => void
+  publish: (url: string, diskFile: File | undefined, bytes: number) => void
 ): void {
   pendingPartIds.add(partId);
   const generation = cacheGeneration;
@@ -286,9 +349,9 @@ function persistAndPublish(
   inFlightDiskWrites += 1;
   void (async () => {
     try {
-      const { url, diskFile } = await persistDataUrl(partId, payload, diskGeneration);
+      const { url, diskFile, bytes } = await persistDataUrl(partId, payload, diskGeneration);
       if (generation === cacheGeneration) {
-        publish(url, diskFile);
+        publish(url, diskFile, bytes);
       } else if (!isDiskFileReferenced(diskFile)) {
         deleteDiskFile(diskFile);
       }
@@ -342,8 +405,8 @@ export function cacheFilePart(
     writePending: true,
   });
   emitChange(partId);
-  persistAndPublish(partId, payload, (url, diskFile) => {
-    storeRecord(partId, entryFor(payload, url), diskFile);
+  persistAndPublish(partId, payload, (url, diskFile, bytes) => {
+    storeRecord(partId, entryFor(payload, url), { diskFile, bytes });
     emitChange(partId);
   });
 }
@@ -366,8 +429,12 @@ export function overwriteFilePartCacheEntry(
     applyOverwrite(partId, payload);
     return;
   }
-  persistAndPublish(partId, payload, (url, diskFile) => {
-    applyOverwrite(partId, payload, diskFile !== undefined ? { url, diskFile } : { url });
+  persistAndPublish(partId, payload, (url, diskFile, bytes) => {
+    applyOverwrite(partId, payload, {
+      url,
+      bytes,
+      ...(diskFile !== undefined ? { diskFile } : {}),
+    });
   });
 }
 
@@ -381,7 +448,7 @@ function renewableDeadline(entry: FilePartCacheEntry): number {
 function applyOverwrite(
   partId: string,
   payload: Readonly<{ url: string; mime: string; filename?: string; urlExpiresAt?: number }>,
-  resolved?: Readonly<{ url: string; diskFile?: File }>
+  resolved?: Readonly<{ url: string; diskFile?: File; bytes: number }>
 ): void {
   const attachmentRef = entriesByPartId.get(partId)?.entry.attachmentRef;
   const entry: FilePartCacheEntry = {
@@ -391,7 +458,7 @@ function applyOverwrite(
     ...(payload.urlExpiresAt !== undefined ? { urlExpiresAt: payload.urlExpiresAt } : {}),
     attachmentRef,
   };
-  storeRecord(partId, entry, resolved?.diskFile);
+  storeRecord(partId, entry, resolved);
   if (attachmentRef !== undefined) {
     renewableDeadlines.set(partId, renewableDeadline(entry));
   } else {
@@ -581,6 +648,8 @@ export function clearFilePartCache(): void {
   pendingPartIds.clear();
   entriesByPartId.clear();
   settledEntryCount = 0;
+  settledBytes = 0;
+  leftoversChecked = false;
   renewableDeadlines.clear();
   subscriptions.notifyAll();
 }
@@ -593,6 +662,8 @@ export function __resetFilePartCacheForTests(): void {
   pendingPartIds.clear();
   entriesByPartId.clear();
   settledEntryCount = 0;
+  settledBytes = 0;
+  leftoversChecked = false;
   renewableDeadlines.clear();
   subscriptions.notifyAll();
 }

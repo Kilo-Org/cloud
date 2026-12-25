@@ -879,6 +879,34 @@ describe('cacheFilePart write lifetime', () => {
 
 describe('cache eviction bounds', () => {
   const uuid = '00000000-0000-4000-8000-000000000001';
+  const MEBIBYTE = 1024 * 1024;
+  let largeBase64Payload: string | undefined = undefined;
+
+  function largeBase64(): string {
+    largeBase64Payload ??= 'A'.repeat(12 * MEBIBYTE);
+    return largeBase64Payload;
+  }
+
+  async function cacheLargeDataPart(partId: string): Promise<void> {
+    cacheFilePart(partId, {
+      url: `data:application/pdf;base64,${largeBase64()}`,
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    await drainCacheWrites();
+  }
+
+  async function runSequentially(
+    tasks: readonly (() => Promise<void>)[],
+    index = 0
+  ): Promise<void> {
+    const task = tasks[index];
+    if (task === undefined) {
+      return;
+    }
+    await task();
+    await runSequentially(tasks, index + 1);
+  }
 
   function cacheHttp(partId: string): void {
     cacheFilePart(partId, {
@@ -1113,5 +1141,106 @@ describe('cache eviction bounds', () => {
       expectedCacheUri('part-pending', 'report.pdf')
     );
     expect(listFilePartCacheEntries()).toHaveLength(300);
+  });
+
+  it('evicts least-recently-used data: entries when the byte budget is exceeded', async () => {
+    cacheHttp('part-http-a');
+    cacheHttp('part-http-b');
+    await runSequentially(
+      Array.from({ length: 6 }, (_, index) => () => cacheLargeDataPart(`part-big-${index}`))
+    );
+
+    expect(getFilePartCacheEntry('part-http-a')).toBeDefined();
+    expect(getFilePartCacheEntry('part-http-b')).toBeDefined();
+    expect(getFilePartCacheEntry('part-big-0')).toBeUndefined();
+    for (let index = 1; index < 6; index += 1) {
+      expect(getFilePartCacheEntry(`part-big-${index}`)?.url).toBe(
+        expectedCacheUri(`part-big-${index}`, 'report.pdf')
+      );
+    }
+    expect(listFilePartCacheEntries()).toHaveLength(7);
+    expect(expoFileSystemMock.deletedUris).toContain(expectedCacheUri('part-big-0', 'report.pdf'));
+  });
+
+  it('counts inline data: URL length for non-persisted fallback entries', async () => {
+    const inlineUrl = `data:text/plain,${largeBase64()}`;
+    await runSequentially(
+      Array.from({ length: 5 }, (_, index) => async () => {
+        cacheFilePart(`part-inline-${index}`, {
+          url: inlineUrl,
+          mime: 'text/plain',
+          filename: 'note.txt',
+        });
+        await drainCacheWrites();
+      })
+    );
+
+    expect(fileInstances).toHaveLength(0);
+    expect(getFilePartCacheEntry('part-inline-0')).toBeUndefined();
+    expect(getFilePartCacheEntry('part-inline-1')).toBeDefined();
+    expect(getFilePartCacheEntry('part-inline-4')).toBeDefined();
+    expect(listFilePartCacheEntries()).toHaveLength(4);
+  });
+
+  it('keeps mounted entries hot when the byte budget forces eviction', async () => {
+    await cacheLargeDataPart('part-big-0');
+    const renderer = await mountProbe('part-big-0');
+    await runSequentially(
+      Array.from({ length: 5 }, (_, index) => () => cacheLargeDataPart(`part-big-${index + 1}`))
+    );
+
+    expect(getFilePartCacheEntry('part-big-0')?.url).toBe(
+      expectedCacheUri('part-big-0', 'report.pdf')
+    );
+    expect(getFilePartCacheEntry('part-big-1')).toBeUndefined();
+    expect(getFilePartCacheEntry('part-big-5')).toBeDefined();
+    expect(textOf(renderer)).toBe(`${expectedCacheUri('part-big-0', 'report.pdf')}|ok`);
+    renderer.unmount();
+  });
+
+  it('sweeps oversized leftover files once per reset when directory.list is available', async () => {
+    const directoryList = vi.fn(() => {
+      const crowded = Object.create(expoFileSystemMock.File.prototype as object) as object;
+      Object.defineProperty(crowded, 'size', { value: 50 * MEBIBYTE + 1 });
+      return [crowded];
+    });
+    function CrowdedDirectory(_base: unknown, name: string) {
+      return {
+        name,
+        create: expoFileSystemMock.directoryCreate,
+        exists: true,
+        delete: expoFileSystemMock.directoryDelete,
+        list: directoryList,
+      };
+    }
+
+    expoFileSystemMock.Directory.mockImplementationOnce(CrowdedDirectory);
+    cacheFilePart('part-sweep-1', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    await drainCacheWrites();
+
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
+    expect(expoFileSystemMock.directoryCreate).toHaveBeenCalledTimes(2);
+    expect(directoryList).toHaveBeenCalledTimes(1);
+    expect(getFilePartCacheEntry('part-sweep-1')?.url).toBe(
+      expectedCacheUri('part-sweep-1', 'report.pdf')
+    );
+
+    expoFileSystemMock.Directory.mockImplementationOnce(CrowdedDirectory);
+    cacheFilePart('part-sweep-2', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    await drainCacheWrites();
+
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
+    expect(directoryList).toHaveBeenCalledTimes(1);
+    expect(getFilePartCacheEntry('part-sweep-2')?.url).toBe(
+      expectedCacheUri('part-sweep-2', 'report.pdf')
+    );
   });
 });

@@ -122,6 +122,13 @@ describe('useEnvironmentProfiles repo bindings query', () => {
       },
     },
     {
+      name: 'repository with whitespace fullName',
+      props: {
+        organizationId: 'org-1',
+        repository: { platform: 'github', fullName: '   ' },
+      },
+    },
+    {
       name: 'Bitbucket repository',
       props: {
         organizationId: 'org-1',

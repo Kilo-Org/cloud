@@ -18,7 +18,7 @@ import {
   type SandboxAllocationSettingRow,
 } from './sandbox-allocation-settings-db';
 import { withProfileTransaction } from './database';
-import { canonicalRepoFullName } from './repo-binding-db';
+import { canonicalRepoFullName } from './profile-resolution';
 
 export const MAX_OWNER_REPO_SANDBOX_ALLOCATIONS = 500;
 

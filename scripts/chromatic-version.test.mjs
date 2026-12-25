@@ -34,7 +34,7 @@ test('the lockfile resolves the apps/storybook Storybook family to 11.0.5', () =
   }
   assert.deepEqual(
     [...Object.keys(lockfile.packages), ...Object.keys(lockfile.snapshots)].filter(key =>
-      /^(@storybook\/(?:addon-docs|nextjs)|storybook)@10\.6\.2(?:\(|$)/.test(key)
+      /^(?:storybook|@storybook\/[^@]+)@10\.6\.2(?:\(|$)/.test(key)
     ),
     []
   );

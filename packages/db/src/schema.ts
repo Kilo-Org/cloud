@@ -14499,10 +14499,23 @@ export type BotIdentityLinkPurgeOutboxPayload = {
   userId: string;
 };
 
+export type WebhookTriggerErasureOrganizationTrigger = {
+  triggerId: string;
+  organizationId: string;
+  /** Registry row captured when the cleanup was queued, when available. */
+  registryId?: string;
+  /**
+   * Worker update to apply. Older entries omit this and clear the deleted
+   * creator's profile; `disableExecutionUser` disables triggers whose worker
+   * execution identity matches the recorded user.
+   */
+  action?: 'clearProfile' | 'disableExecutionUser';
+};
+
 export type WebhookTriggerErasureOutboxPayload = {
   userId: string;
   personalTriggerIds: string[];
-  organizationTriggers: { triggerId: string; organizationId: string }[];
+  organizationTriggers: WebhookTriggerErasureOrganizationTrigger[];
 };
 
 export type ExternalSideEffectOutboxPayload =

@@ -4,6 +4,7 @@ import {
   cloud_agent_webhook_triggers,
   kilocode_users,
   magic_link_tokens,
+  organization_memberships,
   passkey_credentials,
   pending_auth_links,
   platform_bot_grants,
@@ -46,6 +47,12 @@ export type MagicLinkRecoveryResult = {
   revokedDeviceSessionCount: number;
   /** Identifies this reset by the browser-session pepper it installed, without revealing it. */
   rotationId: string;
+};
+
+type OrganizationTriggerCandidate = {
+  registryId: string;
+  triggerId: string;
+  organizationId: string | null;
 };
 
 /** The account's primary mailbox is already the email sign-in method of another account. */
@@ -265,15 +272,51 @@ export async function resetAccountToMagicLink(
       .delete(cloud_agent_webhook_triggers)
       .where(eq(cloud_agent_webhook_triggers.user_id, kiloUserId))
       .returning({ triggerId: cloud_agent_webhook_triggers.trigger_id });
+    const memberOrganizations = await tx
+      .select({ organizationId: organization_memberships.organization_id })
+      .from(organization_memberships)
+      .where(eq(organization_memberships.kilo_user_id, kiloUserId));
+    const memberOrganizationIds = [...new Set(memberOrganizations.map(row => row.organizationId))];
+    // Organization triggers that run as the recovered account also outlive
+    // the pepper rotation. Capture candidate registry rows durably; worker
+    // cleanup disables the ones whose execution identity matches this account.
+    const organizationTriggerCandidates: OrganizationTriggerCandidate[] =
+      memberOrganizationIds.length === 0
+        ? []
+        : await tx
+            .select({
+              registryId: cloud_agent_webhook_triggers.id,
+              triggerId: cloud_agent_webhook_triggers.trigger_id,
+              organizationId: cloud_agent_webhook_triggers.organization_id,
+            })
+            .from(cloud_agent_webhook_triggers)
+            .where(
+              and(
+                inArray(cloud_agent_webhook_triggers.organization_id, memberOrganizationIds),
+                ne(cloud_agent_webhook_triggers.target_type, 'kiloclaw_chat')
+              )
+            );
+    const organizationTriggerCleanups = organizationTriggerCandidates.flatMap(row =>
+      row.organizationId === null
+        ? []
+        : [
+            {
+              triggerId: row.triggerId,
+              organizationId: row.organizationId,
+              registryId: row.registryId,
+              action: 'disableExecutionUser' as const,
+            },
+          ]
+    );
     let webhookTriggerErasureOutboxId: string | null = null;
-    if (removedWebhookTriggers.length > 0) {
+    if (removedWebhookTriggers.length > 0 || organizationTriggerCleanups.length > 0) {
       webhookTriggerErasureOutboxId = randomUUID();
       await enqueueWebhookTriggerErasure(
         tx,
         {
           userId: kiloUserId,
           personalTriggerIds: removedWebhookTriggers.map(trigger => trigger.triggerId),
-          organizationTriggers: [],
+          organizationTriggers: organizationTriggerCleanups,
         },
         { outboxId: webhookTriggerErasureOutboxId }
       );
@@ -348,6 +391,14 @@ export async function resetAccountToMagicLink(
 
   if (!outcome) return null;
 
+  evictBotInferenceTokens({ subject: kiloUserId });
+
+  for (const sessionId of outcome.revokedSessionIds) {
+    invalidateDeviceSession(sessionId);
+  }
+
+  await scheduleDeviceSessionRealtimeClose({ kiloUserId });
+
   if (outcome.webhookTriggerErasureOutboxId) {
     try {
       await flushWebhookTriggerErasureById(outcome.webhookTriggerErasureOutboxId, {
@@ -359,14 +410,6 @@ export async function resetAccountToMagicLink(
       });
     }
   }
-
-  evictBotInferenceTokens({ subject: kiloUserId });
-
-  for (const sessionId of outcome.revokedSessionIds) {
-    invalidateDeviceSession(sessionId);
-  }
-
-  await scheduleDeviceSessionRealtimeClose({ kiloUserId });
 
   return {
     removedProviders: outcome.removedProviders,

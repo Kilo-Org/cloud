@@ -6,6 +6,7 @@ import type {
 import type * as OutboxModule from '@kilocode/db/external-side-effect-outbox';
 import type * as WebhookAgentClientModule from '@/lib/webhook-agent/webhook-agent-client';
 import type * as DispatcherModule from './webhook-trigger-erasure';
+import type * as RegistryModule from './webhook-trigger-registry';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
@@ -23,6 +24,15 @@ jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
 jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   deleteWorkerTrigger: jest.fn(),
   updateWorkerTrigger: jest.fn(),
+  getOrgWorkerTriggerExecutionUserIds: jest.fn(),
+  getWorkerTrigger: jest.fn(),
+}));
+jest.mock('@/lib/user/webhook-trigger-registry', () => ({
+  deactivateOrganizationWebhookTriggers: jest.fn(),
+  listRegisteredOrganizationTriggerIds: jest.fn(),
+  listRegisteredPersonalTriggerIds: jest.fn(),
+  organizationTriggerKey: (organizationId: string, triggerId: string) =>
+    JSON.stringify([organizationId, triggerId]),
 }));
 
 const {
@@ -37,9 +47,17 @@ const {
   rearmFailedWebhookTriggerErasures,
   releaseWebhookTriggerErasureClaim,
 } = jest.requireMock<typeof OutboxModule>('@kilocode/db/external-side-effect-outbox');
-const { deleteWorkerTrigger, updateWorkerTrigger } = jest.requireMock<
-  typeof WebhookAgentClientModule
->('@/lib/webhook-agent/webhook-agent-client');
+const {
+  deleteWorkerTrigger,
+  updateWorkerTrigger,
+  getOrgWorkerTriggerExecutionUserIds,
+  getWorkerTrigger,
+} = jest.requireMock<typeof WebhookAgentClientModule>('@/lib/webhook-agent/webhook-agent-client');
+const {
+  deactivateOrganizationWebhookTriggers,
+  listRegisteredOrganizationTriggerIds,
+  listRegisteredPersonalTriggerIds,
+} = jest.requireMock<typeof RegistryModule>('@/lib/user/webhook-trigger-registry');
 const {
   dispatchQueuedWebhookTriggerErasures,
   flushWebhookTriggerErasureById,
@@ -58,6 +76,11 @@ const rearm = jest.mocked(rearmFailedWebhookTriggerErasures);
 const releaseClaim = jest.mocked(releaseWebhookTriggerErasureClaim);
 const deleteWorker = jest.mocked(deleteWorkerTrigger);
 const updateWorker = jest.mocked(updateWorkerTrigger);
+const getExecutionUserIds = jest.mocked(getOrgWorkerTriggerExecutionUserIds);
+const getTrigger = jest.mocked(getWorkerTrigger);
+const deactivateTriggers = jest.mocked(deactivateOrganizationWebhookTriggers);
+const listRegisteredOrgTriggers = jest.mocked(listRegisteredOrganizationTriggerIds);
+const listRegisteredPersonalTriggers = jest.mocked(listRegisteredPersonalTriggerIds);
 
 const payload: WebhookTriggerErasureOutboxPayload = {
   userId: 'synthetic-user-1',
@@ -67,9 +90,22 @@ const payload: WebhookTriggerErasureOutboxPayload = {
   ],
 };
 
+const identityCleanup: WebhookTriggerErasureOutboxPayload = {
+  userId: 'synthetic-user-1',
+  personalTriggerIds: [],
+  organizationTriggers: [
+    {
+      triggerId: 'organization-trigger-1',
+      organizationId: 'synthetic-organization-1',
+      registryId: '00000000-0000-4000-8000-000000000001',
+      action: 'disableExecutionUser',
+    },
+  ],
+};
+
 function makeRow(index: number, rowPayload: unknown = payload): ExternalSideEffectOutboxRow {
   return {
-    id: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
     operation: 'purge_webhook_triggers',
     invitation_id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
     payload: rowPayload,
@@ -86,6 +122,11 @@ function makeRow(index: number, rowPayload: unknown = payload): ExternalSideEffe
 describe('dispatchQueuedWebhookTriggerErasures', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    listRegisteredPersonalTriggers.mockResolvedValue(new Set());
+    listRegisteredOrgTriggers.mockResolvedValue(new Map());
+    deactivateTriggers.mockResolvedValue(undefined);
+    getExecutionUserIds.mockResolvedValue({ supported: true, executionUserIds: new Map() });
+    getTrigger.mockResolvedValue({ found: false });
     reclaim.mockResolvedValue([]);
     rearm.mockResolvedValue([]);
     claim.mockResolvedValue([]);
@@ -184,11 +225,102 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
     });
     expect(rearm).toHaveBeenCalledTimes(1);
   });
+
+  test('skips worker removal when the user already recreated the same personal trigger', async () => {
+    const row = makeRow(1, {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: ['personal-trigger-1'],
+      organizationTriggers: [],
+    });
+    claim.mockResolvedValueOnce([row]);
+    listRegisteredPersonalTriggers.mockResolvedValueOnce(new Set(['personal-trigger-1']));
+
+    await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toEqual({
+      reclaimed: 0,
+      claimed: 1,
+      delivered: 1,
+      retried: 0,
+      failed: 0,
+    });
+
+    expect(deleteWorker).not.toHaveBeenCalled();
+    expect(deleteMarkerById).toHaveBeenCalledWith(expect.anything(), row.id);
+  });
+
+  test('deactivates organization triggers that execute as the recovered user', async () => {
+    const row = makeRow(1, identityCleanup);
+    claim.mockResolvedValueOnce([row]);
+    listRegisteredOrgTriggers.mockResolvedValueOnce(
+      new Map([
+        [
+          JSON.stringify(['synthetic-organization-1', 'organization-trigger-1']),
+          '00000000-0000-4000-8000-000000000001',
+        ],
+      ])
+    );
+    getExecutionUserIds.mockResolvedValueOnce({
+      supported: true,
+      executionUserIds: new Map([['organization-trigger-1', 'synthetic-user-1']]),
+    });
+
+    await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toEqual({
+      reclaimed: 0,
+      claimed: 1,
+      delivered: 1,
+      retried: 0,
+      failed: 0,
+    });
+
+    expect(getExecutionUserIds).toHaveBeenCalledWith(
+      'synthetic-organization-1',
+      ['organization-trigger-1'],
+      expect.objectContaining({ budgetMs: expect.any(Number) })
+    );
+    expect(updateWorker).toHaveBeenCalledTimes(1);
+    expect(updateWorker).toHaveBeenCalledWith(
+      undefined,
+      'synthetic-organization-1',
+      'organization-trigger-1',
+      { isActive: false },
+      expect.objectContaining({ budgetMs: expect.any(Number) })
+    );
+    expect(deactivateTriggers).toHaveBeenCalledWith(['00000000-0000-4000-8000-000000000001']);
+  });
+
+  test('leaves a replaced organization trigger untouched during deferred cleanup', async () => {
+    const row = makeRow(1, identityCleanup);
+    claim.mockResolvedValueOnce([row]);
+    listRegisteredOrgTriggers.mockResolvedValueOnce(
+      new Map([
+        [
+          JSON.stringify(['synthetic-organization-1', 'organization-trigger-1']),
+          '00000000-0000-4000-8000-000000000002',
+        ],
+      ])
+    );
+
+    await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toEqual({
+      reclaimed: 0,
+      claimed: 1,
+      delivered: 1,
+      retried: 0,
+      failed: 0,
+    });
+
+    expect(getExecutionUserIds).not.toHaveBeenCalled();
+    expect(updateWorker).not.toHaveBeenCalled();
+    expect(deactivateTriggers).not.toHaveBeenCalled();
+  });
 });
 
 describe('flushWebhookTriggerErasureForUser', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    listRegisteredPersonalTriggers.mockResolvedValue(new Set());
+    listRegisteredOrgTriggers.mockResolvedValue(new Map());
+    deactivateTriggers.mockResolvedValue(undefined);
+    getExecutionUserIds.mockResolvedValue({ supported: true, executionUserIds: new Map() });
+    getTrigger.mockResolvedValue({ found: false });
     deleteMarker.mockResolvedValue(undefined);
     deleteWorker.mockResolvedValue({ success: true });
     updateWorker.mockResolvedValue({ success: true });
@@ -221,6 +353,11 @@ describe('flushWebhookTriggerErasureForUser', () => {
 describe('flushWebhookTriggerErasureById', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    listRegisteredPersonalTriggers.mockResolvedValue(new Set());
+    listRegisteredOrgTriggers.mockResolvedValue(new Map());
+    deactivateTriggers.mockResolvedValue(undefined);
+    getExecutionUserIds.mockResolvedValue({ supported: true, executionUserIds: new Map() });
+    getTrigger.mockResolvedValue({ found: false });
     deleteMarkerById.mockResolvedValue(undefined);
     deleteWorker.mockResolvedValue({ success: true });
     updateWorker.mockResolvedValue({ success: true });

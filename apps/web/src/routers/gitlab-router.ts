@@ -19,8 +19,6 @@ import {
 } from '@/lib/integrations/resolve-owner';
 import { validateGitLabInstance } from '@/lib/integrations/platforms/gitlab/adapter';
 import { validatePersonalAccessToken } from '@/lib/integrations/platforms/gitlab/adapter';
-import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
-import { requireNumericPlatformRepositories } from '@/lib/integrations/core/types';
 import {
   getIntegrationForOwner,
   updateIntegrationMetadataForOwner,
@@ -103,43 +101,37 @@ export const gitlabRouter = createTRPCRouter({
    * Gets GitLab installation status.
    * Works for both user and org contexts via optional organizationId.
    */
-  getInstallation: baseProcedure.input(optionalOrgInput).query(async ({ ctx, input }) => {
-    if (input?.organizationId) {
-      await ensureOrganizationAccess(ctx, input.organizationId);
-    }
-    const owner = resolveOwner(ctx, input?.organizationId);
-    const integration = await gitlabService.getGitLabIntegration(owner);
+  getInstallation: baseProcedure
+    .input(
+      z
+        .object({
+          organizationId: z.string().uuid().optional(),
+          includeRepositories: z.boolean().optional(),
+        })
+        .optional()
+    )
+    .query(async ({ ctx, input }) => {
+      if (input?.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const owner = resolveOwner(ctx, input?.organizationId);
+      const status = await gitlabService.getGitLabInstallationStatus(owner, {
+        includeRepositories: input?.includeRepositories,
+      });
 
-    if (!integration) {
+      if (!status) {
+        return {
+          installed: false,
+          installation: null,
+        };
+      }
+
+      const { installed, ...installation } = status;
       return {
-        installed: false,
-        installation: null,
+        installed,
+        installation,
       };
-    }
-
-    const metadata = integration.metadata as {
-      gitlab_instance_url?: string;
-      token_expires_at?: string;
-      auth_type?: 'oauth' | 'pat';
-    } | null;
-
-    const isInstalled = isPlatformIntegrationHealthy(integration);
-
-    return {
-      installed: isInstalled,
-      installation: {
-        id: integration.id,
-        accountId: integration.platform_account_id,
-        accountLogin: integration.platform_account_login,
-        instanceUrl: parseGitLabWebhookMetadata(integration.metadata).instanceUrl,
-        repositories: requireNumericPlatformRepositories(integration.repositories),
-        repositoriesSyncedAt: integration.repositories_synced_at,
-        installedAt: integration.installed_at,
-        tokenExpiresAt: metadata?.token_expires_at ?? null,
-        authType: metadata?.auth_type ?? 'oauth',
-      },
-    };
-  }),
+    }),
 
   /**
    * Disconnects GitLab integration.

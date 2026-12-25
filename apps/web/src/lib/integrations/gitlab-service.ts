@@ -9,7 +9,7 @@ import {
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
 import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
-import { eq, and, isNull } from 'drizzle-orm';
+import { eq, and, isNull, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   buildGitLabBotTokenGroupPlanMessage,
@@ -23,6 +23,7 @@ import {
   requireNumericPlatformRepositories,
   shouldSyncProviderRepositories,
   type Owner,
+  type PlatformRepository,
 } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
@@ -215,6 +216,93 @@ export async function getGitLabIntegration(owner: Owner): Promise<PlatformIntegr
     .limit(1);
 
   return integration || null;
+}
+
+export const GITLAB_INSTALLATION_REPOSITORY_PREVIEW_LIMIT = 10;
+
+export type GitLabInstallationStatus = {
+  installed: boolean;
+  id: string;
+  accountId: string | null;
+  accountLogin: string | null;
+  instanceUrl: string;
+  repositories: PlatformRepository[] | null;
+  repositoryCount: number | null;
+  repositoriesSyncedAt: string | null;
+  installedAt: string;
+  tokenExpiresAt: string | null;
+  authType: 'oauth' | 'pat';
+};
+
+/**
+ * Get GitLab installation status for an owner without loading the full
+ * repositories JSONB array or metadata blob. The repository preview is capped
+ * at {@link GITLAB_INSTALLATION_REPOSITORY_PREVIEW_LIMIT} entries; passing
+ * `includeRepositories: false` omits the repositories column from the SQL
+ * projection entirely.
+ */
+export async function getGitLabInstallationStatus(
+  owner: Owner,
+  options: { includeRepositories?: boolean } = {}
+): Promise<GitLabInstallationStatus | null> {
+  const includeRepositories = options.includeRepositories !== false;
+  const repositoryCount = includeRepositories
+    ? sql<
+        number | null
+      >`case when jsonb_typeof(${platform_integrations.repositories}) = 'array' then jsonb_array_length(${platform_integrations.repositories}) else null end`
+    : sql<number | null>`null`;
+  const repositories = includeRepositories
+    ? sql<
+        PlatformRepository[] | null
+      >`case when jsonb_typeof(${platform_integrations.repositories}) = 'array' then coalesce((select jsonb_agg(${platform_integrations.repositories}->(i - 1) order by i) from generate_series(1, least(jsonb_array_length(${platform_integrations.repositories}), ${GITLAB_INSTALLATION_REPOSITORY_PREVIEW_LIMIT}::int)) as i), '[]'::jsonb) else null end`
+    : sql<PlatformRepository[] | null>`null`;
+
+  const [row] = await db
+    .select({
+      id: platform_integrations.id,
+      accountId: platform_integrations.platform_account_id,
+      accountLogin: platform_integrations.platform_account_login,
+      integrationStatus: platform_integrations.integration_status,
+      suspendedAt: platform_integrations.suspended_at,
+      authInvalidAt: platform_integrations.auth_invalid_at,
+      githubDisconnectedAt: platform_integrations.github_disconnected_at,
+      repositoriesSyncedAt: platform_integrations.repositories_synced_at,
+      installedAt: platform_integrations.installed_at,
+      instanceUrl: sql<unknown>`${platform_integrations.metadata}->'gitlab_instance_url'`,
+      tokenExpiresAt: sql<unknown>`${platform_integrations.metadata}->'token_expires_at'`,
+      authType: sql<unknown>`${platform_integrations.metadata}->'auth_type'`,
+      repositoryCount,
+      repositories,
+    })
+    .from(platform_integrations)
+    .where(and(ownerCondition(owner), eq(platform_integrations.platform, PLATFORM.GITLAB)))
+    .limit(1);
+
+  if (!row) return null;
+
+  const instanceUrl =
+    typeof row.instanceUrl === 'string' && row.instanceUrl.length > 0
+      ? row.instanceUrl
+      : DEFAULT_GITLAB_INSTANCE_URL;
+
+  return {
+    installed: isPlatformIntegrationHealthy({
+      integration_status: row.integrationStatus,
+      suspended_at: row.suspendedAt,
+      auth_invalid_at: row.authInvalidAt,
+      github_disconnected_at: row.githubDisconnectedAt,
+    }),
+    id: row.id,
+    accountId: row.accountId,
+    accountLogin: row.accountLogin,
+    instanceUrl,
+    repositories: includeRepositories ? requireNumericPlatformRepositories(row.repositories) : null,
+    repositoryCount: includeRepositories ? row.repositoryCount : null,
+    repositoriesSyncedAt: row.repositoriesSyncedAt,
+    installedAt: row.installedAt,
+    tokenExpiresAt: (row.tokenExpiresAt ?? null) as string | null,
+    authType: (row.authType ?? 'oauth') as 'oauth' | 'pat',
+  };
 }
 
 /**

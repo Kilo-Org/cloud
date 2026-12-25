@@ -75,6 +75,106 @@ describe('gitlabRouter.getInstallation', () => {
     expect(result.installed).toBe(false);
     expect(result.installation).not.toBeNull();
   });
+
+  async function insertInstallation(overrides: Partial<typeof platform_integrations.$inferInsert>) {
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+    const [row] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_organization_id: organization.id,
+        platform: 'gitlab',
+        integration_type: 'pat',
+        integration_status: 'active',
+        repository_access: 'all',
+        platform_account_id: '42',
+        platform_account_login: 'gl-account',
+        metadata: {
+          gitlab_instance_url: 'https://gitlab.example.com',
+          token_expires_at: '2026-12-31T00:00:00.000Z',
+          auth_type: 'pat',
+        },
+        ...overrides,
+      })
+      .returning();
+    return row;
+  }
+
+  const repositories = Array.from({ length: 15 }, (_, index) => ({
+    id: index + 1,
+    name: `repo-${index + 1}`,
+    full_name: `group/repo-${index + 1}`,
+    private: true,
+  }));
+
+  it('returns a bounded repository preview with the total repository count', async () => {
+    const integration = await insertInstallation({ repositories });
+    const caller = await createCallerForUser(member.id);
+
+    const result = await caller.gitlab.getInstallation({ organizationId: organization.id });
+
+    expect(result.installed).toBe(true);
+    expect(result.installation).toMatchObject({
+      id: integration.id,
+      accountId: '42',
+      accountLogin: 'gl-account',
+      instanceUrl: 'https://gitlab.example.com',
+      repositoryCount: 15,
+      tokenExpiresAt: '2026-12-31T00:00:00.000Z',
+      authType: 'pat',
+    });
+    expect(result.installation?.repositories).toHaveLength(10);
+    expect(result.installation?.repositories?.map(repository => repository.id)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+    ]);
+  });
+
+  it('preserves the null versus empty repository snapshot distinction', async () => {
+    await insertInstallation({ repositories: [] });
+    const caller = await createCallerForUser(member.id);
+
+    const empty = await caller.gitlab.getInstallation({ organizationId: organization.id });
+    expect(empty.installation?.repositories).toEqual([]);
+    expect(empty.installation?.repositoryCount).toBe(0);
+
+    await insertInstallation({ repositories: null });
+    const missing = await caller.gitlab.getInstallation({ organizationId: organization.id });
+    expect(missing.installation?.repositories).toBeNull();
+    expect(missing.installation?.repositoryCount).toBeNull();
+  });
+
+  it('omits repositories and repositoryCount when includeRepositories is false', async () => {
+    await insertInstallation({ repositories });
+    const caller = await createCallerForUser(member.id);
+
+    const result = await caller.gitlab.getInstallation({
+      organizationId: organization.id,
+      includeRepositories: false,
+    });
+
+    expect(result.installed).toBe(true);
+    expect(result.installation).toMatchObject({
+      accountId: '42',
+      accountLogin: 'gl-account',
+      instanceUrl: 'https://gitlab.example.com',
+      tokenExpiresAt: '2026-12-31T00:00:00.000Z',
+      authType: 'pat',
+    });
+    expect(result.installation?.repositories).toBeNull();
+    expect(result.installation?.repositoryCount).toBeNull();
+  });
+
+  it('falls back to default instance URL and auth type when metadata lacks them', async () => {
+    await insertInstallation({ metadata: null, repositories: [] });
+    const caller = await createCallerForUser(member.id);
+
+    const result = await caller.gitlab.getInstallation({ organizationId: organization.id });
+
+    expect(result.installation?.instanceUrl).toBe('https://gitlab.com');
+    expect(result.installation?.authType).toBe('oauth');
+    expect(result.installation?.tokenExpiresAt).toBeNull();
+  });
 });
 
 describe('gitlabRouter.listBranches', () => {

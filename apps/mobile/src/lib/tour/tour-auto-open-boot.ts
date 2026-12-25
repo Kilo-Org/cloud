@@ -21,6 +21,14 @@ export function spendTourAutoOpenAttempt(): void {
 }
 
 /**
+ * The account the process's one automatic attempt is bound to, or `null` before
+ * the gate has claimed it on this launch.
+ */
+export function getTourAutoOpenAttemptUserId(): string | null {
+  return attemptUserId;
+}
+
+/**
  * Binds the process's one automatic attempt to the first account the gate sees
  * after a cold boot, and reports whether the attempt belongs to `userId`.
  *

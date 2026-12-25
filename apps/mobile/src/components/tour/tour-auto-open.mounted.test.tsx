@@ -84,6 +84,7 @@ vi.mock('@/lib/tour/tour-auto-open-boot', () => ({
   spendTourAutoOpenAttempt: () => {
     boot.spent = true;
   },
+  getTourAutoOpenAttemptUserId: () => boot.attemptUserId,
   claimTourAutoOpenAttempt: (userId: string) => {
     if (boot.attemptUserId === null) {
       boot.attemptUserId = userId;
@@ -231,6 +232,7 @@ describe('TourAutoOpen', () => {
       // The launch account holds on the unanswered read: no push, unspent.
       expect(routerPush).not.toHaveBeenCalled();
       expect(boot.spent).toBe(false);
+      const launchRequests = usage.requests;
 
       // A different account signs in later in the same process with zero usage.
       state.userId = 'user-2';
@@ -240,12 +242,14 @@ describe('TourAutoOpen', () => {
       await flushConsentRead();
 
       // The launch attempt belongs to the first account, so the switch spends it
-      // instead of opening the tour.
+      // instead of opening the tour, and its usage query never runs.
       expect(routerPush).not.toHaveBeenCalled();
       expect(boot.spent).toBe(true);
+      expect(usage.requests).toBe(launchRequests);
 
       rerender(renderer);
       expect(routerPush).not.toHaveBeenCalled();
+      expect(usage.requests).toBe(launchRequests);
 
       renderer.unmount();
     }
@@ -262,6 +266,7 @@ describe('TourAutoOpen', () => {
     // The launch account holds on the unanswered gate: no push, unspent.
     expect(routerPush).not.toHaveBeenCalled();
     expect(boot.spent).toBe(false);
+    const launchRequests = usage.requests;
 
     // A different account signs in later in the same process, with consent on
     // file and zero usage.
@@ -271,12 +276,14 @@ describe('TourAutoOpen', () => {
     await flushConsentRead();
 
     // The launch attempt belongs to the first account, so the switch spends it
-    // instead of opening the tour.
+    // instead of opening the tour, and its usage query never runs.
     expect(routerPush).not.toHaveBeenCalled();
     expect(boot.spent).toBe(true);
+    expect(usage.requests).toBe(launchRequests);
 
     rerender(renderer);
     expect(routerPush).not.toHaveBeenCalled();
+    expect(usage.requests).toBe(launchRequests);
 
     renderer.unmount();
   });
@@ -297,6 +304,7 @@ describe('TourAutoOpen', () => {
       // on the sign-out redirect.
       expect(routerPush).not.toHaveBeenCalled();
       expect(boot.spent).toBe(false);
+      const launchRequests = usage.requests;
       first.unmount();
 
       // A different account signs in and remounts the gate, with consent on file
@@ -308,12 +316,14 @@ describe('TourAutoOpen', () => {
       await flushConsentRead();
 
       // The launch attempt belongs to the first account, so the remount spends it
-      // instead of opening the tour.
+      // instead of opening the tour, and its usage query never runs.
       expect(routerPush).not.toHaveBeenCalled();
       expect(boot.spent).toBe(true);
+      expect(usage.requests).toBe(launchRequests);
 
       rerender(second);
       expect(routerPush).not.toHaveBeenCalled();
+      expect(usage.requests).toBe(launchRequests);
 
       second.unmount();
     }

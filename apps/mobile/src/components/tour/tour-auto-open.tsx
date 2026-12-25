@@ -6,6 +6,7 @@ import { checkConsentGate } from '@/lib/consent-gate';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import {
   claimTourAutoOpenAttempt,
+  getTourAutoOpenAttemptUserId,
   isTourAutoOpenAttemptSpent,
   spendTourAutoOpenAttempt,
 } from '@/lib/tour/tour-auto-open-boot';
@@ -82,13 +83,14 @@ function useConsentGateState(userId: string | undefined): ConsentGateState {
  * Fires only when a user id is present, the stored decision has loaded, the
  * account has not already finished or skipped the tour, the account's consent
  * gate has been answered, the tour route is not already on screen, this
- * process has not spent its one attempt, and the server has answered that the
- * account has no gateway usage. A ref keyed by user id makes the push
- * once-only for that account, so later renders (and later sign-ins of the same
- * account) never re-open it — the persisted decision reinforces that for a
- * fresh mount. The attempt is bound to the first account this process sees, so
- * a warm account switch after a held launch cannot auto-open either. Returns
- * null; it is mounted in the `(app)` layout beside the other mounts.
+ * process has not spent its one attempt, the attempt belongs to this account,
+ * and the server has answered that the account has no gateway usage. A ref
+ * keyed by user id makes the push once-only for that account, so later renders
+ * (and later sign-ins of the same account) never re-open it — the persisted
+ * decision reinforces that for a fresh mount. The attempt is bound to the first
+ * account this process sees, so a warm account switch after a held launch
+ * cannot auto-open either. Returns null; it is mounted in the `(app)` layout
+ * beside the other mounts.
  *
  * A brand-new account signs in behind the consent gate, which is shown until
  * the person answers it. The gate cannot host the tour: its bootstrap guard
@@ -111,9 +113,14 @@ export function TourAutoOpen() {
   const { userId } = useCurrentUserId();
   const { isLoaded, isCompleted } = useTourCompletion(userId);
   const consentGate = useConsentGateState(userId);
+  // Mirror the effect's launch-account guard here, reading the bound account
+  // from module state, so an ineligible switch account never enables its usage
+  // query before the effect can reject and spend the attempt.
+  const attemptUserId = getTourAutoOpenAttemptUserId();
   const { isLoaded: usageLoaded, hasUsage } = useTourGatewayUsage(
     userId,
     !isTourAutoOpenAttemptSpent() &&
+      (attemptUserId === null || attemptUserId === userId) &&
       isLoaded &&
       !isCompleted &&
       consentGate === 'accepted' &&

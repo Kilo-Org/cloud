@@ -10,6 +10,11 @@ import {
 } from './db';
 import type { DataExportDb } from './db';
 
+jest.mock('@vercel/functions', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@vercel/functions'),
+  attachDatabasePool: jest.fn(),
+}));
+
 /** The exported reader surface these tests load freshly, without a runtime import of the module. */
 type DataExportModule = {
   isDataExportDbConfigured(): Promise<boolean>;
@@ -32,11 +37,27 @@ function restoreEnv(key: string, value: string | undefined): void {
 const originalVercel = process.env.VERCEL;
 const originalNextPhase = process.env.NEXT_PHASE;
 const originalExportUrl = process.env.DATA_EXPORT_POSTGRES_URL;
+const originalNodeEnv = process.env.NODE_ENV;
+const originalUseProductionDb = process.env.USE_PRODUCTION_DB;
+const originalCa = process.env.DATABASE_CA;
+const originalExportCa = process.env.DATA_EXPORT_DATABASE_CA;
+
+function setNodeEnv(value: string): void {
+  Object.defineProperty(process.env, 'NODE_ENV', {
+    value,
+    writable: true,
+    configurable: true,
+  });
+}
 
 afterEach(() => {
   restoreEnv('VERCEL', originalVercel);
   restoreEnv('NEXT_PHASE', originalNextPhase);
   restoreEnv('DATA_EXPORT_POSTGRES_URL', originalExportUrl);
+  restoreEnv('NODE_ENV', originalNodeEnv);
+  restoreEnv('USE_PRODUCTION_DB', originalUseProductionDb);
+  restoreEnv('DATABASE_CA', originalCa);
+  restoreEnv('DATA_EXPORT_DATABASE_CA', originalExportCa);
   globalThis.__kilocodeServerSecretRead = undefined;
 });
 
@@ -318,5 +339,94 @@ describe('when the process reads its environment', () => {
 
     await expect(db.isDataExportDbConfigured()).resolves.toBe(false);
     await expect(db.getDataExportDb()).rejects.toThrow('DATA_EXPORT_POSTGRES_URL not configured');
+  });
+
+  describe('remote production pool creation', () => {
+    const REMOTE_EXPORT_URL = 'postgresql://export.example.com:5432/data_export';
+
+    /**
+     * Builds a pool without opening a connection: `pg.Pool` connects lazily, and the only
+     * listener attached during creation is captured from its prototype. The pool is closed
+     * before isolation ends so no socket or timer outlives the test.
+     */
+    async function createdPoolSsl(url: string): Promise<unknown> {
+      process.env.DATA_EXPORT_POSTGRES_URL = url;
+      delete process.env.VERCEL;
+      delete process.env.NEXT_PHASE;
+      globalThis.__kilocodeServerSecretRead = undefined;
+
+      let ssl: unknown;
+      await jest.isolateModulesAsync(async () => {
+        const { pg } = await import('@kilocode/db/client');
+        const poolOn = jest.spyOn(pg.Pool.prototype, 'on');
+        try {
+          const { getDataExportDb, closeDataExportDbConnection } = await import('./db');
+          await getDataExportDb();
+          expect(poolOn).toHaveBeenCalledTimes(1);
+          const pool = poolOn.mock.instances[0] as { options: { ssl?: unknown } };
+          ssl = pool.options.ssl;
+          await closeDataExportDbConnection();
+        } finally {
+          poolOn.mockRestore();
+        }
+      });
+      return ssl;
+    }
+
+    beforeEach(() => {
+      delete process.env.DATABASE_CA;
+      delete process.env.DATA_EXPORT_DATABASE_CA;
+      delete process.env.USE_PRODUCTION_DB;
+      setNodeEnv('production');
+    });
+
+    it.each(['', '?sslmode=disable', '?sslmode=require'])(
+      'creates a verified TLS pool for a remote URL with %s',
+      async query => {
+        await expect(createdPoolSsl(`${REMOTE_EXPORT_URL}${query}`)).resolves.toEqual({
+          minVersion: 'TLSv1.3',
+          rejectUnauthorized: true,
+        });
+      }
+    );
+
+    it('prefers the export CA over the primary CA', async () => {
+      process.env.DATABASE_CA = 'primary-ca';
+      process.env.DATA_EXPORT_DATABASE_CA = 'export-ca';
+
+      await expect(createdPoolSsl(`${REMOTE_EXPORT_URL}?sslmode=disable`)).resolves.toEqual({
+        ca: 'export-ca',
+        minVersion: 'TLSv1.3',
+        rejectUnauthorized: true,
+        servername: 'export.example.com',
+      });
+    });
+
+    it('falls back to the primary CA when no export CA is configured', async () => {
+      process.env.DATABASE_CA = 'primary-ca';
+
+      await expect(createdPoolSsl(REMOTE_EXPORT_URL)).resolves.toEqual({
+        ca: 'primary-ca',
+        minVersion: 'TLSv1.3',
+        rejectUnauthorized: true,
+        servername: 'export.example.com',
+      });
+    });
+
+    it('keeps plaintext for localhost', async () => {
+      await expect(
+        createdPoolSsl('postgresql://localhost:5432/data_export?sslmode=require')
+      ).resolves.toBe(false);
+    });
+
+    it('enforces verified TLS when a test runtime selects the production database', async () => {
+      setNodeEnv('test');
+      process.env.USE_PRODUCTION_DB = 'true';
+
+      await expect(createdPoolSsl(`${REMOTE_EXPORT_URL}?sslmode=require`)).resolves.toEqual({
+        minVersion: 'TLSv1.3',
+        rejectUnauthorized: true,
+      });
+    });
   });
 });

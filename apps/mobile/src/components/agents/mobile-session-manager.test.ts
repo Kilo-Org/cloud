@@ -1096,8 +1096,16 @@ describe('createMobileAgentSessionManager cold open', () => {
     activeSessionsListQuery.mockReset();
   });
 
-  function setup() {
-    const options = { store: {}, userWebConnection: {} };
+  function setup(
+    extra: {
+      initialCatalogSession?: {
+        sessionId: KiloSessionId;
+        row: ReturnType<typeof catalogRow>;
+        updatedAt: number;
+      };
+    } = {}
+  ) {
+    const options = { store: {}, userWebConnection: {}, ...extra };
     const manager = createMobileAgentSessionManager(options as never);
     const config = configHolder.current;
     if (config === null) {
@@ -1154,6 +1162,133 @@ describe('createMobileAgentSessionManager cold open', () => {
       totalCostMicrodollars: 42,
       associatedPr: null,
     });
+  });
+
+  it('uses route metadata as the cold-open catalog without a duplicate get', async () => {
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+    getSessionQuery.mockRejectedValue(new Error('catalog should not be queried'));
+    const { config } = setup({
+      initialCatalogSession: {
+        sessionId: SESSION_ID,
+        row: catalogRow(),
+        updatedAt: Date.now(),
+      },
+    });
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      type: 'cloud-agent',
+      cloudAgentSessionId: 'agent_1',
+    });
+    const fetched = await config.fetchSession(SESSION_ID);
+
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+    expect(fetched).toMatchObject({
+      kiloSessionId: SESSION_ID,
+      cloudAgentSessionId: 'agent_1',
+      title: 'Catalog title',
+    });
+  });
+
+  it('uses route metadata for a non-reusable row without repeating the catalog read', async () => {
+    const row = catalogRow({
+      pr_url: 'https://github.com/example/repo/pull/7',
+      pr_link_verified_at: '2026-01-01T00:00:00.000Z',
+    });
+    getWithRuntimeStateQuery.mockResolvedValue(
+      runtimeRow({ cloud_agent_session_id: row.cloud_agent_session_id })
+    );
+    getSessionQuery.mockRejectedValue(new Error('catalog should not be queried'));
+    const { config } = setup({
+      initialCatalogSession: { sessionId: SESSION_ID, row, updatedAt: Date.now() },
+    });
+
+    await config.resolveSession(SESSION_ID);
+    await config.fetchSession(SESSION_ID);
+
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(getWithRuntimeStateQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      'expired',
+      (now: number) => ({
+        row: catalogRow(),
+        updatedAt: now - 10 * 60 * 1000,
+      }),
+    ],
+    ['zero updatedAt', () => ({ row: catalogRow(), updatedAt: 0 })],
+    [
+      'mismatched row session',
+      (now: number) => ({
+        row: catalogRow({ session_id: 'ses_other_session_id_00000001' }),
+        updatedAt: now,
+      }),
+    ],
+  ])('ignores %s route metadata and queries the catalog', async (_label, makeSeed) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const now = Date.now();
+      getSessionQuery.mockResolvedValue(catalogRow());
+      const seed = makeSeed(now);
+      const { config } = setup({
+        initialCatalogSession: { sessionId: SESSION_ID, ...seed },
+      });
+
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        cloudAgentSessionId: 'agent_1',
+      });
+      expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not slide the seeded deadline when transferred to read-only metadata', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const updatedAt = Date.now();
+      const row = catalogRow({ cloud_agent_session_id: null });
+      getSessionQuery.mockResolvedValue(row);
+      activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+      const { config } = setup({
+        initialCatalogSession: { sessionId: SESSION_ID, row, updatedAt },
+      });
+
+      vi.advanceTimersByTime(20_000);
+      await config.resolveSession(SESSION_ID);
+      await config.fetchSession(SESSION_ID);
+      expect(getSessionQuery).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(15_000);
+      getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: 'agent_2' }));
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        cloudAgentSessionId: 'agent_2',
+      });
+
+      expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('discards seeded route metadata on destroy', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow());
+    const { config, manager } = setup({
+      initialCatalogSession: {
+        sessionId: SESSION_ID,
+        row: catalogRow(),
+        updatedAt: Date.now(),
+      },
+    });
+
+    manager.destroy();
+    await config.resolveSession(SESSION_ID);
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
   });
 
   it('shares one in-flight catalog lookup between concurrent resolve and fetch', async () => {

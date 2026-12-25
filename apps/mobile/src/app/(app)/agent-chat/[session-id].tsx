@@ -1,6 +1,6 @@
 import { type KiloSessionId } from '@kilocode/cloud-agent-sdk';
 import { type Href, useLocalSearchParams } from 'expo-router';
-import { hashKey, useQuery } from '@tanstack/react-query';
+import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useRef, useSyncExternalStore } from 'react';
@@ -104,6 +104,7 @@ export default function SessionDetailScreen() {
     sessionId === null ? '' : `/(app)/agent-chat/${sessionId}`
   );
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const { t } = useTranslation();
   // System Back answers the way the header's back control does: it pops the
   // route the person came from, and it never leaves the app while this screen
@@ -130,12 +131,19 @@ export default function SessionDetailScreen() {
   // `cliSessionsV2` procedure prefix would also invalidate the stored
   // `cliSessionsV2.list` pages behind this pushed route, so returning to the app
   // (or refocusing the route) refetched every retained list page alongside the
-  // metadata. `SessionDetailContent` already refetches `getWithRuntimeState` on
-  // focus, and this key still refreshes the opened session's metadata.
-  useRouteForegroundRefresh([
-    trpc.cliSessionsV2.get.queryKey({ session_id: sessionId ?? '' }),
-    [['modelPreferences']],
-  ]);
+  // metadata. Once the session has rendered with fresh metadata,
+  // `SessionDetailContent` already refetches `getWithRuntimeState` on focus, so
+  // this route only refreshes model preferences; before the first fresh render
+  // (offline, stalled, or error) it still refreshes the opened session's row.
+  const metadataQueryKey = trpc.cliSessionsV2.get.queryKey({ session_id: sessionId ?? '' });
+  useRouteForegroundRefresh([metadataQueryKey, [['modelPreferences']]], {
+    onRefresh: () => {
+      void queryClient.invalidateQueries({ queryKey: [['modelPreferences']] });
+      if (sessionRendered.current !== sessionId) {
+        void queryClient.invalidateQueries({ queryKey: metadataQueryKey });
+      }
+    },
+  });
 
   // The account that owns this device's persisted transcript. The live
   // confirmation wins; the id restored from the encrypted read cache keeps the
@@ -387,6 +395,20 @@ export default function SessionDetailScreen() {
   // Same-scope metadata is background work once the transcript has mounted.
   // Confirmation/reconnection must not replace it with the initial skeleton.
   displayedProviderKey.current = providerKey;
+  // Personal routes already fetched this session's metadata before mounting the
+  // provider; share it so the manager's first resolve does not serialize a
+  // duplicate `cliSessionsV2.get`. Explicit organization routes never run the
+  // route-level read, and a cold cached row (`dataUpdatedAt <= 0`) is ignored.
+  const initialCatalogSession =
+    routeOrganizationId === undefined &&
+    sessionQuery.data?.session_id === sessionId &&
+    sessionQuery.dataUpdatedAt > 0
+      ? {
+          sessionId: sessionId as KiloSessionId,
+          row: sessionQuery.data,
+          updatedAt: sessionQuery.dataUpdatedAt,
+        }
+      : undefined;
 
   return (
     <AgentSessionProvider
@@ -409,6 +431,7 @@ export default function SessionDetailScreen() {
       organizationId={organizationId}
       restoredUserId={restoredUserId ?? undefined}
       clonedSessionId={cloned === '1' ? (sessionId as KiloSessionId) : undefined}
+      initialCatalogSession={initialCatalogSession}
     >
       <SessionDetailContent
         sessionId={sessionId as KiloSessionId}

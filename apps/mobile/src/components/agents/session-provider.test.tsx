@@ -14,7 +14,12 @@ import {
 
 import { AgentSessionProvider } from './session-provider';
 
-type ManagerFactoryOptions = { store: unknown; userId: string; organizationId?: string };
+type ManagerFactoryOptions = {
+  store: unknown;
+  userId: string;
+  organizationId?: string;
+  initialCatalogSession?: unknown;
+};
 
 const mocks = vi.hoisted(() => {
   const manager = {
@@ -118,6 +123,25 @@ describe('AgentSessionProvider live manager registry', () => {
     });
     unmount();
     expect(getLiveSessionManager('restored-session')).toBeNull();
+  });
+
+  it('forwards route metadata as initialCatalogSession to the manager', async () => {
+    mocks.route.params = { 'session-id': 'provider-session-c' };
+    const initialCatalogSession = {
+      sessionId: 'provider-session-c',
+      row: { session_id: 'provider-session-c', title: 'Seeded title' },
+      updatedAt: 1_700_000_000_000,
+    };
+    const { unmount } = await renderWithProviders(
+      <AgentSessionProvider initialCatalogSession={initialCatalogSession as never}>
+        {null}
+      </AgentSessionProvider>
+    );
+
+    expect(mocks.createManager.mock.calls[0]?.[0].initialCatalogSession).toBe(
+      initialCatalogSession
+    );
+    unmount();
   });
 
   it('retires a manager immediately when neither live nor restored scope exists', async () => {

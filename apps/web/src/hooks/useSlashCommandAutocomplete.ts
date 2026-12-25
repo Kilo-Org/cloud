@@ -31,9 +31,6 @@ export function useSlashCommandAutocomplete({
   onSelect,
   listRef,
 }: UseSlashCommandAutocompleteOptions): UseSlashCommandAutocompleteResult {
-  const [showAutocomplete, setShowAutocomplete] = useState(false);
-  const [selectedIndex, setSelectedIndex] = useState(0);
-
   const filteredCommands = useMemo(() => {
     if (!slashCommands || slashCommands.length === 0) return [];
     if (!value.startsWith('/')) return [];
@@ -42,21 +39,32 @@ export function useSlashCommandAutocomplete({
     return slashCommands.filter(cmd => cmd.trigger.toLowerCase().startsWith(query));
   }, [value, slashCommands]);
 
-  const shouldShowAutocomplete = useMemo(() => {
-    return (
-      value.startsWith('/') &&
-      filteredCommands.length > 0 &&
-      slashCommands &&
-      slashCommands.length > 0
-    );
-  }, [value, filteredCommands.length, slashCommands]);
+  const [dismissed, setDismissed] = useState(false);
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [previousFilteredCount, setPreviousFilteredCount] = useState(filteredCommands.length);
 
-  useEffect(() => {
-    setShowAutocomplete(shouldShowAutocomplete);
-    if (shouldShowAutocomplete) {
-      setSelectedIndex(0);
-    }
-  }, [shouldShowAutocomplete]);
+  const shouldShowAutocomplete = value.startsWith('/') && filteredCommands.length > 0;
+
+  // Dismissal only lasts while the input still qualifies for autocomplete.
+  if (!shouldShowAutocomplete && dismissed) {
+    setDismissed(false);
+  }
+  const showAutocomplete = shouldShowAutocomplete && !dismissed;
+
+  // Keep the selection in range; narrowing the list starts over at the first command.
+  let effectiveSelectedIndex = selectedIndex;
+  if (filteredCommands.length < previousFilteredCount) {
+    effectiveSelectedIndex = 0;
+  }
+  if (effectiveSelectedIndex >= filteredCommands.length) {
+    effectiveSelectedIndex = 0;
+  }
+  if (effectiveSelectedIndex !== selectedIndex) {
+    setSelectedIndex(effectiveSelectedIndex);
+  }
+  if (filteredCommands.length !== previousFilteredCount) {
+    setPreviousFilteredCount(filteredCommands.length);
+  }
 
   // Scroll the selected item into view when navigating with keyboard.
   useEffect(() => {
@@ -65,13 +73,17 @@ export function useSlashCommandAutocomplete({
     items[selectedIndex]?.scrollIntoView({ block: 'nearest' });
   }, [selectedIndex, showAutocomplete, listRef]);
 
+  const setShowAutocomplete = useCallback((show: boolean) => {
+    setDismissed(!show);
+  }, []);
+
   const handleSelectCommand = useCallback(
     (command: SlashCommand, autoSend = false) => {
       setShowAutocomplete(false);
       setSelectedIndex(0);
       onSelect(command, autoSend);
     },
-    [onSelect]
+    [onSelect, setShowAutocomplete]
   );
 
   const handleKeyDown = useCallback(
@@ -93,16 +105,16 @@ export function useSlashCommandAutocomplete({
             return true;
           case 'Enter':
             e.preventDefault();
-            if (selectedIndex >= 0 && selectedIndex < filteredCommands.length) {
+            if (effectiveSelectedIndex >= 0 && effectiveSelectedIndex < filteredCommands.length) {
               // Enter = select and send; Shift+Enter = select and expand only
-              handleSelectCommand(filteredCommands[selectedIndex], !e.shiftKey);
+              handleSelectCommand(filteredCommands[effectiveSelectedIndex], !e.shiftKey);
             }
             return true;
           case 'Tab':
             e.preventDefault();
-            if (selectedIndex >= 0 && selectedIndex < filteredCommands.length) {
+            if (effectiveSelectedIndex >= 0 && effectiveSelectedIndex < filteredCommands.length) {
               // Tab = select and expand only (don't send)
-              handleSelectCommand(filteredCommands[selectedIndex], false);
+              handleSelectCommand(filteredCommands[effectiveSelectedIndex], false);
             }
             return true;
           case 'Escape':
@@ -114,12 +126,18 @@ export function useSlashCommandAutocomplete({
 
       return false;
     },
-    [showAutocomplete, filteredCommands, selectedIndex, handleSelectCommand]
+    [
+      showAutocomplete,
+      filteredCommands,
+      effectiveSelectedIndex,
+      handleSelectCommand,
+      setShowAutocomplete,
+    ]
   );
 
   return {
     showAutocomplete,
-    selectedIndex,
+    selectedIndex: effectiveSelectedIndex,
     setSelectedIndex,
     filteredCommands,
     handleKeyDown,

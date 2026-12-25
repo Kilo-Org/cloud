@@ -550,6 +550,14 @@
       "chat": "obrolan",
       "notifications": "notifikasi",
       "integrations": "integrasi"
+    },
+    "personalAccessTokens": {
+      "title": "Token akses pribadi",
+      "rowSubtitle": "Buat dan cabut token untuk API"
+    },
+    "signedInDevices": {
+      "title": "Aplikasi dan perangkat yang telah masuk",
+      "rowSubtitle": "Tinjau dan putuskan sambungan sesi masuk browser yang lebih baru"
     }
   },
   "preferences": {

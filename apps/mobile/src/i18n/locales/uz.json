@@ -551,6 +551,14 @@
       "chat": "suhbat",
       "notifications": "bildirishnomalar",
       "integrations": "integratsiyalar"
+    },
+    "personalAccessTokens": {
+      "title": "Shaxsiy kirish tokenlari",
+      "rowSubtitle": "API uchun tokenlarni yaratish va bekor qilish"
+    },
+    "signedInDevices": {
+      "title": "Kirgan ilovalar va qurilmalar",
+      "rowSubtitle": "Yangi brauzer kirishlarini ko'rib chiqish va uzish"
     }
   },
   "preferences": {

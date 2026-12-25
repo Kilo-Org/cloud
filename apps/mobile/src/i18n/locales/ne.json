@@ -551,6 +551,14 @@
       "chat": "कुराकानी",
       "notifications": "सूचनाहरू",
       "integrations": "एकीकरणहरू"
+    },
+    "personalAccessTokens": {
+      "title": "व्यक्तिगत पहुँच टोकनहरू",
+      "rowSubtitle": "API का लागि टोकनहरू सिर्जना गर्नुहोस् र रद्द गर्नुहोस्"
+    },
+    "signedInDevices": {
+      "title": "साइन इन गरिएका एपहरू र यन्त्रहरू",
+      "rowSubtitle": "नयाँ ब्राउजर साइन इनहरू जाँचेर डिस्कनेक्ट गर्नुहोस्"
     }
   },
   "preferences": {

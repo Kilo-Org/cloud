@@ -552,6 +552,14 @@
       "chat": "conversații",
       "notifications": "notificări",
       "integrations": "integrări"
+    },
+    "personalAccessTokens": {
+      "title": "Tokenuri de acces personal",
+      "rowSubtitle": "Creează și revocă tokenuri pentru API"
+    },
+    "signedInDevices": {
+      "title": "Aplicații și dispozitive autentificate",
+      "rowSubtitle": "Verifică și deconectează autentificările mai recente din browser"
     }
   },
   "preferences": {

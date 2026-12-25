@@ -551,6 +551,14 @@
       "chat": "Unterhaltung",
       "notifications": "Benachrichtigungen",
       "integrations": "Integrationen"
+    },
+    "personalAccessTokens": {
+      "title": "Persönliche Zugriffstoken",
+      "rowSubtitle": "Token für die API erstellen und widerrufen"
+    },
+    "signedInDevices": {
+      "title": "Angemeldete Apps und Geräte",
+      "rowSubtitle": "Neuere Browser-Anmeldungen prüfen und abmelden"
     }
   },
   "preferences": {

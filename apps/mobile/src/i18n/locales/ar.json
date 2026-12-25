@@ -555,6 +555,14 @@
       "chat": "الدردشة",
       "notifications": "الإشعارات",
       "integrations": "التكاملات"
+    },
+    "personalAccessTokens": {
+      "title": "رموز الوصول الشخصية",
+      "rowSubtitle": "إنشاء رموز لواجهة API وإلغاؤها"
+    },
+    "signedInDevices": {
+      "title": "التطبيقات والأجهزة التي سُجِّل الدخول إليها",
+      "rowSubtitle": "مراجعة تسجيلات الدخول الأحدث عبر المتصفح وقطع اتصالها"
     }
   },
   "preferences": {

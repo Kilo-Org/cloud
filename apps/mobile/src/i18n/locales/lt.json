@@ -553,6 +553,14 @@
       "chat": "pokalbis",
       "notifications": "pranešimai",
       "integrations": "integracijos"
+    },
+    "personalAccessTokens": {
+      "title": "Asmeniniai prieigos raktai",
+      "rowSubtitle": "Kurti ir atšaukti API prieigos raktus"
+    },
+    "signedInDevices": {
+      "title": "Prisijungusios programėlės ir įrenginiai",
+      "rowSubtitle": "Peržiūrėti ir atjungti naujesnius prisijungimus naršyklėje"
     }
   },
   "preferences": {

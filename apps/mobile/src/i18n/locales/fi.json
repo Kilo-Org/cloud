@@ -551,6 +551,14 @@
       "chat": "keskustelu",
       "notifications": "ilmoitukset",
       "integrations": "integraatiot"
+    },
+    "personalAccessTokens": {
+      "title": "Henkilökohtaiset käyttöoikeustokenit",
+      "rowSubtitle": "Luo ja peruuta API-tokeneita"
+    },
+    "signedInDevices": {
+      "title": "Kirjautuneet sovellukset ja laitteet",
+      "rowSubtitle": "Tarkastele uudempia selainkirjautumisia ja katkaise niiden yhteys"
     }
   },
   "preferences": {

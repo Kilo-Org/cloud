@@ -555,6 +555,14 @@
       "chat": "sgwrs",
       "notifications": "hysbysiadau",
       "integrations": "integreiddiadau"
+    },
+    "personalAccessTokens": {
+      "title": "Tocynnau mynediad personol",
+      "rowSubtitle": "Creu a dirymu tocynnau ar gyfer yr API"
+    },
+    "signedInDevices": {
+      "title": "Apiau a dyfeisiau wedi'u mewngofnodi",
+      "rowSubtitle": "Adolygu a datgysylltu mewngofnodiadau porwr mwy diweddar"
     }
   },
   "preferences": {

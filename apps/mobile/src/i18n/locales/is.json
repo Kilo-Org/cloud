@@ -551,6 +551,14 @@
       "chat": "spjall",
       "notifications": "tilkynningar",
       "integrations": "samþættingar"
+    },
+    "personalAccessTokens": {
+      "title": "Persónulegir aðgangslyklar",
+      "rowSubtitle": "Búa til og afturkalla aðgangslykla fyrir API-ið"
+    },
+    "signedInDevices": {
+      "title": "Innskráð forrit og tæki",
+      "rowSubtitle": "Yfirfara og aftengja nýrri innskráningar í vafra"
     }
   },
   "preferences": {

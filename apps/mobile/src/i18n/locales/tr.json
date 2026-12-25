@@ -551,6 +551,14 @@
       "chat": "sohbet",
       "notifications": "bildirimler",
       "integrations": "entegrasyonlar"
+    },
+    "personalAccessTokens": {
+      "title": "Kişisel erişim belirteçleri",
+      "rowSubtitle": "API için belirteç oluştur ve iptal et"
+    },
+    "signedInDevices": {
+      "title": "Oturum açmış uygulamalar ve cihazlar",
+      "rowSubtitle": "Daha yeni tarayıcı oturumlarını incele ve bağlantılarını kes"
     }
   },
   "preferences": {

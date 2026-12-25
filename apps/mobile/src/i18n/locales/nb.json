@@ -551,6 +551,14 @@
       "chat": "samtale",
       "notifications": "varsler",
       "integrations": "integrasjoner"
+    },
+    "personalAccessTokens": {
+      "title": "Personlige tilgangstokener",
+      "rowSubtitle": "Opprett og tilbakekall tokener for API-et"
+    },
+    "signedInDevices": {
+      "title": "Påloggede apper og enheter",
+      "rowSubtitle": "Se gjennom og koble fra nyere pålogginger i nettleseren"
     }
   },
   "preferences": {

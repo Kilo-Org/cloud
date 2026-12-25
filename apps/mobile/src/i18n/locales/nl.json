@@ -551,6 +551,14 @@
       "chat": "gesprek",
       "notifications": "meldingen",
       "integrations": "integraties"
+    },
+    "personalAccessTokens": {
+      "title": "Persoonlijke toegangstokens",
+      "rowSubtitle": "Tokens voor de API maken en intrekken"
+    },
+    "signedInDevices": {
+      "title": "Aangemelde apps en apparaten",
+      "rowSubtitle": "Nieuwere aanmeldingen via de browser bekijken en afmelden"
     }
   },
   "preferences": {

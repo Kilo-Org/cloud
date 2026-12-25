@@ -551,6 +551,14 @@
       "chat": "කතාබස්",
       "notifications": "දැනුම්දීම්",
       "integrations": "ඒකාබද්ධ කිරීම්"
+    },
+    "personalAccessTokens": {
+      "title": "පුද්ගලික ප්‍රවේශ ටෝකන",
+      "rowSubtitle": "API සඳහා ටෝකන සාදා අවලංගු කරන්න"
+    },
+    "signedInDevices": {
+      "title": "පුරනය වී ඇති යෙදුම් සහ උපාංග",
+      "rowSubtitle": "නවතම බ්‍රවුසර පුරනය වීම් සමාලෝචනය කර විසන්ධ කරන්න"
     }
   },
   "preferences": {

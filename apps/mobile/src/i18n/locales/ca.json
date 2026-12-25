@@ -552,6 +552,14 @@
       "chat": "xat",
       "notifications": "notificacions",
       "integrations": "integracions"
+    },
+    "personalAccessTokens": {
+      "title": "Tokens d'accés personal",
+      "rowSubtitle": "Crea i revoca tokens per a l'API"
+    },
+    "signedInDevices": {
+      "title": "Aplicacions i dispositius amb sessió iniciada",
+      "rowSubtitle": "Revisa i desconnecta les sessions més recents dels navegadors"
     }
   },
   "preferences": {

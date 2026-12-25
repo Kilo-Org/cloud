@@ -551,6 +551,14 @@
       "chat": "ჩატი",
       "notifications": "შეტყობინებები",
       "integrations": "ინტეგრაციები"
+    },
+    "personalAccessTokens": {
+      "title": "პირადი წვდომის ტოკენები",
+      "rowSubtitle": "API-სთვის ტოკენების შექმნა და გაუქმება"
+    },
+    "signedInDevices": {
+      "title": "შესული აპები და მოწყობილობები",
+      "rowSubtitle": "ბრაუზერში უფრო ახალი შესვლების მიმოხილვა და გათიშვა"
     }
   },
   "preferences": {

@@ -43,6 +43,12 @@ describe('buildAppShellTargetPath', () => {
       '/app-shell/connected-accounts'
     );
     expect(buildAppShellTargetPath({ page: 'kilo-pass-refer' })).toBe('/app-shell/kilo-pass-refer');
+    expect(buildAppShellTargetPath({ page: 'signed-in-devices' })).toBe(
+      '/app-shell/signed-in-devices'
+    );
+    expect(buildAppShellTargetPath({ page: 'personal-access-tokens' })).toBe(
+      '/app-shell/personal-access-tokens'
+    );
     expect(
       buildAppShellTargetPath({ page: 'organization-sso', organizationId: ORGANIZATION_ID })
     ).toBe(`/app-shell/organizations/${ORGANIZATION_ID}/sso`);
@@ -61,6 +67,8 @@ describe('buildAppShellTargetPath', () => {
       { page: 'integration', platform: 'slack' },
       { page: 'integration', platform: 'gitlab', organizationId: ORGANIZATION_ID },
       { page: 'connected-accounts' },
+      { page: 'signed-in-devices' },
+      { page: 'personal-access-tokens' },
       { page: 'kilo-pass-refer' },
       { page: 'organization-sso', organizationId: ORGANIZATION_ID },
       { page: 'organization-data-collection', organizationId: ORGANIZATION_ID },
@@ -90,6 +98,23 @@ describe('appShellTargetSchema', () => {
     expect(
       appShellTargetSchema.safeParse({ page: 'github-app', organizationId: '../../credits' })
         .success
+    ).toBe(false);
+  });
+
+  it('accepts the account handoff pages only without extra fields', () => {
+    expect(appShellTargetSchema.safeParse({ page: 'signed-in-devices' }).success).toBe(true);
+    expect(appShellTargetSchema.safeParse({ page: 'personal-access-tokens' }).success).toBe(true);
+    expect(
+      appShellTargetSchema.safeParse({
+        page: 'signed-in-devices',
+        organizationId: ORGANIZATION_ID,
+      }).success
+    ).toBe(false);
+    expect(
+      appShellTargetSchema.safeParse({
+        page: 'personal-access-tokens',
+        organizationId: ORGANIZATION_ID,
+      }).success
     ).toBe(false);
   });
 });

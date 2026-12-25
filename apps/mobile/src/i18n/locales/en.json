@@ -591,6 +591,14 @@
       "emptyTitle": "Nobody is hidden",
       "emptyDescription": "People you block or mute from a pull request discussion appear here."
     },
+    "personalAccessTokens": {
+      "title": "Personal access tokens",
+      "rowSubtitle": "Create and revoke tokens for the API"
+    },
+    "signedInDevices": {
+      "title": "Signed-in apps and devices",
+      "rowSubtitle": "Review and disconnect newer browser sign-ins"
+    },
     "signOutWeb": {
       "title": "Sign out of all web sessions",
       "rowSubtitle": "Revokes every browser session on kilo.ai",

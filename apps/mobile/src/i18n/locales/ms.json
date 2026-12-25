@@ -550,6 +550,14 @@
       "chat": "sembang",
       "notifications": "pemberitahuan",
       "integrations": "integrasi"
+    },
+    "personalAccessTokens": {
+      "title": "Token akses peribadi",
+      "rowSubtitle": "Cipta dan batalkan token untuk API"
+    },
+    "signedInDevices": {
+      "title": "Apl dan peranti yang telah log masuk",
+      "rowSubtitle": "Semak dan putuskan sambungan log masuk pelayar yang lebih baharu"
     }
   },
   "preferences": {

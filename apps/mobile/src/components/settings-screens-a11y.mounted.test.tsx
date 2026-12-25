@@ -85,6 +85,7 @@ vi.mock('@/components/ui/icons', () => ({
   KeyRound: 'KeyRound',
   Lock: 'Lock',
   Mic: 'Mic',
+  Monitor: 'Monitor',
   Shield: 'Shield',
   SlidersHorizontal: 'SlidersHorizontal',
   Smartphone: 'Smartphone',
@@ -129,6 +130,7 @@ vi.mock('@/lib/hooks/use-trusted-hosts', () => ({
   useTrustedHosts: () => ({ trustedHosts: [], hasLoaded: true }),
 }));
 vi.mock('@/lib/picker-bridge', () => ({ setLanguagePickerBridge: vi.fn() }));
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff: vi.fn() }));
 vi.mock('@/lib/auth/push-registration-reconciliation', () => ({
   attemptPushRegistrationReconciliation: vi.fn(),
 }));
@@ -250,6 +252,8 @@ describe('settings screens announce every control', () => {
       i18n.t('trustedHosts.title'),
       i18n.t('profile.passkeysTitle'),
       i18n.t('common.deviceSessions'),
+      i18n.t('profile.personalAccessTokens.title'),
+      i18n.t('profile.signedInDevices.title'),
     ]);
   });
 

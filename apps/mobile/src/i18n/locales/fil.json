@@ -551,6 +551,14 @@
       "chat": "usapan",
       "notifications": "mga abiso",
       "integrations": "mga integration"
+    },
+    "personalAccessTokens": {
+      "title": "Mga personal na access token",
+      "rowSubtitle": "Lumikha at mag-revoke ng mga token para sa API"
+    },
+    "signedInDevices": {
+      "title": "Mga naka-sign in na app at device",
+      "rowSubtitle": "Suriin at i-disconnect ang mga mas bagong sign-in sa browser"
     }
   },
   "preferences": {

@@ -550,6 +550,14 @@
       "chat": "聊天",
       "notifications": "通知",
       "integrations": "集成"
+    },
+    "personalAccessTokens": {
+      "title": "个人访问令牌",
+      "rowSubtitle": "为 API 创建和撤销令牌"
+    },
+    "signedInDevices": {
+      "title": "已登录的应用和设备",
+      "rowSubtitle": "查看并断开较新的浏览器登录"
     }
   },
   "preferences": {

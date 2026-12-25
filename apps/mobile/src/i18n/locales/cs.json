@@ -553,6 +553,14 @@
       "chat": "konverzace",
       "notifications": "oznámení",
       "integrations": "integrace"
+    },
+    "personalAccessTokens": {
+      "title": "Osobní přístupové tokeny",
+      "rowSubtitle": "Vytvořit a odvolat tokeny pro API"
+    },
+    "signedInDevices": {
+      "title": "Přihlášené aplikace a zařízení",
+      "rowSubtitle": "Zkontrolovat a odpojit novější přihlášení z prohlížečů"
     }
   },
   "preferences": {

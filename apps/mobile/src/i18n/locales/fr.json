@@ -552,6 +552,14 @@
       "chat": "discussion",
       "notifications": "alertes & notifications",
       "integrations": "intégrations"
+    },
+    "personalAccessTokens": {
+      "title": "Jetons d'accès personnels",
+      "rowSubtitle": "Créer et révoquer des jetons pour l'API"
+    },
+    "signedInDevices": {
+      "title": "Applications et appareils connectés",
+      "rowSubtitle": "Consulter et déconnecter les connexions navigateur plus récentes"
     }
   },
   "notifications": {

@@ -146,6 +146,16 @@ const REUSED_COMPONENTS: {
     reason: 'Composes the cards below with the shell callback path.',
   },
   {
+    file: join(WEB_SRC, 'components/auth/AccountCredentialsCard.tsx'),
+    allowedNonShellPaths: [],
+    reason: 'The shell page passes `canSignIn={false}`, so no sign-in link or redirect renders.',
+  },
+  {
+    file: join(WEB_SRC, 'components/auth/SignedInDevicesCard.tsx'),
+    allowedNonShellPaths: [],
+    reason: 'The shell page passes `canSignIn={false}`, so no sign-in link or redirect renders.',
+  },
+  {
     file: join(WEB_SRC, 'components/profile/LoginMethodsCard.tsx'),
     allowedNonShellPaths: ['/connected-accounts', 'kilo.ai'],
     reason:
@@ -214,5 +224,19 @@ describe('app shell reused components', () => {
     );
     expect(connectedAccounts).toContain('callbackPath=');
     expect(connectedAccounts).toContain('shell');
+
+    const personalAccessTokens = readFileSync(
+      join(SHELL_PAGES_ROOT, 'personal-access-tokens', 'page.tsx'),
+      'utf8'
+    );
+    expect(personalAccessTokens).toContain('requireAppShellUser()');
+    expect(personalAccessTokens).toContain('canSignIn={false}');
+
+    const signedInDevices = readFileSync(
+      join(SHELL_PAGES_ROOT, 'signed-in-devices', 'page.tsx'),
+      'utf8'
+    );
+    expect(signedInDevices).toContain('requireAppShellUser()');
+    expect(signedInDevices).toContain('canSignIn={false}');
   });
 });

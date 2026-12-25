@@ -551,6 +551,14 @@
       "chat": "чат",
       "notifications": "известия",
       "integrations": "интеграции"
+    },
+    "personalAccessTokens": {
+      "title": "Токени за личен достъп",
+      "rowSubtitle": "Създавай и отменяй токени за API"
+    },
+    "signedInDevices": {
+      "title": "Приложения и устройства с активен вход",
+      "rowSubtitle": "Прегледай и прекъсни по-новите влизания през браузър"
     }
   },
   "preferences": {

@@ -554,6 +554,14 @@
       "chat": "comhrá",
       "notifications": "fógraí",
       "integrations": "comhtháthuithe"
+    },
+    "personalAccessTokens": {
+      "title": "Tócain rochtana pearsanta",
+      "rowSubtitle": "Cruthaigh agus aisghair tócain don API"
+    },
+    "signedInDevices": {
+      "title": "Aipeanna agus gléasanna sínithe isteach",
+      "rowSubtitle": "Athbhreithnigh agus dícheangail sínithe isteach níos nuaí ón mbrabhsálaí"
     }
   },
   "preferences": {

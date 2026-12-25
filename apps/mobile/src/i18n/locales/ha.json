@@ -551,6 +551,14 @@
       "chat": "tattaunawa",
       "notifications": "sanarwa",
       "integrations": "haɗe-haɗe"
+    },
+    "personalAccessTokens": {
+      "title": "Tokan shiga na sirri",
+      "rowSubtitle": "Ƙirƙira da soke tokan don API"
+    },
+    "signedInDevices": {
+      "title": "Manhajoji da na'urorin da suka shiga",
+      "rowSubtitle": "Bita ka cire haɗin sabbin shigowar mai bincike"
     }
   },
   "preferences": {

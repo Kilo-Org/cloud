@@ -551,6 +551,14 @@
       "chat": "чат",
       "notifications": "хабарландырулар",
       "integrations": "интеграциялар"
+    },
+    "personalAccessTokens": {
+      "title": "Жеке қатынау токендері",
+      "rowSubtitle": "API үшін токендерді жасау және күшін жою"
+    },
+    "signedInDevices": {
+      "title": "Кірген қолданбалар мен құрылғылар",
+      "rowSubtitle": "Жаңа браузер кірістерін тексеру және ажырату"
     }
   },
   "preferences": {

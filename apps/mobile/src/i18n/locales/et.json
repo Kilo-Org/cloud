@@ -551,6 +551,14 @@
       "chat": "vestlus",
       "notifications": "teavitused",
       "integrations": "integratsioonid"
+    },
+    "personalAccessTokens": {
+      "title": "Isiklikud juurdepääsuload",
+      "rowSubtitle": "Loo ja tühista API jaoks mõeldud load"
+    },
+    "signedInDevices": {
+      "title": "Sisse logitud rakendused ja seadmed",
+      "rowSubtitle": "Vaata üle ja katkesta uuemad brauseri sisselogimised"
     }
   },
   "preferences": {

@@ -551,6 +551,14 @@
       "chat": "sheekaysi",
       "notifications": "ogeysiisyada",
       "integrations": "isku-xidhka"
+    },
+    "personalAccessTokens": {
+      "title": "Tokens gelitaanka shakhsiga",
+      "rowSubtitle": "Abuur oo ka noqo tokens-ka API"
+    },
+    "signedInDevices": {
+      "title": "Barnaamijyada iyo aaladaha lagu soo galay",
+      "rowSubtitle": "Dib u eeg oo ka saar galitaannada browser-ka ee cusub"
     }
   },
   "preferences": {

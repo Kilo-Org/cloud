@@ -278,8 +278,7 @@ export function redirectSystemPath({
         path
       );
     if (organizationInvoicesFixture) {
-      const state = organizationInvoicesFixture[1] ?? 'listed';
-      return `/(app)/(tabs)/(3_profile)/organization/invoices-fixture?state=${state}`;
+      return `/(app)/(tabs)/(3_profile)/organization/invoices-fixture?state=${organizationInvoicesFixture[1] ?? 'listed'}`;
     }
     // Dev-only personal invoices screen against fixed Stripe answers
     // (`dev/personal-invoices-fixture/<listed|empty|error>`): the personal list
@@ -383,6 +382,11 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/kilo-pass-fixture\/(active|ended|empty|loading|error)\/?$/.exec(path);
     if (kiloPassFixture) {
       return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
+    }
+    // Dev-only account handoff rows (`kiloapp:///dev/account-handoff-fixture`).
+    const match = /(?:^|\/)dev\/account-handoff-fixture(?:\/([a-z-]+))?\/?(?:[?#].*)?$/.exec(path);
+    if (match) {
+      return `/(auth)/account-handoff-fixture${match[1] ? `?state=${match[1]}` : ''}`;
     }
   }
   if (handleAppActionPath({ path, initial })) {

@@ -11,6 +11,7 @@ const push = vi.hoisted(() => vi.fn());
 const setLanguagePickerBridge = vi.hoisted(() => vi.fn());
 const confirm = vi.hoisted(() => vi.fn());
 const signOutWeb = vi.hoisted(() => vi.fn());
+const openAppShellHandoff = vi.hoisted(() => vi.fn());
 // The signed-in account read: a test flips one field to reach the state it
 // exercises, and the default is the resolved account every other case sees.
 const currentUser = vi.hoisted(() => ({
@@ -19,9 +20,7 @@ const currentUser = vi.hoisted(() => ({
   refetch: vi.fn(),
 }));
 
-vi.mock('react-native', () => ({
-  View: 'View',
-}));
+vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('expo-crypto', () => {
   let n = 0;
   return { randomUUID: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, '0')}` };
@@ -42,6 +41,7 @@ vi.mock('@/components/ui/icons', () => ({
   Globe: 'Globe',
   KeyRound: 'KeyRound',
   Lock: 'Lock',
+  Monitor: 'Monitor',
   Shield: 'Shield',
   Smartphone: 'Smartphone',
   UserRound: 'UserRound',
@@ -56,6 +56,7 @@ vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/directional-icons', () => ({ DirectionalLogOut: 'DirectionalLogOut' }));
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff }));
 vi.mock('@/lib/auth/push-registration-reconciliation', () => ({
   attemptPushRegistrationReconciliation: vi.fn(),
 }));
@@ -105,9 +106,7 @@ async function mountAccount(settingsTarget?: string): Promise<ReactTestRenderer>
   return view.renderer;
 }
 function findConfigureRows(renderer: ReactTestRenderer) {
-  return renderer.root.findAll(
-    node => typeof node.type === 'string' && (node.type as string) === 'ConfigureRow'
-  );
+  return renderer.root.findAll(node => String(node.type) === 'ConfigureRow');
 }
 function findConfigureRow(renderer: ReactTestRenderer, title: string) {
   const row = findConfigureRows(renderer).find(item => item.props.title === title);
@@ -116,6 +115,10 @@ function findConfigureRow(renderer: ReactTestRenderer, title: string) {
   }
   return row;
 }
+const pressRow = (renderer: ReactTestRenderer, title: string) =>
+  act(() => {
+    (findConfigureRow(renderer, title).props.onPress as () => void)();
+  });
 function findStateNodes(renderer: ReactTestRenderer, type: 'QueryError' | 'RowSkeleton') {
   return renderer.root.findAll(node => String(node.type) === type);
 }
@@ -157,9 +160,7 @@ describe('AccountSettingsScreen', () => {
   it('opens the app language picker from the Language row', async () => {
     const renderer = await mountAccount();
 
-    act(() => {
-      (findConfigureRow(renderer, 'Language').props.onPress as () => void)();
-    });
+    pressRow(renderer, 'Language');
 
     expect(push).toHaveBeenCalledWith('/(app)/language-picker');
     expect(setLanguagePickerBridge).toHaveBeenCalledTimes(1);
@@ -171,23 +172,17 @@ describe('AccountSettingsScreen', () => {
   it('opens trusted hosts, passkeys, and device sessions from their rows', async () => {
     const renderer = await mountAccount();
 
-    act(() => {
-      (findConfigureRow(renderer, 'Trusted hosts').props.onPress as () => void)();
-    });
+    pressRow(renderer, 'Trusted hosts');
     expect(push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/trusted-hosts');
 
-    act(() => {
-      (findConfigureRow(renderer, 'Passkeys').props.onPress as () => void)();
-    });
+    pressRow(renderer, 'Passkeys');
     expect(push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/passkeys');
 
-    act(() => {
-      (findConfigureRow(renderer, 'Device sessions').props.onPress as () => void)();
-    });
+    pressRow(renderer, 'Device sessions');
     expect(push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/device-sessions');
   });
 
-  it('opens the account surfaces the web already had', async () => {
+  it('opens the account surfaces and handoffs the web already had', async () => {
     const renderer = await mountAccount();
 
     const destinations = [
@@ -199,10 +194,20 @@ describe('AccountSettingsScreen', () => {
     ] as const;
 
     for (const [title, href] of destinations) {
-      act(() => {
-        (findConfigureRow(renderer, title).props.onPress as () => void)();
-      });
+      pressRow(renderer, title);
       expect(push).toHaveBeenCalledWith(href);
+    }
+
+    const handoffs = [
+      ['Personal access tokens', 'personal-access-tokens'],
+      ['Signed-in apps and devices', 'signed-in-devices'],
+    ] as const;
+    for (const [title, page] of handoffs) {
+      pressRow(renderer, title);
+      expect(openAppShellHandoff).toHaveBeenCalledWith(
+        { page },
+        { label: title, retryOnError: true }
+      );
     }
   });
 
@@ -212,9 +217,7 @@ describe('AccountSettingsScreen', () => {
     const reports = findConfigureRow(renderer, 'Reports');
     expect(reports.props).toMatchObject({ icon: 'Flag' });
 
-    act(() => {
-      (reports.props.onPress as () => void)();
-    });
+    pressRow(renderer, 'Reports');
     expect(push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/report-receipts');
   });
 
@@ -289,6 +292,8 @@ describe('AccountSettingsScreen', () => {
       'Blocked and muted people',
       'Reports',
       'Device sessions',
+      'Personal access tokens',
+      'Signed-in apps and devices',
       'Sign out of all web sessions',
     ]);
     expect(findStateNodes(renderer, 'QueryError')).toEqual([]);

@@ -9,6 +9,7 @@ import {
   Globe,
   KeyRound,
   Lock,
+  Monitor,
   Shield,
   Smartphone,
   UserRound,
@@ -29,6 +30,7 @@ import { DirectionalLogOut } from '@/components/ui/directional-icons';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
+import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import { attemptPushRegistrationReconciliation } from '@/lib/auth/push-registration-reconciliation';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { getResolvedLanguage, useLanguagePreference } from '@/lib/hooks/use-language-preference';
@@ -200,6 +202,38 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
             subtitle={t('profile.deviceSessionsSubtitle')}
             onPress={() => {
               router.push('/(app)/(tabs)/(3_profile)/device-sessions' as Href);
+            }}
+          />
+        </SettingsTarget>
+        <SettingsTarget item={ACCOUNT_SETTINGS.personalAccessTokens}>
+          <ConfigureRow
+            icon={KeyRound}
+            title={t(ACCOUNT_SETTINGS.personalAccessTokens.label)}
+            subtitle={t('profile.personalAccessTokens.rowSubtitle')}
+            onPress={() => {
+              void openAppShellHandoff(
+                { page: 'personal-access-tokens' },
+                {
+                  label: t(ACCOUNT_SETTINGS.personalAccessTokens.label),
+                  retryOnError: true,
+                }
+              );
+            }}
+          />
+        </SettingsTarget>
+        <SettingsTarget item={ACCOUNT_SETTINGS.signedInDevices}>
+          <ConfigureRow
+            icon={Monitor}
+            title={t(ACCOUNT_SETTINGS.signedInDevices.label)}
+            subtitle={t('profile.signedInDevices.rowSubtitle')}
+            onPress={() => {
+              void openAppShellHandoff(
+                { page: 'signed-in-devices' },
+                {
+                  label: t(ACCOUNT_SETTINGS.signedInDevices.label),
+                  retryOnError: true,
+                }
+              );
             }}
           />
         </SettingsTarget>

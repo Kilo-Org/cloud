@@ -551,6 +551,14 @@
       "chat": "resaka",
       "notifications": "fampandrenesana",
       "integrations": "fampifandraisana"
+    },
+    "personalAccessTokens": {
+      "title": "Toko fidirana manokana",
+      "rowSubtitle": "Mamorona sy manafoana toko ho an'ny API"
+    },
+    "signedInDevices": {
+      "title": "Rindranasa sy fitaovana niditra",
+      "rowSubtitle": "Diniho ary ampivoahy ny fidirana vaovao amin'ny navigateur"
     }
   },
   "preferences": {

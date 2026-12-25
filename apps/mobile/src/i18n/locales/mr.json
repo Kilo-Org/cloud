@@ -551,6 +551,14 @@
       "chat": "चॅट",
       "notifications": "सूचना",
       "integrations": "इंटिग्रेशन्स"
+    },
+    "personalAccessTokens": {
+      "title": "वैयक्तिक प्रवेश टोकन्स",
+      "rowSubtitle": "API साठी टोकन्स तयार करा आणि रद्द करा"
+    },
+    "signedInDevices": {
+      "title": "साइन इन केलेली अॅप्स आणि डिव्हाइस",
+      "rowSubtitle": "नवीन ब्राउझर साइन-इन तपासा आणि डिस्कनेक्ट करा"
     }
   },
   "preferences": {

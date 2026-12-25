@@ -551,6 +551,14 @@
       "chat": "чат",
       "notifications": "мэдэгдэл",
       "integrations": "интеграцууд"
+    },
+    "personalAccessTokens": {
+      "title": "Хувийн хандалтын токенууд",
+      "rowSubtitle": "API-д зориулсан токен үүсгэж, хүчингүй болгох"
+    },
+    "signedInDevices": {
+      "title": "Нэвтэрсэн апп болон төхөөрөмжүүд",
+      "rowSubtitle": "Хөтчөөр хийсэн шинэ нэвтрэлтийг шалгаж, салгах"
     }
   },
   "preferences": {

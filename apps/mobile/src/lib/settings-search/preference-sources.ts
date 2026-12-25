@@ -104,6 +104,11 @@ const ACCOUNT_SETTINGS = {
   blockedPeople: defineSetting('account.blocked-people', 'profile.blockedPeople.title'),
   reportReceipts: defineSetting('account.report-receipts', 'profile.reportReceipts.title'),
   deviceSessions: defineSetting('account.device-sessions', 'common.deviceSessions'),
+  personalAccessTokens: defineSetting(
+    'account.personal-access-tokens',
+    'profile.personalAccessTokens.title'
+  ),
+  signedInDevices: defineSetting('account.signed-in-devices', 'profile.signedInDevices.title'),
   browserSignOut: defineSetting('account.browser-sign-out', 'profile.signOutWeb.title', 'signOut'),
 } as const;
 

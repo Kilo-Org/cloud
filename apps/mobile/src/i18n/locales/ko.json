@@ -550,6 +550,14 @@
       "chat": "채팅",
       "notifications": "알림",
       "integrations": "연동"
+    },
+    "personalAccessTokens": {
+      "title": "개인 액세스 토큰",
+      "rowSubtitle": "API용 토큰 생성 및 폐기"
+    },
+    "signedInDevices": {
+      "title": "로그인한 앱 및 기기",
+      "rowSubtitle": "최신 브라우저 로그인 확인 및 연결 해제"
     }
   },
   "preferences": {

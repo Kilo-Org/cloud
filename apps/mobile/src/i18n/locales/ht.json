@@ -551,6 +551,14 @@
       "chat": "diskisyon",
       "notifications": "notifikasyon",
       "integrations": "entegrasyon"
+    },
+    "personalAccessTokens": {
+      "title": "Tokèn aksè pèsonèl",
+      "rowSubtitle": "Kreye epi revoke tokèn pou API a"
+    },
+    "signedInDevices": {
+      "title": "Aplikasyon ak aparèy ki konekte yo",
+      "rowSubtitle": "Revize epi dekonekte koneksyon navigatè ki pi resan yo"
     }
   },
   "preferences": {

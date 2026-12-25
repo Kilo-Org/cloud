@@ -285,7 +285,7 @@ describe('the discovered state', () => {
     expect(world.calls).toHaveLength(2);
   });
 
-  it('asks a server that answered with no tools again, never serving the empty list', async () => {
+  it('asks a server that answered with no tools again on Retry, never serving the empty list', async () => {
     const alpha = server({ id: 'alpha' });
     world.servers = [alpha];
     discovery.answer = () => Effect.succeed([]);
@@ -296,7 +296,7 @@ describe('the discovered state', () => {
     ]);
 
     discovery.answer = () => Effect.succeed([tool('mcp_alpha_read')]);
-    await ensureRemoteMcp(place);
+    await ensureRemoteMcp(place, { retry: true });
 
     expect(world.calls).toHaveLength(2);
     expect(remoteMcpState()).toEqual([

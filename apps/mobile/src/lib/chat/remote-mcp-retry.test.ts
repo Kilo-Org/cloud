@@ -1,13 +1,16 @@
 import { Effect } from 'effect';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteMcpError } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
-import { place, server, tool } from './remote-mcp.test-helpers';
+import { DISCOVERY_COOLDOWN_MS, isCoolingDown } from './remote-mcp-cache';
+import { place, server, stateOf, tool } from './remote-mcp.test-helpers';
 import {
   discovery,
   ensureRemoteMcp,
   flush,
+  remoteMcpState,
+  remoteServerToolNames,
   resetWorld,
   whenReleased,
   world,
@@ -21,6 +24,182 @@ import {
 
 beforeEach(() => {
   resetWorld();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('the discovery cooldown', () => {
+  it('reuses a failed discovery on an automatic ask during the cooldown', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    discovery.answer = () =>
+      Effect.fail(new RemoteMcpError({ serverId: 'alpha', kind: 'unreachable', cause: 'gone' }));
+
+    await ensureRemoteMcp(place);
+    expect(world.calls).toHaveLength(1);
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'failed', toolCount: 0, retryable: true }),
+    ]);
+
+    await ensureRemoteMcp(place);
+    expect(world.calls).toHaveLength(1);
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'failed', toolCount: 0, retryable: true }),
+    ]);
+
+    discovery.answer = () => Effect.succeed([tool('mcp_alpha_read')]);
+    await ensureRemoteMcp(place, { retry: true });
+
+    expect(world.calls).toHaveLength(2);
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'ready', toolCount: 1, retryable: false }),
+    ]);
+  });
+
+  it('reuses a signIn failure during the cooldown and retries on Retry', async () => {
+    const oauth = server({ id: 'gamma', auth: { type: 'oauth' } });
+    world.servers = [oauth];
+    discovery.answer = () =>
+      Effect.fail(
+        new RemoteMcpError({ serverId: 'gamma', kind: 'unauthorized', cause: 'sign in' })
+      );
+
+    await ensureRemoteMcp(place);
+    await ensureRemoteMcp(place);
+
+    expect(world.calls).toHaveLength(1);
+    expect(remoteMcpState()).toEqual([
+      stateOf(oauth, { status: 'signIn', toolCount: 0, retryable: false }),
+    ]);
+
+    discovery.answer = () => Effect.succeed([tool('mcp_gamma_read')]);
+    await ensureRemoteMcp(place, { retry: true });
+
+    expect(world.calls).toHaveLength(2);
+    expect(remoteMcpState()).toEqual([
+      stateOf(oauth, { status: 'ready', toolCount: 1, retryable: false }),
+    ]);
+  });
+
+  it('reuses an empty catalog during the cooldown and asks again once it elapses', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    let now = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    discovery.answer = () => Effect.succeed([]);
+
+    await ensureRemoteMcp(place);
+    expect(world.calls).toHaveLength(1);
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'ready', toolCount: 0, retryable: true }),
+    ]);
+
+    await ensureRemoteMcp(place);
+    expect(world.calls).toHaveLength(1);
+
+    now += DISCOVERY_COOLDOWN_MS;
+    discovery.answer = () => Effect.succeed([tool('mcp_alpha_read')]);
+    await ensureRemoteMcp(place);
+
+    expect(world.calls).toHaveLength(2);
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'ready', toolCount: 1, retryable: false }),
+    ]);
+  });
+
+  it('never lets a superseded discovery arm a cooldown for the newer config', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    let now = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    let call = 0;
+    discovery.answer = () => {
+      call += 1;
+      if (call === 1) {
+        return whenReleased(gate.promise, []);
+      }
+      return Effect.fail(
+        new RemoteMcpError({ serverId: 'alpha', kind: 'unreachable', cause: 'gone' })
+      );
+    };
+
+    world.servers = [server({ id: 'alpha', url: 'https://old.example/mcp' })];
+    const superseded = ensureRemoteMcp(place);
+
+    const current = server({ id: 'alpha', url: 'https://new.example/mcp' });
+    world.servers = [current];
+    await ensureRemoteMcp(place, { retry: true });
+    expect(world.calls).toHaveLength(2);
+    expect(remoteMcpState()).toEqual([
+      stateOf(current, { status: 'failed', toolCount: 0, retryable: true }),
+    ]);
+
+    now = 20_000;
+    gate.resolve(undefined);
+    await superseded;
+
+    now = 1000 + DISCOVERY_COOLDOWN_MS;
+    await ensureRemoteMcp(place);
+    expect(world.calls).toHaveLength(3);
+  });
+
+  it('never lets a superseded same-config call failure overwrite a successful Retry', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    let now = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+
+    await ensureRemoteMcp(place);
+    const first = world.calls[0]?.deps;
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'ready', toolCount: 1, retryable: false }),
+    ]);
+
+    /* One call from the first attempt fails and marks the row failed. */
+    first?.onCallFailure?.(
+      new RemoteMcpError({ serverId: 'alpha', kind: 'unreachable', cause: 'gone' })
+    );
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'failed', toolCount: 0, retryable: true }),
+    ]);
+
+    /* A Retry for the same config succeeds and clears the cooldown. */
+    now = 20_000;
+    await ensureRemoteMcp(place, { retry: true });
+    expect(world.calls).toHaveLength(2);
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'ready', toolCount: 1, retryable: false }),
+    ]);
+
+    /* Another call from the superseded attempt fails late: the fresh ready
+       state and the cleared cooldown stand. */
+    first?.onCallFailure?.(
+      new RemoteMcpError({ serverId: 'alpha', kind: 'unreachable', cause: 'gone' })
+    );
+
+    expect(remoteMcpState()).toEqual([
+      stateOf(alpha, { status: 'ready', toolCount: 1, retryable: false }),
+    ]);
+    expect(isCoolingDown('alpha', now)).toBe(false);
+    await ensureRemoteMcp(place);
+    expect(world.calls).toHaveLength(2);
+  });
+
+  it('reconnects automatically once connectivity returns after an offline ask', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    world.connectivity = 'offline';
+
+    await ensureRemoteMcp(place);
+    expect(world.calls).toHaveLength(0);
+
+    world.connectivity = 'online';
+    await ensureRemoteMcp(place);
+
+    expect(world.calls).toHaveLength(1);
+    expect(remoteServerToolNames()).toEqual(['mcp_alpha_read']);
+  });
 });
 
 describe('admitting a Retry after it waited on a running pass', () => {

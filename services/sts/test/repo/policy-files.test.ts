@@ -38,6 +38,7 @@ import {
   shippedPolicySources,
 } from './repo';
 import { createProvider, providerFetch, signToken } from '../worker/support';
+import { CLOUD_WORKFLOW_FILES } from '../worker/cloud-workflow-files';
 
 function publicSecretNamesInPolicy(policy: {
   secrets: readonly string[];
@@ -87,9 +88,44 @@ scopes:
   - uts:bot-token.mint
 `;
 
+const CLOUD_WORKFLOW_PREFIX = 'Kilo-Org/cloud/.github/workflows/';
+
+/**
+ * Workflow files named by a shipped Kilo-Org/cloud policy. A policy can land before its workflow
+ * file (or after it is removed), and the carve-out tests still present each listed file.
+ */
+function policyWorkflowFiles(): string[] {
+  return policyIndex
+    .all()
+    .filter(
+      policy =>
+        policy.identity.kind === 'github-oidc' && policy.identity.repository === 'Kilo-Org/cloud'
+    )
+    .flatMap(policy => {
+      if (policy.identity.kind !== 'github-oidc') return [];
+      return [
+        ...policy.identity.jobWorkflowRefs,
+        ...(policy.identity.callerWorkflowRefs ?? []),
+      ].flatMap(ref => {
+        if (!ref.startsWith(CLOUD_WORKFLOW_PREFIX)) return [];
+        const file = ref.slice(CLOUD_WORKFLOW_PREFIX.length).split('@')[0];
+        return file === undefined || file.length === 0 ? [] : [file];
+      });
+    });
+}
+
 describe('policy files', () => {
   it('lists every file in the policy directory and no other', () => {
     expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
+  });
+
+  it('keeps the workflow list used by carve-out tests in sync with the workflows and policies', () => {
+    const directory = readdirSync(join(repoRoot, '.github/workflows')).filter(file =>
+      /\.ya?ml$/.test(file)
+    );
+    expect([...CLOUD_WORKFLOW_FILES].sort()).toEqual(
+      [...new Set([...directory, ...policyWorkflowFiles()])].sort()
+    );
   });
 
   it('matches the compiled policies to the shipped YAML sources', () => {

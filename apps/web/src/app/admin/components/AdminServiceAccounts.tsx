@@ -9,6 +9,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import {
+  SERVICE_ACCOUNT_DAILY_LIMIT_MAX_USD,
+  SERVICE_ACCOUNT_DESCRIPTION_MAX_LENGTH,
+  SERVICE_ACCOUNT_MONTHLY_LIMIT_MAX_USD,
+  SERVICE_ACCOUNT_NAME_MAX_LENGTH,
+} from '@/lib/service-accounts/service-account-limits';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -146,12 +152,20 @@ export function AdminServiceAccounts() {
       setFormError({ source: 'create', message: 'Name is required.' });
       return;
     }
-    const daily = parseOptionalLimit(dailyLimit, 2000, 'Daily limit');
+    const daily = parseOptionalLimit(
+      dailyLimit,
+      SERVICE_ACCOUNT_DAILY_LIMIT_MAX_USD,
+      'Daily limit'
+    );
     if (!daily.ok) {
       setFormError({ source: 'create', message: daily.error });
       return;
     }
-    const monthly = parseOptionalLimit(monthlyLimit, 100_000, 'Monthly limit');
+    const monthly = parseOptionalLimit(
+      monthlyLimit,
+      SERVICE_ACCOUNT_MONTHLY_LIMIT_MAX_USD,
+      'Monthly limit'
+    );
     if (!monthly.ok) {
       setFormError({ source: 'create', message: monthly.error });
       return;
@@ -234,7 +248,7 @@ export function AdminServiceAccounts() {
                         id="admin-sa-name"
                         value={name}
                         onChange={e => setName(e.target.value)}
-                        maxLength={100}
+                        maxLength={SERVICE_ACCOUNT_NAME_MAX_LENGTH}
                         required
                       />
                     </div>
@@ -244,7 +258,7 @@ export function AdminServiceAccounts() {
                         id="admin-sa-desc"
                         value={description}
                         onChange={e => setDescription(e.target.value)}
-                        maxLength={500}
+                        maxLength={SERVICE_ACCOUNT_DESCRIPTION_MAX_LENGTH}
                       />
                     </div>
                     <div className="space-y-1">
@@ -254,7 +268,7 @@ export function AdminServiceAccounts() {
                         type="number"
                         step="any"
                         min="0"
-                        max="2000"
+                        max={String(SERVICE_ACCOUNT_DAILY_LIMIT_MAX_USD)}
                         value={dailyLimit}
                         onChange={e => setDailyLimit(e.target.value)}
                       />
@@ -266,7 +280,7 @@ export function AdminServiceAccounts() {
                         type="number"
                         step="any"
                         min="0"
-                        max="100000"
+                        max={String(SERVICE_ACCOUNT_MONTHLY_LIMIT_MAX_USD)}
                         value={monthlyLimit}
                         onChange={e => setMonthlyLimit(e.target.value)}
                       />

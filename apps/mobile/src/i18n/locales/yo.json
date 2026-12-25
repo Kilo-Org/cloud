@@ -3035,6 +3035,9 @@
       "sheetTitle": "Àwọn ìpè ohun èlò",
       "condensedLabel": "{{itemCount}} ohun; {{last}}",
       "condensedLabel_other": "{{itemCount}} ohun; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "A ti gé àbájáde náà kúrú."
     }
   },
   "bootstrap": {

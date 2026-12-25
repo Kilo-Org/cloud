@@ -6,6 +6,8 @@ import {
   type NetworkSecretPolicy,
 } from '@kilocode/worker-utils/network-secrets';
 
+const { MAX_KEY_LENGTH: KEY_LIMIT, MAX_VALUE_LENGTH } = NETWORK_SECRET_LIMITS;
+
 export type NetworkSecretDraft = NetworkSecretPolicy & { key: string; value?: string };
 
 export type NetworkSecretFormState = {
@@ -44,7 +46,7 @@ function networkSecretIssueMessage(issue: NetworkSecretIssue): string {
   const field = issue.path[0];
   if (field === 'key') {
     if (issue.code === 'too_small') return 'Variable name is required.';
-    if (issue.code === 'too_big') return 'Variable name must be 128 characters or fewer.';
+    if (issue.code === 'too_big') return `Variable name must be ${KEY_LIMIT} characters or fewer.`;
     if (issue.code === 'invalid_format') {
       return 'Use letters, numbers, and underscores, starting with a letter or underscore.';
     }
@@ -52,7 +54,7 @@ function networkSecretIssueMessage(issue: NetworkSecretIssue): string {
   }
   if (field === 'value') {
     if (issue.code === 'too_small') return 'Value is required.';
-    if (issue.code === 'too_big') return 'Value must be 8192 characters or fewer.';
+    if (issue.code === 'too_big') return `Value must be ${MAX_VALUE_LENGTH} characters or fewer.`;
     return issue.code === 'custom' ? issue.message : 'Enter a valid value.';
   }
   if (field === 'allowedHosts') {
@@ -60,7 +62,7 @@ function networkSecretIssueMessage(issue: NetworkSecretIssue): string {
     if (issue.code === 'too_big') {
       return issue.path.length === 1
         ? `Enter at most ${NETWORK_SECRET_LIMITS.MAX_HOSTS} allowed domains.`
-        : 'Allowed domains must be 253 characters or fewer.';
+        : `Allowed domains must be ${NETWORK_SECRET_LIMITS.MAX_HOST_LENGTH} characters or fewer.`;
     }
     if (issue.code === 'invalid_format') {
       return 'Enter a valid domain name, such as example.com.';

@@ -15,6 +15,14 @@ import { CronPreview } from './CronPreview';
 import { CronExpressionInput } from './CronExpressionInput';
 import { cn } from '@/lib/utils';
 import { Code } from 'lucide-react';
+import {
+  DEFAULT_SCHEDULE,
+  DAY_NAMES,
+  cronToSchedule,
+  formatTime12h,
+  type Frequency,
+  type SimpleSchedule,
+} from './describe-cron';
 
 type ScheduleBuilderProps = {
   cronExpression: string;
@@ -23,32 +31,7 @@ type ScheduleBuilderProps = {
   disabled?: boolean;
 };
 
-// ============================================================================
-// Simple schedule types
-// ============================================================================
-
-type Frequency = 'every-n-minutes' | 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'monthly';
-
-type SimpleSchedule = {
-  frequency: Frequency;
-  minute: number; // 0-59
-  hour: number; // 0-23
-  intervalMinutes: number; // for every-n-minutes
-  days: boolean[]; // [Sun, Mon, Tue, Wed, Thu, Fri, Sat]
-  monthDay: number; // 1-31
-};
-
-const DEFAULT_SCHEDULE: SimpleSchedule = {
-  frequency: 'daily',
-  minute: 0,
-  hour: 9,
-  intervalMinutes: 10,
-  days: [false, true, true, true, true, true, false], // weekdays
-  monthDay: 1,
-};
-
 const DAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
-const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const FREQUENCY_OPTIONS: { value: Frequency; label: string }[] = [
   { value: 'every-n-minutes', label: 'Every N minutes' },
@@ -81,89 +64,6 @@ function scheduleToCron(s: SimpleSchedule): string {
     case 'monthly':
       return `${s.minute} ${s.hour} ${s.monthDay} * *`;
   }
-}
-
-/**
- * Try to parse a cron expression into a simple schedule.
- * Returns null if the expression can't be represented in simple mode.
- */
-function cronToSchedule(cron: string): SimpleSchedule | null {
-  if (!cron.trim()) return null;
-  const parts = cron.trim().split(/\s+/);
-  if (parts.length !== 5) return null;
-
-  const [minPart, hourPart, dayPart, monthPart, dowPart] = parts;
-
-  // every N minutes: */N * * * *
-  if (
-    minPart.startsWith('*/') &&
-    hourPart === '*' &&
-    dayPart === '*' &&
-    monthPart === '*' &&
-    dowPart === '*'
-  ) {
-    const n = parseInt(minPart.slice(2), 10);
-    if (!isNaN(n) && n >= 1 && n <= 59) {
-      return { ...DEFAULT_SCHEDULE, frequency: 'every-n-minutes', intervalMinutes: n };
-    }
-  }
-
-  // hourly: N * * * *
-  if (
-    /^\d+$/.test(minPart) &&
-    hourPart === '*' &&
-    dayPart === '*' &&
-    monthPart === '*' &&
-    dowPart === '*'
-  ) {
-    const min = parseInt(minPart, 10);
-    if (min >= 0 && min <= 59) {
-      return { ...DEFAULT_SCHEDULE, frequency: 'hourly', minute: min };
-    }
-  }
-
-  // Need a fixed minute and hour for the remaining patterns
-  if (!/^\d+$/.test(minPart) || !/^\d+$/.test(hourPart)) return null;
-  const minute = parseInt(minPart, 10);
-  const hour = parseInt(hourPart, 10);
-  if (minute < 0 || minute > 59 || hour < 0 || hour > 23) return null;
-
-  // monthly: M H D * *
-  if (/^\d+$/.test(dayPart) && monthPart === '*' && dowPart === '*') {
-    const day = parseInt(dayPart, 10);
-    if (day >= 1 && day <= 31) {
-      return { ...DEFAULT_SCHEDULE, frequency: 'monthly', minute, hour, monthDay: day };
-    }
-  }
-
-  if (dayPart !== '*' || monthPart !== '*') return null;
-
-  // daily: M H * * *
-  if (dowPart === '*') {
-    return { ...DEFAULT_SCHEDULE, frequency: 'daily', minute, hour };
-  }
-
-  // weekdays: M H * * 1-5
-  if (dowPart === '1-5') {
-    return { ...DEFAULT_SCHEDULE, frequency: 'weekdays', minute, hour };
-  }
-
-  // weekly: M H * * 0,1,3 etc
-  if (/^[0-6](,[0-6])*$/.test(dowPart)) {
-    const dayNums = dowPart.split(',').map(Number);
-    const days = [false, false, false, false, false, false, false];
-    for (const d of dayNums) days[d] = true;
-    return { ...DEFAULT_SCHEDULE, frequency: 'weekly', minute, hour, days };
-  }
-
-  return null;
-}
-
-function formatTime12h(hour: number, minute: number): string {
-  const period = hour >= 12 ? 'PM' : 'AM';
-  const h = hour % 12 || 12;
-  const m = minute.toString().padStart(2, '0');
-  return `${h}:${m} ${period}`;
 }
 
 // ============================================================================

@@ -26,7 +26,11 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { stsBrokerProof, readCloudAgentNextSecret } from '../secrets.js';
-import { diagnosticCause, logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import {
+  diagnosticCause,
+  logControlDiagnostic,
+  type ControlDiagnosticFields,
+} from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
 import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
 import {
@@ -171,24 +175,106 @@ async function authorizeOrganization(
   }
 }
 
+type PatLookupFailureReason =
+  | 'environment_invalid'
+  | 'sts_token_unavailable'
+  | 'http_rate_limited'
+  | 'http_error'
+  | 'body_cancel_failed'
+  | 'invalid_json'
+  | 'invalid_response_schema'
+  | 'timeout'
+  | 'aborted'
+  | 'transport_error';
+
+function logPatLookupFailure(
+  reason: PatLookupFailureReason,
+  fields: ControlDiagnosticFields = {}
+): void {
+  logControlDiagnostic('cloud_agent_sandbox_v1_pat_lookup_failed', { reason, ...fields }, 'warn');
+}
+
+function diagnosticErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown';
+  return error.name === '' ? 'unknown' : diagnosticCause(error.name);
+}
+
+function errorNamed(error: unknown, name: string): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name?: unknown }).name === name
+  );
+}
+
+function abortReason(signal: AbortSignal): 'timeout' | 'aborted' {
+  return errorNamed(signal.reason, 'TimeoutError') ? 'timeout' : 'aborted';
+}
+
+async function cancelLookupResponseBody(response: Response): Promise<void> {
+  const body = response.body;
+  if (body === null) return;
+  try {
+    await body.cancel();
+  } catch (error) {
+    logPatLookupFailure('body_cancel_failed', {
+      httpStatus: response.status,
+      errorName: diagnosticErrorName(error),
+    });
+  }
+}
+
 async function lookupPatAtUts(
   gateEnv: GateEnv,
   hash: string,
   signal: AbortSignal
 ): Promise<unknown> {
   const environment = utsEnvironment(gateEnv.workerEnv);
-  if (environment === null) return { status: 'unavailable', retryAfterSeconds: 2 };
+  if (environment === null) {
+    logPatLookupFailure('environment_invalid');
+    return { status: 'unavailable', retryAfterSeconds: 2 };
+  }
   const issuer = UTS_ENDPOINTS[environment].issuer;
+  const lookupState: { aborted: boolean; abortReason: unknown } = {
+    aborted: false,
+    abortReason: undefined,
+  };
   try {
     return await withTimeoutSignal(
       4_500,
       async combined => {
-        if (combined.aborted) return { status: 'unavailable', retryAfterSeconds: 2 };
+        if (combined.aborted) {
+          const reason = abortReason(combined);
+          logPatLookupFailure(reason, {
+            errorName: diagnosticErrorName(combined.reason),
+            aborted: true,
+          });
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        }
         const caller = await readStsToken(gateEnv.workerEnv.STS, STS_UTS_PAT_LOOKUP, gateEnv.ctx, {
           brokerProof: stsBrokerProof(gateEnv.workerEnv),
           signal: combined,
         });
-        if (caller.kind !== 'token') return { status: 'unavailable', retryAfterSeconds: 2 };
+        if (combined.aborted) {
+          logPatLookupFailure(abortReason(combined), {
+            errorName: diagnosticErrorName(combined.reason),
+            aborted: true,
+          });
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        }
+        if (caller.kind !== 'token') {
+          logPatLookupFailure('sts_token_unavailable', {
+            stsReason: caller.reason,
+            deniedReason:
+              caller.deniedReason === undefined ? undefined : diagnosticCause(caller.deniedReason),
+            errorName:
+              caller.errorName === undefined ? undefined : diagnosticCause(caller.errorName),
+            retryAfterSeconds: caller.retryAfterSeconds,
+            aborted: false,
+          });
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        }
         const response = await fetch(`${issuer}${UTS_PAT_LOOKUP_PATH}`, {
           method: 'POST',
           redirect: 'manual',
@@ -202,19 +288,69 @@ async function lookupPatAtUts(
         });
         const retry = Number(response.headers.get('retry-after') ?? '2');
         if (response.status === 429) {
-          await response.body?.cancel().catch(() => undefined);
-          return { status: 'rate_limited', retryAfterSeconds: Number.isFinite(retry) ? retry : 2 };
+          const retryAfterSeconds = Number.isFinite(retry) ? retry : 2;
+          logPatLookupFailure('http_rate_limited', { httpStatus: 429, retryAfterSeconds });
+          await cancelLookupResponseBody(response);
+          return { status: 'rate_limited', retryAfterSeconds };
         }
         if (response.status !== 200) {
-          await response.body?.cancel().catch(() => undefined);
+          logPatLookupFailure('http_error', { httpStatus: response.status });
+          await cancelLookupResponseBody(response);
           return { status: 'unavailable', retryAfterSeconds: 2 };
         }
-        const parsed = UtsPatLookupResultSchema.safeParse(await response.json());
-        return parsed.success ? parsed.data : { status: 'unavailable', retryAfterSeconds: 2 };
+        let body: unknown;
+        try {
+          body = await response.json();
+        } catch (error) {
+          if (combined.aborted) {
+            lookupState.aborted = true;
+            lookupState.abortReason = combined.reason;
+            throw error;
+          }
+          if (errorNamed(error, 'AbortError') || errorNamed(error, 'TimeoutError')) {
+            throw error;
+          }
+          logPatLookupFailure(
+            errorNamed(error, 'SyntaxError') ? 'invalid_json' : 'transport_error',
+            {
+              httpStatus: response.status,
+              errorName: diagnosticErrorName(error),
+              aborted: false,
+            }
+          );
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        }
+        const parsed = UtsPatLookupResultSchema.safeParse(body);
+        if (!parsed.success) {
+          logPatLookupFailure('invalid_response_schema', {
+            httpStatus: response.status,
+            issueCount: parsed.error.issues.length,
+          });
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        }
+        return parsed.data;
       },
       signal
     );
-  } catch {
+  } catch (error) {
+    const reason: unknown = lookupState.abortReason;
+    if (
+      lookupState.aborted ||
+      errorNamed(error, 'TimeoutError') ||
+      errorNamed(error, 'AbortError') ||
+      signal.aborted
+    ) {
+      const timedOut = errorNamed(reason, 'TimeoutError') || errorNamed(error, 'TimeoutError');
+      logPatLookupFailure(timedOut ? 'timeout' : 'aborted', {
+        errorName: diagnosticErrorName(error),
+        aborted: true,
+      });
+    } else {
+      logPatLookupFailure('transport_error', {
+        errorName: diagnosticErrorName(error),
+        aborted: false,
+      });
+    }
     return { status: 'unavailable', retryAfterSeconds: 2 };
   }
 }

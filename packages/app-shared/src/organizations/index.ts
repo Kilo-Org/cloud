@@ -5,6 +5,7 @@ export * from './name';
 export * from './running-trial';
 export * from './mode-slug';
 export * from './browser-control';
+export * from './local-session-sync';
 export * from './audit-log-details';
 export * from './guardrails';
 export * from './kilo-organization';

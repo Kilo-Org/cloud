@@ -38,6 +38,10 @@
     {
       "name": "no-date-parse",
       "specifier": "../../tools/oxlint/no-date-parse/index.ts"
+    },
+    {
+      "name": "mobile-auth-boundary",
+      "specifier": "../../tools/oxlint/mobile-auth-boundary/index.ts"
     }
   ],
   "options": {
@@ -736,6 +740,20 @@
       "files": ["src/components/agent-briefing/briefing-list-screen.mounted.test.tsx"],
       "rules": {
         "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Mobile auth boundary modules decode wire payloads; malformed responses
+      // must become typed boundary errors instead of raw parse exceptions.
+      "files": ["src/lib/auth/**/*.ts", "src/lib/auth/**/*.tsx"],
+      "rules": {
+        "mobile-auth-boundary/require-typed-boundary-error": "error"
+      }
+    },
+    {
+      "files": ["src/lib/auth/**/*.test.ts", "src/lib/auth/**/*.test.tsx"],
+      "rules": {
+        "mobile-auth-boundary/require-typed-boundary-error": "off"
       }
     }
   ]

@@ -156,6 +156,7 @@ describe('cli_sessions_v2 live roster active index', () => {
       'IDX_cli_sessions_v2_user_cloud_agent_created',
       'IDX_cli_sessions_v2_user_cloud_agent_live_recency',
       'IDX_cli_sessions_v2_user_cloud_agent_scope_unlinked',
+      'IDX_cli_sessions_v2_user_org_cloud_agent_repo_usage',
     ]);
     expect(indexes.get('IDX_cli_sessions_v2_profile_id')).toEqual({
       columns: [{ name: 'profile_id', order: 'asc', nulls: 'last' }],

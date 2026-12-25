@@ -6,6 +6,7 @@ describe('resolveGitHubApiBaseUrl', () => {
     expect(resolveGitHubApiBaseUrl()).toBe('https://api.github.com');
     expect(resolveGitHubApiBaseUrl('')).toBe('https://api.github.com');
     expect(resolveGitHubApiBaseUrl('   ')).toBe('https://api.github.com');
+    expect(resolveGitHubApiBaseUrl('///')).toBe('https://api.github.com');
   });
 
   it('trims and strips trailing slashes from a configured base URL', () => {

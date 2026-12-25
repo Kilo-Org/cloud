@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} տարր; {{last}}",
       "condensedLabel_one": "{{itemCount}} տարր; {{last}}",
       "condensedLabel_other": "{{itemCount}} տարր; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Արդյունքը կրճատվել է։"
     }
   },
   "bootstrap": {

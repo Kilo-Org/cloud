@@ -2522,6 +2522,9 @@
       "condensedLabel": "{{itemCount}} öğe; {{last}}",
       "condensedLabel_one": "{{itemCount}} öğe; {{last}}",
       "condensedLabel_other": "{{itemCount}} öğe; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Sonuç kısaltıldı."
     }
   },
   "bootstrap": {

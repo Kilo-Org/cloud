@@ -61,6 +61,7 @@ import {
 } from '@/lib/cloud-agent-next/sandbox-allocation-offers';
 import { isCouncilActive } from '@kilocode/worker-utils/code-review-council';
 import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
+import { toGitLabEnrollmentTRPCError } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import {
@@ -926,13 +927,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               writtenUpdatedAt: writtenConfigRow?.updated_at,
               inserted: writtenConfigRow?.inserted ?? false,
             });
-            throw error instanceof TRPCError
-              ? error
-              : new TRPCError({
-                  code: 'INTERNAL_SERVER_ERROR',
-                  message: 'Code review settings could not finish applying. Try saving again.',
-                  cause: error,
-                });
+            throw toGitLabEnrollmentTRPCError(
+              error,
+              'Code review settings could not finish applying. Try saving again.'
+            );
           };
           try {
             await enrollSelectedGitLabProjects(
@@ -1398,13 +1396,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               writtenUpdatedAt: writtenConfigRow?.updated_at,
               inserted: writtenConfigRow?.inserted ?? false,
             });
-            throw error instanceof TRPCError
-              ? error
-              : new TRPCError({
-                  code: 'INTERNAL_SERVER_ERROR',
-                  message: 'Code review settings could not finish applying. Try saving again.',
-                  cause: error,
-                });
+            throw toGitLabEnrollmentTRPCError(
+              error,
+              'Code review settings could not finish applying. Try saving again.'
+            );
           };
           if (patchesSelection || input.manuallyAddedRepositories !== undefined) {
             try {

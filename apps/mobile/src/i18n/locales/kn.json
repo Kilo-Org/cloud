@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} ಅಂಶಗಳು; {{last}}",
       "condensedLabel_one": "{{itemCount}} ಅಂಶ; {{last}}",
       "condensedLabel_other": "{{itemCount}} ಅಂಶಗಳು; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "ಫಲಿತಾಂಶವನ್ನು ಮೊಟಕುಗೊಳಿಸಲಾಗಿದೆ."
     }
   },
   "bootstrap": {

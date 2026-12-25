@@ -2,6 +2,7 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { posthogQueryRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import { POSTHOG_API_BASE, POSTHOG_PROJECT_ID } from '@/lib/web-config.server';
 import type * as z from 'zod';
 
 /**
@@ -38,7 +39,7 @@ export async function posthogQuery(name: string, query: string): Promise<PostHog
     throw new Error('No PostHog Query API Key');
   }
 
-  const response = await fetch('https://us.posthog.com/api/projects/141915/query/', {
+  const response = await fetch(`${POSTHOG_API_BASE}/api/projects/${POSTHOG_PROJECT_ID}/query/`, {
     method: 'POST',
     headers: {
       Authorization: providerApiKeyHeaderValue(apiKey, 'bearer'),

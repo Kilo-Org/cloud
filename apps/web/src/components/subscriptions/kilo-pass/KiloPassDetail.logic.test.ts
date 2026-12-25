@@ -167,6 +167,95 @@ describe('KiloPassDetail.logic', () => {
     });
   });
 
+  test('models past due warning copy', () => {
+    const model = getKiloPassSubscriptionDisplayModel({
+      status: 'past_due',
+      cancelAtPeriodEnd: false,
+      nextBillingLabel: 'May 10, 2026',
+      resumesAtLabel: '—',
+    });
+
+    expect(model).toEqual({
+      status: 'past_due',
+      detailDateLabel: 'Next billing',
+      detailDateValue: 'May 10, 2026',
+      cardDateLabel: 'Renews at',
+      cardDateValue: 'May 10, 2026',
+      cardNotice:
+        "We couldn't process your latest Kilo Pass payment. Update your payment method in Stripe to keep your subscription active.",
+      detailAlert: {
+        title: 'Payment problem',
+        description:
+          "We couldn't process your latest Kilo Pass payment. Update your payment method in Stripe to keep your subscription active.",
+      },
+    });
+  });
+
+  test('models incomplete payment warning copy', () => {
+    const model = getKiloPassSubscriptionDisplayModel({
+      status: 'incomplete',
+      cancelAtPeriodEnd: false,
+      nextBillingLabel: 'May 10, 2026',
+      resumesAtLabel: '—',
+    });
+
+    expect(model).toEqual({
+      status: 'incomplete',
+      detailDateLabel: 'Next billing',
+      detailDateValue: 'May 10, 2026',
+      cardDateLabel: 'Renews at',
+      cardDateValue: 'May 10, 2026',
+      cardNotice:
+        "Your Kilo Pass subscription was created, but the payment wasn't completed. Finish payment in Stripe to activate your subscription.",
+      detailAlert: {
+        title: 'Payment incomplete',
+        description:
+          "Your Kilo Pass subscription was created, but the payment wasn't completed. Finish payment in Stripe to activate your subscription.",
+      },
+    });
+  });
+
+  test('models trialing renewal display', () => {
+    const model = getKiloPassSubscriptionDisplayModel({
+      status: 'trialing',
+      cancelAtPeriodEnd: false,
+      nextBillingLabel: 'May 10, 2026',
+      resumesAtLabel: '—',
+    });
+
+    expect(model).toEqual({
+      status: 'trialing',
+      detailDateLabel: 'Next billing',
+      detailDateValue: 'May 10, 2026',
+      cardDateLabel: 'Renews at',
+      cardDateValue: 'May 10, 2026',
+      cardNotice: null,
+      detailAlert: null,
+    });
+  });
+
+  test.each(['canceled', 'unpaid', 'incomplete_expired'] as const)(
+    'models ended copy for %s without renewal labels',
+    status => {
+      const model = getKiloPassSubscriptionDisplayModel({
+        status,
+        cancelAtPeriodEnd: false,
+        nextBillingLabel: 'May 10, 2026',
+        resumesAtLabel: '—',
+      });
+
+      expect(model).toEqual({
+        status: 'ended',
+        detailDateLabel: 'Ended',
+        detailDateValue: 'Subscription ended',
+        cardDateLabel: 'Ended',
+        cardDateValue: 'Subscription ended',
+        cardNotice: 'This Kilo Pass subscription has ended.',
+        detailAlert: null,
+      });
+    }
+  );
+
   test('maps cancel to the Churnkey opener action', () => {
     const model = getKiloPassInlineActionModel({
       hasScheduledChange: false,

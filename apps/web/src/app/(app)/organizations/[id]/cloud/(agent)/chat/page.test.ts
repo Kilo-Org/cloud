@@ -38,6 +38,9 @@ jest.mock('@/components/cloud-agent-next/server/read-known-models', () => ({
 jest.mock('@/components/cloud-agent-next/server/redirect-to-session-scope', () => ({
   redirectToSessionScope: jest.fn(),
 }));
+jest.mock('@/components/organizations/SupportAccessRequestDialog', () => ({
+  SupportAccessRequestDialog: () => null,
+}));
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import React from 'react';
@@ -168,6 +171,27 @@ describe('OrganizationCloudChatPage', () => {
     expect(html).toContain('Access Denied');
     expect(html).toContain('limited to the corporate network');
     expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
+  it('renders the support access needed state for a platform admin denied with 403', async () => {
+    mockAuth.mockResolvedValue({
+      ...refusal(403, 'Support access required'),
+      denial: { status: 403, reason: 'support_access_not_allowlisted', isPlatformAdmin: true },
+    });
+
+    const html = renderToStaticMarkup(await render(organization.id));
+
+    expect(html).toContain('Access needed');
+    expect(html).toContain('available through support access');
+    expect(html).toContain(`href="/organizations/${organization.id}"`);
+    expect(html).toContain(`href="/admin/organizations/${organization.id}"`);
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
+  it('keeps the profile redirect for a 403 refusal without a support denial', async () => {
+    mockAuth.mockResolvedValue(refusal(403, 'sso_required'));
+
+    await expect(render(organization.id)).rejects.toThrow('redirect:/profile');
   });
 
   it('keeps the profile redirect for a refusal without a step-up requirement', async () => {

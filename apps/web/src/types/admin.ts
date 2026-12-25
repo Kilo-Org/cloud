@@ -11,7 +11,10 @@ import type { PaymentMethodStatus } from '@kilocode/web-shared/lib/payment-metho
 import type { UtsRecoveryState } from '@/lib/user/uts-recovery-state';
 import { OrganizationSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { type BalanceForUser } from '@kilocode/web-shared/lib/user/balance';
-import type { PaginationMetadata } from '@kilocode/web-shared/types/pagination';
+import {
+  PaginationMetadataSchema,
+  type PaginationMetadata,
+} from '@kilocode/web-shared/types/pagination';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { ClientUser } from '@/lib/user/client-user';
 
@@ -77,12 +80,7 @@ export const AdminOrganizationSchema = OrganizationSchema.extend({
 
 export const OrganizationsApiGetResponseSchema = z.object({
   organizations: z.array(AdminOrganizationSchema),
-  pagination: z.object({
-    page: z.number(),
-    limit: z.number(),
-    total: z.number(),
-    totalPages: z.number(),
-  }),
+  pagination: PaginationMetadataSchema,
 });
 
 export type NoteWithAdminUser = UserAdminNote & {
@@ -163,15 +161,18 @@ export const STYTCH_FINGERPRINT_TYPES = [
 export type StytchFingerprintType = (typeof STYTCH_FINGERPRINT_TYPES)[number];
 export const ascendingFirstFields: SortableField[] = ['google_user_email'];
 
-export type OrganizationSortableField =
-  | 'name'
-  | 'microdollars_used'
-  | 'balance'
-  | 'member_count'
-  | 'plan'
-  | 'kilo_pass_tier'
-  | 'latest_stripe_status'
-  | 'subscription_amount_usd';
+export const organizationSortableFields = [
+  'name',
+  'microdollars_used',
+  'balance',
+  'member_count',
+  'plan',
+  'kilo_pass_tier',
+  'latest_stripe_status',
+  'subscription_amount_usd',
+] as const;
+
+export type OrganizationSortableField = (typeof organizationSortableFields)[number];
 
 export type CreditCategorySortableField =
   | 'credit_category'

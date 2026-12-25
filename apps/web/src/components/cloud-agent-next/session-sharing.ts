@@ -1,4 +1,5 @@
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 
 type SharingHistory = { source?: { version: 'v1' | 'v2' } };
 
@@ -18,7 +19,7 @@ export function getSessionSharingDisabledReason({
   historyIsError?: boolean;
 }): string | undefined {
   if (!kiloSessionId) return 'Session ID not available yet.';
-  if (!cloudAgentSessionId?.startsWith('workspace_')) return undefined;
+  if (!cloudAgentSessionId || !isControlPlaneSessionId(cloudAgentSessionId)) return undefined;
   if (sessionVersion === CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2) {
     return 'Sharing is not available for Kilo v2 sessions.';
   }

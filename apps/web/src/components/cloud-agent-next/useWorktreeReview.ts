@@ -16,12 +16,14 @@ import type { StoredSession } from './types';
 import type { SessionConfig } from '@kilocode/cloud-agent-sdk';
 import type { WorktreeFileReviewBindings, WorktreeReviewEditor } from './worktree-review-bindings';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import type { WorktreeReviewSendApi } from './worktree-review-send';
 import type {
   GetWorktreeChangesOutput,
   WorktreeFileQuery,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
+  createWorktreeReviewCapture,
   getWorktreeReviewFreshness,
   sameWorktreeReviewCapture,
   serializeWorktreeReview,
@@ -30,7 +32,7 @@ import {
 } from './worktree-review';
 import {
   createWorktreeReviewSnapshotIndex,
-  findWorktreeReviewSnapshotFile,
+  getWorktreeReviewSnapshotFileEligibility,
   isWorktreeReviewFileAbsent,
   isWorktreeReviewFileAbsentFromIndex,
   verifyWorktreeReviewComments,
@@ -46,7 +48,7 @@ import {
   type WorktreeReviewScope,
 } from './worktree-review-state';
 import { createWorktreeReviewPersistence } from './worktree-review-persistence';
-import { getWorktreeChangesQueryKey, isControlPlaneSessionId } from './worktree-changes';
+import { getWorktreeChangesQueryKey } from './worktree-changes';
 
 export type WorktreeReviewDestination = {
   sessionId: string;
@@ -286,7 +288,7 @@ export function useWorktreeReview({
                 session.session_id === chat.sessionId &&
                 session.organization_id === (organizationId ?? null) &&
                 session.cloud_agent_worktree_id === worktreeId &&
-                session.cloud_agent_session_id?.startsWith('workspace_') &&
+                isControlPlaneSessionId(session.cloud_agent_session_id ?? '') &&
                 session.created_on_platform === 'cloud-agent-web' &&
                 !session.parent_session_id
             );
@@ -389,22 +391,16 @@ export function useWorktreeReview({
         next.set(comment.id, null);
         continue;
       }
-      const listed = findWorktreeReviewSnapshotFile(
-        index,
-        comment.anchor.path,
-        comment.anchor.capture.scope
-      );
+      const eligibility = getWorktreeReviewSnapshotFileEligibility(index, comment);
       next.set(
         comment.id,
-        listed
-          ? {
-              ...scope,
+        eligibility.status === 'listed'
+          ? createWorktreeReviewCapture({
+              scope,
               sourceCloudAgentSessionId: source,
-              revision: listed.revision,
-              scope: comment.anchor.capture.scope,
-              capturedAt: snapshot.capturedAt,
-              comparison: snapshot.comparison,
-            }
+              snapshot,
+              file: eligibility.file,
+            })
           : null
       );
     }
@@ -852,7 +848,7 @@ export function useWorktreeReview({
               session.session_id === frozenDraft.destinationKiloSessionId &&
               session.organization_id === (organizationId ?? null) &&
               session.cloud_agent_worktree_id === worktreeId &&
-              session.cloud_agent_session_id?.startsWith('workspace_') &&
+              isControlPlaneSessionId(session.cloud_agent_session_id ?? '') &&
               session.created_on_platform === 'cloud-agent-web' &&
               !session.parent_session_id
           );

@@ -8,7 +8,16 @@ import {
   BITBUCKET_GIT_ORIGIN,
 } from './scm-capability-contract';
 
-export const NETWORK_SECRET_LIMITS = { MAX_SECRETS: 20, MAX_HOSTS: 10 } as const;
+export const NETWORK_SECRET_LIMITS = {
+  MAX_SECRETS: 20,
+  MAX_HOSTS: 10,
+  MAX_KEY_LENGTH: 128,
+  MAX_VALUE_LENGTH: 8192,
+  MAX_HOST_LENGTH: 253,
+} as const;
+
+const { MAX_HOSTS, MAX_HOST_LENGTH, MAX_KEY_LENGTH, MAX_VALUE_LENGTH } = NETWORK_SECRET_LIMITS;
+const hostList = <T extends z.ZodType>(schema: T) => z.array(schema).min(1).max(MAX_HOSTS);
 
 export class NetworkSecretDestinationError extends Error {
   constructor() {
@@ -39,16 +48,12 @@ export const networkSecretHostSchema = egressDomainSchema.refine(
 );
 
 export const networkSecretStoredPolicySchema = z.object({
-  allowedHosts: z.array(z.string().min(1).max(253)).min(1).max(NETWORK_SECRET_LIMITS.MAX_HOSTS),
+  allowedHosts: hostList(z.string().min(1).max(MAX_HOST_LENGTH)),
   locations: z.array(z.literal('header')).min(1).max(1).default(['header']),
 });
 
 export const networkSecretPolicySchema = networkSecretStoredPolicySchema.extend({
-  allowedHosts: z
-    .array(networkSecretHostSchema)
-    .min(1)
-    .max(NETWORK_SECRET_LIMITS.MAX_HOSTS)
-    .transform(hosts => [...new Set(hosts)].sort()),
+  allowedHosts: hostList(networkSecretHostSchema).transform(hosts => [...new Set(hosts)].sort()),
 });
 
 const scmEnvironmentKeys = new Set([
@@ -70,8 +75,14 @@ const rsaNetworkSecretEnvelopeSchema = z.object({
 export const networkSecretKeyNameSchema = z
   .string()
   .min(1)
-  .max(128)
+  .max(MAX_KEY_LENGTH)
   .regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+
+export const networkSecretValueSchema = z
+  .string()
+  .min(1)
+  .max(MAX_VALUE_LENGTH)
+  .refine(value => !/[\r\n\0]/.test(value), 'A network secret cannot contain a newline or NUL.');
 
 export const networkSecretKeySchema = networkSecretKeyNameSchema.refine(
   key => !scmEnvironmentKeys.has(key),
@@ -131,16 +142,12 @@ export const networkSecretsSchema = z
 
 export const networkSecretInputSchema = networkSecretPolicySchema.extend({
   key: networkSecretKeySchema,
-  value: z
-    .string()
-    .min(1)
-    .max(8192)
-    .refine(value => !/[\r\n\0]/.test(value), 'A network secret cannot contain a newline or NUL.'),
+  value: networkSecretValueSchema,
 });
 
 export const networkSecretChangeSchema = z.union([
   networkSecretInputSchema,
-  z.object({ key: z.string().min(1).max(128), delete: z.literal(true) }),
+  z.object({ key: z.string().min(1).max(MAX_KEY_LENGTH), delete: z.literal(true) }),
 ]);
 
 export type NetworkSecretPolicy = z.infer<typeof networkSecretPolicySchema>;

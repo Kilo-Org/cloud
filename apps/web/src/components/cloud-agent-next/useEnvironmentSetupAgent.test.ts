@@ -2,7 +2,19 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@j
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type { useEnvironmentSetupAgent as UseEnvironmentSetupAgent } from './useEnvironmentSetupAgent';
+
+jest.mock('@kilocode/cloud-agent-profile', () => {
+  const actual = jest.requireActual<typeof CloudAgentProfile>('@kilocode/cloud-agent-profile');
+  return {
+    ...actual,
+    ENVIRONMENT_SETUP_LIMITS: {
+      ...actual.ENVIRONMENT_SETUP_LIMITS,
+      MAX_REQUIREMENTS_LENGTH: 16,
+    },
+  };
+});
 
 Object.assign(globalThis, { React });
 
@@ -80,8 +92,10 @@ jest.mock('@/lib/localStorage', () => ({
 }));
 
 let useEnvironmentSetupAgent: typeof UseEnvironmentSetupAgent;
+let ENVIRONMENT_SETUP_LIMITS: typeof CloudAgentProfile.ENVIRONMENT_SETUP_LIMITS;
 
 beforeAll(async () => {
+  ({ ENVIRONMENT_SETUP_LIMITS } = await import('@kilocode/cloud-agent-profile'));
   ({ useEnvironmentSetupAgent } = await import('./useEnvironmentSetupAgent'));
 });
 
@@ -193,5 +207,63 @@ describe('useEnvironmentSetupAgent variant selection', () => {
     expect(mockStart).toHaveBeenCalledWith(
       expect.objectContaining({ model: 'model-2', variant: 'low' })
     );
+  });
+});
+
+describe('useEnvironmentSetupAgent guidance limit', () => {
+  const repositories = [{ fullName: 'kilo/repo', platform: 'github' as const }];
+  let root: Root;
+  let dom: ReturnType<typeof installDom>;
+  let latest: ReturnType<typeof UseEnvironmentSetupAgent> | undefined;
+
+  function Harness() {
+    latest = useEnvironmentSetupAgent({
+      organizationId: undefined,
+      repositories,
+    });
+    return null;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockStart.mockResolvedValue({ kiloSessionId: 'ses_setup' });
+    mockModelPreferences = {
+      lastSelected: { model: 'model-1' },
+      isLoading: false,
+      setLastSelected: jest.fn(),
+    };
+    latest = undefined;
+    dom = installDom();
+    root = createRoot(dom.container);
+    act(() => root.render(createElement(Harness)));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    dom.cleanup();
+  });
+
+  it('derives the guidance limit from the shared contract', async () => {
+    const maxLength = ENVIRONMENT_SETUP_LIMITS.MAX_REQUIREMENTS_LENGTH;
+    expect(maxLength).toBe(16);
+
+    act(() => latest?.setGuidance('a'.repeat(maxLength)));
+    expect(latest?.canStart).toBe(true);
+
+    await act(async () => {
+      await latest?.startSetup();
+    });
+    expect(mockStart).toHaveBeenCalledWith(
+      expect.objectContaining({ requirements: 'a'.repeat(maxLength) })
+    );
+
+    mockStart.mockClear();
+    act(() => latest?.setGuidance('a'.repeat(maxLength + 1)));
+    expect(latest?.canStart).toBe(false);
+
+    await act(async () => {
+      await latest?.startSetup();
+    });
+    expect(mockStart).not.toHaveBeenCalled();
   });
 });

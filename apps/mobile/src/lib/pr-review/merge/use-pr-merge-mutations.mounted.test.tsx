@@ -3,7 +3,7 @@
 // does. The domain store is the real one; only the transport is faked.
 
 import { createElement } from 'react';
-import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { type QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, TestRenderer } from '@/test/renderer';
@@ -303,11 +303,48 @@ describe('merge cache invalidation scope', () => {
     await submit(handle);
     await waitFor(() => queryClient.getQueryState(targetOverview)?.isInvalidated === true);
 
-    expect(queryClient.getQueryState(targetChecks)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(targetChecks)).toBeUndefined();
     expect(queryClient.getQueryState(targetFiles)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(otherOverview)?.isInvalidated).toBe(false);
     expect(queryClient.getQueryState(otherChecks)?.isInvalidated).toBe(false);
     expect(queryClient.getQueryState(otherFiles)?.isInvalidated).toBe(false);
+    renderer.unmount();
+  });
+
+  it('keeps an actively observed checks entry for the current head', async () => {
+    transport.merge.mockResolvedValueOnce({
+      merged: true,
+      sha: 'a'.repeat(40),
+      branchDeleted: true,
+    });
+    const { renderer, handle, queryClient } = mountMergeScreen();
+    const currentOverview = [
+      'githubPrReview',
+      'getPullRequest',
+      { owner: 'octocat', repo: 'hello', number: 1 },
+    ];
+    const currentChecks = [
+      'githubPrReview',
+      'listChecks',
+      { owner: 'octocat', repo: 'hello', ref: 'a'.repeat(40) },
+    ];
+    queryClient.setQueryData(currentOverview, {});
+    queryClient.setQueryData(currentChecks, { checks: [] });
+    const observer = new QueryObserver(queryClient, {
+      queryKey: currentChecks,
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+      queryFn: () => Promise.resolve({ checks: [] }),
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+
+    await submit(handle);
+    await waitFor(() => queryClient.getQueryState(currentOverview)?.isInvalidated === true);
+
+    // An observed current-head checks cache is still needed, so it survives.
+    expect(queryClient.getQueryState(currentChecks)).toBeDefined();
+
+    unsubscribe();
     renderer.unmount();
   });
 });

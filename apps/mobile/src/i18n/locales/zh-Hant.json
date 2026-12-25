@@ -2490,6 +2490,9 @@
       "sheetTitle": "工具呼叫",
       "condensedLabel": "{{itemCount}} 個項目; {{last}}",
       "condensedLabel_other": "{{itemCount}} 個項目; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "結果已截斷。"
     }
   },
   "bootstrap": {

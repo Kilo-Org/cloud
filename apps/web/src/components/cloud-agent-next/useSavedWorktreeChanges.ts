@@ -4,13 +4,10 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { TRPCClientErrorLike } from '@trpc/client';
 import type { GetWorktreeChangesOutput } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
-import {
-  getWorktreeChangesQueryKey,
-  isControlPlaneSessionId,
-  preserveNewerWorktreeChanges,
-} from './worktree-changes';
+import { getWorktreeChangesQueryKey, preserveNewerWorktreeChanges } from './worktree-changes';
 
 export function useSavedWorktreeChanges({
   userId,

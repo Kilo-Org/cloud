@@ -48,6 +48,31 @@ type CodeReviewAnalyticsPanelProps = {
 
 const ALL_REPOSITORIES = '__all_repositories__';
 
+type AnalyticsDashboardCache = {
+  settings: {
+    enabled: boolean;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+};
+
+function matchesAnalyticsScope(
+  queryKey: readonly unknown[],
+  organizationId: string,
+  platform: CodeReviewAnalyticsPlatform
+): boolean {
+  const options = queryKey[1];
+  if (!options || typeof options !== 'object' || !('input' in options)) {
+    return false;
+  }
+  const input = options.input;
+  if (!input || typeof input !== 'object') {
+    return false;
+  }
+  const inputRecord = input as Record<string, unknown>;
+  return inputRecord.organizationId === organizationId && inputRecord.platform === platform;
+}
+
 function formatCount(value: number): string {
   return value.toLocaleString();
 }
@@ -422,17 +447,21 @@ export function CodeReviewAnalyticsPanel({
 
   const setEnabledMutation = useMutation(
     trpc.codeReviews.analytics.setEnabled.mutationOptions({
-      onSuccess: result => {
-        queryClient.setQueryData(
-          trpc.codeReviews.analytics.getDashboard.queryKey(queryInput),
-          previous =>
-            previous
-              ? {
-                  ...previous,
-                  settings: { ...previous.settings, enabled: result.enabled },
-                }
-              : previous
+      onSuccess: (result, variables) => {
+        const scopeFilter = {
+          ...trpc.codeReviews.analytics.getDashboard.pathFilter(),
+          predicate: (query: { queryKey: readonly unknown[] }) =>
+            matchesAnalyticsScope(query.queryKey, variables.organizationId, variables.platform),
+        };
+        queryClient.setQueriesData<AnalyticsDashboardCache>(scopeFilter, previous =>
+          previous
+            ? {
+                ...previous,
+                settings: { ...previous.settings, enabled: result.enabled },
+              }
+            : previous
         );
+        void queryClient.invalidateQueries(scopeFilter);
         toast.success(
           result.enabled ? 'Analytics collection enabled' : 'Analytics collection paused'
         );

@@ -1,5 +1,10 @@
 import { UGC_AGE_POSTURE } from '@kilocode/app-shared/moderation';
 import {
+  DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY,
+  ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
+  ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY,
+} from '@kilocode/app-shared/organizations';
+import {
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   USER_DATA_EXPORT_STATUS_SQL,
   type UserDataExportStatus,
@@ -4426,16 +4431,18 @@ export const organization_local_session_sync_policy = pgView(
     organization_id: uuid().notNull(),
     policy: text(),
   }
-).as(sql`
+).as(
+  sql.raw(`
   SELECT id AS organization_id,
          CASE
            WHEN jsonb_typeof(settings) <> 'object' THEN NULL
-           WHEN NOT (settings ? 'localSessionSync') THEN 'allow'
-           WHEN settings->>'localSessionSync' IN ('allow', 'deny') THEN settings->>'localSessionSync'
+           WHEN NOT (settings ? '${ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY}') THEN '${DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY}'
+           WHEN settings->>'${ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY}' IN (${ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES.map(policy => `'${policy}'`).join(', ')}) THEN settings->>'${ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY}'
          END AS policy
   FROM public.organizations
   WHERE deleted_at IS NULL
-`);
+`)
+);
 
 /**
  * The mail domains whose users must authenticate through the owning
@@ -8762,6 +8769,16 @@ export const cli_sessions_v2 = pgTable(
       .on(table.kilo_user_id, table.cloud_agent_session_scope_id)
       .where(
         sql`${table.cloud_agent_worktree_id} IS NULL AND ${table.cloud_agent_session_scope_id} IS NOT NULL`
+      )
+      .concurrently(),
+    // Supports `loadRepositoryUsageByKey`, which aggregates top-level Cloud Agent
+    // sessions per user and organization by `git_url`. Covers the filtered
+    // columns so the ranking read can use an index-only scan for both personal
+    // and organization scopes. Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_cloud_agent_repo_usage')
+      .on(table.kilo_user_id, table.organization_id, table.git_url, table.created_at)
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL AND ${table.git_url} IS NOT NULL`
       )
       .concurrently(),
   ]
@@ -14150,6 +14167,9 @@ export const container_usage_segment = pgTable(
   table => [
     primaryKey({ columns: [table.interval_id, table.seq] }),
     index('IDX_container_usage_segment_received').on(table.received_at),
+    index('IDX_container_usage_segment_interval_received')
+      .on(table.interval_id, table.received_at)
+      .concurrently(),
     check('container_usage_segment_seq_positive', sql`${table.seq} > 0`),
     check(
       'container_usage_segment_reported_seconds_nonnegative',

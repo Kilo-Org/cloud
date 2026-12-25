@@ -406,8 +406,11 @@ function EnvironmentForm({
     0,
     ENVIRONMENT_LIMITS.MAX_NAME_LENGTH
   );
-  const [name, setName] = useState(existing?.name ?? '');
+  // Retain the name baseline shown when editing starts, even if queries refresh in the background.
+  const [initialName] = useState(() => existing?.name ?? '');
+  const [name, setName] = useState(initialName);
   const savedName = name.trim() || defaultName;
+  const savedNameChanged = savedName !== (existing ? initialName : defaultName);
   const [initialSandboxAllocation] = useState(() =>
     toSelectableAllocation(existing?.sandboxAllocation ?? null)
   );
@@ -461,7 +464,7 @@ function EnvironmentForm({
   const hasUnsavedChanges =
     hasEnvironmentFormChanges(
       {
-        name: existing?.name ?? defaultName,
+        name: existing ? initialName : defaultName,
         script: initialScript,
         startScript: initialStartScript,
         variablesText: initialVariablesText,
@@ -548,7 +551,7 @@ function EnvironmentForm({
         await updateEnvironment.mutateAsync({
           organizationId,
           environmentId: existing.id,
-          name: savedName,
+          ...(savedNameChanged ? { name: savedName } : {}),
           repositories: repositoriesChanged ? repositories : undefined,
           plainVars: variables.plainVars,
           secrets: variables.secrets,

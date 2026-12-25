@@ -173,7 +173,11 @@ export const UNIVERSAL_LINK_ROUTES: readonly UniversalLinkRoute[] = [
   { webPath: '/s/*', appPath: '/(app)/shared/<1>' },
 ] as const;
 
-const KILO_WEB_HOST = 'app.kilo.ai';
+/** Canonical Kilo web host shared by URL parsing and link generation. */
+export const KILO_WEB_HOST = 'app.kilo.ai';
+
+/** Canonical Kilo web origin shared by URL parsing and link generation. */
+export const KILO_WEB_ORIGIN = `https://${KILO_WEB_HOST}`;
 
 type ParsedKiloWebUrl = {
   /** Normalised web pathname; same result as `parseKiloWebPath`. */

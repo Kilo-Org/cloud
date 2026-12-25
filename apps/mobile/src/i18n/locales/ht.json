@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} eleman; {{last}}",
       "condensedLabel_one": "{{itemCount}} eleman; {{last}}",
       "condensedLabel_other": "{{itemCount}} eleman; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Rezilta a koupe."
     }
   },
   "bootstrap": {

@@ -39,9 +39,10 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   cli_sessions_v2,
   cloud_agent_session_runs,
+  cloud_agent_worktrees,
   cloudAgentLiveRecencyAt,
 } from '@kilocode/db/schema';
-import { sessionAssociatedPr } from '@/lib/session-associated-pr';
+import { createSessionAssociatedPr } from '@kilocode/db';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
@@ -168,6 +169,24 @@ const CLOUD_AGENT_LIVE_CUTOFF = sql`now() - interval '15 minutes'`;
  * can have.
  */
 export const CLOUD_AGENT_CANDIDATE_LIMIT = 500;
+
+/**
+ * Joined-workspace session PR lookups, one per statically known tenant scope:
+ * the worktree is joined once by the caller instead of a correlated subquery
+ * per candidate row, and each scope keeps its tenant index usable.
+ */
+const joinedUserSessionAssociatedPr = createSessionAssociatedPr({
+  workspaceMatch: 'joined',
+  tenant: 'user',
+});
+const joinedOrganizationSessionAssociatedPr = createSessionAssociatedPr({
+  workspaceMatch: 'joined',
+  tenant: 'organization',
+});
+const joinedMixedSessionAssociatedPr = createSessionAssociatedPr({
+  workspaceMatch: 'joined',
+  tenant: 'mixed',
+});
 
 type EnrichmentRow = {
   session_id: string;
@@ -621,6 +640,12 @@ export function cloudCandidateQuery({
       : typeof organizationId === 'string'
         ? eq(cli_sessions_v2.organization_id, organizationId)
         : undefined;
+  const sessionAssociatedPr =
+    organizationId === null
+      ? joinedUserSessionAssociatedPr
+      : typeof organizationId === 'string'
+        ? joinedOrganizationSessionAssociatedPr
+        : joinedMixedSessionAssociatedPr;
 
   // Three proofs of life, because no single one covers a cloud session's
   // whole working life:
@@ -714,6 +739,13 @@ export function cloudCandidateQuery({
       pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
     })
     .from(cli_sessions_v2)
+    .leftJoin(
+      cloud_agent_worktrees,
+      and(
+        eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id),
+        isNull(cloud_agent_worktrees.deletion_started_at)
+      )
+    )
     .leftJoinLateral(sessionAssociatedPr, sql`true`)
     .where(
       and(
@@ -1087,19 +1119,26 @@ export async function listActiveSessions({
                 session_pr_url: cli_sessions_v2.pr_url,
                 session_pr_number: cli_sessions_v2.pr_number,
                 session_pr_verified_at: cli_sessions_v2.pr_link_verified_at,
-                pr_url: sessionAssociatedPr.pr_url,
-                pr_number: sessionAssociatedPr.pr_number,
-                pr_state: sessionAssociatedPr.pr_state,
-                pr_title: sessionAssociatedPr.pr_title,
-                pr_head_sha: sessionAssociatedPr.pr_head_sha,
-                pr_observations: sessionAssociatedPr.pr_observations,
-                pr_last_synced_at: sessionAssociatedPr.pr_last_synced_at,
-                pr_review_decision: sessionAssociatedPr.pr_review_decision,
-                review_decision_pending: sessionAssociatedPr.review_decision_pending,
-                pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
+                pr_url: joinedMixedSessionAssociatedPr.pr_url,
+                pr_number: joinedMixedSessionAssociatedPr.pr_number,
+                pr_state: joinedMixedSessionAssociatedPr.pr_state,
+                pr_title: joinedMixedSessionAssociatedPr.pr_title,
+                pr_head_sha: joinedMixedSessionAssociatedPr.pr_head_sha,
+                pr_observations: joinedMixedSessionAssociatedPr.pr_observations,
+                pr_last_synced_at: joinedMixedSessionAssociatedPr.pr_last_synced_at,
+                pr_review_decision: joinedMixedSessionAssociatedPr.pr_review_decision,
+                review_decision_pending: joinedMixedSessionAssociatedPr.review_decision_pending,
+                pr_from_workspace: joinedMixedSessionAssociatedPr.pr_from_workspace,
               })
               .from(cli_sessions_v2)
-              .leftJoinLateral(sessionAssociatedPr, sql`true`)
+              .leftJoin(
+                cloud_agent_worktrees,
+                and(
+                  eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id),
+                  isNull(cloud_agent_worktrees.deletion_started_at)
+                )
+              )
+              .leftJoinLateral(joinedMixedSessionAssociatedPr, sql`true`)
               .where(
                 and(
                   eq(cli_sessions_v2.kilo_user_id, userId),

@@ -992,7 +992,7 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
     expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
   });
 
-  test('returns 200 for a bot credential and refuses a derived delegated workload on an SSO organization session', async () => {
+  test('returns 200 for bot and delegated workload credentials on an organization session', async () => {
     const organizationOwner = await insertTestUser();
     const organization = await createTestOrganization('Workload org', organizationOwner.id, 0);
     await db.insert(organization_sso_domains).values({
@@ -1053,8 +1053,7 @@ describe('POST /api/upload-cli-session-blob-v2', () => {
       })
     );
 
-    expect(workloadResponse.status).toBe(403);
-    expect(mockedGenerateSignedUploadUrl).toHaveBeenCalledTimes(1);
+    expect(workloadResponse.status).toBe(200);
   });
 
   test('rejects an organization-bound credential targeting a personal session with 403', async () => {

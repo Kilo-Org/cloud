@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} વસ્તુઓ; {{last}}",
       "condensedLabel_one": "{{itemCount}} વસ્તુ; {{last}}",
       "condensedLabel_other": "{{itemCount}} વસ્તુઓ; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "પરિણામ કાપી નાખવામાં આવ્યું."
     }
   },
   "bootstrap": {

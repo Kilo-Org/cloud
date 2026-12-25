@@ -1,7 +1,9 @@
 # KFactory configuration API
 
 This contract is for task-pin and profile-publishing consumers of the owner-scoped personal KFactory
-API. All routes share the `/api/kfactory` prefix and require supported personal authentication
+API. For the published local planning skill, the editable starter prompt and reproducible workflow
+examples, see [kfactory-local-planning.md](kfactory-local-planning.md). All routes share the
+`/api/kfactory` prefix and require supported personal authentication
 (browser session or personal device-session bearer token) plus current `can_access_factory`
 permission. Identity comes only from authentication; owner IDs are never accepted from request
 parameters or bodies, and object keys and provider URLs are never accepted or returned. Responses

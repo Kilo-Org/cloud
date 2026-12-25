@@ -120,13 +120,18 @@ export function currentUsageReadScope(): UsageReadScope | undefined {
 }
 
 /**
- * Runs `work` under a fresh usage read scope. The scope is always cleared when
- * `work` settles, so no cached lookup outlives the request.
+ * Runs `work` under a usage read scope. Nested calls reuse the active scope so
+ * work keeps its parent's deadline and shared lookup cache; otherwise a fresh
+ * scope is created and always cleared when `work` settles, so no cached lookup
+ * outlives the request.
  */
 export async function withUsageReadScope<T>(
   work: () => Promise<T>,
   options?: UsageReadScopeOptions
 ): Promise<T> {
+  if (currentUsageReadScope()) {
+    return await work();
+  }
   const scope = new UsageReadScope(options);
   try {
     return await storage.run(scope, work);

@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} items; {{last}}",
       "condensedLabel_one": "{{itemCount}} item; {{last}}",
       "condensedLabel_other": "{{itemCount}} items; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Resultaat is afgekap."
     }
   },
   "bootstrap": {

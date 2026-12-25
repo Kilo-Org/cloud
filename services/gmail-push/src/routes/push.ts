@@ -5,6 +5,7 @@ import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader'
 import { z } from 'zod';
 import type { HonoContext } from '../types';
 import { verifyOidcToken } from '../auth/oidc';
+import { parseTraceContext, toQueueTraceCarrier, traceHeaders } from '../trace';
 import {
   PlatformCredentialError,
   kiloclawPlatformCredential,
@@ -59,6 +60,7 @@ pushRoute.post('/user/:userId', async c => {
     return c.json({ ok: true }, 200);
   }
   const userId = parsedUserId.data;
+  const trace = parseTraceContext(c.req.raw.headers);
 
   // Validate Google OIDC token (issuer, per-user audience) before any platform credential or
   // lookup so unauthenticated requests cannot trigger STS, Postgres, or Durable Object work.
@@ -92,7 +94,7 @@ pushRoute.post('/user/:userId', async c => {
   const emailRes = await c.env.KILOCLAW.fetch(
     new Request(
       `https://kiloclaw/api/platform/gmail-oidc-email?userId=${encodeURIComponent(userId)}`,
-      { headers: { [credential.header]: credential.value } }
+      { headers: { [credential.header]: credential.value, ...traceHeaders(trace) } }
     )
   );
   let gmailPushOidcEmail: string | null;
@@ -150,7 +152,12 @@ pushRoute.post('/user/:userId', async c => {
     messageId = crypto.randomUUID();
   }
 
-  await c.env.GMAIL_PUSH_QUEUE.send({ userId, pubSubBody, messageId });
+  await c.env.GMAIL_PUSH_QUEUE.send({
+    userId,
+    pubSubBody,
+    messageId,
+    ...toQueueTraceCarrier(trace),
+  });
 
   return c.json({ ok: true }, 200);
 });

@@ -62,6 +62,8 @@ const config: Config = {
     '**/src/**/*.test.ts',
     '**/src/**/*.test.tsx',
     '**/src/components/cloud-agent-next/worktree-review-persistence.test.mts',
+    '**/src/components/cloud-agent-next/worktree-review-state.test.mts',
+    '**/src/components/cloud-agent-next/worktree-review.test.mts',
     '<rootDir>/../ai-gateway/**/*.test.mjs',
     // The workspace-tests job runs the other packages/db suites without a database.
     '!**/packages/db/src/**',
@@ -80,9 +82,9 @@ const config: Config = {
     '<rootDir>/../../packages/encryption/',
     '<rootDir>/../../packages/worker-utils/',
     // Script tests are DB-backed and run via `pnpm script`, not jest — except
-    // the mcp-catalog, script-outcome, and stripe trust backfill unit tests, which only exercise
-    // pure library code.
-    '<rootDir>/src/scripts/(?!mcp-catalog/|lib/script-outcome\\.test\\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\\.test\\.ts$)',
+    // the mcp-catalog, script-outcome, managed-indexing smoke, and stripe trust backfill
+    // tests, which only exercise pure library code.
+    '<rootDir>/src/scripts/(?!mcp-catalog/|lib/script-outcome\\.test\\.ts$|managed-indexing/smoke\\.test\\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\\.test\\.ts$)',
     '<rootDir>/../../.worktrees/',
   ],
   modulePathIgnorePatterns: ['<rootDir>/../../.worktrees/'],
@@ -136,6 +138,10 @@ export default useBlacksmithTestSelection
             'config/env/**',
             'docs/kfactory-operations.md',
             'docs/kfactory-messages-api.md',
+            'docs/kfactory-configurations-api.md',
+            'docs/kfactory-local-planning.md',
+            'docs/kfactory-examples/**',
+            'docs/kfactory-skills/**',
             'packages/usage-contracts/routing-metadata.md',
             'packages/web-shared/src/emails/**',
             'services/*/wrangler.jsonc',

@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} poster; {{last}}",
       "condensedLabel_one": "{{itemCount}} post; {{last}}",
       "condensedLabel_other": "{{itemCount}} poster; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Resultatet avkortades."
     }
   },
   "bootstrap": {

@@ -179,6 +179,50 @@ describe('reconcileFirstPage', () => {
     unsubscribe();
   });
 
+  it('retries a mounted infinite entry whose first load failed with no cached data', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let fail = true;
+    const calls: number[] = [];
+    // eslint-disable-next-line require-await -- the recipe pins an async queryFn that fails on demand.
+    const queryFn = async ({ pageParam }: { pageParam: number }): Promise<Page> => {
+      calls.push(pageParam);
+      if (fail) {
+        throw new Error('offline');
+      }
+      return page([{ id: `p${pageParam}`, title: `p${pageParam}` }]);
+    };
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: fullKey,
+      queryFn,
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: Page, _pages: Page[], lastPageParam: number) =>
+        lastPageParam + 1,
+      // The observer stays mounted through a failure; it must not remount-retry
+      // here, so the reconcile below is what recovers it.
+      retryOnMount: false,
+    });
+    // eslint-disable-next-line no-empty-function -- a real listener is required to activate the observer; the body is intentionally empty.
+    const unsubscribe = observer.subscribe(() => {});
+
+    // The cold load fails and leaves no cached data.
+    await expect(observer.refetch({ throwOnError: true })).rejects.toThrow('offline');
+    expect(observer.getCurrentResult().status).toBe('error');
+    expect(observer.getCurrentResult().data).toBeUndefined();
+
+    fail = false;
+    calls.length = 0;
+    await reconcileFirstPage(queryClient, prefix);
+
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data).toEqual({
+      pages: [page([{ id: 'p0', title: 'p0' }])],
+      pageParams: [0],
+    });
+    expect(queryClient.getQueryState(fullKey)?.isInvalidated).toBe(false);
+
+    unsubscribe();
+  });
+
   it('keeps the rows when the page-one refetch fails', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let fail = false;

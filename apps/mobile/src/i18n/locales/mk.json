@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} ставки; {{last}}",
       "condensedLabel_one": "{{itemCount}} ставка; {{last}}",
       "condensedLabel_other": "{{itemCount}} ставки; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Резултатот е скратен."
     }
   },
   "bootstrap": {

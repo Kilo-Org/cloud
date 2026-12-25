@@ -31,6 +31,8 @@ export type UsageWriterConfig = {
   url?: string;
   protectionBypass?: string;
   source?: UsageWriteSource;
+  traceparent?: string;
+  tracestate?: string;
 } & ({ secret?: string; serviceToken?: never } | { secret?: never; serviceToken: string });
 
 type UnavailableWrite = {
@@ -151,6 +153,8 @@ async function sendUsageWrite<Result, Status extends WriterStatus>(
         ...(config.protectionBypass
           ? { 'x-vercel-protection-bypass': config.protectionBypass }
           : {}),
+        ...(config.traceparent ? { traceparent: config.traceparent } : {}),
+        ...(config.tracestate ? { tracestate: config.tracestate } : {}),
       },
       body: JSON.stringify(request.body),
       signal,

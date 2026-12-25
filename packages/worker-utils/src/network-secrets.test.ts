@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  NETWORK_SECRET_LIMITS,
   networkSecretHostSchema,
+  networkSecretInputSchema,
   networkSecretKeyNameSchema,
   networkSecretKeySchema,
   networkSecretChangeSchema,
   networkSecretPolicySchema,
+  networkSecretStoredPolicySchema,
   networkSecretsSchema,
   assertNetworkSecretDestinations,
   isNetworkSecretAllowedTarget,
@@ -25,6 +28,52 @@ function snapshotFor(allowedHosts: string[]) {
     },
   });
 }
+
+describe('network secret limits', () => {
+  it('keeps the shared secret, host, and length limits', () => {
+    expect(NETWORK_SECRET_LIMITS).toEqual({
+      MAX_SECRETS: 20,
+      MAX_HOSTS: 10,
+      MAX_KEY_LENGTH: 128,
+      MAX_VALUE_LENGTH: 8192,
+      MAX_HOST_LENGTH: 253,
+    });
+  });
+
+  it('enforces key, value, and host length boundaries from the shared limits', () => {
+    const key = 'A'.repeat(NETWORK_SECRET_LIMITS.MAX_KEY_LENGTH);
+    expect(networkSecretKeyNameSchema.safeParse(key).success).toBe(true);
+    expect(networkSecretKeyNameSchema.safeParse(`${key}A`).success).toBe(false);
+
+    const input = (value: string) => ({
+      key: 'NPM_TOKEN',
+      value,
+      allowedHosts: ['example.com'],
+      locations: ['header'] as ['header'],
+    });
+    expect(
+      networkSecretInputSchema.safeParse(input('x'.repeat(NETWORK_SECRET_LIMITS.MAX_VALUE_LENGTH)))
+        .success
+    ).toBe(true);
+    expect(
+      networkSecretInputSchema.safeParse(
+        input('x'.repeat(NETWORK_SECRET_LIMITS.MAX_VALUE_LENGTH + 1))
+      ).success
+    ).toBe(false);
+
+    const host = 'a'.repeat(NETWORK_SECRET_LIMITS.MAX_HOST_LENGTH);
+    expect(
+      networkSecretStoredPolicySchema.safeParse({ allowedHosts: [host], locations: ['header'] })
+        .success
+    ).toBe(true);
+    expect(
+      networkSecretStoredPolicySchema.safeParse({
+        allowedHosts: [`${host}a`],
+        locations: ['header'],
+      }).success
+    ).toBe(false);
+  });
+});
 
 describe('network secret key names', () => {
   it.each(['NPM_TOKEN', '_private', 'A1'])('accepts %s as a base key name', key => {

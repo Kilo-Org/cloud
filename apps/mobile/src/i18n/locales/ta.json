@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} உருப்படிகள்; {{last}}",
       "condensedLabel_one": "{{itemCount}} உருப்படி; {{last}}",
       "condensedLabel_other": "{{itemCount}} உருப்படிகள்; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "முடிவு துண்டிக்கப்பட்டது."
     }
   },
   "bootstrap": {

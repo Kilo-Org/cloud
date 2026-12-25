@@ -210,6 +210,23 @@ beforeEach(() => {
   };
 });
 
+describe('SecurityFindingsPage summary fallback', () => {
+  it('passes the zeroed findings summary when stats data is unavailable', () => {
+    renderPage();
+
+    expect(mockFindingsCardProps.value.stats).toEqual({
+      total: 0,
+      critical: 0,
+      high: 0,
+      medium: 0,
+      low: 0,
+      open: 0,
+      fixed: 0,
+      ignored: 0,
+    });
+  });
+});
+
 describe('SecurityFindingsPage scoped status polling', () => {
   it('does not poll listFindings and polls lightweight statuses for active visible findings', () => {
     mockQueryDataByLabel.listFindings = {

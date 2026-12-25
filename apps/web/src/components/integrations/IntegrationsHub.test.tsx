@@ -290,6 +290,21 @@ describe('IntegrationsHub error state', () => {
       title: 'Integrations could not be found',
       guidance: 'Integrations could not be found for this account',
     },
+    {
+      code: 'BAD_REQUEST',
+      title: 'Integration request could not be completed',
+      guidance: 'The page requested invalid integration details',
+    },
+    {
+      code: 'METHOD_NOT_SUPPORTED',
+      title: 'Integrations could not be loaded',
+      guidance: 'Integrations are not available in this environment',
+    },
+    {
+      code: 'PAYLOAD_TOO_LARGE',
+      title: 'Integrations response could not be loaded',
+      guidance: 'The integration status was too large to display',
+    },
   ])('shows $code guidance without a retry action', ({ code, title, guidance }) => {
     mockQueryState.installation = { isError: true, error: { data: { code } } };
 
@@ -300,6 +315,35 @@ describe('IntegrationsHub error state', () => {
     expect(html).toContain(guidance);
     expect(html).not.toContain('<button');
     expect(html).not.toContain('Retry');
+  });
+
+  test('reads a non-retryable code nested under shape.data.code without retry copy', () => {
+    mockQueryState.installation = {
+      isError: true,
+      error: { shape: { data: { code: 'PAYLOAD_TOO_LARGE' } } },
+    };
+
+    const html = renderToStaticMarkup(<IntegrationsHub />);
+
+    expect(html).toContain('Integrations response could not be loaded');
+    expect(html).not.toContain('<button');
+    expect(html).not.toContain('Check your connection');
+  });
+
+  test('prefers a non-retryable code over a concurrent retryable failure', () => {
+    mockQueryState.installation = {
+      isError: true,
+      error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+    };
+    mockQueryState.github = {
+      isError: true,
+      error: { data: { code: 'METHOD_NOT_SUPPORTED' } },
+    };
+
+    const html = renderToStaticMarkup(<IntegrationsHub />);
+
+    expect(html).toContain('Integrations could not be loaded');
+    expect(html).not.toContain('<button');
   });
 
   test('directs organization members without access to an organization admin', () => {

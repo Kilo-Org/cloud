@@ -234,6 +234,8 @@ export const UTS_BROWSER_SESSION_READ_SCOPE = 'uts:browser-session.read';
 export const SESSION_SYNC_GRANTS_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
 /** The mobile app's notification badge read scope. */
 export const NOTIFICATIONS_BADGES_READ_SCOPE = 'notifications:badges.read';
+/** The mobile app's notification badge write scope. */
+export const NOTIFICATIONS_BADGES_WRITE_SCOPE = 'notifications:badges.write';
 /**
  * OpenID Connect sign-in (OIDC Core 1.0): an `id_token` and `/userinfo` naming the account. The
  * wire scope `openid` maps here; its claims are the account id (`sub`) alone.
@@ -1390,7 +1392,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [NOTIFICATIONS_BADGES_READ_SCOPE]: firstPartyScope('notifications', [MOBILE], {
     requiresSession: true,
   }),
-  'notifications:badges.write': firstPartyScope('notifications', [MOBILE], {
+  [NOTIFICATIONS_BADGES_WRITE_SCOPE]: firstPartyScope('notifications', [MOBILE], {
     requiresSession: true,
   }),
   // The home-screen widget (`home-widget.ts`): any user, personal or for one organization; the

@@ -5,8 +5,8 @@
  * plus the user and org scope. We generate records with enough variety across
  * those dimensions that every breakdown chart has multiple slices.
  */
-import { FEATURE_VALUES } from '@kilocode/web-shared/lib/feature-detection';
-import { GatewayApiKindSchema } from '@kilocode/usage-contracts';
+import { FEATURE_VALUES, type FeatureValue } from '@kilocode/web-shared/lib/feature-detection';
+import { GatewayApiKindSchema, type GatewayApiKind } from '@kilocode/usage-contracts';
 
 export type ModelSpec = {
   id: string;
@@ -115,17 +115,23 @@ export function weightedPick<T>(pool: ReadonlyArray<{ value: T; weight: number }
   return pool[pool.length - 1].value;
 }
 
+const FEATURE_WEIGHT_MAP: Partial<Record<FeatureValue, number>> = {
+  'vscode-extension': 50,
+  autocomplete: 20,
+  'cloud-agent': 10,
+  'code-review': 5,
+  cli: 5,
+  'jetbrains-extension': 4,
+  'agent-manager': 1,
+  'managed-indexing': 1,
+};
+
 /** Per-feature weights so e.g. `vscode-extension` dominates. */
-export const FEATURE_WEIGHTS: ReadonlyArray<{ value: string; weight: number }> = [
-  { value: 'vscode-extension', weight: 50 },
-  { value: 'autocomplete', weight: 20 },
-  { value: 'cloud-agent', weight: 10 },
-  { value: 'code-review', weight: 5 },
-  { value: 'cli', weight: 5 },
-  { value: 'jetbrains-extension', weight: 4 },
-  { value: 'agent-manager', weight: 1 },
-  { value: 'managed-indexing', weight: 1 },
-];
+export const FEATURE_WEIGHTS: ReadonlyArray<{ value: FeatureValue; weight: number }> =
+  MOCK_FEATURES.flatMap(feature => {
+    const weight = FEATURE_WEIGHT_MAP[feature];
+    return weight === undefined ? [] : [{ value: feature, weight }];
+  });
 
 export const MODE_WEIGHTS: ReadonlyArray<{ value: string; weight: number }> = [
   { value: 'code', weight: 50 },
@@ -143,10 +149,16 @@ export const EDITOR_WEIGHTS: ReadonlyArray<{ value: string; weight: number }> = 
   { value: 'windsurf', weight: 5 },
 ];
 
-export const API_KIND_WEIGHTS: ReadonlyArray<{ value: string; weight: number }> = [
-  { value: 'chat_completions', weight: 50 },
-  { value: 'messages', weight: 30 },
-  { value: 'responses', weight: 15 },
-  { value: 'fim_completions', weight: 4 },
-  { value: 'embeddings', weight: 1 },
-];
+const API_KIND_WEIGHT_MAP: Partial<Record<GatewayApiKind, number>> = {
+  chat_completions: 50,
+  messages: 30,
+  responses: 15,
+  fim_completions: 4,
+  embeddings: 1,
+};
+
+export const API_KIND_WEIGHTS: ReadonlyArray<{ value: GatewayApiKind; weight: number }> =
+  MOCK_API_KINDS.flatMap(apiKind => {
+    const weight = API_KIND_WEIGHT_MAP[apiKind];
+    return weight === undefined ? [] : [{ value: apiKind, weight }];
+  });

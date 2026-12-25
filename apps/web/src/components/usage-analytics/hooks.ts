@@ -1,11 +1,13 @@
 import { useCallback, useMemo } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { getQueryErrorCode, NON_RETRYABLE_QUERY_ERROR_CODES } from '@/lib/trpc/query-error';
 import type { BreakdownDimension } from '@/routers/usage-analytics-schemas';
 import type { Dimension, Granularity, MetricKey, PeriodOption } from './types';
 import type { DateRange } from './date-range';
 import {
   commonFilters,
+  USAGE_BREAKDOWN_LIMITS,
   USAGE_TABLE_EXPORT_ROWS,
   type UsageQueryCommonArgs,
 } from './usage-query-inputs';
@@ -15,20 +17,19 @@ export { defaultGranularityForPeriod } from './dashboard-state';
 export { EMPTY_FILTERS } from './usage-query-inputs';
 export type { PersonalScope, UsageFilters, ViewAs } from './usage-query-inputs';
 
-const USAGE_STALE_TIME_MS = 5 * 60 * 1000;
+export const USAGE_STALE_TIME_MS = 5 * 60 * 1000;
 
 /**
- * The usage dashboard fires many independent usageAnalytics queries at once.
- * Keeping each query in its own request avoids bundling them into one serverless
- * invocation that executes all of them concurrently against the shared read DB
- * pool.
+ * Usage analytics queries stay out of tRPC batches: each procedure carries its
+ * own bounded read-plan and should not share a request with unrelated calls.
  */
-const USAGE_QUERY_TRPC_OPTIONS = {
+export const USAGE_QUERY_TRPC_OPTIONS = {
   trpc: { context: { skipBatch: true } },
 };
 
 type UsageQueryErrorData = {
   data?: { code?: string; httpStatus?: number; stepUp?: unknown };
+  shape?: { data?: { code?: string; httpStatus?: number; stepUp?: unknown } };
   meta?: { response?: { status?: unknown } | null } | null;
 };
 
@@ -54,7 +55,11 @@ function usageQueryHttpStatus(
   error: unknown,
   data: UsageQueryErrorData['data']
 ): number | undefined {
-  const dataStatus = data?.httpStatus;
+  const dataStatus =
+    data?.httpStatus ??
+    (typeof error === 'object' && error !== null
+      ? (error as UsageQueryErrorData).shape?.data?.httpStatus
+      : undefined);
   if (typeof dataStatus === 'number' && Number.isFinite(dataStatus)) return dataStatus;
   return usageQueryResponseStatus(error);
 }
@@ -63,14 +68,6 @@ const RETRYABLE_USAGE_ERROR_CODES = new Set([
   'INTERNAL_SERVER_ERROR',
   'TIMEOUT',
   'TOO_MANY_REQUESTS',
-]);
-
-const NON_RETRYABLE_USAGE_ERROR_CODES = new Set([
-  'UNAUTHORIZED',
-  'FORBIDDEN',
-  'BAD_REQUEST',
-  'NOT_FOUND',
-  'PRECONDITION_FAILED',
 ]);
 
 /**
@@ -82,9 +79,11 @@ export function shouldRetryUsageQuery(failureCount: number, error: unknown): boo
   if (failureCount >= 2) return false;
   const data = usageQueryErrorData(error);
   if (data?.stepUp != null) return false;
-  const code = data?.code;
+  const code = getQueryErrorCode(error);
   if (code !== undefined) {
-    if (NON_RETRYABLE_USAGE_ERROR_CODES.has(code)) return false;
+    if (NON_RETRYABLE_QUERY_ERROR_CODES.has(code) || code === 'PRECONDITION_FAILED') {
+      return false;
+    }
     if (RETRYABLE_USAGE_ERROR_CODES.has(code)) return true;
     // Unknown explicit error codes are not known to be transient.
     const status = usageQueryHttpStatus(error, data);
@@ -313,6 +312,35 @@ export function useLoadUsageExport(
     });
     return { rows, users };
   }, [trpc, queryClient, args]);
+}
+
+export function useUsageDashboard(
+  args: CommonArgs & {
+    includeUserBreakdown: boolean;
+    featureLimit?: number;
+    modelLimit?: number;
+    projectLimit?: number;
+    userLimit?: number;
+    enabled?: boolean;
+  }
+) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.usageAnalytics.getDashboard.queryOptions(
+      {
+        ...commonFilters(args),
+        includeUserBreakdown: args.includeUserBreakdown,
+        featureLimit: args.featureLimit ?? USAGE_BREAKDOWN_LIMITS.feature,
+        modelLimit: args.modelLimit ?? USAGE_BREAKDOWN_LIMITS.model,
+        projectLimit: args.projectLimit ?? USAGE_BREAKDOWN_LIMITS.project,
+        userLimit: args.userLimit ?? USAGE_BREAKDOWN_LIMITS.user,
+      },
+      USAGE_QUERY_TRPC_OPTIONS
+    ),
+    enabled: args.enabled ?? true,
+    retry: shouldRetryUsageQuery,
+    staleTime: USAGE_STALE_TIME_MS,
+  });
 }
 
 export function useBenchmarkCharges(args: CommonArgs & { enabled?: boolean }) {

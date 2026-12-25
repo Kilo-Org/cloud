@@ -1,3 +1,4 @@
+import { ISOLATED_REPOSITORY_INFERENCE_VERSION } from '@kilocode/web-shared/lib/ai-gateway/isolated-repository-inference';
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 
@@ -10,5 +11,8 @@ export async function GET() {
   } catch {
     return Response.json({ error: 'Isolated inference unavailable' }, { status: 503, headers });
   }
-  return Response.json({ isolatedRepositoryInferenceVersion: 1 }, { headers });
+  return Response.json(
+    { isolatedRepositoryInferenceVersion: ISOLATED_REPOSITORY_INFERENCE_VERSION },
+    { headers }
+  );
 }

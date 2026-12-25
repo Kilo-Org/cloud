@@ -4,7 +4,7 @@ import {
   type AutoRoutingPreviewRequest,
   type MirrorPayload,
 } from '@kilocode/auto-routing-contracts';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import { toUsageRecordWireBody, type UsageRecordRequest } from '@kilocode/usage-contracts';
 import { buildDefaultedLlmUsageRecord } from '@kilocode/worker-utils/llm-usage-record';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
@@ -110,6 +110,15 @@ export async function buildClassifierUsage(
   });
 }
 
+function errorName(error: unknown): string {
+  return typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    typeof error.name === 'string'
+    ? error.name
+    : typeof error;
+}
+
 export async function writeClassifierUsage(
   env: Pick<ClassifierUsageEnv, 'KILO_WEB_API_BASE_URL' | 'STS_ENVIRONMENT'> &
     StsBrokerEnv &
@@ -126,8 +135,25 @@ export async function writeClassifierUsage(
       readSecret: () => readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx),
       brokerProof: () => stsBrokerProof(env),
     });
-  } catch {
-    return { kind: 'unavailable', reason: 'missing_config' };
+  } catch (error) {
+    const missingConfig =
+      error instanceof SecretUnavailableError &&
+      (error.reason === 'missing' || error.reason === 'not_granted');
+    const reason = missingConfig ? 'missing_config' : 'request_failed';
+    const secretFields =
+      error instanceof SecretUnavailableError
+        ? { secretReason: error.reason, errorCode: error.code }
+        : {};
+    console.warn(
+      JSON.stringify({
+        event: 'auto_routing_classifier_usage_write_failed',
+        usageId: usage.core.id,
+        reason,
+        errorName: errorName(error),
+        ...secretFields,
+      })
+    );
+    return { kind: 'unavailable', reason };
   }
 }
 

@@ -8,14 +8,23 @@ import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 
+import {
+  childSessionCallbackCopyText,
+  parseChildSessionCallbackMessage,
+} from './child-session-callback';
 import { collectCopyableText, messageTextParts } from './collect-copyable-text';
 import { COPY_TOAST_DURATION_MS } from './copy-toast-duration';
 
 export function useMessageCopy() {
   const copyMessage = useCallback(async (message: StoredMessage) => {
     // Copy message puts the message's own text on the clipboard: the thinking
-    // block above a reply and its tool calls are not message content.
-    const text = collectCopyableText({ parts: messageTextParts(message.parts) });
+    // block above a reply and its tool calls are not message content. A
+    // child-session callback row copies its result or failure copy rather than
+    // the generated wrapper and JSON.
+    const callback = parseChildSessionCallbackMessage(message);
+    const text = callback
+      ? (childSessionCallbackCopyText(callback) ?? '')
+      : collectCopyableText({ parts: messageTextParts(message.parts) });
     if (!text) {
       return;
     }

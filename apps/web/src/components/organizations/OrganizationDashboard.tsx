@@ -65,6 +65,7 @@ type Props = {
   organizationId: string;
   role: OrganizationRole;
   topupAmount: number;
+  topupTransactionId?: string;
   isGuardrailsEnabled: boolean;
   showLocalSessionSync: boolean;
   plan?: OrganizationPlan;
@@ -75,6 +76,7 @@ export function OrganizationDashboard({
   organizationId,
   role,
   topupAmount,
+  topupTransactionId,
   isGuardrailsEnabled,
   showLocalSessionSync,
   plan,
@@ -86,7 +88,7 @@ export function OrganizationDashboard({
   } | null>(null);
   const [dismissedTopup, setDismissedTopup] = useState<{
     organizationId: string;
-    topupAmount: number;
+    topupKey: string;
   } | null>(null);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const { userRole: currentRole } = useEffectiveOrganizationRole(role);
@@ -139,9 +141,10 @@ export function OrganizationDashboard({
     }
   }
 
+  const topupKey = topupTransactionId ?? (topupAmount !== 0 ? String(topupAmount) : null);
   const isTopupDismissed =
-    dismissedTopup?.organizationId === organizationId && dismissedTopup.topupAmount === topupAmount;
-  const showTopupSuccess = topupAmount !== 0 && !isTopupDismissed;
+    dismissedTopup?.organizationId === organizationId && dismissedTopup.topupKey === topupKey;
+  const showTopupSuccess = topupKey !== null && !isTopupDismissed;
 
   const handleDismissWelcome = () => {
     addDismissedOrganization(organizationId);
@@ -160,7 +163,8 @@ export function OrganizationDashboard({
   };
 
   const handleDismissTopup = () => {
-    setDismissedTopup({ organizationId, topupAmount });
+    if (topupKey === null) return;
+    setDismissedTopup({ organizationId, topupKey });
   };
 
   return (
@@ -176,6 +180,7 @@ export function OrganizationDashboard({
             organizationName={organizationData.name}
             organizationId={organizationId}
             amountUsd={topupAmount.toString()}
+            topupTransactionId={topupTransactionId}
             onDismiss={handleDismissTopup}
           />
         )}

@@ -1130,6 +1130,11 @@ export const emailCodes = uts.table(
   },
   table => [
     index('email_codes_expires_idx').using('btree', table.expiresAt),
+    index('email_codes_sign_in_expires_idx')
+      .using('btree', table.expiresAt)
+      .where(
+        sql`(purpose = ANY (ARRAY['sign_in'::uts.email_code_purpose, 'mailbox_recovery'::uts.email_code_purpose]))`
+      ),
     index('email_codes_lookup_idx')
       .using('btree', table.emailHash, table.purpose, table.createdAt)
       .where(sql`(status = 'pending'::uts.email_code_status)`),

@@ -309,6 +309,7 @@ describe('listActiveSessions upstream failure', () => {
     };
     const chain = {
       from: jest.fn((): unknown => chain),
+      leftJoin: jest.fn((): unknown => chain),
       leftJoinLateral: jest.fn((): unknown => chain),
       where: jest.fn((): unknown => chain),
       orderBy: jest.fn((): unknown => chain),

@@ -29,6 +29,7 @@ import {
   classifyGitLabProjectEnrollmentError,
   invalidateGitLabForgeTokenCache,
   retireGitLabForgeGrantMetadata,
+  toGitLabEnrollmentTRPCError,
 } from './forge-grant';
 
 let enrollGitLabForgeGrant: typeof EnrollGitLabForgeGrant;
@@ -1666,6 +1667,55 @@ describe('classifyGitLabProjectEnrollmentError', () => {
     expect(classifyGitLabProjectEnrollmentError(new Error('fetch failed'))).toEqual({
       kind: 'abort',
     });
+  });
+});
+
+describe('toGitLabEnrollmentTRPCError', () => {
+  it('maps permanent project refusals to actionable non-5xx errors and preserves the cause', () => {
+    const forbidden = new GitLabAuthenticationError(42, 403, 'forbidden');
+    expect(toGitLabEnrollmentTRPCError(forbidden, 'fallback')).toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Missing Maintainer role or higher on this GitLab project.',
+      cause: forbidden,
+    });
+
+    const permission = new GitLabProjectAccessTokenPermissionError(42, 400, 'disabled');
+    expect(toGitLabEnrollmentTRPCError(permission, 'fallback')).toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Project Access Tokens are not allowed by this project or group settings.',
+      cause: permission,
+    });
+
+    const notFound = new GitLabProjectAccessTokenRequestError(42, 404, 'not found');
+    expect(toGitLabEnrollmentTRPCError(notFound, 'fallback')).toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Project was not found or Project Access Tokens are disabled for this project.',
+      cause: notFound,
+    });
+
+    const rejected = new GitLabProjectAccessTokenRequestError(42, 400, 'rejected');
+    expect(toGitLabEnrollmentTRPCError(rejected, 'fallback')).toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'GitLab rejected Project Access Token creation for this project (HTTP 400).',
+      cause: rejected,
+    });
+  });
+
+  it('passes TRPCError through and keeps abort, server, and unknown errors internal', () => {
+    const trpc = new TRPCError({ code: 'CONFLICT', message: 'changed' });
+    expect(toGitLabEnrollmentTRPCError(trpc, 'fallback')).toBe(trpc);
+
+    for (const error of [
+      new GitLabAuthenticationError(42, 401, 'unauthorized'),
+      new GitLabProjectAccessTokenRequestError(42, 500, 'server error'),
+      new Error('fetch failed'),
+    ]) {
+      expect(toGitLabEnrollmentTRPCError(error, 'fallback')).toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'fallback',
+        cause: error,
+      });
+    }
   });
 });
 

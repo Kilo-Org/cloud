@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import type { TRPCContext } from '../../types.js';
+import { logger } from '../../logger.js';
 
 const { requireAccess, getStub, getPage, getDetail } = vi.hoisted(() => ({
   requireAccess: vi.fn(),
@@ -18,6 +19,32 @@ const ROOT = 'ses_12345678901234567890123456';
 const CHILD = 'ses_abcdefghijklmnopqrstuvwxyz';
 const historyRouter = router({ getSessionMessagesPage, getSessionToolPartDetail });
 
+/** Mirrors pg-protocol: the wire label is set as an own `name`. */
+class DatabaseError extends Error {
+  readonly code: string;
+
+  constructor(message: string, code: string) {
+    super(message);
+    this.name = 'error';
+    this.code = code;
+  }
+}
+
+function captureLogSink() {
+  const records: { level: string; fields: Record<string, unknown>; message: string }[] = [];
+  vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+    const push = (level: string) => (message: string) => {
+      records.push({ level, fields: fields as Record<string, unknown>, message });
+    };
+    return {
+      error: push('error'),
+      warn: push('warn'),
+      info: push('info'),
+    } as unknown as ReturnType<typeof logger.withFields>;
+  });
+  return records;
+}
+
 function caller(overrides: Partial<TRPCContext> = {}) {
   return historyRouter.createCaller({
     userId: 'history-user',
@@ -27,6 +54,10 @@ function caller(overrides: Partial<TRPCContext> = {}) {
     ...overrides,
   } as TRPCContext);
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -132,6 +163,34 @@ describe('workspace history route', () => {
     expect(getPage).not.toHaveBeenCalled();
   });
 
+  it('logs bounded attribution and preserves the DO failure as the error cause', async () => {
+    const records = captureLogSink();
+    const failure = new DatabaseError('private-database-message', '40001');
+    getPage.mockRejectedValue(failure);
+
+    const error = await caller()
+      .getSessionMessagesPage({ sessionId: SESSION_ID })
+      .catch(caught => caught);
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect(error).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Session history is temporarily unavailable',
+    });
+    expect(error.cause).toBe(failure);
+    expect(records).toContainEqual({
+      level: 'error',
+      fields: {
+        procedure: 'getSessionMessagesPage',
+        sessionId: SESSION_ID,
+        errorName: 'DatabaseError',
+        sqlState: '40001',
+      },
+      message: expect.any(String),
+    });
+    expect(JSON.stringify(records)).not.toContain('private-database-message');
+  });
+
   it.each([
     { sessionId: 'workspace_22222222-2222-4222-8222-222222222222' },
     { rootKiloSessionId: CHILD },
@@ -210,6 +269,33 @@ describe('workspace tool detail route', () => {
     await expect(caller().getSessionToolPartDetail(input)).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
     });
+  });
+
+  it('logs bounded attribution and preserves the DO failure as the error cause', async () => {
+    const records = captureLogSink();
+    const failure = new TypeError('https://secret.example.com/token-1');
+    getDetail.mockRejectedValue(failure);
+
+    const error = await caller()
+      .getSessionToolPartDetail(input)
+      .catch(caught => caught);
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect(error).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Tool details are temporarily unavailable',
+    });
+    expect(error.cause).toBe(failure);
+    expect(records).toContainEqual({
+      level: 'error',
+      fields: {
+        procedure: 'getSessionToolPartDetail',
+        sessionId: SESSION_ID,
+        errorName: 'TypeError',
+      },
+      message: expect.any(String),
+    });
+    expect(JSON.stringify(records)).not.toContain('secret.example.com');
   });
 
   it('returns stored absence as a typed result rather than empty output', async () => {

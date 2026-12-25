@@ -41,12 +41,13 @@ function BulkBlockTab() {
   const [rawIds, setRawIds] = useState('');
   const [reason, setReason] = useState('');
   const [result, setResult] = useState<BulkBlockResponse | null>(null);
+  const [submittedReason, setSubmittedReason] = useState('');
 
   const ids = useMemo(() => [...new Set(rawIds.split(/\s+/).filter(Boolean))], [rawIds]);
   const exceedsLimit = ids.length > BULK_BLOCK_MAX_IDENTIFIERS;
 
-  const mutation = useMutation<BulkBlockResponse>({
-    mutationFn: async () => {
+  const mutation = useMutation<BulkBlockResponse, Error, { ids: string[]; reason: string }>({
+    mutationFn: async ({ ids, reason }) => {
       const res = await adminFetch('/admin/api/abuse/bulk-block', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -54,8 +55,9 @@ function BulkBlockTab() {
       });
       return res.json() as Promise<BulkBlockResponse>;
     },
-    onSuccess: response => {
+    onSuccess: (response, { reason }) => {
       setResult(response);
+      setSubmittedReason(reason.trim());
       if (!response.success && response.batchFailure) setRawIds(response.foundIds.join('\n'));
     },
     onError: err => setResult({ success: false, error: err.message, foundIds: [] }),
@@ -102,7 +104,7 @@ function BulkBlockTab() {
             <Button
               onClick={() => {
                 setResult(null);
-                mutation.mutate();
+                mutation.mutate({ ids, reason });
               }}
               disabled={!ids.length || exceedsLimit || !reason.trim() || mutation.isPending}
               variant="destructive"
@@ -133,7 +135,7 @@ function BulkBlockTab() {
             <Alert className="mt-2">
               <AlertDescription>
                 Updated {result.updatedCount.toLocaleString()} users with reason &ldquo;
-                {reason.trim()}&rdquo;. Already blocked:{' '}
+                {submittedReason}&rdquo;. Already blocked:{' '}
                 {result.alreadyBlockedCount.toLocaleString()}.
                 {result.skippedCount > 0 &&
                   ` No longer eligible: ${result.skippedCount.toLocaleString()}.`}

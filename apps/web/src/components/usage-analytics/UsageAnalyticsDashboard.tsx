@@ -55,6 +55,7 @@ import {
   USAGE_TABLE_DISPLAY_ROWS,
   USAGE_TABLE_EXPORT_ROWS,
   filterKeyForDimension,
+  type UsageQueryCommonArgs,
 } from './usage-query-inputs';
 import { cappedTotalFor } from './breakdown-total';
 import { UsagePanelError } from './UsagePanelError';
@@ -68,13 +69,11 @@ import {
   rangeStartsBeforeCoverage,
   useUsageCoverage,
   useResolveOrgUsers,
-  useBenchmarkCharges,
-  useLoadUsageExport,
-  useUsageBreakdown,
-  shouldRetryUsageQuery,
-  useUsageSummary,
+  useUsageDashboard,
   useUsageTable,
   useUsageTimeseries,
+  useLoadUsageExport,
+  shouldRetryUsageQuery,
   type UsageCoverage,
   type ViewAs,
 } from './hooks';
@@ -106,6 +105,11 @@ import { BenchmarkChargesCard } from './BenchmarkChargesCard';
 import { UsageScopeIndicator } from './UsageScopeIndicator';
 import { projectDisplayLabel } from './project-labels';
 import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
+import {
+  MAX_USER_LABEL_LOOKUP_IDS,
+  type DashboardErrors,
+  type DashboardWidgetError,
+} from '@/routers/usage-analytics-schemas';
 
 /**
  * Personal usage never targets a single organization, so org-only props
@@ -966,7 +970,7 @@ const UsageTablePanel = memo(function UsageTablePanel({
 });
 
 type UsageDetailedReportProps = {
-  commonArgs: Parameters<typeof useUsageSummary>[0];
+  commonArgs: UsageQueryCommonArgs;
   queriesEnabled: boolean;
   awaitingScopeOrgs: boolean;
   period: PeriodOption;
@@ -1012,13 +1016,23 @@ function UsageDetailedReport({
   const enabled = queriesEnabled && !awaitingScopeOrgs;
   const splitByDimension = groupBy !== 'none' ? groupBy : undefined;
 
+  const tableGroupBy = useMemo<Dimension[]>(() => (groupBy === 'none' ? [] : [groupBy]), [groupBy]);
+
   const {
-    data: summary,
-    isLoading: summaryQueryLoading,
-    isError: summaryError,
-    error: summaryQueryError,
-    refetch: refetchSummary,
-  } = useUsageSummary({ ...commonArgs, enabled });
+    data: dashboard,
+    isLoading: dashboardQueryLoading,
+    isError: dashboardError,
+    error: dashboardQueryError,
+    refetch: refetchDashboard,
+  } = useUsageDashboard({
+    ...commonArgs,
+    includeUserBreakdown: isOrgWideView,
+    featureLimit: USAGE_BREAKDOWN_LIMITS.feature,
+    modelLimit: USAGE_BREAKDOWN_LIMITS.model,
+    projectLimit: USAGE_BREAKDOWN_LIMITS.project,
+    userLimit: USAGE_BREAKDOWN_LIMITS.user,
+    enabled,
+  });
 
   const {
     data: timeseries,
@@ -1034,68 +1048,6 @@ function UsageDetailedReport({
   });
 
   const {
-    data: featureBreakdown,
-    isLoading: featureBreakdownQueryLoading,
-    isError: featureBreakdownError,
-    error: featureBreakdownQueryError,
-    refetch: refetchFeatureBreakdown,
-  } = useUsageBreakdown({
-    ...commonArgs,
-    dimension: 'feature',
-    metric: 'cost',
-    limit: USAGE_BREAKDOWN_LIMITS.feature,
-    enabled,
-  });
-  const {
-    data: modelBreakdown,
-    isLoading: modelBreakdownQueryLoading,
-    isError: modelBreakdownError,
-    error: modelBreakdownQueryError,
-    refetch: refetchModelBreakdown,
-  } = useUsageBreakdown({
-    ...commonArgs,
-    dimension: 'model',
-    metric: 'cost',
-    limit: USAGE_BREAKDOWN_LIMITS.model,
-    enabled,
-  });
-  const {
-    data: projectBreakdown,
-    isLoading: projectBreakdownQueryLoading,
-    isError: projectBreakdownError,
-    error: projectBreakdownQueryError,
-    refetch: refetchProjectBreakdown,
-  } = useUsageBreakdown({
-    ...commonArgs,
-    dimension: 'project',
-    metric: 'cost',
-    limit: USAGE_BREAKDOWN_LIMITS.project,
-    enabled,
-  });
-  const {
-    data: userBreakdown,
-    isLoading: userBreakdownQueryLoading,
-    isError: userBreakdownError,
-    error: userBreakdownQueryError,
-    refetch: refetchUserBreakdown,
-  } = useUsageBreakdown({
-    ...commonArgs,
-    dimension: 'user',
-    metric: 'cost',
-    limit: USAGE_BREAKDOWN_LIMITS.user,
-    enabled: isOrgWideView && enabled,
-  });
-
-  const {
-    data: benchmarkCharges,
-    isLoading: benchmarkChargesQueryLoading,
-    isError: benchmarkChargesError,
-    refetch: refetchBenchmarkCharges,
-  } = useBenchmarkCharges({ ...commonArgs, enabled });
-
-  const tableGroupBy = useMemo<Dimension[]>(() => (groupBy === 'none' ? [] : [groupBy]), [groupBy]);
-
-  const {
     data: tableData,
     isLoading: tableQueryLoading,
     isError: tableError,
@@ -1108,123 +1060,108 @@ function UsageDetailedReport({
     enabled,
   });
 
+  const widgetErrors = dashboard?.errors;
+  const summary = widgetErrors?.summary ? undefined : dashboard?.summary;
+  const featureBreakdown = widgetErrors?.featureBreakdown ? undefined : dashboard?.featureBreakdown;
+  const modelBreakdown = widgetErrors?.modelBreakdown ? undefined : dashboard?.modelBreakdown;
+  const projectBreakdown = widgetErrors?.projectBreakdown ? undefined : dashboard?.projectBreakdown;
+  const userBreakdown = widgetErrors?.userBreakdown ? undefined : dashboard?.userBreakdown;
+  const benchmarkCharges = widgetErrors?.benchmarkCharges ? undefined : dashboard?.benchmarkCharges;
+
+  const widgetErrorFor = useCallback(
+    (key: keyof DashboardErrors): DashboardWidgetError | undefined => widgetErrors?.[key],
+    [widgetErrors]
+  );
+  const widgetErrorRetryable = useCallback(
+    (error: DashboardWidgetError | undefined): boolean =>
+      error !== undefined && shouldRetryUsageQuery(0, { data: { code: error.code } }),
+    []
+  );
+
   // Auth, validation, and step-up failures are non-retryable; surface them
   // without a misleading retry action.
-  const summaryRetryable = shouldRetryUsageQuery(0, summaryQueryError);
+  const dashboardRetryable = shouldRetryUsageQuery(0, dashboardQueryError);
   const timeseriesRetryable = shouldRetryUsageQuery(0, timeseriesQueryError);
-  const featureBreakdownRetryable = shouldRetryUsageQuery(0, featureBreakdownQueryError);
-  const modelBreakdownRetryable = shouldRetryUsageQuery(0, modelBreakdownQueryError);
-  const projectBreakdownRetryable = shouldRetryUsageQuery(0, projectBreakdownQueryError);
-  const userBreakdownRetryable = shouldRetryUsageQuery(0, userBreakdownQueryError);
   const tableRetryable = shouldRetryUsageQuery(0, tableQueryError);
+  const dashboardWidgetRetryable = useCallback(
+    (key: keyof DashboardErrors): boolean =>
+      dashboardError ? dashboardRetryable : widgetErrorRetryable(widgetErrorFor(key)),
+    [dashboardError, dashboardRetryable, widgetErrorRetryable, widgetErrorFor]
+  );
+
+  const summaryError = dashboardError || widgetErrorFor('summary') !== undefined;
+  const featureBreakdownError = dashboardError || widgetErrorFor('featureBreakdown') !== undefined;
+  const modelBreakdownError = dashboardError || widgetErrorFor('modelBreakdown') !== undefined;
+  const projectBreakdownError = dashboardError || widgetErrorFor('projectBreakdown') !== undefined;
+  const userBreakdownError = dashboardError || widgetErrorFor('userBreakdown') !== undefined;
+  const benchmarkChargesError = dashboardError || widgetErrorFor('benchmarkCharges') !== undefined;
 
   const blockingQueryErrors: unknown[] = [];
-  if (summaryError && summary === undefined) blockingQueryErrors.push(summaryQueryError);
+  if (dashboardError && dashboard === undefined) {
+    blockingQueryErrors.push(dashboardQueryError);
+  } else if (widgetErrors) {
+    const blockingWidgetKeys: (keyof DashboardErrors)[] = [
+      'summary',
+      'featureBreakdown',
+      'modelBreakdown',
+      'projectBreakdown',
+      'benchmarkCharges',
+    ];
+    if (isOrgWideView) blockingWidgetKeys.push('userBreakdown');
+    for (const key of blockingWidgetKeys) {
+      const error = widgetErrors[key];
+      if (error) blockingQueryErrors.push({ data: { code: error.code } });
+    }
+  }
   if (timeseriesError && timeseries === undefined) blockingQueryErrors.push(timeseriesQueryError);
-  if (featureBreakdownError && featureBreakdown === undefined) {
-    blockingQueryErrors.push(featureBreakdownQueryError);
-  }
-  if (modelBreakdownError && modelBreakdown === undefined) {
-    blockingQueryErrors.push(modelBreakdownQueryError);
-  }
-  if (projectBreakdownError && projectBreakdown === undefined) {
-    blockingQueryErrors.push(projectBreakdownQueryError);
-  }
-  if (isOrgWideView && userBreakdownError && userBreakdown === undefined) {
-    blockingQueryErrors.push(userBreakdownQueryError);
-  }
   if (tableError && tableData === undefined) blockingQueryErrors.push(tableQueryError);
   const usageDataRetryable =
     blockingQueryErrors.length > 0 &&
     blockingQueryErrors.every(error => shouldRetryUsageQuery(0, error));
 
-  const summaryLoading = summaryQueryLoading || awaitingScopeOrgs;
+  const summaryLoading = dashboardQueryLoading || awaitingScopeOrgs;
+  const featureBreakdownLoading = dashboardQueryLoading || awaitingScopeOrgs;
+  const modelBreakdownLoading = dashboardQueryLoading || awaitingScopeOrgs;
+  const projectBreakdownLoading = dashboardQueryLoading || awaitingScopeOrgs;
+  const userBreakdownLoading = dashboardQueryLoading || awaitingScopeOrgs;
+  const benchmarkChargesLoading = dashboardQueryLoading || awaitingScopeOrgs;
   const timeseriesLoading = timeseriesQueryLoading || awaitingScopeOrgs;
-  const featureBreakdownLoading = featureBreakdownQueryLoading || awaitingScopeOrgs;
-  const modelBreakdownLoading = modelBreakdownQueryLoading || awaitingScopeOrgs;
-  const projectBreakdownLoading = projectBreakdownQueryLoading || awaitingScopeOrgs;
-  const userBreakdownLoading = userBreakdownQueryLoading || awaitingScopeOrgs;
-  const benchmarkChargesLoading = benchmarkChargesQueryLoading || awaitingScopeOrgs;
   const tableLoading = tableQueryLoading || awaitingScopeOrgs;
 
+  const retryDashboard = useCallback(() => void refetchDashboard(), [refetchDashboard]);
+  const retryTimeseries = useCallback(() => void refetchTimeseries(), [refetchTimeseries]);
+  const retryTable = useCallback(() => void refetchTable(), [refetchTable]);
+  const hasDashboardWidgetError = Object.keys(widgetErrors ?? {}).length > 0;
   const retryUsageQueries = useCallback(() => {
     // Recover only the queries that failed so a partial failure does not fire
     // another full burst of concurrent reads against the pool.
-    const erroredRefetches = [
-      ...(summaryError && summaryRetryable ? [refetchSummary] : []),
-      ...(timeseriesError && timeseriesRetryable ? [refetchTimeseries] : []),
-      ...(featureBreakdownError && featureBreakdownRetryable ? [refetchFeatureBreakdown] : []),
-      ...(modelBreakdownError && modelBreakdownRetryable ? [refetchModelBreakdown] : []),
-      ...(projectBreakdownError && projectBreakdownRetryable ? [refetchProjectBreakdown] : []),
-      ...(benchmarkChargesError ? [refetchBenchmarkCharges] : []),
-      ...(tableError && tableRetryable ? [refetchTable] : []),
-      ...(isOrgWideView && userBreakdownError && userBreakdownRetryable
-        ? [refetchUserBreakdown]
-        : []),
+    const refetches = [
+      ...(dashboardError || hasDashboardWidgetError ? [refetchDashboard] : []),
+      ...(timeseriesError ? [refetchTimeseries] : []),
+      ...(tableError ? [refetchTable] : []),
     ];
-    if (erroredRefetches.length > 0) {
-      for (const refetch of erroredRefetches) void refetch();
+    if (refetches.length > 0) {
+      for (const refetch of refetches) void refetch();
       return;
     }
-    void refetchSummary();
+    void refetchDashboard();
     void refetchTimeseries();
-    void refetchFeatureBreakdown();
-    void refetchModelBreakdown();
-    void refetchProjectBreakdown();
-    void refetchBenchmarkCharges();
     void refetchTable();
-    if (isOrgWideView) void refetchUserBreakdown();
   }, [
-    isOrgWideView,
-    summaryError,
-    summaryRetryable,
+    dashboardError,
+    hasDashboardWidgetError,
     timeseriesError,
-    timeseriesRetryable,
-    featureBreakdownError,
-    featureBreakdownRetryable,
-    modelBreakdownError,
-    modelBreakdownRetryable,
-    projectBreakdownError,
-    projectBreakdownRetryable,
-    benchmarkChargesError,
     tableError,
-    tableRetryable,
-    userBreakdownError,
-    userBreakdownRetryable,
-    refetchFeatureBreakdown,
-    refetchModelBreakdown,
-    refetchProjectBreakdown,
-    refetchBenchmarkCharges,
-    refetchSummary,
-    refetchTable,
+    refetchDashboard,
     refetchTimeseries,
-    refetchUserBreakdown,
+    refetchTable,
   ]);
 
-  const retrySummary = useCallback(() => void refetchSummary(), [refetchSummary]);
-  const retryTimeseries = useCallback(() => void refetchTimeseries(), [refetchTimeseries]);
-  const retryTable = useCallback(() => void refetchTable(), [refetchTable]);
-  const retryFeatureBreakdown = useCallback(
-    () => void refetchFeatureBreakdown(),
-    [refetchFeatureBreakdown]
-  );
-  const retryModelBreakdown = useCallback(
-    () => void refetchModelBreakdown(),
-    [refetchModelBreakdown]
-  );
-  const retryProjectBreakdown = useCallback(
-    () => void refetchProjectBreakdown(),
-    [refetchProjectBreakdown]
-  );
-  const retryUserBreakdown = useCallback(() => void refetchUserBreakdown(), [refetchUserBreakdown]);
-  const retryBenchmarkCharges = useCallback(
-    () => void refetchBenchmarkCharges(),
-    [refetchBenchmarkCharges]
-  );
-
-  // Resolve only user IDs missing from the initial preload. This covers legacy
-  // OAuth aliases and organizations whose membership exceeds the preload cap,
-  // and waits for the preload to settle so it never fires an interim refetch.
+  const dashboardUsers = dashboard?.users ?? EMPTY_RESOLVED_USERS;
+  // Resolve only user IDs missing from the preload and the dashboard's inline
+  // label lookup. This covers legacy OAuth aliases and organizations whose
+  // membership exceeds the preload cap, and waits for the preload to settle so
+  // it never fires an interim refetch.
   const neededUserIds = useMemo(() => {
     if (userResolutionOrgIds.length === 0) return EMPTY_USER_IDS;
     const ids = new Set<string>();
@@ -1233,11 +1170,22 @@ function UsageDetailedReport({
       const userId = row.dimensions.user;
       if (userId) ids.add(userId);
     }
+    if (splitByDimension === 'user') {
+      for (const point of timeseries?.timeseries ?? []) {
+        if (point.label) ids.add(point.label);
+      }
+    }
     return Array.from(ids);
-  }, [userResolutionOrgIds.length, userBreakdown, tableData]);
-  const baseUserIds = useMemo(() => new Set(baseUsers.map(user => user.id)), [baseUsers]);
+  }, [userResolutionOrgIds.length, userBreakdown, tableData, splitByDimension, timeseries]);
+  const baseUserIds = useMemo(
+    () => new Set([...baseUsers, ...dashboardUsers].map(user => user.id)),
+    [baseUsers, dashboardUsers]
+  );
   const missingUserIds = useMemo(
-    () => (preloadSettled ? neededUserIds.filter(id => !baseUserIds.has(id)) : EMPTY_USER_IDS),
+    () =>
+      preloadSettled
+        ? neededUserIds.filter(id => !baseUserIds.has(id)).slice(0, MAX_USER_LABEL_LOOKUP_IDS)
+        : EMPTY_USER_IDS,
     [preloadSettled, neededUserIds, baseUserIds]
   );
   const fallbackUsersQuery = useResolveOrgUsers(userResolutionOrgIds, missingUserIds, {
@@ -1247,9 +1195,10 @@ function UsageDetailedReport({
   const resolvedUsersById = useMemo(() => {
     const users = new Map<string, ResolvedOrgUser>();
     for (const user of baseUsers) users.set(user.id, user);
+    for (const user of dashboardUsers) users.set(user.id, user);
     for (const user of fallbackUsers) users.set(user.id, user);
     return users;
-  }, [baseUsers, fallbackUsers]);
+  }, [baseUsers, dashboardUsers, fallbackUsers]);
 
   const userLabelFor = useCallback(
     (value: string) => {
@@ -1400,7 +1349,7 @@ function UsageDetailedReport({
       usageQueryOutcome({
         isLoading: summaryLoading,
         isError: summaryError,
-        hasData: summary !== undefined,
+        hasData: summary !== undefined && widgetErrorFor('summary') === undefined,
       }),
       usageQueryOutcome({
         isLoading: tableLoading,
@@ -1415,24 +1364,24 @@ function UsageDetailedReport({
       usageQueryOutcome({
         isLoading: featureBreakdownLoading,
         isError: featureBreakdownError,
-        hasData: featureBreakdown !== undefined,
+        hasData: featureBreakdown !== undefined && widgetErrorFor('featureBreakdown') === undefined,
       }),
       usageQueryOutcome({
         isLoading: modelBreakdownLoading,
         isError: modelBreakdownError,
-        hasData: modelBreakdown !== undefined,
+        hasData: modelBreakdown !== undefined && widgetErrorFor('modelBreakdown') === undefined,
       }),
       usageQueryOutcome({
         isLoading: projectBreakdownLoading,
         isError: projectBreakdownError,
-        hasData: projectBreakdown !== undefined,
+        hasData: projectBreakdown !== undefined && widgetErrorFor('projectBreakdown') === undefined,
       }),
       ...(isOrgWideView
         ? [
             usageQueryOutcome({
               isLoading: userBreakdownLoading,
               isError: userBreakdownError,
-              hasData: userBreakdown !== undefined,
+              hasData: userBreakdown !== undefined && widgetErrorFor('userBreakdown') === undefined,
             }),
           ]
         : []),
@@ -1456,7 +1405,7 @@ function UsageDetailedReport({
         selectedMetric={chartMetric}
         onSelectMetric={onChartMetricChange}
         isError={summaryError}
-        onRetry={summaryRetryable ? retrySummary : undefined}
+        onRetry={dashboardWidgetRetryable('summary') ? retryDashboard : undefined}
       />
 
       <TimeseriesPanel
@@ -1496,7 +1445,9 @@ function UsageDetailedReport({
           onClearFilters={onClearFilters}
           isError={featureBreakdownError}
           onRetry={
-            featureBreakdownError && featureBreakdownRetryable ? retryFeatureBreakdown : undefined
+            featureBreakdownError && dashboardWidgetRetryable('featureBreakdown')
+              ? retryDashboard
+              : undefined
           }
         />
         <BreakdownBarPanel
@@ -1517,7 +1468,11 @@ function UsageDetailedReport({
           onExpandPeriod={onExpandPeriod}
           onClearFilters={onClearFilters}
           isError={modelBreakdownError}
-          onRetry={modelBreakdownError && modelBreakdownRetryable ? retryModelBreakdown : undefined}
+          onRetry={
+            modelBreakdownError && dashboardWidgetRetryable('modelBreakdown')
+              ? retryDashboard
+              : undefined
+          }
         />
         <BreakdownBarPanel
           title="Projects"
@@ -1539,7 +1494,9 @@ function UsageDetailedReport({
           onClearFilters={onClearFilters}
           isError={projectBreakdownError}
           onRetry={
-            projectBreakdownError && projectBreakdownRetryable ? retryProjectBreakdown : undefined
+            projectBreakdownError && dashboardWidgetRetryable('projectBreakdown')
+              ? retryDashboard
+              : undefined
           }
         />
         {isOrgWideView && (
@@ -1562,7 +1519,11 @@ function UsageDetailedReport({
             onExpandPeriod={onExpandPeriod}
             onClearFilters={onClearFilters}
             isError={userBreakdownError}
-            onRetry={userBreakdownError && userBreakdownRetryable ? retryUserBreakdown : undefined}
+            onRetry={
+              userBreakdownError && dashboardWidgetRetryable('userBreakdown')
+                ? retryDashboard
+                : undefined
+            }
           />
         )}
       </div>
@@ -1572,7 +1533,7 @@ function UsageDetailedReport({
           data={benchmarkCharges}
           loading={benchmarkChargesLoading}
           isError={benchmarkChargesError}
-          onRetry={retryBenchmarkCharges}
+          onRetry={dashboardWidgetRetryable('benchmarkCharges') ? retryDashboard : undefined}
         />
       )}
       {!tableLoading && tableData?.rows.length === 0 && hasActiveFilters && (

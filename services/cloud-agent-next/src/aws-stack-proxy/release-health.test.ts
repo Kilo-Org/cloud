@@ -62,6 +62,58 @@ describe('releaseHealth', () => {
     expect(headers.get('Cache-Control')).toBe('no-store');
   });
 
+  it.each([
+    {
+      rejection: Object.assign(new Error('JWKS fetch failed for bearer token-secret'), {
+        name: 'JWKSTimeout',
+        code: 'ERR_JWKS_TIMEOUT',
+      }),
+      expected: {
+        event: 'aws_stack_proxy_release_health_jwt_verification_failed',
+        errorClass: 'JWKSTimeout',
+        errorCode: 'ERR_JWKS_TIMEOUT',
+      },
+    },
+    {
+      rejection: Object.assign(new Error('signature verification failed'), {
+        name: 'JWSSignatureVerificationFailed',
+        code: 'ERR_JWSSIGNATURE_VERIFICATION_FAILED',
+      }),
+      expected: {
+        event: 'aws_stack_proxy_release_health_jwt_verification_failed',
+        errorClass: 'JWSSignatureVerificationFailed',
+        errorCode: 'ERR_JWSSIGNATURE_VERIFICATION_FAILED',
+      },
+    },
+    {
+      rejection: 'jwks offline token-secret',
+      expected: {
+        event: 'aws_stack_proxy_release_health_jwt_verification_failed',
+        errorClass: 'string',
+      },
+    },
+  ])(
+    'logs the verification failure and returns 404 without invoking the Durable Object ($expected.errorClass)',
+    async ({ rejection, expected }) => {
+      vi.mocked(jwtVerify).mockRejectedValueOnce(rejection);
+      const { c, getByName } = context({ body: { installation, account, region } });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        expect((await releaseHealth(c)).status).toBe(404);
+        expect(getByName).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledTimes(1);
+        const logged = warn.mock.calls[0]?.[0];
+        expect(typeof logged).toBe('string');
+        expect(JSON.parse(logged as string)).toEqual(expected);
+        expect(logged).not.toContain('token');
+        expect(logged).not.toContain('Bearer');
+        expect(logged).not.toContain('token-secret');
+      } finally {
+        warn.mockRestore();
+      }
+    }
+  );
+
   it('rejects invalid payloads with HTTP 400 before calling the Durable Object', async () => {
     const invalidBodies = [
       { installation, account, region: 'us-west-2' },

@@ -101,6 +101,9 @@ function mockIndexServer(search: (index: MockIndex) => Response, onUpload?: () =
         files: { ...index.manifestFiles },
         totalFiles: Object.keys(index.manifestFiles).length,
         lastUpdated: new Date(0).toISOString(),
+        totalLines: 0,
+        totalAILines: 0,
+        percentageOfAILines: 0,
       });
     }
     if (url.pathname.endsWith('/upsert-by-file')) {
@@ -201,6 +204,32 @@ describe('managed-indexing smoke fixture', () => {
     );
 
     expect(requestedUrls.some(url => url.includes('/manifest'))).toBe(false);
+    expect(requestedUrls.some(url => url.includes('/upsert-by-file'))).toBe(false);
+    expect(requestedUrls.some(url => url.includes('/delete'))).toBe(false);
+  });
+
+  test('a manifest response missing the canonical line-count fields fails the run', async () => {
+    writeFileSync(join(fixtureDir, 'a.ts'), 'export const a = 1;\n');
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('/manifest')) {
+        return jsonResponse(200, {
+          organizationId,
+          projectId: 'fixture-project',
+          gitBranch: 'smoke/test',
+          files: {},
+          totalFiles: 0,
+          lastUpdated: new Date(0).toISOString(),
+        });
+      }
+      return jsonResponse(200, { enabled: true });
+    });
+
+    await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow(
+      'Manifest returned an unexpected body'
+    );
+
     expect(requestedUrls.some(url => url.includes('/upsert-by-file'))).toBe(false);
     expect(requestedUrls.some(url => url.includes('/delete'))).toBe(false);
   });

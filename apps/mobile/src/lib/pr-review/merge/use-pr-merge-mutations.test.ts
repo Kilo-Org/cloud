@@ -98,9 +98,8 @@ vi.mock('@/lib/pr-review/provider-pr-ref', async importOriginal => {
 
 type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
-  onSuccess?: (data: unknown) => void;
-  onError?: (error: unknown) => void;
-  onSettled?: (data?: unknown, error?: unknown, vars?: unknown) => Promise<void> | void;
+  onSuccess?: (data?: unknown, vars?: unknown) => Promise<void> | void;
+  onError?: (error: unknown, vars?: unknown) => void;
 };
 
 let lastCapturedOptions: MutationOptions | null = null;
@@ -109,6 +108,7 @@ const mutateMock = vi.fn();
 const providerMergeMutateMock = vi.fn();
 const providerEnableAutoMergeMutateMock = vi.fn();
 const invalidateQueriesMock = vi.fn();
+const removeQueriesMock = vi.fn();
 const toastErrorMock = vi.fn();
 
 vi.mock('@tanstack/react-query', () => ({
@@ -120,6 +120,10 @@ vi.mock('@tanstack/react-query', () => ({
     invalidateQueries: (...args: unknown[]) => {
       invalidateQueriesMock(...args);
     },
+    removeQueries: (...args: unknown[]) => {
+      removeQueriesMock(...args);
+    },
+    getQueryCache: () => ({ findAll: () => [] }),
   }),
 }));
 
@@ -228,6 +232,7 @@ function resetMocks() {
   providerMergeMutateMock.mockReset();
   providerEnableAutoMergeMutateMock.mockReset();
   invalidateQueriesMock.mockReset();
+  removeQueriesMock.mockReset();
   toastErrorMock.mockReset();
   announceMock.announceForA11y.mockReset();
   hoistedKeys.getKey.mockClear();
@@ -308,10 +313,17 @@ describe('useMergePullRequestMutation (P0-B-08 wiring)', () => {
     });
   });
 
-  it('onError still toasts the message (so the retryable inline error surfaces)', () => {
+  it('onError still toasts the message and refreshes the PR caches', () => {
     useMergePullRequestMutation(REF);
-    lastCapturedOptions?.onError?.(new Error('boom'));
+    lastCapturedOptions?.onError?.(new Error('boom'), INPUT);
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'listFiles', REF],
+      refetchType: 'none',
+    });
   });
 
   it('stamps the pinned merge fingerprint on the retained key and sends it (P1-A-08c)', async () => {
@@ -407,33 +419,80 @@ describe('useMergePullRequestMutation (P0-B-08 wiring)', () => {
     await i18n.changeLanguage('fi');
     try {
       useMergePullRequestMutation(REF);
-      lastCapturedOptions?.onError?.(new Error(PR_OPERATION_AMBIGUOUS_MESSAGE));
+      lastCapturedOptions?.onError?.(new Error(PR_OPERATION_AMBIGUOUS_MESSAGE), INPUT);
       expect(toastErrorMock).toHaveBeenCalledWith(
         'Toiminnon onnistumista ei voitu vahvistaa. Tarkista PR ennen kuin yrität uudelleen.'
       );
+      // The ambiguous outcome may already have merged the PR.
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: ['githubPrReview', 'getPullRequest', REF],
+      });
     } finally {
       await i18n.changeLanguage('en');
     }
   });
 
-  it('onSettled invalidates only the mutated PR overview, head checks and file pages', async () => {
+  it('onSuccess refreshes the overview and page one of files, retiring the stale-head checks', async () => {
     useMergePullRequestMutation(REF);
 
-    await lastCapturedOptions?.onSettled?.(undefined, undefined, INPUT);
+    await lastCapturedOptions?.onSuccess?.(
+      { merged: true, sha: INPUT.expectedHeadSha, branchDeleted: false },
+      INPUT
+    );
 
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(3);
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'getPullRequest', REF],
     });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'listFiles', REF],
+      refetchType: 'none',
+    });
+    expect(removeQueriesMock).toHaveBeenCalledWith({
+      queryKey: [
+        'githubPrReview',
+        'listChecks',
+        { owner: 'octocat', repo: 'hello', ref: INPUT.expectedHeadSha },
+      ],
+      exact: true,
+      type: 'inactive',
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
       queryKey: [
         'githubPrReview',
         'listChecks',
         { owner: 'octocat', repo: 'hello', ref: INPUT.expectedHeadSha },
       ],
     });
+  });
+
+  it('fire-and-forget refreshes the overview and files when the merge fails', () => {
+    useMergePullRequestMutation(REF);
+    lastCapturedOptions?.onError?.(new Error('boom'), INPUT);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
+    });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'listFiles', REF],
+      refetchType: 'none',
+    });
+    expect(removeQueriesMock).toHaveBeenCalledWith({
+      queryKey: [
+        'githubPrReview',
+        'listChecks',
+        { owner: 'octocat', repo: 'hello', ref: INPUT.expectedHeadSha },
+      ],
+      exact: true,
+      type: 'inactive',
+    });
+  });
+
+  it('refreshes the overview on a stale-head CONFLICT rejection', () => {
+    const moved = new Error('The pull request changed since it was loaded');
+    Object.assign(moved, { data: { code: 'CONFLICT' } });
+    useMergePullRequestMutation(REF);
+    lastCapturedOptions?.onError?.(moved, INPUT);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
     });
   });
 });
@@ -507,12 +566,14 @@ describe('useMergePullRequestMutation (s6 gitlab arm)', () => {
     });
   });
 
-  it('onSettled invalidates only the mutated MR overview, checks and file pages', async () => {
+  it('onSuccess refreshes the mutated MR overview, checks and page one of files', async () => {
     useMergePullRequestMutation(GITLAB_REF);
 
-    await lastCapturedOptions?.onSettled?.(undefined, undefined, PROVIDER_MERGE_VARS);
+    await lastCapturedOptions?.onSuccess?.(
+      { merged: true, sha: PROVIDER_MERGE_VARS.expectedHeadSha, branchDeleted: false },
+      PROVIDER_MERGE_VARS
+    );
 
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(3);
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['providerReview', 'getPullRequest', GITLAB_IDENTITY],
     });
@@ -521,7 +582,9 @@ describe('useMergePullRequestMutation (s6 gitlab arm)', () => {
     });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['providerReview', 'listFiles', GITLAB_IDENTITY],
+      refetchType: 'none',
     });
+    expect(removeQueriesMock).not.toHaveBeenCalled();
   });
 });
 
@@ -562,12 +625,14 @@ describe('useMergePullRequestMutation (s6 bitbucket arm)', () => {
     });
   });
 
-  it('onSettled invalidates only the mutated Bitbucket PR caches', async () => {
+  it('onSuccess refreshes the mutated Bitbucket PR overview, checks and page one of files', async () => {
     useMergePullRequestMutation(BITBUCKET_REF);
 
-    await lastCapturedOptions?.onSettled?.(undefined, undefined, PROVIDER_MERGE_VARS);
+    await lastCapturedOptions?.onSuccess?.(
+      { merged: true, sha: PROVIDER_MERGE_VARS.expectedHeadSha, branchDeleted: false },
+      PROVIDER_MERGE_VARS
+    );
 
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(3);
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['providerReview', 'getPullRequest', BITBUCKET_IDENTITY],
     });
@@ -576,7 +641,9 @@ describe('useMergePullRequestMutation (s6 bitbucket arm)', () => {
     });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['providerReview', 'listFiles', BITBUCKET_IDENTITY],
+      refetchType: 'none',
     });
+    expect(removeQueriesMock).not.toHaveBeenCalled();
   });
 });
 
@@ -643,7 +710,12 @@ describe('useEnableAutoMergeMutation (s6 provider arms)', () => {
     expect(hoistedKeys.getKey).toHaveBeenCalledWith(
       '{"resource":["gitlab","https://gl.example.com","group/sub/app",12],"expectedHeadSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'
     );
-    lastCapturedOptions?.onSuccess?.({ supported: true, reason: '', done: true, replayed: false });
+    await lastCapturedOptions?.onSuccess?.({
+      supported: true,
+      reason: '',
+      done: true,
+      replayed: false,
+    });
     expect(announceMock.announceForA11y).toHaveBeenCalledWith('Auto-merge enabled');
   });
 
@@ -661,14 +733,15 @@ describe('useEnableAutoMergeMutation (s6 provider arms)', () => {
     await expect(
       lastCapturedOptions?.mutationFn?.({ expectedHeadSha: 'a'.repeat(40) })
     ).resolves.toEqual(refusal);
-    lastCapturedOptions?.onSuccess?.(refusal);
+    await lastCapturedOptions?.onSuccess?.(refusal);
     expect(announceMock.announceForA11y).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
-  it('github: enable onSettled invalidates only the PR overview cache', async () => {
+  it('github: enable onSuccess invalidates only the PR overview cache', async () => {
     useEnableAutoMergeMutation(REF);
 
-    await lastCapturedOptions?.onSettled?.();
+    await lastCapturedOptions?.onSuccess?.({ enabled: true }, undefined);
 
     expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
@@ -676,15 +749,25 @@ describe('useEnableAutoMergeMutation (s6 provider arms)', () => {
     });
   });
 
-  it('gitlab: enable onSettled invalidates only the MR overview cache', async () => {
+  it('gitlab: enable onSuccess invalidates only the MR overview cache', async () => {
     scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
     useEnableAutoMergeMutation(GITLAB_REF);
 
-    await lastCapturedOptions?.onSettled?.();
+    await lastCapturedOptions?.onSuccess?.({ supported: true }, undefined);
 
     expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['providerReview', 'getPullRequest', GITLAB_IDENTITY],
+    });
+  });
+
+  it('github: enable onError fire-and-forget refreshes the overview cache', () => {
+    useEnableAutoMergeMutation(REF);
+
+    lastCapturedOptions?.onError?.(new Error('boom'));
+
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
     });
   });
 });
@@ -698,10 +781,10 @@ describe('useDisableAutoMergeMutation (auto-merge overview invalidation)', () =>
     vi.clearAllMocks();
   });
 
-  it('github: disable onSettled invalidates only the PR overview cache', async () => {
+  it('github: disable onSuccess invalidates only the PR overview cache', async () => {
     useDisableAutoMergeMutation(REF);
 
-    await lastCapturedOptions?.onSettled?.();
+    await lastCapturedOptions?.onSuccess?.({}, undefined);
 
     expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
@@ -709,15 +792,25 @@ describe('useDisableAutoMergeMutation (auto-merge overview invalidation)', () =>
     });
   });
 
-  it('gitlab: disable onSettled invalidates only the MR overview cache', async () => {
+  it('gitlab: disable onSuccess invalidates only the MR overview cache', async () => {
     scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
     useDisableAutoMergeMutation(GITLAB_REF);
 
-    await lastCapturedOptions?.onSettled?.();
+    await lastCapturedOptions?.onSuccess?.({}, undefined);
 
     expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['providerReview', 'getPullRequest', GITLAB_IDENTITY],
+    });
+  });
+
+  it('github: disable onError fire-and-forget refreshes the overview cache', () => {
+    useDisableAutoMergeMutation(REF);
+
+    lastCapturedOptions?.onError?.(new Error('boom'));
+
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
     });
   });
 });
@@ -731,7 +824,7 @@ describe('useUpdateBranchMutation (github-only arm)', () => {
     vi.clearAllMocks();
   });
 
-  it('drops only the GitHub PR overview, head checks and file caches on settle', async () => {
+  it('refreshes only the GitHub PR overview and page one of files, retiring stale-head checks', async () => {
     useUpdateBranchMutation({ platform: 'github', ...REF });
 
     // Captured only by the GitHub options mock: the provider mock exposes no
@@ -739,26 +832,63 @@ describe('useUpdateBranchMutation (github-only arm)', () => {
     // here.
     expect(updateBranchOptions).not.toBeNull();
 
-    await updateBranchOptions?.onSettled?.(undefined, undefined, {
+    await updateBranchOptions?.onSuccess?.(undefined, {
       owner: 'octocat',
       repo: 'hello',
       number: 1,
       expectedHeadSha: INPUT.expectedHeadSha,
     });
 
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(3);
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'getPullRequest', REF],
     });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'listFiles', REF],
+      refetchType: 'none',
+    });
+    expect(removeQueriesMock).toHaveBeenCalledWith({
+      queryKey: [
+        'githubPrReview',
+        'listChecks',
+        { owner: 'octocat', repo: 'hello', ref: INPUT.expectedHeadSha },
+      ],
+      exact: true,
+      type: 'inactive',
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
       queryKey: [
         'githubPrReview',
         'listChecks',
         { owner: 'octocat', repo: 'hello', ref: INPUT.expectedHeadSha },
       ],
     });
+  });
+
+  it('fire-and-forget refreshes on a stale-head update-branch failure', () => {
+    useUpdateBranchMutation({ platform: 'github', ...REF });
+
+    updateBranchOptions?.onError?.(new Error('boom'), {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      expectedHeadSha: INPUT.expectedHeadSha,
+    });
+
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
+    });
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'listFiles', REF],
+      refetchType: 'none',
+    });
+    expect(removeQueriesMock).toHaveBeenCalledWith({
+      queryKey: [
+        'githubPrReview',
+        'listChecks',
+        { owner: 'octocat', repo: 'hello', ref: INPUT.expectedHeadSha },
+      ],
+      exact: true,
+      type: 'inactive',
     });
   });
 

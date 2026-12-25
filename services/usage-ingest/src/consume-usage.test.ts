@@ -2397,6 +2397,152 @@ describe('tagged Exa usage messages', () => {
   });
 });
 
+const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const PARENT_ID = '00f067aa0ba902b7';
+const TRACEPARENT = `00-${TRACE_ID}-${PARENT_ID}-01`;
+const TRACESTATE = 'kilo=test';
+const SECOND_TRACE_ID = '5bf92f3577b34da6a3ce929d0e0e4736';
+const SECOND_TRACEPARENT = `00-${SECOND_TRACE_ID}-${PARENT_ID}-01`;
+
+describe('trace context propagation', () => {
+  it('forwards a valid queued trace context to the writer and logs trace_id', async () => {
+    const { fetch, processingLogs } = setup();
+    fetch.mockImplementation(async () => acknowledgement());
+    const msg = message({
+      ...usage,
+      trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+    });
+
+    await worker.queue(batch([msg]), env);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    const [, init] = fetch.mock.calls[0];
+    expect(init?.headers).toMatchObject({
+      traceparent: TRACEPARENT,
+      tracestate: TRACESTATE,
+      authorization: `Bearer ${WRITER_TEST_TOKEN}`,
+    });
+    const body = JSON.parse(init?.body as string);
+    expect(body).not.toHaveProperty('trace_context');
+    expect(body).toEqual(wireUsage);
+    const logs = processingLogs();
+    expect(
+      logs.find(log => log.event === 'usage_ingest_handler_entry' && log.usage_id === usage.core.id)
+    ).toMatchObject({ trace_id: TRACE_ID });
+    expect(
+      logs.find(log => log.event === 'usage_ingest_processing' && log.usage_id === usage.core.id)
+    ).toMatchObject({ trace_id: TRACE_ID });
+  });
+
+  it('drops the whole context for a malformed queued traceparent', async () => {
+    const { fetch, processingLogs } = setup();
+    fetch.mockImplementation(async () => acknowledgement());
+    const msg = message({
+      ...usage,
+      trace_context: {
+        traceparent: `ff-${TRACE_ID}-${PARENT_ID}-01`,
+        tracestate: TRACESTATE,
+      },
+    });
+
+    await worker.queue(batch([msg]), env);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    const [, init] = fetch.mock.calls[0];
+    expect(init?.headers).not.toHaveProperty('traceparent');
+    expect(init?.headers).not.toHaveProperty('tracestate');
+    expect(JSON.parse(init?.body as string)).toEqual(wireUsage);
+    for (const log of processingLogs()) expect(log).not.toHaveProperty('trace_id');
+  });
+
+  it('forwards only a valid traceparent when queued tracestate is malformed', async () => {
+    const { fetch, processingLogs } = setup();
+    fetch.mockImplementation(async () => acknowledgement());
+    const msg = message({
+      ...usage,
+      trace_context: { traceparent: TRACEPARENT, tracestate: 'k'.repeat(513) },
+    });
+
+    await worker.queue(batch([msg]), env);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    const [, init] = fetch.mock.calls[0];
+    expect(init?.headers).toMatchObject({ traceparent: TRACEPARENT });
+    expect(init?.headers).not.toHaveProperty('tracestate');
+    expect(processingLogs().find(log => log.event === 'usage_ingest_processing')).toMatchObject({
+      trace_id: TRACE_ID,
+    });
+  });
+
+  it('uses the first valid trace context on a multi-record batch', async () => {
+    const { fetch } = setup();
+    fetch.mockResolvedValue(
+      Response.json({
+        results: [
+          {
+            status: 'recorded',
+            result: {
+              usageId: usage.core.id,
+              createdAt: usage.core.created_at,
+              newMicrodollarsUsed: 1234,
+            },
+          },
+          {
+            status: 'recorded',
+            result: {
+              usageId: '00000000-0000-4000-8000-000000000002',
+              createdAt: usage.core.created_at,
+              newMicrodollarsUsed: 1234,
+            },
+          },
+        ],
+      })
+    );
+    const second = {
+      ...usage,
+      core: { ...usage.core, id: '00000000-0000-4000-8000-000000000002' },
+      metadata: { ...usage.metadata, id: '00000000-0000-4000-8000-000000000002' },
+      trace_context: { traceparent: SECOND_TRACEPARENT },
+    };
+    const first = message(usage);
+    const secondMessage = { ...message(second), id: 'queue-2' };
+
+    await worker.queue(batch([first, secondMessage]), env);
+
+    expect(first.ack).toHaveBeenCalledOnce();
+    expect(secondMessage.ack).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][1]?.headers).toMatchObject({
+      traceparent: SECOND_TRACEPARENT,
+    });
+  });
+
+  it('keeps each record trace context when a batch falls back to single writes', async () => {
+    const { fetch } = setup();
+    fetch.mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init?.body as string);
+      if ('records' in body) return new Response('batch unsupported', { status: 400 });
+      return acknowledgement('recorded', body.core.id);
+    });
+    const second = {
+      ...usage,
+      core: { ...usage.core, id: '00000000-0000-4000-8000-000000000002' },
+      metadata: { ...usage.metadata, id: '00000000-0000-4000-8000-000000000002' },
+      trace_context: { traceparent: SECOND_TRACEPARENT },
+    };
+    const first = message({ ...usage, trace_context: { traceparent: TRACEPARENT } });
+    const secondMessage = { ...message(second), id: 'queue-2' };
+
+    await worker.queue(batch([first, secondMessage]), env);
+
+    expect(first.ack).toHaveBeenCalledOnce();
+    expect(secondMessage.ack).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch.mock.calls[1][1]?.headers).toMatchObject({ traceparent: TRACEPARENT });
+    expect(fetch.mock.calls[1][1]?.headers).not.toHaveProperty('tracestate');
+    expect(fetch.mock.calls[2][1]?.headers).toMatchObject({ traceparent: SECOND_TRACEPARENT });
+  });
+});
+
 describe('writer destination pin', () => {
   it.each([
     ['a foreign origin', 'https://writer.test/api/internal/usage/record'],

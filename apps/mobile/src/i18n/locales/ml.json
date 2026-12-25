@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} ഇനങ്ങൾ; {{last}}",
       "condensedLabel_one": "{{itemCount}} ഇനം; {{last}}",
       "condensedLabel_other": "{{itemCount}} ഇനങ്ങൾ; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "ഫലം വെട്ടിച്ചുരുക്കി."
     }
   },
   "bootstrap": {

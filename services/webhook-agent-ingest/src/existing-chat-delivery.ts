@@ -135,13 +135,17 @@ export async function deliverExistingChatMessage(
 
   const saveRequest = (updates: RequestUpdates) => stub.updateRequest(request.id, updates);
   if (request.processStatus === 'captured') {
-    const saved = await saveRequest({
-      process_status: 'inprogress',
-      started_at: new Date().toISOString(),
-      cloud_agent_session_id: cloudAgentSessionId,
+    const claim = await stub.claimExistingChatDelivery(request.id, {
+      startedAt: new Date().toISOString(),
+      cloudAgentSessionId,
     });
-    if (!saved.success) {
-      throw new ExistingChatDeliveryError('Could not update request history before sending.', true);
+    if (claim.outcome !== 'claimed') {
+      logger.warn('Existing chat request was claimed by another delivery', {
+        requestId: request.id,
+        outcome: claim.outcome,
+        ...(claim.outcome === 'lost' ? { processStatus: claim.processStatus } : {}),
+      });
+      return;
     }
   }
 

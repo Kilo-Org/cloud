@@ -81,33 +81,11 @@ function sortedIds(ids: number[]) {
 }
 
 function configFingerprint(config: SecurityConfigFormState) {
-  return JSON.stringify([
-    config.slaConfig.critical,
-    config.slaConfig.high,
-    config.slaConfig.medium,
-    config.slaConfig.low,
-    config.slaEnabled,
-    config.repositorySelectionMode,
-    sortedIds(config.selectedRepositoryIds),
-    config.triageModelSlug,
-    config.analysisModelSlug,
-    config.analysisMode,
-    config.autoDismissEnabled,
-    config.autoDismissConfidenceThreshold,
-    config.autoAnalysisEnabled,
-    config.autoAnalysisMinSeverity,
-    config.autoAnalysisIncludeExisting,
-    config.autoRemediationEnabled,
-    config.autoRemediationMinSeverity,
-    config.autoRemediationIncludeExisting,
-    config.autoRemediationRequireApproval,
-    config.remediationModelSlug,
-    config.slaNotificationsEnabled,
-    config.slaNotificationMinSeverity,
-    config.slaNotificationWarningDays,
-    config.newFindingNotificationsEnabled,
-    config.newFindingNotificationMinSeverity,
-  ]);
+  const payload = buildSecurityConfigSavePayload(config);
+  return JSON.stringify({
+    ...payload,
+    selectedRepositoryIds: sortedIds(payload.selectedRepositoryIds),
+  });
 }
 
 function configsMatch(left: SecurityConfigFormState, right: SecurityConfigFormState) {

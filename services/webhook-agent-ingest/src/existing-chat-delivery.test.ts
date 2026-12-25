@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as SessionAccessModule from '@kilocode/worker-utils/cloud-agent-session-access';
 import { checkWorkspaceChatTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import type * as TokenMintingModule from './services/token-minting-service.js';
-import type { CapturedRequest, TriggerConfig, TriggerDO } from './dos/TriggerDO';
+import type {
+  CapturedRequest,
+  DispatchClaimResult,
+  TriggerConfig,
+  TriggerDO,
+} from './dos/TriggerDO';
 import { mintFixtureServiceTokens } from '../test/cloud-agent-sts-fixture';
 
 vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOriginal => ({
@@ -59,8 +64,26 @@ function makeHarness(configOverrides: Record<string, unknown> = {}) {
     processStatus: 'captured',
     cloudAgentSessionId: null,
   } as unknown as CapturedRequest;
+  const claimExistingChatDelivery = vi.fn(
+    async (
+      _requestId: string,
+      claim: { cloudAgentSessionId: string }
+    ): Promise<DispatchClaimResult> => {
+      if (request.processStatus !== 'captured') {
+        return {
+          outcome: 'lost' as const,
+          processStatus: request.processStatus,
+          cloudAgentSessionId: request.cloudAgentSessionId,
+        };
+      }
+      request.processStatus = 'inprogress';
+      request.cloudAgentSessionId = claim.cloudAgentSessionId;
+      return { outcome: 'claimed' as const };
+    }
+  );
   const stub = {
     updateRequest: vi.fn(async () => ({ success: true })),
+    claimExistingChatDelivery,
   } as unknown as DurableObjectStub<TriggerDO>;
   const sendCalls: Request[] = [];
   const sendTokens: Array<string | null> = [];
@@ -94,6 +117,7 @@ function makeHarness(configOverrides: Record<string, unknown> = {}) {
   return {
     request,
     stub,
+    claimExistingChatDelivery,
     sendCalls,
     sendTokens,
     sendStatus,
@@ -362,5 +386,68 @@ describe('deliverExistingChatMessage', () => {
         unexpected.config
       )
     ).rejects.toThrow(TypeError);
+  });
+
+  it('does not send when another delivery claimed the request first', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    try {
+      const h = makeHarness();
+      h.claimExistingChatDelivery.mockResolvedValueOnce({
+        outcome: 'lost',
+        processStatus: 'success',
+        cloudAgentSessionId: 'session-other',
+      });
+
+      await deliverExistingChatMessage(h.env, h.stub, h.request, h.config);
+
+      expect(h.sendCalls).toHaveLength(0);
+      expect(h.stub.updateRequest).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith('Existing chat request was claimed by another delivery', {
+        requestId: 'req-1',
+        outcome: 'lost',
+        processStatus: 'success',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not send when the request is missing at claim time', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    try {
+      const h = makeHarness();
+      h.claimExistingChatDelivery.mockResolvedValueOnce({ outcome: 'missing' });
+
+      await deliverExistingChatMessage(h.env, h.stub, h.request, h.config);
+
+      expect(h.sendCalls).toHaveLength(0);
+      expect(h.stub.updateRequest).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith('Existing chat request was claimed by another delivery', {
+        requestId: 'req-1',
+        outcome: 'missing',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('skips the claim and resends with the same message ID when already in progress', async () => {
+    const h = makeHarness();
+    h.request.processStatus = 'inprogress';
+    h.request.cloudAgentSessionId = chatId;
+
+    await deliverExistingChatMessage(h.env, h.stub, h.request, h.config);
+    await deliverExistingChatMessage(h.env, h.stub, h.request, h.config);
+
+    expect(h.claimExistingChatDelivery).not.toHaveBeenCalled();
+    expect(h.stub.updateRequest).toHaveBeenCalledTimes(2);
+    expect(h.stub.updateRequest).not.toHaveBeenCalledWith(
+      'req-1',
+      expect.objectContaining({ process_status: 'inprogress' })
+    );
+    expect(h.sendCalls).toHaveLength(2);
+    const firstBody = (await h.sendCalls[0]!.clone().json()) as { message: { id: string } };
+    const secondBody = (await h.sendCalls[1]!.clone().json()) as { message: { id: string } };
+    expect(firstBody.message.id).toBe(secondBody.message.id);
   });
 });

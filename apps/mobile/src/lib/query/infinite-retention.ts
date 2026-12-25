@@ -181,15 +181,22 @@ async function refetchFiniteEntry(query: Query): Promise<void> {
 function reconcileEntry(queryClient: QueryClient, query: Query): Promise<void> | null {
   const reconcilable = readReconcilableInfiniteQuery(query);
   if (reconcilable === null) {
-    // Infinite queries with no retained pages yet stay stale-only, as before;
-    // only a finite query sharing the prefix takes the plain refetch path.
-    if (!readInitialPageParam(query).present) {
+    const initialPageParam = readInitialPageParam(query);
+    if (!initialPageParam.present) {
+      // Only a finite query sharing the prefix takes the plain refetch path.
       if (query.observers.length === 0 || query.isDisabled()) {
         return null;
       }
       return refetchFiniteEntry(query);
     }
-    return null;
+    // An infinite query with no retained pages has either not loaded yet or
+    // failed its first load. Retry the mounted, enabled failure so foreground
+    // and focus regain recover a cold-load error without tapping Retry; a
+    // first load still in flight is left to finish.
+    if (query.state.status !== 'error' || query.observers.length === 0 || query.isDisabled()) {
+      return null;
+    }
+    return refetchFirstPage(query);
   }
   const { data, initialPageParam } = reconcilable;
   if (query.observers.length === 0) {

@@ -23,9 +23,47 @@ export function isOpenAiChatGptByokReturnPath(value: string): boolean {
   return value === BYOK_PATH || ORGANIZATION_BYOK_PATH.test(value);
 }
 
-export function openAiChatGptConnectErrorUrl(returnPath: string, error: string): string {
-  const query = new URLSearchParams({ openai_error: error });
+/** The OAuth error parameter for the personal ChatGPT connection card. */
+export const OPENAI_CHATGPT_ERROR_PARAM = 'openai_error';
+/** The OAuth error parameter for the shared-services ChatGPT connection card. */
+export const OPENAI_CHATGPT_SHARED_SERVICES_ERROR_PARAM = 'openai_shared_services_error';
+
+export type OpenAiChatGptErrorScope = 'personal' | 'shared_services';
+
+/**
+ * The query parameter that carries a returned OpenAI authorization error for
+ * the given connection card. Unscoped callers keep the legacy personal name.
+ */
+export function openAiChatGptErrorParam(
+  scope: OpenAiChatGptErrorScope | undefined = 'personal'
+): string {
+  return scope === 'shared_services'
+    ? OPENAI_CHATGPT_SHARED_SERVICES_ERROR_PARAM
+    : OPENAI_CHATGPT_ERROR_PARAM;
+}
+
+export function openAiChatGptConnectErrorUrl(
+  returnPath: string,
+  error: string,
+  scope?: OpenAiChatGptErrorScope
+): string {
+  const query = new URLSearchParams({ [openAiChatGptErrorParam(scope)]: error });
   return `${returnPath}?${query.toString()}`;
+}
+
+/**
+ * Removes one query parameter from a path while preserving every other query
+ * parameter the page may still need.
+ */
+export function stripSearchParam(
+  pathname: string,
+  searchParams: Pick<URLSearchParams, 'toString'>,
+  param: string
+): string {
+  const remaining = new URLSearchParams(searchParams.toString());
+  remaining.delete(param);
+  const query = remaining.toString();
+  return query ? `${pathname}?${query}` : pathname;
 }
 
 /**

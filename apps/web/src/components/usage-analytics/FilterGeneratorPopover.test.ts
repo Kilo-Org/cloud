@@ -7,6 +7,9 @@ type BreakdownQueryInput = Record<string, unknown>;
 type QueryOptionsCall = {
   enabled?: boolean;
   input?: BreakdownQueryInput;
+  queryKey?: unknown;
+  staleTime?: number;
+  retry?: unknown;
 };
 
 const mockQueryOptionsCalls: QueryOptionsCall[] = [];
@@ -26,15 +29,31 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { enabled?: boolean; input?: BreakdownQueryInput }) => {
-    mockQueryOptionsCalls.push({ enabled: options.enabled, input: options.input });
+  useQuery: (options: {
+    enabled?: boolean;
+    input?: BreakdownQueryInput;
+    queryKey?: unknown;
+    staleTime?: number;
+    retry?: unknown;
+  }) => {
+    mockQueryOptionsCalls.push({
+      enabled: options.enabled,
+      input: options.input,
+      queryKey: options.queryKey,
+      staleTime: options.staleTime,
+      retry: options.retry,
+    });
     return { data: mockBreakdownData, isLoading: false };
   },
 }));
 
-jest.mock('./hooks', () => ({
-  useResolveOrgUsers: jest.fn(() => ({ data: undefined, isLoading: false })),
-}));
+jest.mock('./hooks', () => {
+  const actual = jest.requireActual('./hooks');
+  return {
+    ...actual,
+    useResolveOrgUsers: jest.fn(() => ({ data: undefined, isLoading: false })),
+  };
+});
 
 jest.mock('lucide-react', () => {
   const mockReact = jest.requireActual('react') as typeof React;
@@ -69,7 +88,7 @@ jest.mock('@/components/ui/popover', () => {
     return mockReact.cloneElement(children, {
       onClick: () => {
         children.props.onClick?.();
-        context.setOpen(true);
+        context.setOpen(!context.open);
       },
     });
   };
@@ -160,6 +179,7 @@ jest.mock('@/components/ui/command', () => {
 });
 
 import { FilterGeneratorPopover } from './FilterGeneratorPopover';
+import { shouldRetryUsageQuery } from './hooks';
 import { EMPTY_FILTERS } from './usage-query-inputs';
 
 (globalThis as { React?: typeof React }).React = React;
@@ -323,6 +343,54 @@ afterEach(() => {
 });
 
 describe('FilterGeneratorPopover breakdown query scoping', () => {
+  it('uses the shared cache options and retry policy', () => {
+    renderPopover();
+
+    const call = mockQueryOptionsCalls[0];
+    expect(call.staleTime).toBe(5 * 60 * 1000);
+    expect(call.retry).toBe(shouldRetryUsageQuery);
+  });
+
+  it('reuses the same query key across reopens and dimension switches', async () => {
+    const { container } = await mountPopover();
+
+    const featureClosedCall = mockQueryOptionsCalls[0];
+    expect(featureClosedCall.enabled).toBe(false);
+    expect(featureClosedCall.input?.dimension).toBe('feature');
+    const featureKey = JSON.stringify(featureClosedCall.queryKey);
+
+    await openPopover(container);
+    const featureOpenCall = mockQueryOptionsCalls[mockQueryOptionsCalls.length - 1];
+    expect(featureOpenCall.enabled).toBe(true);
+    expect(JSON.stringify(featureOpenCall.queryKey)).toBe(featureKey);
+
+    await click(container, '[data-select-option="model"]');
+    const modelOpenCall = mockQueryOptionsCalls[mockQueryOptionsCalls.length - 1];
+    expect(modelOpenCall.enabled).toBe(true);
+    expect(modelOpenCall.input?.dimension).toBe('model');
+    const modelKey = JSON.stringify(modelOpenCall.queryKey);
+    expect(modelKey).not.toBe(featureKey);
+
+    // Close and reopen the popover: the same dimension still uses its key.
+    await openPopover(container);
+    const modelClosedCall = mockQueryOptionsCalls[mockQueryOptionsCalls.length - 1];
+    expect(modelClosedCall.enabled).toBe(false);
+    expect(JSON.stringify(modelClosedCall.queryKey)).toBe(modelKey);
+    await openPopover(container);
+    const modelReopenedCall = mockQueryOptionsCalls[mockQueryOptionsCalls.length - 1];
+    expect(modelReopenedCall.enabled).toBe(true);
+    expect(JSON.stringify(modelReopenedCall.queryKey)).toBe(modelKey);
+
+    // Switching back to the first dimension reuses its original query key.
+    await click(container, '[data-select-option="feature"]');
+    const featureReturnCall = mockQueryOptionsCalls[mockQueryOptionsCalls.length - 1];
+    expect(featureReturnCall.enabled).toBe(true);
+    expect(featureReturnCall.input?.dimension).toBe('feature');
+    expect(JSON.stringify(featureReturnCall.queryKey)).toBe(featureKey);
+    expect(featureReturnCall.retry).toBe(shouldRetryUsageQuery);
+    expect(featureReturnCall.staleTime).toBe(5 * 60 * 1000);
+  });
+
   it.each([
     ['all', undefined],
     ['people', 'people'],

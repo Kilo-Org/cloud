@@ -1,8 +1,12 @@
-import { useInfiniteQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { onlineManager, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo } from 'react';
 
 import { type KiloPassBillingEntry, type KiloPassCreditEntry } from '@/lib/kilo-pass/management';
-import { hasRetentionBudget, withInfiniteRetention } from '@/lib/query/infinite-retention';
+import {
+  hasRetentionBudget,
+  reconcileFirstPage,
+  withInfiniteRetention,
+} from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
 
@@ -54,6 +58,10 @@ function buildKiloPassBillingHistoryQueryOptions(trpc: ReturnType<typeof useTRPC
             ? (lastPage.cursor ?? undefined)
             : undefined,
         ...SETTLE_WHILE_OFFLINE,
+        // A stale reopen reconciles page one below instead of letting React
+        // Query refetch every retained page one after another.
+        refetchOnMount: false,
+        refetchOnReconnect: false,
       }
     )
   );
@@ -69,17 +77,79 @@ function buildKiloPassCreditHistoryQueryOptions(trpc: ReturnType<typeof useTRPC>
             ? (lastPage.cursor ?? undefined)
             : undefined,
         ...SETTLE_WHILE_OFFLINE,
+        refetchOnMount: false,
+        refetchOnReconnect: false,
       }
     )
   );
 }
 
+/**
+ * A reconnect retry of a cold open asks for page one only. The option is only
+ * typed on `queryClient.infiniteQuery`, so it joins the fetch options by spread
+ * rather than as a written property.
+ */
+const FIRST_PAGE_ONLY = { pages: 1 };
+
+/**
+ * Reconcile page one when an enabled ledger reopens or reconnects with stale
+ * retained pages. Keeping the refresh to page one avoids re-requesting every
+ * cached page, and `reconcileFirstPage` leaves the cached rows on screen until
+ * the page-one response arrives.
+ */
+function useReconcileStaleFirstPage(queryKey: readonly unknown[], enabled: boolean): void {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (!enabled) {
+      return undefined;
+    }
+    const entry = queryClient.getQueryCache().find({ queryKey, exact: true });
+    if (entry?.state.data !== undefined && entry.isStale()) {
+      void reconcileFirstPage(queryClient, queryKey, { exact: true });
+    }
+    return onlineManager.subscribe(online => {
+      if (!online) {
+        return;
+      }
+      const current = queryClient.getQueryCache().find({ queryKey, exact: true });
+      if (current === undefined) {
+        return;
+      }
+      if (current.state.data !== undefined) {
+        if (current.isStale()) {
+          void reconcileFirstPage(queryClient, queryKey, { exact: true });
+        }
+        return;
+      }
+      if (current.state.status !== 'error') {
+        // A first load still in flight is left to finish; retrying here would
+        // cancel or duplicate the request the screen is already waiting on.
+        return;
+      }
+      const retryFirstPage = async () => {
+        try {
+          await current.fetch({ ...current.options, ...FIRST_PAGE_ONLY }, { cancelRefetch: false });
+        } catch {
+          // A failed reconnect keeps the failure surface as it was; the next
+          // reconnect or Retry asks again.
+        }
+      };
+      void retryFirstPage();
+    });
+  }, [enabled, queryClient, queryKey]);
+}
+
 export function useKiloPassBillingHistory(enabled: boolean): KiloPassBillingHistory {
   const trpc = useTRPC();
+  const queryKey = useMemo(
+    () => trpc.kiloPass.getBillingHistory.infiniteQueryKey({ limit: 10 }),
+    [trpc]
+  );
   const query = useInfiniteQuery({
     ...buildKiloPassBillingHistoryQueryOptions(trpc),
     enabled,
   });
+  useReconcileStaleFirstPage(queryKey, enabled);
 
   const pages = query.data?.pages;
   const entries = useMemo<KiloPassBillingEntry[]>(
@@ -92,10 +162,12 @@ export function useKiloPassBillingHistory(enabled: boolean): KiloPassBillingHist
 
 export function useKiloPassCreditHistory(enabled: boolean): KiloPassCreditHistory {
   const trpc = useTRPC();
+  const queryKey = useMemo(() => trpc.kiloPass.getCreditHistory.infiniteQueryKey({}), [trpc]);
   const query = useInfiniteQuery({
     ...buildKiloPassCreditHistoryQueryOptions(trpc),
     enabled,
   });
+  useReconcileStaleFirstPage(queryKey, enabled);
 
   const pages = query.data?.pages;
   const entries = useMemo<KiloPassCreditEntry[]>(

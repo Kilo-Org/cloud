@@ -422,8 +422,10 @@ describe('panel workflow runs', () => {
 
     const rendered = renderPanel();
     await flushAsync();
-    expect(fixture.workflowToolCallArgs).toBeUndefined();
-    expect(getDefaultStore().get(workflowRunRequestAtom)).toStrictEqual(request);
+    expect({
+      request: getDefaultStore().get(workflowRunRequestAtom),
+      workflowToolCallArgs: fixture.workflowToolCallArgs,
+    }).toStrictEqual({ request, workflowToolCallArgs: undefined });
 
     conversationStore = { ...conversationStore, activeConversationId: 'conversation-2' };
     fixture.conversationStore = conversationStore;
@@ -435,9 +437,11 @@ describe('panel workflow runs', () => {
       })
     );
     await flushAsync();
-    expect(fixture.workflowToolCallArgs).toBeUndefined();
-    expect(fixture.runAgentOptions).toBeUndefined();
-    expect(getDefaultStore().get(workflowRunRequestAtom)).toStrictEqual(request);
+    expect({
+      request: getDefaultStore().get(workflowRunRequestAtom),
+      runAgentOptions: fixture.runAgentOptions,
+      workflowToolCallArgs: fixture.workflowToolCallArgs,
+    }).toStrictEqual({ request, runAgentOptions: undefined, workflowToolCallArgs: undefined });
 
     conversationStore = {
       ...conversationStore,

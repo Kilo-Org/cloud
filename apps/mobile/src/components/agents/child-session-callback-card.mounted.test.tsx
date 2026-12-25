@@ -222,7 +222,7 @@ describe('ChildSessionCallbackCard mounted', () => {
     });
 
     const texts = textValues(renderer.root);
-    expect(texts).toContain(i18n.t('codeReviewer.reviewDetail.status.interrupted'));
+    expect(texts).toContain('Interrupted');
     expect(texts).toContain(i18n.t('agentChat.childSessionCallback.resultTruncated'));
     expect(classNames(renderer.root).some(name => name.includes('bg-warn-tile-bg'))).toBe(true);
     expect(renderer.root.findAllByType('TextPartRenderer')).toHaveLength(1);

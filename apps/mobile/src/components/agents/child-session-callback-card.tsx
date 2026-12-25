@@ -50,7 +50,7 @@ const STATUS_PRESENTATION = {
     textClass: 'text-destructive',
   },
   interrupted: {
-    labelKey: 'codeReviewer.reviewDetail.status.interrupted',
+    labelKey: 'codeReviewer.status.interrupted',
     Icon: AlertCircle,
     iconColor: 'warn',
     tileClass: 'border-warn-tile-border bg-warn-tile-bg',

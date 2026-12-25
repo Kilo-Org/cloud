@@ -1,6 +1,7 @@
+import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { z } from 'zod';
 
-import { hasNonWhitespaceText } from './part-types';
+import { hasNonWhitespaceText, humanTextParts } from './part-types';
 
 /**
  * Mobile-side reader for machine-generated child-session completion callbacks.
@@ -171,4 +172,30 @@ export function parseChildSessionCallbackPrompt(text: string): ChildSessionCallb
   } catch {
     return null;
   }
+}
+
+/**
+ * Selects the callback's human-facing copy: the child's result when present,
+ * otherwise its error, otherwise the structured failure message. The wrapper
+ * and JSON payload are transport framing, never clipboard content.
+ */
+export function childSessionCallbackCopyText(payload: ChildSessionCallback): string | undefined {
+  return firstNonWhitespaceText(payload.result, payload.errorMessage, payload.failure?.message);
+}
+
+/**
+ * Reads a stored user message as a child-session callback using the same text
+ * join the transcript renders, so copy paths can apply the callback's selected
+ * copy instead of the machine-generated wrapper and JSON.
+ */
+export function parseChildSessionCallbackMessage(
+  message: Pick<StoredMessage, 'info' | 'parts'>
+): ChildSessionCallback | null {
+  if (message.info.role !== 'user') {
+    return null;
+  }
+  const text = humanTextParts(message.parts)
+    .map(part => part.text)
+    .join('\n\n');
+  return parseChildSessionCallbackPrompt(text);
 }

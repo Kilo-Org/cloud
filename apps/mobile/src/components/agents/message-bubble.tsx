@@ -37,7 +37,10 @@ import { PreparationGroup } from './preparation-group';
 import { groupMessageParts } from './session-tool-run';
 import { CondensedToolRunRow } from './tool-run-rows';
 import { useMessageCopy } from './use-message-copy';
-import { firstNonWhitespaceText, parseChildSessionCallbackPrompt } from './child-session-callback';
+import {
+  childSessionCallbackCopyText,
+  parseChildSessionCallbackPrompt,
+} from './child-session-callback';
 import { ChildSessionCallbackCard } from './child-session-callback-card';
 import { type OpenChildSession } from './child-session-section';
 
@@ -156,14 +159,6 @@ function MessageBubbleImpl({
   const { copyMessage } = useMessageCopy();
   const colors = useThemeColors();
   const { t } = useTranslation();
-  // Copy message offers only the message's own text, so a reasoning-only or
-  // tool-only row exposes no copy action.
-  const canCopy = hasCopyableText({ parts: messageTextParts(message.parts) });
-  const a11y = buildAgentMessageBubbleAccessibilityProps({
-    isUser,
-    canCopy,
-    canOpenDetails: onLongPressDetails !== undefined,
-  });
 
   const handleLongPress = useCallback(() => {
     onLongPressDetails?.(message);
@@ -196,6 +191,21 @@ function MessageBubbleImpl({
     () => (isUser ? parseChildSessionCallbackPrompt(userTextContent) : null),
     [isUser, userTextContent]
   );
+  const callbackCopyText = useMemo(
+    () => (childSessionCallback ? childSessionCallbackCopyText(childSessionCallback) : undefined),
+    [childSessionCallback]
+  );
+  // Copy message offers only the message's own text, so a reasoning-only or
+  // tool-only row exposes no copy action. A callback row exposes it only when
+  // its card has result or failure copy to put on the clipboard.
+  const canCopy = childSessionCallback
+    ? callbackCopyText !== undefined
+    : hasCopyableText({ parts: messageTextParts(message.parts) });
+  const a11y = buildAgentMessageBubbleAccessibilityProps({
+    isUser,
+    canCopy,
+    canOpenDetails: onLongPressDetails !== undefined,
+  });
   // Copy-to-composer re-sends only the first human-authored text part, so a
   // synthesized attachment notice is not copied and a file-only row hides the
   // button entirely. A row that states another row's failure names its text,
@@ -209,16 +219,10 @@ function MessageBubbleImpl({
       return '';
     }
     if (childSessionCallback) {
-      return (
-        firstNonWhitespaceText(
-          childSessionCallback.result,
-          childSessionCallback.errorMessage,
-          childSessionCallback.failure?.message
-        ) ?? ''
-      );
+      return callbackCopyText ?? '';
     }
     return firstHumanText(parts);
-  }, [childSessionCallback, composerText, isUser, parts]);
+  }, [callbackCopyText, childSessionCallback, composerText, isUser, parts]);
 
   // Keep actions on the separate host so interactive descendants remain reachable.
   // Accessible Copy retains the existing ActionSheet path; details matches long-press.

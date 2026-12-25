@@ -14,6 +14,7 @@ const mockSave = jest.fn();
 const mockClear = jest.fn();
 const mockPersistence = { load: mockLoad, save: mockSave, clear: mockClear };
 
+const mockParsePatchFiles = jest.fn<() => unknown[]>(() => []);
 jest.mock('./worktree-review-persistence', () => ({
   createWorktreeReviewPersistence: () => mockPersistence,
 }));
@@ -21,7 +22,7 @@ jest.mock(
   '@pierre/diffs',
   () => ({
     SPLIT_WITH_NEWLINES: /(\r\n|\n|\r)/,
-    parsePatchFiles: () => [],
+    parsePatchFiles: () => mockParsePatchFiles(),
     hydratePartialDiff: () => ({}),
   }),
   { virtual: true }
@@ -294,6 +295,8 @@ describe('useWorktreeReview hydration', () => {
     mockLoad.mockReset();
     mockSave.mockReset();
     mockClear.mockReset();
+    mockParsePatchFiles.mockReset();
+    mockParsePatchFiles.mockReturnValue([]);
     mockUseQueries.mockClear();
     mockUseQuery.mockClear();
     mockSessionsRefetch.mockClear();
@@ -1101,6 +1104,106 @@ describe('useWorktreeReview hydration', () => {
       snapshot.revision = originalRevision;
       snapshot.files = originalFiles;
       jest.useRealTimers();
+    }
+  });
+
+  it('clears a stale unapplied indicator while re-verification is pending after snapshot revalidation', async () => {
+    mockLoad.mockResolvedValue({
+      version: 1,
+      comments: [{ id: 'saved', anchor, text: 'Saved feedback' }],
+      editor: null,
+      overall: '',
+      destinationKiloSessionId: targetSession.session_id,
+      allowOlderCapture: false,
+    });
+    const patch =
+      [
+        'diff --git a/src/example.ts b/src/example.ts',
+        'new file mode 100644',
+        'index 0000000..1111111',
+        '--- /dev/null',
+        '+++ b/src/example.ts',
+        '@@ -0,0 +1,1 @@',
+        '+const value = 1;',
+      ].join('\n') + '\n';
+    mockParsePatchFiles.mockReturnValue([
+      {
+        patchMetadata: undefined,
+        files: [
+          {
+            type: 'new',
+            name: 'src/example.ts',
+            prevName: undefined,
+            hunks: [
+              {
+                additionStart: 1,
+                additionCount: 1,
+                additionLineIndex: 0,
+                deletionStart: 0,
+                deletionCount: 0,
+                deletionLineIndex: 0,
+                unifiedLineCount: 1,
+                hunkContent: [{ type: 'addition' }],
+                noEOFCRAdditions: false,
+                noEOFCRDeletions: false,
+              },
+            ],
+            additionLines: ['const value = 1;'],
+            deletionLines: [],
+          },
+        ],
+      },
+    ]);
+    const fileResult = (revision: number) => ({
+      status: 'available',
+      file: {
+        schemaVersion: 1,
+        revision,
+        path: 'src/example.ts',
+        diff: { status: 'available', patch },
+        content: { status: 'available', source: 'current', text: 'const value = 1;\n' },
+      },
+    });
+    const originalRevision = snapshot.revision;
+    const originalFiles = snapshot.files;
+    const staleRevision = 99;
+    snapshot.revision = staleRevision;
+    snapshot.files = [{ path: 'src/example.ts', revision: staleRevision }];
+    mockFetchQuery = async () => fileResult(staleRevision);
+    try {
+      const mounted = mount();
+      ({ cleanup } = mounted.dom);
+      root = mounted.root;
+      await flushAsyncWork();
+      act(() => latest?.setOpen(true));
+      await flushAsyncWork();
+      await flushAsyncWork();
+      expect(latest?.unappliedCommentIds).toEqual(new Set(['saved']));
+
+      const pending = deferred<unknown>();
+      mockFetchQuery = () => pending.promise;
+      snapshot.revision = staleRevision + 1;
+      snapshot.files = [{ path: 'src/example.ts', revision: staleRevision + 1 }];
+      act(() => mounted.root.render(createElement(Probe, { props: mounted.props })));
+      await flushAsyncWork();
+      expect(latest?.unappliedCommentIds.size).toBe(0);
+
+      snapshot.revision = staleRevision;
+      snapshot.files = [{ path: 'src/example.ts', revision: staleRevision }];
+      act(() => mounted.root.render(createElement(Probe, { props: mounted.props })));
+      await flushAsyncWork();
+      expect(latest?.unappliedCommentIds.size).toBe(0);
+
+      await act(async () => {
+        pending.resolve(fileResult(staleRevision));
+        await pending.promise;
+      });
+      await flushAsyncWork();
+      await flushAsyncWork();
+      expect(latest?.unappliedCommentIds).toEqual(new Set(['saved']));
+    } finally {
+      snapshot.revision = originalRevision;
+      snapshot.files = originalFiles;
     }
   });
 

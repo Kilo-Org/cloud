@@ -125,7 +125,7 @@ function createConcurrencyLimiter(limit: number): ConcurrencyLimiter {
 
 type WorktreeReviewVerificationRecord = {
   signature: string;
-  phase: 'inflight' | 'settled';
+  phase: 'inflight' | 'applied' | 'unapplied';
 };
 
 function worktreeReviewVerificationSignature(
@@ -145,16 +145,10 @@ function worktreeReviewVerificationSignature(
   ]);
 }
 
-function deleteAbsentIds<T>(entries: Map<string, T>, liveIds: ReadonlySet<string>) {
-  for (const id of entries.keys()) {
-    if (!liveIds.has(id)) entries.delete(id);
-  }
-}
-
-function pruneUnappliedVerifications(
-  previous: ReadonlyMap<string, string>,
+function pruneAbsentVerificationRecords(
+  previous: ReadonlyMap<string, WorktreeReviewVerificationRecord>,
   liveIds: ReadonlySet<string>
-): ReadonlyMap<string, string> {
+): ReadonlyMap<string, WorktreeReviewVerificationRecord> {
   for (const id of previous.keys()) {
     if (liveIds.has(id)) continue;
     const next = new Map(previous);
@@ -164,6 +158,24 @@ function pruneUnappliedVerifications(
     return next;
   }
   return previous;
+}
+
+function updateVerificationRecord(
+  previous: ReadonlyMap<string, WorktreeReviewVerificationRecord>,
+  id: string,
+  record: WorktreeReviewVerificationRecord | null
+): ReadonlyMap<string, WorktreeReviewVerificationRecord> {
+  if (record === null) {
+    if (!previous.has(id)) return previous;
+    const next = new Map(previous);
+    next.delete(id);
+    return next;
+  }
+  const existing = previous.get(id);
+  if (existing?.signature === record.signature && existing.phase === record.phase) {
+    return previous;
+  }
+  return new Map(previous).set(id, record);
 }
 
 export function useWorktreeReview({
@@ -507,7 +519,10 @@ export function useWorktreeReview({
     }
   };
 
-  const verificationRecords = useRef(new Map<string, WorktreeReviewVerificationRecord>());
+  const [verificationRecords, setVerificationRecords] = useState<
+    ReadonlyMap<string, WorktreeReviewVerificationRecord>
+  >(() => new Map());
+  const verificationRecordsRef = useRef(verificationRecords);
   const verificationScopeKey = useRef<string | null>(null);
   const capturesRef = useRef(captures);
   const snapshotsRef = useRef(latestSnapshots);
@@ -541,20 +556,28 @@ export function useWorktreeReview({
     }
     return keyParts.join('\n');
   }, [latestSnapshots, snapshotIndex]);
-  const [unappliedVerifications, setUnappliedVerifications] = useState<ReadonlyMap<string, string>>(
-    new Map()
-  );
   useEffect(() => {
     const comments = draft?.comments ?? [];
     const liveIds = new Set(comments.map(comment => comment.id));
     const scopeKey = scope ? worktreeReviewScopeKey(scope) : null;
+    const commitVerificationRecords = (
+      next: ReadonlyMap<string, WorktreeReviewVerificationRecord>
+    ) => {
+      if (verificationRecordsRef.current === next) return;
+      verificationRecordsRef.current = next;
+      setVerificationRecords(next);
+    };
+    const setVerificationRecord = (id: string, record: WorktreeReviewVerificationRecord | null) => {
+      commitVerificationRecords(
+        updateVerificationRecord(verificationRecordsRef.current, id, record)
+      );
+    };
+    let currentRecords = verificationRecordsRef.current;
     if (verificationScopeKey.current !== scopeKey) {
       verificationScopeKey.current = scopeKey;
-      verificationRecords.current.clear();
-      setUnappliedVerifications(previous => (previous.size === 0 ? previous : new Map()));
+      currentRecords = new Map();
     }
-    deleteAbsentIds(verificationRecords.current, liveIds);
-    setUnappliedVerifications(previous => pruneUnappliedVerifications(previous, liveIds));
+    commitVerificationRecords(pruneAbsentVerificationRecords(currentRecords, liveIds));
     if (!isOpen || !scope || hydration !== 'ready') return;
 
     let cancelled = false;
@@ -564,25 +587,17 @@ export function useWorktreeReview({
     const pendingRetries: Array<(retry: boolean) => void> = [];
     const started = new Map<string, string>();
     const releaseInflight = (id: string, signature: string) => {
-      const current = verificationRecords.current.get(id);
+      const current = verificationRecordsRef.current.get(id);
       if (current?.phase === 'inflight' && current.signature === signature) {
-        verificationRecords.current.delete(id);
+        setVerificationRecord(id, null);
       }
-    };
-    const forgetUnapplied = (id: string) => {
-      setUnappliedVerifications(previous => {
-        if (!previous.has(id)) return previous;
-        const next = new Map(previous);
-        next.delete(id);
-        return next;
-      });
     };
     const stillCurrent = (id: string, signature: string, capture: WorktreeReviewCapture) => {
       if (cancelled || scopeKeyRef.current !== scopeKey || !commentIdsRef.current.has(id)) {
         return false;
       }
-      const record = verificationRecords.current.get(id);
-      if (!record || record.signature !== signature) return false;
+      const record = verificationRecordsRef.current.get(id);
+      if (!record || record.phase !== 'inflight' || record.signature !== signature) return false;
       const currentCapture = capturesRef.current.get(id) ?? null;
       return currentCapture !== null && sameWorktreeReviewCapture(currentCapture, capture);
     };
@@ -608,8 +623,8 @@ export function useWorktreeReview({
       if (!snapshot) continue;
       const signature = verificationSignatures.get(comment.id);
       if (signature === undefined) continue;
-      if (verificationRecords.current.get(comment.id)?.signature === signature) continue;
-      verificationRecords.current.set(comment.id, { signature, phase: 'inflight' });
+      if (verificationRecordsRef.current.get(comment.id)?.signature === signature) continue;
+      setVerificationRecord(comment.id, { signature, phase: 'inflight' });
       started.set(comment.id, signature);
       const groupKey = JSON.stringify([
         source,
@@ -672,51 +687,34 @@ export function useWorktreeReview({
             dispatched: WorktreeReviewComment;
             rebased: WorktreeReviewComment;
           }> = [];
-          const unappliedUpdates: Array<{ commentId: string; signature: string }> = [];
           for (let index = 0; index < active.length; index += 1) {
             const entry = active[index];
             const result = results[index];
             if (!entry || !result) continue;
             if (!stillCurrent(entry.commentId, entry.signature, entry.capture)) continue;
             if (result.status === 'applied') {
-              verificationRecords.current.set(entry.commentId, {
+              setVerificationRecord(entry.commentId, {
                 signature: entry.signature,
-                phase: 'settled',
+                phase: 'applied',
               });
               appliedUpdates.push({ dispatched: entry.comment, rebased: result.comment });
-              forgetUnapplied(entry.commentId);
               continue;
             }
             if (result.status === 'unapplied') {
-              verificationRecords.current.set(entry.commentId, {
+              setVerificationRecord(entry.commentId, {
                 signature: entry.signature,
-                phase: 'settled',
-              });
-              unappliedUpdates.push({
-                commentId: entry.commentId,
-                signature: entry.signature,
+                phase: 'unapplied',
               });
               continue;
             }
             retryEntries.push(entry);
           }
           if (appliedUpdates.length > 0) applyRebaseRef.current(appliedUpdates);
-          if (unappliedUpdates.length > 0) {
-            setUnappliedVerifications(previous => {
-              let next: Map<string, string> | null = null;
-              for (const { commentId, signature } of unappliedUpdates) {
-                if ((next ?? previous).get(commentId) === signature) continue;
-                next = new Map(next ?? previous).set(commentId, signature);
-              }
-              return next ?? previous;
-            });
-          }
           if (retryEntries.length === 0) return;
           const delay = WORKTREE_REVIEW_UNVERIFIED_RETRY_DELAYS_MS[attempt];
           if (delay === undefined || !isOpenRef.current) {
             for (const entry of retryEntries) {
               releaseInflight(entry.commentId, entry.signature);
-              forgetUnapplied(entry.commentId);
             }
             return;
           }
@@ -760,9 +758,9 @@ export function useWorktreeReview({
         ids.add(comment.id);
         continue;
       }
-      const signature = unappliedVerifications.get(comment.id);
-      if (signature === undefined) continue;
-      if (verificationSignatures.get(comment.id) !== signature) continue;
+      const record = verificationRecords.get(comment.id);
+      if (!record || record.phase !== 'unapplied') continue;
+      if (verificationSignatures.get(comment.id) !== record.signature) continue;
       ids.add(comment.id);
     }
     return ids;
@@ -770,7 +768,7 @@ export function useWorktreeReview({
     draft?.comments,
     latestSnapshots,
     snapshotIndex,
-    unappliedVerifications,
+    verificationRecords,
     verificationSignatures,
   ]);
 

@@ -9,7 +9,8 @@ export type CreditPurchaseEntry =
   RouterOutputs['user']['getCreditPurchaseHistory']['entries'][number];
 
 /** One negative credit ledger row: usage, an expiry, or an adjustment. */
-export type CreditDeduction = RouterOutputs['user']['getCreditBlocks']['deductions'][number];
+export type CreditDeduction =
+  RouterOutputs['user']['getCreditDeductionHistory']['deductions'][number];
 
 /**
  * One positive credit grant the person did not buy: a welcome grant, a

@@ -3,7 +3,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import { creditGrantHistoryQueryFn } from '@/lib/credits/credit-grant-history-read';
-import { type CreditPurchaseEntry } from '@/lib/credits/credit-history';
+import { type CreditDeduction, type CreditPurchaseEntry } from '@/lib/credits/credit-history';
 import {
   hasRetentionBudget,
   stoppedAtRetentionBound,
@@ -29,6 +29,47 @@ export function usePersonalCreditBlocks(enabled: boolean) {
     enabled,
     ...SETTLE_WHILE_OFFLINE,
   });
+}
+
+/**
+ * Build the deduction-history infinite-query options. The server pages by
+ * `(createdAt, id)` keyset cursor and reports `hasMore`, so page one starts
+ * without a cursor and each next page passes the cursor the server returned.
+ */
+function buildCreditDeductionHistoryQueryOptions(trpc: ReturnType<typeof useTRPC>) {
+  return withInfiniteRetention(
+    trpc.user.getCreditDeductionHistory.infiniteQueryOptions(
+      {},
+      {
+        getNextPageParam: (lastPage, pages) =>
+          lastPage.hasMore && hasRetentionBudget(pages.length)
+            ? (lastPage.nextCursor ?? undefined)
+            : undefined,
+        ...SETTLE_WHILE_OFFLINE,
+      }
+    )
+  );
+}
+
+/** Cursor-paginated personal deductions, flattened across loaded pages. */
+export function useCreditDeductionHistory(enabled: boolean) {
+  const trpc = useTRPC();
+  const query = useInfiniteQuery({
+    ...buildCreditDeductionHistoryQueryOptions(trpc),
+    enabled,
+  });
+
+  const pages = query.data?.pages;
+  const deductions = useMemo<CreditDeduction[]>(
+    () => (pages ?? []).flatMap(page => page.deductions),
+    [pages]
+  );
+  const isRetentionLimited = stoppedAtRetentionBound(
+    pages?.length ?? 0,
+    pages?.at(-1)?.hasMore === true
+  );
+
+  return { query, deductions, hasMore: query.hasNextPage, isRetentionLimited };
 }
 
 /**

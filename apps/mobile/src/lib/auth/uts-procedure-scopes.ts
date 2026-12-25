@@ -113,6 +113,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'usageAnalytics.getTable': KILO_API_UTS_SCOPES.billingRead,
   'usageAnalytics.getTimeseries': KILO_API_UTS_SCOPES.billingRead,
   'user.getCreditBlocks': KILO_API_UTS_SCOPES.billingRead,
+  'user.getCreditDeductionHistory': KILO_API_UTS_SCOPES.billingRead,
   'user.getCreditGrantHistory': KILO_API_UTS_SCOPES.billingRead,
   'user.getCreditPurchaseHistory': KILO_API_UTS_SCOPES.billingRead,
   'user.getCreditPurchaseReceipt': KILO_API_UTS_SCOPES.billingRead,

@@ -5,11 +5,39 @@
 
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
-import { FileHeaderRow } from './pr-diff-file-rows';
+import { FileHeaderRow, MarkViewedToggle } from './pr-diff-file-rows';
 import { LTR_ISOLATE_CLOSE, LTR_ISOLATE_OPEN } from '@/lib/bidi';
+import {
+  applyViewedFilesToggle,
+  resetViewedFilesStoreForTests,
+} from '@/lib/pr-review/diff/viewed-files-store';
+
+const viewedFilesMocks = vi.hoisted(() => {
+  const durable: string[] = [];
+  return {
+    durable,
+    getViewedFiles: vi.fn(() => Promise.resolve([...durable])),
+    toggleViewedFile: vi.fn((input: { path: string }) => {
+      const index = durable.indexOf(input.path);
+      if (index === -1) {
+        durable.push(input.path);
+      } else {
+        durable.splice(index, 1);
+      }
+      return Promise.resolve();
+    }),
+    viewedFilesKey: (ref: { owner: string; repo: string; number: number }) =>
+      `${ref.owner}/${ref.repo}#${ref.number}`,
+  };
+});
+vi.mock('@/lib/pr-review/viewed-files', () => ({
+  getViewedFiles: viewedFilesMocks.getViewedFiles,
+  toggleViewedFile: viewedFilesMocks.toggleViewedFile,
+  viewedFilesKey: viewedFilesMocks.viewedFilesKey,
+}));
 
 const i18nManager = vi.hoisted(() => ({ isRTL: false }));
 vi.mock('react-native', () => ({
@@ -127,6 +155,67 @@ describe('FileHeaderRow status label in French', () => {
     const changed = i18n.t('prReview.fileStatus.changed');
     expect(changed).not.toBe(modified);
     expect(hostTexts().some(node => node.props.children === changed)).toBe(true);
+  });
+});
+
+describe('FileHeaderRow scoped viewed toggle', () => {
+  beforeEach(() => {
+    resetViewedFilesStoreForTests();
+    viewedFilesMocks.durable.length = 0;
+    viewedFilesMocks.getViewedFiles.mockClear();
+    viewedFilesMocks.toggleViewedFile.mockClear();
+  });
+
+  it('reads its path from the store and stays in sync after a toggle', async () => {
+    viewedFilesMocks.durable.push('src/greeting.ts');
+    const viewedRef = { owner: 'octocat', repo: 'hello-world', number: 7 };
+    const onToggle = vi.fn<(path: string, viewed: boolean) => void>();
+    act(() => {
+      renderer = TestRenderer.create(
+        createElement(FileHeaderRow, {
+          file: {
+            path: 'src/greeting.ts',
+            previousPath: null,
+            status: 'modified',
+            additions: 3,
+            deletions: 1,
+            patch: null,
+            patchMissing: false,
+          },
+          expanded: false,
+          hasDiff: true,
+          viewedToggle: { ref: viewedRef, headSha: 'sha', onToggle },
+          onToggleExpand: () => undefined,
+        })
+      );
+    });
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    if (!renderer) {
+      throw new Error('the row did not render');
+    }
+    const toggle = renderer.root.findByType(MarkViewedToggle);
+    expect(toggle.props.viewed).toBe(true);
+
+    act(() => {
+      (toggle.props.onToggle as () => void)();
+    });
+    expect(onToggle).toHaveBeenCalledWith('src/greeting.ts', true);
+
+    let toggling: Promise<void> | undefined = undefined;
+    act(() => {
+      toggling = applyViewedFilesToggle(viewedRef, 'sha', 'src/greeting.ts');
+    });
+    await act(async () => {
+      await toggling;
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(renderer.root.findByType(MarkViewedToggle).props.viewed).toBe(false);
   });
 });
 

@@ -15,6 +15,33 @@ const insetsState = vi.hoisted(() => ({ top: 0, bottom: 0, left: 0, right: 0 }))
 // the provider-scoped keying (s6, identity rule 17) is proven at the call
 // site rather than only in the store's unit tests.
 const viewedFilesCalls = vi.hoisted(() => [] as unknown[][]);
+const builderCalls = vi.hoisted(() => ({ fileItems: 0 }));
+const viewedStore = vi.hoisted(() => {
+  let paths: string[] = [];
+  let snapshot = { paths, isLoading: false };
+  const listeners = new Set<() => void>();
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => snapshot,
+    toggle(path: string) {
+      paths = paths.includes(path) ? paths.filter(existing => existing !== path) : [...paths, path];
+      snapshot = { paths, isLoading: false };
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+    reset() {
+      paths = [];
+      snapshot = { paths, isLoading: false };
+      listeners.clear();
+    },
+  };
+});
 // Records the args the list passes to the selection hook, the scroll hook,
 // and the selection-clear bridge, so the bridge identity wiring (rule 17)
 // is proven at the call site too.
@@ -95,7 +122,10 @@ vi.mock('@/components/pr-review/diff/pr-diff-rows', () => ({
   TabStateMessage: 'TabStateMessage',
 }));
 vi.mock('@/lib/pr-review/diff/pr-diff-list-builder', () => ({
-  buildFileItems: () => [],
+  buildFileItems: () => {
+    builderCalls.fileItems += 1;
+    return [];
+  },
   buildPaginationItem: () => ({ key: 'pagination' }),
 }));
 vi.mock('@/lib/pr-review/diff/sticky-file-headers', () => ({
@@ -108,27 +138,38 @@ vi.mock('@/lib/pr-review/diff/use-pr-diff-context-loader', () => ({
     handleLoadContext: vi.fn(),
   }),
 }));
-vi.mock('@/lib/pr-review/diff/pr-review-file-list-state', () => ({
-  // React Query returns a fresh result object on every render, with a stable
-  // `fetchNextPage`; the hook mock mirrors that so a callback that closed over
-  // one render's `query` is caught reading a stale `hasNextPage`.
-  usePrReviewFileListQuery: () => ({
-    query: { ...listQueryState.query },
-    files: listQueryState.files,
-    firstPageErrorState: listQueryState.firstPageErrorState,
-  }),
-  usePrReviewViewedFiles: (...args: unknown[]) => {
-    viewedFilesCalls.push(args);
-    return { isViewed: () => false, toggle: vi.fn(), isLoading: false };
-  },
-  useFetchToCompletion: () => ({
-    run: vi.fn(),
-    feedback: { status: 'idle' },
-    loadedFiles: 0,
-    totalFiles: null,
-    failure: null,
-  }),
-}));
+vi.mock('@/lib/pr-review/diff/pr-review-file-list-state', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    // React Query returns a fresh result object on every render, with a stable
+    // `fetchNextPage`; the hook mock mirrors that so a callback that closed over
+    // one render's `query` is caught reading a stale `hasNextPage`.
+    usePrReviewFileListQuery: () => ({
+      query: { ...listQueryState.query },
+      files: listQueryState.files,
+      firstPageErrorState: listQueryState.firstPageErrorState,
+    }),
+    usePrReviewViewedFiles: (...args: unknown[]) => {
+      viewedFilesCalls.push(args);
+      const snapshot = useSyncExternalStore(
+        listener => viewedStore.subscribe(listener),
+        () => viewedStore.getSnapshot()
+      );
+      return {
+        isViewed: (path: string) => snapshot.paths.includes(path),
+        toggle: vi.fn(),
+        isLoading: snapshot.isLoading,
+      };
+    },
+    useFetchToCompletion: () => ({
+      run: vi.fn(),
+      feedback: { status: 'idle' },
+      loadedFiles: 0,
+      totalFiles: null,
+      failure: null,
+    }),
+  };
+});
 vi.mock('@/lib/pr-review/diff/use-pr-diff-list-scroll', () => ({
   usePrDiffListScroll: (...args: unknown[]) => {
     listScrollArgs.push(args);
@@ -197,6 +238,8 @@ function bottomPaddedViews(
 }
 
 function resetState(): void {
+  viewedStore.reset();
+  builderCalls.fileItems = 0;
   listQueryState.query.isLoading = false;
   listQueryState.query.isFetching = false;
   listQueryState.query.isFetchingNextPage = false;
@@ -212,6 +255,11 @@ function flashListProps(renderer: TestRenderer.ReactTestRenderer): {
   return renderer.root.find(node => String(node.type) === 'FlashList').props as {
     contentContainerStyle?: Record<string, number | undefined>;
   };
+}
+
+function flashListRawProps(renderer: TestRenderer.ReactTestRenderer): Record<string, unknown> {
+  const node = renderer.root.find(entry => String(entry.type) === 'FlashList');
+  return node.props as Record<string, unknown>;
 }
 
 beforeEach(() => {
@@ -532,6 +580,36 @@ describe('PrReviewFileList pagination gate', () => {
     // that path too — it is the one the live drag-on-A/open-B round uses.
     touchDrag(renderer);
     expect(listQueryState.query.fetchNextPage).toHaveBeenCalledOnce();
+  });
+});
+
+describe('PrReviewFileList viewed-toggle stability', () => {
+  beforeEach(() => {
+    listQueryState.files = [{ path: 'src/a.ts' }, { path: 'src/b.ts' }];
+  });
+
+  it('keeps FlashList data, renderItem, and sticky headers stable across one viewed toggle', () => {
+    const renderer = mountList();
+    const before = flashListRawProps(renderer);
+    const headerBefore = renderer.root.find(
+      node => String(node.type) === 'PrDiffFileListHeader'
+    ).props;
+    expect(headerBefore.viewedCount).toBe(0);
+    const buildsBefore = builderCalls.fileItems;
+
+    act(() => {
+      viewedStore.toggle('src/a.ts');
+    });
+
+    const after = flashListRawProps(renderer);
+    const headerAfter = renderer.root.find(
+      node => String(node.type) === 'PrDiffFileListHeader'
+    ).props;
+    expect(headerAfter.viewedCount).toBe(1);
+    expect(after.data).toBe(before.data);
+    expect(after.renderItem).toBe(before.renderItem);
+    expect(after.stickyHeaderIndices).toBe(before.stickyHeaderIndices);
+    expect(builderCalls.fileItems).toBe(buildsBefore);
   });
 });
 

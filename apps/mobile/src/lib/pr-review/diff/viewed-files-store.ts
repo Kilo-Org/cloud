@@ -44,7 +44,11 @@ type ViewedFilesEntry = {
   ref: ViewedFilesRef;
   headSha: string;
   snapshot: ViewedFilesSnapshot;
+  /** Paths in `snapshot.paths`, for O(1) per-path reads and reload diffs. */
+  viewedPaths: Set<string>;
   listeners: Set<() => void>;
+  /** Per-path listeners so a single toggle re-renders only that file's row. */
+  pathListeners: Map<string, Set<() => void>>;
   /** The first read for this entry has been started. */
   started: boolean;
   /** Reads started for this entry, so an older read cannot publish over a newer one. */
@@ -59,14 +63,69 @@ function storeKey(ref: ViewedFilesRef, headSha: string): string {
   return `${viewedFilesKey(ref)}|${headSha}`;
 }
 
+function createEntry(ref: ViewedFilesRef, headSha: string): ViewedFilesEntry {
+  return {
+    ref,
+    headSha,
+    snapshot: PENDING,
+    viewedPaths: new Set(),
+    listeners: new Set(),
+    pathListeners: new Map(),
+    started: false,
+    readSeq: 0,
+    writes: 0,
+  };
+}
+
+function releaseIfUnused(key: string, entry: ViewedFilesEntry): void {
+  if (entry.listeners.size === 0 && entry.pathListeners.size === 0) {
+    entries.delete(key);
+  }
+}
+
 export function getViewedFilesSnapshot(ref: ViewedFilesRef, headSha: string): ViewedFilesSnapshot {
   return entries.get(storeKey(ref, headSha))?.snapshot ?? PENDING;
 }
 
-function publish(entry: ViewedFilesEntry, snapshot: ViewedFilesSnapshot): void {
-  entry.snapshot = snapshot;
+/** Read one path's viewed state without subscribing to the whole set. */
+export function getViewedFileState(ref: ViewedFilesRef, headSha: string, path: string): boolean {
+  return entries.get(storeKey(ref, headSha))?.viewedPaths.has(path) ?? false;
+}
+
+function notifyFullListeners(entry: ViewedFilesEntry): void {
   for (const listener of entry.listeners) {
     listener();
+  }
+}
+
+function notifyPathListeners(entry: ViewedFilesEntry, path: string): void {
+  const listeners = entry.pathListeners.get(path);
+  if (!listeners) {
+    return;
+  }
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function publish(entry: ViewedFilesEntry, snapshot: ViewedFilesSnapshot): void {
+  const nextViewed = new Set(snapshot.paths);
+  const changedPaths: string[] = [];
+  for (const path of entry.viewedPaths) {
+    if (!nextViewed.has(path)) {
+      changedPaths.push(path);
+    }
+  }
+  for (const path of nextViewed) {
+    if (!entry.viewedPaths.has(path)) {
+      changedPaths.push(path);
+    }
+  }
+  entry.viewedPaths = nextViewed;
+  entry.snapshot = snapshot;
+  notifyFullListeners(entry);
+  for (const path of changedPaths) {
+    notifyPathListeners(entry, path);
   }
 }
 
@@ -113,15 +172,7 @@ export function subscribeViewedFiles(
   const key = storeKey(ref, headSha);
   let entry = entries.get(key);
   if (!entry) {
-    entry = {
-      ref,
-      headSha,
-      snapshot: PENDING,
-      listeners: new Set(),
-      started: false,
-      readSeq: 0,
-      writes: 0,
-    };
+    entry = createEntry(ref, headSha);
     entries.set(key, entry);
   }
   entry.listeners.add(listener);
@@ -135,9 +186,51 @@ export function subscribeViewedFiles(
       return;
     }
     current.listeners.delete(listener);
-    if (current.listeners.size === 0) {
-      entries.delete(key);
+    releaseIfUnused(key, current);
+  };
+}
+
+/**
+ * Subscribe to one path within a PR's viewed set. The reader is notified only
+ * when that path's membership changes, so toggling a file re-renders its row
+ * without waking every other file row.
+ */
+// eslint-disable-next-line max-params -- ref, headSha, path and listener are the independent subscription inputs
+export function subscribeViewedFile(
+  ref: ViewedFilesRef,
+  headSha: string,
+  path: string,
+  listener: () => void
+): () => void {
+  const key = storeKey(ref, headSha);
+  let entry = entries.get(key);
+  if (!entry) {
+    entry = createEntry(ref, headSha);
+    entries.set(key, entry);
+  }
+  let pathListeners = entry.pathListeners.get(path);
+  if (!pathListeners) {
+    pathListeners = new Set();
+    entry.pathListeners.set(path, pathListeners);
+  }
+  pathListeners.add(listener);
+  if (!entry.started) {
+    entry.started = true;
+    void loadViewedFiles(key, entry);
+  }
+  return () => {
+    const current = entries.get(key);
+    if (!current) {
+      return;
     }
+    const listeners = current.pathListeners.get(path);
+    if (listeners) {
+      listeners.delete(listener);
+      if (listeners.size === 0) {
+        current.pathListeners.delete(path);
+      }
+    }
+    releaseIfUnused(key, current);
   };
 }
 
@@ -177,13 +270,21 @@ export async function applyViewedFilesToggle(
     entry.readSeq += 1;
     entry.writes += 1;
     const current = entry.snapshot.paths;
-    const nextPaths = current.includes(path)
+    const wasViewed = entry.viewedPaths.has(path);
+    if (wasViewed) {
+      entry.viewedPaths.delete(path);
+    } else {
+      entry.viewedPaths.add(path);
+    }
+    const nextPaths = wasViewed
       ? current.filter(existing => existing !== path)
       : [...current, path];
-    publish(
-      entry,
-      Object.freeze({ paths: Object.freeze(nextPaths), isLoading: entry.snapshot.isLoading })
-    );
+    entry.snapshot = Object.freeze({
+      paths: Object.freeze(nextPaths),
+      isLoading: entry.snapshot.isLoading,
+    });
+    notifyFullListeners(entry);
+    notifyPathListeners(entry, path);
   }
   try {
     await toggleViewedFile({ ...ref, headSha, path });

@@ -44,6 +44,10 @@ vi.mock('@/components/pr-review/diff/pr-diff-side-by-side-row', () => ({
 }));
 
 type DiffLineItem = Extract<ListItem, { kind: 'diff-line' }>;
+type FileHeaderItem = Extract<ListItem, { kind: 'file-header' }>;
+
+const VIEWED_REF = { owner: 'octocat', repo: 'hello-world', number: 1 };
+const HEAD_SHA = 'sha-1';
 
 type HarnessProps = {
   item: DiffLineItem;
@@ -58,7 +62,8 @@ type HarnessProps = {
 function Harness({ item, onLineTap, selection, show = true }: Readonly<HarnessProps>) {
   const renderItem = useDiffRenderItem({
     source: 'pr',
-    viewed: { isViewed: () => false, toggle: vi.fn() },
+    viewedRef: VIEWED_REF,
+    headSha: HEAD_SHA,
     onRetryPage: () => undefined,
     onFetchAll: () => undefined,
     handleLoadContext: () => undefined,
@@ -101,6 +106,46 @@ function buildItem(text: string, newLine: number, selectable?: boolean): DiffLin
   };
 }
 
+function FileHeaderHarness({
+  selection,
+  source,
+}: Readonly<{
+  selection: SelectionState | null;
+  source: 'pr' | 'session';
+}>) {
+  const item: FileHeaderItem = {
+    kind: 'file-header',
+    key: 'file-header:src/a.ts',
+    file: {
+      path: 'src/a.ts',
+      previousPath: null,
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch: null,
+      patchMissing: false,
+    },
+    expanded: false,
+    hasDiff: true,
+  };
+  const renderItem = useDiffRenderItem(
+    source === 'session'
+      ? { source: 'session', setExpanded: () => undefined }
+      : {
+          source: 'pr',
+          viewedRef: VIEWED_REF,
+          headSha: HEAD_SHA,
+          onRetryPage: () => undefined,
+          onFetchAll: () => undefined,
+          handleLoadContext: () => undefined,
+          setExpanded: () => undefined,
+          onLineTap: () => undefined,
+          selection,
+        }
+  );
+  return <>{renderItem({ item })}</>;
+}
+
 function mount(node: ReactElement): TestRenderer.ReactTestRenderer {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
@@ -115,6 +160,41 @@ function mount(node: ReactElement): TestRenderer.ReactTestRenderer {
 function diffLineProps(renderer: TestRenderer.ReactTestRenderer): Record<string, unknown> {
   return renderer.root.find(node => String(node.type) === 'DiffLine').props;
 }
+
+describe('useDiffRenderItem file-row viewed descriptor', () => {
+  it('keeps one viewed descriptor across re-renders that only change selection', () => {
+    const renderer = mount(createElement(FileHeaderHarness, { selection: null, source: 'pr' }));
+    const before = renderer.root.find(node => String(node.type) === 'FileHeaderRow').props;
+    expect(before.viewedToggle).toMatchObject({ ref: VIEWED_REF, headSha: HEAD_SHA });
+
+    act(() => {
+      renderer.update(
+        createElement(FileHeaderHarness, {
+          selection: {
+            path: 'src/a.ts',
+            side: 'RIGHT',
+            hunkKey: 'src/a.ts:0',
+            startLine: 1,
+            line: 1,
+            selectedText: 'x',
+          },
+          source: 'pr',
+        })
+      );
+    });
+
+    const after = renderer.root.find(node => String(node.type) === 'FileHeaderRow').props;
+    expect(after.viewedToggle).toBe(before.viewedToggle);
+  });
+
+  it('passes no viewed descriptor on a session diff', () => {
+    const renderer = mount(
+      createElement(FileHeaderHarness, { selection: null, source: 'session' })
+    );
+    const header = renderer.root.find(node => String(node.type) === 'FileHeaderRow').props;
+    expect(header.viewedToggle).toBeNull();
+  });
+});
 
 describe('useDiffRenderItem per-line onTap identity', () => {
   it('keeps the same onTap reference across a selection-only re-render', () => {

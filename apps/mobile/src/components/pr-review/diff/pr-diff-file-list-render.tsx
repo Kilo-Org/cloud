@@ -4,7 +4,7 @@
 // kind and dispatch to the right row component.
 
 import { type ReviewSide } from '@kilocode/app-shared/pr-review';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import { DiffLine } from '@/components/pr-review/diff/diff-line';
 import { type FileViewedToggle } from '@/components/pr-review/diff/pr-diff-file-rows';
@@ -23,6 +23,8 @@ import {
 import { collapseOnMarkViewed } from '@/lib/pr-review/diff/collapse-on-mark-viewed';
 import { type ExpandSeparatorItem, type ListItem } from '@/lib/pr-review/diff/pr-diff-list-items';
 import { type ParsedHunk } from '@/lib/pr-review/diff/parse-patch';
+import { applyViewedFilesToggle } from '@/lib/pr-review/diff/viewed-files-store';
+import { type ViewedFilesRef } from '@/lib/pr-review/viewed-files';
 import { type SelectionState, sideForDiffLineType } from '@/lib/pr-review/diff-selection';
 
 /**
@@ -33,10 +35,8 @@ import { type SelectionState, sideForDiffLineType } from '@/lib/pr-review/diff-s
 type UseDiffRenderItemArgs =
   | {
       source: 'pr';
-      viewed: {
-        isViewed: (path: string) => boolean;
-        toggle: (path: string) => Promise<void>;
-      };
+      viewedRef: ViewedFilesRef;
+      headSha: string;
       /** Retries the failed next page (pagination row). */
       onRetryPage: () => void;
       /** Drives the query to completion ("Load all"). */
@@ -109,7 +109,8 @@ function DiffLineRow({
 export function useDiffRenderItem(args: UseDiffRenderItemArgs) {
   const { setExpanded } = args;
   const review = args.source === 'pr' ? args : null;
-  const viewed = review?.viewed;
+  const viewedRef = review?.viewedRef;
+  const headSha = review?.headSha;
   const onRetryPage = review?.onRetryPage;
   const onFetchAll = review?.onFetchAll;
   const handleLoadContext = review?.handleLoadContext;
@@ -128,6 +129,12 @@ export function useDiffRenderItem(args: UseDiffRenderItemArgs) {
   // the rows actually mounted instead of every line ever rendered.
   const onLineTapRef = useRef(onLineTap);
   onLineTapRef.current = onLineTap;
+
+  // Read the latest `setExpanded` through a ref so the viewed descriptor only
+  // depends on the viewed target. A caller that passes an inline setter on each
+  // render must not invalidate the descriptor for every file row.
+  const setExpandedRef = useRef(setExpanded);
+  setExpandedRef.current = setExpanded;
 
   const lineItemRef = useRef(new Map<string, DiffLineItem>());
   const lineTapRef = useRef(new Map<string, () => void>());
@@ -180,19 +187,22 @@ export function useDiffRenderItem(args: UseDiffRenderItemArgs) {
     [registerLineItem]
   );
 
-  const viewedToggleFor = useCallback(
-    (path: string, isViewed: boolean | null): FileViewedToggle =>
-      viewed && isViewed !== null
-        ? {
-            viewed: isViewed,
-            handleToggle: () => {
-              void viewed.toggle(path);
-              setExpanded(prev => collapseOnMarkViewed(prev, path, isViewed));
-            },
-          }
-        : null,
-    [viewed, setExpanded]
-  );
+  // One stable descriptor for every file row: the row's own button reads its
+  // viewed boolean from the store per path, so a toggle never rebuilds the
+  // FlashList item list or this render callback.
+  const viewedToggle = useMemo<FileViewedToggle>(() => {
+    if (!viewedRef || headSha === undefined) {
+      return null;
+    }
+    return {
+      ref: viewedRef,
+      headSha,
+      onToggle: (path, currentlyViewed) => {
+        void applyViewedFilesToggle(viewedRef, headSha, path);
+        setExpandedRef.current(prev => collapseOnMarkViewed(prev, path, currentlyViewed));
+      },
+    };
+  }, [viewedRef, headSha]);
 
   return useCallback(
     ({ item }: { item: ListItem }) => {
@@ -206,7 +216,7 @@ export function useDiffRenderItem(args: UseDiffRenderItemArgs) {
               file={item.file}
               expanded={item.expanded}
               hasDiff={item.hasDiff}
-              viewedToggle={viewedToggleFor(item.file.path, item.viewed)}
+              viewedToggle={viewedToggle}
               onToggleExpand={() => {
                 setExpanded(prev => ({ ...prev, [item.file.path]: !prev[item.file.path] }));
               }}
@@ -217,7 +227,7 @@ export function useDiffRenderItem(args: UseDiffRenderItemArgs) {
           return (
             <PatchMissingRow
               file={item.file}
-              viewedToggle={viewedToggleFor(item.file.path, item.viewed)}
+              viewedToggle={viewedToggle}
               githubUrl={item.githubUrl}
             />
           );
@@ -288,7 +298,7 @@ export function useDiffRenderItem(args: UseDiffRenderItemArgs) {
       onFetchAll,
       handleLoadContext,
       setExpanded,
-      viewedToggleFor,
+      viewedToggle,
       linesSelectable,
       lineTapFor,
       registerLineItem,

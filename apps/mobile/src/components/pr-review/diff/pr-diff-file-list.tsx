@@ -71,6 +71,28 @@ type PrReviewFileListProps = {
   readonly onRequestOverview?: () => void;
 };
 
+type ViewedCountHeaderProps = Omit<
+  Parameters<typeof PrDiffFileListHeader>[0],
+  'viewedCount' | 'totalListed'
+> & {
+  prRef: Parameters<typeof usePrReviewViewedFiles>[0];
+  headSha: string;
+  files: readonly { path: string }[];
+};
+
+// The live viewed count is the header's own subscription: keeping it out of
+// the list root means a single viewed toggle never re-renders FlashList.
+function ViewedCountHeader({ prRef, headSha, files, ...headerProps }: ViewedCountHeaderProps) {
+  const viewed = usePrReviewViewedFiles(prRef, headSha);
+  const viewedCount = useMemo(
+    () => files.filter(file => viewed.isViewed(file.path)).length,
+    [files, viewed]
+  );
+  return (
+    <PrDiffFileListHeader {...headerProps} viewedCount={viewedCount} totalListed={files.length} />
+  );
+}
+
 export function PrReviewFileList({
   owner,
   repo,
@@ -98,7 +120,6 @@ export function PrReviewFileList({
   // one project on two GitLab instances — never share a set. On the GitHub
   // route the fallback ref is the triple itself, keeping the legacy bytes.
   const scope = useProviderPrScope({ owner, repo, number });
-  const viewed = usePrReviewViewedFiles(scope.ref, headSha);
   const fetchToCompletion = useFetchToCompletion(query, changedFiles);
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -142,16 +163,6 @@ export function PrReviewFileList({
   // Which provider's words the terminal and empty states use.
   const copy = usePrDiffStateCopy({ owner, repo, number });
 
-  const viewedCount = useMemo(() => {
-    let count = 0;
-    for (const file of files) {
-      if (viewed.isViewed(file.path)) {
-        count += 1;
-      }
-    }
-    return count;
-  }, [files, viewed]);
-
   const effectiveViewMode = isTablet ? viewMode : 'unified';
 
   const fileItems = useMemo(
@@ -168,14 +179,12 @@ export function PrReviewFileList({
           number,
           headSha,
           expandedContext,
-          viewed: viewed.isViewed,
         },
       }),
     [
       files,
       expanded,
       expandedContext,
-      viewed,
       headSha,
       owner,
       repo,
@@ -191,7 +200,6 @@ export function PrReviewFileList({
         files,
         expanded,
         expandedContext,
-        viewed: viewed.isViewed,
         headSha,
         owner,
         repo,
@@ -260,7 +268,8 @@ export function PrReviewFileList({
 
   const renderItem = useDiffRenderItem({
     source: 'pr',
-    viewed,
+    viewedRef: scope.ref,
+    headSha,
     onRetryPage: useCallback(() => {
       void query.fetchNextPage();
       // query.fetchNextPage is a stable reference in React Query v5;
@@ -317,12 +326,13 @@ export function PrReviewFileList({
   return (
     <DiffFontMetricsContext.Provider value={diffFontMetrics}>
       <View className="flex-1" accessibilityLabel={t('prReview.fileList.filesList')}>
-        <PrDiffFileListHeader
+        <ViewedCountHeader
           owner={owner}
           repo={repo}
           number={number}
-          viewedCount={viewedCount}
-          totalListed={files.length}
+          prRef={scope.ref}
+          headSha={headSha}
+          files={files}
           isTruncated={isTruncated}
           viewMode={effectiveViewMode}
           onViewModeChange={setViewMode}

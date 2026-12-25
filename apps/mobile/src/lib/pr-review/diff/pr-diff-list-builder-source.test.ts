@@ -42,7 +42,6 @@ const prSource: DiffFileSource = {
   number: 1,
   headSha: 'abc',
   expandedContext: {},
-  viewed: () => false,
 };
 
 function build(source: DiffFileSource): ListItem[] {
@@ -59,20 +58,18 @@ function ofKind<K extends ListItem['kind']>(items: ListItem[], kind: K) {
 }
 
 describe('buildFileItems diff source', () => {
-  it('builds a session diff without expand separators, viewed state, or GitHub links', () => {
+  it('builds a session diff without expand separators or GitHub links', () => {
     const items = build({ kind: 'session' });
     expect(ofKind(items, 'expand-separator')).toHaveLength(0);
-    expect(ofKind(items, 'file-header').map(item => item.viewed)).toEqual([null, null]);
     expect(ofKind(items, 'file-patch-missing')).toMatchObject([
-      { file: { path: 'logo.png' }, viewed: null, githubUrl: null },
+      { file: { path: 'logo.png' }, githubUrl: null },
     ]);
     expect(ofKind(items, 'diff-line').length).toBeGreaterThan(0);
   });
 
-  it('keeps expand separators, viewed state, and the GitHub link on a PR diff', () => {
+  it('keeps expand separators and the GitHub link on a PR diff', () => {
     const items = build(prSource);
     expect(ofKind(items, 'expand-separator').length).toBeGreaterThan(0);
-    expect(ofKind(items, 'file-header').map(item => item.viewed)).toEqual([false, false]);
     expect(ofKind(items, 'file-patch-missing')[0]?.githubUrl).toBe(
       'https://github.com/owner/repo/pull/1/files#diff-logo.png'
     );

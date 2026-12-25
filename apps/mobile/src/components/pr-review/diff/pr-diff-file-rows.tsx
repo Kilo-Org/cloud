@@ -2,6 +2,7 @@
 
 import { selectionHaptic } from '@/lib/haptics';
 import { ChevronDown, ChevronUp, Eye, EyeOff, File, Link2 } from '@/components/ui/icons';
+import { useCallback, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -17,6 +18,8 @@ import { isolateLtrBidiText } from '@/lib/bidi';
 import { openExternalUrl } from '@/lib/external-link';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
+import { getViewedFileState, subscribeViewedFile } from '@/lib/pr-review/diff/viewed-files-store';
+import { type ViewedFilesRef } from '@/lib/pr-review/viewed-files';
 import { cn } from '@/lib/utils';
 
 function ExpandChevron({ hasDiff, expanded }: { hasDiff: boolean; expanded: boolean }) {
@@ -82,8 +85,45 @@ export function TruncationBannerRow({ text }: { text: string }) {
   );
 }
 
-/** A file's mark-viewed state and its toggle; `null` renders no toggle. */
-export type FileViewedToggle = { viewed: boolean; handleToggle: () => void } | null;
+/**
+ * A file's viewed-store binding and toggle handler; `null` renders no toggle.
+ * The state itself is read per path inside `ScopedMarkViewedToggle`, so a
+ * single toggle re-renders only that row's button and this descriptor stays
+ * referentially stable across toggles.
+ */
+export type FileViewedToggle = {
+  ref: ViewedFilesRef;
+  headSha: string;
+  onToggle: (path: string, currentlyViewed: boolean) => void;
+} | null;
+
+function ScopedMarkViewedToggle({
+  path,
+  viewedToggle,
+}: {
+  path: string;
+  viewedToggle: NonNullable<FileViewedToggle>;
+}) {
+  const { ref, headSha } = viewedToggle;
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeViewedFile(ref, headSha, path, listener),
+    [ref, headSha, path]
+  );
+  const getSnapshot = useCallback(
+    () => getViewedFileState(ref, headSha, path),
+    [ref, headSha, path]
+  );
+  const viewed = useSyncExternalStore(subscribe, getSnapshot);
+  return (
+    <MarkViewedToggle
+      path={path}
+      viewed={viewed}
+      onToggle={() => {
+        viewedToggle.onToggle(path, viewed);
+      }}
+    />
+  );
+}
 
 export function FileHeaderRow({
   file,
@@ -150,11 +190,7 @@ export function FileHeaderRow({
           </View>
         </Pressable>
         {viewedToggle ? (
-          <MarkViewedToggle
-            path={file.path}
-            viewed={viewedToggle.viewed}
-            onToggle={viewedToggle.handleToggle}
-          />
+          <ScopedMarkViewedToggle path={file.path} viewedToggle={viewedToggle} />
         ) : null}
       </View>
     </View>
@@ -193,11 +229,7 @@ export function PatchMissingRow({
           </Text>
         </View>
         {viewedToggle ? (
-          <MarkViewedToggle
-            path={file.path}
-            viewed={viewedToggle.viewed}
-            onToggle={viewedToggle.handleToggle}
-          />
+          <ScopedMarkViewedToggle path={file.path} viewedToggle={viewedToggle} />
         ) : null}
       </View>
       {githubUrl ? (

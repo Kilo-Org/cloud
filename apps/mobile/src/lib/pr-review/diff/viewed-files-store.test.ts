@@ -1,11 +1,14 @@
+/* eslint-disable max-lines -- the subscription, reload, and cleanup rules share one store fixture */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   applyViewedFilesToggle,
   getViewedFilesSnapshot,
+  getViewedFileState,
   resetViewedFilesStoreForTests,
   revalidateAllViewedFiles,
   revalidateViewedFiles,
+  subscribeViewedFile,
   subscribeViewedFiles,
 } from './viewed-files-store';
 
@@ -345,5 +348,83 @@ describe('viewed-files-store', () => {
 
     resetViewedFilesStoreForTests();
     expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: [], isLoading: true });
+  });
+
+  it('notifies only the toggled path on an optimistic single-file toggle', async () => {
+    const durable: string[] = ['b.ts'];
+    storeMocks.getViewedFiles.mockImplementation(() => Promise.resolve([...durable]));
+    storeMocks.toggleViewedFile.mockImplementation((input: { path: string }) => {
+      const index = durable.indexOf(input.path);
+      if (index === -1) {
+        durable.push(input.path);
+      } else {
+        durable.splice(index, 1);
+      }
+      return Promise.resolve();
+    });
+    const aListener = listenerStub();
+    const bListener = listenerStub();
+    const unsubscribeA = subscribeViewedFile(REF, SHA1, 'a.ts', aListener);
+    const unsubscribeB = subscribeViewedFile(REF, SHA1, 'b.ts', bListener);
+    await waitFor(() => !getViewedFilesSnapshot(REF, SHA1).isLoading);
+    aListener.mockClear();
+    bListener.mockClear();
+
+    await applyViewedFilesToggle(REF, SHA1, 'a.ts');
+
+    expect(getViewedFileState(REF, SHA1, 'a.ts')).toBe(true);
+    expect(getViewedFileState(REF, SHA1, 'b.ts')).toBe(true);
+    expect(aListener).toHaveBeenCalledTimes(1);
+    expect(bListener).not.toHaveBeenCalled();
+    // The reload after the durable write leaves both memberships unchanged.
+    expect(aListener).toHaveBeenCalledTimes(1);
+    expect(bListener).not.toHaveBeenCalled();
+    unsubscribeA();
+    unsubscribeB();
+  });
+
+  it('notifies per-path listeners only for memberships a reload changed', async () => {
+    storeMocks.getViewedFiles.mockResolvedValue(['a.ts']);
+    const aListener = listenerStub();
+    const bListener = listenerStub();
+    subscribeViewedFile(REF, SHA1, 'a.ts', aListener);
+    subscribeViewedFile(REF, SHA1, 'b.ts', bListener);
+    await waitFor(() => !getViewedFilesSnapshot(REF, SHA1).isLoading);
+    aListener.mockClear();
+    bListener.mockClear();
+
+    storeMocks.getViewedFiles.mockResolvedValue(['b.ts']);
+    await revalidateViewedFiles(REF, SHA1);
+    expect(aListener).toHaveBeenCalledTimes(1);
+    expect(bListener).toHaveBeenCalledTimes(1);
+    expect(getViewedFileState(REF, SHA1, 'a.ts')).toBe(false);
+    expect(getViewedFileState(REF, SHA1, 'b.ts')).toBe(true);
+
+    aListener.mockClear();
+    bListener.mockClear();
+    await revalidateViewedFiles(REF, SHA1);
+    expect(aListener).not.toHaveBeenCalled();
+    expect(bListener).not.toHaveBeenCalled();
+  });
+
+  it('cleans up path listener sets and drops the entry once the last subscriber leaves', async () => {
+    storeMocks.getViewedFiles.mockResolvedValue(['a.ts']);
+    const full = listenerStub();
+    const pathLess = listenerStub();
+    const unsubscribeFull = subscribeViewedFiles(REF, SHA1, full);
+    const unsubscribePath = subscribeViewedFile(REF, SHA1, 'a.ts', pathLess);
+    await waitFor(() => !getViewedFilesSnapshot(REF, SHA1).isLoading);
+
+    unsubscribeFull();
+    // The path listener still owns the entry.
+    expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: ['a.ts'], isLoading: false });
+
+    unsubscribePath();
+    expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: [], isLoading: true });
+
+    storeMocks.getViewedFiles.mockResolvedValue(['b.ts']);
+    subscribeViewedFile(REF, SHA1, 'b.ts', listenerStub());
+    await waitFor(() => getViewedFileState(REF, SHA1, 'b.ts'));
+    expect(storeMocks.getViewedFiles).toHaveBeenCalledTimes(2);
   });
 });

@@ -78,6 +78,7 @@ export function RepositoryRowsList({
     () => filterRepoPickerOptions({ repositories, search: deferredSearch }),
     [repositories, deferredSearch]
   );
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const listRef = useRef<FlashListRef<RepositoryRow>>(null);
   // The field exists only while the snapshot has rows to narrow, so a query
   // cannot outlive it: a mode switch unmounts the field, and the list would
@@ -104,7 +105,7 @@ export function RepositoryRowsList({
       return (
         <RepoToggleRow
           repo={item}
-          selected={selectedIds.includes(item.id)}
+          selected={selectedIdSet.has(item.id)}
           disabled={disabled}
           // The rows are a flat list: full-bleed, the page gutter inside the
           // row, and one hairline between them.
@@ -115,7 +116,7 @@ export function RepositoryRowsList({
         />
       );
     },
-    [selectedIds, disabled, onToggle, visibleRows.length]
+    [selectedIdSet, disabled, onToggle, visibleRows.length]
   );
 
   // A query that matches none of the snapshot's rows emptied the body; the

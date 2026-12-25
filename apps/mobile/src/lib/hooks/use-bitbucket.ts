@@ -42,13 +42,13 @@ function useBitbucketRefresh(scope: string) {
     ]);
 }
 
-export function useBitbucketReadiness(scope: string) {
+export function useBitbucketReadiness(scope: string, enabled = true) {
   const trpc = useTRPC();
   return useQuery({
     ...trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions({
       organizationId: scope,
     }),
-    enabled: !isPersonal(scope),
+    enabled: enabled && !isPersonal(scope),
   });
 }
 

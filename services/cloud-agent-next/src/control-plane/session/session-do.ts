@@ -577,9 +577,9 @@ import type {
 } from '../sandbox/session-peers.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
 import {
-  diagnosticCause,
   logAlarmSchedule,
   logControlDiagnostic,
+  sanitizeDiagnosticToken,
 } from '../../sandbox-control/diagnostics.js';
 import { readSentryIdentity } from '../../sentry-identity.js';
 
@@ -9118,7 +9118,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         toState: message.state,
         terminalAt: message.settledAt,
         lifecycleEventInserted,
-        cause: message.reason === null ? undefined : diagnosticCause(message.reason),
+        cause: message.reason === null ? undefined : sanitizeDiagnosticToken(message.reason),
         runtimeHarness: message.container?.runtimeHarness,
       });
     }

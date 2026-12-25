@@ -3,7 +3,6 @@ import {
   ENVIRONMENT_BUILDER_PATH,
 } from '../sandbox-control/container-paths.js';
 import {
-  diagnosticCause,
   sanitizeDiagnosticToken,
   type ControlDiagnosticFields,
 } from '../sandbox-control/diagnostics.js';
@@ -122,10 +121,12 @@ export function mainProcessObservationFields(
       return {
         ...fields,
         lastErrorName:
-          observation.error instanceof Error ? diagnosticCause(observation.error.name) : 'unknown',
+          observation.error instanceof Error
+            ? sanitizeDiagnosticToken(observation.error.name)
+            : 'unknown',
         lastCause:
           observation.error instanceof Error
-            ? diagnosticCause(observation.error.message)
+            ? sanitizeDiagnosticToken(observation.error.message)
             : 'unknown',
       };
     case 'deadline':

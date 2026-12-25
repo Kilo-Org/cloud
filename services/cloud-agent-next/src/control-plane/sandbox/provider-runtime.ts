@@ -7,7 +7,10 @@ import {
   type CredentialContainmentRequirements,
 } from '../../sandbox-control/credential-containment.js';
 import { leaseAtLeastMs } from '../../sandbox-control/deadlines.js';
-import { diagnosticCause, logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import {
+  logControlDiagnostic,
+  sanitizeDiagnosticToken,
+} from '../../sandbox-control/diagnostics.js';
 import type { ProviderAdapter, ProviderAllocationIntent } from '../../sandbox-control/provider.js';
 import {
   RUNTIME_HARNESSES,
@@ -149,8 +152,8 @@ export function createProviderRuntime(
         'Sandbox cleanup stop timed out'
       ).catch(error => {
         failure = {
-          errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-          cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+          errorName: error instanceof Error ? sanitizeDiagnosticToken(error.name) : 'unknown',
+          cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
         };
         return 'retryable' as const;
       });
@@ -346,8 +349,8 @@ export async function renewProviderLease(
       {
         allocationName: owners.provider.allocationName(),
         allocationId,
-        errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-        cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+        errorName: error instanceof Error ? sanitizeDiagnosticToken(error.name) : 'unknown',
+        cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
       },
       'warn'
     );

@@ -252,6 +252,7 @@ jobs:
         uses: ./.github/actions/vercel-oidc-token
         with:
           policy-id: pol_e9e54193-ff42-4911-98f3-2243f5588bbb
+
       - name: Plan and report
         id: plan
         env:
@@ -290,7 +291,7 @@ jobs:
           node infra/scripts/check-plan-no-destroy.mjs "$PLAN_DIR/tfplan.json"
 
       - name: Enforce import-only apply
-        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'apply'
+        if: inputs.mode == 'apply'
         env:
           TF_ROOT: ${{ inputs.root }}
           PLAN_DIR: ${{ steps.plan.outputs.plan_dir }}
@@ -308,7 +309,7 @@ jobs:
           policy-id: pol_e9e54193-ff42-4911-98f3-2243f5588bbb
 
       - name: Apply plan
-        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'apply'
+        if: inputs.mode == 'apply'
         env:
           TF_ROOT: ${{ inputs.root }}
           PLAN_DIR: ${{ steps.plan.outputs.plan_dir }}

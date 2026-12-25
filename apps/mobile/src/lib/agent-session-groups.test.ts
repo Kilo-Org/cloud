@@ -1,6 +1,13 @@
+/* oxlint-disable max-lines -- grouping stages, boundary transitions, and work-count invariants share one suite */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { groupAgentSessionsByDate } from './agent-session-groups';
+import {
+  computeInWindowDayIndices,
+  countAgentSessionsInWeekdayWindow,
+  groupAgentSessionsByDate,
+  groupPreparedAgentSessionsByDate,
+  prepareAgentSessionsForDateGrouping,
+} from './agent-session-groups';
 
 type FakeSession = {
   session_id: string;
@@ -168,6 +175,70 @@ describe('groupAgentSessionsByDate', () => {
     const more = formatToParts.mock.calls.length;
 
     expect(more).toBe(fewer);
+  });
+
+  it('sorts unreadable timestamps after finite ones and keeps them in Older', () => {
+    const input: FakeSession[] = [
+      { session_id: 'broken', created_at: 'nope', updated_at: 'nope' },
+      { session_id: 'old', created_at: iso(30), updated_at: iso(30) },
+      { session_id: 'today', created_at: iso(0), updated_at: iso(0) },
+    ];
+    const prepared = prepareAgentSessionsForDateGrouping(input, 'updated_at');
+    expect(prepared.map(entry => entry.session.session_id)).toEqual(['today', 'old', 'broken']);
+
+    const groups = groupAgentSessionsByDate(input, 'updated_at', { now: NOW, timeZone: 'UTC' });
+    const older = groups.find(group => group.label === 'Older');
+    expect(older?.sessions.map(session => session.session_id)).toEqual(['old', 'broken']);
+  });
+
+  it('finds the exact 7-day weekday window boundary without re-reading timestamps', () => {
+    const boundary: FakeSession = {
+      session_id: 'boundary',
+      created_at: new Date(NOW.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString(),
+      updated_at: new Date(NOW.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString(),
+    };
+    const older: FakeSession = {
+      session_id: 'older',
+      created_at: new Date(NOW.getTime() - 7 * 24 * 60 * 60 * 1000 - 1).toISOString(),
+      updated_at: new Date(NOW.getTime() - 7 * 24 * 60 * 60 * 1000 - 1).toISOString(),
+    };
+    const prepared = prepareAgentSessionsForDateGrouping(
+      [boundary, older, { session_id: 'broken', created_at: 'nope', updated_at: 'nope' }],
+      'updated_at'
+    );
+
+    expect(countAgentSessionsInWeekdayWindow(prepared, NOW.getTime())).toBe(1);
+    expect(countAgentSessionsInWeekdayWindow(prepared, NOW.getTime() + 1)).toBe(0);
+    expect(countAgentSessionsInWeekdayWindow(prepared, NOW.getTime() - 1)).toBe(2);
+  });
+
+  it('computes calendar-day indices only for the in-window prefix', () => {
+    const recent: FakeSession = {
+      session_id: 'recent',
+      created_at: iso(3, 8),
+      updated_at: iso(3, 8),
+    };
+    const old: FakeSession = {
+      session_id: 'old',
+      created_at: iso(30, 8),
+      updated_at: iso(30, 8),
+    };
+    const prepared = prepareAgentSessionsForDateGrouping([recent, old], 'updated_at');
+    const count = countAgentSessionsInWeekdayWindow(prepared, NOW.getTime());
+
+    const formatToParts = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    const indices = computeInWindowDayIndices(prepared, count, 'UTC');
+
+    expect(formatToParts).toHaveBeenCalledTimes(count);
+    expect(indices).toHaveLength(count);
+
+    const groups = groupPreparedAgentSessionsByDate(prepared, {
+      todayIndex: new Date(NOW).getTime(),
+      inWindowCount: count,
+      inWindowDayIndices: indices,
+      timeZone: 'UTC',
+    });
+    expect(groups.map(group => group.label)).toContain('Older');
   });
 
   it('formats each distinct weekday label once per grouping call', () => {

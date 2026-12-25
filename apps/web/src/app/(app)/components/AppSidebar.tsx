@@ -10,17 +10,10 @@ import { useTRPC } from '@/lib/trpc/utils';
 import PersonalAppSidebar from './PersonalAppSidebar';
 import OrganizationAppSidebar from './OrganizationAppSidebar';
 import { compareOrganizationsForDefault } from '@/lib/organizations/sales-demo-sort';
+import { isSidebarFooterRoute } from './sidebar-footer-routes';
+import { useKFactorySidebarAccess } from './use-kfactory-sidebar-access';
 
 const UUID = '[0-9a-f-]{36}';
-
-// Routes linked from the footer user menu (see SidebarUserFooter). Keep in sync.
-const FOOTER_MENU_ROUTES = [
-  '/account/sessions',
-  '/connected-accounts',
-  '/data-exports',
-  '/kfactory',
-  '/profile',
-];
 
 function isKiloClawNewPath(pathname: string): boolean {
   return pathname === '/claw/new' || new RegExp(`^/organizations/${UUID}/claw/new$`).test(pathname);
@@ -41,13 +34,12 @@ export default function AppSidebar({ kfactoryAvailable = false, ...props }: AppS
   const setupStep = searchParams.get('step');
   const { open, setOpenMobile, setOpenTransient } = useSidebar();
   const personalAccountDisabled = Boolean(user?.personal_account_disabled);
+  const kfactoryVisible = useKFactorySidebarAccess({ user, kfactoryAvailable });
   // Routes we still link to for these users via the footer user menu. On these we
   // keep them in their org sidebar instead of switching to the personal one; other
   // personal routes are not linked but remain accessible with the personal sidebar
   // if reached directly.
-  const isFooterMenuRoute = FOOTER_MENU_ROUTES.some(
-    route => pathname === route || pathname.startsWith(route + '/')
-  );
+  const isFooterMenuRoute = isSidebarFooterRoute(pathname, kfactoryVisible);
   const useOrgSidebarForFooterRoute = personalAccountDisabled && !currentOrgId && isFooterMenuRoute;
   const { data: organizations, isPending: isOrganizationsPending } = useQuery(
     trpc.organizations.list.queryOptions(undefined, {

@@ -10,7 +10,7 @@ type QueryOptionsCall = {
 };
 
 const mockQueryOptionsCalls: QueryOptionsCall[] = [];
-let mockBreakdownData: { breakdown?: { key: string }[] } | undefined;
+let mockBreakdownData: { breakdown?: { key: string; label?: string }[] } | undefined;
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -33,7 +33,7 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 
 jest.mock('./hooks', () => ({
-  useResolveOrgUsers: () => ({ data: undefined, isLoading: false }),
+  useResolveOrgUsers: jest.fn(() => ({ data: undefined, isLoading: false })),
 }));
 
 jest.mock('lucide-react', () => {
@@ -414,6 +414,38 @@ describe('FilterGeneratorPopover inferenceProvider interactions', () => {
     expect(suggestions.map(item => item.textContent)).toEqual(['OpenAI', 'anthropic']);
     expect(labelForDimensionValue).toHaveBeenCalledWith('inferenceProvider', 'openai');
     expect(labelForDimensionValue).toHaveBeenCalledWith('inferenceProvider', 'anthropic');
+  });
+
+  it('uses user labels from the breakdown response without resolving org users again', async () => {
+    const hooks = jest.requireMock('./hooks') as { useResolveOrgUsers: jest.Mock };
+    hooks.useResolveOrgUsers.mockClear();
+    mockBreakdownData = {
+      breakdown: [
+        { key: '00000000-0000-4000-8000-000000000003', label: 'person@example.test' },
+        {
+          key: '00000000-0000-4000-8000-000000000004',
+          label: '00000000-0000-4000-8000-000000000004',
+        },
+      ],
+    };
+    const labelForDimensionValue = jest.fn(
+      (_dimension: string, value: string) => `fallback:${value}`
+    );
+    const { container } = await mountPopover({ labelForDimensionValue });
+
+    await openPopover(container);
+    await click(container, '[data-select-option="user"]');
+
+    const suggestions = Array.from(container.querySelectorAll('[data-command-item]'));
+    expect(suggestions.map(item => item.getAttribute('data-command-item'))).toEqual([
+      '00000000-0000-4000-8000-000000000003 person@example.test',
+      '00000000-0000-4000-8000-000000000004 fallback:00000000-0000-4000-8000-000000000004',
+    ]);
+    expect(suggestions.map(item => item.textContent)).toEqual([
+      'person@example.test',
+      'fallback:00000000-0000-4000-8000-000000000004',
+    ]);
+    expect(hooks.useResolveOrgUsers).not.toHaveBeenCalled();
   });
 
   it('adds the raw provider key in both include and exclude directions', async () => {

@@ -901,6 +901,7 @@ describe('callCatalogEndpoint', () => {
       const trace = {
         traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
         traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
       };
       const error = await callCatalogEndpoint({
         catalog: testCatalog,

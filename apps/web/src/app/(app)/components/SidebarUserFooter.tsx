@@ -31,6 +31,8 @@ import {
   SIDEBAR_ACCESS_QUERY_OPTIONS,
   sidebarAccessQueryKey,
 } from '@/lib/sidebar-access-queries';
+import { SIDEBAR_FOOTER_ROUTE_PATHS } from './sidebar-footer-routes';
+import { useKFactorySidebarAccess } from './use-kfactory-sidebar-access';
 
 type User = {
   id: string;
@@ -85,24 +87,7 @@ export default function SidebarUserFooter({
     exportUIAccess?.enabled === true &&
     exportUIAccess.email === user?.google_user_email;
 
-  const kfactoryAccess = useQuery({
-    queryKey: sidebarAccessQueryKey('kfactory', user),
-    queryFn: async ({ signal }) => {
-      const result = await trpcClient.kfactory.uiAccess.query(undefined, { signal });
-      if (queryClient) pruneSidebarAccessCache(queryClient, 'kfactory');
-      return result;
-    },
-    enabled: kfactoryAvailable && !isLoading && !!user,
-    ...SIDEBAR_ACCESS_QUERY_OPTIONS,
-    retry: false,
-  });
-  const showKFactory =
-    kfactoryAvailable &&
-    !isLoading &&
-    kfactoryAccess.isSuccess &&
-    !kfactoryAccess.isPlaceholderData &&
-    kfactoryAccess.data.enabled &&
-    kfactoryAccess.data.email === user?.google_user_email;
+  const showKFactory = useKFactorySidebarAccess({ user, isLoading, kfactoryAvailable });
 
   return (
     <SidebarUserFooterView
@@ -173,25 +158,27 @@ export function SidebarUserFooterView({
             side="top"
             sideOffset={4}
           >
-            <DropdownMenuItem onClick={() => router.push('/profile')}>
+            <DropdownMenuItem onClick={() => router.push(SIDEBAR_FOOTER_ROUTE_PATHS.profile)}>
               <KeyRound className="h-4 w-4" />
               Profile &amp; API Keys
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => router.push('/connected-accounts')}>
+            <DropdownMenuItem
+              onClick={() => router.push(SIDEBAR_FOOTER_ROUTE_PATHS.connectedAccounts)}
+            >
               <UserCog className="h-4 w-4" />
               Connected Accounts
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => router.push('/account/sessions')}>
+            <DropdownMenuItem onClick={() => router.push(SIDEBAR_FOOTER_ROUTE_PATHS.sessions)}>
               <Monitor className="h-4 w-4" />
               My sessions
             </DropdownMenuItem>
             {kfactoryEnabled && (
-              <DropdownMenuItem onClick={() => router.push('/kfactory')}>
+              <DropdownMenuItem onClick={() => router.push(SIDEBAR_FOOTER_ROUTE_PATHS.kfactory)}>
                 <Factory className="h-4 w-4" />
                 KFactory
               </DropdownMenuItem>
             )}
-            <DropdownMenuItem onClick={() => router.push('/data-exports')}>
+            <DropdownMenuItem onClick={() => router.push(SIDEBAR_FOOTER_ROUTE_PATHS.dataExports)}>
               {dataExportEnabled === true ? (
                 <>
                   <FileDown className="h-4 w-4" />

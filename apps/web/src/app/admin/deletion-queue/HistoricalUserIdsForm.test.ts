@@ -7,6 +7,18 @@ import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type { RootRouter } from '@/routers/root-router';
 import type { HistoricalUserIdsForm as HistoricalUserIdsFormComponent } from './HistoricalUserIdsForm';
 
+const MOCK_HISTORICAL_MAX_BATCH_SIZE = 5;
+const MOCK_HISTORICAL_MAX_USER_ID_LENGTH = 1500;
+
+jest.mock('@kilocode/web-shared/lib/user/deletion-queue/deletion-constants', () => {
+  const modulePath = '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+  return {
+    ...jest.requireActual<Record<string, unknown>>(modulePath),
+    USER_DELETION_HISTORICAL_MAX_BATCH_SIZE: MOCK_HISTORICAL_MAX_BATCH_SIZE,
+    USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH: MOCK_HISTORICAL_MAX_USER_ID_LENGTH,
+  };
+});
+
 type HistoricalResults =
   inferRouterOutputs<RootRouter>['admin']['userDeletionQueue']['previewHistoricalUsers'];
 type HistoricalInput = { userIds: string[] };
@@ -242,6 +254,32 @@ describe('HistoricalUserIdsForm', () => {
     expect(onSubmittingChange).not.toHaveBeenCalled();
   });
 
+  it('derives the batch and length limits from shared constants', async () => {
+    const modulePath = '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+    const actualConstants =
+      jest.requireActual<
+        Record<
+          'USER_DELETION_HISTORICAL_MAX_BATCH_SIZE' | 'USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH',
+          number
+        >
+      >(modulePath);
+    expect(actualConstants.USER_DELETION_HISTORICAL_MAX_BATCH_SIZE).toBe(100);
+    expect(actualConstants.USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH).toBe(1024);
+
+    const helpText = dom.container.querySelector('#historical-deletion-help')?.textContent ?? '';
+    expect(helpText).toContain(`Up to ${MOCK_HISTORICAL_MAX_BATCH_SIZE} IDs`);
+
+    editText(
+      Array.from({ length: MOCK_HISTORICAL_MAX_BATCH_SIZE }, (_, index) => `user-${index}`).join(
+        '\n'
+      )
+    );
+    expect(errorText()).toBe('');
+
+    editText('x'.repeat(MOCK_HISTORICAL_MAX_USER_ID_LENGTH));
+    expect(errorText()).toBe('');
+  });
+
   it('cancels cleared input and removes eligibility for empty or invalid edits', async () => {
     editText('abandoned-user');
     await advanceTime(399);
@@ -256,10 +294,16 @@ describe('HistoricalUserIdsForm', () => {
 
     for (const [text, message] of [
       [
-        Array.from({ length: 101 }, (_, index) => `user-${index}`).join('\n'),
-        'Paste no more than 100 unique user IDs at a time.',
+        Array.from(
+          { length: MOCK_HISTORICAL_MAX_BATCH_SIZE + 1 },
+          (_, index) => `user-${index}`
+        ).join('\n'),
+        `Paste no more than ${MOCK_HISTORICAL_MAX_BATCH_SIZE} unique user IDs at a time.`,
       ],
-      ['x'.repeat(1025), 'Each user ID must be at most 1,024 characters.'],
+      [
+        'x'.repeat(MOCK_HISTORICAL_MAX_USER_ID_LENGTH + 1),
+        `Each user ID must be at most ${MOCK_HISTORICAL_MAX_USER_ID_LENGTH.toLocaleString('en-US')} characters.`,
+      ],
       ['', ''],
     ]) {
       editText(text);

@@ -1103,6 +1103,46 @@ test('deploy.sh fails closed on invalid Metadata.KiloImagePurpose before calling
   }
 });
 
+test('deploy.sh prints why resources failed when the stack update fails', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-events-'));
+  try {
+    const { binDir } = makeFakeBin(
+      dir,
+      deployAwsHandler(`
+if (args[0] === 'cloudformation' && args[1] === 'wait') {
+  process.exit(255);
+}
+if (args[0] === 'cloudformation' && args[1] === 'describe-stack-events') {
+  const now = new Date(Date.now() + 1000).toISOString().replace('Z', '000+00:00');
+  console.log(JSON.stringify({ StackEvents: [
+    { Timestamp: now, LogicalResourceId: 'github-egress', ResourceStatus: 'UPDATE_ROLLBACK_COMPLETE' },
+    { Timestamp: now, LogicalResourceId: 'github-egress', ResourceStatus: 'UPDATE_ROLLBACK_IN_PROGRESS', ResourceStatusReason: 'stack reason' },
+    { Timestamp: now, LogicalResourceId: 'LaunchTemplate', ResourceStatus: 'UPDATE_FAILED', ResourceStatusReason: 'example reason' },
+    { Timestamp: '2020-01-01T00:00:00.000000+00:00', LogicalResourceId: 'EgressGroupA', ResourceStatus: 'UPDATE_FAILED', ResourceStatusReason: 'old reason' },
+  ] }));
+  process.exit(0);
+}
+`)
+    );
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        AMI_ID: 'ami-0a0000000000002',
+        POLL_INTERVAL_SECONDS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /LaunchTemplate UPDATE_FAILED: example reason/);
+    assert.match(result.stderr, /github-egress UPDATE_ROLLBACK_IN_PROGRESS: stack reason/);
+    assert.doesNotMatch(result.stderr, /old reason|UPDATE_ROLLBACK_COMPLETE/);
+    assert.match(result.stderr, /stack update of github-egress failed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('deploy.sh rolls back to previous AMI and template when post-deploy verification fails', () => {
   const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-rollback-'));
   try {

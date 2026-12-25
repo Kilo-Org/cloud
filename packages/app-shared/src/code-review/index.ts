@@ -12,3 +12,5 @@ export * from './review-memory-statuses';
 export * from './review-memory-proposals';
 export * from './worker-contract';
 export * from './session-input';
+export * from './stream-behavior';
+export * from './stream-events';

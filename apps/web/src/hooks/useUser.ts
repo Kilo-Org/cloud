@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useUtsBrowserStatus } from '@/components/auth/uts-browser-status-context';
 import type { ClientUser } from '@/lib/user/client-user';
@@ -67,15 +66,7 @@ export function useUser(viewerAttempt?: string | null) {
   // While the session check has not settled, a bare UTS caller may still read the
   // SSR seed from ['user'] without ever fetching it. Once retired, the seed is ignored.
   const seedReadOnly = active && attempt === null;
-  const identityReset = active ? (uts.identityReset ?? 0) : 0;
   const viewerRetained = active ? (uts.viewerRetained ?? true) : true;
-  const viewerSession = active ? (uts.viewerSession ?? null) : null;
-  const utsStatus = uts?.status;
-  const retainedViewer = useRef<{
-    user: ClientUser;
-    identityReset: number;
-    viewerSession: string | null;
-  } | null>(null);
 
   const query = useQuery({
     queryKey:
@@ -87,38 +78,6 @@ export function useUser(viewerAttempt?: string | null) {
         ? fetchUser()
         : fetchUser({ signal: context.signal, cache: 'no-store' }),
   });
-
-  const querySettled = attempt !== null && !query.isPending && query.fetchStatus !== 'fetching';
-
-  useEffect(() => {
-    if (!active || utsStatus !== 'authenticated' || !viewerRetained) {
-      retainedViewer.current = null;
-      return;
-    }
-    if (
-      retainedViewer.current !== null &&
-      (retainedViewer.current.identityReset !== identityReset ||
-        retainedViewer.current.viewerSession !== viewerSession)
-    ) {
-      retainedViewer.current = null;
-    }
-    if (attempt === null) return;
-    if (query.data !== undefined) {
-      retainedViewer.current =
-        query.data === null ? null : { user: query.data, identityReset, viewerSession };
-    } else if (querySettled) {
-      retainedViewer.current = null;
-    }
-  }, [
-    active,
-    attempt,
-    identityReset,
-    query.data,
-    querySettled,
-    utsStatus,
-    viewerRetained,
-    viewerSession,
-  ]);
 
   if (!active) return query;
 
@@ -133,14 +92,7 @@ export function useUser(viewerAttempt?: string | null) {
     uts.seedRetired !== true &&
     (uts.checkSettled === false || (uts.status === 'authenticated' && viewerRetained));
   const seedData = seedVisible ? queryClient.getQueryData<ClientUser | null>(['user']) : undefined;
-  const retained =
-    uts.status === 'authenticated' && viewerRetained
-      ? retainedViewer.current !== null &&
-        retainedViewer.current.identityReset === identityReset &&
-        retainedViewer.current.viewerSession === viewerSession
-        ? retainedViewer.current.user
-        : uts.viewerUser
-      : undefined;
+  const retained = uts.status === 'authenticated' && viewerRetained ? uts.viewerUser : undefined;
 
   if (attempt !== null) {
     if (query.data !== undefined) {

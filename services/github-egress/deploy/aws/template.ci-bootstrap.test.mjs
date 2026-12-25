@@ -56,9 +56,16 @@ test('staging bucket is private, encrypted, TLS-only, and auto-expires staged bu
 });
 
 test('CI log group parameters default to the egress stack values and scope IAM via Fn::Sub', () => {
-  for (const name of ['EgressLogGroupName', 'FlowLogGroupName']) {
+  for (const [name, resource] of [
+    ['EgressLogGroupName', 'EgressLogGroup'],
+    ['FlowLogGroupName', 'FlowLogGroup'],
+  ]) {
     assert.equal(bootstrap.Parameters[name].Type, 'String', name);
-    assert.equal(bootstrap.Parameters[name].Default, egressTemplate.Parameters[name].Default, name);
+    assert.equal(
+      bootstrap.Parameters[name].Default,
+      egressTemplate.Resources[resource].Properties.LogGroupName,
+      name
+    );
   }
   const statements = resources.CiDeployRole.Properties.Policies[0].PolicyDocument.Statement;
   const bySid = Object.fromEntries(statements.map(statement => [statement.Sid, statement]));

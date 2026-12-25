@@ -61,76 +61,145 @@ describe('gitTokenRpcAuth', () => {
   });
 
   it('returns undefined without minting when STS cannot mint', async () => {
-    const STS = { mintTokens: 'not-a-function' };
-    const proof = vi.fn(() =>
-      brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY }, 'worker-utils', 'production')
-    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const STS = { mintTokens: 'not-a-function' };
+      const proof = vi.fn(() =>
+        brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY }, 'worker-utils', 'production')
+      );
 
-    await expect(
-      gitTokenRpcAuth(
-        { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY },
-        'tokens.read',
-        undefined,
-        proof
-      )
-    ).resolves.toBeUndefined();
-    expect(proof).not.toHaveBeenCalled();
+      await expect(
+        gitTokenRpcAuth(
+          { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY },
+          'tokens.read',
+          undefined,
+          proof
+        )
+      ).resolves.toBeUndefined();
+      expect(proof).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it.each([undefined, ''])(
     'returns undefined without minting when the broker key is %j',
     async STS_BROKER_CALLER_HMAC_KEY => {
-      const STS = issuingSts();
-      const env = { STS, STS_BROKER_CALLER_HMAC_KEY };
-      const proof = vi.fn(() =>
-        brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY }, 'worker-utils', 'production')
-      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const STS = issuingSts();
+        const env = { STS, STS_BROKER_CALLER_HMAC_KEY };
+        const proof = vi.fn(() =>
+          brokerProofFromEnv(
+            { STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY },
+            'worker-utils',
+            'production'
+          )
+        );
 
-      await expect(gitTokenRpcAuth(env, 'tokens.read', undefined, proof)).resolves.toBeUndefined();
-      expect(proof).not.toHaveBeenCalled();
-      expect(STS.mintTokens).not.toHaveBeenCalled();
+        await expect(
+          gitTokenRpcAuth(env, 'tokens.read', undefined, proof)
+        ).resolves.toBeUndefined();
+        expect(proof).not.toHaveBeenCalled();
+        expect(STS.mintTokens).not.toHaveBeenCalled();
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
     }
   );
 
   it('returns undefined when broker proof construction throws', async () => {
-    const STS = issuingSts();
-    const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const STS = issuingSts();
+      const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
 
-    await expect(
-      gitTokenRpcAuth(env, 'tokens.read', undefined, () => {
-        throw new Error('malformed broker key');
-      })
-    ).resolves.toBeUndefined();
-    expect(STS.mintTokens).not.toHaveBeenCalled();
+      await expect(
+        gitTokenRpcAuth(env, 'tokens.read', undefined, () => {
+          throw new TypeError('malformed broker key');
+        })
+      ).resolves.toBeUndefined();
+      expect(STS.mintTokens).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledOnce();
+      const payload = String(warn.mock.calls[0]?.[0]);
+      expect(JSON.parse(payload)).toEqual({
+        event: 'git_token_rpc_auth_unavailable',
+        route: 'tokens.read',
+        audience: STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ.audience,
+        scope: STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ.scope,
+        reason: 'broker_proof_failed',
+        error_name: 'TypeError',
+      });
+      expect(payload).not.toContain('malformed broker key');
+      expect(payload).not.toContain(BROKER_KEY);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('returns undefined when STS denies the scope', async () => {
-    const STS = {
-      mintTokens: vi.fn(async (request: MintRequest) => ({
-        status: 'ok' as const,
-        tokens: request.tokens.map(({ audience, scope }) => ({
-          status: 'denied' as const,
-          audience,
-          scope,
-          reason: 'scope_not_allowed' as const,
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const STS = {
+        mintTokens: vi.fn(async (request: MintRequest) => ({
+          status: 'ok' as const,
+          tokens: request.tokens.map(({ audience, scope }) => ({
+            status: 'denied' as const,
+            audience,
+            scope,
+            reason: 'scope_not_allowed' as const,
+          })),
         })),
-      })),
-    };
-    const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+      };
+      const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
 
-    await expect(
-      gitTokenRpcAuth(env, 'cloud-agent', undefined, brokerProof(env))
-    ).resolves.toBeUndefined();
-    expect(STS.mintTokens).toHaveBeenCalledOnce();
+      await expect(
+        gitTokenRpcAuth(env, 'cloud-agent', undefined, brokerProof(env))
+      ).resolves.toBeUndefined();
+      expect(STS.mintTokens).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledOnce();
+      const payload = String(warn.mock.calls[0]?.[0]);
+      expect(JSON.parse(payload)).toEqual({
+        event: 'git_token_rpc_auth_unavailable',
+        route: 'cloud-agent',
+        audience: STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT.audience,
+        scope: STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT.scope,
+        reason: 'token_denied',
+        denied_reason: 'scope_not_allowed',
+      });
+      expect(payload).not.toContain(BROKER_KEY);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('returns undefined when the mint transport fails', async () => {
-    const STS = { mintTokens: vi.fn(async () => Promise.reject(new Error('transport failed'))) };
-    const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const STS = { mintTokens: vi.fn(async () => Promise.reject(new Error('transport failed'))) };
+      const env = { STS, STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY };
 
-    await expect(
-      gitTokenRpcAuth(env, 'tokens.read', undefined, brokerProof(env))
-    ).resolves.toBeUndefined();
+      await expect(
+        gitTokenRpcAuth(env, 'tokens.read', undefined, brokerProof(env))
+      ).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledOnce();
+      const payload = String(warn.mock.calls[0]?.[0]);
+      const parsed = JSON.parse(payload);
+      expect(parsed).toEqual({
+        event: 'git_token_rpc_auth_unavailable',
+        route: 'tokens.read',
+        audience: STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ.audience,
+        scope: STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ.scope,
+        reason: 'token_unavailable',
+        retry_after_seconds: expect.any(Number),
+      });
+      expect(parsed.retry_after_seconds).toBeGreaterThanOrEqual(0);
+      expect(payload).not.toContain('transport failed');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('resolves every RPC method name to its canonical route scope', async () => {

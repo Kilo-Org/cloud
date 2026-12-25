@@ -21,6 +21,7 @@ import { trackSshExport } from '@/lib/ssh/analytics';
 import { shareSshBackup, sshBackupFailure } from '@/lib/ssh/backup-file';
 import { BACKUP_COLLECTIONS } from '@/lib/ssh/backup-payload';
 import { SSH_HOST_NEW_ROUTE, SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
+import { requireKeyAccess } from '@/lib/ssh/session/biometric';
 import { useSshBackup } from '@/lib/ssh/use-backup';
 
 export function SshBackupExportScreen({ dev }: { dev?: string }) {
@@ -51,6 +52,9 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
     setBusy(true);
     setFailed(false);
     try {
+      if (!(await requireKeyAccess(t('ssh.storage.lockedTitle')))) {
+        return;
+      }
       const outcome = await shareSshBackup(backup.data, passphrase.current);
       if (outcome === 'cancelled') {
         return;

@@ -191,8 +191,24 @@ function logSecretReadError(deps: LatencyIngestDeps, error: unknown): void {
   deps.log({
     type: 'secret_read_error',
     secret: 'NEXTAUTH_SECRET',
-    errorClass: error instanceof Error ? error.name : typeof error,
+    errorClass: boundedErrorClass(error),
   });
+}
+
+/**
+ * Classify an unexpected error from a fixed set of labels. `Error.name` is mutable
+ * and may carry arbitrary text (including a secret), so never copy it into a log.
+ */
+function boundedErrorClass(error: unknown): string {
+  if (error instanceof AggregateError) return 'AggregateError';
+  if (error instanceof TypeError) return 'TypeError';
+  if (error instanceof RangeError) return 'RangeError';
+  if (error instanceof SyntaxError) return 'SyntaxError';
+  if (error instanceof ReferenceError) return 'ReferenceError';
+  if (error instanceof URIError) return 'URIError';
+  if (error instanceof EvalError) return 'EvalError';
+  if (error instanceof Error) return 'Error';
+  return typeof error;
 }
 
 /**

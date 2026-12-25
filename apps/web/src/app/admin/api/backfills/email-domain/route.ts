@@ -6,6 +6,7 @@ import {
   setAdminAuditActor,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import type { BackfillBatchResult } from '@/lib/backfills/batch';
+import { BACKFILL_MANIFEST } from '@/lib/backfills/manifest';
 import { backfillEmailDomainBatch, countMissingEmailDomains } from '@/lib/backfills/email-domain';
 
 export type EmailDomainCountsResponse = {
@@ -23,7 +24,7 @@ export async function GET(): Promise<NextResponse<EmailDomainCountsResponse | { 
 
 // The batch updates rows without returning which, so the row carries the count.
 export const POST = auditedAdminRoute(
-  { kind: 'declarative', action: 'backfill.email_domain.run' },
+  { kind: 'declarative', action: BACKFILL_MANIFEST['email-domain'].auditAction },
   async (
     _request: Request
   ): Promise<NextResponse<EmailDomainBackfillResponse | { error: string }>> => {

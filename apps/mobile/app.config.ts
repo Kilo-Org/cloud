@@ -1,4 +1,5 @@
 import type { ExpoConfig } from 'expo/config';
+import { ANDROID_PACKAGE_NAME } from './src/lib/android-app-identity';
 import { ENV_KEYS, OPTIONAL_ENV_KEYS } from './src/lib/env-keys';
 import { DEV_CLIENT_PLUGIN_OPTIONS } from './src/lib/dev-client-plugin';
 import { SUPPORTED_LANGUAGES } from './src/i18n/languages.ts';
@@ -276,7 +277,7 @@ const config: ExpoConfig = {
   },
   android: {
     googleServicesFile: './google-services.json',
-    package: 'com.kilocode.kiloapp',
+    package: ANDROID_PACKAGE_NAME,
     adaptiveIcon: {
       backgroundColor: '#FFDD00',
       foregroundImage: './assets/images/android-icon-foreground.png',

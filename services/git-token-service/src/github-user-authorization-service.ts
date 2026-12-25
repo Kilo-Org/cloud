@@ -460,7 +460,6 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         JSON.stringify({
           logTag: 'github_user_commit_sign_denied',
           reason,
-          kiloUserId: params.kiloUserId,
         })
       );
       return { ok: false, reason };

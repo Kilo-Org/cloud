@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type * as ZodModule from 'zod';
+import { captureLogs, expectNoLeak } from '../test-fixtures/console-capture';
 import {
   KNOWN_SESSION_PLATFORMS,
   MAX_SESSION_MODEL_ID_LENGTH,
@@ -490,6 +491,138 @@ describe('computeSessionMetrics', () => {
     ];
     const result = computeSessionMetrics(items, 'completed');
     expect(result.totalTurns).toBe(1);
+  });
+
+  it('reports malformed and schema-invalid rows once with bounded sanitized counts', () => {
+    const logs = captureLogs();
+    try {
+      const items = [
+        { item_type: 'message', item_data: 'not json secret-json-token' },
+        { item_type: 'message', item_data: '{broken secret-json-token-2' },
+        makeItem('kilo_meta', { platform: 123, orgId: 'secret-kilo-org' }),
+        makeItem('session', { time: { created: 'bad', secret: 'secret-session' } }),
+        makeItem('message', {
+          role: 'user',
+          time: { created: 'bad' },
+          secret: 'secret-user-message',
+        }),
+        makeItem('message', {
+          role: 'assistant',
+          cost: 'bad',
+          secret: 'secret-assistant-message',
+        }),
+        { item_type: 'message', item_data: 'null' },
+        { item_type: 'message', item_data: '["secret-message-array"]' },
+        makeItem('part', {
+          type: 'tool',
+          tool: 'read_file',
+          state: { status: 'unknown', secret: 'secret-tool-part' },
+        }),
+        makeItem('part', { type: 'compaction', auto: 'yes', secret: 'secret-compaction-part' }),
+        { item_type: 'part', item_data: 'null' },
+        { item_type: 'part', item_data: '"secret-part-string"' },
+        // Supported-but-unmeasured and unknown discriminants stay intentionally ignored.
+        makeItem('message', { role: 'system', secret: 'ignored-role' }),
+        makeItem('part', { type: 'text', text: 'ignored-text' }),
+        makeItem('part', { type: 'unknown_part', secret: 'ignored-type' }),
+        // Valid rows keep contributing exactly as before.
+        makeItem('kilo_meta', { platform: 'cli' }),
+        makeItem('session', { time: { created: 1000, updated: 3000 } }),
+        makeItem('message', { role: 'user', time: { created: 1000 } }),
+        makeItem('message', {
+          role: 'assistant',
+          time: { created: 2000 },
+          tokens: { input: 5, output: 2, reasoning: 1, cache: { read: 1, write: 1 } },
+          cost: 0.25,
+        }),
+        makeItem('part', {
+          type: 'tool',
+          tool: 'bash',
+          state: { status: 'completed', input: {} },
+        }),
+        makeItem('part', { type: 'compaction', auto: true }),
+        makeItem('part', { type: 'step-finish', tokens: { input: 1, output: 1 } }),
+      ];
+
+      const result = computeSessionMetrics(items, 'completed');
+
+      expect(logs.calls).toEqual([
+        [
+          'computeSessionMetrics skipped invalid session metric rows',
+          {
+            skippedRows: 12,
+            skippedByCategory: {
+              malformed_json: 2,
+              invalid_kilo_meta: 1,
+              invalid_session: 1,
+              invalid_user_message: 1,
+              invalid_assistant_message: 1,
+              invalid_message: 2,
+              invalid_tool_part: 1,
+              invalid_compaction_part: 1,
+              invalid_part: 2,
+            },
+          },
+        ],
+      ]);
+      expectNoLeak(logs.calls, [
+        'secret-json-token',
+        'secret-json-token-2',
+        'secret-kilo-org',
+        'secret-session',
+        'secret-user-message',
+        'secret-assistant-message',
+        'secret-message-array',
+        'secret-tool-part',
+        'secret-compaction-part',
+        'secret-part-string',
+        'ignored-role',
+        'ignored-type',
+      ]);
+
+      expect(result.platform).toBe('cli');
+      expect(result.sessionDurationMs).toBe(2000);
+      expect(result.timeToFirstResponseMs).toBe(1000);
+      expect(result.totalTurns).toBe(1);
+      expect(result.totalSteps).toBe(1);
+      expect(result.totalTokens).toEqual({
+        input: 5,
+        output: 2,
+        reasoning: 1,
+        cacheRead: 1,
+        cacheWrite: 1,
+      });
+      expect(result.totalCost).toBeCloseTo(0.25);
+      expect(result.totalErrors).toBe(0);
+      expect(result.toolCallsByType).toEqual({ bash: 1 });
+      expect(result.compactionCount).toBe(1);
+      expect(result.autoCompactionCount).toBe(1);
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('emits no skip warning for clean supported input', () => {
+    const logs = captureLogs();
+    try {
+      const items = [
+        makeItem('kilo_meta', { platform: 'vscode' }),
+        makeItem('session', { time: { created: 1000, updated: 2000 } }),
+        makeItem('message', { role: 'user', time: { created: 1000 } }),
+        makeItem('message', { role: 'assistant', time: { created: 1500 }, cost: 0.1 }),
+        makeItem('message', { role: 'system' }),
+        makeItem('part', { type: 'step-finish' }),
+        makeItem('part', { type: 'text', text: 'hello' }),
+      ];
+      const result = computeSessionMetrics(items, 'completed');
+
+      expect(logs.calls).toHaveLength(0);
+      expect(result.totalTurns).toBe(1);
+      expect(result.totalSteps).toBe(1);
+      expect(result.platform).toBe('vscode');
+    } finally {
+      logs.restore();
+    }
   });
 
   it('ignores non-object and unknown-discriminant messages and parts', () => {

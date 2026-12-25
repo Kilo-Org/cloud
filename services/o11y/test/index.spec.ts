@@ -1,6 +1,8 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import Worker from '../src/index';
+import { ADMIN_ROUTES, O11Y_STS_AUDIENCE } from '../src/admin-middleware';
+import { stsServiceToken } from '@kilocode/sts-contracts/testing';
 import { stsBundle } from './sts-bundle-fixture';
 import { STS_ENV, o11yBearer, stsOnlyFetch } from './sts-request-auth';
 
@@ -200,7 +202,7 @@ describe('o11y worker', () => {
     expect(call.blobs).toEqual([
       'openai',
       'anthropic/claude-sonnet-4.5',
-      'kilo-gateway',
+      'ai-gateway',
       '0',
       'openai',
       '0',
@@ -221,7 +223,7 @@ describe('o11y worker', () => {
       {
         provider: 'openai',
         resolved_model: 'anthropic/claude-sonnet-4.5',
-        client_name: 'kilo-gateway',
+        client_name: 'ai-gateway',
         is_error: false,
         inference_provider: 'openai',
         user_byok: false,
@@ -247,6 +249,37 @@ describe('o11y worker', () => {
         total_tokens: 30,
       },
     ]);
+  });
+
+  it('attributes api metrics to the verified web STS workload', async () => {
+    const aeSpy = makeWriteDataPointSpy();
+    const pipelineSpy = makePipelineSpy();
+    const env = makeTestEnv({
+      O11Y_API_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+      API_METRICS_STREAM: pipelineSpy as unknown as Env['API_METRICS_STREAM'],
+    });
+    const bearer = await stsServiceToken({
+      workload: 'web',
+      audience: O11Y_STS_AUDIENCE,
+      scope: ADMIN_ROUTES.apiMetricsWrite.scope,
+    });
+    const request = new IncomingRequest('https://example.com/ingest/api-metrics', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${bearer}`,
+      },
+      body: JSON.stringify(makeValidApiMetricsBody()),
+    });
+
+    const ctx = createExecutionContext();
+    const response = await workerFetch(request, env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    expect(response.status).toBe(204);
+    expect(aeSpy.writeDataPoint.mock.calls[0][0].blobs[2]).toBe('web');
+    expect(pipelineSpy.send).toHaveBeenCalledOnce();
+    expect(pipelineSpy.send.mock.calls[0][0][0].client_name).toBe('web');
   });
 
   it('normalizes omitted optional API metrics attributes in AE and stream records', async () => {
@@ -280,7 +313,7 @@ describe('o11y worker', () => {
     expect(call.blobs).toEqual([
       'openai',
       'anthropic/claude-sonnet-4.5',
-      'kilo-gateway',
+      'ai-gateway',
       '0',
       'openai',
       '0',
@@ -411,7 +444,7 @@ describe('o11y worker', () => {
     expect(call.blobs).toEqual([
       'openai',
       'anthropic/claude-sonnet-4.5',
-      'kilo-gateway',
+      'ai-gateway',
       '1',
       'openai',
       '0',

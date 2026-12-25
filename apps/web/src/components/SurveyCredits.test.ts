@@ -8,25 +8,29 @@ let SurveyCredits: typeof SurveyCreditsComponent;
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 type EligibilityResult = { success: boolean };
-type SurveyCreditRow = { id: string };
 
 const mockIsFeatureFlagEnabled = jest.fn<(flag: string, userId: string) => Promise<boolean>>();
 const mockHasUsed1Usd = jest.fn<() => EligibilityResult>();
-const mockSelect = jest.fn<() => unknown>();
-const mockLimit = jest.fn<() => Promise<SurveyCreditRow[]>>();
+const mockHasUserRedeemedPromoCategory =
+  jest.fn<(userId: string, promoCreditCategory: string) => Promise<boolean>>();
 
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   isFeatureFlagEnabled: (flag: string, userId: string) => mockIsFeatureFlagEnabled(flag, userId),
 }));
 
-jest.mock('@kilocode/web-shared/lib/promoCustomerRequirement', () => ({
-  has_used1usd_andHoldOrPayment: () => mockHasUsed1Usd(),
+jest.mock('@kilocode/web-shared/lib/promoCreditCategories', () => ({
+  inAppSurveyCreditPromo: {
+    credit_category: 'in-app-5usd',
+    is_idempotent: true,
+    customer_requirement: () => mockHasUsed1Usd(),
+    amount_usd: 5,
+    description: 'In-app promotional credit',
+  },
 }));
 
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  db: {
-    select: () => mockSelect(),
-  },
+jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => ({
+  hasUserRedeemedPromoCategory: (userId: string, promoCreditCategory: string) =>
+    mockHasUserRedeemedPromoCategory(userId, promoCreditCategory),
 }));
 
 beforeAll(async () => {
@@ -46,10 +50,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockHasUsed1Usd.mockReturnValue({ success: true });
   mockIsFeatureFlagEnabled.mockResolvedValue(true);
-  mockLimit.mockResolvedValue([]);
-  const where = jest.fn(() => ({ limit: mockLimit }));
-  const from = jest.fn(() => ({ where }));
-  mockSelect.mockReturnValue({ from });
+  mockHasUserRedeemedPromoCategory.mockResolvedValue(false);
 });
 
 describe('SurveyCredits', () => {
@@ -63,7 +64,7 @@ describe('SurveyCredits', () => {
 
     expect(result).toBeNull();
     expect(mockIsFeatureFlagEnabled).not.toHaveBeenCalled();
-    expect(mockSelect).not.toHaveBeenCalled();
+    expect(mockHasUserRedeemedPromoCategory).not.toHaveBeenCalled();
   });
 
   it('starts the feature flag and survey credit query concurrently', async () => {
@@ -77,7 +78,7 @@ describe('SurveyCredits', () => {
     const pending = SurveyCredits(eligibleProps);
 
     expect(mockIsFeatureFlagEnabled).toHaveBeenCalledWith('show-feedback-form', user.id);
-    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockHasUserRedeemedPromoCategory).toHaveBeenCalledWith(user.id, 'in-app-5usd');
 
     resolveFlag(true);
     const result = await pending;
@@ -94,7 +95,7 @@ describe('SurveyCredits', () => {
   });
 
   it('returns null when a survey credit transaction already exists', async () => {
-    mockLimit.mockResolvedValue([{ id: 'credit-tx' }]);
+    mockHasUserRedeemedPromoCategory.mockResolvedValue(true);
 
     const result = await SurveyCredits(eligibleProps);
 

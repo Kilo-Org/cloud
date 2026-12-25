@@ -33,8 +33,8 @@ import {
   Clock,
 } from 'lucide-react';
 import {
+  useCanManageOrganizationBilling,
   useIsKiloAdmin,
-  useUserOrganizationRole,
 } from '@/components/organizations/OrganizationContext';
 import BuyOrganizationCreditsDialog from '@/components/payment/BuyOrganizationCreditsDialog';
 import { SeatsRequirementDialog } from '@/app/admin/components/OrganizationAdmin/SeatsRequirementDialog';
@@ -44,7 +44,6 @@ import { TrialEndDateDialog } from '@/app/admin/components/OrganizationAdmin/Tri
 import { OssSponsorshipDialog } from '@/app/admin/components/OrganizationAdmin/OssSponsorshipDialog';
 import { Badge } from '@/components/ui/badge';
 import Link from 'next/link';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { formatDollars, formatIsoDateTime_IsoOrderNoSeconds } from '@/lib/utils';
@@ -65,12 +64,6 @@ const formatDate = (dateString: string) => {
     minute: '2-digit',
   });
 };
-
-function useCanManageBilling() {
-  const isKiloAdmin = useIsKiloAdmin();
-  const orgRole = useUserOrganizationRole();
-  return isKiloAdmin || canManageOrganizationBilling(orgRole);
-}
 
 type InnerProps = {
   info: OrganizationWithMembersResponse;
@@ -183,7 +176,7 @@ function Inner(props: InnerProps) {
   const updateAllowNonSsoSignInMethods = useUpdateAllowNonSsoSignInMethods();
 
   const isKiloAdmin = useIsKiloAdmin();
-  const canManageBilling = useCanManageBilling();
+  const canManageBilling = useCanManageOrganizationBilling();
   const expiringCreditGroups = useExpiringCredits(id, { enabled: canManageBilling });
 
   const handleSave = async () => {

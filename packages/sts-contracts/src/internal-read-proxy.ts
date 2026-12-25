@@ -507,18 +507,31 @@ const INTERNAL_READ_PROXY_AUDIT_TYPES: Record<string, true> = Object.fromEntries
   INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES.map(type => [type, true] as const)
 );
 
+export const INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS = [0, 1, 2, 3] as const;
+export type InternalReadProxyQueryAuditShard =
+  (typeof INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS)[number];
+export const INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT =
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS.length;
+
 export const INTERNAL_READ_PROXY_AUDIT_STREAMS = {
   ledger: (environment: 'production' | 'development', service: InternalReadProxyKnownService) =>
     `${INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX}${environment}:ledger:${service}`,
-  query: (environment: 'production' | 'development', shard: 0 | 1 | 2 | 3) =>
+  query: (environment: 'production' | 'development', shard: InternalReadProxyQueryAuditShard) =>
     `${INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX}${environment}:query:${shard}`,
 } as const;
 
 const LEDGER_STREAM_RE = new RegExp(`^ledger:(${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')})$`);
-const QUERY_STREAM_RE = /^query:[0-3]$/;
+const QUERY_AUDIT_STREAM_PREFIX = 'query:';
+const QUERY_AUDIT_SHARD_NAMES: ReadonlySet<string> = new Set(
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS.map(String)
+);
 
 export function isValidInternalReadProxyStreamRest(rest: string): boolean {
-  return LEDGER_STREAM_RE.test(rest) || QUERY_STREAM_RE.test(rest);
+  return (
+    LEDGER_STREAM_RE.test(rest) ||
+    (rest.startsWith(QUERY_AUDIT_STREAM_PREFIX) &&
+      QUERY_AUDIT_SHARD_NAMES.has(rest.slice(QUERY_AUDIT_STREAM_PREFIX.length)))
+  );
 }
 
 const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);

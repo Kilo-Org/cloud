@@ -11,6 +11,7 @@ import {
   CREATED_ANDROID_NOTIFICATION_CHANNEL_IDS,
   SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS,
 } from '../src/lib/android-notification-channels.js';
+import { ANDROID_PACKAGE_NAME } from '../src/lib/android-app-identity.js';
 import {
   SPLASH_BACKGROUND_COLOR,
   SPLASH_LOGO_IMAGE,
@@ -26,7 +27,6 @@ import {
 // these must match the resolved build-time output, not the raw app.config.ts
 // source.
 const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp';
-const ANDROID_PACKAGE = 'com.kilocode.kiloapp';
 const LEGACY_SCHEME = 'kiloapp';
 const UTS_CALLBACK_SCHEME = 'com.kilocode.kiloapp';
 // The one host this app claims on the web. The universal-link claim, the
@@ -282,7 +282,10 @@ check(
   config.ios?.bundleIdentifier === BUNDLE_IDENTIFIER,
   `ios.bundleIdentifier must be "${BUNDLE_IDENTIFIER}"`
 );
-check(config.android?.package === ANDROID_PACKAGE, `android.package must be "${ANDROID_PACKAGE}"`);
+check(
+  config.android?.package === ANDROID_PACKAGE_NAME,
+  `android.package must be "${ANDROID_PACKAGE_NAME}"`
+);
 check(
   Array.isArray(config.scheme) &&
     config.scheme.length === 2 &&

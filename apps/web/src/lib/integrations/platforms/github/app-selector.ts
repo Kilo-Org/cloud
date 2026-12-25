@@ -5,8 +5,10 @@ import {
 } from '@kilocode/web-shared/lib/server-secret';
 
 import type { GitHubAppType } from './github-app-type';
+import { getGitHubAppName } from './github-app-name';
 
 export type { GitHubAppType } from './github-app-type';
+export { getGitHubAppName } from './github-app-name';
 
 export type GitHubAppCredentials = {
   appId: string;
@@ -82,18 +84,4 @@ export function getGitHubAppPreviousWebhookSecret(appType: GitHubAppType): Promi
     if (getSecretUnavailableReason(error) === 'missing') return '';
     throw error;
   });
-}
-
-/**
- * Gets the GitHub App name for the specified app type.
- * This is a lightweight function that only reads the app name without loading other credentials.
- *
- * @param appType - The type of app to get the name for
- * @returns The app name
- */
-export function getGitHubAppName(appType: GitHubAppType): string {
-  if (appType === 'lite') {
-    return process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite';
-  }
-  return process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect';
 }

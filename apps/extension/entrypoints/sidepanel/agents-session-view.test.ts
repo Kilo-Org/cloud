@@ -669,6 +669,8 @@ function createAtom(label: string) {
 
 const mockAtoms = {
   messagesList: createAtom('messagesList'),
+  staticMessages: createAtom('staticMessages'),
+  dynamicMessages: createAtom('dynamicMessages'),
   isLoading: createAtom('isLoading'),
   isReadOnly: createAtom('isReadOnly'),
   canSend: createAtom('canSend'),
@@ -820,6 +822,8 @@ describe('agents session view integration', () => {
     storedOrganizationId = null;
     storedAtomValues = {
       messagesList: [],
+      staticMessages: [],
+      dynamicMessages: [],
       isLoading: false,
       isReadOnly: false,
       canSend: false,

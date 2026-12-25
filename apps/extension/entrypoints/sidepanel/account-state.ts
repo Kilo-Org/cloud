@@ -8,6 +8,7 @@ import { invalidateAgentWorkflowsCache } from '@/src/shared/agent-workflows-stor
 import { removeAccountScopedSidePanelQueries } from '@/src/shared/side-panel-query-options';
 import { clearPerConversationAtoms } from './agent-chat-atoms';
 import { clearStoredDrafts } from './agent-draft-storage';
+import { clearAgentConversationCache } from './agents-conversation-adapter';
 import { clearPendingApproval } from './pending-approval';
 import { clearRemoteMcpSessionPool } from './remote-mcp-client';
 import { workflowRunRequestAtom } from './workflow-settings-state';
@@ -32,6 +33,7 @@ export const clearAccountScopedState = async (
     clearPerConversationAtoms();
     getDefaultStore().set(workflowRunRequestAtom, undefined);
     clearToolImages();
+    clearAgentConversationCache();
     invalidateAgentWorkflowsCache();
     removeAccountScopedSidePanelQueries(queryClient);
     await clearStoredDrafts();

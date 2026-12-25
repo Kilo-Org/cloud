@@ -86,7 +86,9 @@ export function DataExportScreen() {
   const access = useQuery(trpc.userExports.uiAccess.queryOptions());
   const exportsQuery = useQuery({
     ...trpc.userExports.list.queryOptions(),
-    enabled: access.data?.enabled === true,
+    // Start alongside the access check so a cold open takes one round trip.
+    // Once access is known to be off, keep the list query disabled.
+    enabled: access.data?.enabled !== false,
   });
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: listKey });
 
@@ -168,7 +170,15 @@ export function DataExportScreen() {
     return (
       <View className="flex-1 bg-background">
         <ScreenHeader title={t('profile.dataExport.title')} backFallback={PROFILE_TAB_HREF} />
-        <QueryError onRetry={() => void access.refetch()} isRetrying={access.isFetching} />
+        <QueryError
+          onRetry={() => {
+            void access.refetch();
+            if (exportsQuery.isError) {
+              void exportsQuery.refetch();
+            }
+          }}
+          isRetrying={access.isFetching}
+        />
       </View>
     );
   }

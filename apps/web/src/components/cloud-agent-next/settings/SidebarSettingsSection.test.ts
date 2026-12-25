@@ -330,12 +330,19 @@ describe('SidebarSettingsSection cache synchronization', () => {
     const orgCompleteKey = workspaceListKey('org-1', USER_ID, 'org-complete');
     const paginatedKey = workspaceListKey(null, USER_ID, 'paginated');
     const otherUserKey = workspaceListKey(null, OTHER_USER_ID, 'other-user');
+    const matchingSummaryKey = workspaceSummaryKey(null, USER_ID);
+    const otherOrgSummaryKey = workspaceSummaryKey('org-1', USER_ID);
+    const otherUserSummaryKey = workspaceSummaryKey(null, OTHER_USER_ID);
     const completeData = workspaceListData('manual', [null]);
     const multiPage = workspaceListData('manual', ['1', null]);
+    const summaryData = { workspaces: [{ worktreeId: 'worktree_1' }] };
     queryClient.setQueryData(completeKey, completeData);
     queryClient.setQueryData(orgCompleteKey, completeData);
     queryClient.setQueryData(paginatedKey, multiPage);
     queryClient.setQueryData(otherUserKey, multiPage);
+    queryClient.setQueryData(matchingSummaryKey, summaryData);
+    queryClient.setQueryData(otherOrgSummaryKey, summaryData);
+    queryClient.setQueryData(otherUserSummaryKey, summaryData);
 
     const invalidateSpy = spyOnInvalidateQueries(queryClient);
     await clickButton('Created');
@@ -356,12 +363,24 @@ describe('SidebarSettingsSection cache synchronization', () => {
     });
     expect(queryClient.getQueryData(otherUserKey)).toEqual(multiPage);
 
-    expect(invalidateSpy).toHaveBeenCalledTimes(1);
-    const filter = (invalidateSpy.mock.calls[0]?.[0] ?? {}) as InvalidatedFilter;
-    expect(filter.queryKey).toEqual([['cliSessionsV2', 'listWorkspaces']]);
-    expect(matchesFilter(queryClient, filter, completeKey)).toBe(false);
-    expect(matchesFilter(queryClient, filter, orgCompleteKey)).toBe(false);
-    expect(matchesFilter(queryClient, filter, otherUserKey)).toBe(false);
-    expect(matchesFilter(queryClient, filter, paginatedKey)).toBe(true);
+    expect(invalidateSpy).toHaveBeenCalledTimes(2);
+    const invalidatedFor = (path: string) =>
+      invalidateSpy.mock.calls
+        .map(([filter]) => (filter ?? {}) as InvalidatedFilter)
+        .find(filter => {
+          const first = filter.queryKey?.[0];
+          return Array.isArray(first) && first[1] === path;
+        });
+    const listFilter = invalidatedFor('listWorkspaces');
+    expect(listFilter?.queryKey).toEqual([['cliSessionsV2', 'listWorkspaces']]);
+    expect(matchesFilter(queryClient, listFilter ?? {}, completeKey)).toBe(false);
+    expect(matchesFilter(queryClient, listFilter ?? {}, orgCompleteKey)).toBe(false);
+    expect(matchesFilter(queryClient, listFilter ?? {}, otherUserKey)).toBe(false);
+    expect(matchesFilter(queryClient, listFilter ?? {}, paginatedKey)).toBe(true);
+    const summaryFilter = invalidatedFor('workspaceSummaries');
+    expect(summaryFilter?.queryKey).toEqual([['cliSessionsV2', 'workspaceSummaries']]);
+    expect(matchesFilter(queryClient, summaryFilter ?? {}, matchingSummaryKey)).toBe(true);
+    expect(matchesFilter(queryClient, summaryFilter ?? {}, otherOrgSummaryKey)).toBe(true);
+    expect(matchesFilter(queryClient, summaryFilter ?? {}, otherUserSummaryKey)).toBe(false);
   });
 });

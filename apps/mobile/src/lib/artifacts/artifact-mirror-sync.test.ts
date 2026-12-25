@@ -247,7 +247,6 @@ function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
     notify,
     now: () => now,
     presignAttachmentDownload: vi.fn(async () => ({ signedUrl: `${STORAGE_ORIGIN}/signed` })),
-    probeContentLength: vi.fn(async () => null),
     readState: async (scope, key) => store.get(`${scope}/${key}`) ?? null,
     // The index on disk is whatever the last applied snapshot set it to: the
     // mirror writes exactly the bytes it was handed, so a second run sees the
@@ -977,31 +976,28 @@ describe('syncArtifactMirror terminal outcomes', () => {
     expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f2']);
   });
 
-  it('probes an over-cap artifact once and never again, even after the session restarts', async () => {
-    const probeContentLength = vi.fn(async () => MAX_ARTIFACT_BYTES + 1);
-    const h = harness({ probeContentLength });
+  it('records an over-cap artifact once and never retries it, even after the session restarts', async () => {
+    const h = harness();
     h.sessions.push({ id: 's1', updatedAt: T1 });
-    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+    setFiles(h, 's1', [{ id: 'f1', size: MAX_ARTIFACT_BYTES + 1, url: `${STORAGE_ORIGIN}/f1` }]);
 
     expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
       status: 'synced',
       failed: 1,
       files: 0,
     });
-    expect(probeContentLength).toHaveBeenCalledTimes(1);
-    expect(h.downloadFile).not.toHaveBeenCalled();
+    expect(h.downloadFile).toHaveBeenCalledTimes(1);
     expect(storedSession(h.store, 's1').terminal).toEqual({ f1: 'too-large' });
 
     // The session changes: the crawl restarts from page one. The size is a fact
-    // about the artifact, not about the revision, so it is not re-probed.
+    // about the artifact, not about the revision, so it is not re-downloaded.
     h.sessions[0] = { id: 's1', updatedAt: T2 };
     expect(await syncArtifactMirror({ force: true, deps: h.deps })).toMatchObject({
       status: 'synced',
       files: 0,
     });
     expect(h.getSessionMessagesPage).toHaveBeenCalledTimes(2);
-    expect(probeContentLength).toHaveBeenCalledTimes(1);
-    expect(h.downloadFile).not.toHaveBeenCalled();
+    expect(h.downloadFile).toHaveBeenCalledTimes(1);
     expect(sessionFiles(h.lastManifest(), 's1')).toEqual([]);
     expect(storedSession(h.store, 's1').terminal).toEqual({ f1: 'too-large' });
   });

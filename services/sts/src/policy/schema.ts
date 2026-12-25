@@ -585,7 +585,8 @@ export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
  * The two pinned OpenTofu infra plan policies. Their OIDC identity is the same
  * `infra-apply.yml` workflow in the protected `production` environment on main, accepting only
  * each policy's pinned events and running directly; a branch, pull request, another workflow
- * file, another environment, an unlisted event, or extra secrets/scopes/grant entries is refused.
+ * file, another environment, an unlisted event, an unlisted secret, or extra scopes/grant entries
+ * is refused.
  */
 export const INFRA_PLAN_POLICIES = [
   {
@@ -595,6 +596,7 @@ export const INFRA_PLAN_POLICIES = [
     repositoryOwnerId: '201822503',
     workflowRef: 'Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main',
     events: ['workflow_dispatch'],
+    secrets: [],
     ttlSeconds: 900,
     maxActive: 1,
     maxPerHour: 6,
@@ -606,6 +608,7 @@ export const INFRA_PLAN_POLICIES = [
     repositoryOwnerId: '201822503',
     workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main',
     events: ['workflow_dispatch'],
+    secrets: ['BOUNCER_INFRA_AXIOM_TOKEN'],
     ttlSeconds: 900,
     maxActive: 1,
     maxPerHour: 6,
@@ -655,7 +658,7 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
     grant.ttlSeconds === pin.ttlSeconds &&
     grant.maxActive === pin.maxActive &&
     grant.maxPerHour === pin.maxPerHour &&
-    policy.secrets.length === 0 &&
+    sameList(policy.secrets, pin.secrets) &&
     policy.audiences.length === 0 &&
     policy.scopes.length === 0 &&
     Object.keys(policy.environmentGrants).length === 0
@@ -2576,7 +2579,7 @@ function appliedPolicyProblems(
     !(policy.identity.kind === 'github-oidc' && isPinnedInfraPlanPolicy(policy, policy.identity))
   ) {
     problems.push(
-      `workload ${policy.workload}: an infra plan policy must match its pinned repository, production environment, main-only refs, direct protected infra-apply.yml workflow, pinned events, read-only permission groups, and no extra grants`
+      `workload ${policy.workload}: an infra plan policy must match its pinned repository, production environment, main-only refs, direct protected infra-apply.yml workflow, pinned events and secrets, read-only permission groups, and no extra grants`
     );
   }
   if (policy.identity.kind === 'github-oidc') {

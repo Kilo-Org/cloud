@@ -93,9 +93,21 @@ describe('shipped infra plan policies', () => {
         directWorkflow: true,
         requireRefProtected: true,
       });
+      expect(policy.secrets).toEqual(workload.secrets);
       expect(policyIndex.get('development', workload.workload)).toBeNull();
     }
   );
+
+  it.each(INFRA_PLAN_POLICIES)('$workload loader refuses an unlisted secret', workload => {
+    const source = SOURCES[workload.workload];
+    if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
+    const names = [...workload.secrets, 'EXTRA_SECRET'].join(', ');
+    const extra = source.replace(/^secrets: \[.*\]$/m, `secrets: [${names}]`);
+    expect(extra).not.toBe(source);
+    expect(() => loadPolicies({ [`${workload.workload}.yaml`]: extra })).toThrow(
+      /infra plan policy must match/
+    );
+  });
 
   it('declares the expanded bouncer cloudflare-private read grant', () => {
     const policy = policyIndex.get(PRODUCTION, 'ci-infra-bouncer-apply');

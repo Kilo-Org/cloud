@@ -1,4 +1,5 @@
 # Kilo-Org/bouncer OpenTofu read-only plan & state-import token (infra-apply.yml on main).
+# BOUNCER_INFRA_AXIOM_TOKEN is the read-only Axiom token of the infra/axiom root.
 workload: ci-infra-bouncer-apply
 environments: [production]
 identity:
@@ -12,7 +13,7 @@ identity:
   requireRefProtected: true
   directWorkflow: true
   events: [workflow_dispatch]
-secrets: []
+secrets: [BOUNCER_INFRA_AXIOM_TOKEN]
 dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-infra-read

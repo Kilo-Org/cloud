@@ -57,7 +57,11 @@ import {
   useAddReactionMutation,
   useRemoveReactionMutation,
 } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
-import { providerPrCapabilities, useProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
+import {
+  providerPrCapabilities,
+  type ProviderPrRef,
+  useProviderPrScope,
+} from '@/lib/pr-review/provider-pr-ref';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn, parseTimestamp, timeAgo } from '@/lib/utils';
@@ -173,6 +177,7 @@ export function DiscussionThread({
         {isGithub && capabilities.reactions.supported ? (
           <ReactionThreadComments
             threadId={thread.threadId}
+            prRef={scope.ref}
             comments={thread.comments}
             owner={owner}
             repo={repo}
@@ -274,14 +279,16 @@ type ReactionThreadCommentsProps = Omit<
   'pendingReactionCommentNodeId' | 'onToggleReaction'
 > & {
   readonly threadId: string;
+  readonly prRef: ProviderPrRef;
 };
 
 function ReactionThreadComments({
   threadId,
+  prRef,
   ...commentProps
 }: Readonly<ReactionThreadCommentsProps>) {
-  const addReaction = useAddReactionMutation(threadId);
-  const removeReaction = useRemoveReactionMutation(threadId);
+  const addReaction = useAddReactionMutation(threadId, prRef);
+  const removeReaction = useRemoveReactionMutation(threadId, prRef);
   const addMutate = addReaction.mutate;
   const removeMutate = removeReaction.mutate;
   let pendingReactionCommentNodeId: string | null = null;

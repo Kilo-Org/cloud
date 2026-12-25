@@ -74,6 +74,7 @@ import {
 } from '@/lib/hooks/mutation-generations';
 import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
 import {
+  providerPrRefKey,
   type ProviderPrScope,
   providerPrTriple,
   useProviderPrScope,
@@ -145,29 +146,75 @@ function useDiscussionScope(ref?: ProviderPrRef): ProviderPrScope {
   return ref ? { ref, organizationId: scope.organizationId } : scope;
 }
 
-// Every discussion mutation snapshots the same procedure-wide
-// `listReviewThreads` cache through its path filter, so one shared generation
-// key guards all rollbacks across resolve/unresolve/reaction writes.
-function useGithubDiscussionKeys() {
-  const trpc = useTRPC();
+/**
+ * Whether a ref identifies a real PR/MR rather than the GitHub-shaped fallback
+ * a caller without an explicit ref gets when no provider scope is mounted.
+ */
+function isConcretePrRef(ref: ProviderPrRef): boolean {
+  if (ref.platform === 'github') {
+    return ref.owner.length > 0 && ref.repo.length > 0 && ref.number > 0;
+  }
+  if (ref.platform === 'gitlab') {
+    return ref.projectPath.length > 0 && ref.mrIid > 0;
+  }
+  return ref.workspace.length > 0 && ref.repoSlug.length > 0 && ref.prId > 0;
+}
+
+function githubDiscussionKeys(trpc: ReturnType<typeof useTRPC>, ref?: ProviderPrRef) {
+  if (ref?.platform === 'github' && isConcretePrRef(ref)) {
+    return {
+      threadsPath: {
+        queryKey: trpc.githubPrReview.listReviewThreads.infiniteQueryKey(providerPrTriple(ref)),
+      },
+      generationKey: `githubPrReview.listReviewThreads:${providerPrRefKey(ref)}`,
+    };
+  }
   return {
     threadsPath: trpc.githubPrReview.listReviewThreads.pathFilter(),
     generationKey: 'githubPrReview.listReviewThreads',
   };
 }
 
+function useGithubDiscussionKeys(ref?: ProviderPrRef) {
+  const trpc = useTRPC();
+  return githubDiscussionKeys(trpc, ref);
+}
+
+// With a concrete PR ref the mutation targets only that PR's cached infinite
+// query and keeps its own rollback generation; callers without one keep the
+// procedure-wide fallback.
 function useDiscussionKeys(scope: ProviderPrScope) {
   const trpc = useTRPC();
   if (scope.ref.platform === 'github') {
-    return {
-      threadsPath: trpc.githubPrReview.listReviewThreads.pathFilter(),
-      generationKey: 'githubPrReview.listReviewThreads',
-    };
+    return githubDiscussionKeys(trpc, scope.ref);
   }
+  const concrete = isConcretePrRef(scope.ref);
   return {
-    threadsPath: trpc.providerReview.listDiscussions.pathFilter(),
-    generationKey: 'providerReview.listDiscussions',
+    threadsPath: concrete
+      ? {
+          queryKey: trpc.providerReview.listDiscussions.infiniteQueryKey(
+            providerWriteIdentity(scope)
+          ),
+        }
+      : trpc.providerReview.listDiscussions.pathFilter(),
+    generationKey: concrete
+      ? `providerReview.listDiscussions:${providerPrRefKey(scope.ref)}`
+      : 'providerReview.listDiscussions',
   };
+}
+
+/** Derive a GitHub PR ref from mutation variables when the hook has none. */
+function githubRefFromVars(vars: ReplyVars | AddPrCommentInput | undefined): ProviderPrRef | null {
+  if (!vars || !('owner' in vars)) {
+    return null;
+  }
+  const ref: ProviderPrRef = {
+    platform: 'github',
+    owner: vars.owner,
+    repo: vars.repo,
+    number: vars.number,
+  };
+  return isConcretePrRef(ref) ? ref : null;
 }
 
 // Fire-and-forget ON PURPOSE: v5 dispatches a mutation's terminal state only
@@ -179,9 +226,9 @@ function useDiscussionKeys(scope: ProviderPrScope) {
 // once the network returns; the posted comment renders on that next fetch.
 function invalidateDiscussionCaches(
   queryClient: ReturnType<typeof useQueryClient>,
-  keys: ReturnType<typeof useDiscussionKeys>
+  filter: ReturnType<typeof useDiscussionKeys>['threadsPath']
 ): void {
-  void queryClient.invalidateQueries(keys.threadsPath);
+  void queryClient.invalidateQueries(filter);
 }
 
 // The surfaces that own a discussion composer/reply input.
@@ -237,6 +284,7 @@ export type ReplyVars = ReplyToCommentInput | ProviderReplyVars;
 
 export function useReplyToCommentMutation(ref?: ProviderPrRef) {
   const queryClient = useQueryClient();
+  const trpc = useTRPC();
   const scope = useDiscussionScope(ref);
   const keys = useDiscussionKeys(scope);
   const { getKey, rotateKey } = useHoistedOperationKey();
@@ -291,8 +339,23 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
     onError: (error: { message: string }) => {
       toast.error(discussionErrorToastMessage(error, 'reply'));
     },
-    onSettled: () => {
-      invalidateDiscussionCaches(queryClient, keys);
+    onSettled: (_data, _error, vars) => {
+      // A GitHub caller without an explicit ref still carries the PR triple in
+      // the mutation variables; scope the settle invalidation to that PR.
+      const derivedRef =
+        scope.ref.platform === 'github' && !isConcretePrRef(scope.ref)
+          ? githubRefFromVars(vars)
+          : null;
+      invalidateDiscussionCaches(
+        queryClient,
+        derivedRef
+          ? {
+              queryKey: trpc.githubPrReview.listReviewThreads.infiniteQueryKey(
+                providerPrTriple(derivedRef)
+              ),
+            }
+          : keys.threadsPath
+      );
     },
   });
 }
@@ -319,6 +382,7 @@ const PR_COMMENT_UI_DEADLINE_MS = 15_000;
 
 export function useAddPrCommentMutation(ref?: ProviderPrRef) {
   const queryClient = useQueryClient();
+  const trpc = useTRPC();
   const scope = useDiscussionScope(ref);
   const keys = useDiscussionKeys(scope);
   const { getKey, rotateKey } = useHoistedOperationKey();
@@ -370,8 +434,21 @@ export function useAddPrCommentMutation(ref?: ProviderPrRef) {
     onError: (error: { message: string }) => {
       toast.error(discussionErrorToastMessage(error, 'pr-comment'));
     },
-    onSettled: () => {
-      invalidateDiscussionCaches(queryClient, keys);
+    onSettled: (_data, _error, vars) => {
+      const derivedRef =
+        scope.ref.platform === 'github' && !isConcretePrRef(scope.ref)
+          ? githubRefFromVars(vars)
+          : null;
+      invalidateDiscussionCaches(
+        queryClient,
+        derivedRef
+          ? {
+              queryKey: trpc.githubPrReview.listReviewThreads.infiniteQueryKey(
+                providerPrTriple(derivedRef)
+              ),
+            }
+          : keys.threadsPath
+      );
     },
   });
 }
@@ -458,7 +535,7 @@ function useResolveToggleMutation(
       }
     },
     onSettled: () => {
-      invalidateDiscussionCaches(queryClient, keys);
+      invalidateDiscussionCaches(queryClient, keys.threadsPath);
     },
   });
 }
@@ -510,10 +587,10 @@ export function useUnresolveThreadMutation(ref?: ProviderPrRef) {
 // optimistic cache walk also needs the owning `threadId`, which is NOT a DTO
 // field — so the hook is constructed PER THREAD and closes over `threadId`
 // (the caller passes only the DTO fields to `.mutate`).
-export function useAddReactionMutation(threadId: string) {
+export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const keys = useGithubDiscussionKeys();
+  const keys = useGithubDiscussionKeys(ref);
 
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
@@ -546,7 +623,7 @@ export function useAddReactionMutation(threadId: string) {
         toast.error(error.message);
       },
       onSettled: () => {
-        invalidateDiscussionCaches(queryClient, keys);
+        invalidateDiscussionCaches(queryClient, keys.threadsPath);
       },
       // The reaction DTO carries only {commentNodeId, content}; the owning
       // threadId comes from the hook closure, so scope.id serializes network
@@ -556,10 +633,10 @@ export function useAddReactionMutation(threadId: string) {
   );
 }
 
-export function useRemoveReactionMutation(threadId: string) {
+export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const keys = useGithubDiscussionKeys();
+  const keys = useGithubDiscussionKeys(ref);
 
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
@@ -592,7 +669,7 @@ export function useRemoveReactionMutation(threadId: string) {
         toast.error(error.message);
       },
       onSettled: () => {
-        invalidateDiscussionCaches(queryClient, keys);
+        invalidateDiscussionCaches(queryClient, keys.threadsPath);
       },
       // The reaction DTO carries only {commentNodeId, content}; the owning
       // threadId comes from the hook closure, so scope.id serializes network

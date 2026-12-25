@@ -612,7 +612,7 @@ export function PrReviewDiscussionTab({
   // ── Happy / paginated list ─────────────────────────────────────────
   return withCommentCta(
     <CommentModerationProvider>
-      <DiscussionMutationsProvider>
+      <DiscussionMutationsProvider prRef={ref}>
         <PrReviewDiscussionList
           owner={owner}
           repo={repo}

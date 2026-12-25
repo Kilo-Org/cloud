@@ -1,9 +1,16 @@
 import { z } from 'zod';
 
+import { INFERENCE_PROVIDER_NAMES } from '../inference-provider-names';
+
 export const API_METRICS_INGEST_PATH = '/ingest/api-metrics';
 
 const PROVIDER_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 const PROVIDER_NAME_MAX_LENGTH = 64;
+
+/** Maps lowercase provider display names (e.g. `amazon bedrock`) to canonical keys. */
+const PROVIDER_KEY_BY_DISPLAY_NAME = new Map(
+  Object.entries(INFERENCE_PROVIDER_NAMES).map(([key, name]) => [name.toLowerCase(), key])
+);
 
 /**
  * A provider id in the canonical form the gateway uses: lowercase alphanumerics
@@ -15,6 +22,28 @@ export const ProviderNameSchema = z
   .min(1)
   .max(PROVIDER_NAME_MAX_LENGTH)
   .regex(PROVIDER_NAME_PATTERN, 'contains characters that are not allowed in a provider name');
+
+/**
+ * Best-effort upstream inference provider label. Missing values default to an
+ * empty string, known display names (e.g. `Amazon Bedrock`) map to their
+ * canonical provider key, other values have whitespace collapsed into the
+ * canonical provider form, and malformed or oversized values collapse to an
+ * empty string instead of dropping the whole metric or emitting an unbounded
+ * telemetry dimension.
+ */
+export const InferenceProviderSchema = z
+  .string()
+  .optional()
+  .default('')
+  .transform(value => {
+    const normalized = value.trim().toLowerCase().replace(/\s+/g, ' ');
+    const canonical = PROVIDER_KEY_BY_DISPLAY_NAME.get(normalized) ?? normalized.replace(/ /g, '-');
+    return canonical.length > 0 &&
+      canonical.length <= PROVIDER_NAME_MAX_LENGTH &&
+      PROVIDER_NAME_PATTERN.test(canonical)
+      ? canonical
+      : '';
+  });
 
 export const STREAM_OUTCOMES = [
   'completed',
@@ -45,7 +74,7 @@ export const ApiMetricsParamsSchema = z.object({
   userByok: z.boolean(),
   mode: z.string().min(1).optional(),
   provider: ProviderNameSchema,
-  inferenceProvider: z.string().optional().default(''),
+  inferenceProvider: InferenceProviderSchema,
   requestedModel: z.string().min(1),
   resolvedModel: z.string().min(1),
   toolsAvailable: z.array(z.string().min(1)),

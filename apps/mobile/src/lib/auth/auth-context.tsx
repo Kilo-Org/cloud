@@ -77,6 +77,7 @@ import {
 } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 import { clearToolSummaryTranslationPreference } from '@/lib/tool-summary-translation/tool-summary-translation-preference';
 import { clearGatewayTranscriptionPreference } from '@/lib/voice-input/gateway/gateway-transcription-preference';
+import { clearVoiceNetworkConsentCache } from '@/lib/voice-input/voice-network-consent';
 import { clearSessionAttentionForSignOut } from '@/lib/session-attention';
 import { getActiveSshAccountUserId, setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
 import {
@@ -140,6 +141,7 @@ function clearAccountPreferences(): void {
   clearCollapsedConnectCtasPreference();
   clearToolSummaryTranslationPreference();
   clearGatewayTranscriptionPreference();
+  clearVoiceNetworkConsentCache();
 }
 
 /**

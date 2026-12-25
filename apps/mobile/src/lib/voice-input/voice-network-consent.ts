@@ -1,4 +1,4 @@
-import { readStoredValueSafe, writeStoredValueSafe } from '@/lib/auth/secure-store-value';
+import { readStoredValueForUpdate, writeStoredValueSafe } from '@/lib/auth/secure-store-value';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { encodeStorageKey, VOICE_NETWORK_CONSENT_KEY_PREFIX } from '@/lib/storage-keys';
 
@@ -12,6 +12,60 @@ export type VoiceNetworkConsent = 'granted' | 'declined' | 'unset';
 type VoiceNetworkConsentListener = (userId: string, value: VoiceNetworkConsent) => void;
 
 const listeners = new Set<VoiceNetworkConsentListener>();
+
+/** How long a cached decision is reused before asking SecureStore again. */
+const CACHE_TTL_MS = 30_000;
+
+/** Upper bound on retained per-user entries so the cache cannot grow without limit. */
+const CACHE_MAX_ENTRIES = 64;
+
+type CacheEntry = {
+  readonly value: VoiceNetworkConsent;
+  readonly expiresAt: number;
+};
+
+const cache = new Map<string, CacheEntry>();
+
+/**
+ * Bumped whenever a write or explicit invalidation changes what the cache
+ * should hold, so a read that started earlier cannot overwrite newer state.
+ */
+let cacheGeneration = 0;
+
+function cacheEntryFor(userId: string): VoiceNetworkConsent | undefined {
+  const entry = cache.get(userId);
+  if (entry === undefined) {
+    return undefined;
+  }
+  if (entry.expiresAt <= Date.now()) {
+    cache.delete(userId);
+    return undefined;
+  }
+  return entry.value;
+}
+
+function storeCacheEntry(userId: string, value: VoiceNetworkConsent): void {
+  if (!cache.has(userId) && cache.size >= CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) {
+      cache.delete(oldest);
+    }
+  }
+  cache.set(userId, { value, expiresAt: Date.now() + CACHE_TTL_MS });
+}
+
+/**
+ * Drops a user's cached decision, or the whole cache when no user is given.
+ * Persisted SecureStore records are untouched; used at account boundaries.
+ */
+export function clearVoiceNetworkConsentCache(userId?: string): void {
+  cacheGeneration += 1;
+  if (userId === undefined) {
+    cache.clear();
+  } else {
+    cache.delete(userId);
+  }
+}
 
 function keyFor(userId: string): string {
   return encodeStorageKey(VOICE_NETWORK_CONSENT_KEY_PREFIX, userId);
@@ -32,14 +86,29 @@ export function subscribeToVoiceNetworkConsent(listener: VoiceNetworkConsentList
 }
 
 export async function readVoiceNetworkConsent(userId: string): Promise<VoiceNetworkConsent> {
-  // A failed read is reported and treated as unset, so the consent gate asks
-  // again instead of the read rejecting into the voice flow.
-  const raw = await readStoredValueSafe(keyFor(userId));
-  if (raw === 'granted' || raw === 'declined') {
-    return raw;
+  const cached = cacheEntryFor(userId);
+  if (cached !== undefined) {
+    return cached;
   }
-  // Absent or corrupt — treat as unset.
-  return 'unset';
+
+  const generationAtStart = cacheGeneration;
+  // A failed or locked-device read is reported and treated as unset without
+  // caching it, so a transient keychain failure cannot poison later reads.
+  const read = await readStoredValueForUpdate(keyFor(userId));
+  if (read.status === 'unreadable') {
+    return 'unset';
+  }
+  const raw = read.value;
+  const value: VoiceNetworkConsent = raw === 'granted' || raw === 'declined' ? raw : 'unset';
+
+  if (cacheGeneration !== generationAtStart) {
+    // A write or clear landed while this read was in flight; never let the
+    // older read overwrite newer state.
+    return cacheEntryFor(userId) ?? value;
+  }
+
+  storeCacheEntry(userId, value);
+  return value;
 }
 
 /**
@@ -58,8 +127,12 @@ export async function writeVoiceNetworkConsent(
     const result = await writeStoredValueSafe(keyFor(userId), value);
     return result;
   });
+  cacheGeneration += 1;
   if (stored) {
+    storeCacheEntry(userId, value);
     notifyVoiceNetworkConsent(userId, value);
+  } else {
+    cache.delete(userId);
   }
   return stored;
 }

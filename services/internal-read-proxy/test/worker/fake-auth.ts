@@ -67,7 +67,7 @@ export function fakeAuthDeps(overrides: Partial<AuthDeps> = {}, subject = 'admin
       checkBrowserSession: vi.fn(async () => ({ ok: true as const })),
       checkUtsTokenRecord: vi.fn(async () => ({ ok: true as const })),
       checkUtsPatRecord: vi.fn(async () => ({ ok: true as const })),
-    } as unknown as AuthDeps['verifier'],
+    },
     checkWebEligibility: vi.fn(async () => ({
       ok: true as const,
       response: { status: 'eligible' as const, permissionGeneration: 1 },

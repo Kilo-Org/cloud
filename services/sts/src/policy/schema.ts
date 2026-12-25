@@ -551,6 +551,9 @@ export const INFRA_PLAN_POLICIES = [
     repositoryOwnerId: '201822503',
     workflowRef: 'Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main',
     events: ['workflow_dispatch'],
+    ttlSeconds: 900,
+    maxActive: 1,
+    maxPerHour: 6,
   },
   {
     workload: 'ci-infra-bouncer-apply',
@@ -559,6 +562,9 @@ export const INFRA_PLAN_POLICIES = [
     repositoryOwnerId: '201822503',
     workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-apply.yml@refs/heads/main',
     events: ['workflow_dispatch'],
+    ttlSeconds: 900,
+    maxActive: 1,
+    maxPerHour: 6,
   },
 ] as const;
 
@@ -585,6 +591,9 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
     policy.dynamic.length === 1 &&
     grant !== undefined &&
     grant.permissionGroups.every(group => group.name.endsWith(' Read')) &&
+    grant.ttlSeconds === pin.ttlSeconds &&
+    grant.maxActive === pin.maxActive &&
+    grant.maxPerHour === pin.maxPerHour &&
     policy.secrets.length === 0 &&
     policy.audiences.length === 0 &&
     policy.scopes.length === 0 &&

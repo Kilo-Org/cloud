@@ -137,6 +137,16 @@ describe('shipped infra plan policies', () => {
     );
   });
 
+  it.each(INFRA_PLAN_POLICIES)('$workload loader refuses raised grant limits', workload => {
+    const source = SOURCES[workload.workload];
+    if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
+    const raised = source.replace(/ {4}maxPerHour: \d+/, '    maxPerHour: 7');
+    expect(raised).not.toBe(source);
+    expect(() => loadPolicies({ [`${workload.workload}.yaml`]: raised })).toThrow(
+      /infra plan policy must match/
+    );
+  });
+
   it('grants no infra plan policy a Write or Edit permission group', () => {
     // No Write or Edit group is granted.
     for (const { workload } of INFRA_PLAN_POLICIES) {

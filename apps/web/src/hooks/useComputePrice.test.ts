@@ -1,7 +1,11 @@
 import { useComputePrice } from './useComputePrice';
 
 let mockStatus:
-  | { policy: 'charged' | 'shadow' | 'exempt'; admitted?: boolean; billingMode?: 'paid' | 'shadow' }
+  | {
+      policy?: 'charged' | 'shadow' | 'exempt';
+      admitted?: boolean;
+      billingMode?: 'paid' | 'shadow';
+    }
   | undefined;
 jest.mock('./useComputePolicy', () => ({
   useComputePolicy: () => mockStatus,
@@ -40,9 +44,20 @@ describe('useComputePrice', () => {
     expect(useComputePrice()(destination)).toBe('~$0.18/hr');
   });
 
-  it('labels shadow-mode rates as an upcoming price', () => {
-    mockStatus = { policy: 'charged', admitted: true, billingMode: 'shadow' };
+  it('labels omitted-policy shadow-mode rates as an upcoming price', () => {
+    mockStatus = { billingMode: 'shadow' };
     expect(useComputePrice()(destination)).toBe('Upcoming compute price: ~$0.18/hr');
+  });
+
+  it('labels a shadow rollout policy without a rate charge', () => {
+    mockStatus = { policy: 'shadow', admitted: true, billingMode: 'shadow' };
+    expect(useComputePrice()(destination)).toBe('No charge (rollout)');
+  });
+
+  it('keeps policy labels while rates are loading', () => {
+    mockStatus = { policy: 'exempt', admitted: true, billingMode: 'paid' };
+    mockRates = undefined;
+    expect(useComputePrice()(destination)).toBe('Included');
   });
 
   it('keeps policy labels ahead of rate pricing', () => {

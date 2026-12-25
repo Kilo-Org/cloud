@@ -3,9 +3,11 @@ import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allo
 import {
   computePolicyLabel,
   computePriceNote,
+  formatBuildComputePrice,
   formatComputeRatePresentation,
   kiloContainersInstance,
   resolveComputeRatePresentation,
+  type ComputeRatePresentation,
 } from './compute-price';
 
 describe('kiloContainersInstance', () => {
@@ -71,8 +73,8 @@ describe('resolveComputeRatePresentation', () => {
     ).toEqual({ kind: 'policy', label: 'Unavailable' });
   });
 
-  it('labels shadow pricing as upcoming and paid pricing as a current price', () => {
-    const shadow = resolveComputeRatePresentation({ ...charged, billingMode: 'shadow' }, rate);
+  it('labels an omitted-policy shadow mode as upcoming and paid pricing as a current price', () => {
+    const shadow = resolveComputeRatePresentation({ billingMode: 'shadow' }, rate);
     const paid = resolveComputeRatePresentation(charged, rate);
     expect(shadow).toEqual({
       kind: 'price',
@@ -110,6 +112,44 @@ describe('resolveComputeRatePresentation', () => {
     });
     expect(formatComputeRatePresentation(resolveComputeRatePresentation(undefined, rate))).toBe(
       undefined
+    );
+  });
+});
+
+describe('formatBuildComputePrice', () => {
+  const price = (billingMode: 'paid' | 'shadow', hourly: string): ComputeRatePresentation => ({
+    kind: 'price',
+    billingMode,
+    label: billingMode === 'shadow' ? 'Upcoming compute price' : 'Compute price',
+    price: hourly,
+  });
+  const policy = (label: string): ComputeRatePresentation => ({ kind: 'policy', label });
+
+  it('names an upcoming price once ahead of both build rates', () => {
+    expect(
+      formatBuildComputePrice(price('shadow', '~$0.18/hr'), price('shadow', '~$0.36/hr'))
+    ).toBe(
+      'Upcoming compute price: ~$0.18/hr without setup commands, ~$0.36/hr with setup commands'
+    );
+    expect(
+      formatBuildComputePrice(price('shadow', '~$0.18/hr'), price('shadow', '~$0.18/hr'))
+    ).toBe('Upcoming compute price: ~$0.18/hr');
+  });
+
+  it('keeps paid rates and shared policy labels unlabelled', () => {
+    expect(formatBuildComputePrice(price('paid', '~$0.18/hr'), price('paid', '~$0.36/hr'))).toBe(
+      '~$0.18/hr without setup commands, ~$0.36/hr with setup commands'
+    );
+    expect(formatBuildComputePrice(policy('Included'), policy('Included'))).toBe('Included');
+    expect(formatBuildComputePrice(policy('Included'), undefined)).toBeUndefined();
+  });
+
+  it('keeps the upcoming label when only one build rate has a price', () => {
+    expect(formatBuildComputePrice(price('shadow', '~$0.18/hr'), { kind: 'unavailable' })).toBe(
+      'Upcoming compute price: ~$0.18/hr without setup commands, Price unavailable with setup commands'
+    );
+    expect(formatBuildComputePrice({ kind: 'unavailable' }, price('shadow', '~$0.36/hr'))).toBe(
+      'Price unavailable without setup commands, Upcoming compute price: ~$0.36/hr with setup commands'
     );
   });
 });

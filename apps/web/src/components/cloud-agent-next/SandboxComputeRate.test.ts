@@ -7,7 +7,11 @@ import type { SandboxComputeRate as SandboxComputeRateComponent } from './Sandbo
 Object.assign(globalThis, { React });
 
 let mockStatus:
-  | { policy: 'charged' | 'shadow' | 'exempt'; admitted?: boolean; billingMode?: 'paid' | 'shadow' }
+  | {
+      policy?: 'charged' | 'shadow' | 'exempt';
+      admitted?: boolean;
+      billingMode?: 'paid' | 'shadow';
+    }
   | undefined;
 let mockRates: { instance: string; hourlyUsd: number | null; available: boolean }[] | undefined;
 
@@ -56,9 +60,17 @@ describe('SandboxComputeRate', () => {
     expect(html).not.toContain('Upcoming compute price');
   });
 
-  it('labels a shadow-mode rate as an upcoming price', () => {
-    mockStatus = { policy: 'charged', admitted: true, billingMode: 'shadow' };
+  it('labels an omitted-policy shadow-mode rate as an upcoming price', () => {
+    mockStatus = { billingMode: 'shadow' };
     expect(render()).toContain('Upcoming compute price: ~$0.18/hr');
+  });
+
+  it('shows policy labels while rates are loading or failed', () => {
+    mockStatus = { policy: 'shadow', admitted: true, billingMode: 'shadow' };
+    mockRates = undefined;
+    const html = render();
+    expect(html).toContain('No charge (rollout)');
+    expect(html).not.toContain('>—<');
   });
 
   it('does not render an available=false rate as a numeric charge', () => {

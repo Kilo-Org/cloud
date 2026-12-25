@@ -3,6 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
+  computePolicyLabel,
   formatComputeRatePresentation,
   resolveComputeRatePresentation,
 } from '@/lib/cloud-agent/compute-price';
@@ -25,10 +26,10 @@ export function SandboxComputeRate({
   const status = useComputePolicy(instance, organizationId);
   if (instance === null) return null;
   const presentation =
-    status && rates.data
+    status && (rates.data !== undefined || computePolicyLabel(status))
       ? resolveComputeRatePresentation(
           status,
-          rates.data.find(rate => rate.instance === instance)
+          rates.data?.find(rate => rate.instance === instance)
         )
       : undefined;
   return (

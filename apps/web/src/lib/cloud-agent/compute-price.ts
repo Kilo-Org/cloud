@@ -88,16 +88,53 @@ export function resolveComputeRatePresentation(
   };
 }
 
-/** Inline rate text; shadow-mode prices are explicitly labeled as upcoming. */
-export function formatComputeRatePresentation(
+/** Rate text without the shadow-mode label, for sentences that state the label once. */
+export function formatComputeRateValue(
   presentation: ComputeRatePresentation | undefined
 ): string | undefined {
   if (!presentation || presentation.kind === 'pending') return undefined;
   if (presentation.kind === 'policy') return presentation.label;
   if (presentation.kind === 'unavailable') return 'Price unavailable';
-  return presentation.billingMode === 'shadow'
-    ? `${presentation.label}: ${presentation.price}`
-    : presentation.price;
+  return presentation.price;
+}
+
+/** Inline rate text; shadow-mode prices are explicitly labeled as upcoming. */
+export function formatComputeRatePresentation(
+  presentation: ComputeRatePresentation | undefined
+): string | undefined {
+  const value = formatComputeRateValue(presentation);
+  if (!value) return undefined;
+  return presentation?.kind === 'price' && presentation.billingMode === 'shadow'
+    ? `${presentation.label}: ${value}`
+    : value;
+}
+
+function isShadowPrice(
+  presentation: ComputeRatePresentation | undefined
+): presentation is Extract<ComputeRatePresentation, { kind: 'price' }> & { billingMode: 'shadow' } {
+  return presentation?.kind === 'price' && presentation.billingMode === 'shadow';
+}
+
+/** Build notice rate text; setup and non-setup rates share one leading billing label. */
+export function formatBuildComputePrice(
+  standard: ComputeRatePresentation | undefined,
+  setup: ComputeRatePresentation | undefined
+): string | undefined {
+  const standardValue = formatComputeRateValue(standard);
+  const setupValue = formatComputeRateValue(setup);
+  if (!standardValue || !setupValue) return undefined;
+  if (isShadowPrice(standard) && isShadowPrice(setup)) {
+    return standardValue === setupValue
+      ? `${standard.label}: ${standardValue}`
+      : `${standard.label}: ${standardValue} without setup commands, ${setupValue} with setup commands`;
+  }
+  const labeled = (presentation: ComputeRatePresentation | undefined, value: string) =>
+    isShadowPrice(presentation) ? `${presentation.label}: ${value}` : value;
+  const standardText = labeled(standard, standardValue);
+  const setupText = labeled(setup, setupValue);
+  return standardText === setupText
+    ? standardText
+    : `${standardText} without setup commands, ${setupText} with setup commands`;
 }
 
 /** The price to show before a session starts, or null when the billing mode or price is unknown. */
@@ -106,7 +143,7 @@ export function computePriceNote(
   rate: ComputeRate | undefined
 ): { label: string; price: string } | null {
   if (!billingMode) return null;
-  const presentation = resolveComputeRatePresentation({ policy: 'charged', billingMode }, rate);
+  const presentation = resolveComputeRatePresentation({ billingMode }, rate);
   return presentation.kind === 'price'
     ? { label: presentation.label, price: presentation.price }
     : null;

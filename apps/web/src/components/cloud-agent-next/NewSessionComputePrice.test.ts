@@ -7,7 +7,11 @@ import type { NewSessionComputePrice as NewSessionComputePriceComponent } from '
 Object.assign(globalThis, { React });
 
 let mockStatus:
-  | { policy: 'charged' | 'shadow' | 'exempt'; admitted?: boolean; billingMode?: 'paid' | 'shadow' }
+  | {
+      policy?: 'charged' | 'shadow' | 'exempt';
+      admitted?: boolean;
+      billingMode?: 'paid' | 'shadow';
+    }
   | undefined;
 let mockRates: { instance: string; hourlyUsd: number | null; available: boolean }[] | undefined;
 const mockSelection = {
@@ -71,9 +75,15 @@ describe('NewSessionComputePrice', () => {
     expect(render()).toContain('Compute price: ~$0.18/hr');
   });
 
-  it('shows an upcoming compute price in shadow mode', () => {
-    mockStatus = { policy: 'charged', admitted: true, billingMode: 'shadow' };
+  it('shows an upcoming compute price in omitted-policy shadow mode', () => {
+    mockStatus = { billingMode: 'shadow' };
     expect(render()).toContain('Upcoming compute price: ~$0.18/hr');
+  });
+
+  it('labels a shadow rollout policy without a price', () => {
+    mockStatus = { policy: 'shadow', admitted: true, billingMode: 'shadow' };
+    expect(render()).toContain('Compute: No charge (rollout)');
+    expect(render()).not.toContain('~$0.18/hr');
   });
 
   it('stays hidden when the matching SKU is unavailable or missing', () => {

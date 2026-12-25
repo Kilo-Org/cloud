@@ -42,9 +42,10 @@ import {
   LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS,
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
+  isVerifiedKiloBearerContext,
   verifyKiloTokenForPolicy,
   type ModernKiloTokenClaims,
-  type VerifiedKiloAuthContext,
+  type VerifiedKiloBearerContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import type { RuntimeAdmission } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -133,13 +134,19 @@ export type CreateControlTokenOptions = {
     botId?: string;
     createdOnPlatform?: string;
   };
+  /** A bearer context already verified for this request; unbranded values are ignored. */
+  verifiedBearer?: VerifiedKiloBearerContext;
+  /** The primary account row read while authenticating this request. */
+  primaryUser?: User;
+  /** The device session checked on the primary while authenticating this request. */
+  verifiedDeviceSessionId?: string;
 };
 
 function tokenFromHeaders(requestHeaders: Headers): string | null {
   return extractBearerToken(requestHeaders.get('authorization'));
 }
 
-type VerifiedBearer = Extract<VerifiedKiloAuthContext, { type: 'bearer' }>;
+type VerifiedBearer = VerifiedKiloBearerContext;
 
 /**
  * Verifies a bearer under the one claim policy the delegation entry points accept. Callers own the
@@ -299,10 +306,19 @@ async function resolveResourceDelegationAuthority(
   expectedUser: User,
   requestHeaders: Headers,
   options: { organizationId?: string } | undefined,
-  verifiedBearer?: VerifiedBearer
+  preverified?: {
+    verifiedBearer?: VerifiedBearer;
+    primaryUser?: User;
+    verifiedDeviceSessionId?: string;
+  }
 ): Promise<ResourceDelegationAuthority> {
   const bearer = tokenFromHeaders(requestHeaders);
   const authorizationPresent = requestHeaders.has('authorization');
+  const trustedBearer =
+    preverified?.verifiedBearer !== undefined &&
+    isVerifiedKiloBearerContext(preverified.verifiedBearer)
+      ? preverified.verifiedBearer
+      : undefined;
 
   if (!bearer) {
     if (authorizationPresent) {
@@ -355,8 +371,8 @@ async function resolveResourceDelegationAuthority(
   }
 
   let verified: VerifiedBearer;
-  if (verifiedBearer) {
-    verified = verifiedBearer;
+  if (trustedBearer) {
+    verified = trustedBearer;
   } else {
     try {
       verified = await verifyApiBearer(bearer);
@@ -416,11 +432,26 @@ async function resolveResourceDelegationAuthority(
     requireSsoPolicy = false;
   }
 
+  const reusablePrimaryUser =
+    trustedBearer !== undefined &&
+    preverified?.primaryUser !== undefined &&
+    preverified.primaryUser.id === expectedUser.id &&
+    !isBlockedAccount(preverified.primaryUser)
+      ? preverified.primaryUser
+      : undefined;
+  const reusableDeviceSessionId =
+    trustedBearer !== undefined &&
+    verified.claims.deviceSessionId !== undefined &&
+    preverified?.verifiedDeviceSessionId === verified.claims.deviceSessionId
+      ? verified.claims.deviceSessionId
+      : undefined;
   const [userResult, membershipResult, deviceSessionResult, ssoResult] = await Promise.allSettled([
-    currentUser(expectedUser),
+    reusablePrimaryUser ? Promise.resolve(reusablePrimaryUser) : currentUser(expectedUser),
     assertCurrentOrganizationMembership(expectedUser.id, options?.organizationId),
     deviceSessionIdToCheck
-      ? assertActiveDeviceSession(deviceSessionIdToCheck, expectedUser.id)
+      ? reusableDeviceSessionId !== undefined
+        ? Promise.resolve()
+        : assertActiveDeviceSession(deviceSessionIdToCheck, expectedUser.id)
       : Promise.resolve(),
     requireSsoPolicy
       ? assertNonSsoOrganization(options?.organizationId, requestHeaders)
@@ -664,6 +695,10 @@ export async function createControlTokenForRequest(
 ): Promise<{ token: string; expiresAt: string; user: User; tokenSource?: string }> {
   const requestHeaders = options?.headers ?? (await nextHeaders());
   const bearer = tokenFromHeaders(requestHeaders);
+  const suppliedVerifiedBearer =
+    options?.verifiedBearer !== undefined && isVerifiedKiloBearerContext(options.verifiedBearer)
+      ? options.verifiedBearer
+      : undefined;
   let verifiedForAuthority: VerifiedBearer | undefined;
   if (bearer) {
     // A UTS caller never reaches the legacy verifier and never mints a legacy API token.
@@ -671,10 +706,14 @@ export async function createControlTokenForRequest(
       return await forwardUtsControlToken(user, bearer, options);
     }
     let verified: VerifiedBearer;
-    try {
-      verified = await verifyApiBearer(bearer);
-    } catch {
-      unauthorized();
+    if (suppliedVerifiedBearer) {
+      verified = suppliedVerifiedBearer;
+    } else {
+      try {
+        verified = await verifyApiBearer(bearer);
+      } catch {
+        unauthorized();
+      }
     }
     verifiedForAuthority = verified;
     const scope = verified.claims.cloudAgentAuthority;
@@ -687,8 +726,15 @@ export async function createControlTokenForRequest(
         forbidden('Cloud Agent authority cannot broaden its resource or organization');
       }
 
+      const reusablePrimaryUser =
+        suppliedVerifiedBearer !== undefined &&
+        options?.primaryUser !== undefined &&
+        options.primaryUser.id === user.id &&
+        !isBlockedAccount(options.primaryUser)
+          ? options.primaryUser
+          : undefined;
       const [currentResult, membershipResult] = await Promise.allSettled([
-        currentUser(user),
+        reusablePrimaryUser ? Promise.resolve(reusablePrimaryUser) : currentUser(user),
         assertCurrentOrganizationMembership(user.id, scope.organizationId ?? undefined),
       ]);
       if (currentResult.status === 'rejected') throw currentResult.reason;
@@ -726,7 +772,17 @@ export async function createControlTokenForRequest(
     user,
     requestHeaders,
     { organizationId: options?.organizationId },
-    verifiedForAuthority
+    {
+      verifiedBearer: verifiedForAuthority,
+      // The primary row and device-session state are only reusable when they came from the
+      // caller's already-verified bearer context, never from a fresh verification here.
+      ...(suppliedVerifiedBearer === undefined
+        ? {}
+        : {
+            primaryUser: options?.primaryUser,
+            verifiedDeviceSessionId: options?.verifiedDeviceSessionId,
+          }),
+    }
   );
   if (authority.organizationId) {
     forbidden('Organization-scoped credentials cannot mint resource control tokens');

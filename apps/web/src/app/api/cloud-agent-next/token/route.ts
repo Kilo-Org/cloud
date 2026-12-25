@@ -125,8 +125,18 @@ async function postUtsTokenHandler(request: Request) {
 }
 
 async function postBearerTokenHandler(request: Request) {
-  const { user, authFailedResponse, organizationId } = await getUserFromAuth({
+  const {
+    user,
+    authFailedResponse,
+    organizationId,
+    verifiedBearer,
+    verifiedPrimaryUser,
+    verifiedDeviceSessionId,
+  } = await getUserFromAuth({
     adminOnly: false,
+    requestHeaders: request.headers,
+    requestPathname: '/api/cloud-agent-next/token',
+    verifyBearerForPolicy: true,
   });
   if (authFailedResponse) {
     authFailedResponse.headers.set('Cache-Control', 'no-store');
@@ -158,6 +168,9 @@ async function postBearerTokenHandler(request: Request) {
       organizationId: input.data.organizationId ?? canonicalHeaderOrganizationId,
       tokenSource: 'cloud-agent',
       expiresIn: 15 * 60,
+      verifiedBearer,
+      primaryUser: verifiedPrimaryUser,
+      verifiedDeviceSessionId,
     });
     return NextResponse.json({ token, expiresAt }, { headers: responseHeaders });
   } catch (error) {

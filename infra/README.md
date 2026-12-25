@@ -38,7 +38,7 @@ These settings stay outside this public repository, whatever their live value:
 |Team default for deployment protection|Access rules are not public; the root ignores the field, so a plan neither changes nor reports it|
 |Protection bypasses|Secrets|
 |Log drains|Endpoints and headers are not public|
-|Deployment retention|Vercel refuses this setting to the token of the sign-in policy|
+|Deployment retention|Reading this setting fails with the token of the sign-in policy; the cause is not known yet|
 |Blob stores|Vercel offers no read-only Blob permission for the token, and the sign-in used here gets a 403 for store settings|
 |Static IPs|Egress addresses are not public|
 

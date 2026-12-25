@@ -34,30 +34,46 @@ function entryMap(file, collection, errors, expected) {
     const keys =
       entry && typeof entry === 'object' && !Array.isArray(entry) ? Object.keys(entry).sort() : [];
     if (expected && JSON.stringify(keys) !== JSON.stringify([...expected].sort()))
-      errors.push(`${collection} entry ${JSON.stringify(name)} must have exactly the fields ${expected.join(', ')}: add missing and remove extra fields.`);
+      errors.push(
+        `${collection} entry ${JSON.stringify(name)} must have exactly the fields ${expected.join(', ')}: add missing and remove extra fields.`
+      );
   }
   return map;
 }
 export function checkSelfServeDiff({ base, head, declaredNames = new Set(), fields }) {
   const collections = ['d1_databases', 'r2_buckets', 'kv_namespaces', 'queues'];
   if (!head || typeof head !== 'object' || Array.isArray(head)) {
-    return { ok: false, additions: [], error: 'Head file must be a JSON object: replace it with an object.' };
+    return {
+      ok: false,
+      additions: [],
+      error: 'Head file must be a JSON object: replace it with an object.',
+    };
   }
   const errors = [];
   const additions = [];
   for (const key of Object.keys(head)) {
-    if (!collections.includes(key)) errors.push(`Unknown top-level key ${JSON.stringify(key)}: remove it; allowed keys are ${collections.join(', ')}.`);
+    if (!collections.includes(key))
+      errors.push(
+        `Unknown top-level key ${JSON.stringify(key)}: remove it; allowed keys are ${collections.join(', ')}.`
+      );
   }
   for (const collection of collections) {
     const baseMap = entryMap(base, collection, errors, null);
     const headMap = entryMap(head, collection, errors, fields?.[collection]);
     for (const name of new Set([...baseMap.keys(), ...headMap.keys()])) {
       if (headMap.has(name) && declaredNames.has(name))
-        errors.push(`Name ${JSON.stringify(name)} is already declared in infra/*.tf: choose a name no existing resource uses (unique across all types).`);
-      if (!headMap.has(name)) errors.push(`Removed ${collection} entry ${JSON.stringify(name)}: restore it unchanged; additions only.`);
+        errors.push(
+          `Name ${JSON.stringify(name)} is already declared in infra/*.tf: choose a name no existing resource uses (unique across all types).`
+        );
+      if (!headMap.has(name))
+        errors.push(
+          `Removed ${collection} entry ${JSON.stringify(name)}: restore it unchanged; additions only.`
+        );
       else if (!baseMap.has(name)) additions.push({ collection, name });
       else if (baseMap.get(name) !== headMap.get(name))
-        errors.push(`Changed ${collection} entry ${JSON.stringify(name)}: restore its original values; additions only.`);
+        errors.push(
+          `Changed ${collection} entry ${JSON.stringify(name)}: restore its original values; additions only.`
+        );
     }
   }
   return errors.length
@@ -83,7 +99,9 @@ function main() {
       ].map(m => m[1]);
     }
   } catch {
-    fail('::error::Failed to read or parse a self-serve tfvars file or variables.tf: check the file paths and JSON syntax.');
+    fail(
+      '::error::Failed to read or parse a self-serve tfvars file or variables.tf: check the file paths and JSON syntax.'
+    );
   }
   const declaredNames = collectDeclaredNames('infra');
   const result = checkSelfServeDiff({ base, head, declaredNames, fields });

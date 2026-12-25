@@ -180,9 +180,13 @@ test('CLI lists additions, rejects removals, and treats a missing base as empty'
       encoding: 'utf8',
     });
     assert.equal(added.status, 0, added.stderr);
-    const missingBase = spawnSync(process.execPath, [script, join(root, 'missing.json'), headPath], {
-      encoding: 'utf8',
-    });
+    const missingBase = spawnSync(
+      process.execPath,
+      [script, join(root, 'missing.json'), headPath],
+      {
+        encoding: 'utf8',
+      }
+    );
     assert.equal(missingBase.status, 1);
     assert.match(missingBase.stderr, /Failed to read or parse/);
     assert.match(added.stdout, /Self-serve resource additions \(4\):/);

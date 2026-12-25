@@ -191,7 +191,18 @@ async function handleStandaloneOpenAiConnectCallbackInner(
 
   const { codeVerifier, nonce, redirectUri, returnPath, openAiLink } = parsedFacts.data;
   const pending = await peekAccountLinkingSession();
-  const scope = pending?.session.chatGptScope;
+  // The linking cookie may have been overwritten by another flow since this
+  // connect started. Only trust its scope once it still names this intent.
+  const verifiedPending =
+    pending !== null &&
+    pending.fingerprint === openAiLink.fingerprint &&
+    pending.session.targetProvider === 'openai' &&
+    pending.session.openAiIntent === 'connect' &&
+    pending.session.openAiIntentId === openAiLink.intentId &&
+    continuation.user_id === pending.session.existingUserId
+      ? pending
+      : null;
+  const scope = verifiedPending?.session.chatGptScope;
   setReturnPath(returnPath, scope);
   const linkingFailure = async (userId?: string | null, email?: string | null) => {
     await auditConnectFailure(request, LINKING_FAILED, userId, email);
@@ -214,18 +225,11 @@ async function handleStandaloneOpenAiConnectCallbackInner(
     return redirectWithClearedCookie(request, returnPath, secure, DEFAULT_ERROR_CODE, scope);
   }
 
-  if (
-    pending === null ||
-    pending.fingerprint !== openAiLink.fingerprint ||
-    pending.session.targetProvider !== 'openai' ||
-    pending.session.openAiIntent !== 'connect' ||
-    pending.session.openAiIntentId !== openAiLink.intentId ||
-    continuation.user_id !== pending.session.existingUserId
-  ) {
+  if (verifiedPending === null) {
     return linkingFailure(continuation.user_id);
   }
 
-  const { session } = pending;
+  const { session } = verifiedPending;
   const linkTarget = await findUserById(session.existingUserId);
   if (!linkTarget) {
     return linkingFailure(session.existingUserId);

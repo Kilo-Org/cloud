@@ -1,12 +1,13 @@
 const mockNextAuthHttpHandler = jest.fn<Promise<Response>, [NextRequest, unknown]>();
 const mockGetUserFromSession = jest.fn<Promise<{ id: string } | null>, []>();
-const mockGetAccountLinkingSession = jest.fn<
-  Promise<{ organizationId?: string; chatGptScope?: 'shared_services' } | null>,
-  []
->();
 const mockPeekAccountLinkingSession = jest.fn<
   Promise<{
-    session: { organizationId?: string; chatGptScope?: 'shared_services' };
+    session: {
+      organizationId?: string;
+      chatGptScope?: 'shared_services';
+      openAiIntent?: 'connect' | 'link';
+      openAiIntentId?: string;
+    };
     fingerprint: string;
   } | null>,
   []
@@ -21,7 +22,6 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 
 jest.mock('@/lib/account-linking-session', () => ({
-  getAccountLinkingSession: () => mockGetAccountLinkingSession(),
   peekAccountLinkingSession: () => mockPeekAccountLinkingSession(),
 }));
 
@@ -61,6 +61,22 @@ import { GET } from './route';
 
 const CALLBACK_URL = 'https://app.kilo.ai/auth/openai/callback';
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
+const LINK_FINGERPRINT = 'a'.repeat(64);
+const CONNECT_INTENT_ID = '00000000-0000-4000-8000-000000000003';
+
+function intentBoundSession(session: {
+  organizationId?: string;
+  chatGptScope?: 'shared_services';
+}) {
+  return {
+    session: {
+      ...session,
+      openAiIntent: 'connect' as const,
+      openAiIntentId: CONNECT_INTENT_ID,
+    },
+    fingerprint: LINK_FINGERPRINT,
+  };
+}
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -68,7 +84,6 @@ beforeEach(() => {
   // with the scoped ChatGPT browser handoff.
   jest.replaceProperty(process, 'env', { ...process.env, VERCEL_TARGET_ENV: 'preview' });
   mockNextAuthHttpHandler.mockResolvedValue(new Response(null, { status: 200 }));
-  mockGetAccountLinkingSession.mockResolvedValue(null);
   mockPeekAccountLinkingSession.mockResolvedValue(null);
 });
 
@@ -144,7 +159,7 @@ describe('GET /auth/openai/callback', () => {
 
   test('redirects a callback error to the organization BYOK page when the linking session carries one', async () => {
     mockGetUserFromSession.mockResolvedValue({ id: 'user-1' });
-    mockGetAccountLinkingSession.mockResolvedValue({ organizationId: ORG_ID });
+    mockPeekAccountLinkingSession.mockResolvedValue(intentBoundSession({ organizationId: ORG_ID }));
     const request = new NextRequest(`${CALLBACK_URL}?error=access_denied&state=the-state`);
 
     const response = await GET(request, {});
@@ -156,10 +171,9 @@ describe('GET /auth/openai/callback', () => {
 
   test('scopes a shared-services callback error to the shared-services parameter', async () => {
     mockGetUserFromSession.mockResolvedValue({ id: 'user-1' });
-    mockGetAccountLinkingSession.mockResolvedValue({
-      organizationId: ORG_ID,
-      chatGptScope: 'shared_services',
-    });
+    mockPeekAccountLinkingSession.mockResolvedValue(
+      intentBoundSession({ organizationId: ORG_ID, chatGptScope: 'shared_services' })
+    );
     const request = new NextRequest(`${CALLBACK_URL}?error=access_denied&state=the-state`);
 
     const response = await GET(request, {});
@@ -247,7 +261,7 @@ describe('GET /auth/openai/callback', () => {
 
   test('redirects the app sign-in hop to the organization BYOK page when the linking session carries one', async () => {
     mockGetUserFromSession.mockResolvedValue({ id: 'user-1' });
-    mockGetAccountLinkingSession.mockResolvedValue({ organizationId: ORG_ID });
+    mockPeekAccountLinkingSession.mockResolvedValue(intentBoundSession({ organizationId: ORG_ID }));
     mockNextAuthHttpHandler.mockResolvedValue(
       redirectResponse('https://app.kilo.ai/users/sign_in?error=TURNSTILE_REQUIRED')
     );

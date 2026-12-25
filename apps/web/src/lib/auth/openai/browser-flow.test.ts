@@ -902,6 +902,40 @@ test.each([false, true])(
   }
 );
 
+test('provider refusal ignores a linking cookie overwritten by another connect flow', async () => {
+  await authorizeLink('connect');
+  const started = await start(new URLSearchParams({ openAiIntent: 'connect' }));
+  expect(started.status).toBe(200);
+  // Another tab starts a shared-services connect, replacing the linking cookie.
+  await authorizeLink('connect', org);
+  const response = await callbackRoute(
+    new NextRequest(`${callback}?error=access_denied&state=${state}`, {
+      headers: { cookie: [binding, ...authorizationCookies(started)].join('; ') },
+    }),
+    {}
+  );
+  expect(response.status).toBe(302);
+  expect(response.headers.get('location')).toBe('/byok?openai_error=OAuthCallback');
+});
+
+test('preview callback error redirect uses the intent-bound linking session scope', async () => {
+  Object.assign(process.env, { VERCEL_TARGET_ENV: 'preview' });
+  await authorizeLink('connect', org);
+  sessions.getUserFromSession.mockResolvedValue(user);
+  const response = await callbackRoute(
+    new NextRequest(`${callback}?error=access_denied&state=${state}`, {
+      headers: { cookie: binding },
+    }),
+    {}
+  );
+  expect(response.status).toBe(307);
+  const location = new URL(response.headers.get('location') ?? '');
+  expect(location.pathname).toBe(`/organizations/${org}/byok`);
+  expect(location.searchParams.get('openai_shared_services_error')).toBe('access_denied');
+  expect(location.searchParams.get('openai_error')).toBeNull();
+  expect(cookieStore.has('account-linking-session')).toBe(true);
+});
+
 test('declining delegated scope leaves the existing connection untouched', async () => {
   await authorizeLink('connect');
   const started = await start(new URLSearchParams({ openAiIntent: 'connect' }));

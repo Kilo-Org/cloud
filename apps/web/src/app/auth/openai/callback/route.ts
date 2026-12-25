@@ -1,7 +1,7 @@
 import { nextAuthHttpHandler } from '@/lib/user/next-auth-options';
 import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { getUserFromSession } from '@kilocode/web-shared/lib/user/server';
-import { getAccountLinkingSession, peekAccountLinkingSession } from '@/lib/account-linking-session';
+import { peekAccountLinkingSession } from '@/lib/account-linking-session';
 import { SSO_SIGNIN_PATH } from '@kilocode/web-shared/lib/auth/constants';
 import {
   legacyOAuthAttemptOptions,
@@ -90,7 +90,8 @@ async function scopedCallback(request: NextRequest): Promise<Response> {
           legacyOAuthAttemptOptions(options, attempt, secure)
         );
         const location = response.headers.get('location');
-        if (attempt.openAiLink?.kind !== 'connect' || location === null) return response;
+        const openAiLink = attempt.openAiLink;
+        if (openAiLink?.kind !== 'connect' || location === null) return response;
         const failure = new URL(location, request.url);
         if (
           failure.pathname !== NEXT_AUTH_ERROR_PATH &&
@@ -98,7 +99,15 @@ async function scopedCallback(request: NextRequest): Promise<Response> {
           failure.pathname !== SSO_SIGNIN_PATH
         )
           return response;
-        const chatGptScope = (await peekAccountLinkingSession())?.session.chatGptScope;
+        // The linking cookie is only trusted for this attempt when it still names the
+        // intent the browser started; another tab may have overwritten it since.
+        const pending = await peekAccountLinkingSession();
+        const chatGptScope =
+          pending !== null &&
+          pending.fingerprint === openAiLink.fingerprint &&
+          pending.session.openAiIntentId === openAiLink.intentId
+            ? pending.session.chatGptScope
+            : undefined;
         const headers = new Headers(response.headers);
         headers.set(
           'location',
@@ -121,14 +130,15 @@ async function scopedCallback(request: NextRequest): Promise<Response> {
 
 async function redirectToByok(request: NextRequest, errorCode: string): Promise<NextResponse> {
   // An organization connect returns to the organization's BYOK page. The
-  // linking session still holds the organization on the declined/failed path,
-  // where NextAuth has not consumed it.
-  const linkingSession = await getAccountLinkingSession();
+  // linking session still holds the organization and scope on the declined or
+  // failed path; intent-bound connects are excluded by `getAccountLinkingSession`,
+  // so peek the signed cookie instead of consuming it.
+  const pending = await peekAccountLinkingSession();
   const redirectUrl = new URL(
     openAiChatGptConnectErrorUrl(
-      openAiChatGptByokPath(linkingSession?.organizationId),
+      openAiChatGptByokPath(pending?.session.organizationId),
       errorCode,
-      linkingSession?.chatGptScope
+      pending?.session.chatGptScope
     ),
     request.nextUrl.origin
   );

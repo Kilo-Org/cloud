@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { importSshConfig, planSshConfigImport } from './config-import';
+import { HOST_COLUMNS } from './config-import-write';
 import { type SqlValue, type SshDatabase } from './database';
 import { createSshTestDatabase } from './database.test-helpers';
 import {
@@ -39,15 +40,15 @@ beforeEach(() => {
 });
 
 function recordStatements(source: SshDatabase) {
-  const statements: { kind: 'select' | 'write'; source: string }[] = [];
+  const statements: { kind: 'select' | 'write'; source: string; params: SqlValue[] }[] = [];
   const recorded: SshDatabase = {
     ...source,
     getAllSync: <T>(sql: string, params: SqlValue[]) => {
-      statements.push({ kind: 'select', source: sql });
+      statements.push({ kind: 'select', source: sql, params: [...params] });
       return source.getAllSync<T>(sql, params);
     },
     runSync: (sql: string, params: SqlValue[]) => {
-      statements.push({ kind: 'write', source: sql });
+      statements.push({ kind: 'write', source: sql, params: [...params] });
       source.runSync(sql, params);
     },
   };
@@ -220,6 +221,67 @@ Host bastion
     const writes = statements.filter(statement => statement.kind === 'write');
     expect(writes).toHaveLength(2);
     expect(writes.every(statement => statement.source.startsWith('insert into '))).toBe(true);
+  });
+
+  it('drops the jump when the preview leaves the jump target unchecked', () => {
+    host('bastion');
+    const plan = planSshConfigImport(CONFIG, listHosts(db));
+    const internal = plan.hosts[1];
+    if (internal === undefined) {
+      throw new Error('the fixture config produced no internal host');
+    }
+
+    const result = importSshConfig(db, { ...plan, hosts: [internal] });
+
+    expect(result.hosts[0]?.jumpHostId).toBeNull();
+  });
+
+  it('imports a host whose jump target the config skipped', () => {
+    const plan = planSshConfigImport(
+      'Host bastion\n  HostName bastion.test\nHost app\n  User igor\n  ProxyJump bastion\n',
+      []
+    );
+    expect(plan.skipped).toEqual([{ alias: 'bastion', reason: 'noUsername' }]);
+    expect(plan.hosts[0]).toMatchObject({ alias: 'app', jumpTarget: null, jumpHostId: null });
+    expect(importSshConfig(db, plan).hosts[0]?.jumpHostId).toBeNull();
+  });
+
+  it('chunks large inserts under the parameter limit and inserts jump targets first', () => {
+    const forwardCount = 120;
+    const forwards = Array.from(
+      { length: forwardCount },
+      (_, index) => `  LocalForward ${20_000 + index} localhost:${30_000 + index}\n`
+    ).join('');
+    const blocks = Array.from({ length: 130 }, (_, index) => `Host h${index}\n  User igor\n`);
+    blocks[0] = 'Host h0\n  User igor\n  ProxyJump h129\n';
+    blocks[1] = `Host h1\n  User igor\n${forwards}`;
+    const { db: recorded, statements } = recordStatements(db);
+
+    const result = importSshConfig(recorded, planSshConfigImport(blocks.join(''), []));
+
+    expect(result.hosts).toHaveLength(130);
+    expect(result.forwardCount).toBe(forwardCount);
+    const writes = statements.filter(statement => statement.kind === 'write');
+    const hostInserts = writes.filter(statement =>
+      statement.source.startsWith('insert into ssh_hosts ')
+    );
+    const forwardInserts = writes.filter(statement =>
+      statement.source.startsWith('insert into ssh_forwards ')
+    );
+    expect(hostInserts.map(statement => statement.params.length)).toEqual([992, 992, 96]);
+    expect(forwardInserts.map(statement => statement.params.length)).toEqual([990, 210]);
+    expect(writes.every(statement => statement.params.length <= 999)).toBe(true);
+    const hostRows = hostInserts.flatMap(statement =>
+      Array.from({ length: statement.params.length / HOST_COLUMNS.length }, (_, index) =>
+        statement.params.slice(index * HOST_COLUMNS.length, (index + 1) * HOST_COLUMNS.length)
+      )
+    );
+    const bastionId = result.hosts.find(row => row.label === 'h129')?.id;
+    const bastionRow = hostRows.findIndex(row => row[0] === bastionId);
+    const appRow = hostRows.findIndex(row => row[2] === 'h0');
+    expect(hostRows[bastionRow]?.[2]).toBe('h129');
+    expect(hostRows[appRow]?.[9]).toBe(bastionId);
+    expect(bastionRow).toBeLessThan(appRow);
   });
 
   it('refuses a batch whose jump hosts form a cycle', () => {

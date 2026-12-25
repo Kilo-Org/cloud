@@ -251,21 +251,30 @@ export function planSshConfigImport(text: string, existing: readonly SshHost[]):
   const globals = blocks.flatMap(block => (block.kind === 'global' ? block.entries : []));
   const merged = mergeHostBlocks(blocks);
   const existingByLabel = new Map(existing.map(host => [host.label.toLowerCase(), host]));
-  const batch = new Map([...merged].map(([key, host]) => [key, host.alias]));
+  const batch = new Map<string, string>();
+  const accepted: {
+    alias: string;
+    entries: readonly SshConfigEntry[];
+    username: string;
+    port: number;
+  }[] = [];
   const drafts: SshConfigHostDraft[] = [];
   const skipped: SshConfigSkippedHost[] = [];
 
-  function draftOf(alias: string, entries: readonly SshConfigEntry[]): SshConfigHostDraft | null {
+  for (const [key, { alias, entries }] of merged) {
     const username = (firstValue(entries, 'user') ?? firstValue(globals, 'user') ?? '').trim();
+    const port = portOf(firstValue(entries, 'port') ?? firstValue(globals, 'port') ?? '22');
     if (username.length === 0) {
       skipped.push({ alias, reason: 'noUsername' });
-      return null;
-    }
-    const port = portOf(firstValue(entries, 'port') ?? firstValue(globals, 'port') ?? '22');
-    if (port === null) {
+    } else if (port === null) {
       skipped.push({ alias, reason: 'invalidPort' });
-      return null;
+    } else {
+      batch.set(key, alias);
+      accepted.push({ alias, entries, username, port });
     }
+  }
+
+  for (const { alias, entries, username, port } of accepted) {
     const identityFile = firstValue(entries, 'identityfile') ?? firstValue(globals, 'identityfile');
     const jump = resolveJump(firstValue(entries, 'proxyjump'), batch, existingByLabel);
     const { forwards, failed } = forwardsOf(entries);
@@ -276,7 +285,7 @@ export function planSshConfigImport(text: string, existing: readonly SshHost[]):
     for (const directive of failed) {
       warnings.push({ kind: 'forwardUnsupported', directive });
     }
-    return {
+    drafts.push({
       alias,
       hostname: (firstValue(entries, 'hostname') ?? alias).trim(),
       port,
@@ -287,14 +296,7 @@ export function planSshConfigImport(text: string, existing: readonly SshHost[]):
       jumpHostId: jump.hostId,
       forwards,
       warnings,
-    };
-  }
-
-  for (const { alias, entries } of merged.values()) {
-    const draft = draftOf(alias, entries);
-    if (draft !== null) {
-      drafts.push(draft);
-    }
+    });
   }
 
   if (drafts.reduce((count, draft) => count + draft.forwards.length, 0) > MAX_IMPORT_ROWS) {
@@ -361,16 +363,15 @@ export function importSshConfig(
       if (target === null) {
         return host.draft.jumpHostId !== null;
       }
-      return !batchIds.has(target.toLowerCase());
+      return !batchIds.has(target.toLowerCase()) && host.draft.jumpHostId !== null;
     });
     const existingRows = needsExistingHosts
       ? db.getAllSync<ExistingJumpHost>(
-          'select id, label, jump_host_id as jumpHostId from ssh_hosts where account_id = ?',
+          'select id, jump_host_id as jumpHostId from ssh_hosts where account_id = ?',
           [accountId]
         )
       : [];
     const existingById = new Map(existingRows.map(host => [host.id, host]));
-    const existingByLabel = new Map(existingRows.map(host => [host.label.toLowerCase(), host]));
 
     const preparedHosts: PreparedHost[] = parsedHosts.map(host => {
       const target = host.draft.jumpTarget;
@@ -386,13 +387,8 @@ export function importSshConfig(
             );
           }
           jumpHostId = host.draft.jumpHostId;
-        } else {
-          const existing = existingByLabel.get(target.toLowerCase());
-          if (existing === undefined) {
-            throw new Error(`ssh_hosts: jump host ${target} is not stored for this account`);
-          }
-          jumpHostId = existing.id;
         }
+        // Otherwise the preview left the batch target unchecked; drop the jump.
       } else if (host.draft.jumpHostId !== null) {
         if (!existingById.has(host.draft.jumpHostId)) {
           throw new Error(

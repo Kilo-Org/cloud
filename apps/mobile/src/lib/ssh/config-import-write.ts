@@ -61,7 +61,7 @@ export function insertRows(db: SshDatabase, batch: BatchedInsert): void {
   }
 }
 
-export type ExistingJumpHost = Readonly<{ id: string; label: string; jumpHostId: string | null }>;
+export type ExistingJumpHost = Readonly<{ id: string; jumpHostId: string | null }>;
 
 export type ParsedHost = Readonly<{
   label: string;

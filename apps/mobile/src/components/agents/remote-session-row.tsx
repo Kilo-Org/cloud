@@ -133,10 +133,15 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
 
   const revision = useSessionAttentionRevision();
   const hydration = useSessionAttentionHydration();
+  const isScheduled = session.status === 'scheduled';
   const metaTimestamp = activeSessionMetaTimestamp(session);
   // Snap the shared 10s ticker to this row's active relative-time unit so an
   // unchanged label does not re-render it; a missing timestamp does not subscribe.
-  const now = useRelativeTimeBucketNow(metaTimestamp);
+  // A scheduled row also draws a clock time from the device time zone and
+  // 12/24-hour setting, so keep its clock live on every tick to re-derive the
+  // wake label when either device setting changes.
+  const refreshScheduledWake = isScheduled && Boolean(session.scheduledAt);
+  const now = useRelativeTimeBucketNow(metaTimestamp, { refreshOnTick: refreshScheduledWake });
   // The ack store is the one input to the row that is not `session`: an ack
   // bumps the shared revision, so the flag re-derives when it ticks. A parent
   // re-render with an unchanged payload and no ack reuses this result.
@@ -171,7 +176,6 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
         });
   const { title, agentLabel, agentState, spokenPrNumber, scheduledWake, spokenMeta } =
     useMemo(() => {
-      const isScheduled = session.status === 'scheduled';
       const scheduledWakeValue =
         isScheduled && session.scheduledAt ? formatScheduledWake(session.scheduledAt) : null;
       const timeSpoken = metaTimestamp ? formatSpokenTimeAgo(metaTimestamp, now) : null;

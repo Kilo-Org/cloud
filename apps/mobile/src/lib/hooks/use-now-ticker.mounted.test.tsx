@@ -23,11 +23,13 @@ type BucketRenderLog = { renders: number; now: number | undefined };
 function BucketProbe({
   timestamp,
   log,
+  refreshOnTick = false,
 }: {
   timestamp: string | null | undefined;
   log: BucketRenderLog;
+  refreshOnTick?: boolean;
 }) {
-  const now = useRelativeTimeBucketNow(timestamp);
+  const now = useRelativeTimeBucketNow(timestamp, { refreshOnTick });
   log.renders += 1;
   log.now = now;
   return createElement('BucketProbeText', null, String(now));
@@ -104,26 +106,58 @@ describe('useNowTicker mounted', () => {
   });
 
   it('re-renders a bucketed timestamp only when its relative-time bucket changes', async () => {
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
     const log: BucketRenderLog = { renders: 0, now: undefined };
     const rendered = await renderWithProviders(
       createElement(BucketProbe, { timestamp: new Date(BASE_TIME).toISOString(), log })
     );
     cleanups.push(rendered.unmount);
 
+    // The bucket is driven by the shared 10-second ticker, not a minute one:
+    // five individual ticks inside the minute keep the snapshot unchanged.
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 10_000);
     expect(log.now).toBe(BASE_TIME);
     const rendersAtMount = log.renders;
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(50_000);
-    });
-    expect(log.renders).toBe(rendersAtMount);
-    expect(log.now).toBe(BASE_TIME);
+    const tickInsideBucket = async () => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(log.renders).toBe(rendersAtMount);
+      expect(log.now).toBe(BASE_TIME);
+    };
+
+    await tickInsideBucket();
+    await tickInsideBucket();
+    await tickInsideBucket();
+    await tickInsideBucket();
+    await tickInsideBucket();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(log.renders).toBeGreaterThan(rendersAtMount);
     expect(log.now).toBe(BASE_TIME + 60_000);
+  });
+
+  it('refreshes every tick when asked to follow a device-formatted time', async () => {
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const log: BucketRenderLog = { renders: 0, now: undefined };
+    const rendered = await renderWithProviders(
+      createElement(BucketProbe, { timestamp: null, log, refreshOnTick: true })
+    );
+    cleanups.push(rendered.unmount);
+
+    expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 10_000);
+    expect(log.now).toBe(BASE_TIME);
+    const rendersAtMount = log.renders;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(log.renders).toBeGreaterThan(rendersAtMount);
+    expect(log.now).toBe(BASE_TIME + 10_000);
   });
 
   it('does not subscribe or tick for a missing or invalid timestamp', async () => {

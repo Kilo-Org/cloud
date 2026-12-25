@@ -1,4 +1,9 @@
 /* eslint-disable max-lines -- relative-time bucketing and memoisation share one mounted row harness. */
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only probe seam: the app's device clock probe reaches the native module through Node's own `require`, so the test must write to that cache
+import { createRequire } from 'node:module';
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only probe seam: the cache entry's `path` field is the resolved module's own directory
+import { dirname } from 'node:path';
+
 import { createElement, type ReactElement } from 'react';
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, TestRenderer } from '@/test/renderer';
@@ -6,10 +11,30 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import { RemoteSessionRow } from './remote-session-row';
+import { formatScheduledWake } from './session-list-helpers';
 import { makeCached } from '@/lib/active-sessions-live-sync.test-helpers';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 import { resetNowTickersForTests } from '@/lib/hooks/now-ticker-store';
 import { createKiloAppQueryClient } from '@/lib/query-client';
+
+const nodeRequire = createRequire(import.meta.url);
+const deviceLocalizationPath = nodeRequire.resolve('expo-localization');
+
+/** Answer the device 12/24-hour clock probe through the Node module cache it reads. */
+function stubDeviceCalendars(uses24hourClock: boolean): void {
+  nodeRequire.cache[deviceLocalizationPath] = {
+    children: [],
+    exports: { getCalendars: () => [{ uses24hourClock }] },
+    filename: deviceLocalizationPath,
+    id: deviceLocalizationPath,
+    isPreloading: false,
+    loaded: true,
+    parent: null,
+    path: dirname(deviceLocalizationPath),
+    paths: [],
+    require: nodeRequire,
+  } satisfies NodeJS.Module;
+}
 
 // The row renders one child `SessionRow`; counting its renders counts the row's
 // own commits (an un-memoised row re-renders it, a memoised one bails out).
@@ -133,6 +158,11 @@ function rowLabel(renderer: TestRenderer.ReactTestRenderer): unknown {
   return node.props.accessibilityLabel;
 }
 
+/** The wake clock the row hands its mocked child. */
+function rowScheduledWake(renderer: TestRenderer.ReactTestRenderer): unknown {
+  return renderer.root.findByType('SessionRow' as never).props.scheduledWake;
+}
+
 describe('RemoteSessionRow memoisation', () => {
   let client: QueryClient = createKiloAppQueryClient();
 
@@ -205,6 +235,7 @@ describe('RemoteSessionRow memoisation', () => {
 
   it('does not re-render the row on sub-minute ticks when its relative label is unchanged', async () => {
     vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
     resetNowTickersForTests();
     try {
       vi.setSystemTime(new Date('2026-08-28T12:00:00.000Z').getTime());
@@ -221,18 +252,29 @@ describe('RemoteSessionRow memoisation', () => {
       );
       expect(sessionRowRenders.count).toBe(1);
       expect(spokenCostCalls.count).toBe(1);
+      // The bucket is driven by the shared 10-second ticker, so a regression
+      // to a slower ticker is caught here rather than at the minute edge.
+      expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 10_000);
       const metaBefore = rowMeta(renderer);
       const labelBefore = rowLabel(renderer);
 
-      // Five 10-second ticks inside the same minute bucket leave the label and
-      // its derivations untouched.
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(50_000);
-      });
-      expect(sessionRowRenders.count).toBe(1);
-      expect(spokenCostCalls.count).toBe(1);
-      expect(rowMeta(renderer)).toBe(metaBefore);
-      expect(rowLabel(renderer)).toBe(labelBefore);
+      const tickInsideBucket = async () => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_000);
+        });
+        expect(sessionRowRenders.count).toBe(1);
+        expect(spokenCostCalls.count).toBe(1);
+        expect(rowMeta(renderer)).toBe(metaBefore);
+        expect(rowLabel(renderer)).toBe(labelBefore);
+      };
+
+      // Five individual 10-second ticks inside the same minute bucket leave the
+      // label and its derivations untouched.
+      await tickInsideBucket();
+      await tickInsideBucket();
+      await tickInsideBucket();
+      await tickInsideBucket();
+      await tickInsideBucket();
 
       // The next tick crosses the minute boundary: both visible and spoken
       // labels update from the same clock.
@@ -248,6 +290,7 @@ describe('RemoteSessionRow memoisation', () => {
         renderer.unmount();
       });
     } finally {
+      setIntervalSpy.mockRestore();
       resetNowTickersForTests();
       vi.useRealTimers();
     }
@@ -323,6 +366,107 @@ describe('RemoteSessionRow memoisation', () => {
         renderer.unmount();
       });
     } finally {
+      resetNowTickersForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes a scheduled wake when the device time zone changes', async () => {
+    vi.useFakeTimers();
+    resetNowTickersForTests();
+    const realIntl = Intl;
+    let zone = 'UTC';
+    const stub: typeof Intl = Object.create(realIntl);
+    Object.defineProperty(stub, 'DateTimeFormat', {
+      value: function DateTimeFormat(
+        locales?: string | string[],
+        options?: Intl.DateTimeFormatOptions
+      ): Intl.DateTimeFormat {
+        return new realIntl.DateTimeFormat(locales, {
+          ...options,
+          timeZone: options?.timeZone ?? zone,
+        });
+      },
+    });
+    vi.stubGlobal('Intl', stub);
+    let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+    try {
+      vi.setSystemTime(new Date('2027-02-01T12:00:00.000Z').getTime());
+      const scheduledAt = '2027-02-01T13:30:00.000Z';
+      const session = makeCached({
+        id: 'scheduled-zone',
+        status: 'scheduled',
+        title: 'Scheduled zone work',
+        createdOnPlatform: 'cli',
+        updatedAt: '2027-02-01T11:55:00.000Z',
+        scheduledAt,
+      });
+      const onPress = vi.fn<(session: ActiveSession) => void>();
+      renderer = mountTree(
+        createElement(QueryClientProvider, { client }, createElement(Parent, { session, onPress }))
+      );
+      const wakeBefore = rowScheduledWake(renderer);
+      expect(wakeBefore).not.toBeNull();
+      expect(wakeBefore).toBe(formatScheduledWake(scheduledAt));
+
+      zone = 'Pacific/Auckland';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(rowScheduledWake(renderer)).not.toBe(wakeBefore);
+      expect(rowScheduledWake(renderer)).toBe(formatScheduledWake(scheduledAt));
+
+      act(() => {
+        renderer?.unmount();
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      resetNowTickersForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes a scheduled wake when the 24-hour clock setting toggles', async () => {
+    vi.useFakeTimers();
+    resetNowTickersForTests();
+    const previousModule = nodeRequire.cache[deviceLocalizationPath];
+    let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+    try {
+      vi.setSystemTime(new Date('2027-03-01T12:00:00.000Z').getTime());
+      stubDeviceCalendars(false);
+      const scheduledAt = '2027-03-01T13:30:00.000Z';
+      const session = makeCached({
+        id: 'scheduled-clock',
+        status: 'scheduled',
+        title: 'Scheduled clock work',
+        createdOnPlatform: 'cli',
+        updatedAt: '2027-03-01T11:55:00.000Z',
+        scheduledAt,
+      });
+      const onPress = vi.fn<(session: ActiveSession) => void>();
+      renderer = mountTree(
+        createElement(QueryClientProvider, { client }, createElement(Parent, { session, onPress }))
+      );
+      const wakeBefore = rowScheduledWake(renderer);
+      expect(wakeBefore).not.toBeNull();
+      expect(wakeBefore).toBe(formatScheduledWake(scheduledAt));
+
+      stubDeviceCalendars(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(rowScheduledWake(renderer)).not.toBe(wakeBefore);
+      expect(rowScheduledWake(renderer)).toBe(formatScheduledWake(scheduledAt));
+
+      act(() => {
+        renderer?.unmount();
+      });
+    } finally {
+      if (previousModule) {
+        nodeRequire.cache[deviceLocalizationPath] = previousModule;
+      } else {
+        Reflect.deleteProperty(nodeRequire.cache, deviceLocalizationPath);
+      }
       resetNowTickersForTests();
       vi.useRealTimers();
     }

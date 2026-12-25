@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react';
 import { timestampMs } from '@kilocode/app-shared/utils';
 
 import { getNowTicker } from '@/lib/hooks/now-ticker-store';
+import { RELATIVE_TIME_UNITS } from '@/lib/relative-time-units';
 
 /**
  * How often a relative-time label is re-read while its surface stays open.
@@ -16,23 +17,17 @@ const RELATIVE_TIME_TICK_MS = 60_000;
 /** Matches the shared ticker interval of the live session rows. */
 const RELATIVE_TIME_BUCKET_TICK_MS = 10_000;
 
-const RELATIVE_TIME_UNITS_MS = [
-  365 * 24 * 60 * 60 * 1000,
-  30 * 24 * 60 * 60 * 1000,
-  24 * 60 * 60 * 1000,
-  60 * 60 * 1000,
-  60 * 1000,
-] as const;
-
 /**
  * Snap `nowMs` down to the boundary of the relative-time bucket `timeAgo`
  * would format for `anchorMs`. Two instants inside the same bucket produce
  * the same label, so a store snapshot built from this value only changes when
- * the rendered label does.
+ * the rendered label does. The unit table is shared with the formatter so the
+ * two always agree on the bucket edges.
  */
 export function quantizeRelativeTimeNow(nowMs: number, anchorMs: number): number {
   const elapsed = Math.max(0, nowMs - anchorMs);
-  for (const unitMs of RELATIVE_TIME_UNITS_MS) {
+  for (const { seconds } of RELATIVE_TIME_UNITS) {
+    const unitMs = seconds * 1000;
     if (elapsed >= unitMs) {
       return anchorMs + Math.floor(elapsed / unitMs) * unitMs;
     }
@@ -61,21 +56,42 @@ export function useRelativeTimeNow(): number {
   return useNowTicker(RELATIVE_TIME_TICK_MS);
 }
 
+type RelativeTimeBucketNowOptions = {
+  /**
+   * Re-read the clock on every tick instead of snapping it to the relative-time
+   * bucket. A surface that also formats a device-setting-derived clock time (a
+   * scheduled wake reads the device time zone and 12/24-hour setting while it
+   * formats) needs a tick to re-derive that label within one interval even when
+   * the relative-time label has not crossed a bucket boundary.
+   */
+  refreshOnTick?: boolean;
+};
+
 /**
  * The clock for one row's relative-time label, quantized to the row's active
  * unit boundary. The row still shares the 10-second ticker, but its snapshot
  * only changes when the label would, so sub-minute ticks do not re-render or
  * re-run the `Intl` and accessibility derivations. A missing or unparsable
- * timestamp returns `undefined` without subscribing to the ticker.
+ * timestamp returns `undefined` without subscribing to the ticker, unless
+ * `refreshOnTick` keeps a live clock for a device-formatted time.
  */
-export function useRelativeTimeBucketNow(timestamp: string | null | undefined): number | undefined {
+export function useRelativeTimeBucketNow(
+  timestamp: string | null | undefined,
+  options?: RelativeTimeBucketNowOptions
+): number | undefined {
   const parsed = timestamp == null ? null : timestampMs(timestamp);
-  const ticker = parsed === null ? null : getNowTicker(RELATIVE_TIME_BUCKET_TICK_MS);
+  const refreshOnTick = options?.refreshOnTick === true;
+  const ticker =
+    parsed === null && !refreshOnTick ? null : getNowTicker(RELATIVE_TIME_BUCKET_TICK_MS);
   const getSnapshot = () => {
-    if (ticker === null || parsed === null) {
+    if (ticker === null) {
       return undefined;
     }
-    return quantizeRelativeTimeNow(ticker.getSnapshot(), parsed);
+    const nowMs = ticker.getSnapshot();
+    if (refreshOnTick || parsed === null) {
+      return nowMs;
+    }
+    return quantizeRelativeTimeNow(nowMs, parsed);
   };
   return useSyncExternalStore(ticker ? ticker.subscribe : noopSubscribe, getSnapshot);
 }

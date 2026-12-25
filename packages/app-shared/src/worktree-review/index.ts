@@ -585,6 +585,69 @@ function collectPatchRows(patch: string): PatchRow[] {
   return rows;
 }
 
+function getWorktreeReviewAnchorInputError({
+  capture,
+  path,
+  line,
+}: {
+  capture: WorktreeReviewCapture;
+  path: string;
+  line: { lineNumber: number };
+}): string | undefined {
+  const captureError = getWorktreeReviewCaptureError(capture);
+  if (captureError) return captureError;
+  if (!isValidWorktreeReviewPath(path)) {
+    return 'The saved review path is invalid.';
+  }
+  if (!Number.isSafeInteger(line.lineNumber) || line.lineNumber <= 0) {
+    return 'Select a valid line range on one side of the diff.';
+  }
+  return undefined;
+}
+
+/**
+ * A one-line review anchor built from a quote line the caller already resolved
+ * from the saved patch (for example, the mobile diff view reuses its parsed
+ * rows). Validation matches `createWorktreeReviewAnchorFromPatch`, which
+ * delegates here once it has located the tapped row.
+ */
+export function createWorktreeReviewAnchorFromQuoteLine({
+  capture,
+  path,
+  line,
+  quoteLine,
+}: {
+  capture: WorktreeReviewCapture;
+  path: string;
+  line: { side: 'deletions' | 'additions'; lineNumber: number };
+  quoteLine: WorktreeReviewQuoteLine;
+}): WorktreeReviewResult<WorktreeReviewAnchor> {
+  const inputError = getWorktreeReviewAnchorInputError({ capture, path, line });
+  if (inputError) return { ok: false, error: inputError };
+  const kindMatches =
+    line.side === 'deletions'
+      ? quoteLine.kind === 'deletion'
+      : quoteLine.kind === 'addition' || quoteLine.kind === 'context';
+  if (quoteLine.lineNumber !== line.lineNumber || !kindMatches) {
+    return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
+  }
+  const lines: WorktreeReviewQuoteLine[] = [
+    { lineNumber: quoteLine.lineNumber, kind: quoteLine.kind, text: quoteLine.text },
+  ];
+  const range = deriveWorktreeReviewRange(lines);
+  if (range === undefined) {
+    return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
+  }
+  const anchor: WorktreeReviewAnchor = {
+    capture: cloneWorktreeReviewCapture(capture),
+    path,
+    range,
+    quote: { source: 'saved-patch', lines },
+  };
+  const anchorError = getWorktreeReviewAnchorError(anchor);
+  return anchorError ? { ok: false, error: anchorError } : { ok: true, value: anchor };
+}
+
 /**
  * A one-line review anchor read from a saved patch. The app supplies the line
  * the reader tapped; the anchor's side follows the row's kind, exactly as a
@@ -601,14 +664,8 @@ export function createWorktreeReviewAnchorFromPatch({
   patch: string;
   line: { side: 'deletions' | 'additions'; lineNumber: number };
 }): WorktreeReviewResult<WorktreeReviewAnchor> {
-  const captureError = getWorktreeReviewCaptureError(capture);
-  if (captureError) return { ok: false, error: captureError };
-  if (!isValidWorktreeReviewPath(path)) {
-    return { ok: false, error: 'The saved review path is invalid.' };
-  }
-  if (!Number.isSafeInteger(line.lineNumber) || line.lineNumber <= 0) {
-    return { ok: false, error: 'Select a valid line range on one side of the diff.' };
-  }
+  const inputError = getWorktreeReviewAnchorInputError({ capture, path, line });
+  if (inputError) return { ok: false, error: inputError };
   const rows = collectPatchRows(patch);
   const matchesLine = (candidate: PatchRow): boolean =>
     candidate.lineNumber === line.lineNumber &&
@@ -619,19 +676,10 @@ export function createWorktreeReviewAnchorFromPatch({
   if (row === undefined) {
     return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
   }
-  const lines: WorktreeReviewQuoteLine[] = [
-    { lineNumber: row.lineNumber, kind: row.kind, text: row.text },
-  ];
-  const range = deriveWorktreeReviewRange(lines);
-  if (range === undefined) {
-    return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
-  }
-  const anchor: WorktreeReviewAnchor = {
-    capture: cloneWorktreeReviewCapture(capture),
+  return createWorktreeReviewAnchorFromQuoteLine({
+    capture,
     path,
-    range,
-    quote: { source: 'saved-patch', lines },
-  };
-  const anchorError = getWorktreeReviewAnchorError(anchor);
-  return anchorError ? { ok: false, error: anchorError } : { ok: true, value: anchor };
+    line,
+    quoteLine: { lineNumber: row.lineNumber, kind: row.kind, text: row.text },
+  });
 }

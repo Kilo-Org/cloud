@@ -23,6 +23,7 @@ import {
   type SessionChangesFile,
   type SessionChangesFilePatch,
   sessionChangesQuoteLineIndexFromPatch,
+  type SessionChangesResolvedQuoteLine,
   type SessionChangesReviewLine,
   type SessionChangesReviewSend,
   sessionChangesReviewSend,
@@ -518,14 +519,15 @@ export function useSessionChangesReview({
       return;
     }
     const patch = patchState.patch;
-    let quoteLine = line.quoteLine;
-    if (quoteLine === undefined) {
+    let quoteLine: SessionChangesResolvedQuoteLine | undefined = line.quoteLine;
+    if (quoteLine === undefined || quoteLine.patch !== patch) {
       let cached = patchLineIndexRef.current;
       if (cached === null || cached.patch !== patch) {
         cached = { patch, index: sessionChangesQuoteLineIndexFromPatch(patch) };
         patchLineIndexRef.current = cached;
       }
-      quoteLine = cached.index.get(`${line.side}:${line.lineNumber}`);
+      const resolved = cached.index.get(`${line.side}:${line.lineNumber}`);
+      quoteLine = resolved === undefined ? undefined : { patch, line: resolved };
     }
     const anchored = sessionChangesAnchorForLine({
       capture,

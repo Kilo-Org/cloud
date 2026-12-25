@@ -7,6 +7,7 @@ import {
   WORKTREE_REVIEW_PROMPT_INTRO,
   addWorktreeReviewComment,
   createWorktreeReviewAnchorFromPatch,
+  createWorktreeReviewAnchorFromQuoteLine,
   deriveWorktreeReviewRange,
   getWorktreeReviewAnchorError,
   getWorktreeReviewCommentsError,
@@ -120,6 +121,60 @@ describe('createWorktreeReviewAnchorFromPatch', () => {
         line: { side: 'additions', lineNumber: 1 },
       })
     ).toEqual({ ok: false, error: 'The saved review path is invalid.' });
+  });
+
+  it('builds the same anchor from a resolved quote line', () => {
+    const resolved = createWorktreeReviewAnchorFromQuoteLine({
+      capture,
+      path: 'src/app.ts',
+      line: { side: 'additions', lineNumber: 2 },
+      quoteLine: { lineNumber: 2, kind: 'addition', text: 'const b = 3;\n' },
+    });
+    expect(resolved).toEqual({
+      ok: true,
+      value: anchorFor(2, 'additions').anchor,
+    });
+  });
+
+  it('rejects a resolved quote line for another line, side, or invalid input', () => {
+    expect(
+      createWorktreeReviewAnchorFromQuoteLine({
+        capture,
+        path: 'src/app.ts',
+        line: { side: 'additions', lineNumber: 2 },
+        quoteLine: { lineNumber: 3, kind: 'addition', text: 'const c = 4;\n' },
+      })
+    ).toEqual({
+      ok: false,
+      error: 'The selected lines are not fully available in this saved diff.',
+    });
+    expect(
+      createWorktreeReviewAnchorFromQuoteLine({
+        capture,
+        path: 'src/app.ts',
+        line: { side: 'deletions', lineNumber: 2 },
+        quoteLine: { lineNumber: 2, kind: 'addition', text: 'const b = 3;\n' },
+      })
+    ).toEqual({
+      ok: false,
+      error: 'The selected lines are not fully available in this saved diff.',
+    });
+    expect(
+      createWorktreeReviewAnchorFromQuoteLine({
+        capture,
+        path: '../escape.ts',
+        line: { side: 'additions', lineNumber: 2 },
+        quoteLine: { lineNumber: 2, kind: 'addition', text: 'const b = 3;\n' },
+      })
+    ).toEqual({ ok: false, error: 'The saved review path is invalid.' });
+    expect(
+      createWorktreeReviewAnchorFromQuoteLine({
+        capture: { ...capture, userId: '' },
+        path: 'src/app.ts',
+        line: { side: 'additions', lineNumber: 2 },
+        quoteLine: { lineNumber: 2, kind: 'addition', text: 'const b = 3;\n' },
+      })
+    ).toEqual({ ok: false, error: 'The saved review capture is invalid.' });
   });
 
   it('drops the newline a no-newline marker takes away', () => {

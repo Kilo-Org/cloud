@@ -15,6 +15,8 @@ import {
   sessionChangesFilePatch,
   type SessionChangesFileResult,
   sessionChangesQuoteLineFromParsedLine,
+  sessionChangesQuoteLineIndexFromPatch,
+  sessionChangesQuoteLinesForParsedPatch,
   sessionChangesReviewSend,
   type SessionChangesSnapshot,
   sessionChangesStaleCommentIds,
@@ -624,6 +626,8 @@ describe('sessionChangesAnchorForLine', () => {
   const noNewline = String.raw`\ No newline at end of file`;
   const NO_NEWLINE_PATCH = ['@@ -1,1 +1,1 @@', '-old', noNewline, '+new', noNewline, ''].join('\n');
   const NO_NEWLINE_CONTEXT_PATCH = ['@@ -1,1 +1,1 @@', ' same', noNewline, ''].join('\n');
+  const CRLF_PATCH = ['@@ -1,2 +1,3 @@', ' one', '-two', '+three', ' four', ''].join('\r\n');
+  const STALE_PATCH = PATCH.replace('+three', '+other');
 
   it('matches shared patch anchors for parsed rows and EOF lines', () => {
     const patches = [PATCH, NO_NEWLINE_PATCH, NO_NEWLINE_CONTEXT_PATCH];
@@ -648,7 +652,7 @@ describe('sessionChangesAnchorForLine', () => {
             path: file.path,
             patch,
             line,
-            quoteLine,
+            quoteLine: { patch, line: quoteLine },
           });
           const expected = createWorktreeReviewAnchorFromPatch({
             capture: capture(),
@@ -660,6 +664,54 @@ describe('sessionChangesAnchorForLine', () => {
         }
       }
     }
+  });
+
+  it('builds the same quote lines as the raw patch index and skips CRLF parsed rows', () => {
+    const parsedIndex = sessionChangesQuoteLinesForParsedPatch(PATCH, parsePatch(PATCH));
+    const rawIndex = sessionChangesQuoteLineIndexFromPatch(PATCH);
+    expect([...parsedIndex.keys()].sort()).toEqual([...rawIndex.keys()].sort());
+    for (const [key, raw] of rawIndex) {
+      expect(parsedIndex.get(key)).toEqual({ patch: PATCH, line: raw });
+    }
+
+    const crlfIndex = sessionChangesQuoteLinesForParsedPatch(CRLF_PATCH, parsePatch(CRLF_PATCH));
+    expect(crlfIndex.size).toBe(0);
+    const crlfRaw = sessionChangesQuoteLineIndexFromPatch(CRLF_PATCH).get('additions:2');
+    expect(crlfRaw?.text).toBe('three\r\n');
+    const line = { side: 'additions' as const, lineNumber: 2 };
+    const crlfExpected = createWorktreeReviewAnchorFromPatch({
+      capture: capture(),
+      path: file.path,
+      patch: CRLF_PATCH,
+      line,
+    });
+    const crlfRawActual = sessionChangesAnchorForLine({
+      capture: capture(),
+      path: file.path,
+      patch: CRLF_PATCH,
+      line,
+      quoteLine: crlfRaw === undefined ? undefined : { patch: CRLF_PATCH, line: crlfRaw },
+    });
+    expect(crlfRawActual).toEqual(
+      crlfExpected.ok ? { ok: true, anchor: crlfExpected.value } : crlfExpected
+    );
+    const parsedCrlfLine = parsePatch(CRLF_PATCH).hunks[0]?.lines.find(
+      parsedLine => parsedLine.newLine === 2
+    );
+    const parsedCrlfQuote =
+      parsedCrlfLine === undefined ? null : sessionChangesQuoteLineFromParsedLine(parsedCrlfLine);
+    expect(parsedCrlfQuote?.text).toBe('three\n');
+    const crlfParsedActual = sessionChangesAnchorForLine({
+      capture: capture(),
+      path: file.path,
+      patch: CRLF_PATCH,
+      line,
+      quoteLine:
+        parsedCrlfQuote === null ? undefined : { patch: CRLF_PATCH, line: parsedCrlfQuote },
+    });
+    expect(crlfParsedActual).toEqual(
+      crlfExpected.ok ? { ok: true, anchor: crlfExpected.value } : crlfExpected
+    );
   });
 
   it('anchors from a pre-parsed quote line without reparsing the patch', async () => {
@@ -680,7 +732,10 @@ describe('sessionChangesAnchorForLine', () => {
     try {
       const mobileReview = await import('@/lib/session-changes-review');
       const line = { side: 'additions' as const, lineNumber: 2 };
-      const quoteLine = { lineNumber: 2, kind: 'addition' as const, text: 'three\n' };
+      const quoteLine = {
+        patch: PATCH,
+        line: { lineNumber: 2, kind: 'addition' as const, text: 'three\n' },
+      };
       const anchored = mobileReview.sessionChangesAnchorForLine({
         capture: capture(),
         path: file.path,
@@ -689,6 +744,9 @@ describe('sessionChangesAnchorForLine', () => {
         quoteLine,
       });
       expect(anchored.ok).toBe(true);
+      if (!anchored.ok) {
+        return;
+      }
       expect(parseSpy).not.toHaveBeenCalled();
 
       const fallback = mobileReview.sessionChangesAnchorForLine({
@@ -699,6 +757,19 @@ describe('sessionChangesAnchorForLine', () => {
       });
       expect(fallback.ok).toBe(true);
       expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      const stale = mobileReview.sessionChangesAnchorForLine({
+        capture: capture(),
+        path: file.path,
+        patch: PATCH,
+        line,
+        quoteLine: {
+          patch: STALE_PATCH,
+          line: { lineNumber: 2, kind: 'addition' as const, text: 'stale\n' },
+        },
+      });
+      expect(stale).toEqual({ ok: true, anchor: anchored.anchor });
+      expect(parseSpy).toHaveBeenCalledTimes(2);
     } finally {
       vi.doUnmock('@kilocode/app-shared/worktree-review');
       vi.resetModules();
@@ -707,7 +778,10 @@ describe('sessionChangesAnchorForLine', () => {
 
   it('keeps validation errors identical for pre-parsed quote lines', () => {
     const line = { side: 'additions' as const, lineNumber: 2 };
-    const quoteLine = { lineNumber: 2, kind: 'addition' as const, text: 'three\n' };
+    const quoteLine = {
+      patch: PATCH,
+      line: { lineNumber: 2, kind: 'addition' as const, text: 'three\n' },
+    };
     const invalidCapture = { ...capture(), userId: '' };
     const invalidPath = '';
     const invalidLine = { side: 'additions' as const, lineNumber: 0 };
@@ -751,7 +825,7 @@ describe('sessionChangesAnchorForLine', () => {
       path: file.path,
       patch: PATCH,
       line: invalidLine,
-      quoteLine: { ...quoteLine, lineNumber: 0 },
+      quoteLine: { ...quoteLine, line: { ...quoteLine.line, lineNumber: 0 } },
     });
     const expectedLine = createWorktreeReviewAnchorFromPatch({
       capture: capture(),
@@ -769,7 +843,7 @@ describe('sessionChangesAnchorForLine', () => {
         path: file.path,
         patch: PATCH,
         line,
-        quoteLine: { lineNumber: 2, kind: 'deletion', text: 'two\n' },
+        quoteLine: { patch: PATCH, line: { lineNumber: 2, kind: 'deletion', text: 'two\n' } },
       })
     ).toEqual({
       ok: false,
@@ -781,7 +855,7 @@ describe('sessionChangesAnchorForLine', () => {
         path: file.path,
         patch: PATCH,
         line: { side: 'deletions', lineNumber: 2 },
-        quoteLine: { lineNumber: 2, kind: 'addition', text: 'three\n' },
+        quoteLine: { patch: PATCH, line: { lineNumber: 2, kind: 'addition', text: 'three\n' } },
       })
     ).toEqual({
       ok: false,
@@ -793,7 +867,7 @@ describe('sessionChangesAnchorForLine', () => {
         path: file.path,
         patch: PATCH,
         line,
-        quoteLine: { lineNumber: 2, kind: 'addition', text: 'bad\nline\n' },
+        quoteLine: { patch: PATCH, line: { lineNumber: 2, kind: 'addition', text: 'bad\nline\n' } },
       })
     ).toEqual({
       ok: false,

@@ -27,13 +27,11 @@ import {
 import { useDetailScreenBottomPadding } from '@/lib/screen-insets';
 import {
   type SessionChangesFilePatch,
-  sessionChangesQuoteLineFromParsedLine,
+  sessionChangesQuoteLinesForParsedPatch,
+  type SessionChangesResolvedQuoteLine,
   type SessionChangesReviewLine,
 } from '@/lib/session-changes-review';
-import {
-  type WorktreeReviewComment,
-  type WorktreeReviewQuoteLine,
-} from '@kilocode/app-shared/worktree-review';
+import { type WorktreeReviewComment } from '@kilocode/app-shared/worktree-review';
 
 type FileRow =
   | { kind: 'hunk'; key: string; header: string }
@@ -158,26 +156,20 @@ export function SessionChangesFileView({
   );
   const bottomPadding = useDetailScreenBottomPadding();
   const language = useMemo(() => languageForPath(path), [path]);
-  const parsed = useMemo(
-    () => (patchState?.status === 'available' ? parsePatch(patchState.patch) : null),
-    [patchState]
-  );
+  const patch = patchState?.status === 'available' ? patchState.patch : null;
+  const parsed = useMemo(() => (patch === null ? null : parsePatch(patch)), [patch]);
   const parsedView = useMemo(() => {
-    if (parsed === null) {
-      return { rows: [] as FileRow[], quoteLines: new Map<string, WorktreeReviewQuoteLine>() };
+    if (parsed === null || patch === null) {
+      return {
+        rows: [] as FileRow[],
+        quoteLines: new Map<string, SessionChangesResolvedQuoteLine>(),
+      };
     }
-    const rows = buildFileRows(parsed);
-    const quoteLines = new Map<string, WorktreeReviewQuoteLine>();
-    for (const row of rows) {
-      if (row.kind === 'line') {
-        const quoteLine = sessionChangesQuoteLineFromParsedLine(row.line);
-        if (quoteLine !== null) {
-          quoteLines.set(reviewLineKey(row.reviewSide, row.reviewLine), quoteLine);
-        }
-      }
-    }
-    return { rows, quoteLines };
-  }, [parsed]);
+    return {
+      rows: buildFileRows(parsed),
+      quoteLines: sessionChangesQuoteLinesForParsedPatch(patch, parsed),
+    };
+  }, [parsed, patch]);
   const rows = parsedView.rows;
   const commentedLines = useMemo(
     () =>

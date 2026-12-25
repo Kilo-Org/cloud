@@ -742,11 +742,15 @@ describe('cacheToolAttachment write lifetime', () => {
     mockTempWrite(() => write.promise);
 
     cacheToolAttachment('part-late', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
+    await drainCacheWrites();
+    expect(isToolCardImagePending('part-late')).toBe(true);
+
     clearToolCardImageCache();
     write.resolve(undefined);
     await drainCacheWrites();
 
     expect(getToolCardImageUri('part-late')).toBeUndefined();
+    expect(isToolCardImagePending('part-late')).toBe(false);
   });
 
   it('does not retry a failed create: the latch holds until the cache is cleared', async () => {

@@ -71,17 +71,21 @@ vi.mock('expo-secure-store', () => ({
 
 /* eslint-disable import/first */
 import {
+  clearCacheScopeForAccount,
   clearCacheScopeForSignOut,
+  COLD_START_HINT_TIMEOUT_MS,
   createReadCachePersister,
   isReadCacheAllowedKey,
   READ_CACHE_MAX_AGE_MS,
   READ_CACHE_MAX_BYTES,
   readCachedUserId,
   readCacheScope,
+  recordActiveReadCacheUser,
   resetReadCacheForTests,
   restorePersistedCacheOnColdStart,
   SCHEMA_VERSION,
   shouldPersistReadCacheQuery,
+  takeOverColdStartHint,
   takeOverColdStartRestore,
 } from './read-cache';
 import { GET_ME_QUERY_KEY, makePersistedClient } from './test-fixtures';
@@ -1049,13 +1053,102 @@ describe('cold-start restore and takeover', () => {
       expect(kv.getItem).toHaveBeenCalled();
     });
     // The mount takes over while the KV read is still in flight: the restore
-    // must not hydrate after the authoritative identity has taken over.
+    // must not hydrate after the authoritative identity has taken over, but the
+    // hint account it already read is still reported so its data can be cleared.
     expect(takeOverColdStartRestore()).toBeNull();
+    expect(takeOverColdStartHint()).toEqual({ kind: 'resolved', userId: 'u1' });
     restoreRead.resolve?.(JSON.stringify(makePersistedClient({ id: 'u1' })));
     await restorePromise;
 
     expect(queryClient.getQueryData(GET_ME_QUERY_KEY)).toBeUndefined();
     expect(takeOverColdStartRestore()).toBeNull();
+  });
+
+  it('regression: preserves an in-flight identity-hint read across takeover without hydrating', async () => {
+    const { kv } = createFakeKv();
+    const hintRead = Promise.withResolvers<string | null>();
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(() => hintRead.promise);
+    const queryClient = new QueryClient();
+
+    const restorePromise = restorePersistedCacheOnColdStart(queryClient);
+    await vi.waitFor(() => {
+      expect(SecureStore.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+    });
+
+    // The mount takes over while SecureStore.getItemAsync is still pending:
+    // the KV restore is abandoned, but the pending hint lookup stays available
+    // so the mount can resolve ownership before allowing hydration or writes.
+    expect(takeOverColdStartRestore()).toBeNull();
+    const hint = takeOverColdStartHint();
+    expect(hint.kind).toBe('pending');
+    expect(takeOverColdStartHint()).toEqual({ kind: 'none' });
+
+    hintRead.resolve('00000000-0000-4000-8000-000000000001');
+    if (hint.kind !== 'pending') {
+      throw new Error('Expected a pending cold-start hint lookup');
+    }
+    await expect(hint.promise).resolves.toEqual({
+      kind: 'resolved',
+      userId: '00000000-0000-4000-8000-000000000001',
+    });
+    await restorePromise;
+
+    expect(kv.getItem).not.toHaveBeenCalled();
+    expect(takeOverColdStartRestore()).toBeNull();
+    expect(takeOverColdStartHint()).toEqual({ kind: 'none' });
+  });
+
+  it('regression: sign-out filters the cleared account out of a pending hint read', async () => {
+    createFakeKv();
+    const hintRead = Promise.withResolvers<string | null>();
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(() => hintRead.promise);
+    const queryClient = new QueryClient();
+
+    const restorePromise = restorePersistedCacheOnColdStart(queryClient);
+    await vi.waitFor(() => {
+      expect(SecureStore.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+    });
+
+    const hint = takeOverColdStartHint();
+    expect(hint.kind).toBe('pending');
+    await clearCacheScopeForSignOut('00000000-0000-4000-8000-000000000001');
+
+    hintRead.resolve('00000000-0000-4000-8000-000000000001');
+    if (hint.kind !== 'pending') {
+      throw new Error('Expected a pending cold-start hint lookup');
+    }
+    await expect(hint.promise).resolves.toEqual({ kind: 'resolved', userId: null });
+    await restorePromise;
+    expect(takeOverColdStartHint()).toEqual({ kind: 'none' });
+  });
+
+  it('regression: treats a hung identity-hint read as unresolved after the timeout bound', async () => {
+    vi.useFakeTimers();
+    try {
+      createFakeKv();
+      const hintRead = Promise.withResolvers<string | null>();
+      vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(() => hintRead.promise);
+      const queryClient = new QueryClient();
+
+      const restore = restorePersistedCacheOnColdStart(queryClient);
+      expect(SecureStore.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+      await vi.advanceTimersByTimeAsync(COLD_START_HINT_TIMEOUT_MS + 1);
+      await expect(restore).resolves.toBeUndefined();
+
+      expect(kvMock.getItem).not.toHaveBeenCalled();
+      expect(takeOverColdStartRestore()).toBeNull();
+      expect(takeOverColdStartHint()).toEqual({ kind: 'unresolved' });
+
+      // A late resolution after the bound is ignored: ownership already
+      // settled as unresolved and the restore must not start hydrating.
+      hintRead.resolve('u1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(kvMock.getItem).not.toHaveBeenCalled();
+      expect(takeOverColdStartRestore()).toBeNull();
+      expect(takeOverColdStartHint()).toEqual({ kind: 'none' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('never hydrates when the auth epoch changes while the restore read is in flight', async () => {
@@ -1155,6 +1248,87 @@ describe('cold-start restore and takeover', () => {
 // mismatch, and no-restore cases are asserted in cache-persistence-mount.test.
 
 describe('sign-out cleanup', () => {
+  it('regression: a direct-switch scope clear keeps the active identity tracked', async () => {
+    const { kv } = createFakeKv();
+    recordActiveReadCacheUser('u1');
+
+    await clearCacheScopeForAccount('u1');
+
+    expect(kv.clearScopePrefix).toHaveBeenCalledWith('cache:u1:');
+    expect(recordActiveReadCacheUser('u2')).toBe('u1');
+  });
+
+  it('clears the active identity tracking on sign-out cleanup', async () => {
+    recordActiveReadCacheUser('u1');
+
+    await clearCacheScopeForSignOut('u1');
+
+    expect(recordActiveReadCacheUser('u2')).toBeNull();
+  });
+
+  it('regression: sign-out cleanup drops the completed restore scope of the signed-out user', async () => {
+    const { scopes } = createFakeKv();
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    scopes.set(
+      readCacheScope('u1'),
+      new Map([['read-cache', JSON.stringify(makePersistedClient({ id: 'u1' }))]])
+    );
+    const queryClient = new QueryClient();
+
+    await restorePersistedCacheOnColdStart(queryClient);
+    await clearCacheScopeForSignOut('u1');
+
+    expect(takeOverColdStartRestore()).toBeNull();
+    expect(takeOverColdStartHint()).toEqual({ kind: 'none' });
+  });
+
+  it('regression: sign-out cleanup abandons an in-flight restore for the signed-out user', async () => {
+    const { kv, scopes } = createFakeKv();
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    scopes.set(
+      readCacheScope('u1'),
+      new Map([['read-cache', JSON.stringify(makePersistedClient({ id: 'u1' }))]])
+    );
+    const restoreRead: { resolve: ((value: string | null) => void) | null } = { resolve: null };
+    kv.getItem.mockImplementationOnce(
+      async () =>
+        new Promise<string | null>(resolve => {
+          restoreRead.resolve = resolve;
+        })
+    );
+    const queryClient = new QueryClient();
+
+    const restorePromise = restorePersistedCacheOnColdStart(queryClient);
+    await vi.waitFor(() => {
+      expect(kv.getItem).toHaveBeenCalled();
+    });
+
+    await clearCacheScopeForSignOut('u1');
+    restoreRead.resolve?.(JSON.stringify(makePersistedClient({ id: 'u1' })));
+    await restorePromise;
+
+    expect(queryClient.getQueryData(GET_ME_QUERY_KEY)).toBeUndefined();
+    expect(takeOverColdStartRestore()).toBeNull();
+  });
+
+  it('keeps another account restored scope when a different user signs out', async () => {
+    const { scopes } = createFakeKv();
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    scopes.set(
+      readCacheScope('u1'),
+      new Map([['read-cache', JSON.stringify(makePersistedClient({ id: 'u1' }))]])
+    );
+    const queryClient = new QueryClient();
+
+    await restorePersistedCacheOnColdStart(queryClient);
+    await clearCacheScopeForSignOut('u2');
+    expect(takeOverColdStartRestore()).toBe(readCacheScope('u1'));
+
+    await restorePersistedCacheOnColdStart(queryClient);
+    await clearCacheScopeForSignOut(null);
+    expect(takeOverColdStartRestore()).toBeNull();
+  });
+
   it('clears every schema version of the known user cache scope on sign-out', async () => {
     const { kv } = createFakeKv();
 

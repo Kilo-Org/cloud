@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- Jest mocks must be registered before loading the hook. */
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { createRequire } from 'node:module';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -606,6 +607,12 @@ describe('useSignInFlow discovery cancellation', () => {
     mounted = mountFlow({ searchParams: {}, error: 'EMAIL-SIGNUP-DISABLED' });
 
     expect(mounted.container.querySelector('#error')?.textContent).toBe('EMAIL-SIGNUP-DISABLED');
+  });
+
+  it('allows every shared auth error code from the callback', () => {
+    for (const code of AUTH_ERROR_CODES) {
+      expect(callbackAuthErrors.has(code)).toBe(true);
+    }
   });
 
   it('allows every canonical magic-link email validation code from the callback', () => {

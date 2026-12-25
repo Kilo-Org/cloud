@@ -39,7 +39,7 @@ function findEnvironmentDetailsCacheTargetIndex(
   const environmentDetailsIndex = content.findIndex(
     (item, index) =>
       index > 0 &&
-      (item.type === 'text' || item.type === 'input_text') &&
+      (item?.type === 'text' || item?.type === 'input_text') &&
       item.text?.startsWith('<environment_details>')
   );
   return environmentDetailsIndex > 0 ? environmentDetailsIndex - 1 : undefined;
@@ -208,7 +208,7 @@ export function isCacheableMessagesContentBlock(
   Anthropic.ContentBlockParam,
   Anthropic.ThinkingBlockParam | Anthropic.RedactedThinkingBlockParam
 > {
-  return !isThinkingContentBlock(item);
+  return !!item && !isThinkingContentBlock(item);
 }
 
 function hasCacheableMessagesContent(message: Anthropic.MessageParam) {

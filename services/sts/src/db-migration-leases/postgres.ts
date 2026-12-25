@@ -38,6 +38,38 @@ export const DbMigrationSslModeSchema = z.enum(['verify-full', 'require', 'disab
 
 export type DbMigrationSslMode = z.infer<typeof DbMigrationSslModeSchema>;
 
+/** The client-facing endpoint of a target: where the migration job connects and how. */
+export interface DbMigrationClientEndpoint {
+  host: string;
+  port: number;
+  database: string;
+  sslMode: DbMigrationSslMode;
+}
+
+/**
+ * The single source of truth for the endpoint a target exposes to validation and to the CI job's
+ * connection URL. Direct targets may override the client host and port while keeping the issuer
+ * host and database.
+ */
+export function resolveMigrationClientEndpoint(
+  target: DbMigrationTargetConfig
+): DbMigrationClientEndpoint {
+  if (target.mode === 'hyperdrive') {
+    return {
+      host: target.clientHost,
+      port: target.clientPort,
+      database: target.clientDatabase,
+      sslMode: target.sslMode,
+    };
+  }
+  return {
+    host: target.clientHost ?? target.host,
+    port: target.clientPort ?? target.port,
+    database: target.database,
+    sslMode: target.sslMode,
+  };
+}
+
 /**
  * How STS connects to one target database as `kilo_lease_issuer` and how it builds the
  * client-facing connection URL returned to the GitHub Actions migration job.
@@ -75,20 +107,20 @@ export const DbMigrationTargetConfigSchema = z
   ])
   .refine(
     target => {
-      const clientHost =
-        target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
+      const endpoint = resolveMigrationClientEndpoint(target);
       const issuerLoopback = target.mode === 'hyperdrive' ? true : isLoopbackHost(target.host);
-      return target.sslMode === 'verify-full' || (isLoopbackHost(clientHost) && issuerLoopback);
+      return (
+        endpoint.sslMode === 'verify-full' || (isLoopbackHost(endpoint.host) && issuerLoopback)
+      );
     },
     { message: 'sslMode must be verify-full for non-loopback hosts' }
   )
   .refine(
     target => {
-      const clientHost =
-        target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
+      const endpoint = resolveMigrationClientEndpoint(target);
       const issuerHost = target.mode === 'direct' ? target.host : null;
       return (
-        !SUPABASE_POOLER_HOST_PATTERN.test(clientHost) &&
+        !SUPABASE_POOLER_HOST_PATTERN.test(endpoint.host) &&
         (issuerHost === null || !SUPABASE_POOLER_HOST_PATTERN.test(issuerHost))
       );
     },
@@ -281,11 +313,7 @@ export function buildMigrationConnectionUrl(
   roleName: string,
   password: string
 ): string {
-  const host =
-    target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
-  const port =
-    target.mode === 'hyperdrive' ? target.clientPort : (target.clientPort ?? target.port);
-  const database = target.mode === 'hyperdrive' ? target.clientDatabase : target.database;
+  const { host, port, database } = resolveMigrationClientEndpoint(target);
   const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
   return `postgresql://${encodeURIComponent(roleName)}:${encodeURIComponent(password)}@${formattedHost}:${port}/${encodeURIComponent(database)}?sslmode=${target.sslMode}`;
 }

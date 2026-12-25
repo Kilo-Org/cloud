@@ -8,6 +8,7 @@ import {
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
+import { type Denial } from '../../src/audit/denials';
 import {
   deniedEvent,
   stsSource,
@@ -120,6 +121,27 @@ describe('STS token audit events', () => {
       OCSF_API_ACTIVITY.delete
     );
     expect(deniedEvent(window, { ...deploy }).data.activityId).toBe(OCSF_API_ACTIVITY.create);
+  });
+
+  it('audits legacy bundle rows but rejects an unrecognized denial kind', () => {
+    const window = {
+      environment: 'production' as const,
+      count: 1,
+      windowStart: '2026-11-26T12:00:00.000Z',
+      overflow: false,
+    };
+    const base = {
+      channel: 'http' as const,
+      reason: 'identity_rejected' as const,
+      actor: 'ci-configured',
+      claims: {},
+    };
+    expect(deniedEvent(window, base).type).toBe('ai.kilo.sts.bundle.denied');
+    expect(deniedEvent(window, { ...base, kind: 'bundle' as const }).type).toBe(
+      'ai.kilo.sts.bundle.denied'
+    );
+    const unknown = { ...base, kind: 'future_kind' } as unknown as Denial;
+    expect(() => deniedEvent(window, unknown)).toThrow(/unknown denial kind: future_kind/);
   });
 
   it('pass the producer-side check at their largest, alone and in a full batch', async () => {

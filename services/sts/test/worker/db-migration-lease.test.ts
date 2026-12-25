@@ -26,8 +26,11 @@ import {
 import {
   DB_LEASE_CLOSE_TIMEOUT_MS,
   DB_LEASE_QUERY_TIMEOUT_MS,
+  DbMigrationTargetConfigSchema,
   PgDbMigrationClient,
+  buildMigrationConnectionUrl,
   classifyDbError,
+  resolveMigrationClientEndpoint,
   type CreateLeaseOutcome,
   type DbMigrationIssuerConnection,
   type DbMigrationPostgresClient,
@@ -1647,6 +1650,125 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
         }),
       })
     ).not.toThrow();
+  });
+});
+
+describe('db migration client endpoint resolution', () => {
+  const configuredTarget = config.dbMigrationLeaseTargets.app;
+  if (configuredTarget?.mode !== 'direct') throw new Error('missing direct test migration target');
+  const directInput = {
+    mode: 'direct',
+    host: 'example.test',
+    port: 5433,
+    database: 'appdb',
+    user: 'kilo_lease_issuer',
+    clientHost: undefined,
+    clientPort: undefined,
+    sslMode: 'verify-full',
+  } as const;
+
+  const expectConnectionUrl = (
+    url: string,
+    expected: { host: string; port: number; database: string; sslMode: string }
+  ) => {
+    const parsed = new URL(url);
+    expect(parsed.protocol).toBe('postgresql:');
+    expect(parsed.username).toBe('kilo_mig_run');
+    expect(parsed.hostname).toBe(expected.host);
+    expect(parsed.port).toBe(String(expected.port));
+    expect(parsed.pathname).toBe(`/${expected.database}`);
+    expect(parsed.searchParams.get('sslmode')).toBe(expected.sslMode);
+  };
+
+  it('resolves hyperdrive targets from their client fields', () => {
+    const target = DbMigrationTargetConfigSchema.parse({
+      mode: 'hyperdrive',
+      binding: 'DB_MIGRATION_LEASE_APP',
+      clientHost: 'example.test',
+      clientPort: 6543,
+      clientDatabase: 'appdb',
+      sslMode: 'verify-full',
+    });
+    expect(resolveMigrationClientEndpoint(target)).toEqual({
+      host: 'example.test',
+      port: 6543,
+      database: 'appdb',
+      sslMode: 'verify-full',
+    });
+    expectConnectionUrl(buildMigrationConnectionUrl(target, 'kilo_mig_run', 'fixture'), {
+      host: 'example.test',
+      port: 6543,
+      database: 'appdb',
+      sslMode: 'verify-full',
+    });
+  });
+
+  it('resolves direct targets and client overrides for validation and URL construction', () => {
+    const direct = DbMigrationTargetConfigSchema.parse({ ...configuredTarget, ...directInput });
+    expect(resolveMigrationClientEndpoint(direct)).toEqual({
+      host: 'example.test',
+      port: 5433,
+      database: 'appdb',
+      sslMode: 'verify-full',
+    });
+    expectConnectionUrl(buildMigrationConnectionUrl(direct, 'kilo_mig_run', 'fixture'), {
+      host: 'example.test',
+      port: 5433,
+      database: 'appdb',
+      sslMode: 'verify-full',
+    });
+
+    const overridden = DbMigrationTargetConfigSchema.parse({
+      ...configuredTarget,
+      ...directInput,
+      host: 'localhost',
+      clientHost: 'example.test',
+      clientPort: 6543,
+    });
+    expect(resolveMigrationClientEndpoint(overridden)).toEqual({
+      host: 'example.test',
+      port: 6543,
+      database: 'appdb',
+      sslMode: 'verify-full',
+    });
+    expectConnectionUrl(buildMigrationConnectionUrl(overridden, 'kilo_mig_run', 'fixture'), {
+      host: 'example.test',
+      port: 6543,
+      database: 'appdb',
+      sslMode: 'verify-full',
+    });
+  });
+
+  it('validates direct-mode client overrides against the resolved endpoint', () => {
+    expect(() =>
+      DbMigrationTargetConfigSchema.parse({
+        ...configuredTarget,
+        ...directInput,
+        host: 'localhost',
+        clientHost: 'example.test',
+        sslMode: 'disable',
+      })
+    ).toThrow(/sslMode must be verify-full for non-loopback hosts/);
+
+    expect(() =>
+      DbMigrationTargetConfigSchema.parse({
+        ...configuredTarget,
+        ...directInput,
+        host: 'localhost',
+        clientHost: 'aws-0-eu-central-1.pooler.supabase.com',
+      })
+    ).toThrow(/must connect directly, not through a Supabase pooler/);
+
+    expect(
+      DbMigrationTargetConfigSchema.parse({
+        ...configuredTarget,
+        ...directInput,
+        host: 'localhost',
+        clientHost: 'localhost',
+        clientPort: 6543,
+        sslMode: 'disable',
+      })
+    ).toMatchObject({ clientHost: 'localhost', clientPort: 6543, sslMode: 'disable' });
   });
 });
 

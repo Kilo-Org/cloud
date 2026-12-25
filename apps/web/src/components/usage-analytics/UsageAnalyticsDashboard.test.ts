@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { UsageTableColumn, UsageTableRow } from '@/components/usage/UsageTableBase';
+import type { Dimension } from './types';
 import type * as DashboardModule from './UsageAnalyticsDashboard';
 
 const mockEmptyFilters = {
@@ -37,7 +38,7 @@ const mockLoadUsageExport = jest.fn();
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 let mockIsKiloAdmin = false;
 let mockDashboardFilters: MockFilters = mockEmptyFilters;
-let mockDashboardGroupBy: 'none' | 'user' = 'none';
+let mockDashboardGroupBy: Dimension | 'none' = 'none';
 let mockDashboardUsageView:
   | 'ai-usage'
   | 'overview'
@@ -61,6 +62,10 @@ let mockTableData:
     }
   | undefined;
 let mockLastTableProps: { columns: UsageTableColumn[]; data: UsageTableRow[] } | undefined;
+let mockLastSeriesLabelFor: ((value: string) => string) | undefined;
+let mockLastToolbarLabelForDimensionValue:
+  | ((dimension: Dimension, value: string) => string)
+  | undefined;
 
 const mockPanelRenders = {
   summary: 0,
@@ -299,7 +304,8 @@ jest.mock('./BreakdownPieChart', () => ({
 jest.mock('./ComputeUsageSection', () => ({ ComputeUsageSection: () => null }));
 jest.mock('./FeatureAdoptionView', () => ({ FeatureAdoptionView: () => null }));
 jest.mock('./PrimaryChart', () => ({
-  PrimaryChart: () => {
+  PrimaryChart: ({ seriesLabelFor }: { seriesLabelFor?: (value: string) => string }) => {
+    mockLastSeriesLabelFor = seriesLabelFor;
     mockPanelRenders.timeseries += 1;
     return null;
   },
@@ -323,7 +329,12 @@ jest.mock('./UsageAnalyticsSidebar', () => ({
 jest.mock('./UsageAnalyticsToolbar', () => {
   const react = jest.requireActual('react');
   return {
-    UsageAnalyticsToolbar: () => {
+    UsageAnalyticsToolbar: ({
+      labelForDimensionValue,
+    }: {
+      labelForDimensionValue?: (dimension: Dimension, value: string) => string;
+    }) => {
+      mockLastToolbarLabelForDimensionValue = labelForDimensionValue;
       mockPanelRenders.toolbar += 1;
       return react.createElement('div', { 'data-usage-toolbar': 'true' });
     },
@@ -421,6 +432,8 @@ beforeEach(() => {
   mockUserBreakdown = undefined;
   mockTableData = undefined;
   mockLastTableProps = undefined;
+  mockLastSeriesLabelFor = undefined;
+  mockLastToolbarLabelForDimensionValue = undefined;
   mockSummaryState = {};
   for (const key of Object.keys(mockPanelRenders) as (keyof typeof mockPanelRenders)[]) {
     mockPanelRenders[key] = 0;
@@ -650,6 +663,87 @@ describe('UsageAnalyticsDashboard error state', () => {
     const row = mockLastTableProps?.data[0];
     if (!userColumn || !row) throw new Error('User table column missing');
     expect(userColumn.render?.('user-1', row)).toBe('alice@example.test');
+  });
+
+  it('formats inference provider display labels for table rows, chart series, and filters', () => {
+    mockDashboardGroupBy = 'inferenceProvider';
+    mockTableData = {
+      rows: [
+        {
+          datetime: '2026-12-01T00:00:00.000Z',
+          dimensions: { inferenceProvider: 'bedrock' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+        {
+          datetime: '2026-12-02T00:00:00.000Z',
+          dimensions: { inferenceProvider: 'acme-labs' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+        {
+          datetime: '2026-12-03T00:00:00.000Z',
+          dimensions: { inferenceProvider: '' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+        {
+          datetime: '2026-12-04T00:00:00.000Z',
+          dimensions: {},
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+      ],
+    };
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const providerColumn = mockLastTableProps?.columns.find(
+      column => column.key === 'dim_inferenceProvider'
+    );
+    const [bedrockRow, fallbackRow, emptyRow, missingRow] = mockLastTableProps?.data ?? [];
+    if (!providerColumn || !bedrockRow || !fallbackRow || !emptyRow || !missingRow) {
+      throw new Error('Inference provider table coverage missing');
+    }
+
+    expect(providerColumn.label).toBe('Provider');
+    expect(providerColumn.render?.('bedrock', bedrockRow)).toBe('Amazon Bedrock');
+    expect(providerColumn.sortAccessor?.(bedrockRow)).toBe('Amazon Bedrock');
+    expect(providerColumn.render?.('acme-labs', fallbackRow)).toBe('Acme Labs');
+    expect(providerColumn.sortAccessor?.(fallbackRow)).toBe('Acme Labs');
+    expect(providerColumn.render?.('', emptyRow)).toBe('—');
+    expect(providerColumn.sortAccessor?.(emptyRow)).toBe('');
+    expect(providerColumn.render?.('', missingRow)).toBe('—');
+    expect(providerColumn.sortAccessor?.(missingRow)).toBe('');
+
+    expect(mockLastSeriesLabelFor?.('bedrock')).toBe('Amazon Bedrock');
+    expect(mockLastSeriesLabelFor?.('acme-labs')).toBe('Acme Labs');
+    expect(mockLastToolbarLabelForDimensionValue?.('inferenceProvider', 'bedrock')).toBe(
+      'Amazon Bedrock'
+    );
+    expect(mockLastToolbarLabelForDimensionValue?.('inferenceProvider', 'acme-labs')).toBe(
+      'Acme Labs'
+    );
   });
 
   it('does not re-render unaffected panels when one usage query settles', async () => {

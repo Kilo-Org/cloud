@@ -607,30 +607,42 @@ export const codeIndexingRouter = createTRPCRouter({
       const manifestTableName = getTableName(code_indexing_manifest);
 
       const { rows } = await db.execute(sql`
-        WITH branch_stats AS (
+        WITH grouped AS MATERIALIZED (
             SELECT
                 project_id,
                 git_branch,
+                GROUPING(git_branch) as is_project_total,
                 MAX(created_at) as last_modified,
                 COUNT(DISTINCT file_path)::int as file_count,
-                SUM(chunk_count)::int as branch_chunk_count
+                SUM(chunk_count)::int as chunk_count
             FROM ${sql.identifier(manifestTableName)}
             WHERE organization_id = ${organizationId}
-            GROUP BY project_id, git_branch
+            GROUP BY GROUPING SETS ((project_id, git_branch), (project_id))
         ),
-        project_file_stats AS (
+        branch_stats AS (
             SELECT
                 project_id,
-                COUNT(DISTINCT file_path)::int as total_file_count
-            FROM ${sql.identifier(manifestTableName)}
-            WHERE organization_id = ${organizationId}
-            GROUP BY project_id
+                git_branch,
+                last_modified,
+                file_count,
+                chunk_count as branch_chunk_count
+            FROM grouped
+            WHERE is_project_total = 0
+        ),
+        project_stats AS (
+            SELECT
+                project_id,
+                last_modified,
+                file_count as total_file_count,
+                chunk_count
+            FROM grouped
+            WHERE is_project_total = 1
         ),
         org_stats AS (
             SELECT
-                bs.project_id,
-                SUM(bs.branch_chunk_count)::int as chunk_count,
-                pfs.total_file_count as file_count,
+                ps.project_id,
+                ps.chunk_count,
+                ps.total_file_count as file_count,
                 JSON_AGG(
                     JSON_BUILD_OBJECT(
                         'branch_name', bs.git_branch,
@@ -640,27 +652,20 @@ export const codeIndexingRouter = createTRPCRouter({
                         'size_kb', ${chunkCountToSizeKbSql(sql.raw('bs.branch_chunk_count'))}
                     ) ORDER BY bs.last_modified DESC
                 ) as branches,
-                MAX(bs.last_modified) as last_modified
-            FROM branch_stats bs
-            JOIN project_file_stats pfs ON bs.project_id = pfs.project_id
-            GROUP BY bs.project_id, pfs.total_file_count
-        ),
-        org_total AS (
-            SELECT
-                SUM(chunk_count) as total_chunks
-            FROM ${sql.identifier(manifestTableName)}
-            WHERE organization_id = ${organizationId}
+                ps.last_modified
+            FROM project_stats ps
+            JOIN branch_stats bs ON ps.project_id = bs.project_id
+            GROUP BY ps.project_id, ps.chunk_count, ps.total_file_count, ps.last_modified
         )
         SELECT
             os.project_id,
             os.chunk_count::int,
             os.file_count::int,
-            ROUND((os.chunk_count * 100.0 / NULLIF(ot.total_chunks, 0))::numeric, 2) as percentage_of_org,
+            ROUND((os.chunk_count * 100.0 / NULLIF(SUM(os.chunk_count) OVER (), 0))::numeric, 2) as percentage_of_org,
             ${chunkCountToSizeKbSql(sql.raw('os.chunk_count'))} as size_kb,
             os.last_modified,
             os.branches
         FROM org_stats os
-        CROSS JOIN org_total ot
         ORDER BY os.chunk_count DESC;
       `);
 

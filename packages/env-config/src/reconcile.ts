@@ -24,7 +24,12 @@ import {
   readWranglerVarEntries,
   updateWranglerVars,
 } from './adapters/wrangler';
-import type { RepoVisibility, TargetId } from './schema';
+import {
+  isRemoteTargetDefinition,
+  type RemoteTargetKind,
+  type RepoVisibility,
+  type TargetId,
+} from './schema';
 
 export type FileSyncChange = {
   targetId: string;
@@ -47,6 +52,43 @@ export type RemoteAuthConfig = {
 export type ValidateResult =
   | { ok: true; manifest: LoadedManifest }
   | { ok: false; violations: SecretGuardViolation[] };
+
+/**
+ * Selects remote hosted targets in manifest order with the canonical target/kind filter semantics.
+ */
+export function selectRemoteTargets(
+  manifest: LoadedManifest,
+  filters: {
+    targetFilter?: ReadonlySet<string>;
+    kindFilter?: ReadonlySet<RemoteTargetKind>;
+  } = {}
+): ResolvedTarget[] {
+  const selected: ResolvedTarget[] = [];
+  for (const target of manifest.targets.values()) {
+    const def = target.definition;
+    if (!isRemoteTargetDefinition(def)) continue;
+    if (filters.targetFilter && !filters.targetFilter.has(target.id)) continue;
+    if (filters.kindFilter && !filters.kindFilter.has(def.kind)) continue;
+    selected.push(target);
+  }
+  return selected;
+}
+
+/**
+ * Selects Worker targets in manifest order with the canonical target filter semantics.
+ */
+export function selectWorkerTargets(
+  manifest: LoadedManifest,
+  filters: { targetFilter?: ReadonlySet<string> } = {}
+): ResolvedTarget[] {
+  const selected: ResolvedTarget[] = [];
+  for (const target of manifest.targets.values()) {
+    if (target.definition.kind !== 'worker') continue;
+    if (filters.targetFilter && !filters.targetFilter.has(target.id)) continue;
+    selected.push(target);
+  }
+  return selected;
+}
 
 /**
  * Resolves `relPath` inside `repoRoot` and inspects every path component via `lstatSync` to
@@ -197,10 +239,10 @@ export function syncTrackedFiles(options: {
     return buf;
   };
 
-  for (const target of options.manifest.targets.values()) {
+  for (const target of selectWorkerTargets(options.manifest, {
+    targetFilter: options.targetFilter,
+  })) {
     if (target.definition.kind !== 'worker') continue;
-    if (options.targetFilter && !options.targetFilter.has(target.id)) continue;
-
     const absPath = resolveContainedRepoPath(options.repoRoot, target.definition.wranglerPath);
     const fileKey = fileIdentityKey(absPath, false);
     const destKey = `${fileKey}::${target.definition.wranglerEnv ?? '<root>'}`;
@@ -435,18 +477,18 @@ export async function reconcileRemoteTargets(options: {
   apply: boolean;
   auth: RemoteAuthConfig;
   targetFilter?: ReadonlySet<string>;
-  kindFilter?: ReadonlySet<'github-repo' | 'github-env' | 'vercel' | 'eas'>;
+  kindFilter?: ReadonlySet<RemoteTargetKind>;
   readConcurrency?: number;
 }): Promise<ReconcilePlan[]> {
   const tasks: RemoteReadTask[] = [];
 
   // Phase 1a: select targets and validate credentials in manifest order BEFORE any remote read.
-  for (const target of options.manifest.targets.values()) {
+  for (const target of selectRemoteTargets(options.manifest, {
+    targetFilter: options.targetFilter,
+    kindFilter: options.kindFilter,
+  })) {
     const def = target.definition;
-    if (def.kind === 'worker' || def.kind === 'local') continue;
-    if (options.targetFilter && !options.targetFilter.has(target.id)) continue;
-    if (options.kindFilter && !options.kindFilter.has(def.kind)) continue;
-
+    if (!isRemoteTargetDefinition(def)) continue;
     const desired = desiredProductionMap(target);
 
     if (def.kind === 'github-repo' || def.kind === 'github-env') {

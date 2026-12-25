@@ -577,7 +577,7 @@ async function materializePage(
  *   fetched, and the held cursor brings the artifact back next run.
  * - **Terminal**: the origin said the object is missing, or its size is over the
  *   cap. The cause is recorded so the page cursor may advance; without that the
- *   page would be re-read and the artifact re-probed on every run.
+ *   page would be re-read and the artifact re-downloaded on every run.
  * - **Temporary**: a transport or origin moment. The attempt is counted, and
  *   only once {@link MAX_ARTIFACT_ATTEMPTS} is spent does the artifact become
  *   terminal (`attempts-exhausted`) instead of holding the cursor forever.

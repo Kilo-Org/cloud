@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fetchWithRetry, readJsonBody } from './http';
+import { fetchWithRetry, readJsonBody, remoteApiErrorFromResponse } from './http';
 
 const sleep = async () => undefined;
 
@@ -53,6 +53,56 @@ describe('readJsonBody', () => {
 });
 
 describe('fetchWithRetry', () => {
+  it('classifies failed responses with the same method-aware retry policy', async () => {
+    expect(
+      remoteApiErrorFromResponse('post failed', new Response(null, { status: 500 }), 'POST')
+        .retryable
+    ).toBe(false);
+    expect(
+      remoteApiErrorFromResponse('get timeout', new Response(null, { status: 408 }), 'GET')
+        .retryable
+    ).toBe(true);
+    expect(
+      remoteApiErrorFromResponse(
+        'rate limited',
+        new Response(null, { status: 403, headers: { 'x-ratelimit-remaining': '0' } }),
+        'GET'
+      ).retryable
+    ).toBe(true);
+    expect(
+      remoteApiErrorFromResponse('forbidden', new Response(null, { status: 403 }), 'GET').retryable
+    ).toBe(false);
+    expect(
+      remoteApiErrorFromResponse('post rate limited', new Response(null, { status: 403 }), 'POST')
+        .retryable
+    ).toBe(false);
+    expect(
+      remoteApiErrorFromResponse('post unavailable', new Response(null, { status: 503 }), 'POST')
+        .retryable
+    ).toBe(true);
+  });
+
+  it('classifies a failed response after fetchWithRetry cancelled its body', async () => {
+    const cancel = vi.fn();
+    const response = await fetchWithRetry(
+      'https://provider.test',
+      {},
+      {
+        maxAttempts: 1,
+        sleep,
+        fetch: async () =>
+          new Response(new ReadableStream({ cancel }), {
+            status: 403,
+            headers: { 'retry-after': '0' },
+          }),
+      }
+    );
+    expect(cancel).toHaveBeenCalledTimes(1);
+    const error = remoteApiErrorFromResponse('rate limited', response, 'GET');
+    expect(error.status).toBe(403);
+    expect(error.retryable).toBe(true);
+  });
+
   it('gives each attempt its own deadline', async () => {
     const signals: unknown[] = [];
     await fetchWithRetry(

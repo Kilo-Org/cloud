@@ -160,6 +160,7 @@ import { getLanguageSnapshot } from '@/i18n';
 import { SessionMessageList } from '@/components/agents/session-message-list';
 import { composerInsetForSession } from '@/components/agents/session-message-list-anchor';
 import {
+  clearCondenseTranscriptCache,
   collectTranscriptItemKeysByPart,
   condenseTranscriptToolRuns,
   getSessionTranscriptItemKey,
@@ -1407,16 +1408,23 @@ export function SessionDetailContent({
   // FlashList's viewport anchor survives. The effect refreshes the map after the
   // commit, so the render that first shows the change still reads the old one.
   const carriedTranscriptKeysByPartRef = useRef<TranscriptItemKeysByPart | null>(null);
-  const transcript = useMemo(
-    () =>
-      condenseToolCalls
-        ? condenseTranscriptToolRuns(
-            baseTranscript,
-            carriedTranscriptKeysByPartRef.current ?? undefined
-          )
-        : baseTranscript,
-    [condenseToolCalls, baseTranscript]
-  );
+  // The condensed prefix cache is module-global and strongly retains each
+  // cached transcript's message/part graphs. Drop it before a session's first
+  // condense rather than after the commit, so the previous session's graphs go
+  // without discarding the transcript just built.
+  const condenseSessionIdRef = useRef<KiloSessionId | null>(null);
+  const transcript = useMemo(() => {
+    if (condenseSessionIdRef.current !== sessionId) {
+      condenseSessionIdRef.current = sessionId;
+      clearCondenseTranscriptCache();
+    }
+    return condenseToolCalls
+      ? condenseTranscriptToolRuns(
+          baseTranscript,
+          carriedTranscriptKeysByPartRef.current ?? undefined
+        )
+      : baseTranscript;
+  }, [condenseToolCalls, baseTranscript, sessionId]);
   // Only the condensed build reads the map back, so while condensing is off the
   // walk over every content-rendering part and its `Map` allocation would be
   // dead work on every streaming update. The guard skips both; the map is
@@ -1427,6 +1435,9 @@ export function SessionDetailContent({
     }
     carriedTranscriptKeysByPartRef.current = collectTranscriptItemKeysByPart(transcript);
   }, [condenseToolCalls, transcript]);
+  // Unmounting drops the cache for the same reason; the account boundary also
+  // clears it in case the last session screen never unmounted.
+  useEffect(() => clearCondenseTranscriptCache, []);
 
   // The list branch must never mount with zero items: a zero-item FlashList
   // paints blank dead space with no loading and no empty state (mobile-app

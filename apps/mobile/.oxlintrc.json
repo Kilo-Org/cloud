@@ -613,6 +613,17 @@
       "rules": {
         "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
       }
+    },
+    {
+      // The file actions hook owns its lazy share-download subscription beside
+      // every other SFTP action, and its mounted suite shares one browser harness.
+      "files": [
+        "src/lib/ssh/files/use-file-actions.ts",
+        "src/lib/ssh/files/use-file-actions.mounted.test.tsx"
+      ],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
     }
   ]
 }

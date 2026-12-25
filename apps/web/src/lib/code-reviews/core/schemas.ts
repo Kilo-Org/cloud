@@ -10,6 +10,7 @@ import { CODE_REVIEW_STATUSES } from '@kilocode/app-shared/code-review';
 import { CodeReviewAgentConfigSchema } from '@/lib/agent-config/core/types';
 import { OwnerSchema, type Owner } from '@/lib/agent-config/core/owner';
 import { toSafeHttpUrl } from '@/lib/safe-http-url';
+import { DEFAULT_LIST_LIMIT, DEFAULT_LIST_OFFSET, MAX_LIST_LIMIT } from './constants';
 
 export const HttpUrlSchema = z
   .string()
@@ -114,8 +115,8 @@ export const UpdateReviewStatusParamsSchema = z.object({
  */
 export const ListReviewsParamsSchema = z.object({
   owner: OwnerSchema,
-  limit: z.number().int().min(1).max(100).default(50),
-  offset: z.number().int().min(0).default(0),
+  limit: z.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT),
+  offset: z.number().int().min(0).default(DEFAULT_LIST_OFFSET),
   status: CodeReviewStatusSchema.optional(),
   repoFullName: z.string().optional(),
   platform: CodeReviewPlatformSchema.optional(),
@@ -123,16 +124,16 @@ export const ListReviewsParamsSchema = z.object({
 
 export const ListCodeReviewsInputSchema = z.object({
   organizationId: z.string().uuid(),
-  limit: z.number().int().min(1).max(100).default(50).optional(),
-  offset: z.number().int().min(0).default(0).optional(),
+  limit: z.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT).optional(),
+  offset: z.number().int().min(0).default(DEFAULT_LIST_OFFSET).optional(),
   status: CodeReviewStatusSchema.optional(),
   repoFullName: z.string().optional(),
   platform: CodeReviewPlatformSchema.optional(),
 });
 
 export const ListCodeReviewsForUserInputSchema = z.object({
-  limit: z.number().int().min(1).max(100).default(50).optional(),
-  offset: z.number().int().min(0).default(0).optional(),
+  limit: z.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT).optional(),
+  offset: z.number().int().min(0).default(DEFAULT_LIST_OFFSET).optional(),
   status: CodeReviewStatusSchema.optional(),
   repoFullName: z.string().optional(),
   platform: CodeReviewPlatformSchema.optional(),

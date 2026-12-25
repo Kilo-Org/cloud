@@ -287,7 +287,7 @@ function ScopedChatListScreen() {
     }
     return (
       <FlashList
-        data={[...chats]}
+        data={chats}
         keyExtractor={chat => chat.sessionId}
         renderItem={renderItem}
         // Newest first: a chat that just arrived belongs on screen, and holding

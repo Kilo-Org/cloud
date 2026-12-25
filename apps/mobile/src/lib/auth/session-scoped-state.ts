@@ -7,6 +7,7 @@ import { clearSessionAutoApprove } from '@/components/agents/session-auto-approv
 import { clearUserSessionTitles } from '@/components/agents/session-detail-rename-state';
 import { clearSessionGoalCollapseState } from '@/components/agents/session-goal-collapse';
 import { clearSessionPreviewStore } from '@/components/agents/session-preview-state';
+import { clearCondenseTranscriptCache } from '@/components/agents/session-transcript';
 import { clearToolCardImageCache } from '@/components/agents/tool-card-image-cache';
 import { clearClipboardImages } from '@/lib/agent-attachments/clipboard-image';
 import { clearSessionCatalogBestEffort } from '@/lib/app-actions/session-catalog';
@@ -169,10 +170,10 @@ async function clearRecentPrsBestEffort(): Promise<void> {
 /**
  * Clear the session-scoped local state that must not leak across an account
  * boundary: delivered OS notifications and in-memory needs-input presentation
- * tracking, trusted hosts, trusted image hosts, confirmed markdown images, media
- * caches, typed profile form drafts, per-session auto-approve and goal-disclosure
- * flags, the remote MCP
- * connection and the stored servers behind it, the app-settings-tools group
+ * tracking, cached condensed transcript prefixes, trusted hosts, trusted image
+ * hosts, confirmed markdown images, media caches, typed profile form drafts,
+ * per-session auto-approve and goal-disclosure flags, the remote MCP connection
+ * and the stored servers behind it, the app-settings-tools group
  * switch, the debounced repository-selection send state, the browsable
  * artifact mirror, app-owned temp copies, the stored PR recents and viewed files,
  * the retained PR discussion conversation, highlighted private PR diff text, the
@@ -212,6 +213,10 @@ export async function clearSessionScopedState(): Promise<void> {
     clearMarkdownImageConfirmMemory,
     clearToolCardImageCache,
     clearFilePartCache,
+    // The condensed transcript prefix cache strongly retains the previous
+    // account's message and part graphs until dropped, so the boundary clears
+    // it with the other in-memory read caches.
+    clearCondenseTranscriptCache,
     clearClipboardImages,
     // Profile form drafts hold what someone typed, including a secret value, in
     // this process's memory, so the account boundary drops them with the other

@@ -260,6 +260,7 @@ const mocks = vi.hoisted(() => ({
   clearChatBackends: vi.fn(),
   waitForChatBackendsClear: vi.fn<() => Promise<void>>(),
   clearFilePartCache: vi.fn(),
+  clearCondenseTranscriptCache: vi.fn(),
   clearMarkdownImageConfirmMemory: vi.fn(),
   clearSessionAutoApprove: vi.fn(),
   clearUserSessionTitles: vi.fn(),
@@ -301,6 +302,9 @@ vi.mock('@/components/agents/markdown-image-confirm', () => ({
 }));
 vi.mock('@/components/agents/session-auto-approve', () => ({
   clearSessionAutoApprove: mocks.clearSessionAutoApprove,
+}));
+vi.mock('@/components/agents/session-transcript', () => ({
+  clearCondenseTranscriptCache: mocks.clearCondenseTranscriptCache,
 }));
 // The per-session rename titles are account-scoped memory; the boundary's call is
 // observed through this spy, and the store's own suite pins what it clears.
@@ -379,6 +383,7 @@ const SESSION_MEMBERS = [
   mocks.clearMarkdownImageConfirmMemory,
   mocks.clearToolCardImageCache,
   mocks.clearFilePartCache,
+  mocks.clearCondenseTranscriptCache,
   mocks.clearClipboardImages,
   mocks.clearSessionAutoApprove,
   mocks.clearUserSessionTitles,

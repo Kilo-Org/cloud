@@ -46,6 +46,7 @@ import type { CloudflareTokenPolicy } from '../../src/cloudflare/client';
 import {
   deployGrantCoverageSource,
   deployGrantCoverageTail,
+  deployGrantSnapshotKey,
   normalizeDeployGrantCoverage,
 } from '../../src/deploy-tokens/grant-coverage';
 import { serveDeployToken } from '../../src/deploy-tokens/serve';
@@ -2958,6 +2959,112 @@ describe('reaper', () => {
     expect(deployGrantCoverageSource(grant)).toBe(
       `${JSON.stringify(coverage.permissionGroups)}:${JSON.stringify(coverage.zones)}:${JSON.stringify(coverage.intendedScripts)}:${JSON.stringify(coverage.intendedRoutes)}${tail}`
     );
+  });
+
+  it('derives policy snapshot keys from the shared coverage serializer and keeps them byte-stable', () => {
+    const tag = 'a'.repeat(32);
+    const base: CloudflareDeployGrant = {
+      grant: 'cloudflare-deploy',
+      permissionSet: 'x-deploy',
+      permissionGroups: [
+        { id: ROUTES_GROUP, scope: 'zone', name: 'Routes Write' },
+        { id: D1_GROUP, scope: 'account', name: 'D1 Write' },
+      ],
+      zones: [MORE_ZONES[0], ZONE_ID],
+      intendedScripts: ['web', 'o11y'],
+      intendedRoutes: ['example.org/*', 'example.com/*'],
+      ttlSeconds: 3600,
+      maxActive: 1,
+      maxPerHour: 2,
+    };
+    const expectedBase = `cloudflare-deploy:x-deploy:3600:1:2:${D1_GROUP}:account:D1 Write+${ROUTES_GROUP}:zone:Routes Write:${MORE_ZONES[0]}+${ZONE_ID}:["o11y","web"]:["example.com/*","example.org/*"]`;
+    const full: CloudflareDeployGrant = {
+      ...base,
+      maxPerRun: 7,
+      scriptTags: { web: tag },
+      allowAllScripts: true,
+      intendedRoutesByScript: { web: ['example.com/*'] },
+      permissionGroupsByScript: { web: [D1_GROUP] },
+      zonesByScript: { web: [ZONE_ID] },
+    };
+    const expectedTail = `:tags:[["web","${tag}"]]:allScripts:routesByScript:[["web",["example.com/*"]]]:groupsByScript:[["web",["${D1_GROUP}"]]]:zonesByScript:[["web",["${ZONE_ID}"]]]`;
+    expect(deployGrantSnapshotKey(base)).toBe(expectedBase);
+    expect(deployGrantSnapshotKey(full)).toBe(`${expectedBase}:run7${expectedTail}`);
+
+    const source = deployGrantCoverageSource(base);
+    const snapshotKey = deployGrantSnapshotKey(base);
+    const privilegeVariants: CloudflareDeployGrant[] = [
+      {
+        ...base,
+        permissionGroups: base.permissionGroups.map((group, index) =>
+          index === 0 ? { ...group, id: 'f'.repeat(32) } : group
+        ),
+      },
+      {
+        ...base,
+        permissionGroups: base.permissionGroups.map((group, index) =>
+          index === 0 ? { ...group, scope: group.scope === 'account' ? 'zone' : 'account' } : group
+        ),
+      },
+      {
+        ...base,
+        permissionGroups: base.permissionGroups.map((group, index) =>
+          index === 0 ? { ...group, name: `${group.name} (narrowed)` } : group
+        ),
+      },
+      { ...base, zones: [ZONE_ID] },
+      { ...base, intendedScripts: [...base.intendedScripts, 'extra-worker'] },
+      { ...base, intendedRoutes: [...base.intendedRoutes, 'example.net/*'] },
+      { ...base, scriptTags: { web: tag } },
+      { ...base, allowAllScripts: true },
+      { ...base, intendedRoutesByScript: { web: ['example.com/*'] } },
+      { ...base, permissionGroupsByScript: { web: [D1_GROUP] } },
+      { ...base, zonesByScript: { web: [ZONE_ID] } },
+    ];
+    for (const variant of privilegeVariants) {
+      expect(deployGrantCoverageSource(variant)).not.toBe(source);
+      expect(deployGrantSnapshotKey(variant)).not.toBe(snapshotKey);
+    }
+    // Limits, lifetime and the permission-set name carry no privilege a minted token holds, so
+    // they leave the coverage fingerprint fixed while moving the policy snapshot key.
+    const fullKey = deployGrantSnapshotKey(full);
+    const nonPrivilegeVariants: CloudflareDeployGrant[] = [
+      { ...full, permissionSet: 'renamed-set' },
+      { ...full, ttlSeconds: full.ttlSeconds + 60 },
+      { ...full, maxActive: full.maxActive + 1 },
+      { ...full, maxPerHour: full.maxPerHour + 1 },
+      { ...full, maxPerRun: 8 },
+    ];
+    for (const variant of nonPrivilegeVariants) {
+      expect(deployGrantCoverageSource(variant)).toBe(deployGrantCoverageSource(full));
+      expect(deployGrantSnapshotKey(variant)).not.toBe(fullKey);
+    }
+    // Declaration order of lists and maps changes neither canonical key.
+    const reordered: CloudflareDeployGrant = {
+      ...base,
+      permissionGroups: [...base.permissionGroups].reverse(),
+      zones: [...base.zones].reverse(),
+      intendedScripts: [...base.intendedScripts].reverse(),
+      intendedRoutes: [...base.intendedRoutes].reverse(),
+    };
+    expect(deployGrantCoverageSource(reordered)).toBe(source);
+    expect(deployGrantSnapshotKey(reordered)).toBe(snapshotKey);
+    const mapped: CloudflareDeployGrant = {
+      ...base,
+      scriptTags: { web: tag, o11y: OTHER_SCRIPT_TAG },
+      intendedRoutesByScript: { web: ['example.com/*'], o11y: ['example.org/*'] },
+      permissionGroupsByScript: { web: [D1_GROUP], o11y: [ROUTES_GROUP] },
+      zonesByScript: { web: [ZONE_ID], o11y: [MORE_ZONES[0]] },
+    };
+    const mappedReordered: CloudflareDeployGrant = {
+      ...mapped,
+      scriptTags: { o11y: OTHER_SCRIPT_TAG, web: tag },
+      intendedRoutesByScript: { o11y: ['example.org/*'], web: ['example.com/*'] },
+      permissionGroupsByScript: { o11y: [ROUTES_GROUP], web: [D1_GROUP] },
+      zonesByScript: { o11y: [MORE_ZONES[0]], web: [ZONE_ID] },
+    };
+    expect(deployGrantCoverageSource(mappedReordered)).toBe(deployGrantCoverageSource(mapped));
+    expect(deployGrantSnapshotKey(mappedReordered)).toBe(deployGrantSnapshotKey(mapped));
   });
 
   it('encodes permission groups as JSON tuples so an embedding name cannot alias two groups', () => {

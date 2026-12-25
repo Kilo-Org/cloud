@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- the catalog, toggles, save refusals and form-draft guard share one draft fixture */
 import { normalizeModelId } from '@kilocode/app-shared/organizations/model-access';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type TFunction } from 'i18next';
 
 import { i18n } from '@/i18n';
@@ -8,11 +8,15 @@ import {
   type CatalogModel,
   catalogProviderSlugs,
   draftsEqual,
+  hasUsableModel,
   initialDraft,
+  matchesPreparedSearch,
   matchesSearch,
   modelAccessSave,
   modelRowNote,
   modelRows,
+  prepareSearchFields,
+  prepareSearchQuery,
   providerRows,
   setModelsAllowed,
   setProvidersAllowed,
@@ -288,6 +292,54 @@ describe('usableModelIds', () => {
   });
 });
 
+describe('hasUsableModel', () => {
+  it('agrees with usableModelIds on virtual routers, exemptions and provider rules', () => {
+    const cases: Parameters<typeof hasUsableModel>[0][] = [
+      {
+        models: MODELS,
+        draft: {
+          providerAllowList: ['anthropic', 'azure'],
+          modelAllowList: ['anthropic/claude', 'meta/llama'],
+        },
+      },
+      {
+        models: [{ id: 'kilo-auto/free', name: 'Auto' }],
+        draft: { providerAllowList: [], modelAllowList: ['kilo-auto/free'] },
+      },
+      {
+        models: [{ id: 'kilo-auto/free', name: 'Auto' }],
+        draft: { providerAllowList: [], modelAllowList: ['kilo-auto/free'] },
+        exemptModelIds: new Set(['kilo-auto/free']),
+      },
+      {
+        models: [model('openai/gpt:free', ['OpenAI'])],
+        draft: { providerAllowList: ['openai'], modelAllowList: ['openai/gpt'] },
+      },
+      {
+        models: [model('openai/gpt', ['openai/gpt-4o'])],
+        draft: { providerAllowList: ['openai'], modelAllowList: ['openai/gpt'] },
+      },
+      {
+        models: [model('auto', [])],
+        draft: { providerAllowList: [], modelAllowList: ['auto'] },
+      },
+      {
+        models: [model('private/one', ['openai'])],
+        draft: { providerAllowList: [], modelAllowList: [] },
+        exemptModelIds: new Set(['private/one']),
+      },
+      {
+        models: [model('kilo-auto/private', ['openai'])],
+        draft: { providerAllowList: [], modelAllowList: [] },
+        exemptModelIds: new Set(['kilo-auto/private']),
+      },
+    ];
+    for (const params of cases) {
+      expect(hasUsableModel(params)).toBe(usableModelIds(params).length > 0);
+    }
+  });
+});
+
 describe('modelAccessSave', () => {
   const everyModel = MODELS.map(entry => normalizeModelId(entry.id)).sort();
   const everyProvider = ['amazon-bedrock', 'anthropic', 'azure', 'openai'];
@@ -359,6 +411,33 @@ describe('modelAccessSave', () => {
         },
       })
     ).toMatchObject({ modelChanges: { enable: ['n/m'], disable: [] } });
+  });
+
+  it('exits on the first usable model without sorting the catalog', () => {
+    let reads = 0;
+    const counted = (id: string): CatalogModel => ({
+      name: id,
+      inference_provider_ids: ['anthropic'],
+      get id() {
+        reads += 1;
+        return id;
+      },
+    });
+    const localeCompare = vi.spyOn(String.prototype, 'localeCompare');
+    try {
+      const allowList = ['anthropic/first', 'anthropic/second'];
+      expect(
+        save({
+          baseline: { providerAllowList: ['anthropic'], modelAllowList: allowList },
+          draft: { providerAllowList: ['anthropic'], modelAllowList: allowList },
+          models: [counted('anthropic/first'), counted('anthropic/second')],
+        })
+      ).toMatchObject({ kind: 'ready' });
+      expect(reads).toBe(1);
+      expect(localeCompare).not.toHaveBeenCalled();
+    } finally {
+      localeCompare.mockRestore();
+    }
   });
 
   it('allows a model the draft stopped denying while the catalog is unavailable', () => {
@@ -458,6 +537,36 @@ describe('modelAccessSave', () => {
         providerCatalogLoaded: false,
       })
     ).toEqual({ kind: 'provider-catalog-unavailable' });
+  });
+});
+
+describe('matchesPreparedSearch', () => {
+  it('preserves matchesSearch semantics for prepared queries and fields', () => {
+    const cases: [readonly (string | undefined)[], string][] = [
+      [['OpenAI: GPT-5', 'openai/gpt-5'], 'gpt'],
+      [['OpenAI: GPT-5', 'openai/gpt-5'], 'anthropic'],
+      [['anything'], '  '],
+      [[undefined, 'openai/gpt'], 'GPT'],
+      [['Mistrál Large'], 'mistral'],
+      [['Mistrál Large'], 'MISTRAL LARGE'],
+      [[undefined, 'Mistrál Large'], 'minstral'],
+      [['anything'], '\u0301'],
+    ];
+    for (const [fields, query] of cases) {
+      expect(matchesPreparedSearch(prepareSearchFields(fields), prepareSearchQuery(query))).toBe(
+        matchesSearch(fields, query)
+      );
+    }
+  });
+
+  it('skips undefined fields but still matches everything for a blank query', () => {
+    expect(prepareSearchFields([undefined])).toEqual([]);
+    expect(matchesPreparedSearch(prepareSearchFields([undefined]), prepareSearchQuery('   '))).toBe(
+      true
+    );
+    expect(matchesPreparedSearch(prepareSearchFields([undefined]), prepareSearchQuery('x'))).toBe(
+      false
+    );
   });
 });
 

@@ -47,6 +47,7 @@ import {
   CodeReviewTerminalReasonSchema,
 } from '../core';
 import { assertCouncilCreationAllowed } from '../core/council-entitlement';
+import { DEFAULT_LIST_LIMIT, DEFAULT_LIST_OFFSET } from '../core/constants';
 import { codeReviewLedgerIntent, settleCodeReviewLedgerRow } from '../code-review-ledger';
 import type {
   CodeReviewPlatform,
@@ -710,6 +711,56 @@ export async function getCodeReviewById(reviewId: string): Promise<CloudAgentCod
   } catch (error) {
     captureException(error, {
       tags: { operation: 'getCodeReviewById' },
+      extra: { reviewId },
+    });
+    throw error;
+  }
+}
+
+export type CodeReviewForFixSession = Pick<
+  CloudAgentCodeReview,
+  | 'owned_by_user_id'
+  | 'owned_by_organization_id'
+  | 'platform_integration_id'
+  | 'repo_full_name'
+  | 'pr_number'
+  | 'pr_url'
+  | 'pr_author'
+  | 'head_ref'
+  | 'head_sha'
+  | 'platform'
+>;
+
+/**
+ * Fetches only the columns needed to authorize and launch a fix-review session,
+ * avoiding attempts, billing usage, council results, container cost, and owner
+ * agent config lookups performed by the review-detail read.
+ */
+export async function getCodeReviewForFixSession(
+  reviewId: string
+): Promise<CodeReviewForFixSession | null> {
+  try {
+    const [review] = await db
+      .select({
+        owned_by_user_id: cloud_agent_code_reviews.owned_by_user_id,
+        owned_by_organization_id: cloud_agent_code_reviews.owned_by_organization_id,
+        platform_integration_id: cloud_agent_code_reviews.platform_integration_id,
+        repo_full_name: cloud_agent_code_reviews.repo_full_name,
+        pr_number: cloud_agent_code_reviews.pr_number,
+        pr_url: cloud_agent_code_reviews.pr_url,
+        pr_author: cloud_agent_code_reviews.pr_author,
+        head_ref: cloud_agent_code_reviews.head_ref,
+        head_sha: cloud_agent_code_reviews.head_sha,
+        platform: cloud_agent_code_reviews.platform,
+      })
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, reviewId))
+      .limit(1);
+
+    return review ?? null;
+  } catch (error) {
+    captureException(error, {
+      tags: { operation: 'getCodeReviewForFixSession' },
       extra: { reviewId },
     });
     throw error;
@@ -2202,7 +2253,14 @@ export type CodeReviewListRow = Omit<
 
 export async function listCodeReviews(params: ListReviewsParams): Promise<CodeReviewListRow[]> {
   try {
-    const { owner, limit = 50, offset = 0, status, repoFullName, platform } = params;
+    const {
+      owner,
+      limit = DEFAULT_LIST_LIMIT,
+      offset = DEFAULT_LIST_OFFSET,
+      status,
+      repoFullName,
+      platform,
+    } = params;
 
     const conditions = [];
 
@@ -2248,8 +2306,8 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
       extra: {
         ownerType: params.owner.type,
         hasRepositoryFilter: Boolean(params.repoFullName),
-        limit: params.limit ?? 50,
-        offset: params.offset ?? 0,
+        limit: params.limit ?? DEFAULT_LIST_LIMIT,
+        offset: params.offset ?? DEFAULT_LIST_OFFSET,
       },
     });
     throw error;

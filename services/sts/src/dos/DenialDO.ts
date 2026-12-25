@@ -5,11 +5,11 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../../drizzle.denial/migrations';
 import {
   DenialCountsSchema,
-  HIGH_CARDINALITY_DENIAL_REASONS,
   MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE,
   MAX_DISTINCT_PER_ACTOR_PER_MINUTE,
   collapsedOverflowDenial,
   denialKey,
+  isHighCardinalityDenial,
   isOverflowKey,
   overflowBucketPrefix,
   overflowBucketRange,
@@ -133,7 +133,7 @@ export class DenialDO extends DurableObject<Env> {
       for (const { denial, count, overflow, minute: claimed } of counts) {
         const minute = acceptedMinute(claimed, now);
         if (earliest === null || minute < earliest) earliest = minute;
-        const isOverflow = overflow || HIGH_CARDINALITY_DENIAL_REASONS[denial.reason] === true;
+        const isOverflow = overflow || isHighCardinalityDenial(denial);
         const key = isOverflow ? overflowKey(denial) : denialKey(denial);
         const batchKey = `${minute}\0${key}`;
         const existing = merged.get(batchKey);

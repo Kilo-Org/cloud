@@ -10,9 +10,8 @@ import type { PullRequestState } from '@kilocode/app-shared/cloud-agent';
 import { GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
-  parsePullRequestUrl,
+  isSessionPullRequestLinkVerified,
   parseRepoReference,
-  pullRequestUrlMatchesRepo,
 } from '@/lib/integrations/platforms/github/pr-link-identity';
 import type { PullRequestPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
 import {
@@ -137,79 +136,77 @@ export async function markSessionsVerifyingPullRequest(
   evidence: PullRequestSessionEvidence,
   owner: WebhookInstallationOwner
 ): Promise<SessionGateResult> {
-  const payloadHeadSha = evidence.headSha ? evidence.headSha.trim().toLowerCase() : null;
-  const payloadHeadRef = evidence.headRef;
-
-  // `(stored head SHA = payload head SHA) OR (stored head SHA absent AND
-  // stored head ref = payload head ref) OR (both head fields absent AND the
-  // session branch = payload head ref)`. The last disjunct is the fallback for
-  // a legacy CLI that reported a link before the head fields existed: it still
-  // requires the session's own PR number and repo to match above, and its
-  // branch to be the ref the webhook names, so branch alone is never enough.
-  const headEvidence = or(
-    payloadHeadSha ? sql`lower(${cli_sessions_v2.pr_head_sha}) = ${payloadHeadSha}` : sql`false`,
-    payloadHeadRef !== null
-      ? and(isNull(cli_sessions_v2.pr_head_sha), eq(cli_sessions_v2.pr_head_ref, payloadHeadRef))
-      : sql`false`,
-    payloadHeadRef !== null
-      ? and(
-          isNull(cli_sessions_v2.pr_head_sha),
-          isNull(cli_sessions_v2.pr_head_ref),
-          eq(cli_sessions_v2.git_branch, payloadHeadRef)
-        )
-      : sql`false`
-  );
-
-  // The ref evidence is the branch the session reported pushing
-  // (`pr_head_ref`), or — for a link that carries no head ref — the session's
-  // stored `git_branch`. That ref must name the payload head ref, as
-  // `verifySessionPullRequestLink` requires on refresh. A stored branch that
-  // differs is expected when the session pushed its PR from another branch;
-  // a stored head ref that differs still rejects the session.
-  const matchingHeadRef =
-    payloadHeadRef !== null
-      ? eq(
-          sql`coalesce(nullif(${cli_sessions_v2.pr_head_ref}, ''), nullif(${cli_sessions_v2.git_branch}, ''))`,
-          payloadHeadRef
-        )
-      : sql`false`;
-
+  // Index-backed candidate lookup: sessions in the tenant that stored a link
+  // for this repository and PR number. Whether the stored evidence actually
+  // verifies the payload is decided by the canonical verifier below.
   const candidatePredicate = and(
     eq(cli_sessions_v2.git_url, evidence.gitUrl),
     eq(cli_sessions_v2.pr_number, evidence.prNumber),
     isNotNull(cli_sessions_v2.pr_url),
-    tenantSessionPredicate(owner),
-    headEvidence,
-    matchingHeadRef
+    tenantSessionPredicate(owner)
   );
 
-  // The stored link itself must name this PR: a `pr_url` on another repository
-  // (or another PR number) is no evidence even when the session's repo, PR
-  // number, and head fields agree with the payload.
   const candidates = await db
-    .select({ session_id: cli_sessions_v2.session_id, pr_url: cli_sessions_v2.pr_url })
+    .select({
+      session_id: cli_sessions_v2.session_id,
+      git_url: cli_sessions_v2.git_url,
+      git_branch: cli_sessions_v2.git_branch,
+      pr_url: cli_sessions_v2.pr_url,
+      pr_number: cli_sessions_v2.pr_number,
+      pr_head_ref: cli_sessions_v2.pr_head_ref,
+      pr_head_sha: cli_sessions_v2.pr_head_sha,
+    })
     .from(cli_sessions_v2)
     .where(candidatePredicate);
-  const linking = candidates.flatMap(candidate =>
-    candidate.pr_url !== null &&
-    parsePullRequestUrl(candidate.pr_url)?.number === evidence.prNumber &&
-    pullRequestUrlMatchesRepo(candidate.pr_url, evidence.gitUrl)
-      ? [
-          and(
-            eq(cli_sessions_v2.session_id, candidate.session_id),
-            eq(cli_sessions_v2.pr_url, candidate.pr_url)
-          ),
-        ]
-      : []
-  );
+
+  const pullRequestFacts = {
+    number: evidence.prNumber,
+    baseRepoFullName: evidence.gitUrl,
+    headRepoFullName: evidence.gitUrl,
+    headRef: evidence.headRef,
+    headSha: evidence.headSha,
+  };
+  const linking = candidates.flatMap(candidate => {
+    if (candidate.pr_url === null) return [];
+    const verified = isSessionPullRequestLinkVerified({
+      sessionRepo: {
+        gitUrl: candidate.git_url,
+        gitBranch: candidate.git_branch,
+      },
+      link: {
+        prUrl: candidate.pr_url,
+        prNumber: candidate.pr_number,
+        headRef: candidate.pr_head_ref,
+        headSha: candidate.pr_head_sha,
+      },
+      pullRequest: pullRequestFacts,
+    });
+    if (!verified) return [];
+    return [
+      and(
+        eq(cli_sessions_v2.session_id, candidate.session_id),
+        eq(cli_sessions_v2.pr_url, candidate.pr_url),
+        candidate.pr_head_ref === null
+          ? isNull(cli_sessions_v2.pr_head_ref)
+          : eq(cli_sessions_v2.pr_head_ref, candidate.pr_head_ref),
+        candidate.pr_head_sha === null
+          ? isNull(cli_sessions_v2.pr_head_sha)
+          : eq(cli_sessions_v2.pr_head_sha, candidate.pr_head_sha),
+        candidate.git_branch === null
+          ? isNull(cli_sessions_v2.git_branch)
+          : eq(cli_sessions_v2.git_branch, candidate.git_branch)
+      ),
+    ];
+  });
   if (linking.length === 0) return { kind: 'no_session' };
 
-  // Re-apply the gate and pin each checked `pr_url` so a link changed after the
-  // read is never marked verified. Only rows that are not verified yet are
-  // written: re-stamping an already verified link on every push or merge bumps
-  // `updated_at` and moves the workspace in the sidebar even though no real
-  // activity happened. A link change resets the column to null, so a newly
-  // reported link is still marked on its first delivery.
+  // Re-apply the candidate lookup and pin every checked evidence column so a
+  // link changed after the read is never marked verified. Only rows that are
+  // not verified yet are written: re-stamping an already verified link on
+  // every push or merge bumps `updated_at` and moves the workspace in the
+  // sidebar even though no real activity happened. A link change resets the
+  // column to null, so a newly reported link is still marked on its first
+  // delivery.
   await db
     .update(cli_sessions_v2)
     .set({ pr_link_verified_at: sql`now()` })

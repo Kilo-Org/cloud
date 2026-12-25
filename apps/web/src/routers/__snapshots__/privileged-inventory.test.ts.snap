@@ -85,6 +85,8 @@ exports[`privileged inventory covers discovered route handlers the privileged ro
   "/api/private/users read -> rest.private.users",
   "/api/upload-cli-session-blob-v2 write -> rest.cliSessionBlobUpload",
   "/app-shell/handoff/start read -> rest.appShell.handoffStart",
+  "/cloud-agent-fork/review/[reviewId] read -> rest.cloudAgentFork.reviewFixSession",
+  "/cloud-agent-fork/review/[reviewId] write -> rest.cloudAgentFork.reviewFixSession",
   "/organizations/[id]/integrations/linear/reinstall read -> rest.orgPages",
   "/organizations/[id]/integrations/slack/reinstall read -> rest.orgPages",
   "/payments/topup write -> rest.payments.topup",

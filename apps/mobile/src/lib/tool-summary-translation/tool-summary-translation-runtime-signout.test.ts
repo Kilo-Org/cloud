@@ -147,6 +147,40 @@ describe('tool summary translation sign-out teardown', () => {
     gate.resolve(undefined);
   });
 
+  it('regression: a drain timeout only forgets the writes it snapshotted', async () => {
+    const mod = await loadRuntime();
+    const firstGate = Promise.withResolvers<undefined>();
+    const secondGate = Promise.withResolvers<undefined>();
+    persistMock.mockReturnValueOnce(firstGate.promise).mockReturnValueOnce(secondGate.promise);
+
+    vi.useFakeTimers();
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(persistMock).toHaveBeenCalledTimes(1);
+
+    const firstSignOut = mod.clearToolSummaryTranslationMemoryForSignOut();
+    expect(vi.getTimerCount()).toBe(1);
+
+    // The next account resolves a summary while the previous account's write
+    // is still draining; its write becomes tracked after the snapshot.
+    mod.ensureTranslation({ itemId: 'part-2', text: 'world', language: 'de', model: MODEL });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(persistMock).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(mod.TOOL_SUMMARY_TRANSLATION_SIGN_OUT_DRAIN_TIMEOUT_MS + 1);
+    await firstSignOut;
+
+    // Only the snapshotted pre-reset write was abandoned; the newer account's
+    // write is still tracked, so a second sign-out must await it.
+    const secondSignOut = mod.clearToolSummaryTranslationMemoryForSignOut();
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(mod.TOOL_SUMMARY_TRANSLATION_SIGN_OUT_DRAIN_TIMEOUT_MS + 1);
+    await secondSignOut;
+
+    firstGate.resolve(undefined);
+    secondGate.resolve(undefined);
+  });
+
   it('forgets a rejected store write instead of leaving it pending', async () => {
     const mod = await loadRuntime();
     persistMock.mockRejectedValue(new Error('store write failed'));

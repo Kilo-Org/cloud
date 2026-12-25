@@ -1,7 +1,19 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
-import { and, desc, eq, gte, isNotNull, lt, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  lt,
+  or,
+  sql,
+  type SQL,
+  type SQLWrapper,
+} from 'drizzle-orm';
 import * as z from 'zod';
 import {
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
@@ -452,7 +464,49 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
         eqOrNullDefault(cloud_agent_session_runs.failure_reason, input.reason, 'unclassified'),
         ...terminalRunIntervalConditions(input)
       );
-      const latestMatchingRuns = db
+      const distinctSessionCounts = db
+        .select({ cloudAgentSessionId: cloud_agent_session_runs.cloud_agent_session_id })
+        .from(cloud_agent_session_runs)
+        .innerJoin(
+          cloud_agent_sessions,
+          eq(
+            cloud_agent_session_runs.cloud_agent_session_id,
+            cloud_agent_sessions.cloud_agent_session_id
+          )
+        )
+        .where(where)
+        .groupBy(cloud_agent_session_runs.cloud_agent_session_id)
+        .as('distinct_matching_sessions');
+      const [pageRows, totalRows] = await Promise.all([
+        db
+          .select({
+            cloudAgentSessionId: cloud_agent_session_runs.cloud_agent_session_id,
+            occurredAt: sql<string>`MAX(${cloud_agent_session_runs.terminal_at})`.as('occurred_at'),
+            matchingEvents: sql<number>`COUNT(*)`.as('matching_events'),
+          })
+          .from(cloud_agent_session_runs)
+          .innerJoin(
+            cloud_agent_sessions,
+            eq(
+              cloud_agent_session_runs.cloud_agent_session_id,
+              cloud_agent_sessions.cloud_agent_session_id
+            )
+          )
+          .where(where)
+          .groupBy(cloud_agent_session_runs.cloud_agent_session_id)
+          .orderBy(
+            sql`MAX(${cloud_agent_session_runs.terminal_at}) DESC`,
+            desc(cloud_agent_session_runs.cloud_agent_session_id)
+          )
+          .limit(HEALTH_ERROR_SESSION_LIMIT),
+        db.select({ total: sql<number>`COUNT(*)` }).from(distinctSessionCounts),
+      ]);
+      const totalSessions = count(totalRows[0]?.total);
+      if (pageRows.length === 0) {
+        return { totalSessions, limit: HEALTH_ERROR_SESSION_LIMIT, rows: [] };
+      }
+      const pageSessionIds = pageRows.map(row => row.cloudAgentSessionId);
+      const hydratedRows = await db
         .selectDistinctOn([cloud_agent_session_runs.cloud_agent_session_id], {
           cloudAgentSessionId: cloud_agent_session_runs.cloud_agent_session_id,
           kiloSessionId: cloud_agent_sessions.kilo_session_id,
@@ -466,10 +520,6 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
           ),
           diagnosticExpiresAt: cloud_agent_session_runs.error_expires_at,
           occurredAt: cloud_agent_session_runs.terminal_at,
-          matchingEvents:
-            sql<number>`COUNT(*) OVER (PARTITION BY ${cloud_agent_session_runs.cloud_agent_session_id})`.as(
-              'matching_events'
-            ),
         })
         .from(cloud_agent_session_runs)
         .innerJoin(
@@ -479,44 +529,36 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
             cloud_agent_sessions.cloud_agent_session_id
           )
         )
-        .where(where)
+        .where(and(where, inArray(cloud_agent_session_runs.cloud_agent_session_id, pageSessionIds)))
         .orderBy(
           cloud_agent_session_runs.cloud_agent_session_id,
           desc(cloud_agent_session_runs.terminal_at),
           desc(cloud_agent_session_runs.message_id)
-        )
-        .as('latest_matching_runs');
-      const rows = await db
-        .select({
-          cloudAgentSessionId: latestMatchingRuns.cloudAgentSessionId,
-          kiloSessionId: latestMatchingRuns.kiloSessionId,
-          sandboxId: latestMatchingRuns.sandboxId,
-          messageId: latestMatchingRuns.messageId,
-          wrapperRunId: latestMatchingRuns.wrapperRunId,
-          diagnostic: latestMatchingRuns.diagnostic,
-          diagnosticExpiresAt: latestMatchingRuns.diagnosticExpiresAt,
-          occurredAt: latestMatchingRuns.occurredAt,
-          matchingEvents: latestMatchingRuns.matchingEvents,
-          totalSessions: sql<number>`COUNT(*) OVER ()`,
-        })
-        .from(latestMatchingRuns)
-        .orderBy(desc(latestMatchingRuns.occurredAt), desc(latestMatchingRuns.cloudAgentSessionId))
-        .limit(HEALTH_ERROR_SESSION_LIMIT);
+        );
+      const hydratedBySessionId = new Map(
+        hydratedRows.map(row => [row.cloudAgentSessionId, row] as const)
+      );
       return {
-        totalSessions: count(rows[0]?.totalSessions),
+        totalSessions,
         limit: HEALTH_ERROR_SESSION_LIMIT,
-        rows: rows.map(row => ({
-          cloudAgentSessionId: row.cloudAgentSessionId,
-          kiloSessionId: row.kiloSessionId,
-          sandboxId: row.sandboxId,
-          messageId: row.messageId,
-          wrapperRunId: row.wrapperRunId,
-          diagnostic: row.diagnostic,
-          diagnosticExpiresAt: nullableIso(row.diagnosticExpiresAt),
-          occurredAt: nullableIso(row.occurredAt),
-          lastSeen: nullableIso(row.occurredAt),
-          matchingEvents: count(row.matchingEvents),
-        })),
+        rows: pageRows.flatMap(page => {
+          const row = hydratedBySessionId.get(page.cloudAgentSessionId);
+          if (!row) return [];
+          return [
+            {
+              cloudAgentSessionId: row.cloudAgentSessionId,
+              kiloSessionId: row.kiloSessionId,
+              sandboxId: row.sandboxId,
+              messageId: row.messageId,
+              wrapperRunId: row.wrapperRunId,
+              diagnostic: row.diagnostic,
+              diagnosticExpiresAt: nullableIso(row.diagnosticExpiresAt),
+              occurredAt: nullableIso(row.occurredAt),
+              lastSeen: nullableIso(row.occurredAt),
+              matchingEvents: count(page.matchingEvents),
+            },
+          ];
+        }),
       };
     }),
 });

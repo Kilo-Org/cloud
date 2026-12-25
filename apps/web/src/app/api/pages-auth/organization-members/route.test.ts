@@ -444,6 +444,22 @@ describe('POST /api/pages-auth/organization-members', () => {
     );
   });
 
+  test('rethrows a rejected searcher domain lookup instead of allowing the search', async () => {
+    mockIsUserBlacklistedByDomain.mockRejectedValueOnce(new Error('domain lookup exploded'));
+
+    await expect(call(await searchBody())).rejects.toThrow('domain lookup exploded');
+  });
+
+  test('returns account_unavailable ahead of a concurrently rejecting member lookup', async () => {
+    mockIsUserBlacklistedByDomain.mockResolvedValueOnce(true);
+    mockFindOrganizationMembers.mockRejectedValueOnce(new Error('member lookup exploded'));
+
+    const response = await call(await searchBody());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'account_unavailable' });
+  });
+
   describe('organization SSO policy', () => {
     test('admits a UTS proof whose amr records SSO without an sso_org claim', async () => {
       const { organization: ssoOrganization } = await createSsoOrganization(searcher.id);

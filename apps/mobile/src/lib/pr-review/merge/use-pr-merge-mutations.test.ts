@@ -44,6 +44,7 @@ import {
 import type * as ProviderPrRefModule from '@/lib/pr-review/provider-pr-ref';
 import { type ProviderPrRef, type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
 import {
+  useDisableAutoMergeMutation,
   useEnableAutoMergeMutation,
   useMergePullRequestMutation,
   useUpdateBranchMutation,
@@ -125,9 +126,9 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     githubPrReview: {
-      getPullRequest: { queryKey: () => ['githubPrReview', 'getPullRequest'] },
-      listChecks: { pathFilter: () => ['githubPrReview', 'listChecks'] },
-      listFiles: { pathFilter: () => ['githubPrReview', 'listFiles'] },
+      getPullRequest: { queryKey: (input: unknown) => ['githubPrReview', 'getPullRequest', input] },
+      listChecks: { queryKey: (input: unknown) => ['githubPrReview', 'listChecks', input] },
+      listFiles: { infiniteQueryKey: (input: unknown) => ['githubPrReview', 'listFiles', input] },
       updateBranch: {
         mutationOptions: (opts: MutationOptions) => {
           updateBranchOptions = opts;
@@ -136,9 +137,9 @@ vi.mock('@/lib/trpc', () => ({
       },
     },
     providerReview: {
-      getPullRequest: { queryKey: () => ['providerReview', 'getPullRequest'] },
-      listChecks: { pathFilter: () => ['providerReview', 'listChecks'] },
-      listFiles: { pathFilter: () => ['providerReview', 'listFiles'] },
+      getPullRequest: { queryKey: (input: unknown) => ['providerReview', 'getPullRequest', input] },
+      listChecks: { queryKey: (input: unknown) => ['providerReview', 'listChecks', input] },
+      listFiles: { infiniteQueryKey: (input: unknown) => ['providerReview', 'listFiles', input] },
     },
   }),
   trpcClient: {
@@ -414,6 +415,27 @@ describe('useMergePullRequestMutation (P0-B-08 wiring)', () => {
       await i18n.changeLanguage('en');
     }
   });
+
+  it('onSettled invalidates only the mutated PR overview, head checks and file pages', async () => {
+    useMergePullRequestMutation(REF);
+
+    await lastCapturedOptions?.onSettled?.(undefined, undefined, INPUT);
+
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(3);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [
+        'githubPrReview',
+        'listChecks',
+        { owner: 'octocat', repo: 'hello', ref: INPUT.expectedHeadSha },
+      ],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'listFiles', REF],
+    });
+  });
 });
 
 describe('useMergePullRequestMutation (s6 gitlab arm)', () => {
@@ -485,16 +507,21 @@ describe('useMergePullRequestMutation (s6 gitlab arm)', () => {
     });
   });
 
-  it('onSettled invalidates the provider caches (overview + checks + files)', async () => {
+  it('onSettled invalidates only the mutated MR overview, checks and file pages', async () => {
     useMergePullRequestMutation(GITLAB_REF);
 
-    await lastCapturedOptions?.onSettled?.();
+    await lastCapturedOptions?.onSettled?.(undefined, undefined, PROVIDER_MERGE_VARS);
 
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(3);
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['providerReview', 'getPullRequest'],
+      queryKey: ['providerReview', 'getPullRequest', GITLAB_IDENTITY],
     });
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['providerReview', 'listChecks']);
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['providerReview', 'listFiles']);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['providerReview', 'listChecks', GITLAB_IDENTITY],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['providerReview', 'listFiles', GITLAB_IDENTITY],
+    });
   });
 });
 
@@ -532,6 +559,23 @@ describe('useMergePullRequestMutation (s6 bitbucket arm)', () => {
 
     await expect(lastCapturedOptions?.mutationFn?.(PROVIDER_MERGE_VARS)).rejects.toMatchObject({
       message: 'The pull request was not merged. Check its state and try again.',
+    });
+  });
+
+  it('onSettled invalidates only the mutated Bitbucket PR caches', async () => {
+    useMergePullRequestMutation(BITBUCKET_REF);
+
+    await lastCapturedOptions?.onSettled?.(undefined, undefined, PROVIDER_MERGE_VARS);
+
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(3);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['providerReview', 'getPullRequest', BITBUCKET_IDENTITY],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['providerReview', 'listChecks', BITBUCKET_IDENTITY],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['providerReview', 'listFiles', BITBUCKET_IDENTITY],
     });
   });
 });
@@ -620,6 +664,62 @@ describe('useEnableAutoMergeMutation (s6 provider arms)', () => {
     lastCapturedOptions?.onSuccess?.(refusal);
     expect(announceMock.announceForA11y).not.toHaveBeenCalled();
   });
+
+  it('github: enable onSettled invalidates only the PR overview cache', async () => {
+    useEnableAutoMergeMutation(REF);
+
+    await lastCapturedOptions?.onSettled?.();
+
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
+    });
+  });
+
+  it('gitlab: enable onSettled invalidates only the MR overview cache', async () => {
+    scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
+    useEnableAutoMergeMutation(GITLAB_REF);
+
+    await lastCapturedOptions?.onSettled?.();
+
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['providerReview', 'getPullRequest', GITLAB_IDENTITY],
+    });
+  });
+});
+
+describe('useDisableAutoMergeMutation (auto-merge overview invalidation)', () => {
+  beforeEach(() => {
+    resetMocks();
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('github: disable onSettled invalidates only the PR overview cache', async () => {
+    useDisableAutoMergeMutation(REF);
+
+    await lastCapturedOptions?.onSettled?.();
+
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
+    });
+  });
+
+  it('gitlab: disable onSettled invalidates only the MR overview cache', async () => {
+    scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
+    useDisableAutoMergeMutation(GITLAB_REF);
+
+    await lastCapturedOptions?.onSettled?.();
+
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['providerReview', 'getPullRequest', GITLAB_IDENTITY],
+    });
+  });
 });
 
 describe('useUpdateBranchMutation (github-only arm)', () => {
@@ -631,7 +731,7 @@ describe('useUpdateBranchMutation (github-only arm)', () => {
     vi.clearAllMocks();
   });
 
-  it('drops the GitHub pull request, checks and files caches on settle', async () => {
+  it('drops only the GitHub PR overview, head checks and file caches on settle', async () => {
     useUpdateBranchMutation({ platform: 'github', ...REF });
 
     // Captured only by the GitHub options mock: the provider mock exposes no
@@ -639,13 +739,27 @@ describe('useUpdateBranchMutation (github-only arm)', () => {
     // here.
     expect(updateBranchOptions).not.toBeNull();
 
-    await updateBranchOptions?.onSettled?.();
-
-    expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['githubPrReview', 'getPullRequest'],
+    await updateBranchOptions?.onSettled?.(undefined, undefined, {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      expectedHeadSha: INPUT.expectedHeadSha,
     });
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['githubPrReview', 'listChecks']);
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['githubPrReview', 'listFiles']);
+
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(3);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest', REF],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [
+        'githubPrReview',
+        'listChecks',
+        { owner: 'octocat', repo: 'hello', ref: INPUT.expectedHeadSha },
+      ],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'listFiles', REF],
+    });
   });
 
   it('types the ref as a GitHub pull request, so no other provider ref fits', () => {

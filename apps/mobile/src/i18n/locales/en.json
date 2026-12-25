@@ -3375,6 +3375,7 @@
       "scheduledChangeSummary": "{{plan}} on {{date}}"
     },
     "title": "Kilo Pass",
+    "shareReferral": "Share referral",
     "unavailable": "Couldn't load Kilo Pass.",
     "couldNotLoad": "Kilo Pass could not be loaded. Try again.",
     "retryLoading": "Retry loading Kilo Pass",

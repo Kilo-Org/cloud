@@ -2773,7 +2773,8 @@
     "couldNotConnectToPlay": "לא ניתן היה להתחבר ל-Google Play. בדוק את החיבור ונסה שוב.",
     "productsUnavailablePlay": "מוצרי Google Play לא זמינים",
     "purchaseDifferentAccountPlay": "הרכישה הזו ב-Google Play אינה מקושרת לחשבון Kilo שלך. היכנס לחשבון Google שבו בוצעה הרכישה, ונסה שוב.",
-    "purchaseMissingPurchaseToken": "הרכישה ב-Google Play לא כללה אסימון רכישה."
+    "purchaseMissingPurchaseToken": "הרכישה ב-Google Play לא כללה אסימון רכישה.",
+    "shareReferral": "שיתוף הפניה"
   },
   "consent": {
     "kilo": "Kilo",

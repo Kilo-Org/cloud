@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Nem sikerült csatlakozni a Google Play-hez. Ellenőrizd a kapcsolatot, és próbáld újra.",
     "productsUnavailablePlay": "A Google Play termékek nem érhetők el",
     "purchaseDifferentAccountPlay": "Ez a Google Play-vásárlás nincs összekapcsolva a Kilo-fiókoddal. Jelentkezz be a vásárlásra használt Google-fiókba, majd próbáld újra.",
-    "purchaseMissingPurchaseToken": "A Google Play-vásárlás nem tartalmazott vásárlási tokent."
+    "purchaseMissingPurchaseToken": "A Google Play-vásárlás nem tartalmazott vásárlási tokent.",
+    "shareReferral": "Ajánlás megosztása"
   },
   "consent": {
     "kilo": "Kilo",

@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Imeshindwa kuunganishwa kwenye Google Play. Angalia muunganisho wako na ujaribu tena.",
     "productsUnavailablePlay": "Bidhaa za Google Play hazipatikani",
     "purchaseDifferentAccountPlay": "Ununuzi huu wa Google Play haujaunganishwa na akaunti yako ya Kilo. Ingia na Akaunti ya Google iliyotumika kwa ununuzi, kisha ujaribu tena.",
-    "purchaseMissingPurchaseToken": "Ununuzi wa Google Play haukujumuisha tokeni ya ununuzi."
+    "purchaseMissingPurchaseToken": "Ununuzi wa Google Play haukujumuisha tokeni ya ununuzi.",
+    "shareReferral": "Shiriki rufaa"
   },
   "consent": {
     "kilo": "Kilo",

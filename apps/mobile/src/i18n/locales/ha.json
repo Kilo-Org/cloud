@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Ba a iya haɗawa da Google Play ba. Duba haɗinka ka sake gwadawa.",
     "productsUnavailablePlay": "Samfuran Google Play ba su nan",
     "purchaseDifferentAccountPlay": "Wannan sayayyar Google Play ba a haɗa ta da asusunka na Kilo ba. Shiga da Google Play account ɗin da aka yi amfani da shi don sayayyar, sannan sake gwadawa.",
-    "purchaseMissingPurchaseToken": "Sayayyar Google Play ba ta haɗa da alamar sayayya ba."
+    "purchaseMissingPurchaseToken": "Sayayyar Google Play ba ta haɗa da alamar sayayya ba.",
+    "shareReferral": "Raba gayyata"
   },
   "consent": {
     "kilo": "Kilo",

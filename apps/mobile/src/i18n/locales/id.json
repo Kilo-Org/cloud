@@ -2703,7 +2703,8 @@
     "couldNotConnectToPlay": "Tidak dapat terhubung ke Google Play. Periksa koneksi Anda, lalu coba lagi.",
     "productsUnavailablePlay": "Produk Google Play tidak tersedia",
     "purchaseDifferentAccountPlay": "Pembelian Google Play ini tidak tertaut ke akun Kilo Anda. Masuk dengan Akun Google yang digunakan untuk pembelian, lalu coba lagi.",
-    "purchaseMissingPurchaseToken": "Pembelian Google Play tidak menyertakan token pembelian."
+    "purchaseMissingPurchaseToken": "Pembelian Google Play tidak menyertakan token pembelian.",
+    "shareReferral": "Bagikan referral"
   },
   "consent": {
     "kilo": "Kilo",

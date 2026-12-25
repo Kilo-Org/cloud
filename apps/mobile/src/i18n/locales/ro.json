@@ -3361,7 +3361,8 @@
     "couldNotConnectToPlay": "Nu s-a putut conecta la Google Play. Verifică conexiunea și încearcă din nou.",
     "productsUnavailablePlay": "Produse Google Play indisponibile",
     "purchaseDifferentAccountPlay": "Această achiziție Google Play nu este asociată contului tău Kilo. Autentifică-te în contul Google folosit pentru achiziție, apoi încearcă din nou.",
-    "purchaseMissingPurchaseToken": "Achiziția Google Play nu a inclus un token de achiziție."
+    "purchaseMissingPurchaseToken": "Achiziția Google Play nu a inclus un token de achiziție.",
+    "shareReferral": "Partajează recomandarea"
   },
   "consent": {
     "kilo": "Kilo",

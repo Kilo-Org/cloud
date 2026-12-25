@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Ezin izan da Google Play-ra konektatu. Egiaztatu konexioa eta saiatu berriro.",
     "productsUnavailablePlay": "Google Play produktuak ez erabilgarri",
     "purchaseDifferentAccountPlay": "Google Play-ko erosketa hau ez dago zure Kilo kontuarekin lotuta. Hasi saioa erosketarako erabilitako Google kontuarekin, eta saiatu berriro.",
-    "purchaseMissingPurchaseToken": "Google Play erosketak ez du erosketa-token bat barne hartu."
+    "purchaseMissingPurchaseToken": "Google Play erosketak ez du erosketa-token bat barne hartu.",
+    "shareReferral": "Partekatu erreferentzia"
   },
   "consent": {
     "kilo": "Kilo",

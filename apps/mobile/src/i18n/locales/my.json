@@ -3246,7 +3246,8 @@
     "couldNotConnectToPlay": "Google Play သို့ ချိတ်ဆက်၍မရပါ။ သင့်ချိတ်ဆက်မှုကို စစ်ပြီး ထပ်စမ်းကြည့်ပါ။",
     "productsUnavailablePlay": "Google Play ထုတ်ကုန်များ မရနိုင်ပါ",
     "purchaseDifferentAccountPlay": "ဤ Google Play ဝယ်ယူမှုသည် သင့် Kilo အကောင့်နှင့် မချိတ်ဆက်ထားပါ။ ဝယ်ယူမှုအတွက် အသုံးပြုခဲ့သော Google အကောင့်ဖြင့် ဝင်ပြီး ထပ်ကြိုးစားပါ။",
-    "purchaseMissingPurchaseToken": "Google Play ဝယ်ယူမှုတွင် purchase token မပါဝင်ပါ။"
+    "purchaseMissingPurchaseToken": "Google Play ဝယ်ယူမှုတွင် purchase token မပါဝင်ပါ။",
+    "shareReferral": "ညွှန်းဆိုမှုကို မျှဝေရန်"
   },
   "consent": {
     "kilo": "Kilo",

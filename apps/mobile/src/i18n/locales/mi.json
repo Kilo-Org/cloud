@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Kāore i taea te hono ki Google Play. Tirohia tō hononga, whakamātau anō.",
     "productsUnavailablePlay": "Kāore e wātea ana ngā hua Google Play",
     "purchaseDifferentAccountPlay": "Kāore tēnei hokonga Google Play i hono ki tō pūkete Kilo. Takiuru ki te pūkete Google i whakamahia mō te hokonga, kātahi ka whakamātau anō.",
-    "purchaseMissingPurchaseToken": "Kāore i whakauruhia he tohu hokonga ki te hokonga Google Play."
+    "purchaseMissingPurchaseToken": "Kāore i whakauruhia he tohu hokonga ki te hokonga Google Play.",
+    "shareReferral": "Tohaina te tohutoro"
   },
   "consent": {
     "kilo": "Kilo",

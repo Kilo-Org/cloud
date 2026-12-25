@@ -2701,7 +2701,8 @@
     "couldNotConnectToPlay": "Google Play에 연결하지 못했습니다. 연결을 확인하고 다시 시도하세요.",
     "productsUnavailablePlay": "Google Play 제품을 사용할 수 없음",
     "purchaseDifferentAccountPlay": "이 Google Play 구매가 Kilo 계정에 연결되어 있지 않습니다. 구매에 사용한 Google 계정으로 로그인한 후 다시 시도하세요.",
-    "purchaseMissingPurchaseToken": "Google Play 구매에 구매 토큰이 포함되지 않았습니다."
+    "purchaseMissingPurchaseToken": "Google Play 구매에 구매 토큰이 포함되지 않았습니다.",
+    "shareReferral": "추천 공유"
   },
   "consent": {
     "kilo": "Kilo",

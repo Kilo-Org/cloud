@@ -3550,7 +3550,8 @@
     "couldNotConnectToPlay": "Ni ellid cysylltu â Google Play. Gwiriwch eich cysylltiad a cheisiwch eto.",
     "productsUnavailablePlay": "Nid yw cynhyrchion Google Play ar gael.",
     "purchaseDifferentAccountPlay": "Nid yw'r pryniant Google Play hwn wedi'i gysylltu â'ch cyfrif Kilo. Mewngofnodwch i'r Google Account a ddefnyddiwyd ar gyfer y pryniant, yna rhowch gynnig arall arni.",
-    "purchaseMissingPurchaseToken": "Ni chynhwysodd y pryniant Google Play token pryniant."
+    "purchaseMissingPurchaseToken": "Ni chynhwysodd y pryniant Google Play token pryniant.",
+    "shareReferral": "Rhannu atgyfeiriad"
   },
   "consent": {
     "kilo": "Kilo",

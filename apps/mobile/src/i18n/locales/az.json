@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Google Play-ə qoşulmaq mümkün olmadı. Bağlantınızı yoxlayın və yenidən cəhd edin.",
     "productsUnavailablePlay": "Google Play məhsulları mövcud deyil",
     "purchaseDifferentAccountPlay": "Bu Google Play alışı Kilo hesabınızla əlaqələndirilməyib. Alış üçün istifadə olunan Google hesabına daxil olun və yenidən cəhd edin.",
-    "purchaseMissingPurchaseToken": "Google Play alışına alış tokeni daxil edilməyib."
+    "purchaseMissingPurchaseToken": "Google Play alışına alış tokeni daxil edilməyib.",
+    "shareReferral": "Referalı paylaş"
   },
   "consent": {
     "kilo": "Kilo",

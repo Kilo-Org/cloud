@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "له Google Play سره اړیکه نشوه نیول کېدای. خپله اړیکه وګورئ او بیا هڅه وکړئ.",
     "productsUnavailablePlay": "د Google Play محصولات شتون نلري",
     "purchaseDifferentAccountPlay": "دا د Google Play پېرود ستاسو د Kilo حساب سره تړلی نه دی. د پېرود لپاره کارول شوي Google Account ته ننوځئ، بیا هڅه وکړئ.",
-    "purchaseMissingPurchaseToken": "د Google Play پېرود د پېرود ټوکن نه درلود."
+    "purchaseMissingPurchaseToken": "د Google Play پېرود د پېرود ټوکن نه درلود.",
+    "shareReferral": "ریفرل شریک کړئ"
   },
   "consent": {
     "kilo": "Kilo",

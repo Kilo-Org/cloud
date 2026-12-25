@@ -3424,7 +3424,8 @@
     "couldNotConnectToPlay": "Ni se bilo mogoče povezati z Google Play. Preverite svojo povezavo in poskusite znova.",
     "productsUnavailablePlay": "Izdelki v Google Play niso na voljo",
     "purchaseDifferentAccountPlay": "Ta nakup v Google Play ni povezan z vašim Kilo računom. Prijavite se v Google račun, s katerim je bil nakup opravljen, nato poskusite znova.",
-    "purchaseMissingPurchaseToken": "Nakup v Google Play ni vključeval žetona nakupa."
+    "purchaseMissingPurchaseToken": "Nakup v Google Play ni vključeval žetona nakupa.",
+    "shareReferral": "Deli priporočilo"
   },
   "consent": {
     "kilo": "Kilo",

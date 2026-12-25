@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import * as z from 'zod';
 
 import { Button } from '@/components/ui/button';
+import type { PasskeyManagementOperation } from '@kilocode/app-shared/auth';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { buildEnterpriseSsoHref } from '@/lib/auth/sign-in-navigation';
@@ -13,7 +14,6 @@ import {
   PASSKEY_APPROVAL_REQUEST_PARAM,
   type PasskeyManagementApprovalState,
 } from '@/lib/auth/passkey-management-approval';
-import type { PasskeyManagementOperation } from '@/lib/auth/passkey-management';
 import { PasskeyApprovalSignOutButton } from './PasskeyApprovalSignOutButton';
 
 export const dynamic = 'force-dynamic';

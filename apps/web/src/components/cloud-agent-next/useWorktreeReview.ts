@@ -23,6 +23,7 @@ import type {
   WorktreeFileQuery,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
+  createWorktreeReviewCapture,
   getWorktreeReviewFreshness,
   sameWorktreeReviewCapture,
   serializeWorktreeReview,
@@ -31,7 +32,7 @@ import {
 } from './worktree-review';
 import {
   createWorktreeReviewSnapshotIndex,
-  findWorktreeReviewSnapshotFile,
+  getWorktreeReviewSnapshotFileEligibility,
   isWorktreeReviewFileAbsent,
   isWorktreeReviewFileAbsentFromIndex,
   verifyWorktreeReviewComments,
@@ -390,22 +391,16 @@ export function useWorktreeReview({
         next.set(comment.id, null);
         continue;
       }
-      const listed = findWorktreeReviewSnapshotFile(
-        index,
-        comment.anchor.path,
-        comment.anchor.capture.scope
-      );
+      const eligibility = getWorktreeReviewSnapshotFileEligibility(index, comment);
       next.set(
         comment.id,
-        listed
-          ? {
-              ...scope,
+        eligibility.status === 'listed'
+          ? createWorktreeReviewCapture({
+              scope,
               sourceCloudAgentSessionId: source,
-              revision: listed.revision,
-              scope: comment.anchor.capture.scope,
-              capturedAt: snapshot.capturedAt,
-              comparison: snapshot.comparison,
-            }
+              snapshot,
+              file: eligibility.file,
+            })
           : null
       );
     }

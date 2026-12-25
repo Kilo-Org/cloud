@@ -15,7 +15,7 @@ import {
   sessionIdSchema,
   type CloudAgentMessageResultStatus,
 } from '@kilocode/session-ingest-contracts';
-import { isBuiltinAgentMode, normalizeAlias } from './session-config';
+import { isBuiltinAgentMode, resolveSendSelection } from './session-config';
 
 export type WorktreeReviewSubmission = {
   destinationKiloSessionId: KiloSessionId;
@@ -170,16 +170,17 @@ export function createWorktreeReviewSend(deps: ReviewSendDependencies): Worktree
     ) {
       throw new Error('The destination must be an available chat in this worktree and account.');
     }
-    const mode = normalizeAlias(selectedConfiguration?.mode ?? runtime.mode);
+    const resolved = resolveSendSelection({
+      mode: selectedConfiguration?.mode ?? runtime.mode,
+      model: selectedConfiguration?.model ?? runtime.model,
+      variant: selectedConfiguration ? selectedConfiguration.variant : runtime.variant,
+      runtimeAgents: runtime.runtimeAgents,
+    });
+    const mode = resolved.mode;
+    const model = resolved.model;
+    const variant = resolved.variant;
     const agent = runtime.runtimeAgents?.find(agent => agent.slug === mode);
-    const pinnedModel = agent?.model?.trim() || undefined;
-    const model = pinnedModel ?? selectedConfiguration?.model ?? runtime.model;
-    const variant = pinnedModel
-      ? agent?.variant?.trim() || undefined
-      : selectedConfiguration
-        ? selectedConfiguration.variant
-        : runtime.variant;
-    if (!mode || (!isBuiltinAgentMode(mode) && !agent) || !model?.trim()) {
+    if (!mode || (!isBuiltinAgentMode(mode) && !agent) || !model.trim()) {
       throw new Error('The destination chat does not have an available agent and model.');
     }
     const submission: WorktreeReviewSubmission = Object.freeze({

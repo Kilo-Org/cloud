@@ -12,22 +12,30 @@ const mocks = vi.hoisted(() => ({
   providerPage: vi.fn(),
   gitlabConnected: true,
   gitlabPending: false,
+  gitlabRefetch: vi.fn(),
   bitbucketConnected: false,
   bitbucketPending: false,
+  bitbucketRefetch: vi.fn(),
   organizationId: null as string | null,
 }));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: mocks.organizationId }),
 }));
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
-  useGitLabStatus: () =>
-    mocks.gitlabPending
-      ? { data: undefined, isPending: true }
-      : { data: { connected: mocks.gitlabConnected }, isPending: false },
-  useBitbucketReadiness: () =>
-    mocks.bitbucketPending
-      ? { data: undefined, isPending: true }
-      : { data: { connected: mocks.bitbucketConnected }, isPending: false },
+  useGitLabStatus: () => ({
+    data: mocks.gitlabPending ? undefined : { connected: mocks.gitlabConnected },
+    isPending: mocks.gitlabPending,
+    isError: false,
+    isFetching: mocks.gitlabPending,
+    refetch: mocks.gitlabRefetch,
+  }),
+  useBitbucketReadiness: () => ({
+    data: mocks.bitbucketPending ? undefined : { connected: mocks.bitbucketConnected },
+    isPending: mocks.bitbucketPending,
+    isError: false,
+    isFetching: mocks.bitbucketPending,
+    refetch: mocks.bitbucketRefetch,
+  }),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -378,7 +386,7 @@ describe('revoked GitHub inbox recovery', () => {
     onTestFinished(mounted.unmount);
     const buttons = () => hosts(mounted, 'Button');
     await waitFor(() => buttons().length === 1);
-    const githubCallsAfterRevoked = mocks.githubPage.mock.calls.length;
+    expect(mocks.githubPage).not.toHaveBeenCalled();
     mocks.providerPage.mockRejectedValue(new Error('GitLab unavailable'));
     await act(async () => {
       await mounted.queryClient.refetchQueries({ queryKey: ['provider-inbox'] });
@@ -391,7 +399,7 @@ describe('revoked GitHub inbox recovery', () => {
     });
     await waitFor(() => hosts(mounted, 'Row').length === 1);
     expect(buttons()).toHaveLength(1);
-    expect(mocks.githubPage).toHaveBeenCalledTimes(githubCallsAfterRevoked);
+    expect(mocks.githubPage).not.toHaveBeenCalled();
   });
 
   it.each(['disconnected', 'empty', 'rows'] as const)(
@@ -416,14 +424,14 @@ describe('revoked GitHub inbox recovery', () => {
       const check = mounted.renderer.root.findByProps({ accessibilityLabel: 'Check connection' });
       expect(hosts(mounted, 'EmptyState')).toHaveLength(0);
       expect(hosts(mounted, 'Row')).toHaveLength(gitlabRowCount);
-      const githubCallsAfterRevoked = mocks.githubPage.mock.calls.length;
+      expect(mocks.githubPage).not.toHaveBeenCalled();
       mocks.providerPage.mockClear();
       act(() => {
         (check.props.onPress as () => void)();
       });
       await waitFor(() => mounted.queryClient.isMutating() === 0);
       expect(buttons()).toHaveLength(1);
-      expect(mocks.githubPage).toHaveBeenCalledTimes(githubCallsAfterRevoked);
+      expect(mocks.githubPage).not.toHaveBeenCalled();
       mocks.authorization.mockResolvedValue({ connected: true, revoked: false });
       act(() => {
         (check.props.onPress as () => void)();

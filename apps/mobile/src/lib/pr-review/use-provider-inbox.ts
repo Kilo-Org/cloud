@@ -7,8 +7,10 @@
 // cursor its own provider handed back, and a source that has run out simply
 // stops contributing rows.
 //
-// A provider the user has not connected is never queried: each source stays
-// disabled until its connection status says so.
+// Each provider's first page starts in parallel with its connection-status
+// query so the list can settle in one round trip. Once that status settles
+// without access — disconnected, revoked or failed — the provider's reads
+// stop and its cached pages are hidden.
 //
 // `mergeProviderInboxSources` is pure so the merge, the sort and the
 // partial-failure rules are testable without mounting the hook.
@@ -184,9 +186,7 @@ export function mergeProviderInboxSources(
 }
 
 /** Merge only the rows, so fetch-state changes can reuse the same array. */
-export function mergeProviderInboxItems(
-  sources: readonly ProviderInboxSource[]
-): ProviderInboxRow[] {
+function mergeProviderInboxItems(sources: readonly ProviderInboxSource[]): ProviderInboxRow[] {
   return mergeInboxItems(sources.filter(source => source.enabled));
 }
 
@@ -265,12 +265,13 @@ export function buildBitbucketInboxQueryOptions(
   );
 }
 
-/**
- * The merged inbox. Each source is gated on its connection status so an
- * unconnected provider is never called.
- */
 const EMPTY_INBOX_ROWS: readonly ProviderInboxRow[] = [];
 
+/**
+ * The merged inbox. Each source starts its first page in parallel with its
+ * connection-status query; a provider whose status settles without access is
+ * never queried again and its cached pages stay hidden.
+ */
 export function useProviderInbox(enabled: boolean) {
   const trpc = useTRPC();
   const { organizationId } = useOrganization();
@@ -284,21 +285,21 @@ export function useProviderInbox(enabled: boolean) {
     enabled,
   });
 
+  // Start each provider's first page in parallel with its connection-status
+  // query, but only while that status is pending or resolved connected. A
+  // settled disconnect, revocation or failure keeps the inbox query disabled
+  // until the status resolves connected again, so reconnecting reuses fresh
+  // cached rows or refetches a failed speculative page in one retry.
   const githubConnected = githubAuthorization.data?.connected === true;
-  const githubDisconnected = githubAuthorization.data?.connected === false;
   const githubStatusPending = githubAuthorization.isPending;
-  // Start the first-page read in parallel with the connection-status query,
-  // but once a provider is known disconnected or revoked, never query it again.
-  const githubEnabled = enabled && !githubDisconnected;
+  const githubEnabled = enabled && (githubConnected || githubStatusPending);
   const github = usePrInbox(githubEnabled);
   const gitlabConnected = gitlabStatus.data?.connected === true;
-  const gitlabDisconnected = gitlabStatus.data?.connected === false;
   const gitlabStatusPending = gitlabStatus.isPending;
-  const gitlabEnabled = enabled && !gitlabDisconnected;
+  const gitlabEnabled = enabled && (gitlabConnected || gitlabStatusPending);
   const bitbucketConnected = bitbucketReadiness.data?.connected === true;
-  const bitbucketDisconnected = bitbucketReadiness.data?.connected === false;
   const bitbucketStatusPending = bitbucketReadiness.isPending;
-  const bitbucketQueryEnabled = enabled && !bitbucketDisconnected;
+  const bitbucketQueryEnabled = enabled && (bitbucketConnected || bitbucketStatusPending);
   const gitlab = useInfiniteQuery(
     buildGitLabInboxQueryOptions(trpc, { enabled: gitlabEnabled, organizationId })
   );
@@ -455,6 +456,8 @@ export function useProviderInbox(enabled: boolean) {
     githubNeedsReconnect: enabled && githubAuthorization.data?.revoked === true,
     isFetching:
       (enabled && githubAuthorization.isFetching) ||
+      (enabled && gitlabStatus.isFetching) ||
+      (enabled && organizationId !== null && bitbucketReadiness.isFetching) ||
       (githubEnabled && github.query.isFetching) ||
       (gitlabEnabled && gitlab.isFetching) ||
       (bitbucketQueryEnabled && bitbucket.isFetching),
@@ -470,9 +473,13 @@ export function useProviderInbox(enabled: boolean) {
       }
       if (enabled && gitlabConnected) {
         void gitlab.refetch();
+      } else if (enabled) {
+        void gitlabStatus.refetch();
       }
-      if (enabled && bitbucketConnected) {
+      if (enabled && organizationId !== null && bitbucketConnected) {
         void bitbucket.refetch();
+      } else if (enabled && organizationId !== null) {
+        void bitbucketReadiness.refetch();
       }
     },
   };

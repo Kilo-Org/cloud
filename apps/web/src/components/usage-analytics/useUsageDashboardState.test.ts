@@ -168,6 +168,42 @@ describe('useUsageDashboardState account filter persistence', () => {
     expect(current().state.groupBy).toBe('inferenceProvider');
   });
 
+  it('restores caller defaults on popstate instead of prior state values', () => {
+    const defaults: Partial<DashboardState> = {
+      period: '30d',
+      granularity: 'month',
+      costSource: 'market',
+      chartMetric: 'tokens',
+      groupBy: 'model',
+      personalView: 'all-usage',
+      orgScope: 'org-1',
+      usageView: 'ai-usage',
+    };
+    mockSearchParams = new URLSearchParams(
+      'period=7d&granularity=hour&costSource=cost&metric=cost&group=project&personalView=personal-only&scope=self&view=overview'
+    );
+    location.search = `?${mockSearchParams.toString()}`;
+    const current = renderHook(defaults);
+    expect(current().state).toMatchObject({
+      period: '7d',
+      granularity: 'hour',
+      costSource: 'cost',
+      chartMetric: 'cost',
+      groupBy: 'project',
+      personalView: 'personal-only',
+      orgScope: 'self',
+      usageView: 'overview',
+    });
+
+    location.search = '';
+    mockSearchParams = new URLSearchParams();
+    act(() => {
+      window.dispatchEvent(new Event('popstate'));
+    });
+    expect(current().state).toMatchObject(defaults);
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
   it('restores the account filter on popstate and re-serializes later updates', () => {
     mockSearchParams = new URLSearchParams('accounts=people');
     location.search = '?accounts=people';

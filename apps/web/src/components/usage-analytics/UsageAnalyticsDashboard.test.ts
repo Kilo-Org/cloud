@@ -45,6 +45,9 @@ let mockDashboardUsageView:
   | 'feature-adoption'
   | 'compute'
   | 'spend-alerts' = 'ai-usage';
+let mockDashboardOrgScope = 'org-1';
+const mockSetDashboardState = jest.fn();
+let mockScopeQueryResult: { data?: unknown; isLoading?: boolean } = {};
 let mockUserBreakdown: { breakdown: { key: string; value: number }[] } | undefined;
 let mockTableData:
   | {
@@ -145,7 +148,7 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: undefined }),
+  useQuery: () => mockScopeQueryResult,
 }));
 
 jest.mock('./hooks', () => {
@@ -251,10 +254,10 @@ jest.mock('./useUsageDashboardState', () => {
         accountFilter: 'all',
         groupBy: mockDashboardGroupBy,
         personalView: 'personal-only',
-        orgScope: 'org-1',
+        orgScope: mockDashboardOrgScope,
         usageView: mockDashboardUsageView,
       },
-      setState: jest.fn(),
+      setState: mockSetDashboardState,
     }),
   };
 });
@@ -426,9 +429,12 @@ beforeEach(() => {
     fn.mockReset();
   }
   mockResolveOrgUsers.mockReturnValue({ data: undefined, isPending: true });
+  mockSetDashboardState.mockReset();
+  mockScopeQueryResult = {};
   mockDashboardFilters = { ...mockEmptyFilters };
   mockDashboardGroupBy = 'none';
   mockDashboardUsageView = 'ai-usage';
+  mockDashboardOrgScope = 'org-1';
   mockUserBreakdown = undefined;
   mockTableData = undefined;
   mockLastTableProps = undefined;
@@ -439,6 +445,43 @@ beforeEach(() => {
     mockPanelRenders[key] = 0;
   }
 });
+
+async function mountDashboard(
+  props: Parameters<typeof DashboardModule.UsageAnalyticsDashboard>[0]
+): Promise<{ unmount: () => void }> {
+  const { parseHTML } = createRequire(__filename)('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const globals = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(
+    Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
+  );
+  Object.assign(globalThis, globals);
+  const element = document.getElementById('root');
+  if (!element) throw new Error('Test root missing');
+  const { createRoot } = await import('react-dom/client');
+  const root: Root = createRoot(element);
+  act(() => {
+    root.render(renderDashboard(props));
+  });
+  return {
+    unmount: () => {
+      act(() => root.unmount());
+      for (const [key, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    },
+  };
+}
 
 describe('UsageAnalyticsDashboard error state', () => {
   it('applies a non-admin role-testing override to organization usage gates', () => {
@@ -845,6 +888,53 @@ describe('UsageAnalyticsDashboard error state', () => {
         if (descriptor) Object.defineProperty(globalThis, key, descriptor);
         else Reflect.deleteProperty(globalThis, key);
       }
+    }
+  });
+});
+
+describe('UsageAnalyticsDashboard org scope reconciliation', () => {
+  it('reconciles a clamped org scope back to URL-backed state', async () => {
+    mockDashboardOrgScope = 'stale-org';
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      expect(mockSetDashboardState).toHaveBeenCalledWith({ orgScope: 'self' });
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('reconciles a support-overridden org scope back to the page organization', async () => {
+    mockDashboardOrgScope = 'stale-org';
+    const mounted = await mountDashboard({
+      ...ORG_PROPS,
+      callerRole: 'member',
+      isSupport: true,
+    });
+    try {
+      expect(mockSetDashboardState).toHaveBeenCalledWith({ orgScope: 'org-1' });
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('does not reconcile org scope while the scope list is loading', async () => {
+    mockScopeQueryResult = { isLoading: true };
+    mockDashboardOrgScope = 'stale-org';
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      expect(mockSetDashboardState).not.toHaveBeenCalledWith({ orgScope: expect.anything() });
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('does not reconcile org scope in personal context', async () => {
+    mockDashboardOrgScope = 'stale-org';
+    const mounted = await mountDashboard({ context: 'personal' });
+    try {
+      expect(mockSetDashboardState).not.toHaveBeenCalledWith({ orgScope: expect.anything() });
+    } finally {
+      mounted.unmount();
     }
   });
 });

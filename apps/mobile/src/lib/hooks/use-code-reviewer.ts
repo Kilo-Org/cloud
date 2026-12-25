@@ -749,7 +749,7 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
       ctx.platform === 'gitlab' && rawSelectedRepositoryIds !== undefined
         ? result.webhookSync
         : null;
-    if (webhookSync !== null && isReviewerEpochCurrent(ctx.epoch)) {
+    if (webhookSync !== null && isCurrentAuthEpoch(ctx.epoch)) {
       ctx.queryClient.setQueryData<boolean>(
         ctx.webhookWarningQueryKey,
         webhookSync.errors.length > 0

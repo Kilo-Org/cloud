@@ -1293,10 +1293,15 @@ type TestConfigCacheUpdater = (old: TestConfigCache | undefined) => TestConfigCa
 function installStatefulCache(initial: TestConfigCache) {
   let cache: TestConfigCache | undefined = initial;
   getQueryDataMock.mockImplementation(() => cache);
-  setQueryDataMock.mockImplementation((_key: unknown, updater: TestConfigCacheUpdater) => {
-    cache = updater(cache);
-    return cache;
-  });
+  setQueryDataMock.mockImplementation(
+    (_key: unknown, updater: TestConfigCacheUpdater | boolean) => {
+      if (typeof updater === 'function') {
+        cache = updater(cache);
+        return cache;
+      }
+      return updater;
+    }
+  );
   return () => cache;
 }
 
@@ -2174,7 +2179,7 @@ describe('useSaveReviewConfig coalesced debounce', () => {
     expect(cache()?.reviewStyle).toBe('balanced');
   });
 
-  it('keeps an accepted coalesced save when a transient sign-out begins in flight', async () => {
+  it('keeps an accepted coalesced save and its webhook warning when a transient sign-out begins in flight', async () => {
     vi.useFakeTimers();
     const cache = installStatefulCache({ selectedRepositoryIds: [3] });
     const gate = makeTestGate<unknown>({ success: true, webhookSync: null });
@@ -2194,10 +2199,10 @@ describe('useSaveReviewConfig coalesced debounce', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     // The server accepted the edit and the sign-out may still fail and restore
-    // this same session/cache, so the optimistic value stays and the stale
-    // webhook-warning write is skipped.
+    // this same session/cache, so the optimistic value and the authoritative
+    // webhook warning both stay.
     expect(cache()?.selectedRepositoryIds).toEqual([7]);
-    expect(setQueryDataMock).not.toHaveBeenCalledWith(
+    expect(setQueryDataMock).toHaveBeenCalledWith(
       ['codeReviewerGitLabWebhookWarning', 'org-1', 'gitlab'],
       true
     );

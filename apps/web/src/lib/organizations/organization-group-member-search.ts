@@ -3,6 +3,7 @@ import { and, asc, eq, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { escapeLikePattern } from '@/lib/sql-like';
+import { COMBINING_MARKS } from './organization-group-member-search-combining-marks';
 
 /** Most group member options one search answer may return. */
 export const ORG_GROUP_MEMBER_SEARCH_MAX_LIMIT = 50;
@@ -39,42 +40,25 @@ function clampOffset(offset: number | null | undefined): number {
   return Math.max(Math.trunc(offset), 0);
 }
 
-const DIACRITIC = /\p{Diacritic}/u;
 const DIACRITIC_GLOBAL = /\p{Diacritic}/gu;
 
 /**
- * Every code point `foldForSearch` strips, as one string for PostgreSQL's
- * `translate()` to delete. Generated from the same `\p{Diacritic}` predicate so
- * the SQL column and the JS query remove exactly the same marks across scripts
- * (Arabic harakat, Hebrew points, kana voiced sound marks, and so on) and keep
- * the same non-diacritic combining marks. `translate` avoids a regex character
- * range, whose meaning depends on the database collation.
+ * JavaScript lowercases a word-final Greek sigma to `ς` while PostgreSQL's
+ * `lower()` always maps it to `σ`, so both sides map `ς` to `σ` after folding
+ * case. Without this, `ΓΙΩΡΓΟΣ` and `γιωργος` would fold differently.
  */
-function combiningMarks(): string {
-  let marks = '';
-  for (let code = 0; code <= 0x10ffff; code += 1) {
-    // Surrogates are not scalar values and are never `\p{Diacritic}`; skipping
-    // them avoids building lone-surrogate strings for PostgreSQL.
-    if (code >= 0xd800 && code <= 0xdfff) {
-      continue;
-    }
-    const character = String.fromCodePoint(code);
-    if (DIACRITIC.test(character)) {
-      marks += character;
-    }
-  }
-  return marks;
-}
-
-const COMBINING_MARKS = combiningMarks();
-
 function foldForSearch(value: string): string {
-  return value.normalize('NFKD').replaceAll(DIACRITIC_GLOBAL, '').toLowerCase();
+  return value
+    .normalize('NFKD')
+    .replaceAll(DIACRITIC_GLOBAL, '')
+    .toLowerCase()
+    .replaceAll('ς', 'σ');
 }
 
-/** The PostgreSQL fold matching `foldForSearch`: NFKD, strip marks, fold case. */
+/** The PostgreSQL fold matching `foldForSearch`: NFKD, strip marks, fold case and sigma. */
 function foldedText(column: SQLWrapper) {
-  return sql`lower(translate(normalize(${column}, NFKD), ${COMBINING_MARKS}, ''))`;
+  const withoutMarks = sql`translate(normalize(${column}, NFKD), ${COMBINING_MARKS}, '')`;
+  return sql`translate(lower(${withoutMarks}), 'ς', 'σ')`;
 }
 
 /**

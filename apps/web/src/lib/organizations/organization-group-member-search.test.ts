@@ -101,6 +101,29 @@ describe('searchOrganizationGroupMembers', () => {
     expect(byAccentedSurname.members.map(member => member.id)).toEqual([anais.id]);
   });
 
+  it('folds uppercase Greek final sigma the same way in SQL and the query', async () => {
+    const { organization } = await organizationWithOwner();
+    // JavaScript lowercases the final Σ to ς, while PostgreSQL lower() maps it
+    // to σ. The stored name must still match both lowercase and uppercase
+    // queries that end in a sigma.
+    const greek = await memberOf(organization, {
+      google_user_name: 'ΓΙΩΡΓΟΣ',
+      google_user_email: 'member-greek@example.com',
+    });
+
+    const byLowercase = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'γιωργος',
+    });
+    expect(byLowercase.members.map(member => member.id)).toEqual([greek.id]);
+
+    const byUppercase = await searchOrganizationGroupMembers({
+      organizationId: organization.id,
+      query: 'ΓΙΩΡΓΟΣ',
+    });
+    expect(byUppercase.members.map(member => member.id)).toEqual([greek.id]);
+  });
+
   it('folds non-Latin combining marks the same way in SQL and the query', async () => {
     const { organization } = await organizationWithOwner();
     // The Arabic name carries a fatha and the kana name a voiced sound mark;

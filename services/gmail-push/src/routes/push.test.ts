@@ -408,6 +408,142 @@ describe('POST /push/user/:userId', () => {
     expect(pulled).toEqual([0, 1]);
     expect(mockQueue.send).not.toHaveBeenCalled();
   });
+
+  describe('trace context propagation', () => {
+    const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const TRACESTATE = 'rojo=00f067aa0ba902b7,us=1';
+    const pubSubBody = JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'trace-msg' } });
+
+    it('forwards valid traceparent and tracestate to KILOCLAW and the queue', async () => {
+      mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+      const kiloFetch = vi.fn((_req: Request) =>
+        Promise.resolve(
+          new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+      );
+      const { app, mockQueue } = createApp(kiloFetch);
+
+      const res = await app.request(`/push/user/${TEST_USER}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer valid-token',
+          traceparent: TRACEPARENT,
+          tracestate: TRACESTATE,
+        },
+        body: pubSubBody,
+      });
+
+      expect(res.status).toBe(200);
+      const request = kiloFetch.mock.calls[0][0];
+      expect(request.headers.get('traceparent')).toBe(TRACEPARENT);
+      expect(request.headers.get('tracestate')).toBe(TRACESTATE);
+      expect(mockQueue.send).toHaveBeenCalledWith({
+        userId: TEST_USER,
+        pubSubBody,
+        messageId: 'trace-msg',
+        trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+      });
+    });
+
+    it('drops both traceparent and tracestate when traceparent is malformed', async () => {
+      mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+      const kiloFetch = vi.fn((_req: Request) =>
+        Promise.resolve(
+          new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+      );
+      const { app, mockQueue } = createApp(kiloFetch);
+
+      const res = await app.request(`/push/user/${TEST_USER}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer valid-token',
+          traceparent: 'bad-traceparent',
+          tracestate: TRACESTATE,
+        },
+        body: pubSubBody,
+      });
+
+      expect(res.status).toBe(200);
+      const request = kiloFetch.mock.calls[0][0];
+      expect(request.headers.get('traceparent')).toBeNull();
+      expect(request.headers.get('tracestate')).toBeNull();
+      expect(mockQueue.send).toHaveBeenCalledWith({
+        userId: TEST_USER,
+        pubSubBody,
+        messageId: 'trace-msg',
+      });
+    });
+
+    it('drops only tracestate when tracestate is malformed', async () => {
+      mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+      const kiloFetch = vi.fn((_req: Request) =>
+        Promise.resolve(
+          new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+      );
+      const { app, mockQueue } = createApp(kiloFetch);
+
+      const res = await app.request(`/push/user/${TEST_USER}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer valid-token',
+          traceparent: TRACEPARENT,
+          tracestate: 'k'.repeat(513),
+        },
+        body: pubSubBody,
+      });
+
+      expect(res.status).toBe(200);
+      const request = kiloFetch.mock.calls[0][0];
+      expect(request.headers.get('traceparent')).toBe(TRACEPARENT);
+      expect(request.headers.get('tracestate')).toBeNull();
+      expect(mockQueue.send).toHaveBeenCalledWith({
+        userId: TEST_USER,
+        pubSubBody,
+        messageId: 'trace-msg',
+        trace_context: { traceparent: TRACEPARENT },
+      });
+    });
+
+    it('emits no trace headers or trace_context for untraced requests', async () => {
+      mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+      const kiloFetch = vi.fn((_req: Request) =>
+        Promise.resolve(
+          new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+      );
+      const { app, mockQueue } = createApp(kiloFetch);
+
+      const res = await app.request(`/push/user/${TEST_USER}`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer valid-token' },
+        body: pubSubBody,
+      });
+
+      expect(res.status).toBe(200);
+      const request = kiloFetch.mock.calls[0][0];
+      expect(request.headers.get('traceparent')).toBeNull();
+      expect(request.headers.get('tracestate')).toBeNull();
+      expect(mockQueue.send).toHaveBeenCalledWith({
+        userId: TEST_USER,
+        pubSubBody,
+        messageId: 'trace-msg',
+      });
+    });
+  });
 });
 
 describe('POST /push/user/:userId in production', () => {

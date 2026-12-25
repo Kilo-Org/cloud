@@ -884,6 +884,131 @@ describe('handleQueue', () => {
     expect(queueSend).toHaveBeenCalled();
   });
 
+  describe('trace context propagation', () => {
+    const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const TRACESTATE = 'rojo=00f067aa0ba902b7,us=1';
+
+    it('forwards valid trace context to KILOCLAW hops, controller, and history-id', async () => {
+      const kiloclawFetch = mockKiloclawResponses(
+        {
+          flyAppName: 'test-app',
+          flyMachineId: 'machine-abc',
+          status: 'running',
+          gmailNotificationsEnabled: true,
+        },
+        'gw-token-xyz'
+      );
+      const { env } = createMockEnv(kiloclawFetch);
+      globalThis.fetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
+      const msg = createMockMessage({
+        userId: TEST_USER,
+        pubSubBody: TEST_PUBSUB_BODY_WITH_HISTORY,
+        messageId: TEST_MESSAGE_ID,
+        trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+      });
+
+      await handleQueue(createBatch([msg]), env);
+
+      expect(msg.ack).toHaveBeenCalledOnce();
+      const kiloRequests = kiloclawFetch.mock.calls.map(([req]) => req as Request);
+      const paths = kiloRequests.map(req => new URL(req.url).pathname);
+      expect(paths).toContain('/api/platform/status');
+      expect(paths).toContain('/api/platform/gateway-token');
+      expect(paths).toContain('/api/platform/gmail-history-id');
+      for (const req of kiloRequests) {
+        expect(req.headers.get('traceparent')).toBe(TRACEPARENT);
+        expect(req.headers.get('tracestate')).toBe(TRACESTATE);
+      }
+      const [, init] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as [
+        string,
+        RequestInit,
+      ];
+      const headers = init.headers as Record<string, string>;
+      expect(headers.traceparent).toBe(TRACEPARENT);
+      expect(headers.tracestate).toBe(TRACESTATE);
+    });
+
+    it.each([
+      {
+        name: 'malformed traceparent drops both headers',
+        traceContext: { traceparent: 'bad-traceparent', tracestate: TRACESTATE },
+        expectedParent: null,
+        expectedState: null,
+      },
+      {
+        name: 'malformed tracestate drops only tracestate',
+        traceContext: { traceparent: TRACEPARENT, tracestate: 'k'.repeat(513) },
+        expectedParent: TRACEPARENT,
+        expectedState: null,
+      },
+      {
+        name: 'untraced message emits no trace headers',
+        traceContext: undefined,
+        expectedParent: null,
+        expectedState: null,
+      },
+    ])('$name', async ({ traceContext, expectedParent, expectedState }) => {
+      const kiloclawFetch = mockKiloclawResponses(
+        {
+          flyAppName: 'test-app',
+          flyMachineId: 'machine-abc',
+          status: 'running',
+          gmailNotificationsEnabled: true,
+        },
+        'gw-token-xyz'
+      );
+      const { env } = createMockEnv(kiloclawFetch);
+      globalThis.fetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
+      const msg = createMockMessage({
+        userId: TEST_USER,
+        pubSubBody: TEST_PUBSUB_BODY,
+        messageId: TEST_MESSAGE_ID,
+        ...(traceContext ? { trace_context: traceContext } : {}),
+      });
+
+      await handleQueue(createBatch([msg]), env);
+
+      expect(msg.ack).toHaveBeenCalledOnce();
+      for (const [req] of kiloclawFetch.mock.calls as unknown as [Request][]) {
+        expect(req.headers.get('traceparent')).toBe(expectedParent);
+        expect(req.headers.get('tracestate')).toBe(expectedState);
+      }
+      const [, init] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as [
+        string,
+        RequestInit,
+      ];
+      const headers = init.headers as Record<string, string>;
+      expect(headers.traceparent ?? null).toBe(expectedParent);
+      expect(headers.tracestate ?? null).toBe(expectedState);
+    });
+
+    it('preserves trace_context when re-enqueuing a retry', async () => {
+      const kiloclawFetch = mockKiloclawResponses({
+        flyAppName: null,
+        flyMachineId: null,
+        status: 'stopped',
+      });
+      const { env, queueSend } = createMockEnv(kiloclawFetch);
+      const msg = createMockMessage({
+        userId: TEST_USER,
+        pubSubBody: TEST_PUBSUB_BODY,
+        messageId: TEST_MESSAGE_ID,
+        trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+      });
+
+      await handleQueue(createBatch([msg]), env);
+
+      expect(msg.ack).toHaveBeenCalledOnce();
+      expect(queueSend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attempt: 1,
+          trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        }),
+        expect.objectContaining({ delaySeconds: 60 })
+      );
+    });
+  });
+
   describe('exponential backoff', () => {
     it('doubles delay on each retry attempt', async () => {
       const kiloclawFetch = vi.fn().mockResolvedValue(new Response('error', { status: 500 }));

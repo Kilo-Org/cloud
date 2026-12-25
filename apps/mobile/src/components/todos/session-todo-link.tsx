@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, ScrollView, View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -78,14 +78,20 @@ function SessionTodoCandidatesSheet({
   const queryClient = useQueryClient();
   const bottomClearance = useDetailScreenBottomPadding();
   const candidates = useTodoCandidates(sessionId, visible);
+  const linkedListId = useRef<string | undefined>(undefined);
   const linkSession = useMutation(
     trpc.todos.items.linkSession.mutationOptions({
       onError: error => {
         const message = error.message;
         toast.error(message.length > 0 ? message : t('todos.item.linkFailed'));
       },
-      onSettled: async () => {
-        await invalidateTodoQueries(queryClient, trpc);
+      onSettled: async (data, _error, input) => {
+        await invalidateTodoQueries(queryClient, trpc, {
+          kind: 'items.linkSession',
+          listId: data?.listId ?? linkedListId.current,
+          itemId: input.id,
+          sessionId: input.sessionId,
+        });
       },
     })
   );
@@ -128,6 +134,7 @@ function SessionTodoCandidatesSheet({
             key={item.id}
             onPress={() => {
               onClose();
+              linkedListId.current = group.listId;
               linkSession.mutate({ id: item.id, sessionId, origin: 'linked' });
             }}
             accessibilityRole="button"

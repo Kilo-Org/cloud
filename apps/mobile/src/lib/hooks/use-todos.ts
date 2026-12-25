@@ -21,11 +21,53 @@ import { type TodoItem, type TodoItemDetail, type TodoList } from '@/lib/todos/t
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 type TodosInputs = inferRouterInputs<MobileRouter>['todos'];
+type TodoQueryFilter = { queryKey: readonly unknown[] };
+type TodoPathFilter = { pathFilter: () => TodoQueryFilter };
+type TodoQueryKey<TInput> = { queryKey: (input: TInput) => readonly unknown[] };
+type TodoListQueryInput = { organizationId: string | null; includeArchived?: boolean };
+type SessionTodoRef = { id: string; listId: string } | null;
 export type TodoTrpcQueries = {
-  todos: { pathFilter: () => Parameters<QueryClient['invalidateQueries']>[0] };
+  todos: {
+    lists: {
+      list: TodoPathFilter & TodoQueryKey<TodoListQueryInput>;
+    };
+    items: {
+      list: TodoQueryKey<{ listId: string }>;
+      get: TodoQueryKey<{ id: string }>;
+      upNext: TodoPathFilter;
+      forSession: TodoPathFilter & TodoQueryKey<{ sessionId: string }>;
+      candidatesForSession: TodoPathFilter;
+    };
+  };
 };
 type MoveInput = { id: string; beforeId?: string | null; afterId?: string | null };
 type UpdateInput = TodosInputs['items']['update'];
+
+/** The exact cached queries a todo mutation can make stale. */
+export type TodoInvalidationTarget =
+  | { kind: 'lists.create'; organizationId: string | null }
+  | {
+      kind: 'lists.update';
+      organizationId: string | null;
+      nameChanged: boolean;
+      archivedChanged: boolean;
+      emojiChanged: boolean;
+      gitUrlChanged: boolean;
+    }
+  | { kind: 'lists.move'; organizationId: string | null }
+  | { kind: 'lists.delete'; organizationId: string | null; listId: string }
+  | { kind: 'items.create'; listId: string }
+  | {
+      kind: 'items.update';
+      listId: string;
+      itemId: string;
+      doneChanged: boolean;
+      titleChanged: boolean;
+    }
+  | { kind: 'items.move'; listId: string; itemId: string }
+  | { kind: 'items.delete'; listId: string; itemId: string; sessionIds: readonly string[] }
+  | { kind: 'items.linkSession'; listId?: string; itemId: string; sessionId: string }
+  | { kind: 'items.unlinkSession'; listId?: string; itemId: string; sessionId: string };
 
 /** How long a deleted to-do can be restored before the delete is sent. */
 const TODO_UNDO_WINDOW_MS = 5000;
@@ -50,8 +92,131 @@ function showMutationError(error: { message: string }) {
  */
 export const reportNothing: MutationFailureReporter = () => undefined;
 
-export async function invalidateTodoQueries(queryClient: QueryClient, trpc: TodoTrpcQueries) {
-  await queryClient.invalidateQueries(trpc.todos.pathFilter());
+export async function invalidateTodoQueries(
+  queryClient: QueryClient,
+  trpc: TodoTrpcQueries,
+  target: TodoInvalidationTarget
+) {
+  const lists = trpc.todos.lists.list;
+  const items = trpc.todos.items;
+  const filters: TodoQueryFilter[] = [];
+  const add = (filter: TodoQueryFilter) => filters.push(filter);
+  const addLists = (organizationId: string | null) => {
+    // `includeArchived` is optional in the router input, so a cached query may
+    // omit it or request either boolean; refresh every variant for this org.
+    add({ queryKey: lists.queryKey({ organizationId, includeArchived: true }) });
+    add({ queryKey: lists.queryKey({ organizationId, includeArchived: false }) });
+    add({ queryKey: lists.queryKey({ organizationId }) });
+  };
+  const addList = (listId: string) => add({ queryKey: items.list.queryKey({ listId }) });
+  const addItem = (id: string) => add({ queryKey: items.get.queryKey({ id }) });
+  const addSession = (sessionId: string) =>
+    add({ queryKey: items.forSession.queryKey({ sessionId }) });
+  const addAllLists = () => add(lists.pathFilter());
+  const addUpNext = () => add(items.upNext.pathFilter());
+  const addCandidates = () => add(items.candidatesForSession.pathFilter());
+
+  switch (target.kind) {
+    case 'lists.create': {
+      addLists(target.organizationId);
+      break;
+    }
+    case 'lists.update': {
+      addLists(target.organizationId);
+      if (target.nameChanged) {
+        add(items.forSession.pathFilter());
+      }
+      if (target.nameChanged || target.archivedChanged || target.emojiChanged) {
+        addUpNext();
+      }
+      if (target.nameChanged || target.archivedChanged || target.gitUrlChanged) {
+        addCandidates();
+      }
+      break;
+    }
+    case 'lists.move': {
+      addLists(target.organizationId);
+      addUpNext();
+      addCandidates();
+      break;
+    }
+    case 'lists.delete': {
+      addLists(target.organizationId);
+      addList(target.listId);
+      addUpNext();
+      addCandidates();
+      add(items.forSession.pathFilter());
+      break;
+    }
+    case 'items.create': {
+      addList(target.listId);
+      addAllLists();
+      addUpNext();
+      addCandidates();
+      break;
+    }
+    case 'items.update': {
+      addList(target.listId);
+      addItem(target.itemId);
+      if (target.doneChanged) {
+        addAllLists();
+      }
+      if (target.titleChanged) {
+        add(items.forSession.pathFilter());
+      }
+      if (target.doneChanged || target.titleChanged) {
+        addUpNext();
+        addCandidates();
+      }
+      break;
+    }
+    case 'items.move': {
+      addList(target.listId);
+      addItem(target.itemId);
+      addUpNext();
+      addCandidates();
+      break;
+    }
+    case 'items.delete': {
+      addList(target.listId);
+      addItem(target.itemId);
+      addAllLists();
+      addUpNext();
+      addCandidates();
+      for (const sessionId of target.sessionIds) {
+        addSession(sessionId);
+      }
+      break;
+    }
+    case 'items.linkSession': {
+      const previous = queryClient.getQueryData<SessionTodoRef>(
+        items.forSession.queryKey({ sessionId: target.sessionId })
+      );
+      if (target.listId) {
+        addList(target.listId);
+      }
+      addItem(target.itemId);
+      addSession(target.sessionId);
+      if (previous && previous.id !== target.itemId) {
+        addList(previous.listId);
+        addItem(previous.id);
+      }
+      break;
+    }
+    case 'items.unlinkSession': {
+      if (target.listId) {
+        addList(target.listId);
+      }
+      addItem(target.itemId);
+      addSession(target.sessionId);
+      break;
+    }
+    default: {
+      break;
+    }
+  }
+
+  await Promise.all(filters.map(filter => queryClient.invalidateQueries(filter)));
 }
 
 /** Place `id` between the rows that end up directly above and below it. */
@@ -120,7 +285,8 @@ function useOptimisticArray<TRow>(queryKey: readonly unknown[]) {
   return function optimistic<TInput>(
     apply: (rows: TRow[], input: TInput) => TRow[],
     /** The mutation's failure surface; the shared toast unless a form shows it inline. */
-    reportFailure: MutationFailureReporter = showMutationError
+    reportFailure: MutationFailureReporter,
+    invalidationTarget: (input: TInput) => TodoInvalidationTarget
   ) {
     const write = async (input: TInput, epoch: number) => {
       const isCurrent = () => isCurrentAuthEpoch(epoch) && !isSignOutActive();
@@ -160,13 +326,13 @@ function useOptimisticArray<TRow>(queryKey: readonly unknown[]) {
       onSettled: async (
         _data: unknown,
         _error: unknown,
-        _input: TInput,
+        input: TInput,
         context: MutationAuthContext | undefined
       ) => {
         if (!isMutationSessionCurrent(context?.epoch)) {
           return;
         }
-        await invalidateTodoQueries(queryClient, trpc);
+        await invalidateTodoQueries(queryClient, trpc, invalidationTarget(input));
       },
     };
   };
@@ -229,7 +395,10 @@ export function useTodoListMutations(
         if (!isMutationSessionCurrent(context?.epoch)) {
           return;
         }
-        await invalidateTodoQueries(queryClient, trpc);
+        await invalidateTodoQueries(queryClient, trpc, {
+          kind: 'lists.create',
+          organizationId,
+        });
       },
     })
   );
@@ -247,14 +416,33 @@ export function useTodoListMutations(
             }
             return { ...list, ...patch, archivedAt };
           }),
-        reportFailure
+        reportFailure,
+        input => ({
+          kind: 'lists.update',
+          organizationId,
+          nameChanged: input.name !== undefined,
+          archivedChanged: input.archived !== undefined,
+          emojiChanged: input.emoji !== undefined,
+          gitUrlChanged: input.gitUrl !== undefined,
+        })
       )
     )
   );
-  const move = useMutation(trpc.todos.lists.move.mutationOptions(optimistic<MoveInput>(moveRow)));
+  const move = useMutation(
+    trpc.todos.lists.move.mutationOptions(
+      optimistic<MoveInput>(moveRow, showMutationError, () => ({
+        kind: 'lists.move',
+        organizationId,
+      }))
+    )
+  );
   const remove = useMutation(
     trpc.todos.lists.delete.mutationOptions(
-      optimistic<{ id: string }>((lists, { id }) => lists.filter(list => list.id !== id))
+      optimistic<{ id: string }>(
+        (lists, { id }) => lists.filter(list => list.id !== id),
+        showMutationError,
+        input => ({ kind: 'lists.delete', organizationId, listId: input.id })
+      )
     )
   );
 
@@ -302,7 +490,9 @@ export function useTodoItemMutations(listId: string) {
   const queryClient = useQueryClient();
   const itemsKey = trpc.todos.items.list.queryKey({ listId });
   const optimistic = useOptimisticArray<TodoItem>(itemsKey);
-  const reconcile = {
+  const reconcile = (
+    invalidationTarget: (input: { id: string; sessionId: string }) => TodoInvalidationTarget
+  ) => ({
     onMutate: () => ({ epoch: currentAuthEpoch() }),
     onError: (
       error: { message: string },
@@ -317,40 +507,53 @@ export function useTodoItemMutations(listId: string) {
     onSettled: async (
       _data: unknown,
       _error: unknown,
-      _input: unknown,
+      input: { id: string; sessionId: string },
       context: MutationAuthContext | undefined
     ) => {
       if (!isMutationSessionCurrent(context?.epoch)) {
         return;
       }
-      await invalidateTodoQueries(queryClient, trpc);
+      await invalidateTodoQueries(queryClient, trpc, invalidationTarget(input));
     },
-  };
+  });
 
   const create = useMutation(
     trpc.todos.items.create.mutationOptions(
       // The add row keeps the typed title and shows the failure inline, so the
       // shared toast would repeat it (inline-error pattern).
-      optimistic<TodosInputs['items']['create']>((items, input) => {
-        pendingTodoSequence += 1;
-        const now = new Date().toISOString();
-        const pending: TodoItem = {
-          id: `${PENDING_TODO_ID_PREFIX}${pendingTodoSequence}`,
-          listId: input.listId,
-          title: input.title.trim(),
-          notes: input.notes ?? null,
-          doneAt: null,
-          position: '',
-          createdAt: now,
-          updatedAt: now,
-          sessions: [],
-        };
-        return [pending, ...items];
-      }, reportNothing)
+      optimistic<TodosInputs['items']['create']>(
+        (items, input) => {
+          pendingTodoSequence += 1;
+          const now = new Date().toISOString();
+          const pending: TodoItem = {
+            id: `${PENDING_TODO_ID_PREFIX}${pendingTodoSequence}`,
+            listId: input.listId,
+            title: input.title.trim(),
+            notes: input.notes ?? null,
+            doneAt: null,
+            position: '',
+            createdAt: now,
+            updatedAt: now,
+            sessions: [],
+          };
+          return [pending, ...items];
+        },
+        reportNothing,
+        input => ({ kind: 'items.create', listId: input.listId })
+      )
     )
   );
-  const listUpdate = optimistic<UpdateInput>((items, input) =>
-    orderItems(items.map(item => (item.id === input.id ? patchItem(item, input) : item)))
+  const listUpdate = optimistic<UpdateInput>(
+    (items, input) =>
+      orderItems(items.map(item => (item.id === input.id ? patchItem(item, input) : item))),
+    showMutationError,
+    input => ({
+      kind: 'items.update',
+      listId,
+      itemId: input.id,
+      doneChanged: input.done !== undefined,
+      titleChanged: input.title !== undefined,
+    })
   );
   const update = useMutation(
     trpc.todos.items.update.mutationOptions({
@@ -401,9 +604,35 @@ export function useTodoItemMutations(listId: string) {
       },
     })
   );
-  const move = useMutation(trpc.todos.items.move.mutationOptions(optimistic<MoveInput>(moveRow)));
-  const linkSession = useMutation(trpc.todos.items.linkSession.mutationOptions(reconcile));
-  const unlinkSession = useMutation(trpc.todos.items.unlinkSession.mutationOptions(reconcile));
+  const move = useMutation(
+    trpc.todos.items.move.mutationOptions(
+      optimistic<MoveInput>(moveRow, showMutationError, input => ({
+        kind: 'items.move',
+        listId,
+        itemId: input.id,
+      }))
+    )
+  );
+  const linkSession = useMutation(
+    trpc.todos.items.linkSession.mutationOptions(
+      reconcile(input => ({
+        kind: 'items.linkSession',
+        listId,
+        itemId: input.id,
+        sessionId: input.sessionId,
+      }))
+    )
+  );
+  const unlinkSession = useMutation(
+    trpc.todos.items.unlinkSession.mutationOptions(
+      reconcile(input => ({
+        kind: 'items.unlinkSession',
+        listId,
+        itemId: input.id,
+        sessionId: input.sessionId,
+      }))
+    )
+  );
 
   /**
    * Hide the to-do now and send the delete only once the undo toast expires,
@@ -440,7 +669,12 @@ export function useTodoItemMutations(listId: string) {
         } finally {
           heldDeletes.delete(item.id);
           if (isCurrentSession()) {
-            await invalidateTodoQueries(queryClient, trpc);
+            await invalidateTodoQueries(queryClient, trpc, {
+              kind: 'items.delete',
+              listId: item.listId,
+              itemId: item.id,
+              sessionIds: item.sessions.map(session => session.sessionId),
+            });
           }
         }
       };

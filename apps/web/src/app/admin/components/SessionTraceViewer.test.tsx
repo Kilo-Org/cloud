@@ -345,4 +345,11 @@ describe('SessionTraceViewer', () => {
     await renderAt('?sessionId=workspace_team%2Fid');
     expect(mockResolveCalls.at(-1)).toEqual({ agentId: 'workspace_team/id', enabled: true });
   });
+
+  it('resolves current and retired cloud agent prefixes from the shared contract', async () => {
+    for (const id of ['agent_resolve', 'workspace_team/id', 'sess_retired']) {
+      await renderAt(`?sessionId=${encodeURIComponent(id)}`);
+      expect(mockResolveCalls.at(-1)).toEqual({ agentId: id, enabled: true });
+    }
+  });
 });

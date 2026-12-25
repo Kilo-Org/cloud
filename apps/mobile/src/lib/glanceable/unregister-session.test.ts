@@ -157,6 +157,45 @@ describe('deleteActivityTokens', () => {
     expect([...recorded]).toEqual([upper, lower]);
   });
 
+  it('prefers the freshly looked-up version when case-variant spellings name the same row', async () => {
+    const upper = 'ABCDEF0123456789ABCDEF0123456789';
+    const lower = upper.toLowerCase();
+    const recorded = new Set([upper, lower]);
+    noteObservedRegistration(upper, 'ses_1', { id: 'row-shared', updatedAt: '1' });
+    lookup.mockResolvedValue({
+      activity: [{ id: 'row-shared', updatedAt: '2', token: lower, sessionId: 'ses_1' }],
+    });
+
+    await expect(
+      deleteActivityTokens([upper, lower], 'auth', [recorded], 'ses_1')
+    ).resolves.toEqual([]);
+
+    expect(lookup).toHaveBeenCalledExactlyOnceWith({ activityTokens: [lower] });
+    expect(unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [{ id: 'row-shared', updatedAt: '2' }],
+    });
+    expect(recorded.size).toBe(0);
+  });
+
+  it('keeps the newer observed version when a stale lookup answers an older one', async () => {
+    const upper = 'ABCDEF0123456789ABCDEF0123456789';
+    const lower = upper.toLowerCase();
+    const recorded = new Set([upper, lower]);
+    noteObservedRegistration(upper, 'ses_1', { id: 'row-shared', updatedAt: '3' });
+    lookup.mockResolvedValue({
+      activity: [{ id: 'row-shared', updatedAt: '2', token: lower, sessionId: 'ses_1' }],
+    });
+
+    await expect(
+      deleteActivityTokens([upper, lower], 'auth', [recorded], 'ses_1')
+    ).resolves.toEqual([]);
+
+    expect(unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [{ id: 'row-shared', updatedAt: '3' }],
+    });
+    expect(recorded.size).toBe(0);
+  });
+
   it('filters invalid tokens out of the lookup batch and keeps only them for retry', async () => {
     const tooLong = 'a'.repeat(1025);
     const recorded = new Set(['', tooLong, 'token-ok']);

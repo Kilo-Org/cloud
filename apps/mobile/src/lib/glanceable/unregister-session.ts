@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- batched lookup/unregister and per-session observation reconciliation share one session gate. */
 import { kiloApiAccessToken } from '@/lib/auth/uts-api';
 import { PROFILE_SCOPE } from '@/lib/auth/uts-config';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
@@ -153,6 +154,22 @@ type DeleteContext = {
 type UnregisterChunk = { registrations: ObservedRegistration[]; owners: string[][] };
 
 const NO_REGISTRATIONS: readonly ObservedRegistration[] = [];
+
+/**
+ * The server writes `updatedAt` as numeric epoch text; prefer the newer version
+ * when two token spellings name the same row id, so a stale local observation
+ * cannot replace a version looked up fresh.
+ */
+function isNewerRegistrationVersion(
+  candidate: ObservedRegistration,
+  existing: ObservedRegistration
+): boolean {
+  const candidateEpoch = Number(candidate.updatedAt);
+  const existingEpoch = Number(existing.updatedAt);
+  return Number.isFinite(candidateEpoch) && Number.isFinite(existingEpoch)
+    ? candidateEpoch > existingEpoch
+    : candidate.updatedAt > existing.updatedAt;
+}
 
 function appendObservedRow(
   observedByToken: Map<string, ObservedRegistration[]>,
@@ -340,6 +357,13 @@ export async function deleteActivityTokens(
         registrations.push(registration);
         registrationOwners.push([token]);
       } else {
+        const existingRegistration = registrations[existingIndex];
+        if (
+          existingRegistration !== undefined &&
+          isNewerRegistrationVersion(registration, existingRegistration)
+        ) {
+          registrations[existingIndex] = registration;
+        }
         const owners = registrationOwners[existingIndex];
         if (owners !== undefined && !owners.includes(token)) {
           owners.push(token);

@@ -1323,6 +1323,7 @@
       "replied": "Reply sent",
       "empty": "Add an answer, then send.",
       "failed": "Couldn't answer. Tap again to retry.",
+      "locked": "Open Kilo to unlock and answer.",
       "unavailable": "This request is no longer waiting."
     }
   },

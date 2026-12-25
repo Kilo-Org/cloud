@@ -1221,6 +1221,7 @@
       "replied": "Antwoord gestuur",
       "empty": "Skryf 'n antwoord en stuur dit dan.",
       "failed": "Kon nie antwoord nie. Tik weer om weer te probeer.",
+      "locked": "Maak Kilo oop om te ontsluit en te antwoord.",
       "unavailable": "Hierdie versoek wag nie meer nie."
     }
   },

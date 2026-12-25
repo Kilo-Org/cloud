@@ -34,6 +34,8 @@
  * - `empty` — nothing was sent because the reply carried no visible
  *   characters. The raise is untouched, so the caller keeps the actions
  *   without restoring the break-through: a non-answer must not interrupt.
+ * - `locked` — App Lock is enabled, so nothing was answered or sent here: the
+ *   caller keeps the actions and guides the user to open the app and unlock.
  * - `unavailable` — the session read returned `NOT_FOUND`; the session does
  *   not wait on the raise the notification presented; or a live transport opened,
  *   replayed its snapshot, and reported no raise of either kind while the
@@ -58,15 +60,19 @@ import {
 import { createUserWebConnection } from '@kilocode/cloud-agent-sdk/user-web-connection';
 
 import { createMobileAgentSessionManager } from '@/components/agents/mobile-session-manager';
-import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import {
+  type AppUnlockPreference,
+  readAppUnlockPreference,
+} from '@/lib/auth/app-unlock-preference';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
-import { isSignOutActive, subscribeSignOutActive } from '@/lib/auth/sign-out-state';
+import { subscribeSignOutActive } from '@/lib/auth/sign-out-state';
 import { hasVisibleComposerText } from '@/lib/composer-text';
 import { SESSION_INGEST_WS_URL } from '@/lib/config';
 import {
-  type AuthenticatedOwner,
   getAuthenticatedOwner,
-  isCurrentOwner,
+  isAuthFenceCurrent,
+  ownerMatchesUserId,
   subscribeAuthenticatedOwner,
 } from '@/lib/context-scope';
 import {
@@ -82,7 +88,7 @@ import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-conn
 
 export type NeedsInputAction = 'approve' | 'reply';
 
-export type NeedsInputActionOutcome = 'ok' | 'retryable' | 'unavailable' | 'empty';
+export type NeedsInputActionOutcome = 'ok' | 'retryable' | 'unavailable' | 'empty' | 'locked';
 
 /** The id-bearing shape both standalone pending-request atoms hold. */
 type PendingRequest = { requestId: string };
@@ -158,6 +164,11 @@ export type NeedsInputInteractionDeps = {
   store?: JotaiStore;
   /** Reads the authenticated user id that scopes the transcript cache. */
   getUserId?: () => Promise<string | null>;
+  /**
+   * Reads the App Lock preference before any state is read or action sent.
+   * Defaults to the app's shared preference reader; tests may inject it.
+   */
+  readAppUnlockPreference?: () => Promise<AppUnlockPreference>;
   /** Records the session-attention ack after a successful interaction. */
   ack?: (kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void;
   /** Clock the wait for the raise is bounded by. */
@@ -196,24 +207,6 @@ const DEFAULT_POLL_INTERVAL_MS = 100;
  */
 const DEFAULT_MISSING_RAISE_SETTLE_MS = 1000;
 
-/** Whether the captured auth epoch and owner still describe the active account. */
-function isAuthFenceCurrent(authEpoch: number, owner: AuthenticatedOwner): boolean {
-  return !isSignOutActive() && isCurrentAuthEpoch(authEpoch) && isCurrentOwner(owner);
-}
-
-/**
- * Whether the active account is consistent with the stored user id the
- * interaction read. The owner's confirmed id and the current owner id may be
- * null on a cold headless start; when present they must match the stored id.
- */
-function ownerMatchesUserId(owner: AuthenticatedOwner, userId: string): boolean {
-  if (owner.userId !== null && owner.userId !== userId) {
-    return false;
-  }
-  const currentUserId = getAuthenticatedOwner().userId;
-  return currentUserId === null || currentUserId === userId;
-}
-
 export async function runNeedsInputInteraction({
   kiloSessionId,
   action,
@@ -226,6 +219,24 @@ export async function runNeedsInputInteraction({
   let isFenceCurrent = () => isAuthFenceCurrent(authEpoch, capturedOwner);
   if (!isFenceCurrent()) {
     return 'retryable';
+  }
+
+  // Biometric App Lock runs outside the mounted app tree on the headless
+  // notification path, so approve and reply must refuse in place and let the
+  // app authenticate. A preference the keychain cannot confirm leaves the
+  // action unanswered rather than acting blind.
+  const readUnlockPreference = deps?.readAppUnlockPreference ?? readAppUnlockPreference;
+  let appUnlock: AppUnlockPreference = 'unreadable';
+  try {
+    appUnlock = await readUnlockPreference();
+  } catch {
+    // An unreadable preference stays 'unreadable' and refuses below.
+  }
+  if (!isFenceCurrent() || appUnlock === 'unreadable') {
+    return 'retryable';
+  }
+  if (appUnlock === 'enabled') {
+    return 'locked';
   }
 
   const replyText = text ?? '';
@@ -405,11 +416,8 @@ function readPendingRequestId(
   manager: NeedsInputSessionManager,
   action: NeedsInputAction
 ): string | null {
-  const request = store.get(
-    action === 'approve' ? manager.atoms.activePermission : manager.atoms.activeQuestion
-  );
-  const requestId = request?.requestId;
-  return requestId ?? null;
+  const atom = action === 'approve' ? manager.atoms.activePermission : manager.atoms.activeQuestion;
+  return store.get(atom)?.requestId ?? null;
 }
 
 /**

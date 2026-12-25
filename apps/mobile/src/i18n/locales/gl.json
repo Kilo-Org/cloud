@@ -1221,6 +1221,7 @@
       "replied": "Resposta enviada",
       "empty": "Escribe unha resposta e despois envíaa.",
       "failed": "Non se puido responder. Toca de novo para tentalo de novo.",
+      "locked": "Abre Kilo para desbloquear e responder.",
       "unavailable": "Esta solicitude xa non está á espera."
     }
   },

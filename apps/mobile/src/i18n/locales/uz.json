@@ -1221,6 +1221,7 @@
       "replied": "Javob yuborildi",
       "empty": "Javob yozing, so‘ngra yuboring.",
       "failed": "Javob berilmadi. Qayta urinish uchun yana bosing.",
+      "locked": "Qulfni ochib javob berish uchun Kiloni oching.",
       "unavailable": "Bu so‘rov endi kutmaydi."
     }
   },

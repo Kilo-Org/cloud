@@ -551,6 +551,18 @@
       }
     },
     {
+      // The streaming fence walk holds the incremental chunk buffer, the bounded
+      // walk cache, and its secondary lookup indexes together; the compact
+      // representation trades lines for quadratic clone avoidance.
+      "files": [
+        "src/components/agents/code-block-fence-walk.ts",
+        "src/components/agents/code-block-lazy-highlight.test.ts"
+      ],
+      "rules": {
+        "max-lines": ["error", { "max": 650, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The logout record is one persisted contract: its schema, the migration from the previous
       // shape and the three writers share the same invariants, so the file stays one module.
       "files": ["src/lib/auth/logout-cleanup.ts"],

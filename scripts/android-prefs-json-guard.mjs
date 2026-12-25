@@ -303,16 +303,71 @@ function memberAccessReceiver(masked, nameStart) {
   return receiverBeforeDot(masked, index);
 }
 
-function declaredTypeOf(masked, name, beforeIndex) {
-  const pattern = new RegExp(
-    `(?:\\b(?:val|var)\\s+${name}\\s*:|[(,]\\s*${name}\\s*:)\\s*([A-Za-z0-9_.?]+)`,
-    'g'
-  );
+function declarationScopeEnd(masked, pairs, matchIndex, parameter) {
+  if (!parameter) return scopeClose(pairs, matchIndex);
+  let open = masked[matchIndex] === '(' ? matchIndex : -1;
+  if (open < 0) {
+    let depth = 0;
+    for (let cursor = matchIndex - 1; cursor >= 0; cursor--) {
+      if (masked[cursor] === ')') depth++;
+      else if (masked[cursor] === '(') {
+        if (depth === 0) {
+          open = cursor;
+          break;
+        }
+        depth--;
+      }
+    }
+  }
+  if (open < 0) return -1;
+  const close = findMatchingClose(masked, open, '(', ')');
+  if (close < 0) return -1;
+  let cursor = close + 1;
+  while (cursor < masked.length && /\s/.test(masked[cursor])) cursor++;
+  if (masked[cursor] === ':') {
+    cursor++;
+    while (cursor < masked.length && /\s/.test(masked[cursor])) cursor++;
+    while (
+      cursor < masked.length &&
+      masked[cursor] !== '=' &&
+      masked[cursor] !== '{' &&
+      masked[cursor] !== '}' &&
+      masked[cursor] !== ';' &&
+      masked[cursor] !== '\n'
+    ) {
+      cursor++;
+    }
+    while (cursor < masked.length && /\s/.test(masked[cursor])) cursor++;
+  }
+  if (masked[cursor] === '=') return statementEnd(masked, cursor + 1);
+  if (masked[cursor] === '{') return findMatchingClose(masked, cursor, '{', '}');
+  return -1;
+}
+
+function declaredTypeOf(masked, pairs, name, beforeIndex) {
   const prefix = masked.slice(0, beforeIndex);
-  let result = null;
-  let match;
-  while ((match = pattern.exec(prefix)) !== null) result = match[1];
-  return result;
+  const patterns = [
+    {
+      pattern: new RegExp(`\\b(?:val|var)\\s+${name}\\s*:\\s*([A-Za-z0-9_.?]+)`, 'g'),
+      parameter: false,
+    },
+    {
+      pattern: new RegExp(`[(,]\\s*${name}\\s*:\\s*([A-Za-z0-9_.?]+)`, 'g'),
+      parameter: true,
+    },
+  ];
+  let best = null;
+  for (const { pattern, parameter } of patterns) {
+    let match;
+    while ((match = pattern.exec(prefix)) !== null) {
+      const scopeEnd = declarationScopeEnd(masked, pairs, match.index, parameter);
+      if (scopeEnd < 0 || beforeIndex > scopeEnd) continue;
+      if (!best || match.index > best.index) {
+        best = { index: match.index, type: match[1] };
+      }
+    }
+  }
+  return best ? best.type : null;
 }
 
 function findPrefsSourceDefinition(masked, pairs, name, depth, seen) {
@@ -411,11 +466,10 @@ function identifierIsPrefsFactory(masked, pairs, name, beforeIndex, depth, seen,
         return true;
       }
     }
-    const type = declaredTypeOf(masked, name, declaration.rhsStart);
-    if (type !== null) return isSharedPreferencesType(type);
+    if (declaration.type !== null) return isSharedPreferencesType(declaration.type);
     return false;
   }
-  const type = declaredTypeOf(masked, name, beforeIndex);
+  const type = declaredTypeOf(masked, pairs, name, beforeIndex);
   if (type !== null) return isSharedPreferencesType(type);
   const definition = findPrefsSourceDefinition(masked, pairs, name, depth, seen);
   if (definition !== null) return definition;
@@ -427,7 +481,7 @@ function rangeIsPrefsSource(masked, pairs, start, end, depth, seen, allowFallbac
   const text = masked.slice(start, end);
   if (/\bgetSharedPreferences\s*\(/.test(text)) return true;
   if (depth <= 0) return false;
-  if (/\bthis\b/.test(text) && implicitReceiverIsPrefs(masked, pairs, start, depth - 1, seen))
+  if (text.trim() === 'this' && implicitReceiverIsPrefs(masked, pairs, start, depth - 1, seen))
     return true;
   for (const name of expressionIdentifiers(text)) {
     if (identifierIsPrefsFactory(masked, pairs, name, start, depth - 1, seen, allowFallback))
@@ -464,23 +518,28 @@ function hasPrefsGetString(masked, pairs, start, end, depth, seen) {
 
 function hasPrefsDataSource(masked, pairs, start, end, depth, seen) {
   if (hasPrefsGetString(masked, pairs, start, end, depth, seen)) return true;
-  const allPattern = /(?:\?\.|\.)\s*all\b(?!\s*[({])/g;
+  const allPattern = /\ball\b(?!\s*[({])/g;
   allPattern.lastIndex = start;
   let match;
   while ((match = allPattern.exec(masked)) !== null) {
     if (match.index >= end) break;
-    const dotIndex = masked.indexOf('.', match.index);
-    const receiver = receiverBeforeDot(masked, dotIndex);
-    if (receiver && rangeIsPrefsSource(masked, pairs, receiver.start, receiver.end, depth, seen))
+    const receiver = memberAccessReceiver(masked, match.index);
+    if (receiver) {
+      if (rangeIsPrefsSource(masked, pairs, receiver.start, receiver.end, depth, seen)) return true;
+    } else if (implicitReceiverIsPrefs(masked, pairs, match.index, depth, seen)) {
       return true;
+    }
   }
   const getAllPattern = /\bgetAll\s*\(\s*\)/g;
   getAllPattern.lastIndex = start;
   while ((match = getAllPattern.exec(masked)) !== null) {
     if (match.index >= end) break;
     const receiver = memberAccessReceiver(masked, match.index);
-    if (receiver && rangeIsPrefsSource(masked, pairs, receiver.start, receiver.end, depth, seen))
+    if (receiver) {
+      if (rangeIsPrefsSource(masked, pairs, receiver.start, receiver.end, depth, seen)) return true;
+    } else if (implicitReceiverIsPrefs(masked, pairs, match.index, depth, seen)) {
       return true;
+    }
   }
   return false;
 }
@@ -588,7 +647,7 @@ function withReceiver(masked, braceOpen) {
   return { receiverStart: open + 1, receiverEnd: index };
 }
 
-function functionReceiversAt(masked, index) {
+function memberReceiversAt(masked, index) {
   const receivers = [];
   const functionPattern = /\bfun\s+/g;
   let match;
@@ -707,10 +766,80 @@ function implicitReceiverIsPrefs(masked, pairs, index, depth, seen) {
       return true;
     }
   }
-  for (const receiver of functionReceiversAt(masked, index)) {
+  for (const receiver of [
+    ...memberReceiversAt(masked, index),
+    ...extensionPropertyReceiversAt(masked, index),
+  ]) {
     if (isSharedPreferencesType(receiver.receiverType)) return true;
   }
   return false;
+}
+
+function extensionPropertyReceiversAt(masked, index) {
+  const receivers = [];
+  const propertyPattern = /\b(?:val|var)\s+/g;
+  let match;
+  while ((match = propertyPattern.exec(masked)) !== null) {
+    if (match.index >= index) break;
+    let cursor = match.index + match[0].length;
+    while (cursor < masked.length && /\s/.test(masked[cursor])) cursor++;
+    const pathMatch = /^[A-Za-z_][A-Za-z0-9_]*(?:\s*\??\.\s*[A-Za-z_][A-Za-z0-9_]*)+/.exec(
+      masked.slice(cursor)
+    );
+    if (!pathMatch) continue;
+    const dot = pathMatch[0].lastIndexOf('.');
+    if (dot <= 0) continue;
+    const receiverType = pathMatch[0].slice(0, dot).replace(/\s+/g, ' ').trim();
+    if (!isSharedPreferencesType(receiverType)) continue;
+    cursor += pathMatch[0].length;
+    while (cursor < masked.length && /[ \t\r]/.test(masked[cursor])) cursor++;
+    if (masked[cursor] === ':') {
+      cursor++;
+      while (cursor < masked.length && /\s/.test(masked[cursor])) cursor++;
+      let angle = 0;
+      let paren = 0;
+      let bracket = 0;
+      while (cursor < masked.length) {
+        const char = masked[cursor];
+        if (char === '<') angle++;
+        else if (char === '>' && masked[cursor - 1] !== '-') angle = Math.max(0, angle - 1);
+        else if (char === '(') paren++;
+        else if (char === ')') {
+          if (paren === 0) break;
+          paren--;
+        } else if (char === '[') bracket++;
+        else if (char === ']') bracket = Math.max(0, bracket - 1);
+        if (angle === 0 && paren === 0 && bracket === 0) {
+          if (char === '=' || char === ';' || char === '{' || char === '}' || char === '\n') break;
+          if (char === 'g' || char === 's') {
+            const getter = /^(?:get|set)\s*\(\s*\)/.exec(masked.slice(cursor));
+            if (getter && (cursor === 0 || !/[A-Za-z0-9_]/.test(masked[cursor - 1]))) break;
+          }
+        }
+        cursor++;
+      }
+    }
+    while (cursor < masked.length && /\s/.test(masked[cursor])) cursor++;
+    const getterMatch = /^get\s*\(\s*\)/.exec(masked.slice(cursor));
+    if (!getterMatch) continue;
+    cursor += getterMatch[0].length;
+    while (cursor < masked.length && /\s/.test(masked[cursor])) cursor++;
+    let bodyStart = -1;
+    let bodyEnd = -1;
+    if (masked[cursor] === '=') {
+      bodyStart = cursor + 1;
+      bodyEnd = statementEnd(masked, bodyStart);
+    } else if (masked[cursor] === '{') {
+      const bodyClose = findMatchingClose(masked, cursor, '{', '}');
+      if (bodyClose > cursor) {
+        bodyStart = cursor + 1;
+        bodyEnd = bodyClose;
+      }
+    }
+    if (bodyStart < 0 || index < bodyStart || index > bodyEnd) continue;
+    receivers.push({ receiverType, index: match.index });
+  }
+  return receivers;
 }
 
 function lambdaReceiver(masked, braceOpen) {
@@ -845,7 +974,7 @@ function expressionIdentifiers(expression) {
 
 function resolveDeclaration(masked, pairs, name, beforeIndex) {
   const prefix = masked.slice(0, beforeIndex);
-  const declaration = /\b(?:val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]*)?=\s*/g;
+  const declaration = /\b(?:val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([^=\n]*?))?\s*=\s*/g;
   let best = null;
   let match;
   while ((match = declaration.exec(prefix)) !== null) {
@@ -855,7 +984,8 @@ function resolveDeclaration(masked, pairs, name, beforeIndex) {
     if (beforeIndex < rhsEnd) continue;
     if (beforeIndex >= scopeClose(pairs, match.index)) continue;
     if (!best || match.index > best.index) {
-      best = { index: match.index, rhsStart, rhsEnd };
+      const type = match[2] === undefined ? null : match[2].trim();
+      best = { index: match.index, rhsStart, rhsEnd, type };
     }
   }
   return best;

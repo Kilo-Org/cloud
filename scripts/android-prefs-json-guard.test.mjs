@@ -288,6 +288,86 @@ val qualifiedParsed = JSONObject(qualified().getString("f", null))`;
   ]);
 });
 
+test('scopes declared types to the enclosing declaration', () => {
+  const source = `fun render(prefs: Bundle) = prefs
+fun prefs(ctx: Context): SharedPreferences = ctx.getSharedPreferences("p", Context.MODE_PRIVATE)
+val parsed = JSONObject(prefs(ctx).getString("k", null) ?: "")
+fun localScope() {
+  val prefs: Bundle? = null
+}
+val parsedAgain = JSONObject(prefs(ctx).getString("k2", null) ?: "")
+val typed: SharedPreferences? = lookup()
+val typedParsed = JSONObject(typed!!.getString("t", null) ?: "")`;
+  assert.deepEqual(violations([['fixture.kt', source]], []), [
+    'Unwaived prefs JSONObject parse: fixture.kt:3',
+    'Unwaived prefs JSONObject parse: fixture.kt:7',
+    'Unwaived prefs JSONObject parse: fixture.kt:9',
+  ]);
+  const shadowedFactory = `fun older(prefs: SharedPreferences) = prefs
+fun prefs(): Bundle = Bundle()
+val safe = JSONObject(prefs().getString("card", "") ?: "")`;
+  assert.deepEqual(violations([['fixture.kt', shadowedFactory]], []), []);
+  const orderedParams = `fun secondPrefs(bundle: Bundle, prefs: SharedPreferences) = JSONObject(prefs.getString("second", null))
+fun secondBundle(prefs: SharedPreferences, bundle: Bundle) = JSONObject(bundle.getString("second", ""))`;
+  assert.deepEqual(violations([['fixture.kt', orderedParams]], []), [
+    'Unwaived prefs JSONObject parse: fixture.kt:1',
+  ]);
+});
+
+test('only treats bare this as an implicit SharedPreferences receiver', () => {
+  const source = `fun helper(value: Any): Bundle = Bundle()
+fun SharedPreferences.parseFromHelper(): JSONObject = JSONObject(helper(this).getString("card", ""))
+fun SharedPreferences.parseDirect(): JSONObject = JSONObject(this.getString("k", null))
+val applied = prefs(context).apply { JSONObject(this.getString("k", null)) }
+val appliedHelper = prefs(context).apply { JSONObject(helper(this).getString("x", "")) }`;
+  assert.deepEqual(violations([['fixture.kt', source]], []), [
+    'Unwaived prefs JSONObject parse: fixture.kt:3',
+    'Unwaived prefs JSONObject parse: fixture.kt:4',
+  ]);
+});
+
+test('reports unqualified prefs all and getAll inside implicit receiver scopes', () => {
+  const source = `fun SharedPreferences.parseAll(): JSONObject = JSONObject(all.values.first() as String)
+fun SharedPreferences.parseGetAll(): JSONObject = JSONObject(getAll().values.first() as String)
+val applied = prefs(context).apply {
+  val first = JSONObject(all.values.first() as String)
+  val second = JSONObject(getAll().values.first() as String)
+}
+val scoped = with(state(context)) { JSONObject(getAll().values.first() as String) }
+val outside = with(holder) {
+  val ignoredAll = JSONObject(all.values.first() as String)
+  val ignoredGetAll = JSONObject(getAll().values.first() as String)
+}
+val collectionPredicate = listOf("{}").all { it.isNotEmpty() }`;
+  assert.deepEqual(violations([['fixture.kt', source]], []), [
+    'Unwaived prefs JSONObject parse: fixture.kt:1',
+    'Unwaived prefs JSONObject parse: fixture.kt:2',
+    'Unwaived prefs JSONObject parse: fixture.kt:4',
+    'Unwaived prefs JSONObject parse: fixture.kt:5',
+    'Unwaived prefs JSONObject parse: fixture.kt:7',
+  ]);
+});
+
+test('recognizes SharedPreferences extension property getters as implicit receivers', () => {
+  const source = `val SharedPreferences.cards: JSONArray get() = JSONArray(getString("cards", "[]"))
+val SharedPreferences.parsed: JSONObject
+  get() {
+    return JSONObject(this.getString("parsed", "{}"))
+  }
+val SharedPreferences?.nullable: JSONObject get() = JSONObject(getString("nullable", "{}"))
+val Bundle.cards: JSONArray get() = JSONArray(getString("cards", "[]"))
+val Holder.prefsCards: JSONArray get() = JSONArray(getString("cards", "[]"))
+var SharedPreferences.items: JSONArray
+  get() = JSONArray(all.values.first() as String)
+  set(value) { store(value) }`;
+  assert.deepEqual(violations([['fixture.kt', source]], []), [
+    'Unwaived prefs JSONArray parse: fixture.kt:1',
+    'Unwaived prefs JSONObject parse: fixture.kt:4',
+    'Unwaived prefs JSONObject parse: fixture.kt:6',
+    'Unwaived prefs JSONArray parse: fixture.kt:10',
+  ]);
+});
+
 test('removing a legacy occurrence without removing its waiver reports the stale waiver', () => {
   assert.deepEqual(violations([['fixture.kt', 'val safe = JSONObject()']], ['fixture.kt:12']), [
     'Remove stale waiver: fixture.kt:12',

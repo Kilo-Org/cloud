@@ -1791,6 +1791,7 @@
       "requireRefProtected": true,
       "directWorkflow": true,
       "events": [
+        "schedule",
         "workflow_dispatch"
       ]
     },

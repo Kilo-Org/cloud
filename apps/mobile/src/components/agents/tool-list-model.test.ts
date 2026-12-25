@@ -78,6 +78,21 @@ describe('buildResultRowsModel — splitting', () => {
       truncated: false,
     });
   });
+
+  it('drops blank-only CRLF and Unicode-whitespace lines while preserving row text', () => {
+    const model = buildResultRowsModel(
+      '\u00A0\u2003\u3000\r\na\r\n\r\n  \t \r\nb\r\n\u2028',
+      'list'
+    );
+    expect(model).toEqual({
+      caption: undefined,
+      rows: [
+        { text: 'a\r', emphasis: false },
+        { text: 'b\r', emphasis: false },
+      ],
+      truncated: false,
+    });
+  });
 });
 
 describe('buildResultRowsModel — caption lifting', () => {

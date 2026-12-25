@@ -1370,7 +1370,7 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
  * write level can mint or grant a credential that outlives the one-hour token, and every list is
  * explicit (the schema refuses a wildcard).
  */
-function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
+export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
   const problems: string[] = [];
   const { identity } = policy;
   const isKwfPublisherGrant =

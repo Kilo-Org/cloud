@@ -96,15 +96,22 @@ jest.mock('./OrganizationTopupSuccessHeader', () => ({
   OrganizationTopupSuccessHeader: ({
     organizationId,
     amountUsd,
+    topupTransactionId,
     onDismiss,
   }: {
     organizationId: string;
     amountUsd: string;
+    topupTransactionId?: string;
     onDismiss: () => void;
   }) =>
     createElement(
       'div',
-      { 'data-banner': 'topup', 'data-organization-id': organizationId, 'data-amount': amountUsd },
+      {
+        'data-banner': 'topup',
+        'data-organization-id': organizationId,
+        'data-amount': amountUsd,
+        'data-transaction-id': topupTransactionId,
+      },
       createElement('button', { 'data-action': 'dismiss', onClick: onDismiss }, 'Dismiss')
     ),
 }));
@@ -266,6 +273,7 @@ beforeEach(() => {
 type DashboardRenderProps = {
   organizationId?: string;
   topupAmount?: number;
+  topupTransactionId?: string;
   plan?: 'enterprise' | 'teams';
   parentOrganizationId?: string | null;
 };
@@ -559,5 +567,27 @@ describe('OrganizationDashboard banner visibility', () => {
 
     await mountDashboard('member', { organizationId: 'org_456', topupAmount: 0 });
     expect(findBanner('topup')).toBeNull();
+  });
+
+  it('shows and scopes a transaction-only top-up banner by transaction id', async () => {
+    const transactionId = '00000000-0000-4000-8000-000000000001';
+    mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
+
+    await mountDashboard('member', {
+      organizationId: 'org_123',
+      topupTransactionId: transactionId,
+    });
+    expect(findBanner('topup')?.getAttribute('data-transaction-id')).toBe(transactionId);
+
+    await dismissBanner('topup');
+    expect(findBanner('topup')).toBeNull();
+
+    await mountDashboard('member', {
+      organizationId: 'org_123',
+      topupTransactionId: '00000000-0000-4000-8000-000000000002',
+    });
+    expect(findBanner('topup')?.getAttribute('data-transaction-id')).toBe(
+      '00000000-0000-4000-8000-000000000002'
+    );
   });
 });

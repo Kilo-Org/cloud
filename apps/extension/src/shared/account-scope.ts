@@ -9,6 +9,7 @@ export const ACCOUNT_STORE_KEYS = {
   agentConversations: 'local:kiloAgentConversations',
   agentDrafts: 'local:kiloAgentDrafts',
   agentMemories: 'local:kiloAgentMemories',
+  agentWorkflowItem: 'local:kiloAgentWorkflowItem',
   agentWorkflows: 'local:kiloAgentWorkflows',
   agentWorkflowsIndex: 'local:kiloAgentWorkflowsIndex',
   agentWorkflowsIndexRevision: 'local:kiloAgentWorkflowsIndexRevision',
@@ -25,15 +26,29 @@ export const ACCOUNT_SCOPED_STORE_KEYS = Object.freeze(
   Object.values(ACCOUNT_STORE_KEYS) as readonly AccountScopedStoreKey[]
 );
 export const AGENT_CONVERSATION_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentConversationItem;
+export const AGENT_WORKFLOW_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentWorkflowItem;
+
+const itemStoreKey = (base: string, subject: string | null, id: string): `local:${string}` =>
+  (subject === null
+    ? `${base}::${encodeURIComponent(id)}`
+    : `${base}:${encodeURIComponent(subject)}::${encodeURIComponent(id)}`) as `local:${string}`;
 
 /** One account's per-conversation events key; unscoped keys use an empty account slot. */
 export const conversationItemStoreKey = (
   subject: string | null,
   conversationId: string
-): `local:${string}` =>
-  subject === null
-    ? `${AGENT_CONVERSATION_ITEM_STORE_KEY}::${encodeURIComponent(conversationId)}`
-    : `${AGENT_CONVERSATION_ITEM_STORE_KEY}:${encodeURIComponent(subject)}::${encodeURIComponent(conversationId)}`;
+): `local:${string}` => itemStoreKey(AGENT_CONVERSATION_ITEM_STORE_KEY, subject, conversationId);
+
+/** One account's per-workflow record key; unscoped keys use an empty account slot. */
+export const workflowItemStoreKey = (
+  subject: string | null,
+  workflowId: string
+): `local:${string}` => itemStoreKey(AGENT_WORKFLOW_ITEM_STORE_KEY, subject, workflowId);
+
+const ITEM_STORE_KEYS: ReadonlySet<string> = new Set([
+  AGENT_CONVERSATION_ITEM_STORE_KEY,
+  AGENT_WORKFLOW_ITEM_STORE_KEY,
+]);
 
 let currentAccount: string | null = null;
 let scopeGeneration = 0;
@@ -76,7 +91,7 @@ const decodeAccountSubject = (value: string): string => {
 /** The account a scoped key belongs to, or `null` for an unkeyed (legacy) key. */
 export const scopedKeyAccount = (key: string): string | null => {
   for (const base of ACCOUNT_SCOPED_STORE_KEYS) {
-    if (base === AGENT_CONVERSATION_ITEM_STORE_KEY) {
+    if (ITEM_STORE_KEYS.has(base)) {
       if (key.startsWith(`${base}::`)) {
         return null;
       }

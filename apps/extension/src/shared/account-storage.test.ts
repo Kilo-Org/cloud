@@ -63,6 +63,7 @@ describe('account storage on sign-out', () => {
       kiloAgentConversations: { conversations: [] },
       kiloAgentDrafts: {},
       kiloAgentMemories: [],
+      'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
       kiloAgentWorkflows: [],
       kiloAuth: { token: 'token-1', userEmail: 'user@kilo.ai' },
       kiloLocalAgentEndpoints: endpoints,
@@ -106,6 +107,8 @@ describe('account storage on sign-out', () => {
       'kiloAgentWorkflowsIndex:user-2': { revision: 'kept' },
       'kiloAgentWorkflowsIndexRevision:user-1': 'old',
       'kiloAgentWorkflowsIndexRevision:user-2': 'kept',
+      'kiloAgentWorkflowItem:user-1::wf-old': { id: 'wf-old' },
+      'kiloAgentWorkflowItem:user-2::wf-kept': { id: 'wf-kept' },
       'kiloMemorySettings:user-1': { autoApproveMemorySaves: true },
       'kiloMemorySettings:user-2': { autoApproveMemorySaves: false },
       'kiloPendingAgentMemoryDraft:user-1': { text: 'old draft' },
@@ -130,6 +133,7 @@ describe('account storage on sign-out', () => {
       'kiloAgentWorkflows:user-2': [{ id: 'wf-kept' }],
       'kiloAgentWorkflowsIndex:user-2': { revision: 'kept' },
       'kiloAgentWorkflowsIndexRevision:user-2': 'kept',
+      'kiloAgentWorkflowItem:user-2::wf-kept': { id: 'wf-kept' },
       'kiloMemorySettings:user-2': { autoApproveMemorySaves: false },
       'kiloPendingAgentMemoryDraft:user-2': { text: 'kept draft' },
       'kiloPendingWorkflowSave:user-2': { name: 'kept draft' },
@@ -151,6 +155,24 @@ describe('account storage on sign-out', () => {
 
     const itemKey = AGENT_CONVERSATION_ITEM_STORE_KEY;
     expect(scopedKeyAccount(`${itemKey}::conv-1`)).toBeNull();
+  });
+
+  it('attributes encoded per-workflow item keys to their exact subject', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloAgentWorkflowItem::wf-legacy': { id: 'wf-legacy' },
+      'kiloAgentWorkflowItem:user-1::wf-1': { id: 'wf-1' },
+      'kiloAgentWorkflowItem:team%3A%3Aalice::wf-2': { id: 'wf-2' },
+    });
+    expect(scopedKeyAccount('local:kiloAgentWorkflowItem::wf-legacy')).toBeNull();
+    expect(scopedKeyAccount('local:kiloAgentWorkflowItem:user-1::wf-1')).toBe('user-1');
+    expect(scopedKeyAccount('local:kiloAgentWorkflowItem:team%3A%3Aalice::wf-2')).toBe(
+      'team::alice'
+    );
+
+    await clearAccountStorage(storage, 'user-1');
+    expect(local.has('kiloAgentWorkflowItem::wf-legacy')).toBe(false);
+    expect(local.has('kiloAgentWorkflowItem:user-1::wf-1')).toBe(false);
+    expect(local.get('kiloAgentWorkflowItem:team%3A%3Aalice::wf-2')).toStrictEqual({ id: 'wf-2' });
   });
 
   it('attributes encoded per-conversation item keys to their exact subject', async () => {
@@ -215,6 +237,7 @@ describe('account storage on sign-out', () => {
       kiloAgentConversations: { conversations: ['legacy'] },
       kiloAgentDrafts: { 'conversation-1': 'half typed' },
       kiloAgentMemories: [{ id: 'mem-legacy' }],
+      'kiloAgentWorkflowItem::wf-legacy': { id: 'wf-legacy' },
       kiloAgentWorkflows: [{ id: 'wf-legacy' }],
       kiloAgentWorkflowsIndex: { revision: 'legacy' },
       kiloAgentWorkflowsIndexRevision: 'legacy',
@@ -235,6 +258,7 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversations:user-1': { conversations: ['legacy'] },
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloAgentMemories:user-1': [{ id: 'mem-legacy' }],
+      'kiloAgentWorkflowItem:user-1::wf-legacy': { id: 'wf-legacy' },
       'kiloAgentWorkflows:user-1': [{ id: 'wf-legacy' }],
       'kiloAgentWorkflowsIndex:user-1': { revision: 'legacy' },
       'kiloAgentWorkflowsIndexRevision:user-1': 'legacy',
@@ -254,6 +278,7 @@ describe('account storage on sign-out', () => {
       'kiloAgentConversations:user-1',
       'kiloAgentDrafts:user-1',
       'kiloAgentMemories:user-1',
+      'kiloAgentWorkflowItem:user-1::wf-legacy',
       'kiloAgentWorkflows:user-1',
       'kiloAgentWorkflowsIndex:user-1',
       'kiloAgentWorkflowsIndexRevision:user-1',
@@ -275,6 +300,7 @@ describe('legacy store quarantine', () => {
       'kiloAgentConversationItem::conv-1': { events: ['old'] },
       kiloAgentConversations: { conversations: [{ title: 'old' }] },
       kiloAgentDrafts: { draft: true },
+      'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
       kiloLocalAgentSettings: { enabled: true },
       kiloRemoteMcpTools: { tools: { 'server-1': [] } },
     });
@@ -284,6 +310,7 @@ describe('legacy store quarantine', () => {
     expect(local.get('kiloAgentConversationItem::conv-1')).toBeUndefined();
     expect(local.get('kiloAgentConversations')).toBeUndefined();
     expect(local.get('kiloAgentDrafts')).toBeUndefined();
+    expect(local.get('kiloAgentWorkflowItem::wf-1')).toBeUndefined();
     expect(local.get('kiloRemoteMcpTools')).toBeUndefined();
     expect(local.get('kiloQuarantined:user-1:kiloAgentConversationItem::conv-1')).toStrictEqual({
       events: ['old'],
@@ -293,6 +320,9 @@ describe('legacy store quarantine', () => {
     });
     expect(local.get('kiloQuarantined:user-1:kiloAgentConversations')).toStrictEqual({
       conversations: [{ title: 'old' }],
+    });
+    expect(local.get('kiloQuarantined:user-1:kiloAgentWorkflowItem::wf-1')).toStrictEqual({
+      id: 'wf-1',
     });
     expect(local.get('kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
     expect(local.get('kiloAccountOwner')).toStrictEqual({ grantId: 'grant-1', subject: 'user-1' });

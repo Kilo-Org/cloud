@@ -9,7 +9,9 @@ import {
   AGENT_WORKFLOWS_STORAGE_KEY,
   PENDING_WORKFLOW_SAVE_STORAGE_KEY,
   WORKFLOW_SETTINGS_STORAGE_KEY,
+  loadAgentWorkflows,
 } from '@/src/shared/agent-workflows-storage';
+import { workflowItemStoreKey } from '@/src/shared/account-scope';
 import {
   applyApprovalDecision,
   pendingApprovalAtom,
@@ -877,7 +879,7 @@ describe('save_workflow', () => {
       },
     });
 
-    const workflows = values.get(AGENT_WORKFLOWS_STORAGE_KEY) as Record<string, unknown>[];
+    const workflows = (await loadAgentWorkflows(storage)) as unknown as Record<string, unknown>[];
     expect({
       count: workflows.length,
       draftCleared: !values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY),
@@ -946,9 +948,10 @@ describe('save_workflow', () => {
         workflowId: outcome.savedId,
       },
     });
+    const savedWorkflows = await loadAgentWorkflows(storage);
     expect({
       draftCleared: !values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY),
-      workflows: (values.get(AGENT_WORKFLOWS_STORAGE_KEY) as unknown[]).length,
+      workflows: savedWorkflows.length,
     }).toStrictEqual({ draftCleared: true, workflows: 1 });
   });
 
@@ -1260,7 +1263,10 @@ describe('delete_workflow', () => {
       ok: true,
       value: { deleted: true, name: 'My WF', workflowId: 'wf-1' },
     });
-    expect(setItem).toHaveBeenCalledWith('local:kiloAgentWorkflows', []);
+    expect(setItem).toHaveBeenCalledWith(
+      AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+      expect.objectContaining({ metadata: [] })
+    );
   });
 
   it('returns the actionable error for a missing workflow and deletes nothing', async () => {
@@ -1284,23 +1290,46 @@ describe('delete_workflow', () => {
     expect(setItem).not.toHaveBeenCalled();
   });
 
-  it('deletes with a single storage read', async () => {
-    const getItem = vi.fn().mockResolvedValue([
-      {
-        createdAt: 100,
-        description: 'desc',
-        id: 'wf-1',
-        name: 'My WF',
-        scopeOrigin: 'https://example.com',
-        script: 'return 1;',
-        updatedAt: 200,
-      },
+  it('deletes one per-record workflow without reading the legacy blob', async () => {
+    const first = {
+      createdAt: 100,
+      description: 'desc',
+      id: 'wf-1',
+      name: 'My WF',
+      scopeOrigin: 'https://example.com',
+      script: 'return 1;',
+      updatedAt: 200,
+    };
+    const second = { ...first, id: 'wf-2', name: 'Second' };
+    const values = new Map<string, unknown>([
+      [workflowItemStoreKey(null, first.id), first],
+      [workflowItemStoreKey(null, second.id), second],
+      [
+        AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+        {
+          metadata: [first, second].map(workflow => ({
+            createdAt: workflow.createdAt,
+            description: workflow.description,
+            id: workflow.id,
+            name: workflow.name,
+            scopeOrigin: workflow.scopeOrigin,
+            updatedAt: workflow.updatedAt,
+          })),
+          revision: 'revision-1',
+        },
+      ],
+      [AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'revision-1'],
     ]);
+    const getItem = vi.fn((key: string) => values.get(key));
     const ctx = createBaseCtx({
       storage: {
-        getItem,
-        removeItem: vi.fn().mockResolvedValue(undefined),
-        setItem: vi.fn().mockResolvedValue(undefined),
+        getItem: key => getItem(key),
+        removeItem: key => {
+          values.delete(key);
+        },
+        setItem: (key, value) => {
+          values.set(key, value);
+        },
       },
     });
 
@@ -1312,7 +1341,9 @@ describe('delete_workflow', () => {
       ok: true,
       value: { deleted: true, name: 'My WF', workflowId: 'wf-1' },
     });
-    expect(getItem).toHaveBeenCalledExactlyOnceWith(AGENT_WORKFLOWS_STORAGE_KEY);
+    expect(getItem.mock.calls.some(([key]) => key === AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
+    expect(values.has(workflowItemStoreKey(null, first.id))).toBe(false);
+    expect(values.has(workflowItemStoreKey(null, second.id))).toBe(true);
   });
 
   it('refuses to delete in safe mode without toggle', async () => {

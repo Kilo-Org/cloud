@@ -156,6 +156,40 @@ const readScopedStorageKey = async (sidePanel: Page, baseKey: string): Promise<s
   return `${baseKey}:${subject}`;
 };
 
+const readStoredWorkflows = async (
+  sidePanel: Page
+): Promise<ReturnType<typeof normalizeAgentWorkflows>> => {
+  const subject = await readAccountSubject(sidePanel);
+  if (subject === undefined) {
+    throw new Error('Signed-in account subject is unavailable.');
+  }
+  const legacy = normalizeAgentWorkflows(
+    await readExtensionLocalStorage(sidePanel, `${AGENT_WORKFLOWS_KEY}:${subject}`)
+  );
+  if (legacy.length > 0) {
+    return legacy;
+  }
+  const index = (await readExtensionLocalStorage(
+    sidePanel,
+    `${AGENT_WORKFLOWS_KEY}Index:${subject}`
+  )) as { metadata?: { id: string }[] } | undefined;
+  if (index?.metadata === undefined || !Array.isArray(index.metadata)) {
+    return [];
+  }
+  const encodedSubject = encodeURIComponent(subject);
+  const items = await Promise.all(
+    index.metadata.map(async metadata =>
+      readExtensionLocalStorage(
+        sidePanel,
+        `kiloAgentWorkflowItem:${encodedSubject}::${encodeURIComponent(metadata.id)}`
+      )
+    )
+  );
+  return items.filter(item => item !== undefined && item !== null) as ReturnType<
+    typeof normalizeAgentWorkflows
+  >;
+};
+
 /**
  * Seed a workflow directly into extension storage with an approved hash.
  * Returns the seeded workflow id.
@@ -376,24 +410,14 @@ test('create workflow, approve card, and dry-run', async () => {
       await expect
         .poll(
           async () => {
-            const workflows = normalizeAgentWorkflows(
-              await readExtensionLocalStorage(
-                sidePanel,
-                await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-              )
-            );
+            const workflows = await readStoredWorkflows(sidePanel);
             return workflows[0]?.id;
           },
           { timeout: 10_000 }
         )
         .toBeTruthy();
 
-      const workflows = normalizeAgentWorkflows(
-        await readExtensionLocalStorage(
-          sidePanel,
-          await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-        )
-      );
+      const workflows = await readStoredWorkflows(sidePanel);
       const createdId = workflows[0]!.id;
 
       // Patch the dry-run tool call to reference the actual workflow ID.
@@ -1123,12 +1147,7 @@ test('auto-approved workflow save stores a result with autoApproved: true', asyn
     await expect
       .poll(
         async () => {
-          const workflows = normalizeAgentWorkflows(
-            await readExtensionLocalStorage(
-              sidePanel,
-              await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-            )
-          );
+          const workflows = await readStoredWorkflows(sidePanel);
           const hash = workflows[0]?.approvedScriptHash;
           return typeof hash === 'string' && hash.length > 0;
         },
@@ -1140,12 +1159,7 @@ test('auto-approved workflow save stores a result with autoApproved: true', asyn
     await expect(sidePanel.getByRole('dialog', { name: 'Save workflow' })).toHaveCount(0);
     await expect(sidePanel.getByText('Workflow saved.')).toBeVisible({ timeout: 15_000 });
 
-    const workflows = normalizeAgentWorkflows(
-      await readExtensionLocalStorage(
-        sidePanel,
-        await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-      )
-    );
+    const workflows = await readStoredWorkflows(sidePanel);
     const savedId = workflows[0]!.id;
 
     // Read the provenance from the stored conversation, not the DOM.
@@ -1264,12 +1278,7 @@ test('workflow delete with changes toggle on removes the row on first click', as
     await expect
       .poll(
         async () => {
-          const workflows = normalizeAgentWorkflows(
-            await readExtensionLocalStorage(
-              sidePanel,
-              await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-            )
-          );
+          const workflows = await readStoredWorkflows(sidePanel);
           return workflows.length === 0;
         },
         { timeout: 10_000 }

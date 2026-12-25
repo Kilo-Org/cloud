@@ -1,6 +1,6 @@
 /* eslint-disable max-lines, promise/prefer-await-to-callbacks, typescript/unbound-method, vitest/max-expects, vitest/no-conditional-in-test, vitest/no-hooks, vitest/require-top-level-describe -- Storage mocks branch on keys, callback watches mirror the storage contract, and tests capture arrow-function methods to inject failures while resetting the account scope after each case. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { setAccountScope } from './account-scope';
+import { setAccountScope, workflowItemStoreKey } from './account-scope';
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   MAX_WORKFLOW_COUNT,
@@ -92,7 +92,7 @@ const baseInput: AgentWorkflowInput = {
 };
 
 const baseCreate = (
-  storage: ReturnType<typeof createStorage>,
+  storage: AgentWorkflowsStorageArea,
   overrides?: Partial<AgentWorkflowInput>
 ): Promise<AgentWorkflow> => addAgentWorkflow(storage, { ...baseInput, ...overrides });
 
@@ -506,7 +506,42 @@ describe('workflow params storage', () => {
 });
 
 describe('workflow metadata index and cache', () => {
-  it('writes a metadata-only index alongside the canonical workflows', async () => {
+  const createPausableStorage = () => {
+    const values = new Map<string, unknown>();
+    const mutationStarted = Promise.withResolvers<void>();
+    const releaseMutation = Promise.withResolvers<void>();
+    let pauseNextMutation = false;
+    const pauseMutation = async (): Promise<void> => {
+      if (!pauseNextMutation) {
+        return;
+      }
+      pauseNextMutation = false;
+      mutationStarted.resolve();
+      await releaseMutation.promise;
+    };
+    const storage: AgentWorkflowsStorageArea & { values: Map<string, unknown> } = {
+      getItem: key => values.get(key),
+      removeItem: async key => {
+        await pauseMutation();
+        values.delete(key);
+      },
+      setItem: async (key, value) => {
+        await pauseMutation();
+        values.set(key, value);
+      },
+      values,
+    };
+    return {
+      pauseNextMutation: () => {
+        pauseNextMutation = true;
+      },
+      releaseMutation: () => releaseMutation.resolve(),
+      storage,
+      waitForMutation: () => mutationStarted.promise,
+    };
+  };
+
+  it('writes a metadata-only index alongside per-record workflow items', async () => {
     const storage = createBatchedStorage();
     const saved = await baseCreate(storage, { name: 'Indexed' });
 
@@ -519,24 +554,39 @@ describe('workflow metadata index and cache', () => {
     expect(JSON.stringify(index)).not.toContain('"script"');
     expect(storage.values.get(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY)).toBe(index.revision);
 
-    const canonical = storage.values.get(AGENT_WORKFLOWS_STORAGE_KEY);
-    expect(canonical).toStrictEqual([expect.objectContaining({ script: baseInput.script })]);
+    expect(storage.values.get(workflowItemStoreKey(null, saved.id))).toStrictEqual(
+      expect.objectContaining({ id: saved.id, script: baseInput.script })
+    );
+    expect(storage.values.has(AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
   });
 
-  it('skips the derived index on storages without batched writes', async () => {
-    const storage = createStorage();
+  it('writes the item key, revision, and index in order on storages without batched writes', async () => {
+    const values = new Map<string, unknown>();
+    const writtenKeys: string[] = [];
+    const storage: AgentWorkflowsStorageArea = {
+      getItem: key => values.get(key),
+      removeItem: key => {
+        values.delete(key);
+      },
+      setItem: (key, value) => {
+        writtenKeys.push(key);
+        values.set(key, value);
+      },
+    };
     const saved = await baseCreate(storage, { name: 'Unbatched' });
 
-    expect(storage.values.get(AGENT_WORKFLOWS_STORAGE_KEY)).toStrictEqual([
-      expect.objectContaining({ id: saved.id, script: baseInput.script }),
+    expect(writtenKeys).toStrictEqual([
+      workflowItemStoreKey(null, saved.id),
+      AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
+      AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
     ]);
-    expect(storage.values.has(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)).toBe(false);
+    expect(values.has(AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
     await expect(loadAgentWorkflowMetadata(storage)).resolves.toStrictEqual([
       expect.objectContaining({ id: saved.id, name: 'Unbatched' }),
     ]);
   });
 
-  it('writes canonical, revision, and index in one batched update when setItems is available', async () => {
+  it('writes revision, item key, and index in one batched update when setItems is available', async () => {
     const storage = createBatchedStorage();
     const setItems = vi.fn(storage.setItems!);
     storage.setItems = items => setItems(items);
@@ -548,7 +598,7 @@ describe('workflow metadata index and cache', () => {
     const batch = setItems.mock.calls[0]?.[0] ?? [];
     expect(batch.map(item => item.key)).toStrictEqual([
       AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
-      AGENT_WORKFLOWS_STORAGE_KEY,
+      workflowItemStoreKey(null, saved.id),
       AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
     ]);
     const index = storedWorkflowMetadataIndexSchema.parse(
@@ -560,109 +610,146 @@ describe('workflow metadata index and cache', () => {
     expect(storage.values.get(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY)).toBe(index.revision);
   });
 
-  it('falls back to canonical storage when a batched write with the index exceeds quota', async () => {
+  it('preserves the previous index and items when a batched write fails', async () => {
     const storage = createBatchedStorage();
     const first = await baseCreate(storage, { name: 'First' });
-    const originalSetItems = storage.setItems!;
+    const indexBefore = storage.values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+    const revisionBefore = storage.values.get(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
     storage.setItems = items => {
-      if (items.some(item => item.key === AGENT_WORKFLOWS_INDEX_STORAGE_KEY)) {
-        return Promise.reject(new Error('quota exceeded'));
+      const index = items.find(item => item.key === AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+      if (index !== undefined) {
+        storage.values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, index.value);
       }
-      return Promise.resolve(originalSetItems(items));
+      return Promise.reject(new Error('quota exceeded'));
     };
 
-    const second = await baseCreate(storage, { name: 'Second' });
-    expect(storage.values.get(AGENT_WORKFLOWS_STORAGE_KEY)).toMatchObject([
-      { id: first.id },
-      { id: second.id },
+    await expect(baseCreate(storage, { name: 'Second' })).rejects.toThrow('quota exceeded');
+    expect(storage.values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)).toStrictEqual(indexBefore);
+    expect(storage.values.get(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY)).toBe(revisionBefore);
+    expect(storage.values.has(AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
+    expect(storage.values.has(workflowItemStoreKey(null, first.id))).toBe(true);
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([first]);
+    await expect(loadAgentWorkflowMetadata(storage)).resolves.toMatchObject([
+      { id: first.id, name: 'First' },
     ]);
-    expect(storage.values.has(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)).toBe(false);
-
-    const metadata = await loadAgentWorkflowMetadata(storage);
-    expect(metadata.map(item => item.id)).toStrictEqual([first.id, second.id]);
   });
 
-  it('does not trust an old index after a partial batch writes canonical and then fails', async () => {
+  it('keeps deleted items and the previous index when a batched delete fails', async () => {
     const storage = createBatchedStorage();
     const first = await baseCreate(storage, { name: 'First' });
-    expect(storage.values.has(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)).toBe(true);
-    storage.setItems = items => {
-      const canonical = items.find(item => item.key === AGENT_WORKFLOWS_STORAGE_KEY);
-      if (canonical !== undefined) {
-        storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, canonical.value);
-      }
-      return Promise.reject(new Error('partial batch failure'));
-    };
-
     const second = await baseCreate(storage, { name: 'Second' });
-    expect(storage.values.get(AGENT_WORKFLOWS_STORAGE_KEY)).toMatchObject([
-      { id: first.id },
-      { id: second.id },
+    storage.setItems = () => Promise.reject(new Error('quota exceeded'));
+
+    await expect(deleteAgentWorkflow(storage, second.id)).rejects.toThrow('quota exceeded');
+    expect(storage.values.has(workflowItemStoreKey(null, second.id))).toBe(true);
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([first, second]);
+  });
+
+  it('removes an added sibling item when a queued save supersedes a concurrent add', async () => {
+    const { pauseNextMutation, releaseMutation, storage, waitForMutation } =
+      createPausableStorage();
+    const first = await baseCreate(storage, { name: 'First' });
+    pauseNextMutation();
+    const adding = baseCreate(storage, { name: 'Second' });
+    await waitForMutation();
+    const saving = saveAgentWorkflows(storage, [first]);
+    releaseMutation();
+    await adding;
+    await saving;
+
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([first]);
+    expect(storage.values.has(workflowItemStoreKey(null, first.id))).toBe(true);
+    expect(
+      [...storage.values.keys()].filter(key => key.startsWith('local:kiloAgentWorkflowItem::'))
+    ).toHaveLength(1);
+  });
+
+  it('recreates a workflow removed by a concurrent delete when a queued save follows it', async () => {
+    const { pauseNextMutation, releaseMutation, storage, waitForMutation } =
+      createPausableStorage();
+    const first = await baseCreate(storage, { name: 'First' });
+    pauseNextMutation();
+    const deleting = deleteAgentWorkflow(storage, first.id);
+    await waitForMutation();
+    const saving = saveAgentWorkflows(storage, [first]);
+    releaseMutation();
+    await deleting;
+    await saving;
+
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([first]);
+    await expect(loadAgentWorkflowMetadata(storage)).resolves.toMatchObject([
+      { id: first.id, name: 'First' },
     ]);
-
-    const metadata = await loadAgentWorkflowMetadata(storage);
-    expect(metadata.map(item => item.id)).toStrictEqual([first.id, second.id]);
   });
 
-  it('does not revalidate the stored list when recovering a failed batched write', async () => {
-    const storage = createBatchedStorage();
-    await baseCreate(storage, { name: 'First' });
-    storage.setItems = items => {
-      const canonical = items.find(item => item.key === AGENT_WORKFLOWS_STORAGE_KEY);
-      if (canonical !== undefined) {
-        storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, canonical.value);
-      }
-      return Promise.reject(new Error('partial batch failure'));
+  it('migrates the legacy collection to per-record keys on the first write and removes it', async () => {
+    const first: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-first',
+      name: 'First',
+      updatedAt: 1,
     };
-    const safeParse = vi.spyOn(storedAgentWorkflowsSchema, 'safeParse');
-    try {
-      await baseCreate(storage, { name: 'Second' });
-      expect(safeParse).not.toHaveBeenCalled();
-    } finally {
-      safeParse.mockRestore();
-    }
+    const second: AgentWorkflow = {
+      ...first,
+      id: 'wf-second',
+      name: 'Second',
+      script: 'return 2;',
+    };
+    const storage = createStorage();
+    storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, [first, second]);
+
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([first, second]);
+    await expect(loadAgentWorkflowMetadata(storage)).resolves.toMatchObject([
+      { id: 'wf-first' },
+      { id: 'wf-second' },
+    ]);
+    await expect(loadAgentWorkflowById(storage, 'wf-second')).resolves.toStrictEqual(second);
+
+    const updated = await updateAgentWorkflow(storage, 'wf-first', { name: 'Renamed' });
+    expect(storage.values.has(AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
+    expect(storage.values.get(workflowItemStoreKey(null, first.id))).toMatchObject({
+      id: 'wf-first',
+      name: 'Renamed',
+    });
+    expect(storage.values.get(workflowItemStoreKey(null, second.id))).toStrictEqual(second);
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([updated, second]);
   });
 
-  it('recovers a partial batch when stored canonical data only differs by stripped fields and empty params', async () => {
+  it('single-workflow updates and deletes touch only the affected item key plus index and revision', async () => {
     const storage = createBatchedStorage();
-    await baseCreate(storage, { name: 'First' });
-    storage.setItems = items => {
-      const canonical = items.find(item => item.key === AGENT_WORKFLOWS_STORAGE_KEY);
-      if (canonical !== undefined) {
-        const stored = storedAgentWorkflowsSchema.parse(canonical.value).map(workflow => {
-          if (typeof workflow !== 'object' || workflow === null) {
-            return workflow;
-          }
-          return Object.assign(structuredClone(workflow), {
-            params: [],
-            unknownField: 'ignored',
-          });
-        });
-        storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, stored);
-      }
-      return Promise.reject(new Error('partial batch failure'));
-    };
-
+    const first = await baseCreate(storage, { name: 'First' });
     const second = await baseCreate(storage, { name: 'Second' });
-    const loaded = await loadAgentWorkflows(storage);
-    expect(loaded.map(workflow => workflow.id)).toStrictEqual([expect.any(String), second.id]);
-  });
+    const firstKey = workflowItemStoreKey(null, first.id);
+    const secondKey = workflowItemStoreKey(null, second.id);
+    const setItems = vi.fn(storage.setItems!);
+    storage.setItems = items => setItems(items);
+    const removeItem = vi.fn(storage.removeItem);
+    storage.removeItem = key => removeItem(key);
 
-  it('propagates a batched write failure when canonical already matches the saved list', async () => {
-    const storage = createBatchedStorage();
-    const saved = await baseCreate(storage, { name: 'Unchanged' });
-    const list = await loadAgentWorkflows(storage);
-    expect(list).toHaveLength(1);
-    storage.setItems = items => {
-      const canonical = items.find(item => item.key === AGENT_WORKFLOWS_STORAGE_KEY);
-      if (canonical !== undefined) {
-        storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, canonical.value);
-      }
-      return Promise.reject(new Error('batch write failed'));
-    };
+    const updated = await updateAgentWorkflow(storage, first.id, { name: 'Updated' });
+    const updateBatch = setItems.mock.calls[0]?.[0] ?? [];
+    expect(updateBatch.map(item => item.key)).toStrictEqual([
+      AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
+      firstKey,
+      AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+    ]);
+    expect(updateBatch.some(item => item.key === secondKey)).toBe(false);
+    expect(storage.values.get(firstKey)).toStrictEqual(updated);
+    expect(storage.values.get(secondKey)).toStrictEqual(second);
 
-    await expect(saveAgentWorkflows(storage, list)).rejects.toThrow('batch write failed');
-    expect(storage.values.get(AGENT_WORKFLOWS_STORAGE_KEY)).toStrictEqual([saved]);
+    setItems.mockClear();
+    await deleteAgentWorkflow(storage, second.id);
+    const deleteBatch = setItems.mock.calls[0]?.[0] ?? [];
+    expect(deleteBatch.map(item => item.key)).toStrictEqual([
+      AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
+      AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+    ]);
+    expect(removeItem).toHaveBeenCalledWith(secondKey);
+    expect(storage.values.has(secondKey)).toBe(false);
+    expect(storage.values.has(firstKey)).toBe(true);
+    expect(storage.values.has(AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
   });
 
   it('falls back to the canonical store when the index is absent or malformed without writing', async () => {
@@ -779,47 +866,45 @@ describe('workflow metadata index and cache', () => {
     expect(metadata.map(item => item.id)).toStrictEqual(['wf-fresh']);
   });
 
-  it('rejects before updating canonical when the index cannot be invalidated', async () => {
+  it('preserves the previous index when an unbatched revision write fails', async () => {
     const storage = createStorage();
     const first = await baseCreate(storage, { name: 'First' });
-    const originalSetItem = storage.setItem;
     storage.setItem = (key, value) => {
       if (key === AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY) {
         return Promise.reject(new Error('revision write failed'));
       }
-      return Promise.resolve(originalSetItem(key, value));
+      storage.values.set(key, value);
+      return Promise.resolve();
     };
-    storage.removeItem = () => Promise.reject(new Error('index remove failed'));
 
     await expect(baseCreate(storage, { name: 'Second' })).rejects.toThrow('revision write failed');
-    expect(storage.values.get(AGENT_WORKFLOWS_STORAGE_KEY)).toMatchObject([{ id: first.id }]);
+    expect(storage.values.get(workflowItemStoreKey(null, first.id))).toMatchObject({
+      id: first.id,
+    });
+    expect(
+      [...storage.values.keys()].filter(key => key.startsWith('local:kiloAgentWorkflowItem::'))
+    ).toHaveLength(1);
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([first]);
   });
 
-  it('treats an index write failure as non-fatal and keeps canonical metadata authoritative', async () => {
+  it('restores the previous index when an unbatched index write fails', async () => {
     const storage = createStorage();
     const first = await baseCreate(storage, { name: 'First' });
-    const originalSetItem = storage.setItem;
-    const originalRemoveItem = storage.removeItem;
     storage.setItem = (key, value) => {
       if (key === AGENT_WORKFLOWS_INDEX_STORAGE_KEY) {
         return Promise.reject(new Error('index write failed'));
       }
-      return Promise.resolve(originalSetItem(key, value));
-    };
-    storage.removeItem = key => {
-      if (key === AGENT_WORKFLOWS_INDEX_STORAGE_KEY) {
-        return Promise.reject(new Error('index remove failed'));
-      }
-      return Promise.resolve(originalRemoveItem(key));
+      storage.values.set(key, value);
+      return Promise.resolve();
     };
 
-    const second = await baseCreate(storage, { name: 'Second' });
-    expect(storage.values.get(AGENT_WORKFLOWS_STORAGE_KEY)).toMatchObject([
-      { id: first.id },
-      { id: second.id },
-    ]);
-    const metadata = await loadAgentWorkflowMetadata(storage);
-    expect(metadata.map(item => item.id)).toStrictEqual([first.id, second.id]);
+    await expect(baseCreate(storage, { name: 'Second' })).rejects.toThrow('index write failed');
+    const index = storage.values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY) as
+      | { revision?: string }
+      | undefined;
+    expect(index?.revision).toBe(storage.values.get(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY));
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([first]);
+    expect(storage.values.has(workflowItemStoreKey(null, first.id))).toBe(true);
   });
 
   it('loads a single workflow by id without validating sibling entries', async () => {
@@ -843,17 +928,93 @@ describe('workflow metadata index and cache', () => {
     await expect(loadAgentWorkflowById(storage, 'missing')).resolves.toBeUndefined();
   });
 
-  it('deleteAgentWorkflow returns the deleted workflow after a single read', async () => {
+  it('cold loadAgentWorkflowById reads only the requested per-record key', async () => {
+    const saved: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'target',
+      name: 'Target',
+      updatedAt: 2,
+    };
+    const sibling: AgentWorkflow = { ...saved, id: 'sibling', name: 'Sibling' };
+    const values = new Map<string, unknown>([
+      [workflowItemStoreKey(null, saved.id), saved],
+      [workflowItemStoreKey(null, sibling.id), sibling],
+    ]);
+    const getItem = vi.fn((key: string) => values.get(key));
+    const storage: AgentWorkflowsStorageArea = {
+      getItem: keys => getItem(keys),
+      removeItem: vi.fn(),
+      setItem: vi.fn(),
+    };
+
+    await expect(loadAgentWorkflowById(storage, saved.id)).resolves.toStrictEqual(saved);
+    expect(getItem).toHaveBeenCalledExactlyOnceWith(workflowItemStoreKey(null, saved.id));
+  });
+
+  it('loads indexed workflows with one batched item read and never reads the legacy blob', async () => {
+    const first: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-first',
+      name: 'First',
+      updatedAt: 1,
+    };
+    const second: AgentWorkflow = { ...first, id: 'wf-second', name: 'Second' };
+    const firstKey = workflowItemStoreKey(null, first.id);
+    const secondKey = workflowItemStoreKey(null, second.id);
+    const values = new Map<string, unknown>([
+      [firstKey, first],
+      [secondKey, second],
+      [
+        AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+        {
+          metadata: [first, second].map(workflow => ({
+            approvedScriptHash: workflow.approvedScriptHash,
+            createdAt: workflow.createdAt,
+            description: workflow.description,
+            id: workflow.id,
+            name: workflow.name,
+            scopeOrigin: workflow.scopeOrigin,
+            updatedAt: workflow.updatedAt,
+          })),
+          revision: 'revision-1',
+        },
+      ],
+      [AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'revision-1'],
+    ]);
+    const getItem = vi.fn((key: string) => values.get(key));
+    const getItems = vi.fn((keys: readonly string[]) =>
+      keys.map(key => ({ key, value: values.get(key) }))
+    );
+    const storage: AgentWorkflowsStorageArea = {
+      getItem: key => getItem(key),
+      getItems: keys => getItems(keys),
+      removeItem: vi.fn(),
+      setItem: vi.fn(),
+    };
+
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([first, second]);
+    expect(getItems).toHaveBeenCalledExactlyOnceWith([firstKey, secondKey]);
+    expect(getItem.mock.calls.map(([key]) => key)).toStrictEqual([
+      AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+      AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
+    ]);
+  });
+
+  it('deleteAgentWorkflow removes only the deleted item key and never reads the legacy blob', async () => {
     const values = new Map<string, unknown>();
     const getItem = vi.fn((key: string) => values.get(key));
-    const setItem = vi.fn((key: string, value: unknown) => {
-      values.set(key, value);
+    const removeItem = vi.fn((key: string) => {
+      values.delete(key);
     });
     const storage: AgentWorkflowsStorageArea = {
       getItem: key => getItem(key),
-      removeItem: vi.fn(),
+      removeItem,
       setItem: (key, value) => {
-        setItem(key, value);
+        values.set(key, value);
       },
       setItems: items => {
         for (const { key, value } of items) {
@@ -867,12 +1028,15 @@ describe('workflow metadata index and cache', () => {
       { ...baseInput, approvedScriptHash: undefined, createdAt: 2, id: 'wf-2', updatedAt: 2 },
     ]);
     getItem.mockClear();
-    setItem.mockClear();
+    removeItem.mockClear();
 
     const deleted = await deleteAgentWorkflow(storage, 'wf-1');
     expect(deleted).toMatchObject({ id: 'wf-1' });
-    expect(getItem).toHaveBeenCalledExactlyOnceWith(AGENT_WORKFLOWS_STORAGE_KEY);
-    expect(values.get(AGENT_WORKFLOWS_STORAGE_KEY)).toMatchObject([{ id: 'wf-2' }]);
+    expect(getItem.mock.calls.some(([key]) => key === AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
+    expect(removeItem).toHaveBeenCalledWith(workflowItemStoreKey(null, 'wf-1'));
+    expect(values.has(workflowItemStoreKey(null, 'wf-1'))).toBe(false);
+    expect(values.has(workflowItemStoreKey(null, 'wf-2'))).toBe(true);
+    expect(values.has(AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
     expect(values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)).toMatchObject({
       metadata: [{ id: 'wf-2' }],
     });
@@ -898,7 +1062,6 @@ describe('workflow metadata index and cache', () => {
     setItem.mockClear();
 
     await expect(deleteAgentWorkflow(storage, 'missing')).resolves.toBeUndefined();
-    expect(getItem).toHaveBeenCalledExactlyOnceWith(AGENT_WORKFLOWS_STORAGE_KEY);
     expect(setItem).not.toHaveBeenCalled();
   });
 
@@ -941,20 +1104,19 @@ describe('workflow metadata index and cache', () => {
 
       await loadAgentWorkflows(storage);
       await loadAgentWorkflows(storage);
-      // eslint-disable-next-line vitest/prefer-called-times -- Single-call cache hit reads clearer as once.
-      expect(getItem).toHaveBeenCalledOnce();
+      expect(getItem).toHaveBeenCalledTimes(2);
 
       callbacks.get(AGENT_WORKFLOWS_STORAGE_KEY)?.();
       await loadAgentWorkflows(storage);
-      expect(getItem).toHaveBeenCalledTimes(2);
+      expect(getItem).toHaveBeenCalledTimes(4);
 
       invalidateAgentWorkflowsCache(storage);
       await loadAgentWorkflows(storage);
-      expect(getItem).toHaveBeenCalledTimes(3);
+      expect(getItem).toHaveBeenCalledTimes(6);
 
       now.mockReturnValue(1_000_000 + AGENT_WORKFLOWS_CACHE_TTL_MS + 1);
       await loadAgentWorkflows(storage);
-      expect(getItem).toHaveBeenCalledTimes(4);
+      expect(getItem).toHaveBeenCalledTimes(8);
     } finally {
       now.mockRestore();
     }
@@ -971,7 +1133,8 @@ describe('workflow metadata index and cache', () => {
       updatedAt: 1,
     };
     const second: AgentWorkflow = { ...first, id: 'wf-2', name: 'Second' };
-    values.set(AGENT_WORKFLOWS_STORAGE_KEY, [first, second]);
+    values.set(workflowItemStoreKey(null, first.id), first);
+    values.set(workflowItemStoreKey(null, second.id), second);
     values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, {
       metadata: [first, second].map(workflow => ({
         createdAt: workflow.createdAt,
@@ -992,16 +1155,18 @@ describe('workflow metadata index and cache', () => {
     await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({ id: 'wf-1' });
     await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({ id: 'wf-1' });
     await expect(loadAgentWorkflowById(storage, 'wf-2')).resolves.toMatchObject({ id: 'wf-2' });
-    // eslint-disable-next-line vitest/prefer-called-times -- Single canonical read across looked-up ids reads clearer as once.
-    expect(getItem).toHaveBeenCalledOnce();
-
-    callbacks.get(AGENT_WORKFLOWS_STORAGE_KEY)?.();
-    await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({ id: 'wf-1' });
+    // eslint-disable-next-line vitest/prefer-called-times -- One item read per distinct id reads clearer as once.
     expect(getItem).toHaveBeenCalledTimes(2);
+    expect(getItem).toHaveBeenNthCalledWith(1, workflowItemStoreKey(null, 'wf-1'));
+    expect(getItem).toHaveBeenNthCalledWith(2, workflowItemStoreKey(null, 'wf-2'));
+
+    callbacks.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)?.();
+    await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({ id: 'wf-1' });
+    expect(getItem).toHaveBeenCalledTimes(3);
 
     invalidateAgentWorkflowsCache(storage);
     await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({ id: 'wf-1' });
-    expect(getItem).toHaveBeenCalledTimes(3);
+    expect(getItem).toHaveBeenCalledTimes(4);
   });
 
   it('bounds cached by-id results with LRU eviction per storage entry', async () => {
@@ -1077,30 +1242,30 @@ describe('workflow metadata index and cache', () => {
       updatedAt: 1,
     };
     const fresh: AgentWorkflow = { ...stale, name: 'Fresh' };
-    values.set(AGENT_WORKFLOWS_STORAGE_KEY, [stale]);
+    const itemKey = workflowItemStoreKey(null, stale.id);
+    values.set(itemKey, stale);
 
-    const removeStarted = Promise.withResolvers<void>();
-    const releaseRemove = Promise.withResolvers<void>();
     const readResult = Promise.withResolvers<unknown>();
-    const getItem = vi.fn(() => readResult.promise);
+    let holdItemRead = true;
+    const getItem = vi.fn((key: string) => {
+      if (key === itemKey && holdItemRead) {
+        holdItemRead = false;
+        return readResult.promise;
+      }
+      return values.get(key);
+    });
     const storage: AgentWorkflowsStorageArea = {
-      getItem: () => getItem(),
-      removeItem: () => {
-        removeStarted.resolve();
-        return releaseRemove.promise;
-      },
+      getItem: key => getItem(key),
+      removeItem: vi.fn(),
       setItem: (key, value) => {
         values.set(key, value);
       },
       watch: () => () => {},
     };
 
-    const save = saveAgentWorkflows(storage, [fresh]);
-    await removeStarted.promise;
     const pendingRead = loadAgentWorkflowById(storage, 'wf-1');
-    releaseRemove.resolve();
-    await save;
-    readResult.resolve([stale]);
+    await saveAgentWorkflows(storage, [fresh]);
+    readResult.resolve(stale);
 
     await expect(pendingRead).resolves.toMatchObject({ name: 'Stale' });
     await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({ name: 'Fresh' });
@@ -1151,12 +1316,12 @@ describe('workflow metadata index and cache', () => {
     const fresh: AgentWorkflow = { ...stale, name: 'Fresh' };
     const { promise, resolve } = Promise.withResolvers<unknown>();
     let reads = 0;
-    const getItem = vi.fn(() => {
+    const getItem = vi.fn((key: string) => {
       reads += 1;
-      return reads === 1 ? promise : values.get(AGENT_WORKFLOWS_STORAGE_KEY);
+      return reads === 1 ? promise : values.get(key);
     });
     const storage: AgentWorkflowsStorageArea = {
-      getItem: () => getItem(),
+      getItem: key => getItem(key),
       removeItem: vi.fn(),
       setItem: vi.fn(),
       watch: () => () => {},
@@ -1164,8 +1329,8 @@ describe('workflow metadata index and cache', () => {
 
     const pending = loadAgentWorkflowById(storage, 'wf-1');
     invalidateAgentWorkflowsCache(storage);
-    values.set(AGENT_WORKFLOWS_STORAGE_KEY, [fresh]);
-    resolve([stale]);
+    values.set(workflowItemStoreKey(null, stale.id), fresh);
+    resolve(stale);
 
     await expect(pending).resolves.toMatchObject({ name: 'Stale' });
     await expect(loadAgentWorkflowById(storage, 'wf-1')).resolves.toMatchObject({ name: 'Fresh' });
@@ -1200,32 +1365,47 @@ describe('workflow metadata index and cache', () => {
     }
 
     const [first] = storages;
-    expect(first?.unwatch).toHaveBeenCalledTimes(2);
+    expect(first?.unwatch).toHaveBeenCalledTimes(3);
     const last = storages.at(-1);
     expect(last?.unwatch).not.toHaveBeenCalled();
   });
 
   it('does not commit a stale in-flight read after invalidation', async () => {
-    const values = new Map<string, unknown>();
-    const stale: AgentWorkflow = {
+    const values = new Map<string, unknown>([
+      [
+        AGENT_WORKFLOWS_STORAGE_KEY,
+        [
+          {
+            ...baseInput,
+            approvedScriptHash: undefined,
+            createdAt: 1,
+            id: 'stale',
+            updatedAt: 1,
+          },
+        ],
+      ],
+    ]);
+    const fresh: AgentWorkflow = {
       ...baseInput,
       approvedScriptHash: undefined,
-      createdAt: 1,
-      id: 'stale',
-      updatedAt: 1,
+      createdAt: 2,
+      id: 'fresh',
+      name: 'Fresh',
+      updatedAt: 2,
     };
-    const fresh: AgentWorkflow = { ...stale, id: 'fresh', name: 'Fresh' };
     const { promise: firstRead, resolve: resolveFirst } = Promise.withResolvers<unknown>();
-    let calls = 0;
-    const getItem = vi.fn(() => {
-      calls += 1;
-      if (calls === 1) {
-        return firstRead;
+    let indexReads = 0;
+    const getItem = vi.fn((key: string) => {
+      if (key === AGENT_WORKFLOWS_INDEX_STORAGE_KEY) {
+        indexReads += 1;
+        if (indexReads === 1) {
+          return firstRead;
+        }
       }
-      return values.get(AGENT_WORKFLOWS_STORAGE_KEY);
+      return values.get(key);
     });
     const storage: AgentWorkflowsStorageArea = {
-      getItem: () => getItem(),
+      getItem: key => getItem(key),
       removeItem: vi.fn(),
       setItem: vi.fn(),
       watch: () => () => {},
@@ -1233,12 +1413,10 @@ describe('workflow metadata index and cache', () => {
 
     const pending = loadAgentWorkflows(storage);
     invalidateAgentWorkflowsCache(storage);
-    values.set(AGENT_WORKFLOWS_STORAGE_KEY, [fresh]);
-    resolveFirst([stale]);
-
+    resolveFirst(undefined);
     await expect(pending).resolves.toMatchObject([{ id: 'stale' }]);
+    values.set(AGENT_WORKFLOWS_STORAGE_KEY, [fresh]);
     await expect(loadAgentWorkflows(storage)).resolves.toMatchObject([{ id: 'fresh' }]);
-    expect(getItem).toHaveBeenCalledTimes(2);
   });
 
   it('keeps workflow settings uncached', async () => {
@@ -1293,7 +1471,12 @@ describe('workflow metadata index and cache', () => {
     await savePendingWorkflowDraft(storage, draft);
     await saveWorkflowSettings(storage, settingsA);
 
-    expect(storage.values.has(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-a`)).toBe(true);
+    expect(storage.values.has(workflowItemStoreKey('account-a', workflowA.id))).toBe(true);
+    expect(storage.values.has(`${AGENT_WORKFLOWS_INDEX_STORAGE_KEY}:account-a`)).toBe(true);
+    expect(storage.values.has(`${AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY}:account-a`)).toBe(
+      true
+    );
+    expect(storage.values.has(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-a`)).toBe(false);
     expect(storage.values.has(`${PENDING_WORKFLOW_SAVE_STORAGE_KEY}:account-a`)).toBe(true);
     expect(storage.values.has(`${WORKFLOW_SETTINGS_STORAGE_KEY}:account-a`)).toBe(true);
     expect(storage.values.has(AGENT_WORKFLOWS_STORAGE_KEY)).toBe(false);
@@ -1344,16 +1527,24 @@ describe('workflow metadata index and cache', () => {
       `${AGENT_WORKFLOWS_INDEX_STORAGE_KEY}:account-a`,
       expect.any(Function)
     );
+    expect(watch).toHaveBeenCalledWith(
+      `${AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY}:account-a`,
+      expect.any(Function)
+    );
 
     setAccountScope('account-b');
     await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([workflowB]);
-    expect(unwatch).toHaveBeenCalledTimes(2);
+    expect(unwatch).toHaveBeenCalledTimes(3);
     expect(watch).toHaveBeenCalledWith(
       `${AGENT_WORKFLOWS_STORAGE_KEY}:account-b`,
       expect.any(Function)
     );
     expect(watch).toHaveBeenCalledWith(
       `${AGENT_WORKFLOWS_INDEX_STORAGE_KEY}:account-b`,
+      expect.any(Function)
+    );
+    expect(watch).toHaveBeenCalledWith(
+      `${AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY}:account-b`,
       expect.any(Function)
     );
   });
@@ -1372,7 +1563,7 @@ describe('workflow metadata index and cache', () => {
     let workflowReads = 0;
     const storage: AgentWorkflowsStorageArea = {
       getItem: key => {
-        if (key.startsWith(`${AGENT_WORKFLOWS_STORAGE_KEY}:`)) {
+        if (key.startsWith('local:kiloAgentWorkflow')) {
           workflowReads += 1;
           return workflowReads === 1 ? load.promise : undefined;
         }
@@ -1410,22 +1601,28 @@ describe('workflow metadata index and cache', () => {
 
     // The superseded read did not populate account B's cache.
     await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([]);
-    expect(workflowReads).toBe(2);
+    expect(workflowReads).toBe(3);
   });
 
   it('drops an in-flight workflow write when the account switches before persistence', async () => {
-    const remove = Promise.withResolvers<void>();
-    const removeStarted = Promise.withResolvers<void>();
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
     const values = new Map<string, unknown>();
     const setItem = vi.fn((key: string, value: unknown) => {
       values.set(key, value);
     });
+    let holdIndexRead = true;
+    const accountAIndexKey = `${AGENT_WORKFLOWS_INDEX_STORAGE_KEY}:account-a`;
     const storage: AgentWorkflowsStorageArea = {
-      getItem: key => values.get(key),
-      removeItem: () => {
-        removeStarted.resolve();
-        return remove.promise;
+      getItem: async key => {
+        if (key === accountAIndexKey && holdIndexRead) {
+          holdIndexRead = false;
+          readStarted.resolve();
+          await releaseRead.promise;
+        }
+        return values.get(key);
       },
+      removeItem: vi.fn(),
       setItem: (key, value) => {
         setItem(key, value);
       },
@@ -1440,9 +1637,9 @@ describe('workflow metadata index and cache', () => {
 
     setAccountScope('account-a');
     const pending = saveAgentWorkflows(storage, [workflow]);
-    await removeStarted.promise;
+    await readStarted.promise;
     setAccountScope('account-b');
-    remove.resolve();
+    releaseRead.resolve();
 
     await pending;
     expect(setItem).not.toHaveBeenCalled();
@@ -1484,7 +1681,13 @@ describe('workflow metadata index and cache', () => {
     expect(storage.values.get(`${PENDING_WORKFLOW_SAVE_STORAGE_KEY}:account-b`)).toStrictEqual(
       draftB
     );
+    expect(
+      [...storage.values.keys()].some(key =>
+        key.startsWith('local:kiloAgentWorkflowItem:account-a::')
+      )
+    ).toBe(false);
     expect(storage.values.has(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-a`)).toBe(false);
+    expect(storage.values.has(`${AGENT_WORKFLOWS_INDEX_STORAGE_KEY}:account-a`)).toBe(false);
     expect(storage.values.has(`${PENDING_WORKFLOW_SAVE_STORAGE_KEY}:account-a`)).toBe(false);
   });
 
@@ -1504,11 +1707,19 @@ describe('workflow metadata index and cache', () => {
         started.resolve();
         return persist.promise;
       };
+      const workflowA: AgentWorkflow = {
+        ...baseInput,
+        approvedScriptHash: undefined,
+        createdAt: 1,
+        id: 'wf-a',
+        updatedAt: 1,
+      };
+      const gatedKey = workflowItemStoreKey('account-a', workflowA.id);
       const storage: AgentWorkflowsStorageArea = {
         getItem: key => values.get(key),
         removeItem: vi.fn(),
         setItem: async (key, value) => {
-          if (key === `${AGENT_WORKFLOWS_STORAGE_KEY}:account-a`) {
+          if (key === gatedKey) {
             await pauseStaleWrite();
           }
           setItem(key, value);
@@ -1517,7 +1728,7 @@ describe('workflow metadata index and cache', () => {
         ...(batched
           ? {
               setItems: async items => {
-                if (items.some(item => item.key === `${AGENT_WORKFLOWS_STORAGE_KEY}:account-a`)) {
+                if (items.some(item => item.key === gatedKey)) {
                   await pauseStaleWrite();
                 }
                 for (const item of items) {
@@ -1526,13 +1737,6 @@ describe('workflow metadata index and cache', () => {
               },
             }
           : {}),
-      };
-      const workflowA: AgentWorkflow = {
-        ...baseInput,
-        approvedScriptHash: undefined,
-        createdAt: 1,
-        id: 'wf-a',
-        updatedAt: 1,
       };
 
       setAccountScope('account-a');
@@ -1547,7 +1751,7 @@ describe('workflow metadata index and cache', () => {
 
       await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([]);
       await expect(loadAgentWorkflowMetadata(storage)).resolves.toStrictEqual([]);
-      expect(values.has(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-b`)).toBe(false);
+      expect(values.has(workflowItemStoreKey('account-b', workflowA.id))).toBe(false);
     }
   );
 });

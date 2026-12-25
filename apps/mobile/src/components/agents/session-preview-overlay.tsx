@@ -40,6 +40,11 @@ import {
   type SessionPreviewTranscriptState,
 } from './session-preview-transcript';
 import { SESSION_TITLE_MAX_LENGTH } from './session-detail-rename-state';
+import {
+  liveRowActivityKey,
+  liveRowActivityRefetch,
+  liveRowPollInterval,
+} from './session-preview-polling';
 import { sessionTranscriptQueryOptions } from './session-transcript-page';
 import {
   buildSessionActionMenuItems,
@@ -51,8 +56,6 @@ const OPEN_DURATION_MS = 180;
 const CLOSE_DURATION_MS = 160;
 /** Vertical travel on the header strip that dismisses the preview. */
 const DRAG_DISMISS_THRESHOLD = 120;
-/** The live transcript and the DB row poll on the same cadence. */
-const LIVE_POLL_INTERVAL_MS = 2500;
 /** Card and panel gutter from the safe-area edges. */
 const EDGE_INSET = 12;
 /** The card never grows past this share of the window, so the panel stays on screen. */
@@ -102,16 +105,38 @@ function SessionPreviewContent({
     staleTime: SESSION_TRANSCRIPT_STALE_TIME_MS,
     // A failed read shows its error state; it is never retried without bound.
     retry: false,
-    ...(live ? { refetchInterval: LIVE_POLL_INTERVAL_MS } : {}),
+    // Hidden previews stop fetching; the transcript is refetched when the
+    // polled row is first observed or reports new activity (or the user retries
+    // explicitly).
+    enabled: visible,
+    refetchInterval: false,
+    refetchIntervalInBackground: false,
   });
   // The DB row carries the status and cost a live preview keeps updating. A
-  // non-live target polls nothing.
+  // non-live, hidden, or finished target polls nothing.
   const liveRowQuery = useQuery({
     ...trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }),
-    enabled: live,
-    ...(live ? { refetchInterval: LIVE_POLL_INTERVAL_MS } : {}),
+    enabled: live && visible,
+    refetchInterval: query => liveRowPollInterval({ live, visible, row: query.state.data }),
+    refetchIntervalInBackground: false,
   });
   const liveRow = live ? liveRowQuery.data : undefined;
+  const activityKey = liveRowActivityKey(liveRow);
+  const lastActivityKeyRef = useRef<string | null>(null);
+  const { refetch: refetchTranscript } = transcriptQuery;
+
+  useEffect(() => {
+    const decision = liveRowActivityRefetch({
+      previousKey: lastActivityKeyRef.current,
+      nextKey: activityKey,
+      live,
+      visible,
+    });
+    lastActivityKeyRef.current = decision.nextKey;
+    if (decision.refetch) {
+      void refetchTranscript();
+    }
+  }, [activityKey, live, visible, refetchTranscript]);
 
   // The paged read returns the same `StoredMessage` rows the full snapshot did.
   const messages = transcriptQuery.data ?? EMPTY_MESSAGES;

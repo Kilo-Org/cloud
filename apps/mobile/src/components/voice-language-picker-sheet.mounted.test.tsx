@@ -148,6 +148,19 @@ describe('VoiceLanguagePickerSheet', () => {
     renderer.unmount();
   });
 
+  it('describes Automatic with the localized app language in gateway mode', async () => {
+    // The helper resolves the app language to German while the device locale
+    // is en-US: the gateway row must name the language the session starts
+    // with, in its own language rather than English.
+    preferenceState.gatewayEnabled = true;
+    const renderer = await mountSheet();
+
+    const rows = findByType(renderer.root, 'ChoiceRow');
+    expect(rows[0]?.props).toMatchObject({ label: 'Automatic', description: 'Deutsch' });
+
+    renderer.unmount();
+  });
+
   it('checks Automatic when the stored tag has no option in the active mode', async () => {
     preferenceState.language = 'fil-PH';
     deviceState.current = {

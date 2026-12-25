@@ -854,10 +854,10 @@ function canPublish(epoch: number): boolean {
  * A session that lost bytes keeps the files it still has and restarts its crawl
  * from the first page: the lost artifact may sit behind an earlier cursor, so
  * the cursor must go for the crawl to reach it again, while the files that
- * survived stay in the index and are never fetched a second time. The walk is
- * one existence check per stored file, and a session it cannot inspect keeps
- * its stored state, because this probe reads the filesystem and must not fail a
- * run.
+ * survived stay in the index and are never fetched a second time. A session
+ * with stored files is inspected with a single directory listing, and a session
+ * it cannot inspect keeps its stored state, because this probe reads the
+ * filesystem and must not fail a run.
  */
 function reconcileWithDisk(state: MirrorSyncState, deps: ArtifactMirrorSyncDeps): MirrorSyncState {
   const sessions: Record<string, MirrorSyncSessionState> = {};
@@ -884,38 +884,53 @@ function reconcileSession(
   deps: ArtifactMirrorSyncDeps
 ): MirrorSyncSessionState {
   const safeFiles = session.files.filter(file => isSafeMirrorPathSegment(file.id));
+  if (safeFiles.length === 0) {
+    return reconciledSession(session, safeFiles);
+  }
+  let present = safeFiles;
   try {
     const directory = deps.mirrorSessionDir(sessionId);
     // No browsable container means nothing was ever materialized there, so the
-    // state is kept as it is.
-    const present =
-      directory === null
-        ? safeFiles
-        : safeFiles.filter(file => new File(directory, file.id).exists);
-    return present.length === session.files.length
-      ? session
-      : {
-          cursor: null,
-          done: false,
-          files: present,
-          terminal: permanentTerminalCauses(session.terminal),
-          attempts: {},
-          updatedAt: session.updatedAt,
-          lastAdvancedAt: session.lastAdvancedAt,
-        };
+    // state is kept as it is. A deleted session folder means the crawl restarts
+    // from the first page.
+    if (directory !== null) {
+      present = directory.exists ? presentStoredFiles(directory, safeFiles) : [];
+    }
   } catch {
-    return safeFiles.length === session.files.length
-      ? session
-      : {
-          cursor: null,
-          done: false,
-          files: safeFiles,
-          terminal: permanentTerminalCauses(session.terminal),
-          attempts: {},
-          updatedAt: session.updatedAt,
-          lastAdvancedAt: session.lastAdvancedAt,
-        };
+    present = safeFiles;
   }
+  return reconciledSession(session, present);
+}
+
+/** The stored files still on disk, in discovery order, ignoring subdirectories. */
+function presentStoredFiles(
+  directory: Directory,
+  safeFiles: MirrorSyncSessionState['files']
+): MirrorSyncSessionState['files'] {
+  const names = new Set<string>();
+  for (const entry of directory.list()) {
+    if (entry instanceof File) {
+      names.add(entry.name);
+    }
+  }
+  return safeFiles.filter(file => names.has(file.id));
+}
+
+function reconciledSession(
+  session: MirrorSyncSessionState,
+  present: MirrorSyncSessionState['files']
+): MirrorSyncSessionState {
+  return present.length === session.files.length
+    ? session
+    : {
+        cursor: null,
+        done: false,
+        files: present,
+        terminal: permanentTerminalCauses(session.terminal),
+        attempts: {},
+        updatedAt: session.updatedAt,
+        lastAdvancedAt: session.lastAdvancedAt,
+      };
 }
 
 function isWithinMinInterval(lastRunAt: number | null, now: number): boolean {

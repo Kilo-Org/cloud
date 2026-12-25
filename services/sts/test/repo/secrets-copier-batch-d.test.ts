@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import type { BundleResult } from '@kilocode/sts-contracts';
+import { WORKER_SECRET_CONTRACTS, type BundleResult } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { readGitTokenServiceSecret } from '../../../git-token-service/src/secrets';
@@ -12,6 +12,10 @@ import { testBundle } from '../worker-bundle-fixture';
 
 /** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
 const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
+
+const SESSION_INGEST_NAMES = WORKER_SECRET_CONTRACTS['session-ingest'].secrets.filter(
+  name => name !== 'INTERNAL_API_SECRET'
+);
 
 /** One row of the copier table the PR body publishes. */
 type CopierRow = {
@@ -136,7 +140,7 @@ describe('the secrets copier table for batch D', () => {
     const sessionIngest = await proveWorker({
       workload: 'session-ingest',
       configPath: 'services/session-ingest/wrangler.jsonc',
-      names: ['NEXTAUTH_SECRET', 'SESSION_SHARE_JWT_SECRET'],
+      names: SESSION_INGEST_NAMES,
       reader: { source: 'sts', read: readSessionIngestSecret },
     });
     const kiloChat = await proveWorker({

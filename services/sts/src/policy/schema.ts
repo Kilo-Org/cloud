@@ -12,6 +12,9 @@ import {
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
   STS_SCOPE_WORKLOADS,
+  WORKER_SECRET_CONTRACTS,
+  workerSecretPolicyGrants,
+  type WorkerSecretWorkload,
   ScopeSchema,
   SecretNameSchema,
   STS_ENVIRONMENTS,
@@ -2380,6 +2383,103 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   return problems;
 }
 
+/** Equal sets, regardless of declaration order. */
+function sameNameSet(left: readonly string[], right: readonly string[]): boolean {
+  const leftSorted = [...left].sort();
+  const rightSorted = [...right].sort();
+  return (
+    leftSorted.length === rightSorted.length &&
+    leftSorted.every((value, index) => value === rightSorted[index])
+  );
+}
+
+/** Equal alias maps, regardless of declaration order. */
+function sameAliases(
+  left: Readonly<Record<string, string>> | undefined,
+  right: Readonly<Record<string, string>> | undefined
+): boolean {
+  const leftEntries = Object.entries(left ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const rightEntries = Object.entries(right ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  return (
+    leftEntries.length === rightEntries.length &&
+    leftEntries.every(
+      ([name, target], index) =>
+        name === rightEntries[index]?.[0] && target === rightEntries[index]?.[1]
+    )
+  );
+}
+
+/**
+ * Enforces the shared Worker secret contract for production worker-binding policies. Runs on
+ * both a raw parsed policy and an already-merged `effectivePolicy(policy, 'production')`: a raw
+ * policy compares its base grants, local-only list, production secrets and production aliases;
+ * an effective policy compares the merged secret, local-only and alias views. Development-only
+ * policies are untouched.
+ */
+function workerSecretContractProblems(policy: Policy): string[] {
+  if (policy.identity.kind !== 'worker-binding' || !policy.environments.includes('production')) {
+    return [];
+  }
+  if (!Object.hasOwn(WORKER_SECRET_CONTRACTS, policy.workload)) return [];
+  const workload = policy.workload as WorkerSecretWorkload;
+  const expected = workerSecretPolicyGrants(workload);
+  const expectedLocalOnly = expected.localOnlySecrets ?? [];
+  const expectedProductionSecrets = expected.environmentGrants.production?.secrets ?? [];
+  const expectedAliases = expected.environmentGrants.production?.aliases;
+  const problems: string[] = [];
+
+  if (Object.keys(policy.environmentGrants).length > 0) {
+    const actualLocalOnly = policy.localOnlySecrets ?? [];
+    const localOnlySet = new Set(actualLocalOnly);
+    const actualBase = policy.secrets.filter(name => !localOnlySet.has(name));
+    if (!sameNameSet(actualBase, expected.secrets)) {
+      problems.push(
+        `worker secret contract drift: ${workload} base secrets diverge from WORKER_SECRET_CONTRACTS`
+      );
+    }
+    if (!sameNameSet(actualLocalOnly, expectedLocalOnly)) {
+      problems.push(
+        `worker secret contract drift: ${workload} localOnlySecrets diverge from WORKER_SECRET_CONTRACTS`
+      );
+    }
+    const production = policy.environmentGrants.production;
+    if (!sameNameSet(production?.secrets ?? [], expectedProductionSecrets)) {
+      problems.push(
+        `worker secret contract drift: ${workload} environmentGrants.production.secrets diverge from WORKER_SECRET_CONTRACTS`
+      );
+    }
+    if (!sameAliases(production?.aliases, expectedAliases)) {
+      problems.push(
+        `worker secret contract drift: ${workload} environmentGrants.production.aliases diverge from WORKER_SECRET_CONTRACTS`
+      );
+    }
+    return problems;
+  }
+
+  const expectedEffectiveSecrets = [
+    ...expected.secrets,
+    ...expectedLocalOnly,
+    ...expectedProductionSecrets,
+  ];
+  if (!sameNameSet(policy.secrets, expectedEffectiveSecrets)) {
+    problems.push(
+      `worker secret contract drift: ${workload} production secrets diverge from WORKER_SECRET_CONTRACTS`
+    );
+  }
+  const actualLocalOnly = policy.localOnlySecrets ?? [];
+  if (!sameNameSet(actualLocalOnly, expectedLocalOnly)) {
+    problems.push(
+      `worker secret contract drift: ${workload} localOnlySecrets diverge from WORKER_SECRET_CONTRACTS`
+    );
+  }
+  if (!sameAliases(policy.aliases, expectedAliases)) {
+    problems.push(
+      `worker secret contract drift: ${workload} production aliases diverge from WORKER_SECRET_CONTRACTS`
+    );
+  }
+  return problems;
+}
+
 /**
  * Cross-field checks a single schema cannot express. Returns one message per problem. `registry`
  * is the scope registry the grants are checked against, and `pins` the Cloudflare permission
@@ -2390,7 +2490,10 @@ export function policyFileProblems(
   registry: StsScopeRegistry = STS_SCOPE_REGISTRY,
   pins: CloudflareDeployPins = CLOUDFLARE_DEPLOY_PINS
 ): string[] {
-  const problems = appliedPolicyProblems(policy, registry, pins);
+  const problems = [
+    ...workerSecretContractProblems(policy),
+    ...appliedPolicyProblems(policy, registry, pins),
+  ];
   if (policy.identity.kind === 'vercel-oidc') {
     // A Vercel installation token sits in environmentGrants.production, never in the base grants
     // a local run would also serve.

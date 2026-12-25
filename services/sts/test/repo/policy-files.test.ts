@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
+import { STS_DENIED_PROBE_APL_EXCLUSION, WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
@@ -20,6 +20,7 @@ import {
   PolicySnapshotSchema,
   VercelIdentitySchema,
   bundleFolder,
+  effectivePolicy,
   githubAppTokenGrants,
   policyFileProblems,
 } from '../../src/policy/schema';
@@ -70,6 +71,29 @@ const KWF_SECRETS = [
   'KWF_MCP_KEYS',
   'KWF_SLACK_BOT_TOKEN',
 ];
+type MutableWorkerPolicyDocument = {
+  workload: string;
+  environments: string[];
+  secrets: string[];
+  localOnlySecrets?: string[];
+  environmentGrants?: {
+    production?: {
+      secrets?: string[];
+      aliases?: Record<string, string>;
+    };
+  };
+};
+
+function mutableWorkerPolicyDocument(workload: string): MutableWorkerPolicyDocument {
+  const entry = shippedPolicyDocuments().find(({ file }) => file === `${workload}.yaml`);
+  if (entry === undefined) throw new Error(`missing shipped policy for ${workload}`);
+  return structuredClone(entry.document) as MutableWorkerPolicyDocument;
+}
+
+function contractProblems(document: unknown): string[] {
+  return policyFileProblems(PolicySchema.parse(document));
+}
+
 const KWF_SOURCE = `workload: kwf-drain
 environments:
   - production
@@ -134,6 +158,56 @@ describe('policy files', () => {
       expect(file).toBe(`${parsed.data.workload}.yaml`);
       expect(policyFileProblems(parsed.data), file).toEqual([]);
     }
+  });
+
+  it('keeps contract-backed production policies aligned in raw and effective form', () => {
+    for (const workload of Object.keys(WORKER_SECRET_CONTRACTS)) {
+      const raw = PolicySchema.parse(mutableWorkerPolicyDocument(workload));
+      expect(policyFileProblems(raw), `${workload} raw`).toEqual([]);
+      expect(
+        policyFileProblems(effectivePolicy(raw, 'production')),
+        `${workload} effective`
+      ).toEqual([]);
+    }
+  });
+
+  it('rejects drift from the shared Worker secret contract', () => {
+    const base = mutableWorkerPolicyDocument('security-auto-analysis');
+    base.secrets.push('UNEXPECTED_WORKER_SECRET');
+    expect(contractProblems(base)).toContain(
+      'worker secret contract drift: security-auto-analysis base secrets diverge from WORKER_SECRET_CONTRACTS'
+    );
+
+    const localOnly = mutableWorkerPolicyDocument('user-data-export');
+    localOnly.secrets.push('R2_ACCESS_KEY_ID');
+    localOnly.localOnlySecrets = ['R2_SECRET_ACCESS_KEY'];
+    expect(contractProblems(localOnly)).toContain(
+      'worker secret contract drift: user-data-export localOnlySecrets diverge from WORKER_SECRET_CONTRACTS'
+    );
+
+    const productionSecrets = mutableWorkerPolicyDocument('uts');
+    const utsProductionSecrets = productionSecrets.environmentGrants?.production?.secrets;
+    if (utsProductionSecrets === undefined) throw new Error('missing uts production secrets');
+    utsProductionSecrets.splice(utsProductionSecrets.indexOf('UTS_RUNTIME_DELEGATION_PEPPER'), 1);
+    expect(contractProblems(productionSecrets)).toContain(
+      'worker secret contract drift: uts environmentGrants.production.secrets diverge from WORKER_SECRET_CONTRACTS'
+    );
+
+    const aliases = mutableWorkerPolicyDocument('uts');
+    const utsAliases = aliases.environmentGrants?.production?.aliases;
+    if (utsAliases === undefined) throw new Error('missing uts production aliases');
+    utsAliases.SIGNIN_OPENAI_CLIENT_SECRET = 'UNEXPECTED_SHARED_SECRET';
+    expect(contractProblems(aliases)).toContain(
+      'worker secret contract drift: uts environmentGrants.production.aliases diverge from WORKER_SECRET_CONTRACTS'
+    );
+  });
+
+  it('leaves development-only policies outside the production worker contract', () => {
+    const development = mutableWorkerPolicyDocument('uts');
+    development.environments = ['development'];
+    delete development.environmentGrants;
+    development.secrets = ['DEV_ONLY_SECRET'];
+    expect(contractProblems(development)).toEqual([]);
   });
 
   it('allows the Cloud Agent runtime grant only in production', () => {

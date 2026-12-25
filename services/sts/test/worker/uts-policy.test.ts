@@ -1,5 +1,5 @@
+import { UTS_SECRET_ALIASES, UTS_SECRET_NAMES } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
-import { UTS_SECRET_NAMES } from '../../../uts/src/secret-names';
 import {
   acceptFolderRead,
   resolveWorkloadSecrets,
@@ -15,19 +15,6 @@ import { config, fixtureBrokerEnv, fixtureBrokerProof } from './test-env';
 const exclusiveNames = new Set<string>(
   UTS_SECRET_NAMES.filter(name => name !== 'CLIENT_GEO_HASH_KEY')
 );
-/**
- * The production aliases this Worker reads instead of a second copy: each local name references
- * the one canonical row /shared holds, which the web app reads too.
- */
-const UTS_ALIASES = {
-  SIGNIN_OPENAI_CLIENT_SECRET: 'OPENAI_CLIENT_SECRET',
-  SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY: 'CLAUDE_FEDERATION_PRIVATE_KEY',
-  UTS_MAILGUN_SENDING_KEY: 'MAILGUN_API_KEY',
-  SIGNIN_WORKOS_API_KEY: 'WORKOS_API_KEY',
-  SIGNIN_LINKEDIN_CLIENT_SECRET: 'LINKEDIN_CLIENT_SECRET',
-  SIGNIN_DISCORD_CLIENT_SECRET: 'DISCORD_OAUTH_CLIENT_SECRET',
-} as const;
-
 /** The ExecutionContext a SecretsBroker binding with `props: { caller }` gives the entrypoint. */
 function bindingContext(caller: string, pending: Promise<unknown>[]): ExecutionContext {
   const ctx: Pick<ExecutionContext, 'props' | 'waitUntil' | 'passThroughOnException'> = {
@@ -62,7 +49,7 @@ describe('the uts policy', () => {
       ],
       dynamic: [],
       environmentGrants: {},
-      aliases: UTS_ALIASES,
+      aliases: UTS_SECRET_ALIASES,
     });
     if (policy === null) throw new Error('expected the uts policy');
     expect(policy.secrets).toHaveLength(UTS_SECRET_NAMES.length);
@@ -78,7 +65,7 @@ describe('the uts policy', () => {
     const policy = policyIndex.get('production', 'uts');
     if (policy === null) throw new Error('expected the uts policy');
     const path = bundleFolder(policy).path;
-    const aliases = Object.entries(UTS_ALIASES);
+    const aliases = Object.entries(UTS_SECRET_ALIASES);
     const names = aliases.map(([name]) => name);
     const shared: FolderCopy = {
       entries: aliases.map(([, target]) => ({

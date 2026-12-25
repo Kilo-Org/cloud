@@ -5,6 +5,7 @@ import {
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -16,14 +17,7 @@ import {
  * to STS, so no production path reads it, and a rollback that re-admits the shared key must
  * restore that grant first, because every read goes over STS.
  */
-export const BINDINGS = {
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
-  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-  USER_DATA_EXPORT_DISPATCH_SECRET: 'USER_DATA_EXPORT_DISPATCH_SECRET',
-  CLIENT_GEO_HASH_KEY: 'CLIENT_GEO_HASH_KEY',
-  R2_ACCESS_KEY_ID: 'R2_ACCESS_KEY_ID',
-  R2_SECRET_ACCESS_KEY: 'R2_SECRET_ACCESS_KEY',
-} as const;
+export const BINDINGS = WORKER_SECRET_CONTRACTS['user-data-export'].bindings;
 
 export type UserDataExportSecretName = keyof typeof BINDINGS;
 

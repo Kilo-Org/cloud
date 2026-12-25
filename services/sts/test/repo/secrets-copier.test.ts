@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { readAiAttributionSecret } from '../../../ai-attribution/src/secrets';
@@ -32,6 +33,11 @@ import { parseWorkerConfig } from './worker-configs';
 
 /** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
 const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
+
+const SESSION_SYNC_NAMES = WORKER_SECRET_CONTRACTS['session-sync'].secrets;
+const USER_DATA_EXPORT_NAMES = WORKER_SECRET_CONTRACTS['user-data-export'].secrets.filter(
+  name => name !== 'INTERNAL_API_SECRET'
+);
 
 /** One row of the copier table the PR body publishes. */
 type CopierRow = {
@@ -173,7 +179,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'session-sync',
         configPath: 'services/session-sync/wrangler.jsonc',
-        names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'CLIENT_GEO_HASH_KEY'],
+        names: SESSION_SYNC_NAMES,
         read: (env, name) =>
           readSessionSyncSecret(
             { ...env, ENVIRONMENT: 'development', SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'true' },
@@ -185,13 +191,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
         configPath: 'services/user-data-export/wrangler.jsonc',
         // Production pins admission and discovery to STS, so it reads no shared internal
         // secret; the reader keeps the name for its non-production arm.
-        names: [
-          'NEXTAUTH_SECRET',
-          'USER_DATA_EXPORT_DISPATCH_SECRET',
-          'R2_ACCESS_KEY_ID',
-          'R2_SECRET_ACCESS_KEY',
-          'CLIENT_GEO_HASH_KEY',
-        ],
+        names: USER_DATA_EXPORT_NAMES,
         read: async (env, name) => {
           const value = env[exportBindings[name]];
           if (value === undefined) throw new Error('No matching manifest binding');

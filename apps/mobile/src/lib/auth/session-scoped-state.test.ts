@@ -1,6 +1,8 @@
 /* eslint-disable max-lines -- one suite owns every member the account boundary clears */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as MutationGenerationsModule from '@/lib/hooks/mutation-generations';
+
 const nativeSearchMock = vi.hoisted(() => ({
   clearSystemSearchIndex: vi.fn<() => Promise<void>>(),
 }));
@@ -282,6 +284,7 @@ const mocks = vi.hoisted(() => ({
   waitForTrustedImageHostsClear: vi.fn<() => Promise<void>>(),
   clearRepoSelectionSenders: vi.fn(),
   clearCouncilSaveSenders: vi.fn(),
+  clearMutationGenerations: vi.fn(),
   clearLauncherSurfaces: vi.fn(),
   clearLastOpenedSession: vi.fn(),
   waitForLastOpenedSessionClear: vi.fn<() => Promise<void>>(),
@@ -367,6 +370,12 @@ vi.mock('@/lib/hooks/repo-selection-senders', () => ({
 vi.mock('@/lib/hooks/council-save-senders', () => ({
   clearCouncilSaveSenders: mocks.clearCouncilSaveSenders,
 }));
+// Per-key mutation generations are module-level memory; the boundary suite
+// observes the clear through this spy and the store's own suite pins its bounds.
+vi.mock('@/lib/hooks/mutation-generations', async importOriginal => {
+  const actual = await importOriginal<typeof MutationGenerationsModule>();
+  return { ...actual, clearMutationGenerations: mocks.clearMutationGenerations };
+});
 // The OS launcher surfaces and the two durable records are device-wide and their
 // modules reach the native launcher bridge and SecureStore on import, so the
 // boundary suite observes their clears through these spies. Their own suites
@@ -409,6 +418,7 @@ const SESSION_MEMBERS = [
   mocks.clearSettingsToolsEnabled,
   mocks.clearRepoSelectionSenders,
   mocks.clearCouncilSaveSenders,
+  mocks.clearMutationGenerations,
   shareMock.clearAccountStagedSharePayloads,
   shareMock.clearAccountStagedShareNavigation,
   mocks.clearLauncherSurfaces,

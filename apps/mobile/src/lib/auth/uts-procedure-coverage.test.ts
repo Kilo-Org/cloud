@@ -70,6 +70,7 @@ const CLIENT_ACCESSORS: ReadonlySet<string> = new Set([
   'queryOptions',
   'mutationKey',
   'mutationOptions',
+  'infiniteQueryFilter',
   'infiniteQueryKey',
   'infiniteQueryOptions',
   'useQuery',

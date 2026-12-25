@@ -26,6 +26,7 @@ import {
 import { clearScopeNames, waitForScopeNamesClear } from '@/lib/code-reviewer-scope-name';
 import { clearFormDrafts } from '@/lib/form-draft';
 import { clearCouncilSaveSenders } from '@/lib/hooks/council-save-senders';
+import { clearMutationGenerations } from '@/lib/hooks/mutation-generations';
 import { clearRepoSelectionSenders } from '@/lib/hooks/repo-selection-senders';
 import { clearCodeReviewerAnalyticsFilters } from '@/lib/hooks/use-code-reviewer-analytics-filters';
 import {
@@ -261,6 +262,10 @@ export async function clearSessionScopedState(): Promise<void> {
     // The debounced council save keeps the same pending intent, timer, and
     // server baseline, so the account boundary drops them too.
     clearCouncilSaveSenders,
+    // Per-key mutation generations are module-level memory keyed by the cache
+    // query; the boundary drops them so no previous-account stamp outlives the
+    // session and the map stays bounded across sign-ins.
+    clearMutationGenerations,
     clearUserSessionTitles,
     clearSessionGoalCollapseState,
     // The analytics platform and period are a per-organization choice held in

@@ -5,16 +5,62 @@ import { isSignOutActive } from '@/lib/auth/sign-out-state';
 // vitest'd in node env (same reasoning as save-chain.ts). The two auth modules
 // it reads are dependency-free for the same reason.
 
+/** How long an idle key stays valid before it is swept. */
+export const MUTATION_GENERATION_TTL_MS = 10 * 60 * 1000;
+/** The most keys kept before the least recently written entry is evicted. */
+export const MUTATION_GENERATION_MAX_ENTRIES = 256;
+
+type GenerationEntry = {
+  generation: number;
+  epoch: number;
+  writtenAt: number;
+};
+
 /** The newest stamp of one key, and the auth epoch that made it. */
-const generations = new Map<string, { generation: number; epoch: number }>();
+const generations = new Map<string, GenerationEntry>();
+
+/**
+ * Monotonic across every key and account for the process lifetime. Never reset
+ * by clearing, pruning, or eviction: a generation issued to an in-flight
+ * mutation must never be reissued to a later write, or a late rollback from an
+ * old account could mistake itself for the newest mutation.
+ */
+let generationSequence = 0;
+
+/** Drops every generation entry. Called at an account boundary. */
+export function clearMutationGenerations(): void {
+  generations.clear();
+}
+
+function pruneGenerations(now: number, epoch: number): void {
+  for (const [key, entry] of generations) {
+    if (entry.epoch !== epoch || now - entry.writtenAt >= MUTATION_GENERATION_TTL_MS) {
+      generations.delete(key);
+    }
+  }
+}
 
 /**
  * Increments and returns the per-key generation counter. Call this in a
  * mutation's `onMutate` to stamp the optimistic write it is about to make.
  */
 export function nextMutationGeneration(key: string): number {
-  const generation = (generations.get(key)?.generation ?? 0) + 1;
-  generations.set(key, { generation, epoch: currentAuthEpoch() });
+  const now = Date.now();
+  const epoch = currentAuthEpoch();
+  // The sequence advances globally, so a cleared, expired, or evicted key
+  // cannot reissue a generation number an in-flight rollback still holds.
+  generationSequence += 1;
+  const generation = generationSequence;
+  pruneGenerations(now, epoch);
+  generations.delete(key);
+  while (generations.size >= MUTATION_GENERATION_MAX_ENTRIES) {
+    const oldest = generations.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    generations.delete(oldest);
+  }
+  generations.set(key, { generation, epoch, writtenAt: now });
   return generation;
 }
 
@@ -33,7 +79,13 @@ export function nextMutationGeneration(key: string): number {
  */
 function isLatestGenerationForCurrentAccount(key: string, generation: number): boolean {
   const latest = generations.get(key);
-  return latest?.generation === generation && isCurrentAuthEpoch(latest.epoch);
+  if (latest === undefined || latest.generation !== generation) {
+    return false;
+  }
+  if (!isCurrentAuthEpoch(latest.epoch)) {
+    return false;
+  }
+  return Date.now() - latest.writtenAt < MUTATION_GENERATION_TTL_MS;
 }
 
 export function isLatestMutationGeneration(key: string, generation: number): boolean {

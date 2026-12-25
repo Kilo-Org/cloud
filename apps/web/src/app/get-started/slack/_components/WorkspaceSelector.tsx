@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { User, Building2, Plus, Users, AlertCircle, ArrowRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useCreateOrganization } from '@/app/api/organizations/hooks';
+import { ORGANIZATION_TRIAL_DURATION_DAYS } from '@kilocode/organization-entitlement';
 import type { WorkspaceSelection } from './types';
 
 type WorkspaceSelectorProps = {
@@ -174,7 +175,8 @@ export function WorkspaceSelector({ onSelect }: WorkspaceSelectorProps) {
                       Create New Organization
                     </CardTitle>
                     <CardDescription className="text-sm">
-                      Share Kilo for Slack with your team. Starts with a 14-day free trial
+                      Share Kilo for Slack with your team. Starts with a{' '}
+                      {ORGANIZATION_TRIAL_DURATION_DAYS}-day free trial
                     </CardDescription>
                   </div>
                 </CardContent>

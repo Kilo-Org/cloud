@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ProtectedVarConflictError, type ReconcilePlan } from '../diff';
-import { fetchWithRetry, readJsonBody, RemoteApiError, type HttpRetryOptions } from './http';
+import { fetchWithRetry, readJsonBody, responseError, type HttpRetryOptions } from './http';
 
 const VERCEL_API_BASE = 'https://api.vercel.com';
 const VERCEL_USER_AGENT = 'kilo-env-config';
@@ -105,10 +105,10 @@ export async function readVercelProductionPlainVars(
   );
 
   if (!response.ok) {
-    throw new RemoteApiError(
+    throw responseError(
       `Vercel list env failed (${String(response.status)}) for ${scope.projectName}`,
-      response.status,
-      response.status === 429 || response.status >= 500
+      response,
+      'GET'
     );
   }
 
@@ -181,10 +181,10 @@ export async function applyVercelPlan(
       deps.retry
     );
     if (!response.ok) {
-      throw new RemoteApiError(
+      throw responseError(
         `Vercel create env '${op.key}' failed (${String(response.status)}) on ${scope.projectName}`,
-        response.status,
-        response.status === 429 || response.status >= 500
+        response,
+        'POST'
       );
     }
     const rawBody = await readJsonBody(response);
@@ -258,10 +258,10 @@ export async function applyVercelPlan(
       deps.retry
     );
     if (!response.ok) {
-      throw new RemoteApiError(
+      throw responseError(
         `Vercel update env '${op.key}' failed (${String(response.status)}) on ${scope.projectName}`,
-        response.status,
-        response.status === 429 || response.status >= 500
+        response,
+        'PATCH'
       );
     }
   }
@@ -276,10 +276,10 @@ export async function applyVercelPlan(
       deps.retry
     );
     if (!response.ok && response.status !== 404) {
-      throw new RemoteApiError(
+      throw responseError(
         `Vercel delete env '${op.key}' failed (${String(response.status)}) on ${scope.projectName}`,
-        response.status,
-        response.status === 429 || response.status >= 500
+        response,
+        'DELETE'
       );
     }
   }

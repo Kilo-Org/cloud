@@ -1828,3 +1828,91 @@ vars:
     expect(calls).toHaveLength(0);
   });
 });
+
+async function captureRemoteApiError(promise: Promise<unknown>): Promise<RemoteApiError> {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(RemoteApiError);
+    return error as RemoteApiError;
+  }
+  throw new Error('Expected a RemoteApiError rejection');
+}
+
+describe('API error retryability matches the HTTP retry policy', () => {
+  it('marks a rate-limited 403 on a GitHub list GET as retryable', async () => {
+    let attempts = 0;
+    const error = await captureRemoteApiError(
+      readGithubVariables(
+        { kind: 'github-repo', repository: 'Kilo-Org/cloud' },
+        {
+          token: 'test-token',
+          retry: {
+            fetch: async () => {
+              attempts++;
+              return new Response('rate limited', {
+                status: 403,
+                headers: { 'x-ratelimit-remaining': '0' },
+              });
+            },
+            sleep: async () => undefined,
+          },
+        }
+      )
+    );
+    expect(attempts).toBe(4);
+    expect(error.status).toBe(403);
+    expect(error.retryable).toBe(true);
+  });
+
+  it('marks a GitHub create POST answered with 500 as not retryable', async () => {
+    let attempts = 0;
+    const plan = computeReconcilePlan({
+      targetId: 'github:repo',
+      desired: new Map([['NEW_VAR', 'value']]),
+      current: new Map(),
+    });
+    const error = await captureRemoteApiError(
+      applyGithubPlan({ kind: 'github-repo', repository: 'Kilo-Org/cloud' }, plan, {
+        token: 'test-token',
+        retry: {
+          fetch: async () => {
+            attempts++;
+            return new Response('server error', { status: 500 });
+          },
+          sleep: async () => undefined,
+        },
+      })
+    );
+    expect(attempts).toBe(1);
+    expect(error.status).toBe(500);
+    expect(error.retryable).toBe(false);
+  });
+
+  it('marks a rate-limited 403 on an EAS GraphQL POST as retryable', async () => {
+    let attempts = 0;
+    const scope: EasTargetScope = {
+      projectId: '00000000-0000-4000-8000-000000000001',
+      scope: 'project',
+      environments: ['production'],
+    };
+    const error = await captureRemoteApiError(
+      readEasPlainVars(scope, {
+        expoToken: 'test-token',
+        retry: {
+          fetch: async () => {
+            attempts++;
+            return new Response('rate limited', {
+              status: 403,
+              headers: { 'x-ratelimit-remaining': '0' },
+            });
+          },
+          sleep: async () => undefined,
+        },
+      })
+    );
+    expect(attempts).toBe(4);
+    expect(error.status).toBe(403);
+    expect(error.retryable).toBe(true);
+  });
+});

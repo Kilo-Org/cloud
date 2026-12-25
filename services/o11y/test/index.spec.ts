@@ -455,7 +455,7 @@ describe('session metrics RPC', () => {
     await Promise.all(scheduled);
     expect(pipelineSpy.send.mock.calls[0][0][0]).toMatchObject({
       platform: 'cli',
-      kilo_user_id: 'user_123',
+      kilo_user_id: '',
     });
   });
 
@@ -618,7 +618,7 @@ describe('session metrics RPC', () => {
         platform: 'cli',
         termination_reason: 'completed',
         organization_id: 'org_456',
-        kilo_user_id: 'user_123',
+        kilo_user_id: '',
         model: 'anthropic/claude-sonnet-4',
         session_duration_ms: 60000,
         time_to_first_response_ms: 1500,
@@ -634,6 +634,31 @@ describe('session metrics RPC', () => {
         created_at: expect.any(Number) as number,
       },
     ]);
+  });
+
+  it('redacts synthetic canary user and session markers from exported stream records', async () => {
+    const pipelineSpy = makePipelineSpy();
+    const env = makeTestEnv({
+      SESSION_METRICS_STREAM: pipelineSpy as unknown as Env['SESSION_METRICS_STREAM'],
+    });
+    const ctx = createExecutionContext();
+    const instance = new Worker(ctx, env);
+
+    await instance.ingestSessionMetrics({
+      ...makeValidSessionMetrics(),
+      kiloUserId: 'canary-user-marker',
+      sessionId: 'canary-session-marker',
+      organizationId: 'org_456',
+    });
+    await waitOnExecutionContext(ctx);
+
+    expect(pipelineSpy.send).toHaveBeenCalledOnce();
+    const exported = pipelineSpy.send.mock.calls[0][0][0];
+    expect(exported.kilo_user_id).toBe('');
+    expect(exported).not.toHaveProperty('session_id');
+    const serialized = JSON.stringify(exported);
+    expect(serialized).not.toContain('canary-user-marker');
+    expect(serialized).not.toContain('canary-session-marker');
   });
 
   it('uses empty string for missing organizationId in AE', async () => {

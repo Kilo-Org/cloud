@@ -92,7 +92,8 @@ export function writeSessionMetricsDataPoint(
     platform: params.platform,
     termination_reason: params.terminationReason,
     organization_id: params.organizationId,
-    kilo_user_id: params.kiloUserId,
+    // Never export user identifiers to the append-only R2/warehouse sink.
+    kilo_user_id: '',
     model: params.model,
     session_duration_ms: params.sessionDurationMs,
     time_to_first_response_ms: params.timeToFirstResponseMs ?? -1,

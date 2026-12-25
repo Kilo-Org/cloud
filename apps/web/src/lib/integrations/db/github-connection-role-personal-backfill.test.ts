@@ -542,12 +542,87 @@ describe('personal GitHub installation role backfill', () => {
     expect(await readRole(row.id)).toBe('workflow');
   });
 
+  test('treats a missing github app type as standard for backfill guards', async () => {
+    const [plain] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890100', { github_app_type: null }))
+      .returning();
+
+    const [standardInstall] = await db
+      .insert(github_app_installations)
+      .values(installation('890101'))
+      .returning();
+    const [linkedStandard] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890101', {
+          github_app_type: null,
+          github_installation_id: standardInstall.id,
+        })
+      )
+      .returning();
+
+    await db.insert(github_app_installations).values(installation('890102'));
+    const [legacyWithCanonical] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890102', { github_app_type: null }))
+      .returning();
+
+    const organization = await createTestOrganization('Null app type org', otherUserId, 0);
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      created_by_user_id: otherUserId,
+      platform: 'github',
+      integration_type: 'app',
+      integration_status: 'active',
+      platform_installation_id: '890103',
+      platform_account_login: 'acme',
+      github_app_type: 'standard',
+      repositories: REPOSITORIES,
+      repositories_synced_at: '2026-01-01T00:00:00.000Z',
+    });
+    const [orgBlocked] = await db
+      .insert(platform_integrations)
+      .values(personalIntegration('890103', { github_app_type: null }))
+      .returning();
+
+    const [completedWithCompeting] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890106', {
+          github_app_type: null,
+          metadata: { completed_installation: true },
+          created_at: '2026-01-01T00:00:00.000Z',
+        })
+      )
+      .returning();
+    const [competing] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890106', {
+          owned_by_user_id: otherUserId,
+          created_by_user_id: otherUserId,
+          created_at: '2026-02-01T00:00:00.000Z',
+        })
+      )
+      .returning();
+
+    await applyConnectionRoleBackfill();
+
+    expect(await readRole(plain.id)).toBe('workflow');
+    expect(await readRole(linkedStandard.id)).toBe('workflow');
+    expect(await readRole(legacyWithCanonical.id)).toBeNull();
+    expect(await readRole(orgBlocked.id)).toBeNull();
+    expect(await readRole(completedWithCompeting.id)).toBeNull();
+    expect(await readRole(competing.id)).toBe('workflow');
+  });
+
   test('ignores organization rows for other platforms or integration types', async () => {
     const otherPlatformOrg = await createTestOrganization('Other platform org', otherUserId, 0);
     await db.insert(platform_integrations).values({
       owned_by_organization_id: otherPlatformOrg.id,
       created_by_user_id: otherUserId,
-      platform: 'gitlab',
+      platform: 'bitbucket',
       integration_type: 'app',
       integration_status: 'active',
       platform_installation_id: '890080',
@@ -919,6 +994,84 @@ describe('personal GitHub installation role backfill', () => {
     expect(await readRole(mismatchedIdentity.id)).toBeNull();
     expect(await readRole(mismatchedAppType.id)).toBeNull();
     expect(await readRole(matching.id)).toBe('workflow');
+  });
+
+  test('demotes personal workflow rows against mismatched or soft-deleted canonical identities', async () => {
+    const [liteInstall] = await db
+      .insert(github_app_installations)
+      .values({ ...installation('890120'), github_app_type: 'lite' as const })
+      .returning();
+    const [nullAppTypeMismatch] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890120', {
+          github_app_type: null,
+          github_installation_id: liteInstall.id,
+          github_connection_role: 'workflow',
+        })
+      )
+      .returning();
+
+    const [standardInstall] = await db
+      .insert(github_app_installations)
+      .values(installation('890121'))
+      .returning();
+    const [nullAppTypeMatch] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890121', {
+          github_app_type: null,
+          github_installation_id: standardInstall.id,
+          github_connection_role: 'workflow',
+        })
+      )
+      .returning();
+
+    await db.insert(github_app_installations).values({
+      ...installation('890122'),
+      deleted_at: new Date().toISOString(),
+    });
+    const [legacySoftDeleted] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890122', {
+          github_connection_role: 'workflow',
+        })
+      )
+      .returning();
+
+    await db.insert(github_app_installations).values({
+      ...installation('890123'),
+      deleted_at: new Date().toISOString(),
+    });
+    const [legacySoftDeletedDefaultType] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890123', {
+          github_app_type: null,
+          github_connection_role: 'workflow',
+        })
+      )
+      .returning();
+
+    await db.insert(github_app_installations).values(installation('890124'));
+    const [legacyActiveDefaultType] = await db
+      .insert(platform_integrations)
+      .values(
+        personalIntegration('890124', {
+          github_app_type: null,
+          github_connection_role: 'workflow',
+        })
+      )
+      .returning();
+
+    await applyMigration(CLEANUP_MIGRATION);
+
+    expect(await readRole(nullAppTypeMismatch.id)).toBeNull();
+    expect(await readRole(nullAppTypeMatch.id)).toBe('workflow');
+    expect(await readRole(legacySoftDeleted.id)).toBeNull();
+    expect(await readRole(legacySoftDeletedDefaultType.id)).toBeNull();
+    expect(await readRole(legacyActiveDefaultType.id)).toBe('workflow');
   });
 
   test('preserves organization-owned workflow rows during cleanup', async () => {

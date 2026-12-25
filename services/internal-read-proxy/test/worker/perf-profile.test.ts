@@ -9,7 +9,7 @@ import {
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
-import { readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { CF_ACCOUNT_ID, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import {
   invalidateSentryProjectIdCache,
@@ -348,7 +348,14 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(parsed.rowCount).toBe(PERF_PROFILE_MAX_PROFILES);
     expect(fetchUpstream).toHaveBeenCalledTimes(PERF_PROFILE_MAX_PROFILES);
     expect(fetched.every(call => call.token === `Bearer ${PPROF_TOKEN}`)).toBe(true);
-    expect(fetched.every(call => call.url.includes('/workers/workers/'))).toBe(true);
+    expect(
+      fetched.every(call =>
+        call.url.startsWith(
+          `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/workers/`
+        )
+      )
+    ).toBe(true);
+    expect(fetched.every(call => call.url.endsWith('/profile'))).toBe(true);
     expect(fetched.every(call => call.body.duration_ms === 1_000)).toBe(true);
     expect(new Set(fetched.map(call => workerOf(call.url)))).toEqual(
       new Set([

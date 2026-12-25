@@ -285,21 +285,32 @@ const AUDITED_BY_STATEMENT: Readonly<Partial<Record<GrantErrorOutcome, true>>> =
 };
 
 /**
+ * Expected client errors: logged at warn and not audited as denied rows. A requested scope the
+ * client may not hold is the client's mistake, not a refusal of the grant itself.
+ */
+const WARN_WITHOUT_AUDIT: Readonly<Partial<Record<GrantErrorOutcome, true>>> = {
+  invalid_scope: true,
+};
+
+/**
  * One line for a refused grant: outcomes only, never a token, a code or a subject. A first-party
  * client id is a registered public id; a third-party one is a URL a caller supplied unverified,
  * so it stays out of the line.
  */
 function logGrantRefusal(grantType: string, client: MintClient, outcome: GrantErrorOutcome): void {
-  console.error(
-    JSON.stringify({
-      event: 'uts.token.refused',
-      error: refusalError(outcome),
-      reason: outcome,
-      grantType,
-      clientKind: client.kind,
-      ...(client.kind === 'first_party' ? { client: client.clientId } : {}),
-    })
-  );
+  const line = JSON.stringify({
+    event: 'uts.token.refused',
+    error: refusalError(outcome),
+    reason: outcome,
+    grantType,
+    clientKind: client.kind,
+    ...(client.kind === 'first_party' ? { client: client.clientId } : {}),
+  });
+  if (WARN_WITHOUT_AUDIT[outcome] === true) {
+    console.warn(line);
+  } else {
+    console.error(line);
+  }
 }
 
 /** A refusal before the grant statement runs (a malformed code or token): logged, not audited. */
@@ -324,7 +335,11 @@ export function refuseStoredGrant(
   auditedByStatement = false
 ): Response {
   logGrantRefusal(grantType, client, outcome);
-  if (auditedByStatement || AUDITED_BY_STATEMENT[outcome] === true) {
+  if (
+    auditedByStatement ||
+    AUDITED_BY_STATEMENT[outcome] === true ||
+    WARN_WITHOUT_AUDIT[outcome] === true
+  ) {
     return storedGrantError(outcome, deps.config, client);
   }
   auditTokenRefusal(deps.refusals, deps.config.environment, {

@@ -1,5 +1,7 @@
-import { type ReactNode } from 'react';
+/* eslint-disable max-lines -- the card, its scoped live subscription, and the nested message renderer share one module */
+import { memo, type ReactNode, useMemo } from 'react';
 import { useAtomValue } from 'jotai';
+import { selectAtom } from 'jotai/utils';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 import { Bot, Loader2 } from '@/components/ui/icons';
@@ -57,94 +59,145 @@ type ChildSessionSectionProps = {
   modelOptions?: SessionModelOption[];
 };
 
-export function ChildSessionSection({
-  part,
-  childMessages,
-  onOpenChildSession,
-  modelOptions,
-}: Readonly<ChildSessionSectionProps>) {
-  const colors = useThemeColors();
-  const { t } = useTranslation();
+const EMPTY_CHILD_MESSAGES: StoredMessage[] = [];
+const NO_MODEL_OPTIONS: SessionModelOption[] = [];
 
-  const { agentName, taskName, translatable, latestActivity }: ChildSessionCardState =
-    getChildSessionCardState(part, childMessages);
-  const shownTaskName = useTranslatedToolSummary(taskName, translatable, part.id);
-  const latestActivityLabel = getChildSessionActivityLabel(latestActivity);
-  const modelLabel = getChildSessionModelLabel(childMessages, modelOptions ?? []);
-
-  const { status } = part.state;
-  const statusLabel = toolStatusLabel(t, status);
-  const isRunning = status === 'running' || status === 'pending';
-  const sessionId = getTaskToolSessionId(part);
-
-  const borderColor = getStatusBorderColor(status, colors);
-
-  return (
-    <Animated.View
-      layout={LinearTransition.duration(200)}
-      className="overflow-hidden rounded-e-lg"
-      // eslint-disable-next-line react-native/no-inline-styles -- dynamic border color
-      style={{ borderStartWidth: 2, borderStartColor: borderColor }}
-    >
-      <Pressable
-        className={cn(ROW_TARGET_CLASS, 'flex-row items-center gap-2 px-3 py-2 active:opacity-70')}
-        onPress={() => {
-          if (sessionId) {
-            onOpenChildSession(sessionId, shownTaskName);
-          }
-        }}
-        disabled={!sessionId}
-        accessibilityRole="button"
-        accessibilityLabel={t('agentChat.childSession.accessibilityLabel', {
-          agentName,
-          taskName: shownTaskName,
-          modelLabel: modelLabel ? `, ${modelLabel}` : '',
-          latestActivityLabel,
-          status: statusLabel,
-        })}
-        accessibilityHint={sessionId ? t('agentChat.childSession.openHint') : undefined}
-        accessibilityState={{ disabled: !sessionId }}
-      >
-        <RowChevron />
-
-        {isRunning ? (
-          <SpinningIcon icon={Loader2} size={16} color={colors.agentSky} />
-        ) : (
-          <Bot size={16} color={colors.agentSky} />
-        )}
-
-        <View className="flex-1">
-          <Text className="text-xs leading-[1rem] text-agent-sky" numberOfLines={1}>
-            {agentName}
-          </Text>
-          <Text className="text-sm leading-[1.25rem] text-foreground" numberOfLines={1}>
-            {shownTaskName}
-          </Text>
-          {modelLabel ? <ChildSessionModelLabel modelLabel={modelLabel} /> : null}
-          {latestActivity ? (
-            <Text className="text-xs leading-[1rem] text-muted-foreground" numberOfLines={1}>
-              {
-                // oxlint-disable-next-line anti-slop/no-runtime-typeof -- ChildSessionActivity has no discriminant field to narrow on, and `'tool' in latestActivity` would throw for the string variant.
-                typeof latestActivity === 'string' ? (
-                  latestActivity
-                ) : (
-                  <>
-                    <Text className="text-xs leading-[1rem] text-agent-sky">
-                      {latestActivity.tool}
-                    </Text>
-                    {latestActivity.context ? ` ${latestActivity.context}` : ''}
-                  </>
-                )
-              }
-            </Text>
-          ) : null}
-        </View>
-
-        <StatusBadge status={status} label={statusLabel} />
-      </Pressable>
-    </Animated.View>
-  );
+function sameChildSessionMessages(
+  previous: readonly StoredMessage[],
+  next: readonly StoredMessage[]
+): boolean {
+  if (previous === next) {
+    return true;
+  }
+  if (previous.length !== next.length) {
+    return false;
+  }
+  for (let index = 0; index < next.length; index += 1) {
+    if (previous[index] !== next[index]) {
+      return false;
+    }
+  }
+  return true;
 }
+
+function sameModelOptions(
+  previous: readonly SessionModelOption[] | undefined,
+  next: readonly SessionModelOption[] | undefined
+): boolean {
+  const previousOptions = previous ?? NO_MODEL_OPTIONS;
+  const nextOptions = next ?? NO_MODEL_OPTIONS;
+  if (previousOptions === nextOptions) {
+    return true;
+  }
+  if (previousOptions.length !== nextOptions.length) {
+    return false;
+  }
+  for (let index = 0; index < nextOptions.length; index += 1) {
+    if (previousOptions[index] !== nextOptions[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export const ChildSessionSection = memo(
+  function ChildSessionSection({
+    part,
+    childMessages,
+    onOpenChildSession,
+    modelOptions,
+  }: Readonly<ChildSessionSectionProps>) {
+    const colors = useThemeColors();
+    const { t } = useTranslation();
+
+    const { agentName, taskName, translatable, latestActivity }: ChildSessionCardState =
+      getChildSessionCardState(part, childMessages);
+    const shownTaskName = useTranslatedToolSummary(taskName, translatable, part.id);
+    const latestActivityLabel = getChildSessionActivityLabel(latestActivity);
+    const modelLabel = getChildSessionModelLabel(childMessages, modelOptions ?? NO_MODEL_OPTIONS);
+
+    const { status } = part.state;
+    const statusLabel = toolStatusLabel(t, status);
+    const isRunning = status === 'running' || status === 'pending';
+    const sessionId = getTaskToolSessionId(part);
+
+    const borderColor = getStatusBorderColor(status, colors);
+
+    return (
+      <Animated.View
+        layout={LinearTransition.duration(200)}
+        className="overflow-hidden rounded-e-lg"
+        // eslint-disable-next-line react-native/no-inline-styles -- dynamic border color
+        style={{ borderStartWidth: 2, borderStartColor: borderColor }}
+      >
+        <Pressable
+          className={cn(
+            ROW_TARGET_CLASS,
+            'flex-row items-center gap-2 px-3 py-2 active:opacity-70'
+          )}
+          onPress={() => {
+            if (sessionId) {
+              onOpenChildSession(sessionId, shownTaskName);
+            }
+          }}
+          disabled={!sessionId}
+          accessibilityRole="button"
+          accessibilityLabel={t('agentChat.childSession.accessibilityLabel', {
+            agentName,
+            taskName: shownTaskName,
+            modelLabel: modelLabel ? `, ${modelLabel}` : '',
+            latestActivityLabel,
+            status: statusLabel,
+          })}
+          accessibilityHint={sessionId ? t('agentChat.childSession.openHint') : undefined}
+          accessibilityState={{ disabled: !sessionId }}
+        >
+          <RowChevron />
+
+          {isRunning ? (
+            <SpinningIcon icon={Loader2} size={16} color={colors.agentSky} />
+          ) : (
+            <Bot size={16} color={colors.agentSky} />
+          )}
+
+          <View className="flex-1">
+            <Text className="text-xs leading-[1rem] text-agent-sky" numberOfLines={1}>
+              {agentName}
+            </Text>
+            <Text className="text-sm leading-[1.25rem] text-foreground" numberOfLines={1}>
+              {shownTaskName}
+            </Text>
+            {modelLabel ? <ChildSessionModelLabel modelLabel={modelLabel} /> : null}
+            {latestActivity ? (
+              <Text className="text-xs leading-[1rem] text-muted-foreground" numberOfLines={1}>
+                {
+                  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- ChildSessionActivity has no discriminant field to narrow on, and `'tool' in latestActivity` would throw for the string variant.
+                  typeof latestActivity === 'string' ? (
+                    latestActivity
+                  ) : (
+                    <>
+                      <Text className="text-xs leading-[1rem] text-agent-sky">
+                        {latestActivity.tool}
+                      </Text>
+                      {latestActivity.context ? ` ${latestActivity.context}` : ''}
+                    </>
+                  )
+                }
+              </Text>
+            ) : null}
+          </View>
+
+          <StatusBadge status={status} label={statusLabel} />
+        </Pressable>
+      </Animated.View>
+    );
+  },
+  (previous, next) =>
+    previous.part === next.part &&
+    previous.onOpenChildSession === next.onOpenChildSession &&
+    sameModelOptions(previous.modelOptions, next.modelOptions) &&
+    sameChildSessionMessages(previous.childMessages, next.childMessages)
+);
 
 type LiveChildSessionSectionProps = {
   part: ToolPart;
@@ -201,9 +254,23 @@ function SubscribedChildSessionSection({
   onOpenChildSession,
   modelOptions,
 }: Readonly<LiveChildSessionSectionProps & { manager: SessionManager }>) {
+  const sessionId = getTaskToolSessionId(part);
+  // Scope the subscription to this card's child session. The manager's
+  // `childMessages` atom re-emits on every streaming flush of any child; the
+  // selector compares this session's rows element-wise so unrelated updates
+  // keep the previous array and do not re-render this card.
+  const childMessagesAtom = useMemo(
+    () =>
+      selectAtom(
+        manager.atoms.childMessages,
+        childMessages => (sessionId ? childMessages(sessionId) : EMPTY_CHILD_MESSAGES),
+        sameChildSessionMessages
+      ),
+    [manager, sessionId]
+  );
   // Subscribe for re-render only; the list itself is read through the caller's
   // accessor so a hidden-thinking projection still applies.
-  useAtomValue(manager.atoms.childMessages);
+  useAtomValue(childMessagesAtom);
   return (
     <ChildSessionSection
       part={part}

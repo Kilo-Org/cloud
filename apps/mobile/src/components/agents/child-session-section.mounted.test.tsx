@@ -1,10 +1,11 @@
 /* eslint-disable max-lines -- mounted suite pins the subagent card's translation gate and its live-status derivation through the real SDK store */
 import { createElement } from 'react';
-import { createStore } from 'jotai';
+import { createStore, Provider as JotaiProvider } from 'jotai';
 import {
   createSessionManager,
   createUserWebConnection,
   type KiloSessionId,
+  type Part,
   type SessionManager,
   type SessionManagerConfig,
   type SessionSnapshotPageOutcome,
@@ -19,9 +20,15 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { setConfig } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 
-import { ChildSessionMessage, ChildSessionSection } from './child-session-section';
+import {
+  ChildSessionMessage,
+  ChildSessionSection,
+  LiveChildSessionSection,
+} from './child-session-section';
+import { SessionManagerContext } from './session-manager-context';
 import { assistantMessage } from './message-bubble-test-utils';
 
 const { requestMock, readMock, writeMock } = vi.hoisted(() => ({
@@ -50,16 +57,20 @@ vi.mock('react-native-reanimated', () => ({
 }));
 vi.mock('@/components/ui/icons', () => ({ Bot: 'Bot', Loader2: 'Loader2' }));
 vi.mock('@/components/ui/directional-icons', () => ({ DirectionalChevronRight: 'ChevronRight' }));
+vi.mock('@/components/ui/row-chevron', () => ({ RowChevron: 'RowChevron' }));
 vi.mock('@/components/ui/spinning-icon', () => ({ SpinningIcon: 'SpinningIcon' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({
+const useThemeColorsMock = vi.hoisted(() =>
+  vi.fn(() => ({
     mutedForeground: '#999999',
     agentSky: '#5B9BD5',
     info: '#2D7DD2',
     good: '#3FA34D',
     destructive: '#BE4E3F',
-  }),
+  }))
+);
+vi.mock('@/lib/hooks/use-theme-colors', () => ({
+  useThemeColors: useThemeColorsMock,
 }));
 vi.mock('./child-session-model-label', () => ({
   ChildSessionModelLabel: 'ChildSessionModelLabel',
@@ -378,7 +389,11 @@ function statusBadge(root: TestRenderer.ReactTestInstance): TestRenderer.ReactTe
  */
 async function createTaskManager(
   fetchChildPage: NonNullable<SessionManagerConfig['fetchSnapshotPage']>
-): Promise<{ manager: SessionManager; storage: JotaiSessionStorage }> {
+): Promise<{
+  manager: SessionManager;
+  storage: JotaiSessionStorage;
+  store: ReturnType<typeof createStore>;
+}> {
   const store = createStore();
   const userWebConnection = createUserWebConnection({ websocketUrl: '', getAuthToken: () => '' });
   vi.spyOn(userWebConnection, 'subscribeToCliSession').mockReturnValue(vi.fn<() => void>());
@@ -433,7 +448,7 @@ async function createTaskManager(
   if (created?.type !== 'return') {
     throw new Error('manager storage was not created');
   }
-  return { manager, storage: created.value };
+  return { manager, storage: created.value, store };
 }
 
 afterEach(async () => {
@@ -445,6 +460,236 @@ afterEach(async () => {
     for (const manager of managers.splice(0)) {
       manager.destroy();
     }
+  });
+});
+
+const SECTION_MODEL_OPTION: SessionModelOption = {
+  id: 'anthropic/claude-sonnet-4',
+  name: 'Claude Sonnet 4',
+  displayId: 'claude-sonnet-4',
+  variants: [],
+  isPreferred: false,
+  showGatewayMetadata: false,
+  provider: { id: 'anthropic', name: 'Anthropic' },
+  modelRef: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+};
+
+function childTaskPart(partId: string, sessionId: string): ToolPart {
+  return {
+    id: partId,
+    sessionID: ROOT_SESSION,
+    messageID: ROOT_MESSAGE_ID,
+    type: 'tool',
+    tool: 'task',
+    callID: `call-${partId}`,
+    state: {
+      status: 'running',
+      input: taskInput(),
+      title: `Task ${sessionId}`,
+      metadata: { sessionId },
+      time: { start: 1 },
+    },
+  };
+}
+
+function childMessage({
+  id,
+  sessionId,
+  text,
+  created,
+}: {
+  id: string;
+  sessionId: string;
+  text: string;
+  created: number;
+}): StoredMessage {
+  return {
+    info: {
+      ...rootAssistantMessage().info,
+      id,
+      sessionID: sessionId,
+      time: { created },
+    },
+    parts: [
+      {
+        id: `text-${id}`,
+        sessionID: sessionId,
+        messageID: id,
+        type: 'text',
+        text,
+      },
+    ],
+  };
+}
+
+function childTextPart(id: string, sessionId: string, text: string): Part {
+  return {
+    id: `text-${id}`,
+    sessionID: sessionId,
+    messageID: id,
+    type: 'text',
+    text,
+  };
+}
+
+function storeChildMessage(storage: JotaiSessionStorage, message: StoredMessage): void {
+  storage.upsertMessage(message.info);
+  for (const part of message.parts) {
+    storage.upsertPart(message.info.id, part);
+  }
+}
+
+describe('LiveChildSessionSection subscription isolation', () => {
+  it('does not re-render a sibling subagent card when another child streams', async () => {
+    const { manager, storage, store } = await createTaskManager(
+      vi.fn<NonNullable<SessionManagerConfig['fetchSnapshotPage']>>()
+    );
+    const childA = 'child-a';
+    const childB = 'child-b';
+    storeChildMessage(
+      storage,
+      childMessage({ id: 'msg-a', sessionId: childA, text: 'first', created: 2 })
+    );
+    storeChildMessage(
+      storage,
+      childMessage({ id: 'msg-b', sessionId: childB, text: 'sibling', created: 3 })
+    );
+
+    const readChildMessages = (id: string) => store.get(manager.atoms.childMessages)(id);
+    const getA = vi.fn((id: string) => readChildMessages(id));
+    const getB = vi.fn((id: string) => readChildMessages(id));
+    const onOpenChildSession = vi.fn<() => void>();
+
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    await act(async () => {
+      await Promise.resolve();
+      ref.current = TestRenderer.create(
+        createElement(
+          JotaiProvider,
+          { store },
+          createElement(
+            SessionManagerContext.Provider,
+            { value: manager },
+            createElement(LiveChildSessionSection, {
+              part: childTaskPart('part-a', childA),
+              getChildMessages: getA,
+              onOpenChildSession,
+            }),
+            createElement(LiveChildSessionSection, {
+              part: childTaskPart('part-b', childB),
+              getChildMessages: getB,
+              onOpenChildSession,
+            })
+          )
+        )
+      );
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    mountedCards.push(renderer);
+    getA.mockClear();
+    getB.mockClear();
+
+    await act(async () => {
+      await Promise.resolve();
+      storage.upsertPart('msg-a', childTextPart('msg-a', childA, 'streamed update'));
+    });
+
+    expect(getA).toHaveBeenCalled();
+    expect(getB).not.toHaveBeenCalled();
+  });
+});
+
+describe('ChildSessionSection memoization', () => {
+  beforeEach(() => {
+    useThemeColorsMock.mockClear();
+  });
+
+  it('skips renders for freshly allocated arrays with identical message rows', () => {
+    const part = childTaskPart('part-memo', 'child-a');
+    const firstMessage = childMessage({
+      id: 'msg-1',
+      sessionId: 'child-a',
+      text: 'first',
+      created: 1,
+    });
+    const secondMessage = childMessage({
+      id: 'msg-2',
+      sessionId: 'child-a',
+      text: 'second',
+      created: 2,
+    });
+    const onOpenChildSession = vi.fn<() => void>();
+    const otherOpen = vi.fn<() => void>();
+    const renamedOptions = [{ ...SECTION_MODEL_OPTION, name: 'Claude Renamed' }];
+
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      ref.current = TestRenderer.create(
+        createElement(ChildSessionSection, {
+          part,
+          childMessages: [firstMessage],
+          onOpenChildSession,
+          modelOptions: [SECTION_MODEL_OPTION],
+        })
+      );
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    mountedCards.push(renderer);
+    expect(useThemeColorsMock).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      renderer.update(
+        createElement(ChildSessionSection, {
+          part,
+          childMessages: [firstMessage],
+          onOpenChildSession,
+          modelOptions: [SECTION_MODEL_OPTION],
+        })
+      );
+    });
+    expect(useThemeColorsMock).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      renderer.update(
+        createElement(ChildSessionSection, {
+          part,
+          childMessages: [firstMessage, secondMessage],
+          onOpenChildSession,
+          modelOptions: [SECTION_MODEL_OPTION],
+        })
+      );
+    });
+    expect(useThemeColorsMock).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      renderer.update(
+        createElement(ChildSessionSection, {
+          part,
+          childMessages: [firstMessage, secondMessage],
+          onOpenChildSession,
+          modelOptions: renamedOptions,
+        })
+      );
+    });
+    expect(useThemeColorsMock).toHaveBeenCalledTimes(3);
+
+    act(() => {
+      renderer.update(
+        createElement(ChildSessionSection, {
+          part,
+          childMessages: [firstMessage, secondMessage],
+          onOpenChildSession: otherOpen,
+          modelOptions: renamedOptions,
+        })
+      );
+    });
+    expect(useThemeColorsMock).toHaveBeenCalledTimes(4);
   });
 });
 

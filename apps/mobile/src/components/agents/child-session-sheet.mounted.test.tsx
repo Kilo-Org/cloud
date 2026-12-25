@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- mounted sheet coverage pins title, recovery, model row, and list stability in one fixture */
 import { act } from '@/test/renderer';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -224,6 +225,57 @@ describe('ChildSessionSheet mounted', () => {
     );
 
     expect(renderer.root.findAllByType(ChildSessionModelLabel)).toHaveLength(0);
+  });
+
+  it('keeps list callbacks stable across tail streaming updates and invokes latest props', async () => {
+    const first = makeAssistantMessage('m1', 'first');
+    const second = makeAssistantMessage('m2', 'second');
+    const initialRenderPart = vi.fn(() => null);
+    const nextRenderPart = vi.fn(() => null);
+    const props = buildProps({
+      getChildMessages: () => [first],
+      hydrationState: readyState,
+    });
+    const renderer = await renderSheet({
+      ...props,
+      isStreaming: true,
+      renderPart: initialRenderPart,
+    });
+    const initialList = host(renderer.root, 'FlashList');
+    const { keyExtractor, renderItem, ListFooterComponent } = initialList.props as {
+      keyExtractor: (message: ReturnType<typeof makeAssistantMessage>) => string;
+      renderItem: unknown;
+      ListFooterComponent: unknown;
+    };
+
+    expect(keyExtractor(first)).toBe(first.info.id);
+    expect(typeof renderItem).toBe('function');
+
+    await updateSheet(renderer, {
+      ...props,
+      getChildMessages: () => [first],
+      isStreaming: true,
+      renderPart: nextRenderPart,
+    });
+
+    const stableList = host(renderer.root, 'FlashList');
+    expect(stableList.props.keyExtractor).toBe(keyExtractor);
+    expect(stableList.props.renderItem).toBe(renderItem);
+    expect(stableList.props.ListFooterComponent).toBe(ListFooterComponent);
+    expect(nextRenderPart).toHaveBeenCalled();
+    expect(initialRenderPart).toHaveBeenCalled();
+
+    await updateSheet(renderer, {
+      ...props,
+      getChildMessages: () => [first, second],
+      isStreaming: true,
+      renderPart: nextRenderPart,
+    });
+
+    const streamedList = host(renderer.root, 'FlashList');
+    expect(streamedList.props.keyExtractor).toBe(keyExtractor);
+    expect(streamedList.props.renderItem).toBe(renderItem);
+    expect(streamedList.props.ListFooterComponent).not.toBe(ListFooterComponent);
   });
 
   it('renders the QueryError and no model row when hydration fails', async () => {

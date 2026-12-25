@@ -328,8 +328,7 @@ describe('ChildSessionSection model label', () => {
     const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
     const part = makeToolPart('task', taskCompletedState);
 
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ChildSessionSection({
+    const root = ChildSessionSection.type({
       part,
       childMessages,
       modelOptions: [modelOption],
@@ -345,8 +344,7 @@ describe('ChildSessionSection model label', () => {
     const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
     const part = makeToolPart('task', taskCompletedState);
 
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = ChildSessionSection({
+    const root = ChildSessionSection.type({
       part,
       childMessages: [],
       modelOptions: [modelOption],

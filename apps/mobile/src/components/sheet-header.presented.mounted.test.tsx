@@ -128,6 +128,35 @@ async function settlePresentation(): Promise<void> {
   });
 }
 
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+function headerLayoutView(renderer: TestRenderer.ReactTestRenderer) {
+  const view = renderer.root.findAll(
+    node =>
+      typeof node.type === 'string' &&
+      (node.type as string) === 'View' &&
+      typeof node.props.onLayout === 'function'
+  )[0];
+  if (!view) {
+    throw new Error('header layout view not found');
+  }
+  return view;
+}
+
+async function fireHeaderLayout(
+  renderer: TestRenderer.ReactTestRenderer,
+  layout: { x: number; y: number; width: number; height: number }
+): Promise<void> {
+  const view = headerLayoutView(renderer);
+  await act(() => {
+    (view.props.onLayout as (event: unknown) => void)({ nativeEvent: { layout } });
+  });
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
@@ -193,6 +222,32 @@ describe('SheetHeader presented top clearance', () => {
     await settlePresentation();
 
     expect(topClearance(renderer)).toBe(0);
+    renderer.unmount();
+  });
+
+  it('does not restart sampling when its own clearance commit lays out the header', async () => {
+    native.origin = 40;
+    const renderer = await mountHeader();
+    await fireHeaderLayout(renderer, { x: 0, y: 0, width: 320, height: 100 });
+
+    // Three samples have read the standard-phone origin; the sample at 500ms
+    // sees the sheet at the window top and commits the 20pt clearance band.
+    await advance(499);
+    expect(native.read).toHaveBeenCalledTimes(3);
+    native.origin = 0;
+    await advance(1);
+    expect(native.read).toHaveBeenCalledTimes(4);
+    expect(topClearance(renderer)).toBe(20);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // The outer View reports the height its own paddingTop change caused. That
+    // layout is not a sheet movement, so it must not queue another burst.
+    await fireHeaderLayout(renderer, { x: 0, y: 0, width: 320, height: 120 });
+    expect(vi.getTimerCount()).toBe(1);
+
+    await advance(1400);
+    expect(native.read).toHaveBeenCalledTimes(6);
+    expect(vi.getTimerCount()).toBe(0);
     renderer.unmount();
   });
 });

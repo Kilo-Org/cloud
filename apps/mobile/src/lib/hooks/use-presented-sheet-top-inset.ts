@@ -1,5 +1,5 @@
-import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
-import { findNodeHandle, Platform, type ViewInstance } from 'react-native';
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { findNodeHandle, type LayoutChangeEvent, Platform, type ViewInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { type SheetHeaderTopInset } from '@/lib/form-sheet';
@@ -21,6 +21,18 @@ import {
  * burst spans the presentation, and the last sample is the settled one.
  */
 const PRESENT_SAMPLE_MS = [0, 120, 280, 500, 750, 1000];
+
+/** Delays between consecutive samples, scheduled one timer at a time. */
+const PRESENT_SAMPLE_DELAY_MS = PRESENT_SAMPLE_MS.map((at, index) =>
+  index === 0 ? at : at - (PRESENT_SAMPLE_MS[index - 1] ?? at)
+);
+
+/** Layout values arrive in pixels that can carry fractional rounding. */
+const LAYOUT_EPSILON = 0.5;
+
+function sameLayoutValue(a: number, b: number): boolean {
+  return Math.abs(a - b) <= LAYOUT_EPSILON;
+}
 
 /**
  * `findNodeHandle`, or null where the runtime does not expose it: a suite that
@@ -44,7 +56,7 @@ export type PresentedSheetTopClearance = {
   /** The top clearance the header adds, in points. */
   clearance: number;
   /** Re-reads the presented origin; the header's own `onLayout`. */
-  onLayout: () => void;
+  onLayout: (event?: LayoutChangeEvent) => void;
 };
 
 /**
@@ -84,6 +96,24 @@ export function usePresentedSheetTopClearance(input: {
   // The burst in flight: a newer one retires every sample of the older ones, so
   // a sheet that moves again is only measured by the burst that followed it.
   const burstRef = useRef(0);
+  // Whether the burst that is current has more samples to run. A layout that
+  // arrives while the mount burst is active records its baseline without
+  // restarting that burst.
+  const burstActiveRef = useRef(false);
+  // At most one sample timer is pending at a time: scheduling a new burst or
+  // cleaning up cancels the previous one.
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The header layout last observed, used to distinguish a real external resize
+  // from the height change its own clearance commit caused.
+  const lastLayoutRef = useRef<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  // Clearance changes this hook committed since the last observed layout.
+  const committedClearanceRef = useRef<number | null>(null);
+  const pendingClearanceDeltaRef = useRef(0);
   // Whether this surface can use an origin at all. The rule reads the same
   // predicate, so a mode whose answer would be discarded — `never`,
   // `ios-page-sheet`, an Android surface, a window with no top inset — never
@@ -122,17 +152,41 @@ export function usePresentedSheetTopClearance(input: {
     [surfaceRef]
   );
 
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
   const followPresentation = useCallback(() => {
+    clearTimer();
     const burst = burstRef.current + 1;
     burstRef.current = burst;
-    for (const delayMs of PRESENT_SAMPLE_MS) {
-      setTimeout(() => {
-        if (burstRef.current === burst) {
-          void sample(burst);
+    burstActiveRef.current = true;
+    let step = 0;
+    const scheduleNext = () => {
+      if (burstRef.current !== burst) {
+        return;
+      }
+      const delayMs = PRESENT_SAMPLE_DELAY_MS[step];
+      if (delayMs === undefined) {
+        timerRef.current = null;
+        burstActiveRef.current = false;
+        return;
+      }
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        if (burstRef.current !== burst) {
+          return;
         }
+        void sample(burst);
+        step += 1;
+        scheduleNext();
       }, delayMs);
-    }
-  }, [sample]);
+    };
+    scheduleNext();
+  }, [clearTimer, sample]);
 
   useEffect(() => {
     if (!readable) {
@@ -141,25 +195,85 @@ export function usePresentedSheetTopClearance(input: {
     setSettled(null);
     followPresentation();
     return () => {
-      // Retires the samples still owed to this mount.
+      // Retires the samples still owed to this mount and cancels the one timer
+      // that is still pending.
       burstRef.current += 1;
+      burstActiveRef.current = false;
+      clearTimer();
     };
-  }, [readable, followPresentation]);
+  }, [clearTimer, readable, followPresentation]);
 
-  const onLayout = useCallback(() => {
-    if (readable) {
+  const onLayout = useCallback(
+    (event?: LayoutChangeEvent) => {
+      if (!readable) {
+        return;
+      }
+      const layout = event?.nativeEvent.layout;
+      if (layout === undefined) {
+        pendingClearanceDeltaRef.current = 0;
+        followPresentation();
+        return;
+      }
+      const previous = lastLayoutRef.current;
+      if (previous === null) {
+        // An initial layout can arrive while the mount burst is already
+        // sampling; record its geometry as the baseline without restarting it.
+        lastLayoutRef.current = {
+          x: layout.x,
+          y: layout.y,
+          width: layout.width,
+          height: layout.height,
+        };
+        pendingClearanceDeltaRef.current = 0;
+        if (!burstActiveRef.current) {
+          followPresentation();
+        }
+        return;
+      }
+      const pendingDelta = pendingClearanceDeltaRef.current;
+      const isOwnClearanceCommit =
+        pendingDelta !== 0 &&
+        sameLayoutValue(layout.x, previous.x) &&
+        sameLayoutValue(layout.y, previous.y) &&
+        sameLayoutValue(layout.width, previous.width) &&
+        sameLayoutValue(layout.height, previous.height + pendingDelta);
+      lastLayoutRef.current = {
+        x: layout.x,
+        y: layout.y,
+        width: layout.width,
+        height: layout.height,
+      };
+      pendingClearanceDeltaRef.current = 0;
+      if (isOwnClearanceCommit) {
+        return;
+      }
       followPresentation();
+    },
+    [readable, followPresentation]
+  );
+
+  const resolvedClearance = presentedSheetTopClearance({
+    topInset,
+    platform: Platform.OS,
+    insetTop,
+    surfaceOriginTop: settled?.origin ?? null,
+    clearance,
+  });
+
+  useLayoutEffect(() => {
+    const previous = committedClearanceRef.current;
+    if (previous === null) {
+      committedClearanceRef.current = resolvedClearance;
+      return;
     }
-  }, [readable, followPresentation]);
+    if (previous !== resolvedClearance) {
+      pendingClearanceDeltaRef.current += resolvedClearance - previous;
+      committedClearanceRef.current = resolvedClearance;
+    }
+  }, [resolvedClearance]);
 
   return {
-    clearance: presentedSheetTopClearance({
-      topInset,
-      platform: Platform.OS,
-      insetTop,
-      surfaceOriginTop: settled?.origin ?? null,
-      clearance,
-    }),
+    clearance: resolvedClearance,
     onLayout,
   };
 }

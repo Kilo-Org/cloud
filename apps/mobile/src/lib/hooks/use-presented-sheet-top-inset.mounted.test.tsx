@@ -1,5 +1,6 @@
+/* eslint-disable max-lines -- mounted hook sampling lifecycle suites stay beside the sampling tests they exercise */
 import { act, createElement, type RefObject } from 'react';
-import { type ViewInstance } from 'react-native';
+import { type LayoutChangeEvent, type ViewInstance } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type SheetHeaderTopInset } from '@/lib/form-sheet';
@@ -331,5 +332,118 @@ describe('usePresentedSheetTopClearance', () => {
     expect(native.read).not.toHaveBeenCalled();
     expect(mounted.read().clearance).toBe(0);
     mounted.unmount();
+  });
+});
+
+function layoutEvent(layout: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}): LayoutChangeEvent {
+  const event = { nativeEvent: { layout } };
+  return event as unknown as LayoutChangeEvent;
+}
+
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+describe('usePresentedSheetTopClearance sampling lifecycle', () => {
+  it('keeps one timer and one burst across intermediate clearance commits', async () => {
+    native.insetTop = 20;
+    native.queued = [40, 30, 20, 10, 0, 0];
+    const mounted = await mount({ clearance: 0 });
+
+    // The mount burst is already active; its first layout only sets the
+    // baseline geometry and must not start a second burst.
+    await act(async () => {
+      mounted.read().onLayout(layoutEvent({ x: 0, y: 0, width: 320, height: 100 }));
+      await Promise.resolve();
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Four samples run up to 500ms; the sample at 500ms sets clearance to 10,
+    // which grows the header from 100 to 110.
+    await advance(500);
+    expect(mounted.read().clearance).toBe(10);
+    expect(vi.getTimerCount()).toBe(1);
+    await act(async () => {
+      mounted.read().onLayout(layoutEvent({ x: 0, y: 0, width: 320, height: 110 }));
+      await Promise.resolve();
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    // The sample at 750ms sets clearance to 20, growing the header to 120.
+    await advance(250);
+    expect(mounted.read().clearance).toBe(20);
+    await act(async () => {
+      mounted.read().onLayout(layoutEvent({ x: 0, y: 0, width: 320, height: 120 }));
+      await Promise.resolve();
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    await advance(700);
+    expect(native.read).toHaveBeenCalledTimes(6);
+    expect(vi.getTimerCount()).toBe(0);
+    mounted.unmount();
+  });
+
+  it('cancels an in-flight burst and starts one fresh burst on external layout', async () => {
+    native.origin = 62;
+    const mounted = await mount({ clearance: 0 });
+    await act(async () => {
+      mounted.read().onLayout(layoutEvent({ x: 0, y: 0, width: 320, height: 100 }));
+      await Promise.resolve();
+    });
+    await advance(0);
+    expect(native.read).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await act(async () => {
+      mounted.read().onLayout(layoutEvent({ x: 0, y: 0, width: 320, height: 150 }));
+      await Promise.resolve();
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    await advance(1400);
+    expect(native.read).toHaveBeenCalledTimes(7);
+    expect(vi.getTimerCount()).toBe(0);
+    mounted.unmount();
+  });
+
+  it('restarts sampling when the reported height changes unexpectedly', async () => {
+    native.origin = 62;
+    const mounted = await mount({ clearance: 0 });
+    await act(async () => {
+      mounted.read().onLayout(layoutEvent({ x: 0, y: 0, width: 320, height: 100 }));
+      await Promise.resolve();
+    });
+    await advance(0);
+    expect(native.read).toHaveBeenCalledTimes(1);
+
+    // No clearance commit is pending, so this height change is external.
+    await act(async () => {
+      mounted.read().onLayout(layoutEvent({ x: 0, y: 0, width: 320, height: 112 }));
+      await Promise.resolve();
+    });
+    expect(vi.getTimerCount()).toBe(1);
+
+    await advance(1400);
+    expect(native.read).toHaveBeenCalledTimes(7);
+    mounted.unmount();
+  });
+
+  it('clears the pending sample timer on unmount', async () => {
+    native.origin = 0;
+    const mounted = await mount({ clearance: 0 });
+    expect(vi.getTimerCount()).toBe(1);
+
+    mounted.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    await advance(1400);
+    expect(native.read).not.toHaveBeenCalled();
   });
 });

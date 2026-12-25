@@ -74,6 +74,22 @@ test('regenerates the key on rotate so the next submit is a fresh intent', () =>
   renderer.unmount();
 });
 
+test('keeps concurrent intent keys separate and rotates only the settled intent', () => {
+  const { renderer, api } = mountHarness();
+
+  const threadA = api.getKey('fp-thread-a');
+  const threadB = api.getKey('fp-thread-b');
+  expect(threadA).not.toBe(threadB);
+
+  // Thread A succeeds while B is still ambiguous/pending: B's retry must keep
+  // the key it already sent so the server ledger can dedupe it.
+  api.rotateKey('fp-thread-a');
+  expect(api.getKey('fp-thread-a')).not.toBe(threadA);
+  expect(api.getKey('fp-thread-b')).toBe(threadB);
+
+  renderer.unmount();
+});
+
 test('each mount holds its own key, never a module-level shared one', () => {
   const firstMount = mountHarness();
   const secondMount = mountHarness();
@@ -82,4 +98,18 @@ test('each mount holds its own key, never a module-level shared one', () => {
 
   firstMount.renderer.unmount();
   secondMount.renderer.unmount();
+});
+
+test('bounds the key map by evicting the oldest slot past the cap', () => {
+  const { renderer, api } = mountHarness();
+
+  const first = api.getKey('fp-0');
+  for (let index = 1; index <= 64; index += 1) {
+    api.getKey(`fp-${index}`);
+  }
+
+  // The map holds the newest 64 slots; the oldest intent is regenerated.
+  expect(api.getKey('fp-0')).not.toBe(first);
+
+  renderer.unmount();
 });

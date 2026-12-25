@@ -33,11 +33,27 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#000000', mutedForeground: '#6F6A61', good: '#22C55E' }),
 }));
 vi.mock('@/lib/pr-review/discussion/use-review-discussion-mutations', () => ({
-  useAddReactionMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useRemoveReactionMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useReplyToCommentMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useResolveThreadMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useUnresolveThreadMutation: () => ({ mutate: vi.fn(), isPending: false }),
+  useAddReactionMutation: () => ({
+    mutate: vi.fn(),
+    pendingCommentNodeIds: [],
+    pendingWithoutCommentNodeId: false,
+  }),
+  useRemoveReactionMutation: () => ({
+    mutate: vi.fn(),
+    pendingCommentNodeIds: [],
+    pendingWithoutCommentNodeId: false,
+  }),
+  useReplyToCommentMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
+  useResolveThreadMutation: () => ({
+    mutate: vi.fn(),
+    pendingThreadIds: [],
+    pendingWithoutThreadId: false,
+  }),
+  useUnresolveThreadMutation: () => ({
+    mutate: vi.fn(),
+    pendingThreadIds: [],
+    pendingWithoutThreadId: false,
+  }),
 }));
 
 const thread: ReviewThread = {

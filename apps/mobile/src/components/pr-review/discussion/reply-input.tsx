@@ -145,7 +145,7 @@ type ReplyInputProps = {
   readonly repo: string;
   readonly number: number;
   readonly commentId: number;
-  readonly reply: ReturnType<typeof useReplyToCommentMutation>;
+  readonly reply: Pick<ReturnType<typeof useReplyToCommentMutation>, 'mutateAsync'>;
   /**
    * The provider arm (s6). Present on a GitLab MR / Bitbucket PR thread:
    * the reply posts `{ threadId, commentNodeId, body }` through the

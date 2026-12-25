@@ -4,7 +4,11 @@ import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DiscussionThread } from './discussion-thread';
-import { DiscussionMutationsProvider } from './discussion-mutations';
+import {
+  type DiscussionMutations,
+  DiscussionMutationsProvider,
+  useDiscussionMutations,
+} from './discussion-mutations';
 import {
   type ReviewComment,
   type ReviewThread,
@@ -58,22 +62,23 @@ const mutationHarness = vi.hoisted(() => ({
   unresolveMutate: vi.fn(),
   addReactionMutate: vi.fn(),
   removeReactionMutate: vi.fn(),
+  replyMutateAsync: vi.fn(),
   calls: { resolve: 0, unresolve: 0, reply: 0, addReaction: 0, removeReaction: 0 },
   resolveState: {
-    isPending: false,
-    variables: undefined as { threadId: string } | undefined,
+    pendingThreadIds: [] as string[],
+    pendingWithoutThreadId: false,
   },
   unresolveState: {
-    isPending: false,
-    variables: undefined as { threadId: string } | undefined,
+    pendingThreadIds: [] as string[],
+    pendingWithoutThreadId: false,
   },
   addReactionState: {
-    isPending: false,
-    variables: undefined as { commentNodeId: string; content: string } | undefined,
+    pendingCommentNodeIds: [] as string[],
+    pendingWithoutCommentNodeId: false,
   },
   removeReactionState: {
-    isPending: false,
-    variables: undefined as { commentNodeId: string; content: string } | undefined,
+    pendingCommentNodeIds: [] as string[],
+    pendingWithoutCommentNodeId: false,
   },
 }));
 
@@ -124,36 +129,40 @@ vi.mock('@/lib/pr-review/discussion/use-review-discussion-mutations', () => ({
     mutationHarness.calls.addReaction += 1;
     return {
       mutate: mutationHarness.addReactionMutate,
-      isPending: mutationHarness.addReactionState.isPending,
-      variables: mutationHarness.addReactionState.variables,
+      pendingCommentNodeIds: mutationHarness.addReactionState.pendingCommentNodeIds,
+      pendingWithoutCommentNodeId: mutationHarness.addReactionState.pendingWithoutCommentNodeId,
     };
   },
   useRemoveReactionMutation: () => {
     mutationHarness.calls.removeReaction += 1;
     return {
       mutate: mutationHarness.removeReactionMutate,
-      isPending: mutationHarness.removeReactionState.isPending,
-      variables: mutationHarness.removeReactionState.variables,
+      pendingCommentNodeIds: mutationHarness.removeReactionState.pendingCommentNodeIds,
+      pendingWithoutCommentNodeId: mutationHarness.removeReactionState.pendingWithoutCommentNodeId,
     };
   },
   useReplyToCommentMutation: () => {
     mutationHarness.calls.reply += 1;
-    return { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false };
+    return {
+      mutate: vi.fn(),
+      mutateAsync: mutationHarness.replyMutateAsync,
+      isPending: false,
+    };
   },
   useResolveThreadMutation: () => {
     mutationHarness.calls.resolve += 1;
     return {
       mutate: mutationHarness.resolveMutate,
-      isPending: mutationHarness.resolveState.isPending,
-      variables: mutationHarness.resolveState.variables,
+      pendingThreadIds: mutationHarness.resolveState.pendingThreadIds,
+      pendingWithoutThreadId: mutationHarness.resolveState.pendingWithoutThreadId,
     };
   },
   useUnresolveThreadMutation: () => {
     mutationHarness.calls.unresolve += 1;
     return {
       mutate: mutationHarness.unresolveMutate,
-      isPending: mutationHarness.unresolveState.isPending,
-      variables: mutationHarness.unresolveState.variables,
+      pendingThreadIds: mutationHarness.unresolveState.pendingThreadIds,
+      pendingWithoutThreadId: mutationHarness.unresolveState.pendingWithoutThreadId,
     };
   },
 }));
@@ -477,14 +486,14 @@ describe('DiscussionThread shared mutations and row memoization', () => {
     mutationHarness.calls.reply = 0;
     mutationHarness.calls.addReaction = 0;
     mutationHarness.calls.removeReaction = 0;
-    mutationHarness.resolveState.isPending = false;
-    mutationHarness.resolveState.variables = undefined;
-    mutationHarness.unresolveState.isPending = false;
-    mutationHarness.unresolveState.variables = undefined;
-    mutationHarness.addReactionState.isPending = false;
-    mutationHarness.addReactionState.variables = undefined;
-    mutationHarness.removeReactionState.isPending = false;
-    mutationHarness.removeReactionState.variables = undefined;
+    mutationHarness.resolveState.pendingThreadIds = [];
+    mutationHarness.resolveState.pendingWithoutThreadId = false;
+    mutationHarness.unresolveState.pendingThreadIds = [];
+    mutationHarness.unresolveState.pendingWithoutThreadId = false;
+    mutationHarness.addReactionState.pendingCommentNodeIds = [];
+    mutationHarness.addReactionState.pendingWithoutCommentNodeId = false;
+    mutationHarness.removeReactionState.pendingCommentNodeIds = [];
+    mutationHarness.removeReactionState.pendingWithoutCommentNodeId = false;
   }
 
   beforeEach(() => {
@@ -552,8 +561,7 @@ describe('DiscussionThread shared mutations and row memoization', () => {
   });
 
   it('scopes pending resolve state to the matching threadId', async () => {
-    mutationHarness.resolveState.isPending = true;
-    mutationHarness.resolveState.variables = { threadId: 'T1' };
+    mutationHarness.resolveState.pendingThreadIds = ['T1'];
     const renderer = await render(
       createElement(
         DiscussionMutationsProvider,
@@ -585,10 +593,10 @@ describe('DiscussionThread shared mutations and row memoization', () => {
     expect((secondToggle.props as Record<string, unknown>).disabled).toBe(false);
     renderer.unmount();
 
-    // Variables absent on a pending mutation falls back to disabling the
+    // A pending mutation without a threadId falls back to disabling the
     // thread(s) rather than silently leaving every toggle enabled.
     resetMutationHarness();
-    mutationHarness.resolveState.isPending = true;
+    mutationHarness.resolveState.pendingWithoutThreadId = true;
     const fallbackRenderer = await render(
       createElement(DiscussionThread, {
         ...baseProps,
@@ -606,10 +614,8 @@ describe('DiscussionThread shared mutations and row memoization', () => {
   });
 
   it('disables both targets when resolve and unresolve are pending concurrently', async () => {
-    mutationHarness.resolveState.isPending = true;
-    mutationHarness.resolveState.variables = { threadId: 'T1' };
-    mutationHarness.unresolveState.isPending = true;
-    mutationHarness.unresolveState.variables = { threadId: 'T2' };
+    mutationHarness.resolveState.pendingThreadIds = ['T1'];
+    mutationHarness.unresolveState.pendingThreadIds = ['T2'];
     const renderer = await render(
       createElement(
         DiscussionMutationsProvider,
@@ -652,12 +658,11 @@ describe('DiscussionThread shared mutations and row memoization', () => {
     expect((unresolveToggle.props as Record<string, unknown>).disabled).toBe(true);
     renderer.unmount();
 
-    // A pending unresolve without variables must still fall back to disabling
+    // A pending unresolve without a threadId must still fall back to disabling
     // its target while a scoped resolve is pending.
     resetMutationHarness();
-    mutationHarness.resolveState.isPending = true;
-    mutationHarness.resolveState.variables = { threadId: 'T1' };
-    mutationHarness.unresolveState.isPending = true;
+    mutationHarness.resolveState.pendingThreadIds = ['T1'];
+    mutationHarness.unresolveState.pendingWithoutThreadId = true;
     const fallbackRenderer = await render(
       createElement(
         DiscussionMutationsProvider,
@@ -690,6 +695,42 @@ describe('DiscussionThread shared mutations and row memoization', () => {
     fallbackRenderer.unmount();
   });
 
+  it('keeps every thread with an in-flight resolve disabled when resolves overlap', async () => {
+    mutationHarness.resolveState.pendingThreadIds = ['T1', 'T2'];
+    const renderer = await render(
+      createElement(
+        DiscussionMutationsProvider,
+        null,
+        createElement(DiscussionThread, {
+          ...baseProps,
+          thread: makeThread({ threadId: 'T1' }),
+          expanded: false,
+        }),
+        createElement(DiscussionThread, {
+          ...baseProps,
+          thread: makeThread({ threadId: 'T2' }),
+          expanded: false,
+        }),
+        createElement(DiscussionThread, {
+          ...baseProps,
+          thread: makeThread({ threadId: 'T3' }),
+          expanded: false,
+        })
+      )
+    );
+    const toggles = renderer.root.findAll(
+      node =>
+        typeof node.type === 'string' &&
+        (node.type as string) === 'Pressable' &&
+        (node.props as Record<string, unknown>).accessibilityLabel === 'Resolve thread'
+    );
+    expect(toggles).toHaveLength(3);
+    expect(toggles[0]?.props.disabled).toBe(true);
+    expect(toggles[1]?.props.disabled).toBe(true);
+    expect(toggles[2]?.props.disabled).toBe(false);
+    renderer.unmount();
+  });
+
   it('scopes reactionsDisabled to the comment rows with pending reactions', async () => {
     const thread = makeThread({
       comments: [
@@ -712,10 +753,8 @@ describe('DiscussionThread shared mutations and row memoization', () => {
         }),
       ],
     });
-    mutationHarness.addReactionState.isPending = true;
-    mutationHarness.addReactionState.variables = { commentNodeId: 'C1', content: 'THUMBS_UP' };
-    mutationHarness.removeReactionState.isPending = true;
-    mutationHarness.removeReactionState.variables = { commentNodeId: 'C2', content: 'THUMBS_UP' };
+    mutationHarness.addReactionState.pendingCommentNodeIds = ['C1'];
+    mutationHarness.removeReactionState.pendingCommentNodeIds = ['C2'];
     const renderer = await render(
       createElement(DiscussionThread, { ...baseProps, thread, expanded: true })
     );
@@ -729,12 +768,11 @@ describe('DiscussionThread shared mutations and row memoization', () => {
     expect(rows[2]?.props.reactionsDisabled).toBe(false);
     renderer.unmount();
 
-    // A pending removeReaction without variables disables every row even while
-    // a scoped addReaction is also in flight.
+    // A pending removeReaction without a commentNodeId disables every row even
+    // while a scoped addReaction is also in flight.
     resetMutationHarness();
-    mutationHarness.addReactionState.isPending = true;
-    mutationHarness.addReactionState.variables = { commentNodeId: 'C1', content: 'THUMBS_UP' };
-    mutationHarness.removeReactionState.isPending = true;
+    mutationHarness.addReactionState.pendingCommentNodeIds = ['C1'];
+    mutationHarness.removeReactionState.pendingWithoutCommentNodeId = true;
     const fallbackRenderer = await render(
       createElement(DiscussionThread, { ...baseProps, thread, expanded: true })
     );
@@ -746,6 +784,60 @@ describe('DiscussionThread shared mutations and row memoization', () => {
     expect(fallbackRows[1]?.props.reactionsDisabled).toBe(true);
     expect(fallbackRows[2]?.props.reactionsDisabled).toBe(true);
     fallbackRenderer.unmount();
+  });
+
+  it('disables every comment with an in-flight same-kind reaction', async () => {
+    const thread = makeThread({
+      comments: [
+        makeComment(),
+        makeComment({
+          commentId: 2,
+          nodeId: 'C2',
+          author: { login: 'bob', avatarUrl: null },
+          bodyMarkdown: 'second',
+          createdAt: '2024-01-02T00:00:00Z',
+          reactions: [],
+        }),
+        makeComment({
+          commentId: 3,
+          nodeId: 'C3',
+          author: { login: 'carol', avatarUrl: null },
+          bodyMarkdown: 'third',
+          createdAt: '2024-01-03T00:00:00Z',
+          reactions: [],
+        }),
+      ],
+    });
+    mutationHarness.addReactionState.pendingCommentNodeIds = ['C1', 'C2'];
+    mutationHarness.removeReactionState.pendingCommentNodeIds = ['C3'];
+    const renderer = await render(
+      createElement(DiscussionThread, { ...baseProps, thread, expanded: true })
+    );
+    const rows = renderer.root.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'CommentRow'
+    );
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.props.reactionsDisabled).toBe(true);
+    expect(rows[1]?.props.reactionsDisabled).toBe(true);
+    expect(rows[2]?.props.reactionsDisabled).toBe(true);
+    renderer.unmount();
+  });
+
+  it('keeps the shared mutations value stable when hook result objects change', async () => {
+    const captured: DiscussionMutations[] = [];
+    function Consumer() {
+      captured.push(useDiscussionMutations());
+      return null;
+    }
+    const element = () =>
+      createElement(DiscussionMutationsProvider, null, createElement(Consumer, null));
+    const renderer = await render(element());
+    await act(() => {
+      renderer.update(element());
+    });
+    expect(captured.length).toBeGreaterThanOrEqual(2);
+    expect(captured.every(value => value === captured[0])).toBe(true);
+    renderer.unmount();
   });
 
   it('keeps per-row callbacks stable across parent re-renders so untouched CommentRows skip re-render', async () => {

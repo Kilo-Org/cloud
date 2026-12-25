@@ -84,11 +84,27 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 const { resolveMutate } = vi.hoisted(() => ({ resolveMutate: vi.fn<() => void>() }));
 
 vi.mock('@/lib/pr-review/discussion/use-review-discussion-mutations', () => ({
-  useAddReactionMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useRemoveReactionMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useReplyToCommentMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useResolveThreadMutation: () => ({ mutate: resolveMutate, isPending: false }),
-  useUnresolveThreadMutation: () => ({ mutate: vi.fn(), isPending: false }),
+  useAddReactionMutation: () => ({
+    mutate: vi.fn(),
+    pendingCommentNodeIds: [],
+    pendingWithoutCommentNodeId: false,
+  }),
+  useRemoveReactionMutation: () => ({
+    mutate: vi.fn(),
+    pendingCommentNodeIds: [],
+    pendingWithoutCommentNodeId: false,
+  }),
+  useReplyToCommentMutation: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
+  useResolveThreadMutation: () => ({
+    mutate: resolveMutate,
+    pendingThreadIds: [],
+    pendingWithoutThreadId: false,
+  }),
+  useUnresolveThreadMutation: () => ({
+    mutate: vi.fn(),
+    pendingThreadIds: [],
+    pendingWithoutThreadId: false,
+  }),
 }));
 
 function countByType(

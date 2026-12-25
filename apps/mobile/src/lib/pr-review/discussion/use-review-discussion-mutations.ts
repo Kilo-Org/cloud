@@ -59,7 +59,7 @@
 // they belong in their own hook (and their own file) to keep the
 // queryKey surface area narrow.
 
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useMutationState, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
@@ -74,6 +74,7 @@ import {
 } from '@/lib/hooks/mutation-generations';
 import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
 import {
+  providerPrRefKey,
   type ProviderPrScope,
   providerPrTriple,
   useProviderPrScope,
@@ -170,6 +171,74 @@ function useDiscussionKeys(scope: ProviderPrScope) {
   };
 }
 
+// The shared discussion hooks stay mounted once for a whole thread list, while
+// several threads can have writes in flight at the same time. Keying every
+// mutation lets the UI derive pending state from the cache (all in-flight
+// entries, not just the observer's latest one), which also survives a collapsed
+// thread's reaction hooks unmounting and remounting.
+function resolveThreadMutationKey(scope: ProviderPrScope, resolved: boolean) {
+  return [
+    'prReview',
+    'discussion',
+    resolved ? 'resolveThread' : 'unresolveThread',
+    providerPrRefKey(scope.ref),
+  ] as const;
+}
+
+function reactionMutationKey(kind: 'add' | 'remove', threadId: string) {
+  return [
+    'prReview',
+    'discussion',
+    kind === 'add' ? 'addReaction' : 'removeReaction',
+    threadId,
+  ] as const;
+}
+
+type PendingTargets = {
+  readonly targets: readonly string[];
+  readonly hasUnknown: boolean;
+};
+
+function selectPendingTargets(
+  pendingVariables: readonly unknown[],
+  readTarget: (variables: unknown) => string | null
+): PendingTargets {
+  const seen = new Set<string>();
+  const targets: string[] = [];
+  let hasUnknown = false;
+  for (const variables of pendingVariables) {
+    const target = readTarget(variables);
+    if (target === null) {
+      hasUnknown = true;
+    } else if (!seen.has(target)) {
+      seen.add(target);
+      targets.push(target);
+    }
+  }
+  return { targets, hasUnknown };
+}
+
+function readThreadId(variables: unknown): string | null {
+  const vars = variables as { threadId?: string } | null | undefined;
+  return vars?.threadId ?? null;
+}
+
+function readCommentNodeId(variables: unknown): string | null {
+  const vars = variables as { commentNodeId?: string } | null | undefined;
+  return vars?.commentNodeId ?? null;
+}
+
+function usePendingTargets(
+  mutationKey: readonly unknown[],
+  readTarget: (variables: unknown) => string | null
+): PendingTargets {
+  const pendingVariables = useMutationState({
+    filters: { mutationKey, exact: true, status: 'pending' },
+    select: mutation => mutation.state.variables,
+  });
+  return selectPendingTargets(pendingVariables, readTarget);
+}
+
 // Fire-and-forget ON PURPOSE: v5 dispatches a mutation's terminal state only
 // after `onSettled` resolves, and a blocked/offline network hangs the refetch
 // `invalidateQueries` triggers — an awaited invalidation would pin the
@@ -235,6 +304,19 @@ type ProviderReplyVars = {
 };
 export type ReplyVars = ReplyToCommentInput | ProviderReplyVars;
 
+function replyIntentFingerprint(scope: ProviderPrScope, input: ReplyVars): string {
+  const { ref } = scope;
+  if (ref.platform === 'github') {
+    return prIntentFingerprint('reply_comment', input as ReplyToCommentInput);
+  }
+  const vars = input as ProviderReplyVars;
+  const commentId = ref.platform === 'gitlab' ? vars.threadId : vars.commentNodeId;
+  return prIntentFingerprint(
+    'reply_comment',
+    providerFingerprintInput(ref, { commentId, body: vars.body })
+  );
+}
+
 export function useReplyToCommentMutation(ref?: ProviderPrRef) {
   const queryClient = useQueryClient();
   const scope = useDiscussionScope(ref);
@@ -243,24 +325,18 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
 
   return useMutation({
     mutationFn: async (input: ReplyVars) => {
+      const fingerprint = replyIntentFingerprint(scope, input);
       try {
         if (scope.ref.platform === 'github') {
           const vars = input as ReplyToCommentInput;
           const result = await trpcClient.githubPrReview.replyToComment.mutate({
             ...vars,
-            operationKey: getKey(prIntentFingerprint('reply_comment', vars)),
+            operationKey: getKey(fingerprint),
           });
-          rotateKey();
+          rotateKey(fingerprint);
           return result;
         }
         const vars = input as ProviderReplyVars;
-        const commentId = scope.ref.platform === 'gitlab' ? vars.threadId : vars.commentNodeId;
-        const operationKey = getKey(
-          prIntentFingerprint(
-            'reply_comment',
-            providerFingerprintInput(scope.ref, { commentId, body: vars.body })
-          )
-        );
         // One call per platform arm: a conditional spread inside a single
         // literal would cross-multiply the identity union with the id
         // union and hand the server gitlab+commentId shapes.
@@ -271,19 +347,19 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
                 ...identity,
                 discussionId: vars.threadId,
                 body: vars.body,
-                operationKey,
+                operationKey: getKey(fingerprint),
               })
             : await trpcClient.providerReview.replyToComment.mutate({
                 ...identity,
                 commentId: vars.commentNodeId,
                 body: vars.body,
-                operationKey,
+                operationKey: getKey(fingerprint),
               });
-        rotateKey();
+        rotateKey(fingerprint);
         return result;
       } catch (error) {
         if (!isPrMutationRetryable(error)) {
-          rotateKey();
+          rotateKey(fingerprint);
         }
         throw mapPrOperationError(error, 'reply');
       }
@@ -314,6 +390,20 @@ export type AddPrCommentInput = {
 // retry is ledger-deduped if the original write eventually lands.
 const PR_COMMENT_UI_DEADLINE_MS = 15_000;
 
+function addPrCommentIntentFingerprint(scope: ProviderPrScope, input: AddPrCommentInput): string {
+  const { ref } = scope;
+  if (ref.platform === 'github') {
+    return prIntentFingerprint('add_pr_comment', input);
+  }
+  // The provider arm posts an unanchored top-level note: a conversation
+  // comment is not pinned to a diff position, so no `anchor` rides the input
+  // or the fingerprint.
+  return prIntentFingerprint(
+    'create_review_comment',
+    providerFingerprintInput(ref, { body: input.body })
+  );
+}
+
 export function useAddPrCommentMutation(ref?: ProviderPrRef) {
   const queryClient = useQueryClient();
   const scope = useDiscussionScope(ref);
@@ -322,40 +412,33 @@ export function useAddPrCommentMutation(ref?: ProviderPrRef) {
 
   return useMutation({
     mutationFn: async (input: AddPrCommentInput) => {
+      const fingerprint = addPrCommentIntentFingerprint(scope, input);
       try {
         if (scope.ref.platform !== 'github') {
-          // The provider arm posts an unanchored top-level note: a
-          // conversation comment is not pinned to a diff position, so no
-          // `anchor` rides the input or the fingerprint.
           const identity = providerWriteIdentity(scope);
           const result = await withUiDeadline(
             trpcClient.providerReview.addComment.mutate({
               ...identity,
               body: input.body,
-              operationKey: getKey(
-                prIntentFingerprint(
-                  'create_review_comment',
-                  providerFingerprintInput(scope.ref, { body: input.body })
-                )
-              ),
+              operationKey: getKey(fingerprint),
             }),
             PR_COMMENT_UI_DEADLINE_MS
           );
-          rotateKey();
+          rotateKey(fingerprint);
           return result;
         }
         const result = await withUiDeadline(
           trpcClient.githubPrReview.addIssueComment.mutate({
             ...input,
-            operationKey: getKey(prIntentFingerprint('add_pr_comment', input)),
+            operationKey: getKey(fingerprint),
           }),
           PR_COMMENT_UI_DEADLINE_MS
         );
-        rotateKey();
+        rotateKey(fingerprint);
         return result;
       } catch (error) {
         if (!isPrMutationRetryable(error)) {
-          rotateKey();
+          rotateKey(fingerprint);
         }
         throw mapPrOperationError(error, 'pr-comment');
       }
@@ -391,10 +474,12 @@ function useResolveToggleMutation(
   const scope = useDiscussionScope(ref);
   const keys = useDiscussionKeys(scope);
   const { getKey, rotateKey } = useHoistedOperationKey();
+  const mutationKey = resolveThreadMutationKey(scope, resolved);
 
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
-  return useMutation({
+  const mutation = useMutation({
+    mutationKey,
     // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
     mutationFn: (vars: { threadId: string }) =>
       // The GitHub arm keeps the pre-s6 chainSave key so its serialization is
@@ -407,20 +492,23 @@ function useResolveToggleMutation(
           if (scope.ref.platform === 'github') {
             return mutateGithub(vars);
           }
+          const fingerprint = providerResolveFingerprint(scope, {
+            threadId: vars.threadId,
+            resolve: resolved,
+          });
           try {
             const input = providerResolveInput(scope, {
               threadId: vars.threadId,
-              resolve: resolved,
-              getKey,
+              operationKey: getKey(fingerprint),
             });
             const result = resolved
               ? await trpcClient.providerReview.resolveThread.mutate(input)
               : await trpcClient.providerReview.unresolveThread.mutate(input);
-            rotateKey();
+            rotateKey(fingerprint);
             return result;
           } catch (error) {
             if (!isPrMutationRetryable(error)) {
-              rotateKey();
+              rotateKey(fingerprint);
             }
             // Not 'reply': the ledger's `operation_in_progress` copy must name
             // the resolve/unresolve the user just repeated, not a reply.
@@ -458,34 +546,45 @@ function useResolveToggleMutation(
       invalidateDiscussionCaches(queryClient, keys);
     },
   });
+  const pending = usePendingTargets(mutationKey, readThreadId);
+  return {
+    ...mutation,
+    pendingThreadIds: pending.targets,
+    pendingWithoutThreadId: pending.hasUnknown,
+  };
+}
+
+/** The ledger fingerprint for a provider resolve / unresolve write. */
+function providerResolveFingerprint(
+  scope: ProviderPrScope,
+  args: { threadId: string; resolve: boolean }
+): string {
+  const { threadId, resolve } = args;
+  const identity = providerWriteIdentity(scope);
+  const intent = resolve ? 'resolve_thread' : 'unresolve_thread';
+  // The fingerprint rides the platform-narrowed identity: its gitlab/
+  // bitbucket arms carry exactly the s1 ref fields the server hashes.
+  return prIntentFingerprint(intent, providerFingerprintInput(identity, { threadId }));
 }
 
 /** The provider `resolveThread` / `unresolveThread` input for one thread. */
 function providerResolveInput(
   scope: ProviderPrScope,
-  args: {
-    threadId: string;
-    resolve: boolean;
-    getKey: (fingerprint: string) => string;
-  }
+  args: { threadId: string; operationKey: string }
 ) {
-  const { threadId, resolve, getKey } = args;
+  const { threadId, operationKey } = args;
   const identity = providerWriteIdentity(scope);
-  const intent = resolve ? 'resolve_thread' : 'unresolve_thread';
-  // The fingerprint rides the platform-narrowed identity: its gitlab/
-  // bitbucket arms carry exactly the s1 ref fields the server hashes.
-  const fingerprint = providerFingerprintInput(identity, { threadId });
   if (identity.platform === 'gitlab') {
     return {
       ...identity,
       discussionId: threadId,
-      operationKey: getKey(prIntentFingerprint(intent, fingerprint)),
+      operationKey,
     };
   }
   return {
     ...identity,
     threadId,
-    operationKey: getKey(prIntentFingerprint(intent, fingerprint)),
+    operationKey,
   };
 }
 
@@ -511,11 +610,12 @@ export function useAddReactionMutation(threadId: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const keys = useGithubDiscussionKeys();
+  const mutationKey = reactionMutationKey('add', threadId);
 
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
-  return useMutation(
-    trpc.githubPrReview.addReaction.mutationOptions({
+  const mutation = useMutation({
+    ...trpc.githubPrReview.addReaction.mutationOptions({
       // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
       onMutate: async ({ commentNodeId, content }) => {
         await queryClient.cancelQueries(keys.threadsPath);
@@ -549,19 +649,27 @@ export function useAddReactionMutation(threadId: string) {
       // threadId comes from the hook closure, so scope.id serializes network
       // calls per thread (rule 2).
       scope: { id: `pr-thread:${threadId}` },
-    })
-  );
+    }),
+    mutationKey,
+  });
+  const pending = usePendingTargets(mutationKey, readCommentNodeId);
+  return {
+    ...mutation,
+    pendingCommentNodeIds: pending.targets,
+    pendingWithoutCommentNodeId: pending.hasUnknown,
+  };
 }
 
 export function useRemoveReactionMutation(threadId: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const keys = useGithubDiscussionKeys();
+  const mutationKey = reactionMutationKey('remove', threadId);
 
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
-  return useMutation(
-    trpc.githubPrReview.removeReaction.mutationOptions({
+  const mutation = useMutation({
+    ...trpc.githubPrReview.removeReaction.mutationOptions({
       // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
       onMutate: async ({ commentNodeId, content }) => {
         await queryClient.cancelQueries(keys.threadsPath);
@@ -595,6 +703,13 @@ export function useRemoveReactionMutation(threadId: string) {
       // threadId comes from the hook closure, so scope.id serializes network
       // calls per thread (rule 2).
       scope: { id: `pr-thread:${threadId}` },
-    })
-  );
+    }),
+    mutationKey,
+  });
+  const pending = usePendingTargets(mutationKey, readCommentNodeId);
+  return {
+    ...mutation,
+    pendingCommentNodeIds: pending.targets,
+    pendingWithoutCommentNodeId: pending.hasUnknown,
+  };
 }

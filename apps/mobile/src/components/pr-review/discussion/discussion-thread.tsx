@@ -68,6 +68,7 @@ import { cn, parseTimestamp, timeAgo } from '@/lib/utils';
 
 // The separator's 14dp (`pt-4`) inset, measured to the next author row's circle.
 const SEPARATED_COMMENT_PADDING = commentAuthorRowTopPadding(14);
+const NO_PENDING_COMMENT_IDS: readonly string[] = [];
 
 type DiscussionThreadProps = {
   readonly owner: string;
@@ -115,15 +116,15 @@ type ThreadCommentListProps = {
   readonly onEditComment?: (comment: ReviewComment, kind: PrCommentKind) => void;
   readonly onDeleteComment?: (comment: ReviewComment, kind: PrCommentKind) => void;
   readonly onToggleReaction: (comment: ReviewComment, content: ReviewReactionContent) => void;
-  readonly pendingAddReactionCommentNodeId: string | null;
-  readonly pendingRemoveReactionCommentNodeId: string | null;
+  readonly pendingAddReactionCommentNodeIds: readonly string[];
+  readonly pendingRemoveReactionCommentNodeIds: readonly string[];
   readonly reactionPendingWithoutVariables: boolean;
 };
 
 type ReactionThreadCommentsProps = Omit<
   ThreadCommentListProps,
-  | 'pendingAddReactionCommentNodeId'
-  | 'pendingRemoveReactionCommentNodeId'
+  | 'pendingAddReactionCommentNodeIds'
+  | 'pendingRemoveReactionCommentNodeIds'
   | 'reactionPendingWithoutVariables'
   | 'onToggleReaction'
 >;
@@ -171,11 +172,9 @@ function DiscussionThreadContent({
   );
   const firstComment = thread.comments[0];
   const resolvePending =
-    resolve.isPending &&
-    (resolve.variables?.threadId == null || resolve.variables.threadId === thread.threadId);
+    resolve.pendingWithoutThreadId || resolve.pendingThreadIds.has(thread.threadId);
   const unresolvePending =
-    unresolve.isPending &&
-    (unresolve.variables?.threadId == null || unresolve.variables.threadId === thread.threadId);
+    unresolve.pendingWithoutThreadId || unresolve.pendingThreadIds.has(thread.threadId);
   const resolveDisabled = resolvePending || unresolvePending;
   const resolveMutate = resolve.mutate;
   const unresolveMutate = unresolve.mutate;
@@ -245,8 +244,8 @@ function DiscussionThreadContent({
             onEditComment={onEditComment}
             onDeleteComment={onDeleteComment}
             onToggleReaction={noopToggleReaction}
-            pendingAddReactionCommentNodeId={null}
-            pendingRemoveReactionCommentNodeId={null}
+            pendingAddReactionCommentNodeIds={NO_PENDING_COMMENT_IDS}
+            pendingRemoveReactionCommentNodeIds={NO_PENDING_COMMENT_IDS}
             reactionPendingWithoutVariables={false}
           />
         )}
@@ -293,13 +292,10 @@ function ReactionThreadComments({
 }: Readonly<ReactionThreadCommentsProps>) {
   const addReaction = useAddReactionMutation(thread.threadId);
   const removeReaction = useRemoveReactionMutation(thread.threadId);
-  const addReactionVariables = addReaction.isPending ? addReaction.variables : undefined;
-  const removeReactionVariables = removeReaction.isPending ? removeReaction.variables : undefined;
-  const pendingAddReactionCommentNodeId = addReactionVariables?.commentNodeId ?? null;
-  const pendingRemoveReactionCommentNodeId = removeReactionVariables?.commentNodeId ?? null;
+  const pendingAddReactionCommentNodeIds = addReaction.pendingCommentNodeIds;
+  const pendingRemoveReactionCommentNodeIds = removeReaction.pendingCommentNodeIds;
   const reactionPendingWithoutVariables =
-    (addReaction.isPending && addReactionVariables === undefined) ||
-    (removeReaction.isPending && removeReactionVariables === undefined);
+    addReaction.pendingWithoutCommentNodeId || removeReaction.pendingWithoutCommentNodeId;
   const addReactionMutate = addReaction.mutate;
   const removeReactionMutate = removeReaction.mutate;
 
@@ -328,8 +324,8 @@ function ReactionThreadComments({
       onEditComment={onEditComment}
       onDeleteComment={onDeleteComment}
       onToggleReaction={onToggleReaction}
-      pendingAddReactionCommentNodeId={pendingAddReactionCommentNodeId}
-      pendingRemoveReactionCommentNodeId={pendingRemoveReactionCommentNodeId}
+      pendingAddReactionCommentNodeIds={pendingAddReactionCommentNodeIds}
+      pendingRemoveReactionCommentNodeIds={pendingRemoveReactionCommentNodeIds}
       reactionPendingWithoutVariables={reactionPendingWithoutVariables}
     />
   );
@@ -346,8 +342,8 @@ function ThreadCommentList({
   onEditComment,
   onDeleteComment,
   onToggleReaction,
-  pendingAddReactionCommentNodeId,
-  pendingRemoveReactionCommentNodeId,
+  pendingAddReactionCommentNodeIds,
+  pendingRemoveReactionCommentNodeIds,
   reactionPendingWithoutVariables,
 }: Readonly<ThreadCommentListProps>) {
   return (
@@ -362,8 +358,8 @@ function ThreadCommentList({
           separated={index > 0}
           reactionsDisabled={
             reactionPendingWithoutVariables ||
-            pendingAddReactionCommentNodeId === comment.nodeId ||
-            pendingRemoveReactionCommentNodeId === comment.nodeId
+            pendingAddReactionCommentNodeIds.includes(comment.nodeId) ||
+            pendingRemoveReactionCommentNodeIds.includes(comment.nodeId)
           }
           readOnly={readOnly}
           reactionsSupported={reactionsSupported}

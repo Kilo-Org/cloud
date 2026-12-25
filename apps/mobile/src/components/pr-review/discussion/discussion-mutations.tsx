@@ -9,7 +9,7 @@
 // Standalone `DiscussionThread` mounts (tests, previews) still work: the thread
 // wraps itself in a local provider when no shared provider is present.
 
-import { createContext, type ReactNode, useContext, useMemo } from 'react';
+import { createContext, type ReactNode, useContext, useMemo, useRef } from 'react';
 
 import {
   useReplyToCommentMutation,
@@ -21,11 +21,44 @@ type ResolveMutation = ReturnType<typeof useResolveThreadMutation>;
 type UnresolveMutation = ReturnType<typeof useUnresolveThreadMutation>;
 type ReplyMutation = ReturnType<typeof useReplyToCommentMutation>;
 
-export type DiscussionMutations = {
-  readonly resolve: Pick<ResolveMutation, 'mutate' | 'isPending' | 'variables'>;
-  readonly unresolve: Pick<UnresolveMutation, 'mutate' | 'isPending' | 'variables'>;
-  readonly reply: ReplyMutation;
+type PendingThreadState = {
+  readonly pendingThreadIds: ReadonlySet<string>;
+  readonly pendingWithoutThreadId: boolean;
 };
+
+export type DiscussionMutations = {
+  readonly resolve: PendingThreadState & Pick<ResolveMutation, 'mutate'>;
+  readonly unresolve: PendingThreadState & Pick<UnresolveMutation, 'mutate'>;
+  readonly reply: Pick<ReplyMutation, 'mutateAsync'>;
+};
+
+// Every mounted thread reads this context value, so keep its identity stable
+// across provider renders: TanStack returns fresh mutation result objects each
+// render while its callbacks stay stable, and the cache-derived pending arrays
+// are rebuilt even when the pending target set did not change.
+function useStablePendingThreadState(
+  pendingThreadIds: readonly string[],
+  pendingWithoutThreadId: boolean
+): PendingThreadState {
+  const signature = JSON.stringify(pendingThreadIds);
+  const cacheRef = useRef<{
+    readonly signature: string;
+    readonly pendingWithoutThreadId: boolean;
+    readonly state: PendingThreadState;
+  } | null>(null);
+  if (
+    cacheRef.current === null ||
+    cacheRef.current.signature !== signature ||
+    cacheRef.current.pendingWithoutThreadId !== pendingWithoutThreadId
+  ) {
+    cacheRef.current = {
+      signature,
+      pendingWithoutThreadId,
+      state: { pendingThreadIds: new Set(pendingThreadIds), pendingWithoutThreadId },
+    };
+  }
+  return cacheRef.current.state;
+}
 
 const DiscussionMutationsContext = createContext<DiscussionMutations | null>(null);
 
@@ -34,29 +67,24 @@ export function DiscussionMutationsProvider({ children }: { readonly children: R
   const resolve = useResolveThreadMutation();
   const unresolve = useUnresolveThreadMutation();
   const reply = useReplyToCommentMutation();
+  const resolveMutate = resolve.mutate;
+  const unresolveMutate = unresolve.mutate;
+  const replyMutateAsync = reply.mutateAsync;
+  const resolvePending = useStablePendingThreadState(
+    resolve.pendingThreadIds,
+    resolve.pendingWithoutThreadId
+  );
+  const unresolvePending = useStablePendingThreadState(
+    unresolve.pendingThreadIds,
+    unresolve.pendingWithoutThreadId
+  );
   const value = useMemo<DiscussionMutations>(
     () => ({
-      resolve: {
-        mutate: resolve.mutate,
-        isPending: resolve.isPending,
-        variables: resolve.variables,
-      },
-      unresolve: {
-        mutate: unresolve.mutate,
-        isPending: unresolve.isPending,
-        variables: unresolve.variables,
-      },
-      reply,
+      resolve: { mutate: resolveMutate, ...resolvePending },
+      unresolve: { mutate: unresolveMutate, ...unresolvePending },
+      reply: { mutateAsync: replyMutateAsync },
     }),
-    [
-      resolve.mutate,
-      resolve.isPending,
-      resolve.variables,
-      unresolve.mutate,
-      unresolve.isPending,
-      unresolve.variables,
-      reply,
-    ]
+    [resolveMutate, resolvePending, unresolveMutate, unresolvePending, replyMutateAsync]
   );
   return (
     <DiscussionMutationsContext.Provider value={value}>

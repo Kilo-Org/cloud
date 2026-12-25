@@ -47,6 +47,8 @@ const hoistedKeys = vi.hoisted(() => ({
   rotateKey: vi.fn(),
 }));
 
+const pendingMutationVariables = vi.hoisted(() => ({ value: [] as unknown[] }));
+
 const hoistedAnnounce = vi.hoisted(() => ({
   announceForA11y: vi.fn(),
 }));
@@ -119,6 +121,10 @@ vi.mock('@tanstack/react-query', () => ({
     lastCapturedOptions = opts;
     return { mutateAsync: vi.fn(), mutate: vi.fn() };
   },
+  useMutationState: (opts: { select?: (mutation: { state: { variables: unknown } }) => unknown }) =>
+    pendingMutationVariables.value.map(variables =>
+      opts.select ? opts.select({ state: { variables } }) : variables
+    ),
   useQueryClient: () => ({
     invalidateQueries: (...args: unknown[]) => invalidateQueriesMock(...args),
     cancelQueries: (...args: unknown[]) => {
@@ -217,6 +223,7 @@ const ADD_COMMENT_INPUT = {
 function resetMocks() {
   lastCapturedOptions = null;
   scopeOverride = null;
+  pendingMutationVariables.value = [];
   replyMutateMock.mockReset();
   resolveMutateMock.mockReset();
   unresolveMutateMock.mockReset();
@@ -283,6 +290,9 @@ describe('useReplyToCommentMutation (P1-A-08c wiring)', () => {
     await lastCapturedOptions?.mutationFn?.(REPLY_INPUT);
 
     expect(hoistedKeys.rotateKey).toHaveBeenCalledTimes(1);
+    expect(hoistedKeys.rotateKey).toHaveBeenCalledWith(
+      prIntentFingerprint('reply_comment', REPLY_INPUT)
+    );
   });
 
   it('keeps the key on an in-progress CONFLICT and maps it onto the reply retryable copy', async () => {
@@ -794,9 +804,10 @@ describe('useResolveThreadMutation / useUnresolveThreadMutation (s6 provider arm
       discussionId: 'd-1',
       operationKey: 'hoisted-op-key',
     });
-    expect(hoistedKeys.getKey).toHaveBeenCalledWith(
-      '{"resource":["gitlab","https://gl.example.com","group/sub/app",12],"threadId":"d-1"}'
-    );
+    const fingerprint =
+      '{"resource":["gitlab","https://gl.example.com","group/sub/app",12],"threadId":"d-1"}';
+    expect(hoistedKeys.getKey).toHaveBeenCalledWith(fingerprint);
+    expect(hoistedKeys.rotateKey).toHaveBeenCalledWith(fingerprint);
   });
 
   it('bitbucket: unresolves by thread id with the workspace-scoped fingerprint', async () => {
@@ -932,6 +943,44 @@ describe('useUnresolveThreadMutation (generation guard + chainSave)', () => {
     opts.onError?.(new Error('boom'), { threadId: 't1' }, context);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
+  });
+});
+
+describe('pending target state derived from the mutation cache', () => {
+  beforeEach(() => {
+    resetMocks();
+  });
+
+  it('collects every pending resolve thread id, not only the latest mutation', () => {
+    pendingMutationVariables.value = [{ threadId: 't1' }, { threadId: 't2' }];
+    const resolve = useResolveThreadMutation();
+    expect(resolve.pendingThreadIds).toEqual(['t1', 't2']);
+    expect(resolve.pendingWithoutThreadId).toBe(false);
+  });
+
+  it('flags a pending resolve without a thread id so callers can fall back', () => {
+    pendingMutationVariables.value = [{ threadId: 't1' }, undefined];
+    const unresolve = useUnresolveThreadMutation();
+    expect(unresolve.pendingThreadIds).toEqual(['t1']);
+    expect(unresolve.pendingWithoutThreadId).toBe(true);
+  });
+
+  it('collects every pending reaction comment id for concurrent writes', () => {
+    pendingMutationVariables.value = [
+      { commentNodeId: 'c1', content: 'THUMBS_UP' },
+      { commentNodeId: 'c2', content: 'THUMBS_UP' },
+      { commentNodeId: 'c1', content: 'THUMBS_UP' },
+    ];
+    const addReaction = useAddReactionMutation('t1');
+    expect(addReaction.pendingCommentNodeIds).toEqual(['c1', 'c2']);
+    expect(addReaction.pendingWithoutCommentNodeId).toBe(false);
+  });
+
+  it('flags a pending reaction without a comment node id so row gating can fall back', () => {
+    pendingMutationVariables.value = [{ content: 'THUMBS_UP' }];
+    const removeReaction = useRemoveReactionMutation('t1');
+    expect(removeReaction.pendingCommentNodeIds).toEqual([]);
+    expect(removeReaction.pendingWithoutCommentNodeId).toBe(true);
   });
 });
 

@@ -1,5 +1,5 @@
-import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
-import { memo, useCallback, useMemo } from 'react';
+import { FlashList, type FlashListRef, type ListRenderItemInfo } from '@shopify/flash-list';
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -131,7 +131,14 @@ export function GroupMemberPicker({
   onToggleMember,
 }: GroupMemberPickerProps) {
   const { t } = useTranslation();
+  const listRef = useRef<FlashListRef<ActiveOrgMember>>(null);
   const selectedMemberIds = useMemo(() => new Set(memberIds), [memberIds]);
+
+  // A narrowed search draws a shorter list under the current offset, so a deep
+  // scroll would leave the matching members above the 320pt viewport.
+  useEffect(() => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [visibleMembers]);
 
   const listStyle = useMemo(
     () => memberListStyle(visibleMembers.length + 1),
@@ -188,7 +195,9 @@ export function GroupMemberPicker({
   }
   return (
     <FlashList<ActiveOrgMember>
+      ref={listRef}
       nestedScrollEnabled
+      keyboardShouldPersistTaps="handled"
       style={listStyle}
       data={visibleMembers}
       keyExtractor={keyExtractor}

@@ -16,6 +16,7 @@ import { type ActiveOrgMember } from '@/lib/hooks/use-organization-queries';
 import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 const FLASH_LIST_VIEWPORT_ROWS = 5;
+const flashListHandle = vi.hoisted(() => ({ scrollToOffset: vi.fn() }));
 
 const choiceRows = vi.hoisted(() => ({
   renders: new Map<string, number>(),
@@ -28,13 +29,20 @@ type FlashListMockProps = {
   renderItem?: (info: { item: ActiveOrgMember | undefined; index: number }) => ReactNode;
   keyExtractor?: (item: ActiveOrgMember | undefined, index: number) => string;
   ListHeaderComponent?: ReactNode;
+  ref?: { current: unknown } | ((ref: unknown) => void);
 };
 
 const flashListMock = vi.hoisted(() => (props: FlashListMockProps) => {
+  const handle = { scrollToOffset: flashListHandle.scrollToOffset };
+  if (typeof props.ref === 'function') {
+    props.ref(handle);
+  } else if (props.ref && typeof props.ref === 'object') {
+    props.ref.current = handle;
+  }
   const visible = (props.data ?? []).slice(0, FLASH_LIST_VIEWPORT_ROWS);
   return createElement(
     'FlashList',
-    props,
+    { ...props, ref: undefined },
     createElement(Fragment, { key: 'header' }, props.ListHeaderComponent),
     ...visible.map((item, index) =>
       createElement(
@@ -223,6 +231,7 @@ beforeEach(() => {
   choiceRows.renders.clear();
   choiceRows.onPress.clear();
   choiceRows.selected.clear();
+  flashListHandle.scrollToOffset.mockClear();
 });
 
 afterEach(() => {
@@ -310,6 +319,7 @@ describe('GroupMemberPicker list', () => {
     const style = list.props.style as { height?: number; flex?: number };
 
     expect(list.props.nestedScrollEnabled).toBe(true);
+    expect(list.props.keyboardShouldPersistTaps).toBe('handled');
     expect(style.flex).toBe(0);
     expect(typeof style.height).toBe('number');
     expect(style.height).toBeGreaterThan(0);
@@ -324,6 +334,21 @@ describe('GroupMemberPicker list', () => {
     expect(memberRows.length).toBeGreaterThan(0);
     expect(memberRows.length).toBeLessThanOrEqual(FLASH_LIST_VIEWPORT_ROWS);
     expect(memberRows.length).toBeLessThan(members.length);
+  });
+
+  it('returns the list to its first member when the visible members change', () => {
+    const members = Array.from({ length: 20 }, (_, index) => member(index));
+    const renderer = mount(createElement(PickerHarness, { members: members.slice(0, 10) }));
+    flashListHandle.scrollToOffset.mockClear();
+
+    act(() => {
+      renderer.update(createElement(PickerHarness, { members: members.slice(10) }));
+    });
+
+    expect(flashListHandle.scrollToOffset).toHaveBeenCalledWith({
+      offset: 0,
+      animated: false,
+    });
   });
 
   it('preserves the grouped card edges around the select-all and member cells', () => {

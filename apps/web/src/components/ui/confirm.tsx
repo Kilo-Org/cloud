@@ -30,6 +30,7 @@ type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>;
 const ConfirmContext = React.createContext<ConfirmFn | null>(null);
 
 type PendingConfirmation = {
+  id: number;
   options: ConfirmOptions;
   resolve: (value: boolean) => void;
 };
@@ -39,6 +40,7 @@ type ConfirmationLifecycle = {
 };
 
 type RenderedDialog = {
+  id: number;
   options: ConfirmOptions;
   open: boolean;
 };
@@ -50,47 +52,61 @@ type RenderedDialog = {
  */
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   const lifecycleRef = React.useRef<ConfirmationLifecycle>({ active: null, queue: [] });
+  const nextIdRef = React.useRef(0);
   // Presentation snapshot: `options` stays populated while the dialog animates closed.
   const [dialog, setDialog] = React.useState<RenderedDialog | null>(null);
 
-  const settle = React.useCallback((result: boolean) => {
+  const createEntry = React.useCallback(
+    (options: ConfirmOptions, resolve: (value: boolean) => void): PendingConfirmation => ({
+      id: ++nextIdRef.current,
+      options,
+      resolve,
+    }),
+    []
+  );
+
+  const settle = React.useCallback((result: boolean, expectedId?: number) => {
     const lifecycle = lifecycleRef.current;
     const settled = lifecycle.active;
     if (!settled) return;
+    if (expectedId !== undefined && settled.id !== expectedId) return;
 
     const next = lifecycle.queue.shift() ?? null;
     lifecycle.active = next;
     if (next) {
-      setDialog({ options: next.options, open: true });
+      setDialog({ id: next.id, options: next.options, open: true });
     } else {
       setDialog(prev => (prev ? { ...prev, open: false } : prev));
     }
     settled.resolve(result);
   }, []);
 
-  const confirm = React.useCallback<ConfirmFn>(options => {
-    const lifecycle = lifecycleRef.current;
-    if (lifecycle.active) {
-      if (options.queue) {
+  const confirm = React.useCallback<ConfirmFn>(
+    options => {
+      const lifecycle = lifecycleRef.current;
+      if (lifecycle.active) {
+        if (options.queue) {
+          return new Promise<boolean>(resolve => {
+            lifecycle.queue.push(createEntry(options, resolve));
+          });
+        }
+        // Existing callers replace an in-flight prompt rather than queueing.
+        const replaced = lifecycle.active;
         return new Promise<boolean>(resolve => {
-          lifecycle.queue.push({ options, resolve });
+          const entry = createEntry(options, resolve);
+          lifecycle.active = entry;
+          setDialog({ id: entry.id, options, open: true });
+          replaced.resolve(false);
         });
       }
-      // Existing callers replace an in-flight prompt rather than queueing.
-      const replaced = lifecycle.active;
       return new Promise<boolean>(resolve => {
-        const entry = { options, resolve };
+        const entry = createEntry(options, resolve);
         lifecycle.active = entry;
-        setDialog({ options, open: true });
-        replaced.resolve(false);
+        setDialog({ id: entry.id, options, open: true });
       });
-    }
-    return new Promise<boolean>(resolve => {
-      const entry = { options, resolve };
-      lifecycle.active = entry;
-      setDialog({ options, open: true });
-    });
-  }, []);
+    },
+    [createEntry]
+  );
 
   React.useEffect(
     () => () => {
@@ -112,12 +128,13 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   );
 
   const options = dialog?.options;
+  const activeId = dialog?.id;
 
   return (
     <ConfirmContext.Provider value={confirm}>
       {children}
       <AlertDialog open={dialog?.open ?? false} onOpenChange={handleOpenChange}>
-        <AlertDialogContent>
+        <AlertDialogContent key={activeId ?? 'closed'}>
           <AlertDialogHeader>
             <AlertDialogTitle>{options?.title}</AlertDialogTitle>
             {options?.description != null && (
@@ -128,12 +145,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
             <AlertDialogCancel>{options?.cancelLabel ?? 'Cancel'}</AlertDialogCancel>
             <AlertDialogAction
               variant={options?.destructive ? 'destructive' : 'default'}
-              onClick={event => {
-                // The action may compose with a close primitive; prevent its
-                // follow-up dismissal from cancelling a synchronously promoted prompt.
-                event.preventDefault();
-                settle(true);
-              }}
+              onClick={() => settle(true, activeId)}
             >
               {options?.confirmLabel ?? 'Confirm'}
             </AlertDialogAction>

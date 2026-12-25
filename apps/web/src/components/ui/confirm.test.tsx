@@ -60,7 +60,7 @@ jest.mock('@/components/ui/alert-dialog', () => {
       variant,
     }: {
       children?: React.ReactNode;
-      onClick?: (event: { preventDefault: () => void; defaultPrevented: boolean }) => void;
+      onClick?: React.MouseEventHandler<HTMLButtonElement>;
       variant?: string;
     }) =>
       createElement(
@@ -68,11 +68,7 @@ jest.mock('@/components/ui/alert-dialog', () => {
         {
           'data-confirm': '',
           'data-variant': variant,
-          onClick: (event: { preventDefault: () => void; defaultPrevented: boolean }) => {
-            onClick?.(event);
-            // Mirrors Radix DialogPrimitive.Close wrapping the action.
-            if (!event.defaultPrevented) mockAlertDialog.onOpenChange?.(false);
-          },
+          onClick,
         },
         children
       ),
@@ -248,16 +244,19 @@ describe('ConfirmProvider', () => {
     expect(getTitle()).toBe('A');
 
     mockAlertDialog.openHistory = [];
+    const firstButton = getConfirmButton();
     await act(async () => {
-      getConfirmButton().click();
+      firstButton.click();
     });
     expect(results.A).toBe(true);
     expect(getTitle()).toBe('B');
     expect(mockAlertDialog.openHistory).toEqual([true]);
+    const secondButton = getConfirmButton();
+    expect(secondButton).not.toBe(firstButton);
 
     mockAlertDialog.openHistory = [];
     await act(async () => {
-      getConfirmButton().click();
+      secondButton.click();
     });
     expect(results.B).toBe(true);
     expect(getTitle()).toBe('C');
@@ -287,12 +286,17 @@ describe('ConfirmProvider', () => {
     expect(getTitle()).toBe('A');
 
     await act(async () => {
-      mockAlertDialog.onOpenChange?.(false);
+      getCancelButton().click();
+    });
+    expect(aResult).toBe(false);
+    expect(bResult).toBeUndefined();
+    expect(getTitle()).toBe('B');
+
+    await act(async () => {
       void confirm({ title: 'D' }).then(value => {
         dResult = value;
       });
     });
-    expect(aResult).toBe(false);
     expect(bResult).toBe(false);
     expect(getTitle()).toBe('D');
     expect(dResult).toBeUndefined();
@@ -353,6 +357,8 @@ describe('ConfirmProvider', () => {
       getConfirmButton().click();
     });
     expect(result).toBe(true);
+    expect(container.querySelector('[data-alert-dialog-closed]')).not.toBeNull();
+    expect(mockAlertDialog.openHistory.at(-1)).toBe(false);
     expect(getTitle()).toBe('Close me');
     expect(getConfirmButton().textContent).toBe('Yes');
     expect(getConfirmButton().getAttribute('data-variant')).toBe('destructive');

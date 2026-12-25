@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useRef, useState, useMemo } from 'react';
-import * as z from 'zod';
 import { Button } from '@/components/ui/button';
 import { LockableContainer } from '../LockableContainer';
 import {
@@ -39,23 +38,14 @@ import {
   useOrganizationWithMembers,
 } from '@/app/api/organizations/hooks';
 import { usePostHog } from 'posthog-js/react';
+import { InviteEmailSchema } from '@/lib/organizations/invite-email';
 
-// The procedure's own address rule: syntax plus the 254-character maximum a
-// mail system delivers. Kept beside the field so an over-length address is
-// reported before the round trip, not as a server rejection toast.
-const emailSchema = z
-  .email({ message: 'Please enter a valid email address' })
-  .max(254, 'Email address must be 254 characters or fewer');
-
-/**
- * The field's own sentence for an address it cannot send: the rule above writes
- * each one, so a well-formed but over-length address names its length instead of
- * being called invalid. `null` means the field may send.
- */
+/** Returns the field's error sentence for an address it cannot send, or null when it may send. */
 export function inviteEmailErrorMessage(value: string): string | null {
-  const result = emailSchema.safeParse(value.trim());
+  const result = InviteEmailSchema.safeParse(value.trim());
   if (result.success) return null;
-  return result.error.issues[0]?.message ?? 'Please enter a valid email address';
+  const issue = result.error.issues[0];
+  return issue?.code === 'too_big' ? issue.message : 'Please enter a valid email address';
 }
 
 /**

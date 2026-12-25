@@ -1,6 +1,8 @@
 import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
+  BitbucketRepositorySchema,
   isValidBitbucketRepositoryPaginationUrl,
+  type BitbucketRepository,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { z } from 'zod';
 import { normalizeBitbucketUuid } from './bitbucket-url.js';
@@ -38,14 +40,7 @@ const BitbucketRepositoryPageSchema = z
 
 type BitbucketRepositoryPayload = z.infer<typeof BitbucketRepositoryPayloadSchema>;
 
-export type BitbucketRepository = {
-  id: string;
-  workspaceUuid: string;
-  name: string;
-  fullName: string;
-  private: boolean;
-  defaultBranch?: string;
-};
+export type { BitbucketRepository };
 
 export type BitbucketRepositoryApiOptions = {
   accessToken: string;
@@ -122,14 +117,16 @@ function normalizeRepository(
     throw new BitbucketApiError('workspace_mismatch');
   }
 
-  return {
+  const normalized = BitbucketRepositorySchema.safeParse({
     id,
     workspaceUuid: workspace.uuid,
     name: repository.name,
     fullName: repository.full_name,
     private: repository.is_private,
     ...(repository.mainbranch ? { defaultBranch: repository.mainbranch.name } : {}),
-  };
+  });
+  if (!normalized.success) throw new BitbucketApiError('invalid_response');
+  return normalized.data;
 }
 
 async function readBoundedJson(response: Response, signal: AbortSignal): Promise<unknown> {

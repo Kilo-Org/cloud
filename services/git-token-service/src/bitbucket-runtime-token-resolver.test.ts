@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  BITBUCKET_MAX_REPOSITORY_ITEMS,
+  BitbucketRepositoryListResultSchema,
+  BitbucketRepositorySchema,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { BitbucketApiError, type BitbucketRepository } from './bitbucket-api.js';
 import {
   listBitbucketRepositories,
@@ -122,13 +126,14 @@ describe('Bitbucket runtime token resolver', () => {
   it('lists repositories through the same organization-only static authorization', async () => {
     const deps = dependencies();
 
-    await expect(
-      listBitbucketRepositories(
-        {} as CloudflareEnv,
-        { userId: 'member-1', orgId: organizationId },
-        deps
-      )
-    ).resolves.toEqual({ status: 'available', repositories: [repository] });
+    const result = await listBitbucketRepositories(
+      {} as CloudflareEnv,
+      { userId: 'member-1', orgId: organizationId },
+      deps
+    );
+    expect(result).toEqual({ status: 'available', repositories: [repository] });
+    expect(BitbucketRepositoryListResultSchema.parse(result)).toEqual(result);
+    expect(BitbucketRepositorySchema.parse(repository)).toEqual(repository);
     expect(deps.listRepositories).toHaveBeenCalledWith({
       accessToken: 'ATCT-runtime-token',
       workspace: authorization.workspace,

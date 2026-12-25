@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { BitbucketRepositorySchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { listBitbucketWorkspaceRepositories } from './bitbucket-api.js';
 
 const REPOSITORY_PAGE_LENGTH = 50;
@@ -31,7 +32,7 @@ function repositoryPayload(overrides: Record<string, unknown> = {}): Record<stri
 }
 
 function numberedUuid(index: number): string {
-  return `00000000-0000-0000-0000-${index.toString(16).padStart(12, '0')}`;
+  return `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`;
 }
 
 describe('listBitbucketWorkspaceRepositories', () => {
@@ -56,13 +57,12 @@ describe('listBitbucketWorkspaceRepositories', () => {
       })
     );
 
-    await expect(
-      listBitbucketWorkspaceRepositories({
-        accessToken,
-        workspace: { slug: 'acme', uuid: `{${workspaceUuid.toUpperCase()}}` },
-        fetch: fetchMock,
-      })
-    ).resolves.toEqual([
+    const repositories = await listBitbucketWorkspaceRepositories({
+      accessToken,
+      workspace: { slug: 'acme', uuid: `{${workspaceUuid.toUpperCase()}}` },
+      fetch: fetchMock,
+    });
+    expect(repositories).toEqual([
       {
         id: repositoryUuid,
         workspaceUuid,
@@ -72,6 +72,7 @@ describe('listBitbucketWorkspaceRepositories', () => {
         defaultBranch: 'main',
       },
     ]);
+    expect(BitbucketRepositorySchema.parse(repositories[0])).toEqual(repositories[0]);
     expect(fetchMock).toHaveBeenCalledWith(
       'https://api.bitbucket.org/2.0/repositories/acme?pagelen=50',
       {
@@ -164,6 +165,9 @@ describe('listBitbucketWorkspaceRepositories', () => {
       anotherRepositoryUuid,
     ]);
     expect(repositories[1]).not.toHaveProperty('defaultBranch');
+    for (const repository of repositories) {
+      expect(BitbucketRepositorySchema.parse(repository)).toEqual(repository);
+    }
     expect(fetchMock).toHaveBeenNthCalledWith(2, next, expect.any(Object));
   });
 
@@ -329,6 +333,10 @@ describe('listBitbucketWorkspaceRepositories', () => {
       ],
     },
     { pagelen: 50, values: [repositoryPayload({ uuid: 'not-a-uuid' })] },
+    {
+      pagelen: 50,
+      values: [repositoryPayload({ uuid: '00000000-0000-0000-0000-000000000001' })],
+    },
     { pagelen: 50, values: [repositoryPayload({ is_private: 'true' })] },
     { pagelen: 50, values: [repositoryPayload({ mainbranch: { name: '' } })] },
   ])('rejects a malformed repository page %#', async payload => {

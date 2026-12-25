@@ -4,6 +4,7 @@ import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
   CachedBitbucketRepositorySchema,
+  type BitbucketRepositoryListResult,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, isNull } from 'drizzle-orm';
 import {
@@ -25,13 +26,7 @@ import {
 import { normalizeBitbucketUuid, parseBitbucketCloneUrl } from './bitbucket-url.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
-export type BitbucketRepositoryListResult =
-  | { status: 'available'; repositories: BitbucketRepository[] }
-  | { status: 'invalid_request' }
-  | { status: 'not_connected' }
-  | { status: 'reconnect_required' }
-  | { status: 'insufficient_permissions' }
-  | { status: 'temporarily_unavailable' };
+export type { BitbucketRepositoryListResult };
 
 export type GetBitbucketTokenParams = {
   userId: string;

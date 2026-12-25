@@ -1228,6 +1228,17 @@ describe('SessionHistoryScreen', () => {
     expect(handleRefetchSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('refetches only the search query while searching on route focus', async () => {
+    listState.isSearching = true;
+    await renderScreen();
+
+    act(() => {
+      fireFocus();
+    });
+    expect(searchRefetchSpy).toHaveBeenCalledTimes(1);
+    expect(handleRefetchSpy).not.toHaveBeenCalled();
+  });
+
   it('refetches stored sessions on foreground while focused', async () => {
     await renderScreen();
 

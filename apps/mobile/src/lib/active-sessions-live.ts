@@ -440,6 +440,30 @@ export function selectActiveExclusionIds(sessions: readonly { id: string }[]): S
 }
 
 /**
+ * Preserve the previous Set reference when the next Set has the same members,
+ * so render-item callbacks keyed on the live set keep their identity across
+ * routine polls and heartbeats that do not change membership.
+ */
+export function stabilizeSessionIdSet<T extends ReadonlySet<string>>(
+  previous: T | undefined,
+  next: T
+): T {
+  if (previous && previous.size === next.size) {
+    let same = true;
+    for (const id of next) {
+      if (!previous.has(id)) {
+        same = false;
+        break;
+      }
+    }
+    if (same) {
+      return previous;
+    }
+  }
+  return next;
+}
+
+/**
  * Drop rows for a disconnected CLI connection. No cloud-sentinel special
  * case needed: CLI disconnect ids never equal `CLOUD_AGENT_CONNECTION_ID`.
  */

@@ -74,7 +74,7 @@ vi.mock('@shopify/flash-list', async () => {
       );
       return React.createElement(
         'FlashList',
-        props,
+        { ...props, renderItem },
         data.flatMap((item, index) =>
           React.createElement(Cell, { key: item.key, item, index, renderItem })
         ),
@@ -332,6 +332,41 @@ describe('AgentSessionListContent liveness', () => {
       ]);
     }
   );
+
+  it('keeps renderItem stable for unchanged active membership and updates live props on changes', () => {
+    const first = session('first');
+    const props = contentProps({
+      sections: [{ title: 'Today', timeZone: 'UTC', data: [first] }],
+      activeSessionIds: new Set(['first']),
+    });
+    const renderer = mount(props);
+    const list = renderer.root.find(node => isHost(node, 'FlashList'));
+    const renderItem = list.props.renderItem;
+
+    act(() => {
+      renderer.update(
+        createElement(AgentSessionListContent, {
+          ...props,
+          activeSessionIds: new Set(['first']),
+        })
+      );
+    });
+    expect(renderer.root.find(node => isHost(node, 'FlashList')).props.renderItem).toBe(renderItem);
+    expect(rows(renderer)).toEqual([{ id: 'first', live: true, metaWhileLive: true }]);
+
+    act(() => {
+      renderer.update(
+        createElement(AgentSessionListContent, {
+          ...props,
+          activeSessionIds: new Set(['other']),
+        })
+      );
+    });
+    expect(renderer.root.find(node => isHost(node, 'FlashList')).props.renderItem).not.toBe(
+      renderItem
+    );
+    expect(rows(renderer)).toEqual([{ id: 'first', live: false, metaWhileLive: true }]);
+  });
 
   it('parks pagination after a programmatic page-one reset and replays the end-reach on the user drag', () => {
     const onEndReached = vi.fn<() => void>();

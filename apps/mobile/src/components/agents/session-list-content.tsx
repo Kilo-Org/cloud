@@ -41,6 +41,7 @@ import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { requestA11yFocus } from '@/lib/a11y/announce';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { stabilizeSessionIdSet } from '@/lib/active-sessions-live';
 import { SESSION_LIST_SORT } from '@/lib/agent-session-sort';
 import { useSessionMutations } from '@/lib/hooks/use-session-mutations';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -393,6 +394,15 @@ export function AgentSessionListContent({
     );
   }
 
+  const activeSessionIdsRef = useRef<ReadonlySet<string> | undefined>(undefined);
+  // Parents may hand a fresh Set on every poll even when liveness membership is
+  // unchanged; preserving identity keeps `renderItem` and FlashList cells stable.
+  const stableActiveSessionIds = useMemo(() => {
+    const stable = stabilizeSessionIdSet(activeSessionIdsRef.current, activeSessionIds);
+    activeSessionIdsRef.current = stable;
+    return stable;
+  }, [activeSessionIds]);
+
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<SessionListRow>) => {
       // The reserved cold-open slots are separate list items in the stored
@@ -420,7 +430,7 @@ export function AgentSessionListContent({
           sortBy={SESSION_LIST_SORT}
           sectionTitle={item.sectionTitle}
           timeZone={item.timeZone}
-          live={activeSessionIds.has(item.session.session_id)}
+          live={stableActiveSessionIds.has(item.session.session_id)}
           metaWhileLive
           onPress={() => {
             onSessionPress(
@@ -440,7 +450,7 @@ export function AgentSessionListContent({
         />
       );
     },
-    [activeSessionIds, onSessionPress, deleteSession, renameSession, searchInputRef]
+    [stableActiveSessionIds, onSessionPress, deleteSession, renameSession, searchInputRef]
   );
 
   const keyExtractor = useCallback((row: SessionListRow) => row.key, []);

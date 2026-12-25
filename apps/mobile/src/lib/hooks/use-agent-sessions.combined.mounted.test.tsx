@@ -413,6 +413,35 @@ describe('combined and live refresh callers', () => {
     }
   );
 
+  it('keeps activeSessionIds identity when active membership is unchanged', async () => {
+    await render();
+    const before = combined().activeSessionIds;
+
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [
+          makeCached({
+            id: 'a1',
+            title: 'heartbeat',
+            createdOnPlatform: 'cli',
+            organizationId: null,
+          }),
+        ],
+      });
+      await flush();
+    });
+    expect(combined().activeSessionIds).toBe(before);
+
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [makeCached({ id: 'replacement', organizationId: null })],
+      });
+      await flush();
+    });
+    expect(combined().activeSessionIds).not.toBe(before);
+    expect(combined().activeSessionIds.has('replacement')).toBe(true);
+  });
+
   it('reconciles page one on the app-foreground edge without refetching retained pages', async () => {
     // Three retained pages: React Query's native focus refetch would re-request
     // all of them, the foreground reconcile must request only page one.

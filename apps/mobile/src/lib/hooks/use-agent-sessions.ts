@@ -15,6 +15,7 @@ import { sortActiveSessionsByCreatedAt } from '@/lib/active-session-order';
 import {
   filterActiveSessionsByOrganization,
   selectActiveExclusionIds,
+  stabilizeSessionIdSet,
 } from '@/lib/active-sessions-live';
 import {
   collectSearchPages,
@@ -248,7 +249,13 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
     [active.canRead, active.data, options?.organizationId]
   );
 
-  const activeSessionIds = useMemo(() => new Set(activeSessions.map(s => s.id)), [activeSessions]);
+  const activeSessionIdsRef = useRef<Set<string> | undefined>(undefined);
+  const activeSessionIds = useMemo(() => {
+    const next = new Set(activeSessions.map(s => s.id));
+    const stable = stabilizeSessionIdSet(activeSessionIdsRef.current, next);
+    activeSessionIdsRef.current = stable;
+    return stable;
+  }, [activeSessions]);
 
   // Unfiltered cache ids for history exclusion. Differs from
   // `activeSessionIds` (org-filtered, tray-oriented) by also covering live

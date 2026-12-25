@@ -283,6 +283,86 @@ describe('UsageFilterSheetView states', () => {
     compatibility.unmount();
   });
 
+  it('renders inference provider suggestions with display labels and adds raw keys', async () => {
+    const onAddFilter = vi.fn((): void => undefined);
+    const filters = addUsageFilter(clearUsageFilters(), 'inferenceProvider', 'include', 'bedrock');
+    const ui = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          dimension: 'inferenceProvider',
+          filters,
+          onAddFilter,
+          suggestions: suggestions({
+            keys: ['bedrock', 'wandb', 'custom-provider'],
+          }),
+        })
+      )
+    );
+    const rows = ui.renderer.root.findAll(type('ChoiceRow'));
+    expect(rows.map(row => row.props.label)).toEqual([
+      'Amazon Bedrock',
+      'Weights & Biases',
+      'Custom Provider',
+    ]);
+    expect(rows[0]?.props.selected).toBe(true);
+    expect(rows[0]?.props.disabled).toBe(true);
+    const wandbRow = rows[1];
+    if (wandbRow === undefined) {
+      throw new Error('expected a suggestion row');
+    }
+    (wandbRow.props.onPress as () => void)();
+    expect(onAddFilter).toHaveBeenCalledWith('inferenceProvider', 'include', 'wandb');
+    ui.unmount();
+  });
+
+  it('searches inference providers by folded display label and raw key', async () => {
+    const labelMatch = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          dimension: 'inferenceProvider',
+          search: 'amazon',
+          suggestions: suggestions({ keys: ['bedrock', 'wandb', 'custom-provider'] }),
+        })
+      )
+    );
+    expect(labelMatch.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual(
+      ['Amazon Bedrock']
+    );
+    labelMatch.unmount();
+
+    const weightsMatch = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          dimension: 'inferenceProvider',
+          search: 'weights',
+          suggestions: suggestions({ keys: ['bedrock', 'wandb', 'custom-provider'] }),
+        })
+      )
+    );
+    expect(
+      weightsMatch.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)
+    ).toEqual(['Weights & Biases']);
+    weightsMatch.unmount();
+
+    const rawKeyMatch = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          dimension: 'inferenceProvider',
+          search: 'wandb',
+          suggestions: suggestions({ keys: ['bedrock', 'wandb', 'custom-provider'] }),
+        })
+      )
+    );
+    expect(
+      rawKeyMatch.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)
+    ).toEqual(['Weights & Biases']);
+    rawKeyMatch.unmount();
+  });
+
   it('offers user only in an organization-wide scope and both directions', async () => {
     const personal = await renderWithProviders(
       createElement(UsageFilterSheetView, props({ scope: PERSONAL }))

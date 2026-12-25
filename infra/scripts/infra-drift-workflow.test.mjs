@@ -157,11 +157,16 @@ test('manual apply remains workflow_dispatch only and lock-preserving', () => {
     apply.slice(planStart, guard),
     /TF_CLI_ARGS_plan: \$\{\{ inputs\.mode == 'plan' && '-lock=false' \|\| '' \}\}/
   );
-  const applyStep = apply.slice(apply.indexOf('- name: Apply plan'));
-  assert.match(
-    applyStep,
-    /^\s*- name: Apply plan\n\s+if: github\.event_name == 'workflow_dispatch' && inputs\.mode == 'apply'/m
+  const importStep = apply.slice(
+    apply.indexOf('- name: Enforce import-only apply'),
+    apply.indexOf('# A slow plan')
   );
+  assert.match(
+    importStep,
+    /^\s*- name: Enforce import-only apply\n\s+if: inputs\.mode == 'apply'$/m
+  );
+  const applyStep = apply.slice(apply.indexOf('- name: Apply plan'));
+  assert.match(applyStep, /^\s*- name: Apply plan\n\s+if: inputs\.mode == 'apply'$/m);
   assert.equal(apply.includes('drift-notify.mjs'), false);
 });
 

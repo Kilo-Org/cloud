@@ -53,7 +53,11 @@ test('drift workflow is scheduled, plan-only, lock-free, and reports one summary
   assert.match(drift, /google-github-actions\/auth@/);
   assert.match(drift, /providers\/github-actions-drift/);
   assert.match(drift, /service_account: opentofu-drift@kilocode\.iam\.gserviceaccount\.com/);
-  assert.equal(drift.includes('opentofu-cloud-iac@'), false, 'drift never uses the writing account');
+  assert.equal(
+    drift.includes('opentofu-cloud-iac@'),
+    false,
+    'drift never uses the writing account'
+  );
   assert.match(drift, /TF_CLI_ARGS_plan: '-lock=false'/);
   assert.match(drift, /plan-report\.mjs plan/);
   assert.equal(drift.includes('plan-report.mjs apply'), false);

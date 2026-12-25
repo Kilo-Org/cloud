@@ -1732,6 +1732,115 @@ describe('scopes', () => {
   });
 });
 
+describe('getBreakdown user labels', () => {
+  test('resolves org-wide user labels, self labels, and leaves personal labels as keys', async () => {
+    const org = await createTestOrganization('Labels org', user.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: other.id,
+      role: 'member',
+    });
+    const memberOrg = await createTestOrganization('Member labels org', other.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: memberOrg.id,
+      kilo_user_id: user.id,
+      role: 'member',
+    });
+    await usage({ requestCount: 1 });
+    await usage({
+      userNumericId: numericId(user),
+      organizationNumericId: org.organization_numeric_id ?? null,
+      requestCount: 2,
+    });
+    await usage({
+      userNumericId: numericId(other),
+      organizationNumericId: org.organization_numeric_id ?? null,
+      requestCount: 3,
+    });
+    await usage({
+      userNumericId: numericId(user),
+      organizationNumericId: memberOrg.organization_numeric_id ?? null,
+      requestCount: 4,
+    });
+    await usage({
+      userNumericId: numericId(other),
+      organizationNumericId: memberOrg.organization_numeric_id ?? null,
+      requestCount: 5,
+    });
+
+    const orgWide = await callerFor().getBreakdown({
+      ...baseInput,
+      organizationId: org.id,
+      viewAs: 'org-wide',
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+    });
+    expect(Object.fromEntries(orgWide.breakdown.map(item => [item.key, item.label]))).toEqual({
+      [user.id]: user.google_user_email,
+      [other.id]: other.google_user_email,
+    });
+
+    const self = await callerFor().getBreakdown({
+      ...baseInput,
+      organizationId: memberOrg.id,
+      viewAs: 'self',
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+    });
+    expect(
+      self.breakdown.map(item => ({ key: item.key, label: item.label, value: item.value }))
+    ).toEqual([{ key: user.id, label: user.google_user_email, value: 4 }]);
+
+    const personal = await callerFor().getBreakdown({
+      ...baseInput,
+      dimension: 'user',
+      metric: 'requests',
+      limit: 100,
+    });
+    expect(
+      personal.breakdown.map(item => ({ key: item.key, label: item.label, value: item.value }))
+    ).toEqual([{ key: user.id, label: user.id, value: 1 }]);
+  });
+
+  test('hides other members’ labels from an admin breakdown caller', async () => {
+    const org = await createTestOrganization('Admin labels org', user.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: other.id,
+      role: 'admin',
+    });
+    await usage({
+      userNumericId: numericId(user),
+      organizationNumericId: org.organization_numeric_id ?? null,
+      requestCount: 2,
+    });
+    await usage({
+      userNumericId: numericId(other),
+      organizationNumericId: org.organization_numeric_id ?? null,
+      requestCount: 3,
+    });
+
+    for (const scope of [
+      { organizationId: org.id, viewAs: 'org-wide' as const },
+      { organizationIds: [org.id] },
+    ]) {
+      const breakdown = await callerFor(other).getBreakdown({
+        ...baseInput,
+        ...scope,
+        dimension: 'user',
+        metric: 'requests',
+        limit: 100,
+      });
+      expect(Object.fromEntries(breakdown.breakdown.map(item => [item.key, item.label]))).toEqual({
+        [user.id]: user.id,
+        [other.id]: other.google_user_email,
+      });
+    }
+  });
+});
+
 describe('resolveOrgUsers', () => {
   async function createChildOrganization(name: string, parentId: string) {
     const child = await createTestOrganization(name, user.id, 0);
@@ -1848,6 +1957,14 @@ describe('resolveOrgUsers', () => {
 
     await db.update(organizations).set({ deleted_at: NOW }).where(eq(organizations.id, parent.id));
 
+    await expect(callerFor().resolveOrgUsers(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Detaching the deleted parent resolves the child's policy; the removed child
+    // membership still does not resolve through the parent.
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: null })
+      .where(eq(organizations.id, child.id));
     await expect(callerFor().resolveOrgUsers(input)).resolves.toEqual({ users: [] });
   });
 

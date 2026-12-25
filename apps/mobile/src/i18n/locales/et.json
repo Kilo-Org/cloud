@@ -1221,6 +1221,7 @@
       "replied": "Vastus on saadetud",
       "empty": "Kirjuta vastus, seejärel saada see.",
       "failed": "Vastamine ei õnnestunud. Uuesti proovimiseks puuduta uuesti.",
+      "locked": "Ava Kilo, et avada lukk ja vastata.",
       "unavailable": "See taotlus ei ole enam ootel."
     }
   },

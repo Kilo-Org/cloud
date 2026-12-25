@@ -621,7 +621,11 @@ describe('provider sign-in', () => {
         accountId,
       ]);
     } finally {
-      await ending.query('COMMIT');
+      try {
+        await ending.query('COMMIT');
+      } finally {
+        await ending.end();
+      }
     }
     expect((await pending).outcome).toBe('signed_in');
     expect(await sessionRow(held.token)).toMatchObject({ status: 'revoked' });
@@ -1099,7 +1103,6 @@ describe('linking inside a session', () => {
               expires_at = now() + interval '10 days' WHERE id = $1`,
       [session.id]
     );
-    const app = await db.connect('uts_app_a');
     await maintainRows(new IdentityStore(app), 'sign_in_rows');
     const kept = await owner.query(
       'SELECT cleanup_kept_at IS NOT NULL AS stamped FROM uts.browser_sessions WHERE id = $1',
@@ -2671,12 +2674,15 @@ describe('email sign-in', () => {
       // The entry waits on the mailbox limit, the row a start holds first. The code row it will
       // judge is still free, so a start holding the limit can reach and update the codes.
       const aside = await db.connectAsOwner();
-      await expect(
-        aside.query('SELECT 1 FROM uts.email_codes WHERE email_hash = $1 FOR UPDATE NOWAIT', [
-          emailHash,
-        ])
-      ).resolves.toBeDefined();
-      await aside.end();
+      try {
+        await expect(
+          aside.query('SELECT 1 FROM uts.email_codes WHERE email_hash = $1 FOR UPDATE NOWAIT', [
+            emailHash,
+          ])
+        ).resolves.toBeDefined();
+      } finally {
+        await aside.end();
+      }
     } finally {
       await blocker.query('ROLLBACK');
       await blocker.end();
@@ -2933,8 +2939,23 @@ describe('email sign-in', () => {
     const email = address();
     await accountWithEmailMethod(email);
     await sendEmail(email);
-    const { result } = await enter(email, '123456');
-    expect(result.outcome).toBe('signed_in');
+    await expect(
+      store.verifyEmailCode({
+        environment,
+        emailHash: keyed('kilo-uts-email', email),
+        sendLimitHash: limitKey(email),
+        codeHash: null as unknown as Uint8Array,
+        sessionTokenHash: sha256(token()),
+        network,
+        binderHashes: [...binders.values()].map(binder => sha256(binder)),
+        unboundReturnTo: UNBOUND_RETURN,
+      })
+    ).rejects.toMatchObject({ failure: 'permanent', sqlState: '22004' });
+    const stored = await owner.query(
+      'SELECT status, attempts FROM uts.email_codes WHERE email = $1',
+      [email]
+    );
+    expect(stored.rows).toEqual([{ status: 'pending', attempts: 0 }]);
   });
 
   it('refuses guesses across older codes: a delivered new email exhausts every earlier code', async () => {
@@ -3044,15 +3065,10 @@ describe('email sign-in', () => {
     const email = address();
     const accountId = await accountWithEmailMethod(email);
     await sendEmail(email);
-    const storeOn = async () =>
-      identityStoreProviderSignIn(
-        new IdentityStore(await db.connect('uts_app_a')),
-        authorityFixture.sso,
-        {
-          orgs: authorityFixture.orgs,
-        }
-      );
-    const [wrongStore, rightStore] = [await storeOn(), await storeOn()];
+    const storeOn = (client: pg.Client) =>
+      identityStoreProviderSignIn(new IdentityStore(client), authorityFixture.sso, {
+        orgs: authorityFixture.orgs,
+      });
     const entry = (entryStore: ProviderSignInStore, code: string, sessionToken: string) =>
       entryStore.verifyEmailCode({
         environment,
@@ -3064,36 +3080,50 @@ describe('email sign-in', () => {
         binderHashes: [...binders.values()].map(binder => sha256(binder)),
         unboundReturnTo: UNBOUND_RETURN,
       });
-    const blocker = await db.connectAsOwner();
-    const {
-      rows: [{ pid }],
-    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-    await blocker.query('BEGIN');
-    await blocker.query('SELECT 1 FROM uts.email_code_limits WHERE email_hash = $1 FOR UPDATE', [
-      limitKey(email),
-    ]);
-    const rightToken = token();
-    let wrong;
-    let right;
+    let wrongClient: pg.Client | undefined;
+    let rightClient: pg.Client | undefined;
+    let blocker: pg.Client | undefined;
     try {
-      wrong = entry(wrongStore, '000000', token());
-      await waitForLockWaiters(owner, pid, 1);
-      right = entry(rightStore, '123456', rightToken);
-      await waitForLockWaiters(owner, pid, 2);
+      wrongClient = await db.connect('uts_app_a');
+      rightClient = await db.connect('uts_app_a');
+      const [wrongStore, rightStore] = [storeOn(wrongClient), storeOn(rightClient)];
+      const rightToken = token();
+      let wrong;
+      let right;
+      blocker = await db.connectAsOwner();
+      const {
+        rows: [{ pid }],
+      } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT 1 FROM uts.email_code_limits WHERE email_hash = $1 FOR UPDATE', [
+        limitKey(email),
+      ]);
+      try {
+        wrong = entry(wrongStore, '000000', token());
+        await waitForLockWaiters(owner, pid, 1);
+        right = entry(rightStore, '123456', rightToken);
+        await waitForLockWaiters(owner, pid, 2);
+      } finally {
+        await blocker.query('ROLLBACK');
+      }
+      expect(await wrong).toMatchObject({ outcome: 'invalid_code' });
+      expect(await right).toEqual({ outcome: 'network_limited' });
+      expect(await sessionRow(rightToken)).toBeUndefined();
+      const sessions = await owner.query(
+        'SELECT 1 FROM uts.browser_sessions WHERE account_id = $1',
+        [accountId]
+      );
+      expect(sessions.rowCount).toBe(0);
+      expect(
+        (await owner.query('SELECT failures FROM uts.network_email_code_failures')).rows
+      ).toEqual([{ failures: 30 }]);
     } finally {
-      await blocker.query('ROLLBACK');
-      await blocker.end();
+      await Promise.allSettled([
+        ...(wrongClient ? [wrongClient.end()] : []),
+        ...(rightClient ? [rightClient.end()] : []),
+        ...(blocker ? [blocker.end()] : []),
+      ]);
     }
-    expect(await wrong).toMatchObject({ outcome: 'invalid_code' });
-    expect(await right).toEqual({ outcome: 'network_limited' });
-    expect(await sessionRow(rightToken)).toBeUndefined();
-    const sessions = await owner.query('SELECT 1 FROM uts.browser_sessions WHERE account_id = $1', [
-      accountId,
-    ]);
-    expect(sessions.rowCount).toBe(0);
-    expect(
-      (await owner.query('SELECT failures FROM uts.network_email_code_failures')).rows
-    ).toEqual([{ failures: 30 }]);
   });
 
   it('counts every +tag spelling of a mailbox against one send limit (B3-27)', async () => {
@@ -3690,35 +3720,40 @@ describe('email sign-in', () => {
     await sendEmail(second);
     // One entry counts the 30th wrong code in a transaction that stays open, so it holds the row.
     const holding = await db.connect('uts_app_b');
-    const holdingStore = identityStoreProviderSignIn(
-      new IdentityStore(holding),
-      authorityFixture.sso
-    );
-    await holding.query('BEGIN');
-    const held = await holdingStore.verifyEmailCode({
-      environment,
-      emailHash: keyed('kilo-uts-email', first),
-      sendLimitHash: limitKey(first),
-      codeHash: keyed('kilo-uts-email-code', `${first}:000000`),
-      sessionTokenHash: sha256(token()),
-      network,
-      binderHashes: [],
-      unboundReturnTo: UNBOUND_RETURN,
-    });
-    expect(held).toMatchObject({ outcome: 'invalid_code' });
-    // The other entry passed the probe (it saw 29) and waits on the row in the upsert.
-    const waiting = enter(second, '000000');
-    await sleep(300);
-    await holding.query('COMMIT');
-    expect((await waiting).result).toEqual({ outcome: 'network_limited' });
-    const counted = await owner.query(
-      `SELECT failures FROM uts.network_email_code_failures WHERE client_network = '192.0.2.0/24'`
-    );
-    expect(counted.rows).toEqual([{ failures: 30 }]);
-    const untouched = await owner.query('SELECT attempts FROM uts.email_codes WHERE email = $1', [
-      second,
-    ]);
-    expect(untouched.rows).toEqual([{ attempts: 0 }]);
+    try {
+      const holdingStore = identityStoreProviderSignIn(
+        new IdentityStore(holding),
+        authorityFixture.sso
+      );
+      await holding.query('BEGIN');
+      const held = await holdingStore.verifyEmailCode({
+        environment,
+        emailHash: keyed('kilo-uts-email', first),
+        sendLimitHash: limitKey(first),
+        codeHash: keyed('kilo-uts-email-code', `${first}:000000`),
+        sessionTokenHash: sha256(token()),
+        network,
+        binderHashes: [],
+        unboundReturnTo: UNBOUND_RETURN,
+      });
+      expect(held).toMatchObject({ outcome: 'invalid_code' });
+      // The other entry passed the probe (it saw 29) and waits on the row in the upsert.
+      const waiting = enter(second, '000000');
+      await sleep(300);
+      await holding.query('COMMIT');
+      expect((await waiting).result).toEqual({ outcome: 'network_limited' });
+      const counted = await owner.query(
+        `SELECT failures FROM uts.network_email_code_failures WHERE client_network = '192.0.2.0/24'`
+      );
+      expect(counted.rows).toEqual([{ failures: 30 }]);
+      const untouched = await owner.query('SELECT attempts FROM uts.email_codes WHERE email = $1', [
+        second,
+      ]);
+      expect(untouched.rows).toEqual([{ attempts: 0 }]);
+    } finally {
+      await holding.query('ROLLBACK').catch(() => undefined);
+      await holding.end();
+    }
   });
 
   it('counts a wrong code without a client address against the shared unknown network bucket', async () => {
@@ -3832,21 +3867,27 @@ describe('privileges and maintenance', () => {
               ('sign_in', $2, now() - interval '2 hours', now() - interval '2 days')`,
       [renewed, stale]
     );
-    const blocker = await db.connectAsOwner();
-    await blocker.query('BEGIN');
-    // A start renews the row and still holds it when the batch reaches it.
-    await blocker.query(
-      `UPDATE uts.email_code_limits SET hour_started_at = now(), day_started_at = now()
-       WHERE purpose = 'sign_in' AND email_hash = $1`,
-      [renewed]
-    );
+    let blocker: pg.Client | undefined;
+    let maintenance: pg.Client | undefined;
     try {
+      blocker = await db.connectAsOwner();
+      maintenance = await db.connect('uts_app_b');
+      await blocker.query('BEGIN');
+      // A start renews the row and still holds it when the batch reaches it.
+      await blocker.query(
+        `UPDATE uts.email_code_limits SET hour_started_at = now(), day_started_at = now()
+         WHERE purpose = 'sign_in' AND email_hash = $1`,
+        [renewed]
+      );
       await expect(
-        maintainProviderSignInRows(new IdentityStore(await db.connect('uts_app_b')))
+        maintainProviderSignInRows(new IdentityStore(maintenance))
       ).resolves.toBeDefined();
       await blocker.query('COMMIT');
     } finally {
-      await blocker.end();
+      await Promise.allSettled([
+        ...(blocker ? [blocker.end()] : []),
+        ...(maintenance ? [maintenance.end()] : []),
+      ]);
     }
     const left = await owner.query<{ email_hash: Buffer }>(
       `SELECT email_hash FROM uts.email_code_limits WHERE email_hash IN ($1, $2)`,

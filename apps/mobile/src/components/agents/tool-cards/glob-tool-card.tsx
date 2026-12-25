@@ -7,7 +7,7 @@ import { FixedPartRow } from '../fixed-part-row';
 import { useOpenPartDetail } from '../open-part-detail-context';
 import { toolPartHasDetails } from '../tool-card-display';
 import { toolStatusLabel } from '../tool-status-label';
-import { buildResultRowsModel } from '../tool-list-model';
+import { buildResultRowsModel, type ResultRowsModel } from '../tool-list-model';
 import { ToolResultRows } from '../tool-result-rows';
 import { useToolDisplay } from '../use-tool-display';
 import { ToolErrorText } from './tool-error-text';
@@ -18,10 +18,14 @@ import { ToolErrorText } from './tool-error-text';
  * into the model), plus the error. Renders only inside the detail sheet —
  * attachments and the pending/running status line live in `ToolPartDetailBody`.
  */
-export function GlobToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
+export function GlobToolCardBody({
+  part,
+  resultModel: providedResultModel,
+}: Readonly<{ part: ToolPart; resultModel?: ResultRowsModel }>) {
   const output = part.state.status === 'completed' ? part.state.output : undefined;
   const error = part.state.status === 'error' ? part.state.error : undefined;
-  const resultModel = output ? buildResultRowsModel(output, 'glob') : undefined;
+  const resultModel =
+    providedResultModel ?? (output ? buildResultRowsModel(output, 'glob') : undefined);
 
   return (
     <View className="gap-2">

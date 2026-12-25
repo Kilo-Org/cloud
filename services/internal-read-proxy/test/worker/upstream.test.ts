@@ -1,5 +1,5 @@
 import type { BundleResult, MintRequest, MintResult } from '@kilocode/sts-contracts';
-import { INTERNAL_READ_PROXY_TOKEN_PREFIX } from '@kilocode/sts-contracts';
+import { INTERNAL_READ_PROXY_TOKEN_PREFIX, StsTransportError } from '@kilocode/sts-contracts';
 import type * as StsContractsModule from '@kilocode/sts-contracts';
 import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify';
 import type * as VerifyModule from '@kilocode/verify';
@@ -10,12 +10,16 @@ import type { Env, ProxyConfig } from '../../src/env';
 import {
   UPSTREAM_UNAVAILABLE,
   assignRedactedProperty,
+  createMemoizedRedactor,
+  fetchBoundedJson,
+  fetchBoundedUpstream,
   hasCredentialPrefix,
   isSensitiveFieldKey,
   mapUpstreamStatus,
   readBoundedBody,
   readBoundedResponse,
   readRequiredProxySecret,
+  readRequiredProxySecrets,
   redactEmailAddresses,
   redactLiteralPreview,
   redactSensitive,
@@ -178,6 +182,67 @@ describe('isSensitiveFieldKey', () => {
       expect(isSensitiveFieldKey(key)).toBe(false);
     }
   );
+
+  it('classifies bare session keys only when includeSession is requested', () => {
+    expect(isSensitiveFieldKey('session')).toBe(false);
+    expect(isSensitiveFieldKey('session', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('user_session', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('req.session', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('userSession', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('appSession', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('sessionValue', { includeSession: true })).toBe(true);
+    expect(isSensitiveFieldKey('session_count', { includeSession: true })).toBe(false);
+    expect(isSensitiveFieldKey('sessionTotal', { includeSession: true })).toBe(false);
+    expect(isSensitiveFieldKey('session_key')).toBe(true);
+  });
+
+  it.each([
+    'auth.bearer',
+    'auth.pat',
+    'req.session',
+    'api.key',
+    'private.key',
+    'encryption.key',
+    'auth.header',
+    'set.cookie',
+    'connection.string',
+    'database.url',
+  ])('treats dotted key %s as sensitive for Sentry projections', key => {
+    expect(isSensitiveFieldKey(key, { includeSession: true })).toBe(true);
+  });
+
+  it.each([
+    'passphraseCount',
+    'apiKeyTotal',
+    'APIKEYTotal',
+    'api_key_total',
+    'apikey_total',
+    'APIKEY_TOTAL',
+    'apikeyCount',
+    'apikey.total',
+    'privateKeySum',
+    'privatekey_sum',
+    'authHeaderCount',
+    'authheader_count',
+    'authheaderCount',
+    'connectionStringTotal',
+    'databaseUrlTotal',
+    'sessionKeyTotal',
+    'sessionkey_count',
+    'secretCount',
+    'sessionIdCount',
+    'session_id_count',
+    'sessionid_count',
+    'pat_count',
+    'bearer_total',
+    'bearer_token_count',
+  ])('does not exempt secret-bearing metric key %s', key => {
+    expect(isSensitiveFieldKey(key)).toBe(true);
+  });
+
+  it.each(['tokenCount', 'sessionTotal'])('keeps benign camelCase metric key %s visible', key => {
+    expect(isSensitiveFieldKey(key, { includeSession: true })).toBe(false);
+  });
 });
 
 describe('redactSensitive', () => {
@@ -866,6 +931,102 @@ describe('readRequiredProxySecret', () => {
   });
 });
 
+describe('secret-bundle read failure logs', () => {
+  const withBundle = (getBundle: () => Promise<BundleResult>): Env => ({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    ...env,
+    STS: {
+      mintTokens: vi.fn(async () => {
+        throw new Error('no mint expected');
+      }),
+      getBundle,
+    },
+  });
+
+  const captureErrors = () => vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+  it('logs one structured record when readRequiredProxySecret fails, without the raw error message', async () => {
+    const errorSpy = captureErrors();
+    try {
+      const result = await readRequiredProxySecret(
+        withBundle(async () => {
+          throw new Error('bundle transport down for axiom-secret-value');
+        }),
+        'IRP_AXIOM_QUERY_TOKEN'
+      );
+      expect(result).toEqual({ ok: false, refusal: UPSTREAM_UNAVAILABLE });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const logged = JSON.parse(String(errorSpy.mock.calls[0]?.[0]));
+      expect(logged).toEqual({
+        event: 'irp.secret_bundle.read_failed',
+        secrets: ['IRP_AXIOM_QUERY_TOKEN'],
+        error: 'SecretUnavailableError',
+        reason: 'unavailable',
+        code: 'upstream_unavailable',
+        retryable: true,
+      });
+      expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain('axiom-secret-value');
+      expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain('bundle transport down');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('logs bounded SecretUnavailableError attribution for readRequiredProxySecrets', async () => {
+    const errorSpy = captureErrors();
+    try {
+      const result = await readRequiredProxySecrets(
+        withBundle(async () => {
+          throw new StsTransportError('timeout', 'bundle transport timed out', {
+            retryAfterSeconds: 7,
+          });
+        }),
+        ['IRP_AXIOM_QUERY_TOKEN', 'IRP_SENTRY_READ_TOKEN']
+      );
+      expect(result).toEqual([
+        { ok: false, refusal: UPSTREAM_UNAVAILABLE },
+        { ok: false, refusal: UPSTREAM_UNAVAILABLE },
+      ]);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+        event: 'irp.secret_bundle.read_failed',
+        secrets: ['IRP_AXIOM_QUERY_TOKEN', 'IRP_SENTRY_READ_TOKEN'],
+        error: 'SecretUnavailableError',
+        reason: 'unavailable',
+        code: 'timeout',
+        retryable: true,
+        retryAfterSeconds: 7,
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('does not log for present or not_configured outcomes', async () => {
+    const errorSpy = captureErrors();
+    try {
+      await readRequiredProxySecret(
+        withBundle(async () => bundleWith('axiom-secret')),
+        'IRP_AXIOM_QUERY_TOKEN'
+      );
+      await readRequiredProxySecret(
+        withBundle(async () => bundleWith(null)),
+        'IRP_AXIOM_QUERY_TOKEN'
+      );
+      await readRequiredProxySecrets(
+        withBundle(async () => bundleWith('axiom-secret')),
+        ['IRP_AXIOM_QUERY_TOKEN']
+      );
+      expect(
+        await readRequiredProxySecrets({ ...env, STS: undefined }, ['IRP_AXIOM_QUERY_TOKEN'])
+      ).toEqual([{ ok: false, refusal: { status: 'not_configured' } }]);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
+
 describe('fetchWebEligibility', () => {
   const config: ProxyConfig = {
     environment: 'development',
@@ -999,5 +1160,96 @@ describe('fetchWebEligibility', () => {
     expect(redactSensitive('Bearer\fsecretToken123')).toBe('Bearer [secret]');
     expect(redactSensitive('Basic\vYWxpY2U6c2VjcmV0')).toBe('Basic [secret]');
     expect(redactSensitive('Basic\u3000YWxpY2U6c2VjcmV0')).toBe('Basic [secret]');
+  });
+});
+
+describe('fetchBoundedUpstream', () => {
+  const baseOptions = {
+    url: 'https://example.invalid/upstream',
+    init: {},
+    maxBytes: 1024,
+  };
+  const options = () => ({ ...baseOptions, deadlineMs: Date.now() + 5_000 });
+
+  it('classifies a fetch rejection after abort as timeout', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      throw new TypeError('aborted');
+    });
+    await expect(
+      fetchBoundedUpstream({ ...options(), fetchImpl, signal: controller.signal })
+    ).resolves.toEqual({ ok: false, error: { status: 'timeout' } });
+  });
+
+  it('classifies a bounded read failure after abort as timeout', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const broken = new ReadableStream<Uint8Array>({
+      pull(stream) {
+        stream.error(new Error('stream broken'));
+      },
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(broken));
+    await expect(
+      fetchBoundedUpstream({ ...options(), fetchImpl, signal: controller.signal })
+    ).resolves.toEqual({ ok: false, error: { status: 'timeout' } });
+  });
+
+  it('maps non-2xx responses with the fallback retry-after header', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response('limited', {
+          status: 429,
+          headers: { 'x-querylimit-retry-after': '42' },
+        })
+    );
+    await expect(
+      fetchBoundedUpstream({
+        ...options(),
+        fetchImpl,
+        signal: new AbortController().signal,
+        retryAfterFallbackHeader: 'x-querylimit-retry-after',
+      })
+    ).resolves.toEqual({
+      ok: false,
+      error: { status: 'unavailable', retryAfterSeconds: 42 },
+    });
+  });
+
+  it('parses JSON and reports contract mismatches as unavailable', async () => {
+    const encode = (body: string) =>
+      vi.fn<typeof fetch>(async () => new Response(body, { status: 200 }));
+    await expect(
+      fetchBoundedJson(
+        { ...options(), fetchImpl: encode('{"ok":true}'), signal: new AbortController().signal },
+        value => (typeof value === 'object' && value !== null ? value : null)
+      )
+    ).resolves.toEqual({ ok: true, data: { ok: true } });
+    await expect(
+      fetchBoundedJson(
+        { ...options(), fetchImpl: encode('not-json'), signal: new AbortController().signal },
+        value => value as { ok: boolean }
+      )
+    ).resolves.toEqual({ ok: false, error: UPSTREAM_UNAVAILABLE });
+    await expect(
+      fetchBoundedJson(
+        { ...options(), fetchImpl: encode('{"ok":true}'), signal: new AbortController().signal },
+        () => null
+      )
+    ).resolves.toEqual({ ok: false, error: UPSTREAM_UNAVAILABLE });
+  });
+
+  it('applies a memoized redactor to deep redaction with identical collision handling', () => {
+    expect(
+      redactSensitiveDeep(
+        { 'a@example.com': ['a@example.com'], token: { nested: 'Bearer abc' } },
+        0,
+        createMemoizedRedactor()
+      )
+    ).toEqual({
+      '[email]': ['[email]'],
+      token: '[secret]',
+    });
   });
 });

@@ -172,17 +172,23 @@ export async function getOrganizationGuardrailsPolicy(
 ): Promise<OrganizationGuardrailsPolicy> {
   const { mcpEnforcement, inputScan, outputScan, skill } = resolveGuardrailsSettings(organization);
   const inputGroupId = enkryptInputGuardrailGroupId(organization.settings);
-  const appliesToMember =
-    !inputScan.enabled ||
-    inputGroupId === null ||
-    (await isInGroup(organization.id, inputGroupId, kiloUserId));
+  const appliesToMemberPromise =
+    !inputScan.enabled || inputGroupId === null
+      ? Promise.resolve(true)
+      : isInGroup(organization.id, inputGroupId, kiloUserId);
+  const allowedServersPromise =
+    mcpEnforcement === 'off' ? Promise.resolve([]) : listAllowedMcpServers(organization.id);
+  const [appliesToMember, allowedServers] = await Promise.all([
+    appliesToMemberPromise,
+    allowedServersPromise,
+  ]);
   return {
     inputScan: appliesToMember ? inputScan : { enabled: false, scanToolResults: false },
     outputScan,
     skill,
     mcp: {
       enforcement: mcpEnforcement,
-      allowedServers: mcpEnforcement === 'off' ? [] : await listAllowedMcpServers(organization.id),
+      allowedServers,
     },
   };
 }

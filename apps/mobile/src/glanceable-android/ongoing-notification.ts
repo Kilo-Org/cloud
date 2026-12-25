@@ -10,6 +10,7 @@ import {
   primaryGlanceableCount,
   resolveGlanceableStatus,
 } from '@/lib/glanceable/presentation';
+import { parseTimestamp } from '@/lib/utils';
 
 import { type GlanceableClockFormat } from './home-copy';
 
@@ -46,7 +47,7 @@ function checkedLine(
   snapshot: GlanceableAgentsSnapshot,
   format: NotificationFormat
 ): string | null {
-  if (!Number.isFinite(Date.parse(snapshot.updatedAt))) {
+  if (!Number.isFinite(parseTimestamp(snapshot.updatedAt).getTime())) {
     return null;
   }
   const time = format.formatClock(snapshot.updatedAt);

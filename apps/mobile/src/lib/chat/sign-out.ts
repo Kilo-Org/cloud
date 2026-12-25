@@ -1,6 +1,7 @@
 import { encryptedDatabase } from '@/lib/persist/encrypted-kv';
 import { clearChatBackends } from './backend-store';
 import { forgetKiloMcp, forgetMcpEnabled } from './kilo-mcp';
+import { clearNativeToolSchemaCache } from './native-request';
 import { forgetQuestions } from './pending';
 import { releaseEveryChat } from './registry';
 import { forgetRemoteMcp } from './remote-mcp';
@@ -25,6 +26,7 @@ function forgetMcpState(): void {
   clearRemoteMcpServers();
   clearSettingsToolsEnabled();
   clearChatBackends();
+  clearNativeToolSchemaCache();
 }
 
 /** The failure a refused wipe names, which never carries the account or a chat. */

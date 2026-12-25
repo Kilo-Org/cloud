@@ -285,7 +285,7 @@ it('lists each variant under its exact ID in provider details', () => {
     })
   );
 
-  const ids = [...document.querySelectorAll('tbody tr td:nth-child(2) > div:last-child')];
+  const ids = [...document.querySelectorAll('tbody tr td:nth-child(2) > div:nth-child(2)')];
   expect(ids.map(id => id.textContent)).toEqual([modelId, `${modelId}:tee`]);
 });
 

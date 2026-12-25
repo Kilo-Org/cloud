@@ -8,6 +8,7 @@ import {
   type InternalReadProxyKnownService,
 } from '@kilocode/sts-contracts';
 import type { ProxyConfig } from './env';
+import { LEASE_HARD_DEADLINE_MARGIN_MS } from './token-ledger';
 import {
   encodeRouteOutput,
   type RouteConnectionRefusal,
@@ -98,7 +99,7 @@ async function execute(
   executor: RouteExecutor,
   expiresAtMs: number
 ): Promise<RouteExecutionOutput> {
-  const hardDeadlineMs = expiresAtMs - 2_000;
+  const hardDeadlineMs = expiresAtMs - LEASE_HARD_DEADLINE_MARGIN_MS;
   if (hardDeadlineMs - Date.now() <= 1_000) {
     return encodeRouteOutput({ status: 'timeout' });
   }

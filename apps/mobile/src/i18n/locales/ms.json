@@ -1197,6 +1197,7 @@
       "replied": "Balasan dihantar",
       "empty": "Tulis balasan kemudian hantar.",
       "failed": "Tidak dapat menjawab. Ketik semula untuk mencuba lagi.",
+      "locked": "Buka Kilo untuk membuka kunci dan menjawab.",
       "unavailable": "Permintaan ini tidak lagi menunggu."
     }
   },

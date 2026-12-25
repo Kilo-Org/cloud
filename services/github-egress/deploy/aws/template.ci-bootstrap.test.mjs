@@ -172,8 +172,10 @@ test('CI deploy role restricts writes to tagged builders, change sets, and expli
     'autoscaling:SuspendProcesses',
     'autoscaling:ResumeProcesses',
   ]);
+  const imagePurpose = egressTemplate.Metadata.KiloImagePurpose;
+  assert.equal(imagePurpose, 'github-egress');
   assert.deepEqual(bySid.PruneOldEgressAmis.Condition, {
-    StringEquals: { 'ec2:ResourceTag/Purpose': 'github-egress' },
+    StringEquals: { 'ec2:ResourceTag/Purpose': imagePurpose },
   });
 
   // EC2 image and snapshot ARNs omit the account segment (arn:aws:ec2:region::snapshot/*).

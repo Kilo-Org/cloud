@@ -1,9 +1,6 @@
 import { NextResponse } from 'next/server';
 import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
-import {
-  createSignInCode,
-  deleteSignInCode,
-} from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { deleteSignInCode } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { MAGIC_LINK_TOKEN_PURPOSE } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { sendAccountLinkCodeEmail } from '@kilocode/web-shared/lib/email';
 import { AUTH_PROVIDER_DISPLAY_NAMES } from '@kilocode/web-shared/lib/auth/constants';
@@ -17,11 +14,10 @@ import {
 } from '@/lib/auth/email-signin-eligibility';
 import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import {
-  claimEmailCodeSend,
   getPendingLinkBySecret,
+  issuePendingLinkEmailCode,
   readPendingLinkSecret,
   releaseEmailCodeSend,
-  setPendingLinkEmailChallenge,
 } from '@/lib/auth/pending-link';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
@@ -81,20 +77,18 @@ export const POST = withRestTiming(
       );
     }
 
-    if (!(await claimEmailCodeSend(secret))) {
-      if (!(await getPendingLinkBySecret(secret))) {
-        return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
-      }
+    const issued = await issuePendingLinkEmailCode(secret, user.google_user_email);
+    if (issued.status === 'expired') {
+      return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
+    }
+    if (issued.status === 'too_many_codes') {
       return NextResponse.json(
         { error: 'TOO_MANY_CODES', message: 'No more codes can be sent for this request.' },
         { status: 429 }
       );
     }
 
-    const { code, challengeId } = await createSignInCode(user.google_user_email, {
-      purpose: MAGIC_LINK_TOKEN_PURPOSE.accountLink,
-    });
-    await setPendingLinkEmailChallenge(secret, challengeId);
+    const { code } = issued;
     const result = await sendAccountLinkCodeEmail(
       user.google_user_email,
       code,

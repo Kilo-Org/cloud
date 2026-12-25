@@ -206,8 +206,15 @@ describe('o11y worker', () => {
       '0',
       'user_123',
       '',
+      'org_456',
+      'kilo-auto/frontier',
+      'build',
+      '1',
+      '0',
+      '["function:get_weather","function:searchDocs"]',
+      '["function:searchDocs"]',
     ]);
-    expect(call.doubles).toEqual([45, 123, 200]);
+    expect(call.doubles).toEqual([45, 123, 200, 2, 1, 10, 20, 0, 3, 30]);
 
     expect(pipelineSpy.send).toHaveBeenCalledOnce();
     expect(pipelineSpy.send.mock.calls[0][0]).toEqual([
@@ -223,8 +230,91 @@ describe('o11y worker', () => {
         complete_request_ms: 123,
         status_code: 200,
         created_at: expect.any(Number) as number,
+        organization_id: 'org_456',
+        requested_model: 'kilo-auto/frontier',
+        mode: 'build',
+        is_streaming: true,
+        is_anonymous: false,
+        stream_outcome: undefined,
+        tools_available: '["function:get_weather","function:searchDocs"]',
+        tools_used: '["function:searchDocs"]',
+        tools_available_count: 2,
+        tools_used_count: 1,
+        input_tokens: 10,
+        output_tokens: 20,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 3,
+        total_tokens: 30,
       },
     ]);
+  });
+
+  it('normalizes omitted optional API metrics attributes in AE and stream records', async () => {
+    const aeSpy = makeWriteDataPointSpy();
+    const pipelineSpy = makePipelineSpy();
+    const env = makeTestEnv({
+      O11Y_API_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+      API_METRICS_STREAM: pipelineSpy as unknown as Env['API_METRICS_STREAM'],
+    });
+    const {
+      organizationId: _organizationId,
+      mode: _mode,
+      tokens: _tokens,
+      ...body
+    } = makeValidApiMetricsBody({ isStreaming: false, isAnonymous: true });
+    const request = new IncomingRequest('https://example.com/ingest/api-metrics', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
+      },
+      body: JSON.stringify(body),
+    });
+
+    const ctx = createExecutionContext();
+    await workerFetch(request, env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    expect(aeSpy.writeDataPoint).toHaveBeenCalledOnce();
+    const call = aeSpy.writeDataPoint.mock.calls[0][0];
+    expect(call.blobs).toEqual([
+      'openai',
+      'anthropic/claude-sonnet-4.5',
+      'kilo-gateway',
+      '0',
+      'openai',
+      '0',
+      'user_123',
+      '',
+      '',
+      'kilo-auto/frontier',
+      '',
+      '0',
+      '1',
+      '["function:get_weather","function:searchDocs"]',
+      '["function:searchDocs"]',
+    ]);
+    expect(call.doubles).toEqual([45, 123, 200, 2, 1, -1, -1, -1, -1, -1]);
+
+    expect(pipelineSpy.send).toHaveBeenCalledOnce();
+    const [record] = pipelineSpy.send.mock.calls[0][0];
+    expect(record).toMatchObject({
+      requested_model: 'kilo-auto/frontier',
+      is_streaming: false,
+      is_anonymous: true,
+      tools_available: '["function:get_weather","function:searchDocs"]',
+      tools_used: '["function:searchDocs"]',
+      tools_available_count: 2,
+      tools_used_count: 1,
+    });
+    expect(record.organization_id).toBeUndefined();
+    expect(record.mode).toBeUndefined();
+    expect(record.stream_outcome).toBeUndefined();
+    expect(record.input_tokens).toBeUndefined();
+    expect(record.output_tokens).toBeUndefined();
+    expect(record.cache_write_tokens).toBeUndefined();
+    expect(record.cache_hit_tokens).toBeUndefined();
+    expect(record.total_tokens).toBeUndefined();
   });
 
   it('returns 204 and logs a rejected Pipeline send for api metrics', async () => {
@@ -327,8 +417,15 @@ describe('o11y worker', () => {
       '0',
       'user_123',
       'upstream_error',
+      'org_456',
+      'kilo-auto/frontier',
+      'build',
+      '1',
+      '0',
+      '["function:get_weather","function:searchDocs"]',
+      '["function:searchDocs"]',
     ]);
-    expect(call.doubles).toEqual([45, 123, 502]);
+    expect(call.doubles).toEqual([45, 123, 502, 2, 1, 10, 20, 0, 3, 30]);
   });
 
   it('rejects an unknown streamOutcome', async () => {
@@ -603,13 +700,7 @@ describe('session metrics RPC', () => {
     expect(aeSpy.writeDataPoint).toHaveBeenCalledOnce();
     const call = aeSpy.writeDataPoint.mock.calls[0][0];
     expect(call.indexes).toEqual(['cli']);
-    expect(call.blobs).toEqual([
-      'completed',
-      'cli',
-      'org_456',
-      'user_123',
-      'anthropic/claude-sonnet-4',
-    ]);
+    expect(call.blobs).toEqual(['completed', 'cli', 'organization', '', 'anthropic']);
     expect(call.doubles).toEqual([60000, 1500, 5, 12, 2, 21000, 0.15, 1, 0, 1, 1, 0]);
 
     expect(pipelineSpy.send).toHaveBeenCalledOnce();
@@ -630,6 +721,7 @@ describe('session metrics RPC', () => {
         compaction_count: 1,
         stuck_tool_call_count: 0,
         auto_compaction_count: 1,
+        metrics_bounded: false,
         ingest_version: 1,
         created_at: expect.any(Number) as number,
       },
@@ -691,7 +783,11 @@ describe('session metrics RPC', () => {
 
   it('marks a record whose counted figures cover only part of the session', async () => {
     const aeSpy = makeWriteDataPointSpy();
-    const env = makeTestEnv({ O11Y_SESSION_METRICS: aeSpy as unknown as AnalyticsEngineDataset });
+    const pipelineSpy = makePipelineSpy();
+    const env = makeTestEnv({
+      O11Y_SESSION_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+      SESSION_METRICS_STREAM: pipelineSpy as unknown as Env['SESSION_METRICS_STREAM'],
+    });
     const ctx = createExecutionContext();
     const instance = new Worker(ctx, env);
 
@@ -699,10 +795,14 @@ describe('session metrics RPC', () => {
       ...makeValidSessionMetrics(),
       metricsBounded: true,
     });
+    await waitOnExecutionContext(ctx);
 
     const call = aeSpy.writeDataPoint.mock.calls[0][0];
     expect(call.doubles[11]).toBe(1);
-    // The exported stream keeps its immutable schema; the flag rides the AE point.
+    expect(pipelineSpy.send).toHaveBeenCalledOnce();
+    expect(pipelineSpy.send.mock.calls[0][0][0]).toMatchObject({
+      metrics_bounded: true,
+    });
   });
 
   it('defaults ingestVersion to 0 when omitted', async () => {
@@ -751,8 +851,8 @@ describe('session metrics RPC', () => {
 
     const normalizedCall = aeSpy.writeDataPoint.mock.calls[0][0];
     expect(normalizedCall.indexes).toEqual(['vscode']);
-    // Raw platform is preserved in blob2 and the immutable stream schema.
-    expect(normalizedCall.blobs[1]).toBe('  VSCODE  ');
+    // The Analytics Engine label is bounded to the canonical platform; the stream keeps raw input.
+    expect(normalizedCall.blobs[1]).toBe('vscode');
     expect(pipelineSpy.send.mock.calls[0][0][0]).toMatchObject({ platform: '  VSCODE  ' });
 
     const arbitraryPlatforms = [
@@ -773,6 +873,72 @@ describe('session metrics RPC', () => {
       .map(call => call[0].indexes[0]);
     expect(arbitraryIndexes).toEqual(arbitraryPlatforms.map(() => 'unknown'));
     expect(new Set(arbitraryIndexes).size).toBe(1);
+  });
+
+  it('bounds all Analytics Engine string labels across arbitrary platforms, identifiers, and models', async () => {
+    const aeSpy = makeWriteDataPointSpy();
+    const env = makeTestEnv({
+      O11Y_SESSION_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+    });
+    const ctx = createExecutionContext();
+    const instance = new Worker(ctx, env);
+
+    const platforms = [
+      '__proto__',
+      'constructor',
+      '  VSCODE  ',
+      'client-a',
+      'client-b',
+      'x'.repeat(256),
+    ];
+    const organizations = ['org_1', 'org_2', 'org_3', '   ', '', 'org_6'];
+    const users = ['user_1', 'user_2', 'user_3', 'canary-user-marker', 'user_5', 'user_6'];
+    const models = [
+      'anthropic/claude-sonnet-4',
+      'vendor-a/private-model',
+      'custom-slug',
+      'OTHER/router',
+      '',
+      'custom-router/model',
+    ];
+
+    for (let i = 0; i < platforms.length; i++) {
+      await instance.ingestSessionMetrics({
+        ...makeValidSessionMetrics(),
+        platform: platforms[i],
+        organizationId: organizations[i],
+        kiloUserId: users[i],
+        model: models[i],
+      });
+    }
+    await waitOnExecutionContext(ctx);
+
+    const calls = aeSpy.writeDataPoint.mock.calls.flatMap(([event]) => (event ? [event] : []));
+    expect(calls).toHaveLength(platforms.length);
+    const platformLabels = calls.map(call => call.indexes?.[0]);
+    const platformBlobs = calls.map(call => call.blobs?.[1]);
+    expect(new Set(platformLabels).size).toBeLessThanOrEqual(2);
+    expect(new Set(platformBlobs).size).toBeLessThanOrEqual(2);
+    for (const label of [...platformLabels, ...platformBlobs]) {
+      expect(['vscode', 'unknown']).toContain(label);
+    }
+    expect(new Set(calls.map(call => call.blobs?.[2])).size).toBeLessThanOrEqual(2);
+    for (const call of calls) {
+      expect(['', 'organization']).toContain(call.blobs?.[2]);
+      expect(call.blobs?.[3]).toBe('');
+      expect(['', 'anthropic', 'other']).toContain(call.blobs?.[4]);
+    }
+    const serialized = JSON.stringify(calls);
+    for (const raw of [
+      'org_1',
+      'org_2',
+      'user_1',
+      'canary-user-marker',
+      'vendor-a/private-model',
+      'custom-slug',
+    ]) {
+      expect(serialized).not.toContain(raw);
+    }
   });
 
   it('rejects invalid session metrics', async () => {

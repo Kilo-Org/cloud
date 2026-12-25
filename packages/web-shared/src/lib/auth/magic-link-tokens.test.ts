@@ -479,6 +479,34 @@ describe('Magic Link Tokens', () => {
       ]);
       expect(results.toSorted()).toEqual(['invalid', 'ok']);
     });
+
+    it('uses a caller-provided challenge ID and participates in the caller transaction', async () => {
+      const challengeId = '00000000-0000-4000-8000-000000000001';
+      const { code, challengeId: returnedChallengeId } = await createSignInCode(testEmail, {
+        challengeId,
+      });
+
+      expect(returnedChallengeId).toBe(challengeId);
+      const row = await rowFor(testEmail);
+      expect(row?.challenge_id).toBe(challengeId);
+      expect(await verifyAndConsumeSignInCode(testEmail, code, challengeId)).toBe('ok');
+    });
+
+    it('rolls back issued rows when the caller transaction fails', async () => {
+      const challengeId = '00000000-0000-4000-8000-000000000002';
+      await expect(
+        db.transaction(async tx => {
+          await createSignInCode(testEmail, { tx, challengeId });
+          throw new Error('caller rolled back');
+        })
+      ).rejects.toThrow('caller rolled back');
+
+      const rows = await db
+        .select()
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.email, testEmail));
+      expect(rows).toEqual([]);
+    });
   });
 
   describe('verifyAndConsumeSignInCode', () => {

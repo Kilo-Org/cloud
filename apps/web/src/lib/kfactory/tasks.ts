@@ -306,6 +306,7 @@ export type KFactoryTaskUnit = {
   description: string;
   machineVersion: number;
   state: string;
+  version: number;
   checklist: KFactoryTaskChecklistItem[];
   conditions: KFactoryTaskCondition[];
 };
@@ -343,6 +344,8 @@ export type KFactoryTaskRevision = {
   configurationId: string;
   configurationRevisionId: string;
   machineVersion: number;
+  taskMachineVersion: number;
+  state: string;
   createdAt: string;
   prompt: string;
   milestones: KFactoryTaskMilestone[];
@@ -352,6 +355,8 @@ export type KFactoryTaskRevision = {
 
 export type KFactoryTask = KFactoryTaskSummary & {
   revisions: KFactoryTaskRevisionIndexEntry[];
+  taskMachineVersion: number;
+  state: string;
   prompt: string;
   milestones: KFactoryTaskMilestone[];
   units: KFactoryTaskUnit[];
@@ -367,6 +372,7 @@ export type KFactoryTaskChange =
       configurationRevisionId: string;
     }
   | { kind: 'machine_version'; action: 'updated'; from: number; to: number }
+  | { kind: 'task_state'; action: 'updated'; from: string; to: string }
   | { kind: 'milestone'; id: string; action: 'added' | 'removed' | 'updated'; fields?: string[] }
   | { kind: 'unit'; id: string; action: 'added' | 'removed' | 'updated'; fields?: string[] }
   | {
@@ -499,18 +505,19 @@ type SnapshotCondition = {
   prerequisiteState: string;
 };
 
-type SnapshotUnit = {
+export type KFactoryTaskSnapshotUnit = {
   id: string;
   position: number;
   milestoneId: string | null;
   descriptionContentId: string;
   machineVersion: number;
   state: string;
+  version: number;
   conditions: SnapshotCondition[];
   checklist: SnapshotChecklistItem[];
 };
 
-type TaskSnapshot = {
+export type KFactoryTaskSnapshot = {
   revisionId: string;
   taskId: string;
   version: number;
@@ -518,14 +525,15 @@ type TaskSnapshot = {
   configurationId: string;
   configurationRevisionId: string;
   machineVersion: number;
+  taskState: string;
   createdAt: Date;
   milestones: SnapshotMilestone[];
-  units: SnapshotUnit[];
+  units: KFactoryTaskSnapshotUnit[];
 };
 
 type CurrentTaskState = {
   task: TaskRow;
-  snapshot: TaskSnapshot;
+  snapshot: KFactoryTaskSnapshot;
 };
 
 type TextSlot =
@@ -563,6 +571,7 @@ type DraftUnit = {
   description: TextSlot;
   machineVersion: number;
   state: string;
+  version: number;
   checklist: DraftChecklistItem[];
   conditions: DraftCondition[];
 };
@@ -572,6 +581,7 @@ type DraftTask = {
   configurationId: string;
   configurationRevisionId: string;
   machineVersion: number;
+  taskState: string;
   milestones: DraftMilestone[];
   units: DraftUnit[];
 };
@@ -600,6 +610,7 @@ type ResolvedUnit = {
   descriptionContentId: string;
   machineVersion: number;
   state: string;
+  version: number;
   checklist: ResolvedChecklistItem[];
   conditions: Array<{
     position: number;
@@ -614,6 +625,7 @@ type ResolvedTask = {
   configurationId: string;
   configurationRevisionId: string;
   machineVersion: number;
+  taskState: string;
   milestones: ResolvedMilestone[];
   units: ResolvedUnit[];
 };
@@ -625,6 +637,7 @@ function validateDraftStructure(
   const workflowMachineVersion = options.workflow.unitMachine.version;
   const workflowStates = new Set(options.workflow.unitMachine.states);
   if (draft.machineVersion !== workflowMachineVersion) return false;
+  if (!options.workflow.taskMachine.states.includes(draft.taskState)) return false;
   const milestoneIds = new Set<string>();
   for (const milestone of draft.milestones) {
     if (
@@ -645,7 +658,9 @@ function validateDraftStructure(
       unit.position >= draft.units.length ||
       unit.machineVersion !== workflowMachineVersion ||
       unit.state.length === 0 ||
-      !workflowStates.has(unit.state)
+      !workflowStates.has(unit.state) ||
+      !Number.isInteger(unit.version) ||
+      unit.version < 1
     ) {
       return false;
     }
@@ -716,6 +731,7 @@ function buildDraftForCreate(
     configurationId: input.configurationId,
     configurationRevisionId: input.configurationRevisionId,
     machineVersion,
+    taskState: workflow.taskMachine.initial,
     milestones: (input.milestones ?? []).map((milestone, position) => ({
       id: milestone.id,
       position,
@@ -731,6 +747,7 @@ function buildDraftForCreate(
       description: { kind: 'new', text: unit.description },
       machineVersion: unit.machineVersion ?? machineVersion,
       state: workflow.unitMachine.initial,
+      version: 1,
       checklist: (unit.checklist ?? []).map((item, itemPosition) => {
         const done = item.done ?? false;
         return {
@@ -753,7 +770,7 @@ function buildDraftForCreate(
 }
 
 function buildDraftForUpdate(
-  previous: TaskSnapshot,
+  previous: KFactoryTaskSnapshot,
   input: UpdateKFactoryTaskInput,
   ownerId: string,
   now: Date,
@@ -767,6 +784,14 @@ function buildDraftForUpdate(
     previousState !== undefined && workflow.unitMachine.states.includes(previousState)
       ? previousState
       : workflow.unitMachine.initial;
+  const keptTaskState = resolveKFactoryTaskMachineState(previous.taskState, workflow);
+  const keptUnitVersion = (
+    previousUnit: KFactoryTaskSnapshotUnit | undefined,
+    nextState: string
+  ) => {
+    if (!previousUnit) return 1;
+    return nextState === previousUnit.state ? previousUnit.version : previousUnit.version + 1;
+  };
 
   return {
     prompt:
@@ -776,6 +801,7 @@ function buildDraftForUpdate(
     configurationId,
     configurationRevisionId,
     machineVersion,
+    taskState: keptTaskState,
     milestones:
       input.milestones !== undefined
         ? input.milestones.map((milestone, position) => ({
@@ -808,13 +834,15 @@ function buildDraftForUpdate(
             const previousChecklistById = new Map(
               (previousUnit?.checklist ?? []).map(item => [item.id, item])
             );
+            const nextState = keptUnitState(previousUnit?.state);
             return {
               id: unit.id,
               position,
               milestoneId: unit.milestoneId ?? null,
               description: { kind: 'new', text: unit.description },
               machineVersion: unit.machineVersion ?? workflow.unitMachine.version,
-              state: keptUnitState(previousUnit?.state),
+              state: nextState,
+              version: keptUnitVersion(previousUnit, nextState),
               checklist: (unit.checklist ?? []).map((item, itemPosition) => {
                 const done = item.done ?? false;
                 const previousItem = previousChecklistById.get(item.id);
@@ -841,27 +869,31 @@ function buildDraftForUpdate(
               })),
             };
           })
-        : previous.units.map(unit => ({
-            id: unit.id,
-            position: unit.position,
-            milestoneId: unit.milestoneId,
-            description: { kind: 'reuse', contentId: unit.descriptionContentId },
-            machineVersion: workflow.unitMachine.version,
-            state: keptUnitState(unit.state),
-            checklist: unit.checklist.map(item => ({
-              id: item.id,
-              position: item.position,
-              label: { kind: 'reuse', contentId: item.labelContentId },
-              done: item.done,
-              completedBy: item.completedBy,
-              completedAt: item.completedAt,
-            })),
-            conditions: unit.conditions.map(condition => ({
-              condition: condition.condition,
-              workItemId: condition.prerequisiteUnitId,
-              state: condition.prerequisiteState,
-            })),
-          })),
+        : previous.units.map(unit => {
+            const nextState = keptUnitState(unit.state);
+            return {
+              id: unit.id,
+              position: unit.position,
+              milestoneId: unit.milestoneId,
+              description: { kind: 'reuse', contentId: unit.descriptionContentId },
+              machineVersion: workflow.unitMachine.version,
+              state: nextState,
+              version: keptUnitVersion(unit, nextState),
+              checklist: unit.checklist.map(item => ({
+                id: item.id,
+                position: item.position,
+                label: { kind: 'reuse', contentId: item.labelContentId },
+                done: item.done,
+                completedBy: item.completedBy,
+                completedAt: item.completedAt,
+              })),
+              conditions: unit.conditions.map(condition => ({
+                condition: condition.condition,
+                workItemId: condition.prerequisiteUnitId,
+                state: condition.prerequisiteState,
+              })),
+            };
+          }),
   };
 }
 
@@ -909,6 +941,7 @@ function resolveDraft(
     configurationId: draft.configurationId,
     configurationRevisionId: draft.configurationRevisionId,
     machineVersion: draft.machineVersion,
+    taskState: draft.taskState,
     milestones: draft.milestones.map(milestone => ({
       id: milestone.id,
       position: milestone.position,
@@ -926,6 +959,7 @@ function resolveDraft(
         descriptionContentId,
         machineVersion: unit.machineVersion,
         state: unit.state,
+        version: unit.version,
         checklist: unit.checklist.map(item => {
           const labelContentId = resolve(item.label);
           if (!labelContentId) throw new Error('KFactory checklist label was not staged');
@@ -993,7 +1027,7 @@ function buildGraph(units: readonly KFactoryTaskUnit[]): KFactoryTaskGraph {
 }
 
 function snapshotToDetailed(
-  snapshot: TaskSnapshot,
+  snapshot: KFactoryTaskSnapshot,
   textById: ReadonlyMap<string, string>
 ): { prompt: string; milestones: KFactoryTaskMilestone[]; units: KFactoryTaskUnit[] } {
   const text = (contentId: string): string => {
@@ -1017,6 +1051,7 @@ function snapshotToDetailed(
       description: text(unit.descriptionContentId),
       machineVersion: unit.machineVersion,
       state: unit.state,
+      version: unit.version,
       checklist: unit.checklist.map(item => ({
         id: item.id,
         position: item.position,
@@ -1066,6 +1101,7 @@ function draftToDetailed(
       description: requiredText(unit.description),
       machineVersion: unit.machineVersion,
       state: unit.state,
+      version: unit.version,
       checklist: unit.checklist.map(item => ({
         id: item.id,
         position: item.position,
@@ -1083,7 +1119,7 @@ function draftToDetailed(
   };
 }
 
-function collectSnapshotContentIds(snapshot: TaskSnapshot): string[] {
+function collectSnapshotContentIds(snapshot: KFactoryTaskSnapshot): string[] {
   const ids = new Set<string>([snapshot.promptContentId]);
   for (const milestone of snapshot.milestones) {
     if (milestone.planContentId) ids.add(milestone.planContentId);
@@ -1100,7 +1136,7 @@ async function loadTaskContentTexts(
   db: KFactoryDatabase,
   store: KFactoryBlobStore,
   ownerId: string,
-  snapshot: TaskSnapshot
+  snapshot: KFactoryTaskSnapshot
 ): Promise<Map<string, string>> {
   const contentIds = collectSnapshotContentIds(snapshot);
   const versions = await db
@@ -1130,7 +1166,7 @@ async function loadTaskContentTexts(
 }
 
 async function loadSnapshotRows(
-  db: KFactoryDatabase,
+  db: Pick<KFactoryDatabase, 'select'>,
   revision: {
     id: string;
     taskId: string;
@@ -1139,9 +1175,10 @@ async function loadSnapshotRows(
     configurationId: string;
     configurationRevisionId: string;
     machineVersion: number;
+    taskState: string;
     createdAt: Date;
   }
-): Promise<TaskSnapshot> {
+): Promise<KFactoryTaskSnapshot> {
   const milestoneRows = await db
     .select({
       id: taskRevisionMilestones.milestoneId,
@@ -1162,6 +1199,7 @@ async function loadSnapshotRows(
       descriptionContentId: taskRevisionUnits.descriptionContentId,
       machineVersion: taskRevisionUnits.machineVersion,
       state: taskRevisionUnits.state,
+      version: taskRevisionUnits.version,
     })
     .from(taskRevisionUnits)
     .where(eq(taskRevisionUnits.revisionId, revision.id))
@@ -1226,6 +1264,7 @@ async function loadSnapshotRows(
     configurationId: revision.configurationId,
     configurationRevisionId: revision.configurationRevisionId,
     machineVersion: revision.machineVersion,
+    taskState: revision.taskState,
     createdAt: revision.createdAt,
     milestones: milestoneRows.map(row => ({ ...row })),
     units: unitRows.map(unit => ({
@@ -1237,11 +1276,11 @@ async function loadSnapshotRows(
 }
 
 async function loadRevisionSnapshot(
-  db: KFactoryDatabase,
+  db: Pick<KFactoryDatabase, 'select'>,
   ownerId: string,
   taskId: string,
   revisionId: string
-): Promise<TaskSnapshot | null> {
+): Promise<KFactoryTaskSnapshot | null> {
   const [revision] = await db
     .select({
       id: taskRevisions.id,
@@ -1251,6 +1290,7 @@ async function loadRevisionSnapshot(
       configurationId: taskRevisions.configurationId,
       configurationRevisionId: taskRevisions.configurationRevisionId,
       machineVersion: taskRevisions.machineVersion,
+      taskState: taskRevisions.taskState,
       createdAt: taskRevisions.createdAt,
     })
     .from(taskRevisions)
@@ -1267,8 +1307,8 @@ async function loadRevisionSnapshot(
   return loadSnapshotRows(db, revision);
 }
 
-async function loadTaskCurrentState(
-  db: KFactoryDatabase,
+export async function loadTaskCurrentState(
+  db: Pick<KFactoryDatabase, 'select'>,
   ownerId: string,
   taskId: string
 ): Promise<CurrentTaskState | null> {
@@ -1281,6 +1321,13 @@ async function loadTaskCurrentState(
   const snapshot = await loadRevisionSnapshot(db, ownerId, taskId, task.currentRevisionId);
   if (!snapshot) throw new Error('KFactory task revision is unavailable');
   return { task, snapshot };
+}
+
+export function resolveKFactoryTaskMachineState(
+  taskState: string,
+  workflow: KFactoryWorkflowDefinition
+): string {
+  return workflow.taskMachine.states.includes(taskState) ? taskState : workflow.taskMachine.initial;
 }
 
 export async function resolveConfigurationPinWorkflow(
@@ -1351,6 +1398,7 @@ async function insertTaskStructure(
           descriptionContentId: unit.descriptionContentId,
           machineVersion: unit.machineVersion,
           state: unit.state,
+          version: unit.version,
         }))
       );
     }
@@ -1517,6 +1565,13 @@ export async function getKFactoryTask(
     .from(taskRevisions)
     .where(eq(taskRevisions.taskId, taskId))
     .orderBy(asc(taskRevisions.version));
+  const workflow = await resolveConfigurationPinWorkflow(
+    db,
+    ownerId,
+    current.snapshot.configurationId,
+    current.snapshot.configurationRevisionId
+  );
+  if (!workflow) throw new Error('KFactory task workflow pin is unavailable');
   const textById = await loadTaskContentTexts(db, store, ownerId, current.snapshot);
   const detailed = snapshotToDetailed(current.snapshot, textById);
   const summary = toSummary({
@@ -1535,6 +1590,8 @@ export async function getKFactoryTask(
       machineVersion: row.machineVersion,
       createdAt: row.createdAt.toISOString(),
     })),
+    taskMachineVersion: workflow.taskMachine.version,
+    state: resolveKFactoryTaskMachineState(current.snapshot.taskState, workflow),
     prompt: detailed.prompt,
     milestones: detailed.milestones,
     units: detailed.units,
@@ -1551,6 +1608,13 @@ export async function readKFactoryTaskRevision(
 ): Promise<KFactoryTaskRevision | null> {
   const snapshot = await loadRevisionSnapshot(db, ownerId, taskId, revisionId);
   if (!snapshot) return null;
+  const workflow = await resolveConfigurationPinWorkflow(
+    db,
+    ownerId,
+    snapshot.configurationId,
+    snapshot.configurationRevisionId
+  );
+  if (!workflow) throw new Error('KFactory task workflow pin is unavailable');
   const textById = await loadTaskContentTexts(db, store, ownerId, snapshot);
   const detailed = snapshotToDetailed(snapshot, textById);
   return {
@@ -1560,12 +1624,103 @@ export async function readKFactoryTaskRevision(
     configurationId: snapshot.configurationId,
     configurationRevisionId: snapshot.configurationRevisionId,
     machineVersion: snapshot.machineVersion,
+    taskMachineVersion: workflow.taskMachine.version,
+    state: resolveKFactoryTaskMachineState(snapshot.taskState, workflow),
     createdAt: snapshot.createdAt.toISOString(),
     prompt: detailed.prompt,
     milestones: detailed.milestones,
     units: detailed.units,
     graph: buildGraph(detailed.units),
   };
+}
+
+export class KFactoryTaskTransitionStaleError extends Error {
+  constructor() {
+    super('KFactory task transition version is stale');
+  }
+}
+
+export async function appendKFactoryTaskTransitionRevision(
+  tx: KFactoryTransaction,
+  input: {
+    ownerId: string;
+    taskId: string;
+    expectedVersion: number;
+    snapshot: KFactoryTaskSnapshot;
+    taskState: string;
+    unitChange?: { unitId: string; state: string; version: number };
+  }
+): Promise<{ revisionId: string; version: number }> {
+  const nextVersion = input.expectedVersion + 1;
+  const revisionId = randomUUID();
+  const resolved: ResolvedTask = {
+    promptContentId: input.snapshot.promptContentId,
+    configurationId: input.snapshot.configurationId,
+    configurationRevisionId: input.snapshot.configurationRevisionId,
+    machineVersion: input.snapshot.machineVersion,
+    taskState: input.taskState,
+    milestones: input.snapshot.milestones.map(milestone => ({
+      id: milestone.id,
+      position: milestone.position,
+      planContentId: milestone.planContentId,
+      exitCriteriaContentId: milestone.exitCriteriaContentId,
+      outline: milestone.outline,
+    })),
+    units: input.snapshot.units.map(unit => {
+      const changed = input.unitChange?.unitId === unit.id;
+      return {
+        id: unit.id,
+        position: unit.position,
+        milestoneId: unit.milestoneId,
+        descriptionContentId: unit.descriptionContentId,
+        machineVersion: unit.machineVersion,
+        state: changed ? (input.unitChange?.state ?? unit.state) : unit.state,
+        version: changed ? (input.unitChange?.version ?? unit.version) : unit.version,
+        checklist: unit.checklist.map(item => ({
+          id: item.id,
+          position: item.position,
+          labelContentId: item.labelContentId,
+          done: item.done,
+          completedBy: item.completedBy,
+          completedAt: item.completedAt,
+        })),
+        conditions: unit.conditions.map(condition => ({
+          position: condition.position,
+          condition: condition.condition,
+          prerequisiteUnitId: condition.prerequisiteUnitId,
+          prerequisiteState: condition.prerequisiteState,
+        })),
+      };
+    }),
+  };
+  const [updated] = await tx
+    .update(tasks)
+    .set({
+      version: nextVersion,
+      currentRevisionId: revisionId,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(tasks.id, input.taskId),
+        eq(tasks.ownerId, input.ownerId),
+        eq(tasks.version, input.expectedVersion)
+      )
+    )
+    .returning(taskRowSelection);
+  if (!updated) throw new KFactoryTaskTransitionStaleError();
+  await tx.insert(taskRevisions).values({
+    id: revisionId,
+    taskId: input.taskId,
+    version: nextVersion,
+    promptContentId: resolved.promptContentId,
+    configurationId: resolved.configurationId,
+    configurationRevisionId: resolved.configurationRevisionId,
+    machineVersion: resolved.machineVersion,
+    taskState: resolved.taskState,
+  });
+  await insertTaskStructure(tx, revisionId, resolved);
+  return { revisionId, version: nextVersion };
 }
 
 export async function createKFactoryTask(
@@ -1641,6 +1796,7 @@ export async function createKFactoryTask(
           configurationId: resolved.configurationId,
           configurationRevisionId: resolved.configurationRevisionId,
           machineVersion: resolved.machineVersion,
+          taskState: resolved.taskState,
         });
         await insertTaskStructure(tx, revisionId, resolved);
         await appendKFactoryJournalEntry(tx, {
@@ -1734,7 +1890,7 @@ function sameConditions(
 }
 
 function diffTaskSnapshots(
-  previousSnapshot: TaskSnapshot,
+  previousSnapshot: KFactoryTaskSnapshot,
   previous: {
     prompt: string;
     milestones: readonly KFactoryTaskMilestone[];
@@ -1768,6 +1924,14 @@ function diffTaskSnapshots(
       action: 'updated',
       from: previousSnapshot.machineVersion,
       to: draft.machineVersion,
+    });
+  }
+  if (previousSnapshot.taskState !== draft.taskState) {
+    changes.push({
+      kind: 'task_state',
+      action: 'updated',
+      from: previousSnapshot.taskState,
+      to: draft.taskState,
     });
   }
 
@@ -2002,6 +2166,7 @@ export async function reviseKFactoryTask(
           configurationId: resolved.configurationId,
           configurationRevisionId: resolved.configurationRevisionId,
           machineVersion: resolved.machineVersion,
+          taskState: resolved.taskState,
         });
         await insertTaskStructure(tx, revisionId, resolved);
         await appendKFactoryJournalEntry(tx, {

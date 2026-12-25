@@ -169,7 +169,14 @@ describe('AI Gateway OpenAPI specification routes', () => {
     const routeSupportsPath = (path: string) => {
       const dynamicRouteDir = path.slice(1).replaceAll(/\{([^}]+)\}/g, '[$1]');
       if (routeDirs.includes(dynamicRouteDir)) return true;
-      if (['/api/v1/chat/completions', '/api/v1/responses', '/api/v1/messages'].includes(path)) {
+      if (
+        [
+          '/api/v1/chat/completions',
+          '/api/v1/responses',
+          '/api/v1/messages',
+          '/api/v1/organizations/{id}/models',
+        ].includes(path)
+      ) {
         return routeDirs.includes('api/v1/[...path]');
       }
       if (GEMINI_PATH.test(path)) {
@@ -188,6 +195,7 @@ describe('AI Gateway OpenAPI specification routes', () => {
       '/api/v1/chat/completions',
       '/api/v1/responses',
       '/api/v1/messages',
+      '/api/v1/organizations/{id}/models',
       '/api/v1/models/{model}:generateContent',
       '/api/v1/models/{model}:streamGenerateContent',
       '/api/v1beta/models/{model}:generateContent',

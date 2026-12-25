@@ -7,21 +7,22 @@ import {
   invalidateSecurityAgentCommandObserver,
   invalidateSecurityQueryScopes,
 } from '@/lib/hooks/use-security-agent-commands';
+import {
+  invalidateAllSecurityScopes,
+  refreshAllSecurityScopes,
+  registerSecurityRefreshDeps,
+  resetSecurityRefreshCoalescing,
+  unregisterSecurityRefreshDeps,
+} from '@/lib/hooks/security-refresh-coalescing';
 import { parseNotificationData } from '@/lib/notifications';
-import { reconcileFirstPage } from '@/lib/query/infinite-retention';
-import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { useTRPC } from '@/lib/trpc';
+
+export { FULL_INVALIDATION_COALESCE_MS } from '@/lib/hooks/security-refresh-coalescing';
 
 type SecurityLifecycleInvalidationDeps = {
   trpc: ReturnType<typeof useTRPC>;
   queryClient: QueryClient;
 };
-
-/**
- * Leading-edge window during which overlapping foreground and reconnect
- * triggers share one full-family invalidation burst.
- */
-export const FULL_INVALIDATION_COALESCE_MS = 1000;
 
 /**
  * Invalidates the findings list, finding details, and command-status queries
@@ -52,35 +53,7 @@ export function invalidateSecurityLifecycleScope(
 export function invalidateAllSecurityLifecycleScopes(
   deps: SecurityLifecycleInvalidationDeps
 ): void {
-  const { trpc, queryClient } = deps;
-
-  scheduleCacheMaintenance(() => {
-    void reconcileFirstPage(queryClient, trpc.securityAgent.listFindings.queryKey());
-  });
-  void queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getFinding.queryKey() });
-  void queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getAnalysis.queryKey() });
-  void queryClient.invalidateQueries({
-    queryKey: trpc.securityAgent.getCommandStatuses.queryKey(),
-  });
-  void queryClient.invalidateQueries({
-    queryKey: trpc.securityAgent.listActiveCommands.queryKey(),
-  });
-
-  scheduleCacheMaintenance(() => {
-    void reconcileFirstPage(queryClient, trpc.organizations.securityAgent.listFindings.queryKey());
-  });
-  void queryClient.invalidateQueries({
-    queryKey: trpc.organizations.securityAgent.getFinding.queryKey(),
-  });
-  void queryClient.invalidateQueries({
-    queryKey: trpc.organizations.securityAgent.getAnalysis.queryKey(),
-  });
-  void queryClient.invalidateQueries({
-    queryKey: trpc.organizations.securityAgent.getCommandStatuses.queryKey(),
-  });
-  void queryClient.invalidateQueries({
-    queryKey: trpc.organizations.securityAgent.listActiveCommands.queryKey(),
-  });
+  invalidateAllSecurityScopes(deps);
 }
 
 /**
@@ -94,15 +67,11 @@ export function invalidateAllSecurityLifecycleScopes(
 export function subscribeToSecurityLifecycleInvalidation(
   deps: SecurityLifecycleInvalidationDeps
 ): () => void {
-  let lastFullInvalidationAt = Number.NEGATIVE_INFINITY;
+  const { queryClient } = deps;
+  registerSecurityRefreshDeps(deps);
 
   const invalidateAllOnRecovery = () => {
-    const now = Date.now();
-    if (now - lastFullInvalidationAt < FULL_INVALIDATION_COALESCE_MS) {
-      return;
-    }
-    lastFullInvalidationAt = now;
-    invalidateAllSecurityLifecycleScopes(deps);
+    refreshAllSecurityScopes(deps);
   };
 
   const notificationSubscription = Notifications.addNotificationReceivedListener(notification => {
@@ -124,13 +93,14 @@ export function subscribeToSecurityLifecycleInvalidation(
       invalidateAllOnRecovery();
       return;
     }
-    lastFullInvalidationAt = Number.NEGATIVE_INFINITY;
+    resetSecurityRefreshCoalescing(queryClient);
   });
 
   return () => {
     notificationSubscription.remove();
     appStateSubscription.remove();
     unsubscribeOnline();
+    unregisterSecurityRefreshDeps(deps);
   };
 }
 

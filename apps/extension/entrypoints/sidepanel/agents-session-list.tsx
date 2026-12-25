@@ -132,6 +132,9 @@ export const activeSessionsRefetchInterval = ({
   if (!isActive || isTerminalAuthError(error)) {
     return false;
   }
+  if (connected && (error === null || error === undefined)) {
+    return false;
+  }
   return connected ? ACTIVE_POLL_CONNECTED_MS : ACTIVE_POLL_DISCONNECTED_MS;
 };
 
@@ -376,12 +379,36 @@ const ActiveSessionsSection = ({
     if (!isActive) {
       return;
     }
-    setConnected(userWebConnection.isConnected());
+    const initiallyConnected = userWebConnection.isConnected();
+    setConnected(initiallyConnected);
+    let previousConnected = initiallyConnected;
+    let droppedAfterConnected = false;
     const unsubscribe = userWebConnection.onConnectionChange((connectedStatus: boolean) => {
       setConnected(connectedStatus);
+      if (!connectedStatus) {
+        if (previousConnected) {
+          droppedAfterConnected = true;
+        }
+      } else if (droppedAfterConnected) {
+        droppedAfterConnected = false;
+        const queryKey = activeSessionsQueryKey({ organizationId, token });
+        const queryState = queryClient.getQueryState(queryKey);
+        if (
+          !isTerminalAuthError(queryState?.error) &&
+          !pendingTrailingRef.current &&
+          coalesceTimerRef.current === null
+        ) {
+          if (queryState?.fetchStatus === 'fetching') {
+            pendingTrailingRef.current = true;
+          } else {
+            void queryClient.invalidateQueries({ exact: true, queryKey });
+          }
+        }
+      }
+      previousConnected = connectedStatus;
     });
     return unsubscribe;
-  }, [isActive, userWebConnection]);
+  }, [isActive, organizationId, queryClient, token, userWebConnection]);
 
   // Show the pill only after the connection stays down past the grace period.
   useEffect(() => {

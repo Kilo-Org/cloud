@@ -1943,10 +1943,10 @@ test('the web-test shards install the closure their Jest suite reads', () => {
     'web-test shards come from changes outputs'
   );
   assert.match(job.name, /web-test \(\{0\}\/36\)/);
-  assert.match(job.name, /web-test \(related \{0\}\/8\)/);
+  assert.match(job.name, /web-test \(related \{0\}\/16\)/);
   const run = job.steps.find(step => step.name === 'Run web tests');
   assert.match(run.run, /--findRelatedTests/);
-  assert.match(run.run, /--shard="\$SHARD\/8"/);
+  assert.match(run.run, /--shard="\$SHARD\/16"/);
   assert.match(run.run, /pnpm --filter web test "\$\{cache_args\[@\]\}" --shard="\$SHARD\/36"/);
 });
 
@@ -2259,8 +2259,9 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   const dbJob = ciJobs['test-scripts-db'];
   assert.equal(scriptJob.if, "needs.changes.outputs.test_scripts == 'true'");
   assert.equal(scriptJob.services, undefined, 'script-only job starts no Docker services');
-  assert.equal(scriptJob.strategy, undefined, 'the script suite runs unsharded on one runner');
-  assert.equal(scriptJob.name, undefined, 'the script suite publishes the single job id');
+  assert.deepEqual(scriptJob.strategy.matrix.shard, [1, 2], 'the script suite runs two shards');
+  assert.equal(scriptJob.strategy['fail-fast'], false);
+  assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/2)');
   assert.equal(
     scriptJob['runs-on'],
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
@@ -2294,10 +2295,15 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     assert.ok(found, `test-scripts-db: the ${name} step is missing`);
     return found;
   };
+  assert.equal(
+    scriptJob.steps.find(step => step.name === 'Install dependencies').run,
+    'pnpm install --frozen-lockfile --ignore-scripts',
+    'the script suites need no workspace lifecycle scripts'
+  );
   const scriptRun = scriptJob.steps.find(candidate => candidate.name === 'Run script tests');
   assert.ok(scriptRun, 'test-scripts runs script tests');
-  assert.equal(scriptRun.env, undefined, 'the unsharded runner reads no matrix shard');
-  assert.equal(scriptRun.run, 'pnpm run test:scripts');
+  assert.equal(scriptRun.env.SHARD, '${{ matrix.shard }}', 'the runner reads its matrix shard');
+  assert.equal(scriptRun.run, 'pnpm run test:scripts -- --shard="$SHARD/2"');
   assert.equal(
     dbStep('Run container usage Postgres tests').if,
     "matrix.suite == 'container-usage' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true')",
@@ -2796,7 +2802,21 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   assert.equal(
     steps.find(step => step.name === 'Run tests').if.trim(),
-    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && (${gate}) && ${cached}`
+    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'kilo-extension' && ${cached}`
+  );
+  assert.equal(
+    steps.find(step => step.name === 'Run kilo-extension tests').if.trim(),
+    `matrix.workspace.name == 'kilo-extension' && github.event_name == 'merge_group' && ${cached}`
+  );
+  const extensionShards = steps.find(step => step.name === 'Run kilo-extension tests');
+  assert.equal(extensionShards.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.match(
+    extensionShards.run,
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-extension exec vitest run --shard="\$SHARD\/2"/
+  );
+  assert.match(
+    ciJobs.changes.steps.find(step => step.id === 'workspaces').run,
+    /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\)/
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.doesNotMatch(
@@ -3786,15 +3806,19 @@ const typecheckedWorkspaces = (dir, script) => scriptTargets(dir, script, 'typec
 test('the lint groups cover every workspace exactly once', () => {
   const byGroup = new Map(LINT_GROUPS.map(group => [group, []]));
   for (const { dir } of workspaces) {
-    const group = lintGroupForWorkspace(dir);
-    assert.ok(byGroup.has(group), `${dir} belongs to a lint group`);
-    byGroup.get(group).push(dir);
+    const groups = dir === 'apps/web' ? ['web-1', 'web-2'] : [lintGroupForWorkspace(dir)];
+    for (const group of groups) {
+      assert.ok(byGroup.has(group), `${dir} belongs to a lint group`);
+      byGroup.get(group).push(dir);
+    }
   }
   assert.deepEqual(
-    [...byGroup.values()].flat().sort(),
+    [...new Set([...byGroup.values()].flat())].sort(),
     workspaces.map(({ dir }) => dir).sort(),
-    'the lint groups partition every workspace with no gap or overlap'
+    'the lint groups cover every workspace with no gap'
   );
+  assert.deepEqual(byGroup.get('web-1'), ['apps/web']);
+  assert.deepEqual(byGroup.get('web-2'), ['apps/web']);
   for (const group of LINT_GROUPS) {
     assert.ok(byGroup.get(group).length > 0, `lint group ${group} covers at least one workspace`);
   }
@@ -3869,6 +3893,84 @@ test('cloud-agent-next keeps a standalone typecheck that covers its wrapper', ()
     .filter(([, script]) => typecheckedWorkspaces(service.dir, script).includes(wrapper.dir))
     .map(([name]) => name);
   assert.notEqual(combined.length, 0, 'a script typechecks the service and its wrapper');
+});
+
+test('cloud-agent-next parts select all for non-unit test-only files before unit shards', t => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const call = ci.indexOf('cloud_agent_next_parts=$(jq');
+  assert.notEqual(call, -1, 'ci.yml computes cloud_agent_next_parts with jq');
+  const start = ci.indexOf("'", call);
+  const end = ci.indexOf(`' <<< "$affected")`, start);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const program = ci.slice(start + 1, end);
+  const partsFor = affected => {
+    const result = spawnSync(
+      'jq',
+      ['-c', '--arg', 'changed', 'false', '--argjson', 'targeted', '[]', program],
+      { input: JSON.stringify(affected), encoding: 'utf8' }
+    );
+    if (result.error?.code === 'ENOENT') {
+      t.skip('jq not installed');
+      return null;
+    }
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const envTest = 'services/cloud-agent-next/src/shared/environment-build-status.test.ts';
+  const reportTest = 'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts';
+
+  // A git-token-service change reaches cloud-agent-next integration tests
+  // only: the full matrix must run even though packages names the service.
+  const gitToken = partsFor({
+    full: false,
+    deploy_dirs: ['services/git-token-service'],
+    packages: ['cloud-agent-next', 'cloudflare-git-token-service'],
+    test_only_files: [
+      'services/cloud-agent-next/test/integration/github-task-outbound.test.ts',
+      'services/cloud-agent-next/test/integration/scm-broker-parity.test.ts',
+    ],
+  });
+  if (gitToken === null) return;
+  assert.ok(gitToken.includes('workers-1'));
+  assert.ok(gitToken.includes('workers-48'));
+  assert.ok(gitToken.includes('wrapper-process'));
+  assert.ok(gitToken.includes('other-pg-3'));
+
+  // An unrelated web edit names no cloud-agent-next package: only the
+  // environment-build-status suite the scan reads runs, targeted.
+  assert.deepEqual(
+    partsFor({
+      full: false,
+      deploy_dirs: ['apps/web'],
+      packages: ['web'],
+      config_test_dirs: [],
+      test_only_files: [envTest],
+    }),
+    ['unit-targeted']
+  );
+
+  // A config-level trigger with only unit test files attributed runs the
+  // full unit suite across shards, never a targeted subset.
+  assert.deepEqual(
+    partsFor({
+      full: false,
+      deploy_dirs: ['apps/web', 'packages/web-shared'],
+      packages: ['cloud-agent-next', 'web'],
+      config_test_dirs: ['services/cloud-agent-next'],
+      test_only_files: [envTest, reportTest],
+    }),
+    ['unit-1', 'unit-2', 'unit-3', 'unit-4', 'unit-5', 'unit-6', 'unit-7', 'unit-8']
+  );
+
+  // A full selection always runs the full matrix.
+  const full = partsFor({
+    full: true,
+    deploy_dirs: [],
+    packages: [],
+    test_only_files: [envTest],
+  });
+  assert.ok(full.includes('workers-48'));
 });
 
 test('every workflow service container image is pinned to a digest', () => {

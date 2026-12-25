@@ -1,3 +1,4 @@
+import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { AppState, Linking } from 'react-native';
 import {
   getWidgetInfo,
@@ -34,7 +35,6 @@ import { registerGlanceableSink } from '@/lib/glanceable/sink-registry';
 import { glanceableTranslate } from '@/lib/glanceable/translate';
 
 import { renderActiveAgentsWidget, WIDGET_NAME } from './active-agents-widget';
-import { getCurrentWidgetProps } from './widget-render';
 import { androidSink, handleAppStateActive } from './android-sink';
 import { formatGlanceableAgo, formatGlanceableClock, isWidgetRtl } from './count-format';
 import { getStoredWidgetSnapshot, setWidgetSnapshot } from './live-update';
@@ -107,6 +107,22 @@ subscribeLiveActivityEnabled(() => {
 
 const translate = glanceableTranslate;
 
+function buildPropsForSnapshot(snapshot: GlanceableAgentsSnapshot): AndroidWidgetProps {
+  return buildCurrentWidgetProps(
+    snapshot,
+    translate,
+    formatGlanceableCount,
+    formatGlanceableAgo,
+    formatGlanceableClock,
+    getHomeWidgetDataForSnapshot(snapshot)
+  );
+}
+
+/** Native storage is authoritative; Home-only data covers an empty native widget. */
+function currentWidgetSnapshot(): GlanceableAgentsSnapshot | null {
+  return getStoredWidgetSnapshot() ?? getLastHomeWidgetData()?.snapshot ?? null;
+}
+
 /**
  * Switch i18n to the user's language before a headless render or press.
  *
@@ -156,86 +172,39 @@ export async function handleWidgetTask(task: WidgetTaskHandlerProps): Promise<vo
   // queued this task when newer work or a privacy blank replaces its deadline.
   // The Home-only record is adopted for the signed-in scope only.
   const beforeRestore = getStoredWidgetSnapshot();
+  let stored = beforeRestore;
   if (beforeRestore !== null) {
     await restoreHomeWidgetData(await getAuthenticatedGlanceableScopeKey());
+    stored = getStoredWidgetSnapshot();
   }
-  const stored = getStoredWidgetSnapshot();
-  let snapshot = stored;
-  let props =
-    stored === null
-      ? getCurrentWidgetProps()
-      : buildCurrentWidgetProps(
-          stored,
-          translate,
-          formatGlanceableCount,
-          formatGlanceableAgo,
-          formatGlanceableClock,
-          getHomeWidgetDataForSnapshot(stored)
-        );
+  let props: AndroidWidgetProps | null = null;
+  if (stored !== null) {
+    props = buildPropsForSnapshot(stored);
+  } else {
+    const homeSnapshot = getLastHomeWidgetData()?.snapshot ?? null;
+    if (homeSnapshot !== null) {
+      props = buildPropsForSnapshot(homeSnapshot);
+    }
+  }
   if (props === null) {
     // Migrate the existing mirror when this installation has no native snapshot
     // yet. The restore above already adopted the Home-only record for the
     // signed-in scope, and the mirror record is drawn on the same scope.
     await restorePersistedGlanceable();
     const restored = getGlanceableSnapshotForSignedInScope();
-    if (restored !== null && getCurrentWidgetProps() === null) {
-      setWidgetSnapshot(restored);
-    }
-    const live = getCurrentWidgetProps();
-    if (live === null) {
-      snapshot = restored;
-      props =
-        restored === null
-          ? buildGenericWidgetProps(translate)
-          : buildCurrentWidgetProps(
-              restored,
-              translate,
-              formatGlanceableCount,
-              formatGlanceableAgo,
-              formatGlanceableClock,
-              getHomeWidgetDataForSnapshot(restored)
-            );
-    } else {
+    const liveSnapshot = currentWidgetSnapshot();
+    if (liveSnapshot !== null) {
       // A live publish during restoration owns the widget.
-      snapshot = null;
-      props = live;
+      props = buildPropsForSnapshot(liveSnapshot);
+    } else if (restored !== null) {
+      setWidgetSnapshot(restored);
+      props = buildPropsForSnapshot(restored);
+    } else {
+      props = buildGenericWidgetProps(translate);
     }
   }
 
-  // Redraw from native storage, which is authoritative even when an obsolete
-  // task was already queued. An in-place action republishes the tray through
-  // the sink, which writes the new snapshot there, so the redraw after it shows
-  // the new counts instead of the snapshot this task started with. `snapshot`
-  // and `props` are the fallback when native storage holds nothing.
-  const currentProps = (): AndroidWidgetProps => {
-    const latest = getStoredWidgetSnapshot();
-    if (latest !== null) {
-      return buildCurrentWidgetProps(
-        latest,
-        translate,
-        formatGlanceableCount,
-        formatGlanceableAgo,
-        formatGlanceableClock,
-        getHomeWidgetDataForSnapshot(latest)
-      );
-    }
-    // A live sink snapshot is rebuilt per draw so progress and failure feedback show.
-    const live = getCurrentWidgetProps();
-    if (live !== null) {
-      return live;
-    }
-    return snapshot === null
-      ? props
-      : buildCurrentWidgetProps(
-          snapshot,
-          translate,
-          formatGlanceableCount,
-          formatGlanceableAgo,
-          formatGlanceableClock,
-          getHomeWidgetDataForSnapshot(snapshot)
-        );
-  };
-  renderWidget(renderActiveAgentsWidget(currentProps(), widgetInfo, isWidgetRtl()));
+  renderWidget(renderActiveAgentsWidget(props, widgetInfo, isWidgetRtl()));
   if (widgetAction === 'WIDGET_CLICK' && clickAction === LEGACY_APPROVE_CLICK_ACTION) {
     try {
       await Linking.openURL(OPEN_AGENTS_URI);
@@ -322,14 +291,7 @@ export async function handleHomeWidgetRefresh(rawPayload: unknown): Promise<void
               ? buildGenericWidgetProps(key =>
                   translate(key === 'glanceable.signedOut' ? 'glanceable.privacy' : key)
                 )
-              : buildCurrentWidgetProps(
-                  data.snapshot,
-                  translate,
-                  formatGlanceableCount,
-                  formatGlanceableAgo,
-                  formatGlanceableClock,
-                  getHomeWidgetDataForSnapshot(data.snapshot)
-                );
+              : buildPropsForSnapshot(data.snapshot);
           return renderActiveAgentsWidget(props, info, isWidgetRtl());
         },
       });

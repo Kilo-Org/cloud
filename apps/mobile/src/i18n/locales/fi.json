@@ -1221,6 +1221,7 @@
       "replied": "Vastaus lähetetty",
       "empty": "Kirjoita vastaus ja lähetä se.",
       "failed": "Vastaaminen ei onnistunut. Yritä uudelleen napauttamalla.",
+      "locked": "Avaa Kilo avataksesi lukituksen ja vastataksesi.",
       "unavailable": "Tämä pyyntö ei ole enää odottamassa."
     }
   },

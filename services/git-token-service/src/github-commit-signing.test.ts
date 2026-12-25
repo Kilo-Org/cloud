@@ -270,6 +270,33 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
     verifySignature(result.signature, commit);
   });
 
+  it('logs a denial warning without the account identifier', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const result = await createService(
+      {},
+      {
+        GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user',
+      }
+    ).signCommitForUser({
+      kiloUserId: KILO_USER_ID,
+      githubUserId: GITHUB_USER_ID,
+      authorizationId: AUTHORIZATION_ID,
+      connectionGeneration: CONNECTION_GENERATION,
+      signingKeyVersion: SIGNING_KEY_VERSION,
+      commitBytes: makeCommit(),
+    });
+    expect(result).toEqual({ ok: false, reason: 'feature_disabled' });
+    const denialWarnings = warn.mock.calls
+      .map(([message]) => String(message))
+      .filter(message => message.includes('github_user_commit_sign_denied'));
+    expect(denialWarnings).toHaveLength(1);
+    expect(JSON.parse(denialWarnings[0])).toEqual({
+      logTag: 'github_user_commit_sign_denied',
+      reason: 'feature_disabled',
+    });
+    expect(denialWarnings[0]).not.toContain(KILO_USER_ID);
+  });
+
   it('refuses to sign for a suspended account', async () => {
     database.accountBlocked = true;
     const result = await createService().signCommitForUser({

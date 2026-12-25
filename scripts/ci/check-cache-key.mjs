@@ -228,7 +228,7 @@ function groupTarget(kind, target, workspaces) {
     }
   }
   if (kind === 'lint') {
-    if (target === 'web') {
+    if (target === 'web-1' || target === 'web-2') {
       const roots = dirsWhere(info => info.dir === 'apps/web');
       return roots.length > 0 ? { roots, extras: [] } : null;
     }

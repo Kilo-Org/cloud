@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   type AnySQLiteColumn,
   index,
@@ -21,7 +22,15 @@ export const kv = sqliteTable(
     v: text('v').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
-  table => [primaryKey({ columns: [table.scope, table.k] })]
+  table => [
+    primaryKey({ columns: [table.scope, table.k] }),
+    index('kv_scope_updated_at').on(table.scope, table.updatedAt, table.k),
+    index('kv_scope_blank_candidate_updated_at')
+      .on(table.scope, table.updatedAt, table.k)
+      .where(
+        sql`(CASE WHEN json_valid(${table.v}) THEN json_type(${table.v}) = 'text' AND json_extract(${table.v}, '$') NOT GLOB '*[!-~]*' ELSE 0 END)`
+      ),
+  ]
 );
 
 /**

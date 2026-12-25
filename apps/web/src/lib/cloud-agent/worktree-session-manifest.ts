@@ -6,6 +6,7 @@ import {
   workspacePullRequestScopeSql,
 } from '@kilocode/db';
 import {
+  cli_sessions_v2,
   cloud_agent_session_runs,
   cloud_agent_worktrees,
   github_branch_pull_requests,
@@ -20,26 +21,40 @@ import {
   type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
 import {
-  activeOrganizationAccessSql,
   organizationMembershipJoinCondition,
   parentOrganizationJoinCondition,
   parentOrganizationMembershipJoinCondition,
   parentOrganizationsTable,
   parentOrganizationMembershipsTable,
 } from '@kilocode/worker-utils/organization-membership';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { isBindableSessionValue, type WorkspaceScope } from './workspace-scope';
+import {
+  legacySessionScopeSql,
+  legacySessionWorkspaceIsLiveSql,
+  manifestContainsSessionValue,
+  workspaceScopeConditions,
+} from './worktree-session-scope';
+
+export type { WorkspaceScope } from './workspace-scope';
+export {
+  legacySessionScopeSql,
+  legacySessionWorkspaceIsLiveSql,
+  liveWorkspaceScopeSql,
+  manifestContainsSessionValue,
+  workspaceRootChatSessionIdsSql,
+} from './worktree-session-scope';
 
 /**
  * The workspace registry half of the Cloud Agent read model: a workspace is a
  * `cloud_agent_worktrees` row and its complete chat membership is `session_manifest`. Titles,
- * statuses and activity come from Session Sync's summary index; nothing here reads
- * `cli_sessions_v2`.
+ * statuses and activity come from Session Sync's summary index; `cli_sessions_v2` is read only
+ * as the transition fallback for chats the manifest backfill has not reached.
  */
 
 type Database = Pick<WorkerDb, 'select' | 'selectDistinctOn'>;
-
-export type WorkspaceScope = { userId: string; organizationId: string | null };
+type SelectDatabase = Pick<WorkerDb, 'select'>;
 
 const manifestSchema = z.array(worktreeSessionManifestEntrySchema);
 
@@ -66,37 +81,12 @@ export type WorkspaceRegistryRow = {
   manifest: WorktreeSessionManifestEntry[];
 };
 
-function manifestContainsSessionValue(key: string, value: string): SQL {
-  // JSONB containment so the partial GIN index on session_manifest serves the lookup. A manifest
-  // that is empty or not an array does not contain the probe and evaluates to false.
-  // PostgreSQL rejects lone UTF-16 surrogates and NUL escapes when casting to jsonb; no stored
-  // manifest value can carry either, so such an id matches nothing instead of raising a DB error.
-  if (!value.isWellFormed() || value.includes('\0')) return sql`false`;
-  const probe = JSON.stringify([{ [key]: value }]);
-  return sql`${cloud_agent_worktrees.session_manifest} @> ${probe}::jsonb`;
-}
-
-function scopeConditions(scope: WorkspaceScope): SQL[] {
-  return [
-    eq(cloud_agent_worktrees.kilo_user_id, scope.userId),
-    scope.organizationId === null
-      ? isNull(cloud_agent_worktrees.organization_id)
-      : (and(
-          eq(cloud_agent_worktrees.organization_id, scope.organizationId),
-          // PostgreSQL stays the authority on live organization membership.
-          activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, scope.userId) as SQL
-        ) as SQL),
-    isNull(cloud_agent_worktrees.deletion_started_at),
-    isNull(cloud_agent_worktrees.deletion_completed_at),
-  ];
-}
-
 /**
  * Every live organization the caller can reach, directly or through a permitted parent role. A
  * multi-tenant read addresses one Session Sync tenant per organization, so this bounds that fan-out.
  */
 export async function readAccessibleOrganizationIds(
-  database: Database,
+  database: SelectDatabase,
   userId: string
 ): Promise<string[]> {
   const rows = await database
@@ -146,7 +136,7 @@ export async function readWorkspaceRegistryRows(
     .from(cloud_agent_worktrees)
     .where(
       and(
-        ...scopeConditions(scope),
+        ...workspaceScopeConditions(scope),
         worktreeIds === undefined || worktreeIds.length === 0
           ? undefined
           : inArray(cloud_agent_worktrees.worktree_id, [...worktreeIds])
@@ -177,47 +167,59 @@ export type ManifestWorkspaceRow = Pick<
   'worktreeId' | 'gitUrl' | 'gitBranch' | 'manifest'
 >;
 
+// Bound the OR predicate so a max-size tab import stays a series of small indexed probes.
+const MANIFEST_PROBE_BATCH_SIZE = 200;
+
 /**
  * Live workspaces of one scope whose manifest contains any of the given session or runtime ids.
  * Probes JSONB containment so the partial manifest GIN index serves the lookup, and projects only
  * the workspace placement fields.
  */
 export async function readManifestWorkspacesForSessions(
-  database: Database,
+  database: SelectDatabase,
   scope: WorkspaceScope,
   ids: readonly string[]
 ): Promise<ManifestWorkspaceRow[]> {
-  const probes = [
-    ...new Set(ids.filter(id => id !== '' && id.isWellFormed() && !id.includes('\0'))),
-  ];
+  const probes = [...new Set(ids.filter(id => id !== '' && isBindableSessionValue(id)))];
   if (probes.length === 0) return [];
-  const rows = await database
-    .select({
-      worktreeId: cloud_agent_worktrees.worktree_id,
-      gitUrl: cloud_agent_worktrees.git_url,
-      gitBranch: cloud_agent_worktrees.git_branch,
-      sessionManifest: cloud_agent_worktrees.session_manifest,
-    })
-    .from(cloud_agent_worktrees)
-    .where(
-      and(
-        ...scopeConditions(scope),
-        or(
-          ...probes.flatMap(value => [
-            manifestContainsSessionValue('sessionId', value),
-            manifestContainsSessionValue('cloudAgentSessionId', value),
-          ])
+  const byWorktree = new Map<string, ManifestWorkspaceRow>();
+  for (let offset = 0; offset < probes.length; offset += MANIFEST_PROBE_BATCH_SIZE) {
+    const batch = probes.slice(offset, offset + MANIFEST_PROBE_BATCH_SIZE);
+    const rows = await database
+      .select({
+        worktreeId: cloud_agent_worktrees.worktree_id,
+        gitUrl: cloud_agent_worktrees.git_url,
+        gitBranch: cloud_agent_worktrees.git_branch,
+        sessionManifest: cloud_agent_worktrees.session_manifest,
+      })
+      .from(cloud_agent_worktrees)
+      .where(
+        and(
+          ...workspaceScopeConditions(scope),
+          or(
+            ...batch.flatMap(value => [
+              manifestContainsSessionValue('sessionId', value),
+              manifestContainsSessionValue('cloudAgentSessionId', value),
+            ])
+          )
         )
       )
-    )
-    .orderBy(asc(cloud_agent_worktrees.worktree_id));
+      .orderBy(asc(cloud_agent_worktrees.worktree_id));
 
-  return rows.map(row => ({
-    worktreeId: row.worktreeId,
-    gitUrl: row.gitUrl,
-    gitBranch: row.gitBranch,
-    manifest: readWorktreeSessionManifest(row.sessionManifest),
-  }));
+    for (const row of rows) {
+      if (byWorktree.has(row.worktreeId)) continue;
+      byWorktree.set(row.worktreeId, {
+        worktreeId: row.worktreeId,
+        gitUrl: row.gitUrl,
+        gitBranch: row.gitBranch,
+        manifest: readWorktreeSessionManifest(row.sessionManifest),
+      });
+    }
+  }
+
+  return [...byWorktree.values()].sort((left, right) =>
+    left.worktreeId < right.worktreeId ? -1 : left.worktreeId > right.worktreeId ? 1 : 0
+  );
 }
 
 export type WorkspacePullRequest = {
@@ -364,7 +366,7 @@ export async function readLatestSessionRuns(
 
 /** The workspace that owns a Kilo session and its Cloud Agent runtime id. */
 export async function findManifestWorkspaceForSession(
-  database: Database,
+  database: SelectDatabase,
   scope: WorkspaceScope,
   sessionId: string
 ): Promise<{
@@ -385,7 +387,9 @@ export async function findManifestWorkspaceForSession(
       sessionManifest: cloud_agent_worktrees.session_manifest,
     })
     .from(cloud_agent_worktrees)
-    .where(and(...scopeConditions(scope), manifestContainsSessionValue('sessionId', sessionId)))
+    .where(
+      and(...workspaceScopeConditions(scope), manifestContainsSessionValue('sessionId', sessionId))
+    )
     .limit(1);
   if (row === undefined) return null;
   const manifest = readWorktreeSessionManifest(row.sessionManifest);
@@ -406,7 +410,7 @@ export async function findManifestWorkspaceForSession(
 
 /** The workspace that owns a Cloud Agent runtime id. */
 export async function findManifestWorkspaceForCloudAgentSession(
-  database: Database,
+  database: SelectDatabase,
   scope: WorkspaceScope,
   cloudAgentSessionId: string
 ): Promise<{
@@ -425,7 +429,7 @@ export async function findManifestWorkspaceForCloudAgentSession(
     .from(cloud_agent_worktrees)
     .where(
       and(
-        ...scopeConditions(scope),
+        ...workspaceScopeConditions(scope),
         manifestContainsSessionValue('cloudAgentSessionId', cloudAgentSessionId)
       )
     )
@@ -442,4 +446,149 @@ export async function findManifestWorkspaceForCloudAgentSession(
         gitUrl: row.gitUrl,
         gitBranch: row.gitBranch,
       };
+}
+
+export type WorkspaceSessionPlacement = {
+  source: 'manifest' | 'legacy';
+  worktreeId: string | null;
+  sessionId: string;
+  cloudAgentSessionId: string | null;
+  gitUrl: string | null;
+  gitBranch: string | null;
+  baseBranch: string | null;
+  baseSha: string | null;
+  manifest: WorktreeSessionManifestEntry[];
+};
+
+/**
+ * Manifest-first placement of a chat within the caller's owner and tenant scope, with a live
+ * legacy `cli_sessions_v2` fallback for workspaces the manifest backfill has not reached.
+ */
+export async function findWorkspaceSessionPlacement(
+  database: SelectDatabase,
+  scope: WorkspaceScope,
+  query: { sessionId: string } | { cloudAgentSessionId: string }
+): Promise<WorkspaceSessionPlacement | null> {
+  const probeKey = 'sessionId' in query ? 'sessionId' : 'cloudAgentSessionId';
+  const probeValue = 'sessionId' in query ? query.sessionId : query.cloudAgentSessionId;
+  if (!isBindableSessionValue(probeValue)) return null;
+
+  const [row] = await database
+    .select({
+      worktreeId: cloud_agent_worktrees.worktree_id,
+      gitUrl: cloud_agent_worktrees.git_url,
+      gitBranch: cloud_agent_worktrees.git_branch,
+      baseBranch: cloud_agent_worktrees.base_branch,
+      baseSha: cloud_agent_worktrees.base_sha,
+      sessionManifest: cloud_agent_worktrees.session_manifest,
+    })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(...workspaceScopeConditions(scope), manifestContainsSessionValue(probeKey, probeValue))
+    )
+    .limit(1);
+  if (row !== undefined) {
+    const manifest = readWorktreeSessionManifest(row.sessionManifest);
+    const entry = manifest.find(item =>
+      probeKey === 'sessionId'
+        ? item.sessionId === probeValue
+        : item.cloudAgentSessionId === probeValue
+    );
+    if (entry !== undefined) {
+      return {
+        source: 'manifest',
+        worktreeId: row.worktreeId,
+        sessionId: entry.sessionId,
+        cloudAgentSessionId: entry.cloudAgentSessionId,
+        gitUrl: row.gitUrl,
+        gitBranch: row.gitBranch,
+        baseBranch: row.baseBranch,
+        baseSha: row.baseSha,
+        manifest,
+      };
+    }
+  }
+
+  const [legacy] = await database
+    .select({
+      sessionId: cli_sessions_v2.session_id,
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+    })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        probeKey === 'sessionId'
+          ? eq(cli_sessions_v2.session_id, probeValue)
+          : eq(cli_sessions_v2.cloud_agent_session_id, probeValue),
+        legacySessionScopeSql(scope),
+        legacySessionWorkspaceIsLiveSql()
+      )
+    )
+    .limit(1);
+  if (legacy === undefined) return null;
+  return {
+    source: 'legacy',
+    worktreeId: legacy.worktreeId,
+    sessionId: legacy.sessionId,
+    cloudAgentSessionId: legacy.cloudAgentSessionId,
+    gitUrl: null,
+    gitBranch: null,
+    baseBranch: null,
+    baseSha: null,
+    manifest: [],
+  };
+}
+
+/**
+ * Proves a chat belongs to a live workspace without a caller scope. Manifest membership wins; a
+ * pre-registry or unbackfilled workspace falls back to its live legacy session row. A deleting or
+ * deleted workspace is always denied and never falls back.
+ */
+export async function isWorkspaceSessionMember(
+  database: SelectDatabase,
+  input: { worktreeId: string; sessionId: string; cloudAgentSessionId: string }
+): Promise<boolean> {
+  if (
+    !isBindableSessionValue(input.worktreeId) ||
+    !isBindableSessionValue(input.sessionId) ||
+    !isBindableSessionValue(input.cloudAgentSessionId)
+  ) {
+    return false;
+  }
+  const [worktree] = await database
+    .select({
+      sessionManifest: cloud_agent_worktrees.session_manifest,
+      deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
+      deletionCompletedAt: cloud_agent_worktrees.deletion_completed_at,
+    })
+    .from(cloud_agent_worktrees)
+    .where(eq(cloud_agent_worktrees.worktree_id, input.worktreeId))
+    .limit(1);
+  if (worktree !== undefined) {
+    if (worktree.deletionStartedAt !== null || worktree.deletionCompletedAt !== null) return false;
+    if (
+      readWorktreeSessionManifest(worktree.sessionManifest).some(
+        entry =>
+          entry.sessionId === input.sessionId &&
+          entry.cloudAgentSessionId === input.cloudAgentSessionId
+      )
+    ) {
+      return true;
+    }
+  }
+
+  const [legacy] = await database
+    .select({ sessionId: cli_sessions_v2.session_id })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        eq(cli_sessions_v2.session_id, input.sessionId),
+        eq(cli_sessions_v2.cloud_agent_session_id, input.cloudAgentSessionId),
+        eq(cli_sessions_v2.cloud_agent_worktree_id, input.worktreeId),
+        legacySessionWorkspaceIsLiveSql()
+      )
+    )
+    .limit(1);
+  return legacy !== undefined;
 }

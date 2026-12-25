@@ -10,12 +10,7 @@ import {
   SecurityAgentQueryErrorState,
   SecurityAgentQueryLoadingState,
 } from './SecurityAgentQueryState';
-import {
-  DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
-  DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
-  DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
-} from '@/lib/security-agent/core/constants';
-import type { SecurityConfigFormState } from './security-config-types';
+import { buildSecurityConfigFormState } from './security-config-types';
 
 export function SecurityConfigPage() {
   const {
@@ -99,43 +94,7 @@ export function SecurityConfigPage() {
     );
   }
 
-  const initialConfig = {
-    slaConfig: {
-      critical: configData?.slaCriticalDays ?? 15,
-      high: configData?.slaHighDays ?? 30,
-      medium: configData?.slaMediumDays ?? 45,
-      low: configData?.slaLowDays ?? 90,
-    },
-    slaEnabled: configData?.slaEnabled ?? true,
-    repositorySelectionMode: configData?.repositorySelectionMode ?? 'selected',
-    selectedRepositoryIds: configData?.selectedRepositoryIds ?? [],
-    triageModelSlug:
-      configData?.triageModelSlug ?? configData?.modelSlug ?? DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
-    analysisModelSlug:
-      configData?.analysisModelSlug ??
-      configData?.modelSlug ??
-      DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
-    analysisMode: configData?.analysisMode ?? 'auto',
-    autoDismissEnabled: configData?.autoDismissEnabled ?? false,
-    autoDismissConfidenceThreshold: configData?.autoDismissConfidenceThreshold ?? 'high',
-    autoAnalysisEnabled: configData?.autoAnalysisEnabled ?? false,
-    autoAnalysisMinSeverity: configData?.autoAnalysisMinSeverity ?? 'high',
-    autoAnalysisIncludeExisting: configData?.autoAnalysisIncludeExisting ?? false,
-    autoRemediationEnabled: configData?.autoRemediationEnabled ?? false,
-    autoRemediationMinSeverity: configData?.autoRemediationMinSeverity ?? 'high',
-    autoRemediationIncludeExisting: configData?.autoRemediationIncludeExisting ?? false,
-    autoRemediationRequireApproval: configData?.autoRemediationRequireApproval ?? true,
-    remediationModelSlug:
-      configData?.remediationModelSlug ??
-      configData?.analysisModelSlug ??
-      configData?.modelSlug ??
-      DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
-    slaNotificationsEnabled: configData?.slaNotificationsEnabled ?? false,
-    slaNotificationMinSeverity: configData?.slaNotificationMinSeverity ?? 'high',
-    slaNotificationWarningDays: configData?.slaNotificationWarningDays ?? 3,
-    newFindingNotificationsEnabled: configData?.newFindingNotificationsEnabled ?? false,
-    newFindingNotificationMinSeverity: configData?.newFindingNotificationMinSeverity ?? 'high',
-  } satisfies SecurityConfigFormState;
+  const initialConfig = buildSecurityConfigFormState(configData);
 
   return (
     <div className="space-y-6">

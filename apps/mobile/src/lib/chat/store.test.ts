@@ -22,7 +22,7 @@ import {
   toolsOfSession,
   wipeChats,
 } from './store';
-import { DERIVED_CHAT_TEXT_MAX_LENGTH } from './title';
+import { DERIVED_CHAT_TEXT_MAX_LENGTH, DERIVED_CHAT_TEXT_SOURCE_WINDOW } from './title';
 
 /**
  * The list and the delete run against the real schema of both owners: the SDK's
@@ -221,6 +221,59 @@ describe('listChats', () => {
     expect(row?.title.endsWith('…')).toBe(true);
     expect(row?.title.startsWith('tell me about the composer')).toBe(true);
     expect(row?.preview).toBe(row?.title);
+  });
+
+  it('reads only the derived-text window of the first and latest bodies', async () => {
+    const codePointLength = (value: string): number => value.match(/[\s\S]/gu)?.length ?? 0;
+    const first = `first ascii ${'ascii '.repeat(1000)}`;
+    const latest = `latest astral ${'🚀'.repeat(5000)}`;
+    await write(
+      Effect.gen(function* conversing() {
+        const store = yield* SessionStore;
+        yield* store.create({ id: 'bounded', system: 'be brief', model: 'kilo/one' });
+        yield* store.append({
+          sessionId: 'bounded',
+          turns: [said('bounded', 'user', first), said('bounded', 'assistant', latest)],
+          prompted: 10,
+        });
+        yield* store.flush();
+      })
+    );
+    rememberChat(db, { sessionId: 'bounded', scope: 'me:personal', at: 1 });
+
+    const plain = chatDatabase(database);
+    const rows: { readonly title: string | null; readonly preview: string | null }[] = [];
+    const recording: ChatDatabase = {
+      ...plain,
+      getAllSync: <T>(source: string, params: (string | number)[]) => {
+        const result = plain.getAllSync<T>(source, params);
+        rows.push(
+          ...(result as unknown as {
+            readonly title: string | null;
+            readonly preview: string | null;
+          }[])
+        );
+        return result;
+      },
+    };
+
+    const [row] = listChats(recording, 'me:personal');
+    expect(rows).toHaveLength(1);
+    const [stored] = rows;
+    expect(stored).toBeDefined();
+    expect(codePointLength(stored?.title ?? '')).toBe(
+      Math.min(DERIVED_CHAT_TEXT_SOURCE_WINDOW, codePointLength(first))
+    );
+    expect(codePointLength(stored?.preview ?? '')).toBe(
+      Math.min(DERIVED_CHAT_TEXT_SOURCE_WINDOW, codePointLength(latest))
+    );
+    expect(stored?.preview?.endsWith('🚀')).toBe(true);
+    expect(row?.title).toHaveLength(DERIVED_CHAT_TEXT_MAX_LENGTH);
+    expect(row?.title.startsWith('first ascii')).toBe(true);
+    expect(row?.title.endsWith('…')).toBe(true);
+    expect(codePointLength(row?.preview ?? '')).toBe(DERIVED_CHAT_TEXT_MAX_LENGTH);
+    expect(row?.preview.startsWith('latest astral 🚀')).toBe(true);
+    expect(row?.preview.endsWith('…')).toBe(true);
   });
 
   it('shows a name the person gave a long chat exactly as it was typed', async () => {

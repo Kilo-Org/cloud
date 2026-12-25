@@ -66,6 +66,14 @@ export type SecurityConfigSavePayload = SlaConfig &
     modelSlug?: string;
   };
 
+export type SecurityConfigSaveMutationInput = Omit<SecurityConfigSavePayload, keyof SlaConfig> & {
+  expectedRevision: number | null;
+  slaCriticalDays: number;
+  slaHighDays: number;
+  slaMediumDays: number;
+  slaLowDays: number;
+};
+
 /** The server-side config shape consumed when hydrating the settings form. */
 export type SecurityConfigFormSource = {
   slaCriticalDays?: number;
@@ -165,6 +173,21 @@ export function buildSecurityConfigSavePayload(
     slaNotificationWarningDays: state.slaNotificationWarningDays,
     newFindingNotificationsEnabled: state.newFindingNotificationsEnabled,
     newFindingNotificationMinSeverity: state.newFindingNotificationMinSeverity,
+  };
+}
+
+export function buildSecurityConfigSaveMutationInput(
+  config: SecurityConfigSavePayload,
+  expectedRevision: number | null
+): SecurityConfigSaveMutationInput {
+  const { critical, high, medium, low, ...rest } = config;
+  return {
+    expectedRevision,
+    slaCriticalDays: critical,
+    slaHighDays: high,
+    slaMediumDays: medium,
+    slaLowDays: low,
+    ...rest,
   };
 }
 

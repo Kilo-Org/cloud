@@ -1,5 +1,6 @@
 import {
   AuditEventSchema,
+  INTERNAL_READ_PROXY_BILLING_MAX_ROWS,
   INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   INTERNAL_READ_PROXY_PATHS as PATHS,
   INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS,
@@ -9,6 +10,7 @@ import {
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   type BundleResult,
 } from '@kilocode/sts-contracts';
+import type * as StsContractsModule from '@kilocode/sts-contracts';
 import {
   createExecutionContext,
   env,
@@ -25,6 +27,18 @@ import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src
 import { handleRequest } from '../../src/index';
 import type { RouteExecutionOutput } from '../../src/routes';
 import { fakeAuthDeps } from './fake-auth';
+
+const mockContractState = vi.hoisted(() => ({ maxBillingRows: 7 }));
+
+vi.mock('@kilocode/sts-contracts', async () => {
+  const actual = await vi.importActual<typeof StsContractsModule>('@kilocode/sts-contracts');
+  return {
+    ...actual,
+    get INTERNAL_READ_PROXY_BILLING_MAX_ROWS() {
+      return mockContractState.maxBillingRows;
+    },
+  };
+});
 
 const CONFIG = readConfig(env);
 const STS_BEARER = 'sts-kwf-scanner-jwt';
@@ -215,6 +229,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const payload = JSON.parse(requestBodyTextOf(init)) as { query?: string };
       expect(payload.query).toContain('workersInvocationsAdaptive');
+      expect(payload.query).toContain(`limit: ${INTERNAL_READ_PROXY_BILLING_MAX_ROWS + 1}`);
       return new Response(
         JSON.stringify({
           data: {
@@ -244,6 +259,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     );
     expect(response.status).toBe(200);
     expect(json.status).toBe('ok');
+    expect(json.truncated).toBe(false);
     expect(json.rows).toEqual([
       {
         resource: 'bouncer',
@@ -253,6 +269,105 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
         secondaryQuantity: 3500,
       },
     ]);
+  });
+
+  it('derives Cloudflare GraphQL and Axiom upstream row caps from the contract limit', async () => {
+    const upstreamLimit = INTERNAL_READ_PROXY_BILLING_MAX_ROWS + 1;
+    const graphqlKinds = [
+      'workers',
+      'durable_objects',
+      'kv',
+      'r2',
+      'd1',
+      'queues',
+      'containers',
+    ] as const;
+    for (const kind of graphqlKinds) {
+      const kindFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const payload = JSON.parse(requestBodyTextOf(init)) as { query?: string };
+        expect(payload.query).toContain(`limit: ${upstreamLimit}`);
+        return new Response(
+          JSON.stringify({
+            data: { viewer: { accounts: [{ rows: [] }] } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      });
+      const result = await callRoute(
+        PATHS.billingCloudflareUsage,
+        { kind, startDate: '2026-12-10', endDate: '2026-12-11' },
+        kindFetch,
+        { IRP_CF_BILLING_READ_TOKEN: 'cf-synthetic-read-token' }
+      );
+      expect(result.response.status).toBe(200);
+      expect(result.json).toMatchObject({
+        status: 'ok',
+        kind,
+        rowCount: 0,
+        truncated: false,
+      });
+    }
+
+    const workerRows = Array.from({ length: upstreamLimit }, (_, index) => ({
+      dimensions: { scriptName: `script-${index}` },
+      sum: { requests: 1, subrequests: 1, errors: 0 },
+      quantiles: { cpuTimeP50: 1, cpuTimeP99: 2 },
+    }));
+    const cloudflareFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const payload = JSON.parse(requestBodyTextOf(init)) as { query?: string };
+      expect(payload.query).toContain(`limit: ${upstreamLimit}`);
+      return new Response(
+        JSON.stringify({
+          data: { viewer: { accounts: [{ rows: workerRows }] } },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const cloudflare = await callRoute(
+      PATHS.billingCloudflareUsage,
+      { kind: 'workers', startDate: '2026-12-10', endDate: '2026-12-12' },
+      cloudflareFetch,
+      { IRP_CF_BILLING_READ_TOKEN: 'cf-synthetic-read-token' }
+    );
+    expect(cloudflare.response.status).toBe(200);
+    expect(cloudflare.json).toMatchObject({
+      status: 'ok',
+      rowCount: INTERNAL_READ_PROXY_BILLING_MAX_ROWS,
+      truncated: true,
+    });
+
+    const datasets = Array.from({ length: upstreamLimit }, (_, index) => `dataset-${index}`);
+    const axiomFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const payload = JSON.parse(requestBodyTextOf(init)) as { apl?: string };
+      expect(payload.apl).toContain(`top ${upstreamLimit} by totalBytes desc`);
+      return new Response(
+        JSON.stringify({
+          tables: [
+            {
+              fields: [
+                { name: 'dataset', type: 'string' },
+                { name: 'totalBytes', type: 'int64' },
+                { name: 'hours', type: 'int64' },
+              ],
+              columns: [datasets, datasets.map(() => 1), datasets.map(() => 1)],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const axiom = await callRoute(
+      PATHS.billingAxiomIngest,
+      { startDate: '2026-12-01', endDate: '2026-12-02' },
+      axiomFetch,
+      { IRP_AXIOM_AUDIT_READ_TOKEN: ['xaat', 'synthetic-audit-only'].join('-') }
+    );
+    expect(axiom.response.status).toBe(200);
+    expect(axiom.json).toMatchObject({
+      status: 'ok',
+      rowCount: INTERNAL_READ_PROXY_BILLING_MAX_ROWS,
+      truncated: true,
+    });
   });
 
   it('parses and aggregates Vercel FOCUS JSONL charges by project and SKU', async () => {
@@ -462,6 +577,9 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       const payload = JSON.parse(requestBodyTextOf(init)) as { apl?: string };
       expect(payload.apl).toContain("['axiom-audit']");
       expect(payload.apl).toContain('usageCalculated');
+      expect(payload.apl).toContain(
+        `top ${INTERNAL_READ_PROXY_BILLING_MAX_ROWS + 1} by totalBytes desc`
+      );
       return new Response(
         JSON.stringify({
           tables: [
@@ -490,6 +608,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     );
     expect(response.status).toBe(200);
     expect(json.status).toBe('ok');
+    expect(json.truncated).toBe(false);
     expect(json.rows).toEqual([
       { dataset: 'vercel', totalBytes: 5000000000, hours: 168 },
       { dataset: 'cloudflare-logpush', totalBytes: 3000000000, hours: 168 },

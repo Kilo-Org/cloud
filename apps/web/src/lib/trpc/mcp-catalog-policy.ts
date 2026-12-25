@@ -14,6 +14,8 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   'cloudEnvironments.setupRuns.resolveSecretRequests': true,
   'cloudEnvironments.setupRuns.publish': true,
   'cloudEnvironments.setupRuns.revert': true,
+  // Bulk status batching serves the native new-session form; MCP keeps the single-environment read.
+  'cloudEnvironments.buildStatuses': true,
   // AWS onboarding issues signed launch links and binds a customer role in the app only. Stack
   // update commands and disconnect work with the bound customer role behind in-app confirmation.
   'awsCompute.prepare': true,

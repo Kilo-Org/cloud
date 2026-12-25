@@ -1,8 +1,10 @@
-import { Check, KeyRound } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { Check, ChevronDown, KeyRound } from 'lucide-react';
+import { useId, useState, type ReactNode } from 'react';
+import { Button } from '@/components/ui/button';
 import { TableCell } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { InferenceRegionFlags } from './InferenceRegionFlags';
 import type { OfferingPricing, ProviderOffering, ProviderRow } from './providersAndModels.types';
 
 const PILL_BASE =
@@ -20,10 +22,12 @@ export const ZDR_DESCRIPTION =
 export function DataPrivacyLegend() {
   return (
     <p className="text-muted-foreground text-xs">
-      <strong>Data privacy:</strong> ✓ means the protection applies on every route. A dash means
-      unknown or not guaranteed. ZDR means zero data retention. “Safety only” allows retention for
-      abuse monitoring. Legal exceptions may apply. Based on public sources. Not verified by
-      Anaconda.
+      <strong>Data privacy:</strong> <span className="max-md:hidden">✓</span>
+      <span className="md:hidden">A badge</span> means the protection applies on every route.{' '}
+      <span className="max-md:hidden">A dash</span>
+      <span className="md:hidden">No badge</span> means unknown or not guaranteed. ZDR means zero
+      data retention. “Safety only” allows retention for abuse monitoring. Legal exceptions may
+      apply. Based on public sources. Not verified by Anaconda.
     </p>
   );
 }
@@ -53,6 +57,38 @@ export function ListPrivacyDescription({
         monitoring. Legal exceptions may apply.
       </p>
       <p>{LIST_PRIVACY_SCOPE[list]} Based on public sources. Not verified by Anaconda.</p>
+    </>
+  );
+}
+
+/** Collapses the policy help behind a button, so it does not push the list away. */
+export function PolicyExplanation({ children }: { children: ReactNode }) {
+  const id = useId();
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="link"
+        // The default size's custom height utility would override `h-11`.
+        size={null}
+        className="h-11 md:h-8"
+        aria-expanded={expanded}
+        aria-controls={id}
+        onClick={() => setExpanded(current => !current)}
+      >
+        About these policies
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            'transition-transform motion-reduce:transition-none',
+            expanded && 'rotate-180'
+          )}
+        />
+      </Button>
+      <div id={id} hidden={!expanded} className="max-w-prose space-y-2">
+        {children}
+      </div>
     </>
   );
 }
@@ -204,24 +240,62 @@ function OfferingPrice({ price }: { price: string }) {
 export function OfferingPriceCells({
   pricing,
   byok,
+  className,
 }: {
   pricing: OfferingPricing;
   byok?: boolean;
+  className?: string;
 }) {
   if (byok)
     return (
-      <TableCell colSpan={2} className="text-muted-foreground text-right text-xs whitespace-nowrap">
+      <TableCell
+        colSpan={2}
+        className={cn('text-muted-foreground text-right text-xs whitespace-nowrap', className)}
+      >
         Billed by provider
       </TableCell>
     );
   return (
     <>
-      <TableCell className="text-right tabular-nums">
+      <TableCell className={cn('text-right tabular-nums', className)}>
         <OfferingPrice price={pricing.promptPrice} />
       </TableCell>
-      <TableCell className="text-right tabular-nums">
+      <TableCell className={cn('text-right tabular-nums', className)}>
         <OfferingPrice price={pricing.completionPrice} />
       </TableCell>
     </>
+  );
+}
+
+/** The price, privacy and region cells of a details dialog, stacked for small screens. */
+export function OfferingSummary({
+  offering,
+  byok,
+  showRegions,
+}: {
+  offering: OfferingPricing &
+    Pick<ProviderOffering, 'noTraining' | 'zdr' | 'safetyRetention' | 'inferenceRegions'>;
+  byok?: boolean;
+  showRegions: boolean;
+}) {
+  return (
+    <div className="mt-1 space-y-1.5 md:hidden">
+      <div className="text-muted-foreground text-xs font-normal whitespace-normal tabular-nums">
+        {byok ? (
+          'Billed by provider'
+        ) : (
+          <>
+            In <OfferingPrice price={offering.promptPrice} /> • Out{' '}
+            <OfferingPrice price={offering.completionPrice} />
+          </>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 empty:hidden">
+        <ProviderPolicyTags provider={offering} />
+        {showRegions && offering.inferenceRegions.length > 0 && (
+          <InferenceRegionFlags regions={offering.inferenceRegions} />
+        )}
+      </div>
+    </div>
   );
 }

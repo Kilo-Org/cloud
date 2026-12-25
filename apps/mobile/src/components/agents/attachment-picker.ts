@@ -216,9 +216,10 @@ type AttachmentPickerContext = {
   surface: AttachmentSurface;
   sessionId: string | null;
   /**
-   * The organization the launching composer belongs to. Only the new-session
-   * composer passes one, so a launch it loses to an Activity recreation can be
-   * reopened in the same organization scope.
+   * The organization the launching composer belongs to. The new-session,
+   * session/Quick Chat, and Home picture picker entry points pass one, so a
+   * launch they lose to an Activity recreation can be reopened in the same
+   * organization scope.
    */
   organizationId?: string | null;
 };

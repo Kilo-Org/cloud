@@ -46,6 +46,36 @@ const storage = vi.hoisted(() => {
       values.delete(`${scope}/${key}`);
       await Promise.resolve();
     }),
+    getItems: vi.fn(async (scope: string, keys: readonly string[]) => {
+      await Promise.resolve();
+      const found = new Map<string, string>();
+      for (const key of keys) {
+        const value = values.get(`${scope}/${key}`);
+        if (value !== undefined) {
+          found.set(key, value);
+        }
+      }
+      return found;
+    }),
+    setItems: vi.fn(async (scope: string, items: readonly { k: string; value: string }[]) => {
+      await Promise.resolve();
+      for (const item of items) {
+        values.set(`${scope}/${item.k}`, item.value);
+      }
+    }),
+    removeItems: vi.fn(async (scope: string, keys: readonly string[]) => {
+      await Promise.resolve();
+      for (const key of keys) {
+        values.delete(`${scope}/${key}`);
+      }
+    }),
+    listEntries: vi.fn(async (scope: string) => {
+      await Promise.resolve();
+      const prefix = `${scope}/`;
+      return [...values.keys()]
+        .filter(key => key.startsWith(prefix))
+        .map(key => ({ k: key.slice(prefix.length), updatedAt: 0 }));
+    }),
   };
 });
 
@@ -256,18 +286,22 @@ describe('useBriefingInvalidation', () => {
     const mounted = await mount(client, forbidden);
 
     await flushEffect();
-    expect(storage.removeItem).not.toHaveBeenCalled();
+    expect(storage.removeItems).not.toHaveBeenCalled();
     // A prune that changes anything re-persists the remaining snapshot, which is
     // how the hook's off-render work announces it finished.
     await vi.waitFor(() => {
-      expect(storage.setItem).toHaveBeenCalled();
+      expect(storage.setItems).toHaveBeenCalled();
     });
 
     expect(client.getQueryData(LIST_KEY)).toEqual(seededList);
     expect(client.getQueryData(PERSONAL_REPORT_KEY)).toEqual(PERSONAL_REPORT);
     expect(client.getQueryData(ALLOWED_LIST_KEY)).toEqual(seededAllowedList);
     expect(client.getQueryData(DENIED_LIST_KEY)).toBeUndefined();
-    const persisted = storage.values.get(`${readCacheScope(USER_ID)}/read-cache`);
+    const scopePrefix = `${readCacheScope(USER_ID)}/`;
+    const persisted = [...storage.values.entries()]
+      .filter(([key]) => key.startsWith(scopePrefix))
+      .map(([, value]) => value)
+      .join('\n');
     expect(persisted).toContain('personal-report-private-summary');
     mounted.unmount();
   });
@@ -285,8 +319,8 @@ describe('useBriefingInvalidation', () => {
     expect(client.getQueryData(PERSONAL_REPORT_KEY)).toEqual(PERSONAL_REPORT);
     expect(client.getQueryData(ALLOWED_LIST_KEY)).toEqual(seededAllowedList);
     expect(client.getQueryData(DENIED_LIST_KEY)).toEqual(seededDeniedList);
-    expect(storage.removeItem).not.toHaveBeenCalled();
-    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.removeItems).not.toHaveBeenCalled();
+    expect(storage.setItems).not.toHaveBeenCalled();
     mounted.unmount();
   });
 
@@ -302,8 +336,8 @@ describe('useBriefingInvalidation', () => {
     expect(client.getQueryData(PERSONAL_REPORT_KEY)).toEqual(PERSONAL_REPORT);
     expect(client.getQueryData(ALLOWED_LIST_KEY)).toEqual(seededAllowedList);
     expect(client.getQueryData(DENIED_LIST_KEY)).toEqual(seededDeniedList);
-    expect(storage.removeItem).not.toHaveBeenCalled();
-    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.removeItems).not.toHaveBeenCalled();
+    expect(storage.setItems).not.toHaveBeenCalled();
     mounted.unmount();
   });
 });

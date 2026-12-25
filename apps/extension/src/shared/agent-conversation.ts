@@ -186,6 +186,12 @@ export type GroupedConversationItem =
       readonly type: 'tool-exchange';
     };
 
+/** Read-only indexed transcript view; plain item arrays satisfy it structurally. */
+export interface ConversationItemList {
+  readonly length: number;
+  at(index: number): GroupedConversationItem | undefined;
+}
+
 interface CreateSafeToolCallOptions {
   readonly memoryId?: string;
   readonly name: SafeToolName;
@@ -437,7 +443,10 @@ const getConversationItemScrollSignature = (item: GroupedConversationItem): stri
 };
 
 /* eslint-disable max-lines */
-export const getConversationScrollKey = (items: GroupedConversationItem[]): string => {
+export function getConversationScrollKey(items: GroupedConversationItem[]): string;
+// eslint-disable-next-line typescript/unified-signatures -- array overload preserves literal contextual typing
+export function getConversationScrollKey(items: ConversationItemList): string;
+export function getConversationScrollKey(items: ConversationItemList): string {
   if (items.length === 0) {
     return '';
   }
@@ -451,4 +460,4 @@ export const getConversationScrollKey = (items: GroupedConversationItem[]): stri
   const tailSignature = getConversationItemScrollSignature(tail);
 
   return items.length === 1 ? tailSignature : `${items.length}|${tailSignature}`;
-};
+}

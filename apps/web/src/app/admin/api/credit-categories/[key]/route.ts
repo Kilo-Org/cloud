@@ -62,6 +62,8 @@ export async function GET(
   const sortBy = searchParams.get('sortBy') || 'created_at';
   const sortOrder = searchParams.get('sortOrder') || 'desc';
 
+  // Shared sentinel for paid credits (credit_transactions.credit_category IS NULL): skip promo
+  // lookup, query NULL rows, and return synthetic Paid Credits metadata.
   const creditCategoryConfig =
     key === '<null:paid>' ? undefined : await getPromoCreditCategory(key);
   if (!creditCategoryConfig && key !== '<null:paid>') {

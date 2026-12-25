@@ -226,6 +226,7 @@ describe('OrganizationPaymentDetails effective role gates', () => {
 
     expect(html).toContain('Credit purchase history');
     expect(html).toContain('Credit activity');
+    expect(html).not.toContain('Billing details form');
   });
 
   it('hides platform-admin credit purchase history while role-testing a member', () => {

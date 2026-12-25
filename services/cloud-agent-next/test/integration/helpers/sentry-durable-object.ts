@@ -46,6 +46,7 @@ function probeFeed(env: Env): FeedReaderBinding {
 
 export class SentryDurableObjectProbe extends DurableObject<Env> {
   static {
+    // oxlint-disable-next-line typescript/unbound-method -- The runtime marks the original prototype function.
     markRetryable(this.prototype.markedRead);
   }
 

@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { TRPCError } from '@trpc/server';
@@ -734,6 +734,25 @@ describe('githubAppsRouter review repository assignments', () => {
 });
 
 describe('githubAppsRouter organization install capability', () => {
+  beforeAll(async () => {
+    await db
+      .insert(organizations)
+      .values([
+        { id: organizationId, name: 'GitHub Apps Test Organization' },
+        {
+          id: multiInstallationOrganizationId,
+          name: 'GitHub Apps Multi Installation Organization',
+        },
+      ])
+      .onConflictDoNothing();
+  });
+
+  afterAll(async () => {
+    await db
+      .delete(organizations)
+      .where(inArray(organizations.id, [organizationId, multiInstallationOrganizationId]));
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     process.env.GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS =

@@ -34,6 +34,7 @@ import { KILO_CLI_VERSION } from '../../src/shared/kilo-cli-version.js';
 import { formatDefaultSessionTitle } from '../../src/shared/default-session-title.js';
 import { sessionChildSchema } from './control/session-child-schema.js';
 import type { ControlPlaneSessionCredentialsPayload } from '../../src/shared/control-plane-protocol.js';
+import type { TerminalPty, TerminalSize } from '../../src/shared/sandbox-control-protocol.js';
 
 const sessionStatusesSchema = z.record(
   z.string().min(1),
@@ -695,20 +696,9 @@ export type NetworkWait = {
   restored: boolean;
 };
 
-export type WrapperPty = {
-  id: string;
-  title: string;
-  command: string;
-  args: string[];
-  cwd: string;
-  status: 'running' | 'exited';
-  pid: number;
-};
+export type WrapperPty = TerminalPty;
 
-export type WrapperPtySize = {
-  cols: number;
-  rows: number;
-};
+export type WrapperPtySize = TerminalSize;
 
 /**
  * Whether two directory strings name the same place. The native server stores

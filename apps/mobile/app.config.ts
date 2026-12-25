@@ -1,4 +1,5 @@
 import type { ExpoConfig } from 'expo/config';
+import { ANDROID_PACKAGE_NAME } from './src/lib/android-app-identity';
 import { ENV_KEYS, OPTIONAL_ENV_KEYS } from './src/lib/env-keys';
 import { DEV_CLIENT_PLUGIN_OPTIONS } from './src/lib/dev-client-plugin';
 import { SUPPORTED_LANGUAGES } from './src/i18n/languages.ts';
@@ -265,11 +266,6 @@ const config: ExpoConfig = {
       // Postback Copy URL"). A nested AdAttributionKit dictionary is silently
       // ignored by iOS, so copies never reached AppsFlyer.
       AttributionCopyEndpoint: 'https://appsflyer-skadnetwork.com/',
-      // Make the app's Documents directory user-visible in the iOS Files
-      // app so downloaded any-file attachments (uploaded via the cloud-agent
-      // composer) can be opened in place.
-      UIFileSharingEnabled: true,
-      LSSupportsOpeningDocumentsInPlace: true,
       // Dev-only signal paired with the testing-mode entitlement above: the
       // artifacts provider module reads it from the app bundle's Info.plist
       // to decide whether to register the domain with the automatically-
@@ -281,7 +277,7 @@ const config: ExpoConfig = {
   },
   android: {
     googleServicesFile: './google-services.json',
-    package: 'com.kilocode.kiloapp',
+    package: ANDROID_PACKAGE_NAME,
     adaptiveIcon: {
       backgroundColor: '#FFDD00',
       foregroundImage: './assets/images/android-icon-foreground.png',

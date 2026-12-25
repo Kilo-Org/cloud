@@ -39,8 +39,10 @@ import { z } from 'zod';
  * tools' page session, the page/lifecycle tools' session (dialog, dispose,
  * file chooser), the session's own platform gate and the backend selector
  * with its `callTool` entry point. The family handlers speak the debugger
- * protocol, so on the scripting backend they are unreachable; `backend` /
- * `callTool` let the dispatch route there instead. A full `BrowserToolSession`
+ * protocol, so on the scripting backend they are unreachable except for the
+ * tab-only tools (`browser_close`, `browser_tabs`), whose page-family handlers
+ * use the tabs API and run on every backend; `backend` / `callTool` let the
+ * dispatch route the remaining tools there instead. A full `BrowserToolSession`
  * from the session module factory satisfies it structurally, so the
  * background can pass the factory product unchanged.
  */
@@ -234,10 +236,12 @@ export interface RunKiloBrowserToolInput {
 /**
  * Dispatches one browser tool: looks the handler up in the registry, gates on
  * the session's platform availability, validates the arguments against the
- * contract schema and runs the handler. Returns `{ ok: true, value }` or
- * `{ ok: false, error }` — a missing handler, a validation failure naming the
- * tool and the offending field, or a thrown handler error are all tool
- * errors, never a rejection.
+ * contract schema, checks `browserDropPathsRefusal` for local file paths, and
+ * runs the handler. On the scripting backend, non-tab-only tools route through
+ * `session.callTool`; scoped agent screenshot captures use isolated probes
+ * around the call. Returns `{ ok: true, value }` or `{ ok: false, error }` — a
+ * missing handler, unavailable platform, invalid arguments, drop-path refusal,
+ * or a thrown handler error are all tool errors, never a rejection.
  */
 export const runKiloBrowserTool = async ({
   arguments: args,

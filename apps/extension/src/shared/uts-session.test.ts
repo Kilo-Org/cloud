@@ -1723,6 +1723,36 @@ describe('session operation lock scope', () => {
     await expect(check).resolves.toStrictEqual({ kind: 'signedOut' });
   });
 
+  it('sends one revocation when two sign-outs race for the same session', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const revokeStarted = Promise.withResolvers<void>();
+    const revokeResponse = Promise.withResolvers<Response>();
+    const revocations: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (new URL(request.url).pathname !== '/revoke') {
+        throw new Error('Unexpected request');
+      }
+      revocations.push(String(new URLSearchParams(await request.text()).get('token')));
+      revokeStarted.resolve();
+      return revokeResponse.promise;
+    });
+
+    const first = signOutUts(dev, grantId);
+    await revokeStarted.promise;
+    const second = signOutUts(dev, grantId);
+    await flushLocks();
+    expect(revocations).toStrictEqual([canonical]);
+    revokeResponse.resolve(new Response(null, { status: 200 }));
+    await expect(first).resolves.toStrictEqual({ kind: 'signedOut' });
+    await expect(second).resolves.toStrictEqual({ kind: 'signedOut' });
+    expect(revocations).toStrictEqual([canonical]);
+    expect(sessions.has('development')).toBe(false);
+  });
+
   it('keeps an exclusive session transition waiting for active shared readers', async context => {
     setup(context);
     installLockQueue();

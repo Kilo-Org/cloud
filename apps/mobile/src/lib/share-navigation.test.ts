@@ -76,7 +76,19 @@ const kvMock = vi.hoisted(() => ({
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
+  removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
+  countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
+  listOldestKeys: vi.fn(
+    async (_scope: string, _limit: number): Promise<{ k: string; updatedAt: number }[]> => []
+  ),
+  listBlankStringCandidates: vi.fn(
+    async (
+      _scope: string,
+      _after: { k: string; updatedAt: number } | null,
+      _limit: number
+    ): Promise<{ k: string; v: string; updatedAt: number }[]> => []
+  ),
 }));
 
 vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
@@ -174,11 +186,42 @@ describe('share navigation durable persistence', () => {
     kvMock.removeItem.mockImplementation(async (scope, k) => {
       kvStore.delete(storageKey(scope, k));
     });
-    kvMock.listEntries.mockImplementation(async scope =>
+    kvMock.removeItems.mockImplementation(async (scope, keys) => {
+      for (const key of keys) {
+        kvStore.delete(storageKey(scope, key));
+      }
+    });
+    const rowsForScope = (scope: string) =>
       [...kvStore.values()]
         .filter(entry => entry.scope === scope)
-        .toSorted((a, b) => a.updatedAt - b.updatedAt)
+        .toSorted((a, b) => a.updatedAt - b.updatedAt || (a.k < b.k ? -1 : Number(a.k > b.k)));
+    kvMock.listEntries.mockImplementation(async scope =>
+      rowsForScope(scope).map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
+    );
+    kvMock.countEntries.mockImplementation(async scope => rowsForScope(scope).length);
+    kvMock.listOldestKeys.mockImplementation(async (scope, limit) =>
+      rowsForScope(scope)
+        .slice(0, limit)
         .map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
+    );
+    kvMock.listBlankStringCandidates.mockImplementation(async (scope, after, limit) =>
+      rowsForScope(scope)
+        .filter(entry => {
+          try {
+            const parsed: unknown = JSON.parse(entry.v);
+            return typeof parsed === 'string' && !/[!-~]/.test(parsed);
+          } catch {
+            return false;
+          }
+        })
+        .filter(
+          entry =>
+            after === null ||
+            entry.updatedAt > after.updatedAt ||
+            (entry.updatedAt === after.updatedAt && entry.k > after.k)
+        )
+        .slice(0, limit)
+        .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }))
     );
   });
 

@@ -6,8 +6,8 @@ import type { BrowserCaller } from './browser-caller';
 /**
  * How long a caller that may not take a tab over — an agent or a workflow run —
  * waits for a tab someone else holds before `tab_busy`. A panel does not wait
- * out a tab held by an agent or owned by a live agent session: it returns
- * `needs_take_over` immediately and asks the user for confirmation. A panel
+ * out a free tab owned by a live agent session or a tab held by an agent: it
+ * returns `needs_take_over` immediately and asks the user for confirmation. A panel
  * queued behind another panel or a workflow run waits without a timeout until
  * the tab is released, closed, or the wait is aborted.
  */
@@ -51,7 +51,7 @@ export type TabLeaseResult =
   | { readonly kind: 'taken' };
 
 export interface TabLeaseAcquireOptions {
-  /** Reads the tab's owner again after each wait, for the stored leases or in the queue: a session can get the tab meanwhile. */
+  /** Reads the tab's live session owner after persisted leases load, and again only when a queued workflow run reaches the front of the queue: a session can get the tab meanwhile. */
   readonly currentOwner?: (() => TabSessionOwner | undefined) | undefined;
   /** The live agent session whose group holds the tab, if any. `currentOwner` replaces it when given. */
   readonly owner?: TabSessionOwner | undefined;

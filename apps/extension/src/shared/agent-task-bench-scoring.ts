@@ -31,10 +31,9 @@ export interface BenchTaskCorrectnessResult {
 const predicate = (pass: boolean, detail: string): BenchPredicate => ({ detail, pass });
 
 /**
- * Harness metadata strings can accidentally satisfy an evidence pattern:
- * the snapshot paging note embeds character counts ("characters 16000-24000
- * of 233274" contains "3327") and snapshotId is base36 of a timestamp. Only
- * page-derived strings count as evidence.
+ * Harness metadata strings can accidentally satisfy an evidence pattern.
+ * `note` and `snapshotId` are harness metadata rather than page-derived
+ * evidence strings, so only page-derived strings count as evidence.
  */
 const NON_EVIDENCE_KEYS = new Set(['note', 'snapshotId']);
 

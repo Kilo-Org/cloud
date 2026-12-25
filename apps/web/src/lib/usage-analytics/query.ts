@@ -24,12 +24,14 @@ import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
-import type {
-  BreakdownDimension,
-  CostSource,
-  Granularity,
-  Metric,
-  UsageAnalyticsFilters,
+import {
+  DIMENSION_FILTER_FIELDS,
+  type BreakdownDimension,
+  type CostSource,
+  type Dimension,
+  type Granularity,
+  type Metric,
+  type UsageAnalyticsFilters,
 } from '@/routers/usage-analytics-schemas';
 
 // ---------------------------------------------------------------------------
@@ -868,19 +870,14 @@ function dimensionFilterSql(
   return matchesMissing ? sql`(${column} IS NULL OR ${matching})` : matching;
 }
 
-const FILTERED_DIMENSIONS = [
-  ['feature', 'features', 'excludedFeatures'],
-  ['model', 'models', 'excludedModels'],
-  ['autoModel', 'autoModels', 'excludedAutoModels'],
-  ['mode', 'modes', 'excludedModes'],
-  ['provider', 'providers', 'excludedProviders'],
-  ['inferenceProvider', 'inferenceProviders', 'excludedInferenceProviders'],
-  ['project', 'projects', 'excludedProjects'],
-] as const satisfies readonly (readonly [
-  BreakdownDimension,
-  keyof UsageAnalyticsFilters,
-  keyof UsageAnalyticsFilters,
-])[];
+// User filters are enforced by `scopeConditions`, which resolves and authorizes
+// user ids, so they are left out of the dimension filter conditions.
+const FILTERED_DIMENSIONS = (Object.keys(DIMENSION_FILTER_FIELDS) as Dimension[])
+  .filter((dimension): dimension is Exclude<Dimension, 'user'> => dimension !== 'user')
+  .map(dimension => {
+    const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
+    return [dimension, include, exclude] as const;
+  });
 
 export function dimensionConditions(filters: UsageAnalyticsFilters, mode: UsageReadMode): SQL[] {
   const conditions: SQL[] = [];

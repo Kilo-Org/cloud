@@ -47,6 +47,10 @@ export const DRAFT_DEBOUNCE_MS = 500;
 export const DRAFT_MAX_BYTES = 64 * 1024;
 export const DRAFT_MAX_ENTRIES = 100;
 
+// Candidate pages stay bounded so one overflow pass never loads a large scope
+// into JS at once; the partial index keeps the scan to blank-text candidates.
+const BLANK_CANDIDATE_PAGE_SIZE = DRAFT_MAX_ENTRIES;
+
 const DRAFT_SCOPE_PREFIX = 'draft:';
 
 /** One user's draft scope. Entity keys live as KV items under this scope. */
@@ -385,31 +389,69 @@ function holdsNoVisibleText(raw: string): boolean {
 }
 
 async function evictOldestBeyondCap(scope: string): Promise<void> {
-  // The keys-only read is the cheap check every committed write makes; the
-  // values below are read only once the scope is actually over the cap.
-  const listed = await encryptedKv.listEntries(scope);
-  if (listed.length <= DRAFT_MAX_ENTRIES) {
-    return;
-  }
-  const stored = await encryptedKv.listEntryValues(scope);
-  const overflow = stored.length - DRAFT_MAX_ENTRIES;
+  // One covering-index count answers the common at-cap case without reading
+  // table rows or decrypting any stored draft.
+  const count = await encryptedKv.countEntries(scope);
+  const overflow = count - DRAFT_MAX_ENTRIES;
   if (overflow <= 0) {
     return;
   }
-  // A draft with nothing visible in it goes before any draft that holds text,
-  // then the oldest text draft goes; each group keeps `updated_at` order.
-  const empty: encryptedKv.KVValuePair[] = [];
-  const withText: encryptedKv.KVValuePair[] = [];
-  for (const entry of stored) {
-    (holdsNoVisibleText(entry.v) ? empty : withText).push(entry);
+
+  // A draft with nothing visible in it goes before any draft that holds text;
+  // the partial index bounds these reads to blank-text candidates.
+  const evictedKeys: string[] = [];
+  const evictedSet = new Set<string>();
+  let cursor: { k: string; updatedAt: number } | null = null;
+  while (evictedKeys.length < overflow) {
+    // eslint-disable-next-line no-await-in-loop -- pagination must read each cursor page before seeking the next
+    const candidates = await encryptedKv.listBlankStringCandidates(
+      scope,
+      cursor,
+      BLANK_CANDIDATE_PAGE_SIZE
+    );
+    if (candidates.length === 0) {
+      break;
+    }
+    for (const entry of candidates) {
+      cursor = { k: entry.k, updatedAt: entry.updatedAt };
+      if (holdsNoVisibleText(entry.v)) {
+        evictedKeys.push(entry.k);
+        evictedSet.add(entry.k);
+        if (evictedKeys.length >= overflow) {
+          break;
+        }
+      }
+    }
+    if (candidates.length < BLANK_CANDIDATE_PAGE_SIZE) {
+      break;
+    }
   }
-  const evicted = [...empty, ...withText].slice(0, overflow);
-  await Promise.all(
-    evicted.map(async entry => {
-      await encryptedKv.removeItem(scope, entry.k);
-      forgetShapeMismatch(scope, entry.k);
-    })
-  );
+
+  // Only when fewer blank drafts exist than the overflow do we look at the
+  // oldest keys at all; at most `overflow` keys are read, and the blanks
+  // already chosen are skipped. That is still enough: the remaining need is
+  // exactly `overflow - blanks` and the oldest `overflow` rows contain at
+  // least that many non-blank keys.
+  if (evictedKeys.length < overflow) {
+    const oldest = await encryptedKv.listOldestKeys(scope, overflow);
+    for (const entry of oldest) {
+      if (evictedKeys.length >= overflow) {
+        break;
+      }
+      if (!evictedSet.has(entry.k)) {
+        evictedKeys.push(entry.k);
+        evictedSet.add(entry.k);
+      }
+    }
+  }
+
+  if (evictedKeys.length === 0) {
+    return;
+  }
+  await encryptedKv.removeItems(scope, evictedKeys);
+  for (const key of evictedKeys) {
+    forgetShapeMismatch(scope, key);
+  }
 }
 
 /**

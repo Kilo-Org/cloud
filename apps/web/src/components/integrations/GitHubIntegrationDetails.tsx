@@ -24,6 +24,7 @@ import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { buildGitHubInstallState } from './github-install-state';
+import { getGitHubAppName } from '@/lib/integrations/platforms/github/github-app-name';
 import { useConfirm } from '@/components/ui/confirm';
 import { OrganizationGitHubInstallations } from './OrganizationGitHubInstallations';
 import { GitHubIdentityCard } from './GitHubIdentityCard';
@@ -323,8 +324,7 @@ function GitHubIntegrationDetailsContent({
     );
   }, [openRouterModels]);
 
-  // Track selected model
-  const [selectedModel, setSelectedModel] = useState<string>('');
+  const displayedModel = installationData?.installation?.modelSlug ?? '';
   const installationDetectedRef = useRef(false);
   const launchedInstallStates = useRef(new Set<string>());
 
@@ -338,10 +338,7 @@ function GitHubIntegrationDetailsContent({
     const isLiteApp = appReturnPath
       ? onboardingAppType === 'lite'
       : organizationData?.settings?.github_app_type === 'lite';
-    if (isLiteApp) {
-      return process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite';
-    }
-    return process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect';
+    return getGitHubAppName(isLiteApp ? 'lite' : 'standard');
   }, [appReturnPath, onboardingAppType, organizationData?.settings?.github_app_type]);
 
   // Check if user has pending installation in another org.
@@ -407,13 +404,6 @@ function GitHubIntegrationDetailsContent({
 
   const mintInstallState = useMutation(trpc.githubApps.mintInstallState.mutationOptions());
 
-  // Initialize selected model from installation data
-  useEffect(() => {
-    if (installationData?.installation?.modelSlug) {
-      setSelectedModel(installationData.installation.modelSlug);
-    }
-  }, [installationData?.installation?.modelSlug]);
-
   useEffect(() => {
     if (!appReturnPath) return;
 
@@ -438,7 +428,6 @@ function GitHubIntegrationDetailsContent({
   }, [appReturnPath, isInstalled, onInstallationDetected]);
 
   const handleModelChange = (modelSlug: string) => {
-    setSelectedModel(modelSlug);
     updateModel.mutate(
       { modelSlug, organizationId, integrationId: installationData?.installation?.id },
       {
@@ -906,7 +895,7 @@ function GitHubIntegrationDetailsContent({
                   label="AI Model"
                   helperText="Select the AI model to use when responding to GitHub bot mentions"
                   models={modelOptions}
-                  value={selectedModel}
+                  value={displayedModel}
                   onValueChange={handleModelChange}
                   isLoading={isLoadingModels}
                   placeholder="Select a model"

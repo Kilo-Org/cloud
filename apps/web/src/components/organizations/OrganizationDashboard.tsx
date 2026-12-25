@@ -91,6 +91,8 @@ export function OrganizationDashboard({
     organizationData !== undefined ? organizationData.parent_organization_id : parentOrganizationId;
 
   const trpc = useTRPC();
+  // Server billing procedures require a real billing-role membership, so
+  // these panels stay role-gated even for Kilo staff with a member row.
   const canBilling = canManageOrganizationBilling(currentRole);
   const { data: activeKiloclaws, isError: activeKiloclawsError } = useQuery({
     ...trpc.organizations.kiloclaw.listActiveInstances.queryOptions({ organizationId }),
@@ -172,10 +174,9 @@ export function OrganizationDashboard({
             <LockableContainer>
               <OrganizationInfoCard organizationId={organizationId} />
             </LockableContainer>
-            {canManageOrganizationBilling(currentRole) &&
-              effectiveParentOrganizationId === null && (
-                <OrganizationChildOrganizationsCard organizationId={organizationId} />
-              )}
+            {canBilling && effectiveParentOrganizationId === null && (
+              <OrganizationChildOrganizationsCard organizationId={organizationId} />
+            )}
             {effectivePlan !== undefined && (
               <>
                 {effectivePlan === 'teams' ? (
@@ -214,10 +215,9 @@ export function OrganizationDashboard({
               <OrganizationAdminMembers organizationId={organizationId} />
             </LockableContainer>
             <SeatUsageCard organizationId={organizationId} />
-            {canManageOrganizationBilling(currentRole) &&
-              effectiveParentOrganizationId === null && (
-                <KiloPassUsageCard organizationId={organizationId} />
-              )}
+            {canBilling && effectiveParentOrganizationId === null && (
+              <KiloPassUsageCard organizationId={organizationId} />
+            )}
             {canBilling && (activeKiloclawsError || hasActiveKiloclaws) && (
               <OrgActiveKiloclawsCard organizationId={organizationId} />
             )}

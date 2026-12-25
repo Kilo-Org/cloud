@@ -55,7 +55,8 @@ export function sessionCardStaleAfterSeconds(
   if (content.statusKind !== 'running') {
     return SESSION_CARD_STALE_AFTER_SECONDS;
   }
-  const at = content.lastActivityAt == null ? Number.NaN : Date.parse(content.lastActivityAt);
+  const at =
+    content.lastActivityAt == null ? Number.NaN : parseTimestamp(content.lastActivityAt).getTime();
   if (!Number.isFinite(at)) {
     return SESSION_CARD_STALE_AFTER_SECONDS;
   }

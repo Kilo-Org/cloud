@@ -68,7 +68,26 @@ describe('DataExportsPage', () => {
     );
     expect(html).toContain('Export controls');
     expect(html).toContain('Deletion support');
-    expect(mockIsCloudDataExportUIEnabled).toHaveBeenCalledWith('export-user@example.com');
+    expect(mockIsCloudDataExportUIEnabled).toHaveBeenCalledWith('user-1');
+    expect(mockIsCloudDataExportUIEnabled).not.toHaveBeenCalledWith('export-user@example.com');
+  });
+
+  it('never forwards the user email canary to the flag evaluation', async () => {
+    const emailCanary = 'canary-pii-marker@example.com';
+    mockGetUserFromAuthOrRedirect.mockResolvedValue({
+      id: '00000000-0000-4000-8000-000000000001',
+      google_user_email: emailCanary,
+      is_admin: false,
+    });
+    mockIsCloudDataExportUIEnabled.mockResolvedValue(true);
+    const { default: DataExportsPage } = await import('./page');
+
+    renderToStaticMarkup(await DataExportsPage());
+
+    expect(mockIsCloudDataExportUIEnabled).toHaveBeenCalledWith(
+      '00000000-0000-4000-8000-000000000001'
+    );
+    expect(mockIsCloudDataExportUIEnabled).not.toHaveBeenCalledWith(emailCanary);
   });
 
   it.each([false, undefined])(

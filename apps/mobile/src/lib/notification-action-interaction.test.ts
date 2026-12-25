@@ -22,12 +22,14 @@ const {
   getSessionQuery,
   createWebTicketMutate,
   readStoredValueMock,
+  readAppUnlockPreferenceMock,
   createMobileAgentSessionManagerMock,
   createUserWebConnectionMock,
 } = vi.hoisted(() => ({
   getSessionQuery: vi.fn(),
   createWebTicketMutate: vi.fn(),
   readStoredValueMock: vi.fn(async () => 'user-1'),
+  readAppUnlockPreferenceMock: vi.fn<AppUnlockRead>(async () => 'disabled'),
   createMobileAgentSessionManagerMock: vi.fn(
     (_options: ManagerFactoryArgs): NeedsInputSessionManager => {
       throw new Error('createMobileAgentSessionManager not stubbed for this test');
@@ -41,6 +43,9 @@ const {
 // under test would bypass this mock and fail the storage assertions below.
 vi.mock('@/lib/auth/secure-store-value', () => ({
   readStoredValue: readStoredValueMock,
+}));
+vi.mock('@/lib/auth/app-unlock-preference', () => ({
+  readAppUnlockPreference: readAppUnlockPreferenceMock,
 }));
 vi.mock('sonner-native', () => ({
   toast: { error: vi.fn(), success: vi.fn() },
@@ -67,6 +72,9 @@ vi.mock('@/lib/trpc', () => ({
 const SESSION_ID = 'ses_notification_action_0001';
 
 type PendingRequest = { requestId: string };
+
+/** The App Lock preference each case returns when the headless action reads it. */
+type AppUnlockRead = () => Promise<'enabled' | 'disabled' | 'unreadable'>;
 
 /** The connection options the entry point hands the SDK's web connection. */
 type UserWebConnectionOptions = {
@@ -204,6 +212,8 @@ describe('runNeedsInputInteraction', () => {
     createWebTicketMutate.mockReset();
     readStoredValueMock.mockReset();
     readStoredValueMock.mockResolvedValue('user-1');
+    readAppUnlockPreferenceMock.mockReset();
+    readAppUnlockPreferenceMock.mockResolvedValue('disabled');
     getSessionQuery.mockResolvedValue({ organization_id: 'org-1' });
     createMobileAgentSessionManagerMock.mockReset();
     createUserWebConnectionMock.mockReset();
@@ -1061,13 +1071,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
         },
       });
-      getSessionQuery
-        .mockResolvedValueOnce({
-          organization_id: 'org-1',
-          status: 'permission',
-          status_updated_at: PRESENTED,
-        })
-        .mockRejectedValue(trpcError('NOT_FOUND'));
+      getSessionQuery.mockRejectedValue(trpcError('NOT_FOUND'));
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -1089,13 +1093,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
         },
       });
-      getSessionQuery
-        .mockResolvedValueOnce({
-          organization_id: 'org-1',
-          status: 'permission',
-          status_updated_at: PRESENTED,
-        })
-        .mockRejectedValue(new Error('deadline exceeded'));
+      getSessionQuery.mockRejectedValue(new Error('deadline exceeded'));
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -1138,24 +1136,18 @@ describe('runNeedsInputInteraction', () => {
 
     it('sends nothing when another raise arrives while the wait runs', async () => {
       // The live atoms carry a request id but not the raise it belongs to, so
-      // the row is read again right before the answer: the request is sent only
+      // the row is read right before the answer: the request is sent only
       // while the session waits on the raise the notification presents.
       const fake = createFakeManager({
         onSwitch: seeds => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-late' });
         },
       });
-      getSessionQuery
-        .mockResolvedValueOnce({
-          organization_id: 'org-1',
-          status: 'permission',
-          status_updated_at: PRESENTED,
-        })
-        .mockResolvedValue({
-          organization_id: 'org-1',
-          status: 'permission',
-          status_updated_at: '2026-09-18 21:05:00+00',
-        });
+      getSessionQuery.mockResolvedValue({
+        organization_id: 'org-1',
+        status: 'permission',
+        status_updated_at: '2026-09-18 21:05:00+00',
+      });
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -1199,17 +1191,11 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activity, { type: 'idle' });
         },
       });
-      getSessionQuery
-        .mockResolvedValueOnce({
-          organization_id: 'org-1',
-          status: 'permission',
-          status_updated_at: PRESENTED,
-        })
-        .mockResolvedValue({
-          organization_id: 'org-1',
-          status: 'permission',
-          status_updated_at: '2026-09-18 21:05:00+00',
-        });
+      getSessionQuery.mockResolvedValue({
+        organization_id: 'org-1',
+        status: 'permission',
+        status_updated_at: '2026-09-18 21:05:00+00',
+      });
       const ack =
         vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
 
@@ -1249,6 +1235,138 @@ describe('runNeedsInputInteraction', () => {
       });
 
       expect(outcome).toBe('ok');
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+    });
+
+    it('answers a presented raise with a single session read after switchSession', async () => {
+      const order: string[] = [];
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          order.push('switch');
+          seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
+        },
+      });
+      const getSession = vi.fn(async () => {
+        order.push('read');
+        return {
+          organization_id: 'org-1',
+          status: 'permission',
+          status_updated_at: PRESENTED,
+        };
+      });
+      let managerOrganizationId: string | undefined = 'unset';
+      const createManager = vi.fn((options: { organizationId: string | undefined }) => {
+        managerOrganizationId = options.organizationId;
+        return fake.manager;
+      });
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: { ...fakeManagerDeps(fake, { ack }), getSession, createManager },
+      });
+
+      expect(outcome).toBe('ok');
+      expect(fake.respondToPermission).toHaveBeenCalledWith('perm-1', 'once');
+      expect(getSession).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(['switch', 'read']);
+      expect(managerOrganizationId).toBeUndefined();
+      expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+    });
+
+    it('reports a stale raise on a read-only session as unavailable without sending', async () => {
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activity, { type: 'idle' });
+          seeds.store.set(seeds.sessionType, 'read-only');
+          seeds.store.set(seeds.isReadOnly, true);
+        },
+      });
+      const getSession = vi.fn(async () => ({
+        organization_id: 'org-1',
+        status: 'idle',
+        status_updated_at: '2026-09-18T21:05:00.000Z',
+      }));
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: { ...fakeManagerDeps(fake, { ack }), getSession },
+      });
+
+      expect(outcome).toBe('unavailable');
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+    });
+
+    it('returns unavailable for a stale raise after one poll instead of spending the wait budget', async () => {
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activity, { type: 'idle' });
+        },
+      });
+      const getSession = vi.fn(async () => ({
+        organization_id: 'org-1',
+        status: 'idle',
+        status_updated_at: '2026-09-18T21:05:00.000Z',
+      }));
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+      const clock = createFakeClock();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: {
+          createManager: () => fake.manager,
+          store: fake.store,
+          getSession,
+          ack,
+          now: clock.now,
+          sleep: clock.sleep,
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+          missingRaiseSettleMs: POLL_INTERVAL_MS,
+        },
+      });
+
+      expect(outcome).toBe('unavailable');
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+      expect(getSession).toHaveBeenCalledTimes(1);
+      expect(clock.now()).toBeLessThan(WAIT_BUDGET_MS);
+    });
+
+    it('reports a vanished session on a read-only session as unavailable without sending', async () => {
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activity, { type: 'idle' });
+          seeds.store.set(seeds.sessionType, 'read-only');
+          seeds.store.set(seeds.isReadOnly, true);
+        },
+      });
+      const getSession = vi.fn(async () => {
+        throw trpcError('NOT_FOUND');
+      });
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: { ...fakeManagerDeps(fake, { ack }), getSession },
+      });
+
+      expect(outcome).toBe('unavailable');
       expect(fake.respondToPermission).not.toHaveBeenCalled();
       expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
     });
@@ -1295,7 +1413,6 @@ describe('runNeedsInputInteraction', () => {
       const outcome = await runNeedsInputInteraction({
         kiloSessionId: SESSION_ID,
         action: 'approve',
-        raiseId: PRESENTED,
         deps: { getSession, getUserId, createManager, ack },
       });
 
@@ -1407,16 +1524,7 @@ describe('runNeedsInputInteraction', () => {
           seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
         },
       });
-      let reads = 0;
       const getSession = vi.fn(async () => {
-        reads += 1;
-        if (reads === 1) {
-          return {
-            organization_id: 'org-1',
-            status: 'permission',
-            status_updated_at: PRESENTED,
-          };
-        }
         setSignOutActive(true);
         return {
           organization_id: 'org-1',
@@ -1459,7 +1567,7 @@ describe('runNeedsInputInteraction', () => {
       let reads = 0;
       const getSession = vi.fn(async () => {
         reads += 1;
-        if (reads === 2) {
+        if (reads === 1) {
           setSignOutActive(true);
           setSignOutActive(false);
           await expect(captured.connection?.getAuthToken()).rejects.toThrow(
@@ -1518,7 +1626,7 @@ describe('runNeedsInputInteraction', () => {
       let reads = 0;
       const getSession = vi.fn(async () => {
         reads += 1;
-        if (reads === 2) {
+        if (reads === 1) {
           await expect(captured.connection?.getAuthToken()).rejects.toThrow(
             'Authenticated owner changed'
           );
@@ -1562,7 +1670,7 @@ describe('runNeedsInputInteraction', () => {
       let reads = 0;
       const getSession = vi.fn(async () => {
         reads += 1;
-        if (reads > 1) {
+        if (reads > 0) {
           setSignOutActive(true);
           setSignOutActive(false);
         }
@@ -1648,6 +1756,106 @@ describe('runNeedsInputInteraction', () => {
       expect(outcome).toBe('retryable');
       expect(fake.destroy).toHaveBeenCalledTimes(1);
       expect(connectionDestroy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('biometric App Lock', () => {
+    const preferenceReads: [label: string, readPreference: AppUnlockRead][] = [
+      ['enabled', async (): Promise<'enabled'> => 'enabled'],
+      ['unreadable', async (): Promise<'unreadable'> => 'unreadable'],
+      [
+        'rejected',
+        async (): Promise<'disabled'> => {
+          throw new Error('keychain unavailable');
+        },
+      ],
+    ];
+    for (const action of ['approve', 'reply'] as const) {
+      const testName = `refuses ${action} when App Lock is %s`;
+      it.each(preferenceReads)(testName, async (label, readPreference) => {
+        const readAppUnlockPreference = vi.fn(readPreference);
+        const fake = createFakeManager({
+          onSwitch: seeds => {
+            seeds.store.set(action === 'approve' ? seeds.activePermission : seeds.activeQuestion, {
+              requestId: action === 'approve' ? 'perm-1' : 'question-1',
+            });
+          },
+        });
+        const ack =
+          vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+        const createManager = vi.fn(() => fake.manager);
+        const getSession = vi.fn(async () => ({ organization_id: 'org-1' }));
+        const getUserId = vi.fn(async () => 'user-1');
+
+        const clock = createFakeClock();
+        const outcome = await runNeedsInputInteraction({
+          kiloSessionId: SESSION_ID,
+          action,
+          text: action === 'reply' ? 'ship it' : undefined,
+          deps: {
+            store: fake.store,
+            readAppUnlockPreference,
+            createManager,
+            getSession,
+            getUserId,
+            ack,
+            now: clock.now,
+            sleep: clock.sleep,
+            waitBudgetMs: WAIT_BUDGET_MS,
+            pollIntervalMs: POLL_INTERVAL_MS,
+          },
+        });
+
+        expect(outcome, label).toBe(label === 'enabled' ? 'locked' : 'retryable');
+        expect(readAppUnlockPreference).toHaveBeenCalledTimes(1);
+        expect(getSession).not.toHaveBeenCalled();
+        expect(getUserId).not.toHaveBeenCalled();
+        expect(createManager).not.toHaveBeenCalled();
+        expect(fake.switchSession).not.toHaveBeenCalled();
+        expect(fake.respondToPermission).not.toHaveBeenCalled();
+        expect(fake.answerQuestion).not.toHaveBeenCalled();
+        expect(ack).not.toHaveBeenCalled();
+      });
+    }
+
+    it('refuses when sign-out starts while the App Lock preference is being read', async () => {
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activePermission, { requestId: 'perm-1' });
+        },
+      });
+      const getSession = vi.fn(async () => ({ organization_id: 'org-1' }));
+      let resolvePreference: (value: 'disabled') => void = () => {
+        throw new Error('preference read did not start');
+      };
+      const preferenceRead = new Promise<'disabled'>(resolve => {
+        resolvePreference = resolve;
+      });
+      const readAppUnlockPreference = vi.fn<AppUnlockRead>(() => preferenceRead);
+      const clock = createFakeClock();
+
+      const run = runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: {
+          store: fake.store,
+          readAppUnlockPreference,
+          getSession,
+          now: clock.now,
+          sleep: clock.sleep,
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+        },
+      });
+      await vi.waitFor(() => {
+        expect(readAppUnlockPreference).toHaveBeenCalledTimes(1);
+      });
+      setSignOutActive(true);
+      resolvePreference('disabled');
+
+      await expect(run).resolves.toBe('retryable');
+      expect(getSession).not.toHaveBeenCalled();
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
     });
   });
 });

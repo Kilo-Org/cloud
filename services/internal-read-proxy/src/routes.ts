@@ -96,6 +96,22 @@ export function encodeRouteOutput<Result extends RouteResult>(
   return compactRouteOutput(result, encodedBody);
 }
 
+/**
+ * Encodes a projected route result once, refusing with `response_too_large` when the wire body
+ * exceeds `maxBytes`. `rowCount` is carried in the result metadata only, never in the wire body.
+ */
+export function encodeProjectedRouteOutput<Result extends RouteOkResult>(
+  result: Result,
+  rowCount: number | undefined,
+  maxBytes: number
+): RouteExecutionOutput {
+  const encodedBody = ENCODER.encode(JSON.stringify(result));
+  if (encodedBody.byteLength > maxBytes) {
+    return encodeRouteOutput({ status: 'response_too_large' });
+  }
+  return compactRouteOutput({ status: 'ok', durationMs: result.durationMs, rowCount }, encodedBody);
+}
+
 /** Runs the admitted request; `hardDeadlineMs` is the absolute epoch deadline it must finish by. */
 export type RouteExecutor = (options: { hardDeadlineMs: number }) => Promise<RouteExecutionOutput>;
 

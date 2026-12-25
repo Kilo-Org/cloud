@@ -212,6 +212,12 @@ import {
 } from '@/lib/pr-review/diff/side-by-side';
 import { prLinkDraft } from '@/lib/pr-review/pr-link-draft';
 import {
+  captureUgcTermsAcceptanceFence,
+  clearUgcTermsAcceptanceCache,
+  hasAcceptedUgcTermsCached,
+  markUgcTermsAcceptanceCached,
+} from '@/lib/pr-review/ugc-terms-cache';
+import {
   clearAllMergePartialSuccess,
   consumeMergePartialSuccess,
   setMergePartialSuccess,
@@ -292,6 +298,7 @@ const mocks = vi.hoisted(() => ({
   waitForTrustedImageHostsClear: vi.fn<() => Promise<void>>(),
   clearRepoSelectionSenders: vi.fn(),
   clearCouncilSaveSenders: vi.fn(),
+  clearReviewConfigSaveSenders: vi.fn(),
   clearLauncherSurfaces: vi.fn(),
   clearLastOpenedSession: vi.fn(),
   waitForLastOpenedSessionClear: vi.fn<() => Promise<void>>(),
@@ -377,6 +384,9 @@ vi.mock('@/lib/hooks/repo-selection-senders', () => ({
 vi.mock('@/lib/hooks/council-save-senders', () => ({
   clearCouncilSaveSenders: mocks.clearCouncilSaveSenders,
 }));
+vi.mock('@/lib/hooks/review-config-save-senders', () => ({
+  clearReviewConfigSaveSenders: mocks.clearReviewConfigSaveSenders,
+}));
 // The OS launcher surfaces and the two durable records are device-wide and their
 // modules reach the native launcher bridge and SecureStore on import, so the
 // boundary suite observes their clears through these spies. Their own suites
@@ -419,6 +429,7 @@ const SESSION_MEMBERS = [
   mocks.clearSettingsToolsEnabled,
   mocks.clearRepoSelectionSenders,
   mocks.clearCouncilSaveSenders,
+  mocks.clearReviewConfigSaveSenders,
   shareMock.clearAccountStagedSharePayloads,
   shareMock.clearAccountStagedShareNavigation,
   mocks.clearLauncherSurfaces,
@@ -442,6 +453,7 @@ beforeEach(async () => {
   clearDiffFileSliceCache();
   clearSideBySideRowCache();
   clearHighlightCacheForTests();
+  clearUgcTermsAcceptanceCache();
   _resetNeedsInputReplyDraftForTests();
   resetSelectedBranchOverrides();
   clearAllMergePartialSuccess();
@@ -560,6 +572,20 @@ describe('clearSessionScopedState', () => {
     expect(consumeMergePartialSuccess({ owner: 'acme', repo: 'private', number: 1 })).toBeNull();
   });
 
+  it('drops cached accepted UGC Terms status at the account boundary', () => {
+    const fence = captureUgcTermsAcceptanceFence();
+    markUgcTermsAcceptanceCached({
+      userId: 'acct-a',
+      termsVersion: 'v1',
+      fence,
+    });
+    expect(hasAcceptedUgcTermsCached('acct-a', 'v1')).toBe(true);
+
+    void clearSessionScopedState();
+
+    expect(hasAcceptedUgcTermsCached('acct-a', 'v1')).toBe(false);
+  });
+
   it('clears cached diff file slices', () => {
     const file = {
       path: 'a.ts',
@@ -573,7 +599,6 @@ describe('clearSessionScopedState', () => {
     getOrBuildDiffFileSlice({
       file,
       expanded: false,
-      viewed: null,
       viewMode: 'unified',
       source: { kind: 'session' },
       now: Date.now(),
@@ -584,7 +609,6 @@ describe('clearSessionScopedState', () => {
           file,
           expanded: false,
           hasDiff: false,
-          viewed: null,
         },
       ],
     });

@@ -1221,6 +1221,7 @@
       "replied": "Cavab göndərildi",
       "empty": "Cavab yazın, sonra göndərin.",
       "failed": "Cavab vermək olmadı. Yenidən cəhd etmək üçün yenidən toxunun.",
+      "locked": "Kilidi açmaq və cavab vermək üçün Kilo-nu aç.",
       "unavailable": "Bu sorğu artıq gözləmir."
     }
   },

@@ -37,6 +37,39 @@ const kvMock = vi.hoisted(() => {
     removeItem: vi.fn(async (scope: string, k: string) => {
       scopes.get(scope)?.delete(k);
     }),
+    getItems: vi.fn(async (scope: string, keys: readonly string[]) => {
+      const bucket = scopes.get(scope);
+      const found = new Map<string, string>();
+      for (const key of keys) {
+        const value = bucket?.get(key);
+        if (value !== undefined) {
+          found.set(key, value);
+        }
+      }
+      return found;
+    }),
+    setItems: vi.fn(async (scope: string, items: readonly { k: string; value: string }[]) => {
+      let bucket = scopes.get(scope);
+      if (!bucket) {
+        bucket = new Map<string, string>();
+        scopes.set(scope, bucket);
+      }
+      for (const item of items) {
+        bucket.set(item.k, item.value);
+      }
+    }),
+    removeItems: vi.fn(async (scope: string, keys: readonly string[]) => {
+      const bucket = scopes.get(scope);
+      if (!bucket) {
+        return;
+      }
+      for (const key of keys) {
+        bucket.delete(key);
+      }
+    }),
+    listEntries: vi.fn(async (scope: string) =>
+      [...(scopes.get(scope)?.keys() ?? [])].map(k => ({ k, updatedAt: 0 }))
+    ),
     clearScope: vi.fn(async (scope: string) => {
       scopes.delete(scope);
     }),
@@ -54,6 +87,10 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItem: kvMock.getItem,
   setItem: kvMock.setItem,
   removeItem: kvMock.removeItem,
+  getItems: kvMock.getItems,
+  setItems: kvMock.setItems,
+  removeItems: kvMock.removeItems,
+  listEntries: kvMock.listEntries,
   clearScope: kvMock.clearScope,
   clearScopePrefix: kvMock.clearScopePrefix,
 }));
@@ -147,6 +184,47 @@ function storedBlob(queries: readonly PersistedEntry[]): string {
     timestamp: Date.now(),
     buster: '',
     clientState: { mutations: [], queries },
+  });
+}
+
+function entryKey(queryKey: QueryKey): string {
+  return `read-cache:q:${hashKey(queryKey)}`;
+}
+
+function persistedEntryAt(
+  queryKey: QueryKey,
+  data: unknown,
+  dataUpdatedAt: number
+): PersistedEntry {
+  return {
+    queryHash: hashKey(queryKey),
+    queryKey,
+    dehydratedAt: dataUpdatedAt,
+    state: { ...successState(data), dataUpdatedAt },
+  };
+}
+
+function storedClient(queries: readonly PersistedEntry[], timestamp = Date.now()): PersistedClient {
+  return { timestamp, buster: '', clientState: { mutations: [], queries: [...queries] } };
+}
+
+/** A manifest written by the persister for these entries. */
+function storedManifest(queries: readonly PersistedEntry[]): string {
+  const manifestQueries: Record<string, unknown> = {};
+  for (const query of queries) {
+    manifestQueries[query.queryHash] = {
+      dataUpdatedAt: query.state.dataUpdatedAt,
+      dataUpdateCount: query.state.dataUpdateCount,
+      status: query.state.status,
+      isInvalidated: query.state.isInvalidated,
+      bytes: utf8ByteLength(JSON.stringify(query)),
+    };
+  }
+  return JSON.stringify({
+    format: 'read-cache-manifest-v1',
+    timestamp: Date.now(),
+    buster: '',
+    queries: manifestQueries,
   });
 }
 
@@ -641,7 +719,7 @@ describe('readCachedUserId', () => {
 });
 
 describe('publication budget', () => {
-  it('writes a blob within the 2 MB budget to the scoped key', async () => {
+  it('writes the manifest and query entry in one batched write', async () => {
     const { kv, scopes } = createFakeKv();
     const queryClient = makeAuthoritativeQueryClient('u1');
     const persister = createReadCachePersister({
@@ -652,17 +730,32 @@ describe('publication budget', () => {
 
     await persister.persistClient(makePersistedClient({ id: 'u1' }));
 
-    expect(kv.setItem).toHaveBeenCalledTimes(1);
-    const [scope, key, value] = vi.mocked(kv.setItem).mock.calls[0] ?? [];
+    expect(kv.setItems).toHaveBeenCalledTimes(1);
+    expect(kv.setItem).not.toHaveBeenCalled();
+    const [scope, items] = vi.mocked(kv.setItems).mock.calls[0] ?? [];
     expect(scope).toBe(readCacheScope('u1'));
-    expect(key).toBe('read-cache');
-    expect(JSON.parse(value ?? '{}') as PersistedClient).toMatchObject({
-      clientState: { queries: [{ queryKey: GET_ME_QUERY_KEY }] },
+    const manifestItem = items?.find(item => item.k === 'read-cache');
+    const entryItem = items?.find(item => item.k === entryKey(GET_ME_QUERY_KEY));
+    expect(manifestItem).toBeDefined();
+    expect(entryItem).toBeDefined();
+    const manifest = JSON.parse(manifestItem?.value ?? '{}') as {
+      format: string;
+      buster: string;
+      queries: Record<string, { status: string }>;
+    };
+    expect(manifest.format).toBe('read-cache-manifest-v1');
+    expect(manifest.buster).toBe('');
+    expect(manifest.queries[hashKey(GET_ME_QUERY_KEY)]?.status).toBe('success');
+    expect(JSON.parse(entryItem?.value ?? '{}')).toMatchObject({
+      queryKey: GET_ME_QUERY_KEY,
     });
-    expect(scopes.get(readCacheScope('u1'))?.get('read-cache')).toBe(value);
+    expect(scopes.get(readCacheScope('u1'))?.get('read-cache')).toBe(manifestItem?.value);
+    expect(scopes.get(readCacheScope('u1'))?.get(entryKey(GET_ME_QUERY_KEY))).toBe(
+      entryItem?.value
+    );
   });
 
-  it('drops a blob over 2 MB and removes the previous blob for the scope', async () => {
+  it('drops an oversized sole query and removes the manifest and stale keys', async () => {
     const { kv, scopes } = createFakeKv();
     const queryClient = makeAuthoritativeQueryClient('u1');
     scopes.set(readCacheScope('u1'), new Map([['read-cache', 'stale-blob']]));
@@ -675,20 +768,15 @@ describe('publication budget', () => {
     const oversized = makePersistedClient({ payload: 'x'.repeat(READ_CACHE_MAX_BYTES) });
     await persister.persistClient(oversized);
 
-    // Never written partially: the previous blob for the scope is removed.
-    expect(kv.removeItem).toHaveBeenCalledWith(readCacheScope('u1'), 'read-cache');
-    expect(kv.setItem).not.toHaveBeenCalled();
+    // Never written partially: the manifest is removed with any stale keys.
+    expect(kv.setItems).not.toHaveBeenCalled();
+    const removedKeys = vi.mocked(kv.removeItems).mock.calls.flatMap(([, keys]) => keys);
+    expect(removedKeys).toContain('read-cache');
     expect(scopes.get(readCacheScope('u1'))?.has('read-cache')).toBe(false);
   });
 
   it('applies the 2 MB budget to UTF-8 bytes rather than UTF-16 code units', async () => {
-    const emptyJson = JSON.stringify(makePersistedClient({ payload: '' }));
-    const remaining = READ_CACHE_MAX_BYTES - utf8ByteLength(emptyJson);
-    const filler = 'é'.repeat(Math.floor(remaining / 2)) + 'a'.repeat(remaining % 2);
-    const exact = makePersistedClient({ payload: filler });
-    expect(utf8ByteLength(JSON.stringify(exact))).toBe(READ_CACHE_MAX_BYTES);
-
-    const { kv, scopes } = createFakeKv();
+    const { kv } = createFakeKv();
     const queryClient = makeAuthoritativeQueryClient('u1');
     const persister = createReadCachePersister({
       queryClient,
@@ -696,21 +784,17 @@ describe('publication budget', () => {
       epoch: currentAuthEpoch(),
     });
 
-    await persister.persistClient(exact);
-    expect(kv.setItem).toHaveBeenCalledTimes(1);
-    expect(scopes.get(readCacheScope('u1'))?.has('read-cache')).toBe(true);
-
-    const exactQuery = exact.clientState.queries[0];
-    if (!exactQuery) {
-      throw new Error('fixture query missing');
-    }
+    // 2 UTF-8 bytes per code point: the UTF-16 length is under 2 MB, but the
+    // serialized entry's UTF-8 length is over the budget.
     const oversized = makePersistedClient({
-      payload: `${(exactQuery.state.data as { payload: string }).payload}a`,
+      payload: 'é'.repeat(READ_CACHE_MAX_BYTES / 2),
     });
-    expect(utf8ByteLength(JSON.stringify(oversized))).toBe(READ_CACHE_MAX_BYTES + 1);
+    expect(JSON.stringify(oversized).length).toBeLessThan(READ_CACHE_MAX_BYTES);
     await persister.persistClient(oversized);
-    expect(kv.removeItem).toHaveBeenCalledWith(readCacheScope('u1'), 'read-cache');
-    expect(scopes.get(readCacheScope('u1'))?.has('read-cache')).toBe(false);
+
+    expect(kv.setItems).not.toHaveBeenCalled();
+    const removedKeys = vi.mocked(kv.removeItems).mock.calls.flatMap(([, keys]) => keys);
+    expect(removedKeys).toContain('read-cache');
   });
 
   it('restores from the scope even when the publication fence would block a write', async () => {
@@ -736,43 +820,368 @@ describe('bounded serialization', () => {
   it('serializes and writes once per throttle window, not once per cache change', async () => {
     const { kv, scopes } = createFakeKv();
     const queryClient = makeAuthoritativeQueryClient('u1');
-    // The blob carries this payload, so the serializer reaches its `toJSON` on
-    // every whole-blob serialization. That observes the work the un-throttled
-    // per-change path must not do; the write count cannot see it, because only
-    // a throttled save ever reaches the storage.
-    let blobSerializations = 0;
-    const burst: PersistedClient[] = Array.from({ length: 5 }, () =>
-      makePersistedClient({
-        id: 'u1',
-        toJSON: () => {
-          blobSerializations += 1;
-          return { id: 'u1' };
-        },
-      })
-    );
+    // The query payload's `toJSON` observes every per-query serialization. That
+    // is the work the un-throttled per-change path must not do; the write
+    // count cannot see it, because only a throttled save reaches storage.
+    let querySerializations = 0;
+    const payload = {
+      id: 'u1',
+      toJSON: () => {
+        querySerializations += 1;
+        return { id: 'u1' };
+      },
+    };
+    const burst: PersistedClient[] = Array.from({ length: 5 }, () => ({
+      timestamp: Date.now(),
+      buster: '',
+      clientState: {
+        mutations: [],
+        queries: [
+          {
+            queryHash: hashKey(GET_ME_QUERY_KEY),
+            queryKey: GET_ME_QUERY_KEY,
+            dehydratedAt: Date.now(),
+            state: successState(payload),
+          },
+        ],
+      },
+    }));
     const persister = createReadCachePersister({
       queryClient,
       userId: 'u1',
       epoch: currentAuthEpoch(),
     });
 
-    // Five query-cache changes inside one throttle window. The un-throttled
-    // wrapper path must serialize none of them: only the throttled save already
-    // running has serialized, exactly once for the whole burst.
+    // Five query-cache changes inside one throttle window. Identity
+    // serialize/deserialize keeps throttling in the library: the un-throttled
+    // per-change path serializes no query at all.
     const inFlight = burst
       .map(client => persister.persistClient(client))
       .filter((pending): pending is Promise<void> => pending !== undefined);
-    expect(blobSerializations).toBe(1);
+    expect(querySerializations).toBe(0);
 
     await Promise.all(inFlight);
 
-    // The coalesced trailing save serializes at most once more, so the count is
-    // bounded by the throttle window, never by the number of changes.
-    expect(blobSerializations).toBeLessThanOrEqual(2);
-    expect(kv.setItem).toHaveBeenCalledTimes(2);
-    const stored = scopes.get(readCacheScope('u1'))?.get('read-cache');
-    const blob = JSON.parse(stored ?? '{}') as PersistedClient;
-    expect(blob.clientState.queries[0]?.queryKey).toEqual(GET_ME_QUERY_KEY);
+    // At most one serialization per save (one leading, one trailing), never one
+    // per query-cache change.
+    expect(querySerializations).toBeLessThanOrEqual(2);
+    expect(kv.setItems).toHaveBeenCalledTimes(2);
+    const scope = scopes.get(readCacheScope('u1'));
+    const storedEntry = scope?.get(entryKey(GET_ME_QUERY_KEY));
+    expect(JSON.parse(storedEntry ?? '{}')).toMatchObject({ queryKey: GET_ME_QUERY_KEY });
+    const manifest = JSON.parse(scope?.get('read-cache') ?? '{}') as {
+      queries: Record<string, unknown>;
+    };
+    expect(manifest.queries[hashKey(GET_ME_QUERY_KEY)]).toBeDefined();
+  });
+
+  it('incremental save: skips unchanged queries and writes only changed entries with the manifest', async () => {
+    const { kv, scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const recentKey = [
+      ['cliSessionsV2', 'recentRepositories'],
+      { type: 'query', input: { organizationId: null } },
+    ];
+    let getMeSerializations = 0;
+    let repoSerializations = 0;
+    const getMeData = {
+      id: 'u1',
+      toJSON: () => {
+        getMeSerializations += 1;
+        return { id: 'u1' };
+      },
+    };
+    const repoData = {
+      repositories: [],
+      toJSON: () => {
+        repoSerializations += 1;
+        return { repositories: [] };
+      },
+    };
+    const getMeEntry = persistedEntryAt(GET_ME_QUERY_KEY, getMeData, 1_000);
+    const repoEntry = persistedEntryAt(recentKey, repoData, 1_000);
+
+    await persister.persistClient(storedClient([getMeEntry, repoEntry]));
+    expect(getMeSerializations).toBe(1);
+    expect(repoSerializations).toBe(1);
+    const firstItems = vi.mocked(kv.setItems).mock.calls[0]?.[1] ?? [];
+    expect(firstItems.map(item => item.k).sort()).toEqual(
+      ['read-cache', entryKey(GET_ME_QUERY_KEY), entryKey(recentKey)].sort()
+    );
+
+    getMeSerializations = 0;
+    repoSerializations = 0;
+    const changedRepoEntry: PersistedEntry = {
+      ...repoEntry,
+      state: { ...repoEntry.state, dataUpdatedAt: 2_000, dataUpdateCount: 1 },
+    };
+    await persister.persistClient(storedClient([getMeEntry, changedRepoEntry]));
+
+    // The unchanged query was never serialized and never rewritten; the changed
+    // query and manifest land together in one batched setItems call.
+    expect(getMeSerializations).toBe(0);
+    expect(repoSerializations).toBe(1);
+    const secondItems = vi.mocked(kv.setItems).mock.calls[1]?.[1] ?? [];
+    expect(secondItems.map(item => item.k).sort()).toEqual(
+      ['read-cache', entryKey(recentKey)].sort()
+    );
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+  });
+
+  it('does not re-serialize an unchanged oversized query on every save', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const recentKey = [
+      ['cliSessionsV2', 'recentRepositories'],
+      { type: 'query', input: { organizationId: null } },
+    ];
+    const payload = 'x'.repeat(READ_CACHE_MAX_BYTES);
+    let oversizedSerializations = 0;
+    const oversizedData = {
+      payload,
+      toJSON: () => {
+        oversizedSerializations += 1;
+        return { payload };
+      },
+    };
+    const getMeEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 1_000);
+    const oversizedEntry = persistedEntryAt(recentKey, oversizedData, 2_000);
+
+    await persister.persistClient(storedClient([getMeEntry, oversizedEntry]));
+    expect(oversizedSerializations).toBe(1);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(recentKey))).toBe(false);
+
+    oversizedSerializations = 0;
+    await persister.persistClient(storedClient([getMeEntry, oversizedEntry]));
+    expect(oversizedSerializations).toBe(0);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(recentKey))).toBe(false);
+  });
+
+  it('does not re-serialize an unchanged query evicted by the aggregate budget', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const oldKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'old-report' } }];
+    const midKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'mid-report' } }];
+    const oldPayload = 'a'.repeat(1_200_000);
+    let oldSerializations = 0;
+    const oldData = {
+      context: { organizationId: null },
+      payload: oldPayload,
+      toJSON: () => {
+        oldSerializations += 1;
+        return { context: { organizationId: null }, payload: oldPayload };
+      },
+    };
+    const oldEntry = persistedEntryAt(oldKey, oldData, 1_000);
+    const midEntry = persistedEntryAt(
+      midKey,
+      { context: { organizationId: null }, payload: 'b'.repeat(900_000) },
+      2_000
+    );
+    const getMeEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 3_000);
+
+    await persister.persistClient(storedClient([oldEntry, midEntry, getMeEntry]));
+    expect(oldSerializations).toBe(1);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(oldKey))).toBe(false);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(midKey))).toBe(true);
+
+    oldSerializations = 0;
+    await persister.persistClient(storedClient([oldEntry, midEntry, getMeEntry]));
+    expect(oldSerializations).toBe(0);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(oldKey))).toBe(false);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(midKey))).toBe(true);
+  });
+
+  it('persists an unchanged evicted query again once the budget frees up', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const oldKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'old-report' } }];
+    const midKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'mid-report' } }];
+    const oldPayload = 'a'.repeat(1_200_000);
+    let oldSerializations = 0;
+    const oldData = {
+      context: { organizationId: null },
+      payload: oldPayload,
+      toJSON: () => {
+        oldSerializations += 1;
+        return { context: { organizationId: null }, payload: oldPayload };
+      },
+    };
+    const oldEntry = persistedEntryAt(oldKey, oldData, 1_000);
+    const midEntry = persistedEntryAt(
+      midKey,
+      { context: { organizationId: null }, payload: 'b'.repeat(900_000) },
+      2_000
+    );
+    const getMeEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 3_000);
+
+    await persister.persistClient(storedClient([oldEntry, midEntry, getMeEntry]));
+    expect(oldSerializations).toBe(1);
+    expect(scopes.get(readCacheScope('u1'))?.has(entryKey(oldKey))).toBe(false);
+
+    // The query was evicted, not rejected: once the competing entry leaves and
+    // the budget fits it again, it is serialized once and published.
+    oldSerializations = 0;
+    await persister.persistClient(storedClient([oldEntry, getMeEntry]));
+    expect(oldSerializations).toBe(1);
+    const scope = scopes.get(readCacheScope('u1'));
+    expect(scope?.has(entryKey(oldKey))).toBe(true);
+    const manifest = JSON.parse(scope?.get('read-cache') ?? '{}') as {
+      queries: Record<string, unknown>;
+    };
+    expect(manifest.queries[hashKey(oldKey)]).toBeDefined();
+  });
+
+  it('drops a re-admitted evicted query whose new serialization exceeds the entry budget', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const oldKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'old-report' } }];
+    const midKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'mid-report' } }];
+    let oversized = false;
+    const oldData = {
+      context: { organizationId: null },
+      payload: 'a'.repeat(1_200_000),
+      toJSON: () => ({
+        context: { organizationId: null },
+        payload: oversized ? 'x'.repeat(READ_CACHE_MAX_BYTES) : 'a'.repeat(1_200_000),
+      }),
+    };
+    const oldEntry = persistedEntryAt(oldKey, oldData, 1_000);
+    const midEntry = persistedEntryAt(
+      midKey,
+      { context: { organizationId: null }, payload: 'b'.repeat(900_000) },
+      2_000
+    );
+    const getMeEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 3_000);
+
+    await persister.persistClient(storedClient([oldEntry, midEntry, getMeEntry]));
+    const scope = scopes.get(readCacheScope('u1'));
+    expect(scope?.has(entryKey(oldKey))).toBe(false);
+
+    // Same snapshot fields, but a non-snapshot serialization detail now pushes
+    // the entry over the entry budget. It must be dropped before publication,
+    // not written through an unbounded raw JSON.stringify fallback.
+    oversized = true;
+    await persister.persistClient(storedClient([oldEntry, getMeEntry]));
+    expect(scope?.has(entryKey(oldKey))).toBe(false);
+    expect(scope?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+    const manifest = JSON.parse(scope?.get('read-cache') ?? '{}') as {
+      queries: Record<string, unknown>;
+    };
+    expect(manifest.queries[hashKey(oldKey)]).toBeUndefined();
+    expect(manifest.queries[hashKey(GET_ME_QUERY_KEY)]).toBeDefined();
+  });
+
+  it('drops a re-admitted evicted query whose serialization throws without failing the save', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const oldKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'old-report' } }];
+    const midKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'mid-report' } }];
+    let shouldThrow = false;
+    const oldData = {
+      context: { organizationId: null },
+      payload: 'a'.repeat(1_200_000),
+      toJSON: () => {
+        if (shouldThrow) {
+          throw new Error('serialization failure');
+        }
+        return { context: { organizationId: null }, payload: 'a'.repeat(1_200_000) };
+      },
+    };
+    const oldEntry = persistedEntryAt(oldKey, oldData, 1_000);
+    const midEntry = persistedEntryAt(
+      midKey,
+      { context: { organizationId: null }, payload: 'b'.repeat(900_000) },
+      2_000
+    );
+    const getMeEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 3_000);
+
+    await persister.persistClient(storedClient([oldEntry, midEntry, getMeEntry]));
+    const scope = scopes.get(readCacheScope('u1'));
+    expect(scope?.has(entryKey(oldKey))).toBe(false);
+
+    shouldThrow = true;
+    await persister.persistClient(storedClient([oldEntry, getMeEntry]));
+    expect(scope?.has(entryKey(oldKey))).toBe(false);
+    expect(scope?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+    const manifest = JSON.parse(scope?.get('read-cache') ?? '{}') as {
+      queries: Record<string, unknown>;
+    };
+    expect(manifest.queries[hashKey(oldKey)]).toBeUndefined();
+    expect(manifest.queries[hashKey(GET_ME_QUERY_KEY)]).toBeDefined();
+  });
+
+  it('oversized-entry isolation: drops an oversized query without evicting the rest of the cache', async () => {
+    const { kv, scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const recentKey = [
+      ['cliSessionsV2', 'recentRepositories'],
+      { type: 'query', input: { organizationId: null } },
+    ];
+    const normalEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 1_000);
+    const smallEntry = persistedEntryAt(recentKey, { repositories: [] }, 1_000);
+
+    await persister.persistClient(storedClient([normalEntry, smallEntry]));
+    const scope = scopes.get(readCacheScope('u1'));
+    expect(scope?.has(entryKey(recentKey))).toBe(true);
+    expect(scope?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+
+    const oversizedEntry: PersistedEntry = {
+      ...smallEntry,
+      state: {
+        ...smallEntry.state,
+        data: { payload: 'x'.repeat(READ_CACHE_MAX_BYTES) },
+        dataUpdatedAt: 2_000,
+        dataUpdateCount: 1,
+      },
+    };
+    await persister.persistClient(storedClient([normalEntry, oversizedEntry]));
+
+    const removedKeys = vi.mocked(kv.removeItems).mock.calls.flatMap(([, keys]) => keys);
+    expect(removedKeys).toContain(entryKey(recentKey));
+    expect(scope?.has(entryKey(recentKey))).toBe(false);
+    // The normal query stays cached and was not evicted by the oversized one.
+    expect(scope?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+    const manifest = JSON.parse(scope?.get('read-cache') ?? '{}') as {
+      queries: Record<string, unknown>;
+    };
+    expect(manifest.queries[hashKey(GET_ME_QUERY_KEY)]).toBeDefined();
+    expect(manifest.queries[hashKey(recentKey)]).toBeUndefined();
   });
 });
 
@@ -786,7 +1195,7 @@ describe('publication fence', () => {
     bumpAuthEpoch();
     await persister.persistClient(makePersistedClient({ id: 'u1' }));
 
-    expect(kv.setItem).not.toHaveBeenCalled();
+    expect(kv.setItems).not.toHaveBeenCalled();
   });
 
   it('skips publication when the cached authoritative user differs from the persister user', async () => {
@@ -800,7 +1209,7 @@ describe('publication fence', () => {
 
     await persister.persistClient(makePersistedClient({ id: 'u1' }));
 
-    expect(kv.setItem).not.toHaveBeenCalled();
+    expect(kv.setItems).not.toHaveBeenCalled();
   });
 
   it('refuses publication while sign-out is active, even at the current epoch with a matching user', async () => {
@@ -814,12 +1223,333 @@ describe('publication fence', () => {
     // rewrote the old user's blob before the cleanup finished.
     setSignOutActive(true);
     await persister.persistClient(makePersistedClient({ id: 'u1' }));
-    expect(kv.setItem).not.toHaveBeenCalled();
+    expect(kv.setItems).not.toHaveBeenCalled();
 
     // A sign-in that published its credentials clears the fence.
     setSignOutActive(false);
     await persister.persistClient(makePersistedClient({ id: 'u1' }));
-    expect(kv.setItem).toHaveBeenCalledTimes(1);
+    expect(kv.setItems).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-checks the publication fence after the first-save manifest read yields', async () => {
+    const { kv } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const epoch = currentAuthEpoch();
+    const manifestRead = Promise.withResolvers<string | null>();
+    kv.getItem.mockImplementationOnce(() => manifestRead.promise);
+    const persister = createReadCachePersister({ queryClient, userId: 'u1', epoch });
+
+    const save = persister.persistClient(makePersistedClient({ id: 'u1' }));
+    await vi.waitFor(() => {
+      expect(kv.getItem).toHaveBeenCalledWith(readCacheScope('u1'), 'read-cache');
+    });
+    bumpAuthEpoch();
+    manifestRead.resolve(null);
+    await save;
+
+    expect(kv.setItems).not.toHaveBeenCalled();
+  });
+
+  it('does not sweep orphaned entry rows when the fence moves during the manifest read', async () => {
+    const { kv, scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const epoch = currentAuthEpoch();
+    const scope = readCacheScope('u1');
+    const orphanKey = 'read-cache:q:orphaned-hash';
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', storedManifest([])],
+        [orphanKey, '{"orphan":true}'],
+      ])
+    );
+    const listed = Promise.withResolvers<{ k: string; updatedAt: number }[]>();
+    kv.listEntries.mockImplementationOnce(() => listed.promise);
+    const persister = createReadCachePersister({ queryClient, userId: 'u1', epoch });
+
+    const save = persister.persistClient(makePersistedClient({ id: 'u1' }));
+    await vi.waitFor(() => {
+      expect(kv.listEntries).toHaveBeenCalledWith(scope);
+    });
+    bumpAuthEpoch();
+    listed.resolve([{ k: orphanKey, updatedAt: 0 }]);
+    await save;
+
+    expect(kv.removeItems).not.toHaveBeenCalled();
+    expect(kv.setItems).not.toHaveBeenCalled();
+    expect(scopes.get(scope)?.has(orphanKey)).toBe(true);
+  });
+
+  it('re-checks the publication fence after stale-entry deletion yields before publishing', async () => {
+    const { kv, scopes } = createFakeKv();
+    const oldKey = [
+      ['cliSessionsV2', 'recentRepositories'],
+      { type: 'query', input: { organizationId: null } },
+    ];
+    const oldEntry = persistedEntryAt(oldKey, { repositories: [] }, 1_000);
+    const scope = readCacheScope('u1');
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', storedManifest([oldEntry])],
+        [entryKey(oldKey), JSON.stringify(oldEntry)],
+      ])
+    );
+    const deletion = Promise.withResolvers<undefined>();
+    kv.removeItems.mockImplementationOnce(async (targetScope, keys) => {
+      const bucket = scopes.get(targetScope);
+      for (const key of keys) {
+        bucket?.delete(key);
+      }
+      await deletion.promise;
+    });
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const epoch = currentAuthEpoch();
+    const persister = createReadCachePersister({ queryClient, userId: 'u1', epoch });
+
+    const save = persister.persistClient(makePersistedClient({ id: 'u1' }));
+    await vi.waitFor(() => {
+      expect(kv.removeItems).toHaveBeenCalled();
+    });
+    bumpAuthEpoch();
+    deletion.resolve(undefined);
+    await save;
+
+    expect(kv.setItems).not.toHaveBeenCalled();
+    expect(scopes.get(scope)?.has(entryKey(oldKey))).toBe(false);
+    expect(scopes.get(scope)?.has(entryKey(GET_ME_QUERY_KEY))).toBe(false);
+  });
+});
+
+describe('manifest layout', () => {
+  it('evicts the oldest entries when combined bytes exceed the budget and preserves getMe', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const oldKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'old-report' } }];
+    const midKey = [['agentBriefing', 'get'], { type: 'query', input: { reportId: 'mid-report' } }];
+    const oldEntry = persistedEntryAt(
+      oldKey,
+      { context: { organizationId: null }, blob: 'a'.repeat(1_200_000) },
+      1_000
+    );
+    const midEntry = persistedEntryAt(
+      midKey,
+      { context: { organizationId: null }, blob: 'b'.repeat(900_000) },
+      2_000
+    );
+    const getMeEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 3_000);
+
+    await persister.persistClient(storedClient([oldEntry, midEntry, getMeEntry]));
+
+    const scope = scopes.get(readCacheScope('u1'));
+    const manifest = JSON.parse(scope?.get('read-cache') ?? '{}') as {
+      queries: Record<string, unknown>;
+    };
+    expect(manifest.queries[hashKey(GET_ME_QUERY_KEY)]).toBeDefined();
+    expect(manifest.queries[hashKey(midKey)]).toBeDefined();
+    expect(manifest.queries[hashKey(oldKey)]).toBeUndefined();
+    expect(scope?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+    expect(scope?.has(entryKey(midKey))).toBe(true);
+    expect(scope?.has(entryKey(oldKey))).toBe(false);
+  });
+
+  it('removes stale entry keys from an existing manifest before publishing the new manifest', async () => {
+    const { kv, scopes } = createFakeKv();
+    const oldKey = [
+      ['cliSessionsV2', 'recentRepositories'],
+      { type: 'query', input: { organizationId: null } },
+    ];
+    const oldEntry = persistedEntryAt(oldKey, { repositories: [] }, 1_000);
+    const scope = readCacheScope('u1');
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', storedManifest([oldEntry])],
+        [entryKey(oldKey), JSON.stringify(oldEntry)],
+      ])
+    );
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+
+    await persister.persistClient(makePersistedClient({ id: 'u1' }));
+
+    const removedKeys = vi.mocked(kv.removeItems).mock.calls.flatMap(([, keys]) => keys);
+    expect(removedKeys).toContain(entryKey(oldKey));
+    expect(scopes.get(scope)?.has(entryKey(oldKey))).toBe(false);
+    expect(scopes.get(scope)?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+    const removeOrder = vi.mocked(kv.removeItems).mock.invocationCallOrder[0] ?? 0;
+    const setOrder = vi.mocked(kv.setItems).mock.invocationCallOrder[0] ?? 0;
+    expect(removeOrder).toBeLessThan(setOrder);
+  });
+
+  it('leaves the manifest unloaded when the first manifest read fails and retries on the next save', async () => {
+    const { kv, scopes } = createFakeKv();
+    const oldKey = [
+      ['cliSessionsV2', 'recentRepositories'],
+      { type: 'query', input: { organizationId: null } },
+    ];
+    const oldEntry = persistedEntryAt(oldKey, { repositories: [] }, 1_000);
+    const scope = readCacheScope('u1');
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', storedManifest([oldEntry])],
+        [entryKey(oldKey), JSON.stringify(oldEntry)],
+      ])
+    );
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    kv.getItem.mockRejectedValueOnce(new Error('transient open failure'));
+
+    await persister.persistClient(makePersistedClient({ id: 'u1' }));
+    expect(kv.setItems).not.toHaveBeenCalled();
+    expect(scopes.get(scope)?.has(entryKey(oldKey))).toBe(true);
+
+    await persister.persistClient(makePersistedClient({ id: 'u1' }));
+    expect(kv.setItems).toHaveBeenCalledTimes(1);
+    expect(scopes.get(scope)?.has(entryKey(oldKey))).toBe(false);
+    expect(scopes.get(scope)?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+  });
+
+  it('sweeps orphaned prefixed rows before replacing an unparseable manifest', async () => {
+    const { scopes } = createFakeKv();
+    const orphanKey = [
+      ['cliSessionsV2', 'recentRepositories'],
+      { type: 'query', input: { organizationId: null } },
+    ];
+    const scope = readCacheScope('u1');
+    const orphanEntry = persistedEntryAt(orphanKey, { repositories: [] }, 1_000);
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', 'not-json'],
+        [entryKey(orphanKey), JSON.stringify(orphanEntry)],
+      ])
+    );
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+
+    await persister.persistClient(makePersistedClient({ id: 'u1' }));
+
+    expect(scopes.get(scope)?.has(entryKey(orphanKey))).toBe(false);
+    expect(scopes.get(scope)?.get('read-cache')).toContain('read-cache-manifest-v1');
+    expect(scopes.get(scope)?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+  });
+
+  it('restores manifest entries in one batched read and skips corrupt or missing entries', async () => {
+    const { kv, scopes } = createFakeKv();
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    const recentKey = [
+      ['cliSessionsV2', 'recentRepositories'],
+      { type: 'query', input: { organizationId: null } },
+    ];
+    const missingKey = [
+      ['agentBriefing', 'get'],
+      { type: 'query', input: { reportId: 'missing-report' } },
+    ];
+    const getMeEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 1_000);
+    const corruptEntry = persistedEntryAt(recentKey, { repositories: [] }, 1_000);
+    const missingEntry = persistedEntryAt(missingKey, { context: { organizationId: null } }, 1_000);
+    const scope = readCacheScope('u1');
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', storedManifest([getMeEntry, corruptEntry, missingEntry])],
+        [entryKey(GET_ME_QUERY_KEY), JSON.stringify(getMeEntry)],
+        [entryKey(recentKey), '{not-json'],
+      ])
+    );
+    const queryClient = new QueryClient();
+
+    await restorePersistedCacheOnColdStart(queryClient);
+
+    expect(queryClient.getQueryData(GET_ME_QUERY_KEY)).toEqual({ id: 'u1' });
+    expect(queryClient.getQueryData(recentKey)).toBeUndefined();
+    expect(kv.getItems).toHaveBeenCalledTimes(1);
+    const [scopeArg, keys] = vi.mocked(kv.getItems).mock.calls[0] ?? [];
+    expect(scopeArg).toBe(scope);
+    expect(keys).toContain(entryKey(GET_ME_QUERY_KEY));
+    expect(keys).toContain(entryKey(recentKey));
+    expect(keys).toContain(entryKey(missingKey));
+  });
+
+  it('still restores a legacy single-blob value on upgrade', async () => {
+    createFakeKv();
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    const scope = readCacheScope('u1');
+    // Legacy layout from an earlier build: one whole PersistedClient JSON blob
+    // under `read-cache` with no per-query entries.
+    kvMock.scopes.set(
+      scope,
+      new Map([['read-cache', JSON.stringify(makePersistedClient({ id: 'u1' }))]])
+    );
+    const queryClient = new QueryClient();
+
+    await restorePersistedCacheOnColdStart(queryClient);
+
+    expect(queryClient.getQueryData(GET_ME_QUERY_KEY)).toEqual({ id: 'u1' });
+    expect(kvMock.getItems).not.toHaveBeenCalled();
+  });
+
+  it('removes the manifest and every referenced entry on removeClient', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+
+    await persister.persistClient(makePersistedClient({ id: 'u1' }));
+    const scope = scopes.get(readCacheScope('u1'));
+    expect(scope?.has('read-cache')).toBe(true);
+    expect(scope?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+
+    await persister.removeClient();
+
+    expect(scope?.has('read-cache')).toBe(false);
+    expect(scope?.has(entryKey(GET_ME_QUERY_KEY))).toBe(false);
+  });
+
+  it('sweeps orphaned prefixed rows on removeClient even when a valid manifest exists', async () => {
+    const { scopes } = createFakeKv();
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+
+    await persister.persistClient(makePersistedClient({ id: 'u1' }));
+    const scope = scopes.get(readCacheScope('u1'));
+    const orphanKey = 'read-cache:q:orphaned-hash';
+    const unrelatedKey = 'other';
+    scope?.set(orphanKey, '{"orphan":true}');
+    scope?.set(unrelatedKey, 'keep');
+
+    await persister.removeClient();
+
+    expect(scope?.has('read-cache')).toBe(false);
+    expect(scope?.has(entryKey(GET_ME_QUERY_KEY))).toBe(false);
+    expect(scope?.has(orphanKey)).toBe(false);
+    expect(scope?.has(unrelatedKey)).toBe(true);
   });
 });
 

@@ -1,4 +1,4 @@
-import type { QueryClient } from '@tanstack/react-query';
+import type { QueryClient, QueryFilters } from '@tanstack/react-query';
 import { readToolPartDetail } from '@kilocode/cloud-agent-sdk/tool-part-detail';
 import type { ToolPart } from './types';
 
@@ -52,6 +52,23 @@ export function toolDetailQueryKey(scope: ToolDetailScope, part: ToolPart, revis
     part.id,
     revision,
   ] as const;
+}
+
+/** Every cached tool detail for a native session, across all user and account scopes. */
+export function toolDetailSessionQueryFilter(kiloSessionId: string): QueryFilters {
+  return {
+    queryKey: [TOOL_DETAIL_ROOT],
+    predicate: query =>
+      query.queryKey[0] === TOOL_DETAIL_ROOT && query.queryKey[4] === kiloSessionId,
+  };
+}
+
+/** Drops a deleted session's cached tool details across all scopes. */
+export function removeToolDetailSessionQueries(
+  queryClient: QueryClient,
+  kiloSessionId: string
+): void {
+  queryClient.removeQueries(toolDetailSessionQueryFilter(kiloSessionId));
 }
 
 /**

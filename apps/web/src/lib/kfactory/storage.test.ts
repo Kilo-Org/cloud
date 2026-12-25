@@ -191,7 +191,7 @@ describe('KFactory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 10 }]);
+    expect(result.rows).toEqual([{ count: 11 }]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );
@@ -211,12 +211,13 @@ describe('KFactory storage with real PostgreSQL', () => {
       { table_name: 'instruction_versions', column_name: 'owner_id' },
       { table_name: 'journal', column_name: 'actor_kind' },
       { table_name: 'journal', column_name: 'owner_id' },
+      { table_name: 'manual_assertions', column_name: 'owner_id' },
       { table_name: 'messages', column_name: 'actor_kind' },
       { table_name: 'messages', column_name: 'owner_id' },
       { table_name: 'tasks', column_name: 'owner_id' },
     ]);
     const tables = await client!.query<{ table_name: string }>(
-      "select table_name from information_schema.tables where table_schema = 'factory' and table_name in ('artifact_acceptances', 'artifact_acknowledgments', 'artifact_consumptions', 'artifact_publications', 'configuration_profile_bindings', 'configuration_profile_managed_items', 'configuration_profile_publications', 'configuration_revision_skills', 'configuration_revisions', 'configurations', 'content_versions', 'context_links', 'document_revisions', 'documents', 'handoff_revision_outputs', 'handoff_revisions', 'handoffs', 'idempotency_records', 'task_revision_milestones', 'task_revision_unit_checklist', 'task_revision_unit_conditions', 'task_revision_units', 'task_revisions', 'tasks') order by table_name"
+      "select table_name from information_schema.tables where table_schema = 'factory' and table_name in ('artifact_acceptances', 'artifact_acknowledgments', 'artifact_consumptions', 'artifact_publications', 'configuration_profile_bindings', 'configuration_profile_managed_items', 'configuration_profile_publications', 'configuration_revision_skills', 'configuration_revisions', 'configurations', 'content_versions', 'context_links', 'document_revisions', 'documents', 'handoff_revision_outputs', 'handoff_revisions', 'handoffs', 'idempotency_records', 'manual_assertions', 'task_revision_milestones', 'task_revision_unit_checklist', 'task_revision_unit_conditions', 'task_revision_units', 'task_revisions', 'tasks') order by table_name"
     );
     expect(tables.rows).toEqual([
       { table_name: 'artifact_acceptances' },
@@ -237,6 +238,7 @@ describe('KFactory storage with real PostgreSQL', () => {
       { table_name: 'handoff_revisions' },
       { table_name: 'handoffs' },
       { table_name: 'idempotency_records' },
+      { table_name: 'manual_assertions' },
       { table_name: 'task_revision_milestones' },
       { table_name: 'task_revision_unit_checklist' },
       { table_name: 'task_revision_unit_conditions' },
@@ -245,15 +247,21 @@ describe('KFactory storage with real PostgreSQL', () => {
       { table_name: 'tasks' },
     ]);
     const journalColumns = await client!.query<{ column_name: string }>(
-      "select column_name from information_schema.columns where table_schema = 'factory' and table_name = 'journal' and column_name in ('configuration_id', 'document_id', 'document_revision_id', 'revision_id', 'task_id', 'task_revision_id', 'version') order by column_name"
+      "select column_name from information_schema.columns where table_schema = 'factory' and table_name = 'journal' and column_name in ('condition_id', 'configuration_id', 'document_id', 'document_revision_id', 'evidence', 'from_state', 'revision_id', 'task_id', 'task_revision_id', 'to_state', 'transition_id', 'unit_id', 'version') order by column_name"
     );
     expect(journalColumns.rows).toEqual([
+      { column_name: 'condition_id' },
       { column_name: 'configuration_id' },
       { column_name: 'document_id' },
       { column_name: 'document_revision_id' },
+      { column_name: 'evidence' },
+      { column_name: 'from_state' },
       { column_name: 'revision_id' },
       { column_name: 'task_id' },
       { column_name: 'task_revision_id' },
+      { column_name: 'to_state' },
+      { column_name: 'transition_id' },
+      { column_name: 'unit_id' },
       { column_name: 'version' },
     ]);
     const indexes = await client!.query<{ indexname: string; indexdef: string }>(
@@ -5717,6 +5725,24 @@ describe('KFactory storage with real PostgreSQL', () => {
           input: { publicationId: secondArtifactPublicationId, expectedConsumptionVersion: 1 },
         });
         expect(acknowledgment.status).toBe('applied');
+        const assertionId = randomUUID();
+        await client!.query(
+          `insert into factory.manual_assertions
+             (id, owner_id, task_id, target_kind, condition_id, asserted, version, actor)
+           values ($1, 'grant-owner', $2, 'task', 'gate', true, 1, 'grant-owner')`,
+          [assertionId, taskId]
+        );
+        const storedAssertions = await client!.query(
+          'select asserted from factory.manual_assertions where id = $1',
+          [assertionId]
+        );
+        expect(storedAssertions.rows).toEqual([{ asserted: true }]);
+        await expect(
+          client!.query('update factory.manual_assertions set asserted = false')
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.manual_assertions')).rejects.toThrow(
+          /permission denied/
+        );
         await expect(
           client!.query(
             `insert into factory.context_links

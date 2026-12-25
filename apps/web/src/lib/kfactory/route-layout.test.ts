@@ -19,6 +19,8 @@ const KFACTORY_ROUTES = [
   'api/kfactory/configurations/route.ts',
   'api/kfactory/tasks/route.ts',
   'api/kfactory/tasks/[taskId]/documents/route.ts',
+  'api/kfactory/tasks/[taskId]/transitions/route.ts',
+  'api/kfactory/tasks/[taskId]/assertions/route.ts',
   'api/kfactory/content/[versionId]/route.ts',
   'api/kfactory/instructions/[versionId]/route.ts',
   'api/kfactory-auth/ready/route.ts',

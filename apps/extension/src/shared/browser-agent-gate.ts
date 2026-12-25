@@ -848,7 +848,7 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
     targetProbes: new Map(),
   };
 
-  // `browser_tabs` is one tool over four actions: list filters per tab and select/close are checked by the handler against the group and `act`; only `new` navigates, so it needs the destination's `navigate` grant here.
+  // `browser_tabs` is one tool over four actions: list filters per tab, and select/close enforce the session tab group in the handler; only `new` navigates, so it needs the destination's `navigate` grant here.
   if (input.toolName === 'browser_tabs') {
     const destination = navigationDestinationOf(input.args);
     const check = tabsNewDestinationCheck(input.args, input.authorized);
@@ -1056,7 +1056,7 @@ const evaluateResolvedPreflight = async (
     return { failure: { items, kind: 'needs_permission' }, ok: false };
   }
 
-  // The call is granted: only now spend a DOM read on cardinality. A selector that names several elements, or a ref no snapshot holds any more, cannot run, so it is refused plainly with the tool's own error before any sensitive-step ask instead of prompting for a call that would fail.
+  // The call is granted: a selector that names several elements, or a ref no snapshot holds any more, cannot run, so it is refused plainly with the tool's own error before any sensitive-step ask instead of prompting for a call that would fail. Targets were already resolved and memoized during frame resolution; this pass reuses those resolutions.
   const referenceTexts = targetReferencesOf(input.args);
   const resolvedReferences = await Promise.all(referenceTexts.map(text => resolveTarget(text)));
 

@@ -1,4 +1,5 @@
 import {
+  audienceOfScope,
   gatewayCiBotAccountId,
   INTERNAL_BOT_ORGANIZATION_ROLES,
   isGatewayCiBotAccountId,
@@ -11,15 +12,10 @@ import {
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
-import {
-  IdentityStoreError,
-  type IdentityStore,
-  type UtsDb,
-  type WaitUntil,
-  withIdentityStore,
-} from '../db/client';
+import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
+import { dbInputError } from '../signin/identity-settlement';
 import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected-sso';
@@ -56,12 +52,7 @@ function botTokenStore(orgs: OrgsDirectory, runTransaction: RunBotTokenTransacti
         !UtsBotAccountSchema.safeParse(input.accountId).success ||
         !UtsAudienceSchema.safeParse(input.workload).success
       )
-        throw new IdentityStoreError('permanent', {
-          sqlState: '22023',
-          constraint: undefined,
-          table: undefined,
-          systemCode: undefined,
-        });
+        throw dbInputError('22023');
       const ciBot = isGatewayCiBotAccountId(input.accountId);
       const orgId = input.orgId.toLowerCase();
       // Gateway CI bots have no membership row: their registered workload and payer confer
@@ -129,7 +120,7 @@ function botTokenStore(orgs: OrgsDirectory, runTransaction: RunBotTokenTransacti
             org: orgId,
             orgRole: role,
             scopes: [input.scope],
-            audiences: [input.scope.slice(0, input.scope.indexOf(':'))],
+            audiences: [audienceOfScope(input.scope)],
             ...(issued
               ? {
                   tokenRefs: [result.tokenId],

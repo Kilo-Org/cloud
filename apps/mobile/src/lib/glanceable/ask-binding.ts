@@ -23,7 +23,11 @@ import { getWaitingAsk, recordWaitingAsk, type WaitingAsk } from './waiting-ask'
 /** Wait before a failed bind may be read again, keyed by the ask identity. */
 export const ASK_BIND_RETRY_MS = 30_000;
 
-type AskBindingInput = { kiloSessionId: string; organizationId: string | null };
+type AskBindingInput = {
+  kiloSessionId: string;
+  organizationId: string | null;
+  cloudAgentSessionId?: string | null;
+};
 
 type PermissionBinding = {
   permissionId: string;
@@ -43,11 +47,19 @@ type ReadPermissionId = (input: AskBindingInput) => Promise<PermissionBinding | 
  * suites that wire this publisher.
  */
 async function readPermissionId(input: AskBindingInput): Promise<PermissionBinding | null> {
+  let session = testModules.session;
   // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy native load
-  const session = require('./cloud-agent-session') as typeof CloudAgentSession;
+  session ??= require('./cloud-agent-session') as typeof CloudAgentSession;
+  let pending = testModules.pending;
   // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy native load
-  const pending = require('./pending-permission') as typeof PendingPermission;
-  const cloudAgentSessionId = await session.resolveCloudAgentSessionId(input.kiloSessionId);
+  pending ??= require('./pending-permission') as typeof PendingPermission;
+  const knownCloudAgentSessionId = input.cloudAgentSessionId;
+  const cloudAgentSessionId =
+    knownCloudAgentSessionId !== undefined &&
+    knownCloudAgentSessionId !== null &&
+    knownCloudAgentSessionId.trim().length > 0
+      ? knownCloudAgentSessionId
+      : await session.resolveCloudAgentSessionId(input.kiloSessionId);
   const permissionId = await pending.resolveLeadingPendingPermissionId({
     cloudAgentSessionId,
     organizationId: input.organizationId,
@@ -111,7 +123,13 @@ function isCoolingDown(identity: string, now: number): boolean {
 
 const boundListeners = new Set<() => void>();
 
+type AskBindingModules = {
+  session?: Pick<typeof CloudAgentSession, 'resolveCloudAgentSessionId'>;
+  pending?: Pick<typeof PendingPermission, 'resolveLeadingPendingPermissionId'>;
+};
+
 let readForTests: ReadPermissionId | null = null;
+let testModules: AskBindingModules = {};
 let clock: () => number = () => Date.now();
 
 /**
@@ -143,6 +161,7 @@ async function bind(ask: WaitingAsk, identity: string): Promise<void> {
     binding = await (readForTests ?? readPermissionId)({
       kiloSessionId: ask.kiloSessionId,
       organizationId: ask.organizationId,
+      cloudAgentSessionId: ask.cloudAgentSessionId,
     });
   } catch {
     binding = null;
@@ -259,9 +278,12 @@ export async function _whenAskBindsSettledForTests(): Promise<void> {
 
 export function _setAskBindingForTests(deps: {
   read?: ReadPermissionId | null;
+  session?: AskBindingModules['session'];
+  pending?: AskBindingModules['pending'];
   now?: () => number;
 }): void {
   readForTests = deps.read ?? null;
+  testModules = { session: deps.session, pending: deps.pending };
   clock = deps.now ?? (() => Date.now());
 }
 
@@ -270,5 +292,6 @@ export function _resetAskBindingForTests(): void {
   failedBinds.clear();
   boundListeners.clear();
   readForTests = null;
+  testModules = {};
   clock = () => Date.now();
 }

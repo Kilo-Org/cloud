@@ -29,6 +29,8 @@ export type SecurityFinding = RouterOutputs['securityAgent']['getFinding'];
 export type SecurityAnalysis = RouterOutputs['securityAgent']['getAnalysis'];
 export type SecurityCommand = NonNullable<RouterOutputs['securityAgent']['getCommandStatus']>;
 export type SecurityCommandBatch = RouterOutputs['securityAgent']['getCommandStatuses'];
+export type OrganizationSecurityCommandStatusesInput =
+  RouterInputs['organizations']['securityAgent']['getCommandStatuses'];
 
 export function getSecurityAgentPath(scope: string, suffix = ''): Href {
   const path = `/(app)/security-agent/${scope}`;
@@ -88,6 +90,14 @@ export function splitTrackedCommandIds(trackedIds: readonly string[]) {
   };
 }
 
+export function chunkCommandIds(ids: readonly string[], limit = BATCH_COMMAND_LIMIT): string[][] {
+  const chunks: string[][] = [];
+  for (let start = 0; start < ids.length; start += limit) {
+    chunks.push(ids.slice(start, start + limit));
+  }
+  return chunks;
+}
+
 export type CommandStatusQueryResult = {
   data?: SecurityCommand;
   error?: { data?: { code?: string } | null } | null;
@@ -96,35 +106,54 @@ export type CommandStatusQueryResult = {
 /** One per-command result travelling with the id its query was made for. */
 export type PerCommandStatusResult = { id: string; result: CommandStatusQueryResult };
 
+export type CommandStatusBatchChunk = {
+  ids: readonly string[];
+  commands: SecurityCommandBatch | undefined;
+  settled: boolean;
+};
+
 export type CommandStatusReconciliation = {
   terminalCommands: SecurityCommand[];
   unavailableIds: string[];
 };
 
-// Builds a Map<id, command> from the batch array plus per-command results,
+// Builds a Map<id, command> from every batch chunk plus per-command results,
 // then splits the tracked ids into terminal commands (present and inactive)
-// and unavailable ids (absent once the source settled, or NOT_FOUND). Each
-// per-command result travels with its id, so the purge decision never depends
-// on array position.
+// and unavailable ids (absent once the chunk that owns them settled, or
+// NOT_FOUND). Each per-command result travels with its id and each batch id
+// maps to its own chunk's settlement, so neither purge decision depends on
+// array position or another chunk's loading state.
 export function reconcileCommandStatuses(args: {
   trackedIds: readonly string[];
-  batchIds: readonly string[];
-  batchCommands: SecurityCommandBatch | undefined;
-  batchSettled: boolean;
+  batchChunks?: readonly CommandStatusBatchChunk[];
+  batchIds?: readonly string[];
+  batchCommands?: SecurityCommandBatch;
+  batchSettled?: boolean;
   perCommandResults: readonly PerCommandStatusResult[];
   processedTerminalIds: ReadonlySet<string>;
 }): CommandStatusReconciliation {
-  const {
-    trackedIds,
-    batchIds,
-    batchCommands,
-    batchSettled,
-    perCommandResults,
-    processedTerminalIds,
-  } = args;
+  const { trackedIds, perCommandResults, processedTerminalIds } = args;
+  const batchChunks =
+    args.batchChunks ??
+    (args.batchIds
+      ? [
+          {
+            ids: args.batchIds,
+            commands: args.batchCommands,
+            settled: args.batchSettled ?? false,
+          },
+        ]
+      : []);
+
   const commandsById = new Map<string, SecurityCommand>();
-  for (const command of batchCommands ?? []) {
-    commandsById.set(command.id, command);
+  const batchSettledById = new Map<string, boolean>();
+  for (const chunk of batchChunks) {
+    for (const id of chunk.ids) {
+      batchSettledById.set(id, chunk.settled);
+    }
+    for (const command of chunk.commands ?? []) {
+      commandsById.set(command.id, command);
+    }
   }
   const perCommandResultById = new Map(perCommandResults.map(entry => [entry.id, entry.result]));
   for (const result of perCommandResults) {
@@ -144,8 +173,9 @@ export function reconcileCommandStatuses(args: {
     if (commandsById.has(id) || processedTerminalIds.has(id)) {
       return [];
     }
-    if (batchIds.includes(id)) {
-      // The batch omits unknown ids; purge only once it settled without them.
+    const batchSettled = batchSettledById.get(id);
+    if (batchSettled !== undefined) {
+      // A batch chunk omits unknown ids; purge only once its own chunk settled.
       return batchSettled ? [id] : [];
     }
     return perCommandResultById.get(id)?.error?.data?.code === 'NOT_FOUND' ? [id] : [];

@@ -80,6 +80,15 @@ type Verdict = {
   sdkOptions: number[];
 };
 
+function describeError(error: unknown): string {
+  if (error instanceof Error) return error.toString();
+  if (typeof error === 'string') return error;
+  if (typeof error === 'number' || typeof error === 'boolean' || typeof error === 'bigint') {
+    return String(error);
+  }
+  return 'unknown error';
+}
+
 async function pollFor<T>(
   action: () => T | undefined,
   label: string,
@@ -97,7 +106,7 @@ async function pollFor<T>(
     await delay(POLL_INTERVAL_MS);
   }
   throw new Error(
-    `${label} did not settle in ${timeoutMs}ms${lastError ? `: ${String(lastError)}` : ''}`
+    `${label} did not settle in ${timeoutMs}ms${lastError ? `: ${describeError(lastError)}` : ''}`
   );
 }
 

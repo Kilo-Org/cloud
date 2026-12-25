@@ -16,6 +16,31 @@ import type { NewSessionPanel as NewSessionPanelComponent } from './NewSessionPa
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
+// The slash-command popover uses cmdk, which observes its list size and
+// schedules frame callbacks.
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  Object.defineProperty(globalThis, 'ResizeObserver', {
+    configurable: true,
+    value: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  });
+}
+if (typeof globalThis.requestAnimationFrame === 'undefined') {
+  Object.defineProperty(globalThis, 'requestAnimationFrame', {
+    configurable: true,
+    value: () => 0,
+  });
+}
+if (typeof globalThis.cancelAnimationFrame === 'undefined') {
+  Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+    configurable: true,
+    value: () => {},
+  });
+}
+
 const mockRouterPush = jest.fn();
 const mockQueryOptions = jest.fn<(options: unknown) => void>();
 const mockPartitionRepositories = jest.fn();
@@ -56,6 +81,9 @@ let mockEligibility: { isEligible: boolean; accessLevel: 'full' | 'limited'; bal
   balance: 0,
 };
 let mockProfile: unknown;
+let mockCombinedProfiles: unknown;
+const mockProfileDetailsById = new Map<string, unknown>();
+let mockRepoBindings: unknown[] = [];
 let mockEnvironmentListFailed = true;
 let mockGetStackedWorkspaceSource: (() => Promise<StackedWorkspaceSource>) | undefined;
 let mockUploadUrlRequest:
@@ -240,10 +268,22 @@ jest.mock('./local-sessions/LocalSessionsProvider', () => ({
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
   useProfileMetadata: () => ({ data: [] }),
   useCombinedProfileMetadata: () => ({ data: undefined }),
-  useProfiles: () => ({ data: [] }),
-  useCombinedProfiles: () => ({ data: undefined }),
-  useProfile: () => ({ data: mockProfile }),
-  useRepoBindings: () => ({ data: [] }),
+  useProfiles: () => ({
+    data: [],
+    isLoading: false,
+    error: null,
+    refetch: jest.fn(),
+  }),
+  useCombinedProfiles: () => ({
+    data: mockCombinedProfiles,
+    isLoading: false,
+    error: null,
+    refetch: jest.fn(),
+  }),
+  useProfile: (profileId: string) => ({
+    data: mockProfileDetailsById.get(profileId) ?? mockProfile,
+  }),
+  useRepoBindings: () => ({ data: mockRepoBindings }),
 }));
 
 jest.mock('@/hooks/useRefreshRepositories', () => ({
@@ -459,6 +499,15 @@ function installLinkedomDom(): { cleanup: () => void; container: HTMLElement } {
     Event: window.Event,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
+
+  // Linkedom has no layout, so the slash-command autocomplete's scrollIntoView
+  // call would otherwise throw inside its effect.
+  if (!('scrollIntoView' in window.HTMLElement.prototype)) {
+    Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: () => {},
+    });
+  }
 
   const container = document.getElementById('root');
   if (!container) throw new Error('linkedom root missing');
@@ -852,6 +901,90 @@ describe('NewSessionPanel stacked workspace preflight', () => {
       mockGetStackedWorkspaceSource = undefined;
     }
   });
+
+  it('keeps the parent repository through submission and after removing the stack', async () => {
+    jest.clearAllMocks();
+    mockStorage.clear();
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    const parentRepository = {
+      fullName: 'parent-owner/parent-repo',
+      integrationId: 'integration-parent',
+    };
+    const target = {
+      worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      branch: 'feat/parent',
+      repository: parentRepository.fullName,
+      prNumber: null,
+      organizationId: 'org-123',
+    };
+    const source: StackedWorkspaceSource = {
+      worktreeId: target.worktreeId,
+      repository: parentRepository.fullName,
+      gitUrl: `https://github.com/${parentRepository.fullName}`,
+      platform: 'github',
+      branch: target.branch,
+      prNumber: target.prNumber,
+      basePushed: true,
+      githubIntegrationId: parentRepository.integrationId,
+      providerInput: { githubRepo: parentRepository.fullName },
+    };
+    mockGetStackedWorkspaceSource = jest
+      .fn<() => Promise<StackedWorkspaceSource>>()
+      .mockResolvedValue(source);
+
+    const store = createStore();
+    store.set(stackedWorkspaceTargetAtom, target);
+    const queryClient = new QueryClient();
+    const queryKey = ['stacked-workspace-source', target.organizationId, target.worktreeId];
+    queryClient.setQueryData(queryKey, source);
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => {
+        root.render(
+          createElement(
+            Provider,
+            { store },
+            createElement(
+              QueryClientProvider,
+              { client: queryClient },
+              createElement(NewSessionPanel, { organizationId: target.organizationId })
+            )
+          )
+        );
+      });
+      act(() => changeTextareaValue(dom.container, 'Continue the parent work'));
+      const startButton = await waitForStartButton(dom.container);
+      act(() => startButton.click());
+
+      expect(mockCreateLocalSession).toHaveBeenCalledTimes(1);
+      const draft = mockCreateLocalSession.mock.calls[0]?.[0] as {
+        repository: string;
+        request: {
+          input: { githubRepo?: string; githubIntegrationId?: string };
+        };
+      };
+      expect(draft.repository).toBe(parentRepository.fullName);
+      expect(draft.request.input.githubRepo).toBe(parentRepository.fullName);
+      expect(draft.request.input.githubIntegrationId).toBe(parentRepository.integrationId);
+
+      const removeButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove stacked workspace"]'
+      );
+      if (!removeButton) throw new Error('Stack target removal control missing');
+      act(() => removeButton.click());
+      expect(store.get(stackedWorkspaceTargetAtom)).toBeNull();
+      expect(dom.container.textContent).toContain(parentRepository.fullName);
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+      dom.cleanup();
+      mockGetStackedWorkspaceSource = undefined;
+    }
+  });
 });
 
 describe('NewSessionPanel compute price', () => {
@@ -1005,6 +1138,125 @@ describe.each([
       expect(mockRouterPush).toHaveBeenCalledTimes(1);
     });
   }
+});
+
+describe('NewSessionPanel layered profile preview', () => {
+  it('merges the repo-bound base profile with the effective default top layer', async () => {
+    jest.clearAllMocks();
+    mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
+    mockProfile = undefined;
+    mockEnvironmentListFailed = false;
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockCombinedProfiles = {
+      effectiveDefaultId: 'default-profile',
+      allProfiles: [
+        { id: 'base-profile', name: 'Base Profile', ownerType: 'organization' },
+        { id: 'default-profile', name: 'Default Profile', ownerType: 'organization' },
+      ],
+    };
+    mockRepoBindings = [
+      { platform: 'github', repoFullName: mockRepository.fullName, profileId: 'base-profile' },
+    ];
+    mockProfileDetailsById.set('base-profile', {
+      agents: [
+        {
+          slug: 'base-only',
+          name: 'Base Only Agent',
+          config: { description: 'base', mode: 'primary' },
+        },
+        {
+          slug: 'shared',
+          name: 'Base Shared Agent',
+          config: { description: 'base', mode: 'primary' },
+        },
+      ],
+      kiloCommands: [{ name: 'base-command', description: 'base', enabled: true }],
+    });
+    mockProfileDetailsById.set('default-profile', {
+      agents: [
+        {
+          slug: 'shared',
+          name: 'Top Shared Agent',
+          config: { description: 'top', mode: 'primary' },
+        },
+      ],
+      kiloCommands: [{ name: 'base-command', description: 'top', enabled: true }],
+    });
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => {
+        root.render(createElement(NewSessionPanel, { organizationId: 'org-123' }));
+      });
+      await waitForStartButton(dom.container);
+
+      const labels = Array.from(dom.container.querySelectorAll('button'), button =>
+        button.textContent?.trim()
+      );
+      expect(labels).toContain('Base Only Agent');
+      expect(labels).toContain('Top Shared Agent');
+      expect(labels).not.toContain('Base Shared Agent');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+      mockCombinedProfiles = undefined;
+      mockRepoBindings = [];
+      mockProfileDetailsById.clear();
+    }
+  });
+
+  it('keeps an enabled base command when the top layer disables it', async () => {
+    jest.clearAllMocks();
+    mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
+    mockProfile = undefined;
+    mockEnvironmentListFailed = false;
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockCombinedProfiles = {
+      effectiveDefaultId: 'default-profile',
+      allProfiles: [
+        { id: 'base-profile', name: 'Base Profile', ownerType: 'organization' },
+        { id: 'default-profile', name: 'Default Profile', ownerType: 'organization' },
+      ],
+    };
+    mockRepoBindings = [
+      { platform: 'github', repoFullName: mockRepository.fullName, profileId: 'base-profile' },
+    ];
+    mockProfileDetailsById.set('base-profile', {
+      agents: [],
+      kiloCommands: [{ name: 'base-command', description: 'base description', enabled: true }],
+    });
+    mockProfileDetailsById.set('default-profile', {
+      agents: [],
+      kiloCommands: [
+        { name: 'base-command', description: 'top description', enabled: false },
+        { name: 'top-disabled', description: 'disabled top description', enabled: false },
+      ],
+    });
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => {
+        root.render(createElement(NewSessionPanel, { organizationId: 'org-123' }));
+      });
+      await waitForStartButton(dom.container);
+      act(() => changeTextareaValue(dom.container, '/base'));
+
+      expect(dom.container.textContent).toContain('/base-command');
+      expect(dom.container.textContent).toContain('base description');
+      expect(dom.container.textContent).not.toContain('top description');
+      expect(dom.container.textContent).not.toContain('/top-disabled');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+      mockCombinedProfiles = undefined;
+      mockRepoBindings = [];
+      mockProfileDetailsById.clear();
+    }
+  });
 });
 
 describe('NewSessionPanel submitted model gating', () => {

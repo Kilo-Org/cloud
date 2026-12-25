@@ -24,22 +24,81 @@ declare module 'pg' {
   }
 }
 
-const CONNECT_TIMEOUT_MS = 5_000;
+export const DB_CONNECT_TIMEOUT_MS = 5_000;
+export const DB_TEARDOWN_BUDGET_MS = 3_000;
+export const DB_MAX_HARD_BUDGET_MS =
+  INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS + DB_CONNECT_TIMEOUT_MS + DB_TEARDOWN_BUDGET_MS;
 const MAX_SINGLE_ROW_WIRE_BYTES = 262_144; // 256 KiB text wire size per row
-// Cumulative server-side composite-text budget: >= 2× the 2 MB JSON cap so `jsonb`/array/quoted
-// composite text formatting (~1.6× larger than compact JSON) never under-delivers, while keeping
-// Worker memory strictly bounded (< 6 MiB) and letting exact JS JSON accounting decide truncation.
-const MAX_QUERY_WIRE_BUDGET_BYTES = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES * 2 + 262_144;
-// Conservative wire-byte threshold below which a preceding prefix cannot possibly have reached
-// the 2 MB JSON cap even under worst-case 6× control-character escaping (`\u0001`) plus maximum
-// 256-column `columnsJson` metadata + envelope overhead (< 32 KiB).
-const MAX_WIRE_BEFORE_OVERSIZE_ABORT = Math.floor(
-  (INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES - 32_768) / 6
-);
-// Hard socket ceiling covering `MAX_QUERY_WIRE_BUDGET_BYTES` + 1 max row + worst-case DataRow
-// framing for 1,000 rows × (256 user + 4 internal columns) × 4-byte field headers + RowDescription.
-const MAX_QUERY_WIRE_BYTES_IN = MAX_QUERY_WIRE_BUDGET_BYTES + MAX_SINGLE_ROW_WIRE_BYTES + 1_310_720;
-const MAX_EXPLAIN_WIRE_BYTES_IN = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES + 262_144; // ~2.25 MiB EXPLAIN socket cap
+// Internal wrapper columns added by the bounded SELECT (`rn`, `len`, `cum`, `more`).
+export const INTERNAL_QUERY_COLUMN_COUNT = 4;
+// Conservative worst-case RowDescription budget per returned column (~1 KiB + envelope slack).
+const ROW_DESCRIPTION_BYTES_PER_COLUMN = 1_024;
+const ROW_DESCRIPTION_ENVELOPE_BYTES = 5_000;
+const OVERSIZE_METADATA_BYTES_PER_COLUMN = 128;
+const OVERSIZE_ESCAPE_FACTOR = 6;
+
+export type DbWireBudgets = {
+  maxQueryWireBudgetBytes: number;
+  maxWireBeforeOversizeAbortBytes: number;
+  maxQueryWireBytesIn: number;
+  maxExplainWireBytesIn: number;
+};
+
+type DbWireBudgetLimits = {
+  maxResponseBytes: number;
+  maxRows: number;
+  maxColumns: number;
+  maxSingleRowWireBytes: number;
+  internalColumnCount: number;
+};
+
+/**
+ * Single pure derivation of every DB wire/socket ceiling from the shared contract limits so
+ * changing row, column, response-byte, or per-row caps never leaves stale hardcoded budgets.
+ */
+export function computeDbWireBudgets(limits: DbWireBudgetLimits): DbWireBudgets {
+  const totalColumns = limits.maxColumns + limits.internalColumnCount;
+  // Cumulative server-side composite-text budget: >= 2× the JSON cap so `jsonb`/array/quoted
+  // composite text formatting (~1.6× larger than compact JSON) never under-delivers, while
+  // keeping Worker memory strictly bounded and letting exact JS JSON accounting decide truncation.
+  const maxQueryWireBudgetBytes = limits.maxResponseBytes * 2 + limits.maxSingleRowWireBytes;
+  // Conservative wire-byte threshold below which a preceding prefix cannot possibly have reached
+  // the JSON cap even under worst-case 6× control-character escaping (`\u0001`) plus
+  // `columnsJson` metadata and envelope overhead.
+  const maxWireBeforeOversizeAbortBytes = Math.floor(
+    (limits.maxResponseBytes - limits.maxColumns * OVERSIZE_METADATA_BYTES_PER_COLUMN) /
+      OVERSIZE_ESCAPE_FACTOR
+  );
+  // Hard socket ceiling: wire budget + 1 max row + worst-case DataRow framing for every row ×
+  // field × 4-byte length header + RowDescription metadata for every returned column.
+  const dataRowFramingBytes = limits.maxRows * totalColumns * 4;
+  const rowDescriptionBytes =
+    totalColumns * ROW_DESCRIPTION_BYTES_PER_COLUMN + ROW_DESCRIPTION_ENVELOPE_BYTES;
+  const maxQueryWireBytesIn =
+    maxQueryWireBudgetBytes +
+    limits.maxSingleRowWireBytes +
+    dataRowFramingBytes +
+    rowDescriptionBytes;
+  const maxExplainWireBytesIn = limits.maxResponseBytes + limits.maxSingleRowWireBytes;
+  return {
+    maxQueryWireBudgetBytes,
+    maxWireBeforeOversizeAbortBytes,
+    maxQueryWireBytesIn,
+    maxExplainWireBytesIn,
+  };
+}
+
+const DB_WIRE_BUDGETS = computeDbWireBudgets({
+  maxResponseBytes: INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES,
+  maxRows: INTERNAL_READ_PROXY_DB_MAX_ROWS,
+  maxColumns: INTERNAL_READ_PROXY_DB_MAX_COLUMNS,
+  maxSingleRowWireBytes: MAX_SINGLE_ROW_WIRE_BYTES,
+  internalColumnCount: INTERNAL_QUERY_COLUMN_COUNT,
+});
+export const MAX_QUERY_WIRE_BUDGET_BYTES = DB_WIRE_BUDGETS.maxQueryWireBudgetBytes;
+export const MAX_WIRE_BEFORE_OVERSIZE_ABORT = DB_WIRE_BUDGETS.maxWireBeforeOversizeAbortBytes;
+export const MAX_QUERY_WIRE_BYTES_IN = DB_WIRE_BUDGETS.maxQueryWireBytesIn;
+export const MAX_EXPLAIN_WIRE_BYTES_IN = DB_WIRE_BUDGETS.maxExplainWireBytesIn;
 const ENCODER = new TextEncoder();
 const ENCODED_ENVELOPE_PREFIX = ENCODER.encode('{"status":"ok","columns":');
 const ENCODED_ROWS_PREFIX = ENCODER.encode(',"rows":[');
@@ -249,7 +308,7 @@ async function withReadOnlyClient<R>(options: {
     )
   );
   const startedAt = Date.now();
-  const defaultHardBudgetMs = requestedTimeoutMs + CONNECT_TIMEOUT_MS + 3_000;
+  const defaultHardBudgetMs = requestedTimeoutMs + DB_CONNECT_TIMEOUT_MS + DB_TEARDOWN_BUDGET_MS;
   const hardBudgetMs =
     options.executeOptions.hardDeadlineMs !== undefined
       ? Math.min(defaultHardBudgetMs, options.executeOptions.hardDeadlineMs - startedAt)
@@ -264,7 +323,7 @@ async function withReadOnlyClient<R>(options: {
   // bounded SELECT) a per-statement deadline timer enforce the same read deadline instead.
   const client = new pg.Client({
     connectionString: options.connectionString,
-    connectionTimeoutMillis: Math.min(CONNECT_TIMEOUT_MS, hardBudgetMs),
+    connectionTimeoutMillis: Math.min(DB_CONNECT_TIMEOUT_MS, hardBudgetMs),
   });
   let wireLimit: WireByteLimitHandle | null = null;
   let inTransaction = false;

@@ -54,7 +54,7 @@ const publicationRevisionJoin = and(
 );
 
 export async function readKFactoryHandoffPresence(
-  db: KFactoryDatabase,
+  db: Pick<KFactoryDatabase, 'select'>,
   input: { ownerId: string; taskId: string; unitId: string; kind: KFactoryHandoffKind }
 ): Promise<KFactoryHandoffPresenceCondition | null> {
   const context = await loadKFactoryTaskContext(db, input.ownerId, input.taskId);
@@ -96,7 +96,7 @@ export async function readKFactoryHandoffPresence(
 }
 
 export async function readKFactoryArtifactAcceptance(
-  db: KFactoryDatabase,
+  db: Pick<KFactoryDatabase, 'select'>,
   input: { ownerId: string; taskId: string; role: string }
 ): Promise<KFactoryArtifactAcceptanceCondition | null> {
   if (!kfactoryWorkflowNameSchema.safeParse(input.role).success) return null;

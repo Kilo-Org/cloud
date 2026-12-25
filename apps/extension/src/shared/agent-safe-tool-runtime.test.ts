@@ -4,6 +4,7 @@ import type { AgentMemory } from './agent-memories';
 
 const mocks = vi.hoisted(() => ({
   loadAgentMemories: vi.fn(),
+  loadAgentMemoryById: vi.fn(),
   sendMessage: vi.fn(),
 }));
 
@@ -23,6 +24,7 @@ vi.mock('#imports', () => ({
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('@/src/shared/agent-memories-storage', () => ({
   loadAgentMemories: mocks.loadAgentMemories,
+  loadAgentMemoryById: mocks.loadAgentMemoryById,
 }));
 
 // eslint-disable-next-line import/first
@@ -128,8 +130,9 @@ describe('safe tool runtime memory tools', () => {
   it('returns the full memory for get_memory', async () => {
     mocks.sendMessage.mockReset();
     mocks.loadAgentMemories.mockReset();
+    mocks.loadAgentMemoryById.mockReset();
     const memory = sampleMemory({ note: 'keep', truncated: true });
-    mocks.loadAgentMemories.mockResolvedValueOnce([memory]);
+    mocks.loadAgentMemoryById.mockResolvedValueOnce(memory);
 
     await expect(
       executeSafeToolCall(
@@ -143,17 +146,21 @@ describe('safe tool runtime memory tools', () => {
       ok: true,
       value: memory,
     });
+    expect(mocks.loadAgentMemoryById).toHaveBeenCalledWith(expect.anything(), 'memory-1');
+    expect(mocks.loadAgentMemories).not.toHaveBeenCalled();
     expect(mocks.sendMessage).not.toHaveBeenCalled();
   });
 
   it('sanitizes pageTitle without escaping markup in search_memories and get_memory results', async () => {
     mocks.sendMessage.mockReset();
     mocks.loadAgentMemories.mockReset();
+    mocks.loadAgentMemoryById.mockReset();
     const memory = sampleMemory({
       pageTitle: '  Evil\u202E\u0007 <script> & "stuff"  ',
       text: 'Memory text with lookup token.',
     });
     mocks.loadAgentMemories.mockResolvedValue([memory]);
+    mocks.loadAgentMemoryById.mockResolvedValue(memory);
 
     await expect(
       executeSafeToolCall(
@@ -188,7 +195,9 @@ describe('safe tool runtime memory tools', () => {
   it('returns a tool error for an unknown get_memory id', async () => {
     mocks.sendMessage.mockReset();
     mocks.loadAgentMemories.mockReset();
-    mocks.loadAgentMemories.mockResolvedValueOnce([sampleMemory()]);
+    mocks.loadAgentMemoryById.mockReset();
+    // eslint-disable-next-line unicorn/no-useless-undefined -- mockResolvedValueOnce requires an explicit value.
+    mocks.loadAgentMemoryById.mockResolvedValueOnce(undefined);
 
     await expect(
       executeSafeToolCall(
@@ -208,6 +217,7 @@ describe('safe tool runtime memory tools', () => {
   it('requires a memory id for get_memory', async () => {
     mocks.sendMessage.mockReset();
     mocks.loadAgentMemories.mockReset();
+    mocks.loadAgentMemoryById.mockReset();
 
     await expect(
       executeSafeToolCall(
@@ -221,6 +231,7 @@ describe('safe tool runtime memory tools', () => {
       ok: false,
     });
     expect(mocks.loadAgentMemories).not.toHaveBeenCalled();
+    expect(mocks.loadAgentMemoryById).not.toHaveBeenCalled();
     expect(mocks.sendMessage).not.toHaveBeenCalled();
   });
 });

@@ -28,7 +28,6 @@ const PROVIDER_PACKAGE = 'com.kilocode.artifactsprovider';
 const PROVIDER_MODULE_CLASS = `${PROVIDER_PACKAGE}.ArtifactsProviderModule`;
 const PROVIDER_CLASS = `${PROVIDER_PACKAGE}.ArtifactsDocumentsProvider`;
 const LOCK_STORE_CLASS = `${PROVIDER_PACKAGE}.ArtifactsLockStore`;
-const APP_PACKAGE = 'com.kilocode.kiloapp';
 const READ_ONLY_ENTRY_POINTS = [
   'createDocument',
   'deleteDocument',
@@ -104,8 +103,9 @@ describe('artifacts DocumentsProvider contract', () => {
 
   it('scopes the provider to the application id', () => {
     expect(manifestXml).toContain(`android:authorities="\${applicationId}.artifacts"`);
-    const androidPackage = /android:\s*\{[\s\S]*?package:\s*'([^']+)'/.exec(appConfigSource);
-    expect(androidPackage?.[1]).toBe(APP_PACKAGE);
+    // app.config.ts reads the package from the mirror `universal-link-paths.test.ts` pins.
+    const androidPackage = /package:\s*(ANDROID_PACKAGE_NAME),/.exec(appConfigSource);
+    expect(androidPackage?.[1]).toBe('ANDROID_PACKAGE_NAME');
     // The runtime authority must equal the manifest's `${applicationId}.artifacts`.
     expect(providerSource).toContain('private const val AUTHORITY_SUFFIX = ".artifacts"');
     expect(providerSource).toContain('context.packageName + AUTHORITY_SUFFIX');

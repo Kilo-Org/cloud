@@ -56,6 +56,7 @@ function accountLookupTimeoutReason(error: unknown): AccountLookupTimeoutReason 
   for (let depth = 0; depth < 8; depth += 1) {
     if (typeof current !== 'object' || current === null || seen.has(current)) return null;
     seen.add(current);
+    if (current instanceof AccountLookupTimeoutError) return current.reason;
     if ('code' in current && current.code === 'ETIMEDOUT') return 'account_connect_timeout';
     const message =
       'message' in current && typeof current.message === 'string' ? current.message : '';
@@ -103,6 +104,19 @@ function logDeviceSessionCheckFailed(): void {
       event: 'device_session_check_failed',
       receiver: 'event-service',
       stage: 'legacy_auth',
+    })
+  );
+}
+
+function logAccountCheckFailed(error: unknown): void {
+  const reason = accountLookupTimeoutReason(error);
+  console.error(
+    JSON.stringify({
+      event: 'account_check_failed',
+      receiver: 'event-service',
+      stage: 'uts_account',
+      errorClass: error instanceof Error ? error.name : typeof error,
+      ...(reason !== null ? { reason } : {}),
     })
   );
 }
@@ -250,7 +264,8 @@ export async function authenticateBearer(
       env.HYPERDRIVE.connectionString,
       userId
     );
-  } catch {
+  } catch (error) {
+    logAccountCheckFailed(error);
     return {
       outcome: 'refused',
       response: Response.json(

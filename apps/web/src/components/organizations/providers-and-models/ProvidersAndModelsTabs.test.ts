@@ -656,7 +656,19 @@ describe('providers and models tabs', () => {
     expect(dataRows().at(-1)?.textContent).toContain('Model 603');
   });
 
-  it('spans spacer rows across every rendered table column', () => {
+  it('collapses the policy help until it is requested', () => {
+    const container = mount(createElement(ProvidersTab, providerProps()));
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-controls]');
+    if (!toggle) throw new Error('Policy help toggle missing');
+    const help = container.ownerDocument.getElementById(toggle.getAttribute('aria-controls') ?? '');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(help?.hasAttribute('hidden')).toBe(true);
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(help?.hasAttribute('hidden')).toBe(false);
+  });
+
+  it('keeps spacer rows from reserving width for columns hidden in narrow containers', () => {
     const rows: ModelRow[] = Array.from({ length: 40 }, (_, index) => ({
       modelId: `vendor/model-${index}`,
       modelName: `Model ${index}`,
@@ -677,12 +689,10 @@ describe('providers and models tabs', () => {
     );
     const table = container.querySelector('[aria-label="Models"]');
     if (!table) throw new Error('Models table missing');
-    const headerCount = table.querySelectorAll('thead th').length;
     const spacerCells = Array.from(table.querySelectorAll('tbody tr[aria-hidden="true"] td'));
     expect(spacerCells.length).toBeGreaterThan(0);
     for (const cell of spacerCells) {
-      const colSpan = cell.getAttribute('colspan') ?? cell.getAttribute('colSpan');
-      expect(Number(colSpan)).toBe(headerCount);
+      expect(cell.hasAttribute('colspan')).toBe(false);
     }
   });
 
@@ -1002,7 +1012,7 @@ describe('providers and models tabs', () => {
     expect(button(container, 'Disable all shown (2)').disabled).toBe(true);
     act(() => root?.render(createElement(ProvidersTab, providerProps({ isLoading: true }))));
     expect(container.textContent).toContain('Loading providers...');
-    expect(container.querySelector('button')).toBeNull();
+    expect(container.textContent).not.toContain('able all shown');
   });
 
   it('empties enabled-only model results after disabling the shown rows', () => {

@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-/* eslint-disable capitalized-comments, id-length, import/no-namespace, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, no-unsafe-type-assertion, no-useless-undefined, require-await, sort-keys, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-called-times, vitest/prefer-import-in-mock -- The scripted runner fixture captures the workflow tool context across the panel's workflow-run effect. */
+/* eslint-disable capitalized-comments, id-length, import/no-namespace, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, no-unsafe-type-assertion, no-useless-undefined, promise/avoid-new, require-await, sort-keys, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-called-times, vitest/prefer-import-in-mock -- The scripted runner fixture captures the workflow tool context across the panel's workflow-run effect. */
 /* eslint-disable import/first */
 import { createElement } from 'react';
 import { getDefaultStore } from 'jotai';
@@ -112,6 +112,7 @@ vi.mock('./agent-workflow-runtime', () => ({
   evalInTab: vi.fn(),
   getTabUrl: vi.fn(),
   navigateTab: vi.fn(),
+  waitForNavigation: vi.fn(),
 }));
 
 vi.mock('./agent-workflow-tool-runtime', () => ({
@@ -377,6 +378,90 @@ describe('panel workflow runs', () => {
     expect(
       fixture.runAgentOptions?.workflowTools?.some(tool => tool.function.name === 'run_workflow')
     ).toBe(false);
+  });
+
+  it('keeps a bound workflow request off another conversation and clears it when its target is gone', async () => {
+    const flushAsync = async (): Promise<void> => {
+      await act(async () => {
+        await new Promise(resolve => {
+          setTimeout(resolve, 0);
+        });
+      });
+    };
+    let conversationStore: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          displayTitle: 'First prompt',
+          events: [],
+          eventsLoaded: false,
+          hasUserMessage: true,
+          id: 'conversation-1',
+          mode: 'safe',
+          model: 'model-1',
+          selectedTabId: 2,
+          thinkingEffort: 'low',
+          title: 'Conversation 1',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          events: [],
+          id: 'conversation-2',
+          mode: 'safe',
+          model: 'model-1',
+          selectedTabId: 2,
+          thinkingEffort: 'low',
+          title: 'Conversation 2',
+          updatedAt: '2026-01-02T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1', 'conversation-2'],
+    };
+    fixture.conversationStore = conversationStore;
+    const request = { conversationId: 'conversation-1', workflowId: 'wf-1' };
+    getDefaultStore().set(workflowRunRequestAtom, request);
+
+    const rendered = renderPanel();
+    await flushAsync();
+    expect({
+      request: getDefaultStore().get(workflowRunRequestAtom),
+      workflowToolCallArgs: fixture.workflowToolCallArgs,
+    }).toStrictEqual({ request, workflowToolCallArgs: undefined });
+
+    conversationStore = { ...conversationStore, activeConversationId: 'conversation-2' };
+    fixture.conversationStore = conversationStore;
+    rendered.rerender(
+      createElement(AgentChatPanel, {
+        auth: { email: 'test@example.test', identity: 'identity-1' },
+        isVisible: true,
+        organizationId: undefined,
+      })
+    );
+    await flushAsync();
+    expect({
+      request: getDefaultStore().get(workflowRunRequestAtom),
+      runAgentOptions: fixture.runAgentOptions,
+      workflowToolCallArgs: fixture.workflowToolCallArgs,
+    }).toStrictEqual({ request, runAgentOptions: undefined, workflowToolCallArgs: undefined });
+
+    conversationStore = {
+      ...conversationStore,
+      conversations: conversationStore.conversations.filter(
+        conversation => conversation.id !== 'conversation-1'
+      ),
+    };
+    fixture.conversationStore = conversationStore;
+    rendered.rerender(
+      createElement(AgentChatPanel, {
+        auth: { email: 'test@example.test', identity: 'identity-1' },
+        isVisible: true,
+        organizationId: undefined,
+      })
+    );
+    await waitFor(() => {
+      expect(getDefaultStore().get(workflowRunRequestAtom)).toBeUndefined();
+    });
+    expect(fixture.workflowToolCallArgs).toBeUndefined();
   });
 
   it('activates the new conversation before applying the fresh active tab', async () => {

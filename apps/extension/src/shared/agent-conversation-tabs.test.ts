@@ -456,4 +456,44 @@ describe('agent conversation tabs', () => {
 
     expect(next.conversations[1]?.events).toStrictEqual([]);
   });
+
+  it('keeps unhydrated closed history conversations with cached metadata', () => {
+    const closedConversation = {
+      displayTitle: 'Cached title',
+      events: [],
+      eventsLoaded: false,
+      hasUserMessage: true,
+      id: 'conversation-2',
+      title: 'Conversation 2',
+      updatedAt: '2026-06-29T00:00:00.000Z',
+    };
+    const store = normalizeStoredConversations({
+      store: {
+        activeConversationId: 'conversation-1',
+        conversations: [
+          {
+            events: [createUserMessage('Open prompt')],
+            id: 'conversation-1',
+            title: 'Conversation 1',
+            updatedAt: '2026-06-30T00:00:00.000Z',
+          },
+          closedConversation,
+        ],
+        openConversationIds: ['conversation-1'],
+      },
+    });
+
+    const [, normalizedConversation] = store.conversations;
+    expect(normalizedConversation).toMatchObject({
+      displayTitle: 'Cached title',
+      events: [],
+      eventsLoaded: false,
+      hasUserMessage: true,
+      id: 'conversation-2',
+    });
+    expect(getStoredConversationTitle(normalizedConversation!)).toBe('Cached title');
+    expect(
+      getSortedStoredConversationHistory(store).map(conversation => conversation.id)
+    ).toStrictEqual(['conversation-1', 'conversation-2']);
+  });
 });

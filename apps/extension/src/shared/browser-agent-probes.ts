@@ -1598,7 +1598,10 @@ const parseSensitiveProbePayload: PayloadParser<SensitiveProbePayload> = value =
 /**
  * The one sensitive-step classification. `plain` is only returned for a fully
  * parsed, schema-valid probe that positively says the element is an ordinary
- * field; every other outcome is `unknown` and its caller treats it as sensitive.
+ * field; `sensitive` is returned for classified sensitive fields or card-form
+ * submissions (with optional frame identifiers and a `reason`); `unknown`
+ * carries a `cause` when the probe payload or submission state could not be
+ * understood. Callers treat both `sensitive` and `unknown` as sensitive.
  */
 export type SensitiveVerdict =
   | { readonly kind: 'plain' }
@@ -2170,8 +2173,12 @@ const TARGETED_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The targets a call will type into or click. `browser_fill_form` carries one
- * target per field; every other targeted tool has a single `element`.
+ * The targets a call will type into or click. For targeted tools this collects
+ * the non-empty `target`, legacy `ref`/`selector`, and `startTarget`/`endTarget`
+ * arguments (the last two used by `browser_drag`), plus one `target` per
+ * `browser_fill_form` field, deduplicated in argument order. `browser_press_key`
+ * declares no target, so it returns an empty list and the gate probes the
+ * focused element instead.
  */
 export const sensitiveTargetsOf = (
   toolName: string,

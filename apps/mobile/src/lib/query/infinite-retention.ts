@@ -163,15 +163,32 @@ async function refetchFirstPage(query: Query): Promise<void> {
   }
 }
 
+async function refetchFiniteEntry(query: Query): Promise<void> {
+  try {
+    await query.fetch();
+  } catch {
+    // A failed refresh keeps the cached value and leaves the entry stale.
+  }
+}
+
 /**
- * Re-anchor one entry's start cursor and start its page-one refetch.
+ * Re-anchor one entry's start cursor and start its page-one refetch, or refetch
+ * a mounted finite entry sharing the same prefix.
  *
- * Returns the in-flight refetch, or null when the entry is not a mounted
- * infinite query, or when nothing may fetch it.
+ * Returns the in-flight refetch, or null when the entry has no observer, when
+ * the entry is disabled, or when nothing may fetch it.
  */
 function reconcileEntry(queryClient: QueryClient, query: Query): Promise<void> | null {
   const reconcilable = readReconcilableInfiniteQuery(query);
   if (reconcilable === null) {
+    // Infinite queries with no retained pages yet stay stale-only, as before;
+    // only a finite query sharing the prefix takes the plain refetch path.
+    if (!readInitialPageParam(query).present) {
+      if (query.observers.length === 0 || query.isDisabled()) {
+        return null;
+      }
+      return refetchFiniteEntry(query);
+    }
     return null;
   }
   const { data, initialPageParam } = reconcilable;
@@ -222,12 +239,14 @@ function reconcileEntry(queryClient: QueryClient, query: Query): Promise<void> |
  *   and replace the newest rows with it.
  * - The prefix is marked stale without refetching it, so an entry no list is
  *   showing refetches on its next mount.
- * - Each mounted, enabled entry fetches page one from the start; the pages are
- *   replaced only when that page is delivered.
- * - An entry no list is showing has nothing to keep on screen, so it is removed
- *   and its next mount fetches page one rather than fanning out over every
- *   retained page. Removing it, rather than emptying its pages, keeps "no rows
- *   yet" distinct from "loaded, and empty".
+ * - Each mounted, enabled infinite entry fetches page one from the start; the
+ *   pages are replaced only when that page is delivered. Mounted, enabled
+ *   finite queries under the prefix refetch normally so a shared-path probe is
+ *   not left merely stale.
+ * - An infinite entry no list is showing has nothing to keep on screen, so it
+ *   is removed and its next mount fetches page one rather than fanning out over
+ *   every retained page. Removing it, rather than emptying its pages, keeps "no
+ *   rows yet" distinct from "loaded, and empty".
  *
  * The returned promise settles once the page-one fetches settle, so a caller
  * that needs the refresh finished (pull-to-refresh, foreground resume) can

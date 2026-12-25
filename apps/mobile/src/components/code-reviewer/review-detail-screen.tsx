@@ -50,6 +50,7 @@ import { openExternalUrl } from '@/lib/external-link';
 import { formatNumber, formatPrefixedMoney } from '@/lib/format';
 import { isPersonal, useReviewConfig } from '@/lib/hooks/use-code-reviewer';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
+import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { useCancelReview, useRetriggerReview, useReviewDetail } from '@/lib/hooks/use-code-reviews';
 import { trpcErrorVariant } from '@/lib/trpc-error';
 import { useTRPC } from '@/lib/trpc';
@@ -82,6 +83,15 @@ export function ReviewDetailScreen({
   // same age as the same review's row in the list.
   const now = useRelativeTimeNow();
   const { data, isLoading, isError, isFetching, error, refetch } = useReviewDetail(reviewId);
+  // The poll stops after its consecutive-failure budget, so returning to the
+  // route or app foreground must attempt a fresh read; the stale-data banner
+  // exposes the same recovery for a retry without leaving the screen. A
+  // delivered detail resets the budget and resumes live polling.
+  useRouteForegroundRefresh([[['codeReviews', 'get']]], {
+    onRefresh: async () => {
+      await refetch();
+    },
+  });
   const cancelReview = useCancelReview(scope);
   const retriggerReview = useRetriggerReview(scope);
   // Set before `mutate` and released when the request settles. The mutation's own
@@ -278,12 +288,24 @@ export function ReviewDetailScreen({
         statusLabel={meta.label}
       />
       <TabScreenScrollView className="flex-1" contentContainerClassName={SCREEN_BODY_CLASS}>
-        {/* A background poll failure must not blank out an already-loaded review. */}
-        {isError && (
-          <Text variant="muted" className="text-center text-xs">
-            {t('codeReviewer.reviewDetail.couldNotGetLatest')}
-          </Text>
-        )}
+        {/* A background poll failure must not blank out an already-loaded review,
+            and the stale copy keeps a way to fetch again once the budget has
+            stopped the automatic updates. */}
+        {isError ? (
+          <View className="items-center gap-2">
+            <Text variant="muted" className="text-center text-xs">
+              {t('codeReviewer.reviewDetail.couldNotGetLatest')}
+            </Text>
+            <StateAction
+              testID="review-detail-retry-latest"
+              label={t('common.retry')}
+              icon={RotateCcw}
+              emphasis="quiet"
+              loading={isFetching}
+              onPress={() => void refetch()}
+            />
+          </View>
+        ) : null}
 
         <Animated.View entering={FadeIn.duration(200)} className="gap-1">
           <Text className="text-base font-medium">{review.pr_title}</Text>

@@ -10,7 +10,7 @@ import {
 import type { PostHog } from 'posthog-js/dist/module.no-external';
 import { z } from 'zod';
 
-import { createPostHogClient, readApiKey } from './analytics-client';
+import { initPostHogClient, loadPostHogClientFactory, readApiKey } from './analytics-client';
 import { emailMarker, toLocalDay } from './analytics-day-marker';
 import {
   getFirefoxUsageDataGranted,
@@ -67,8 +67,15 @@ interface ActiveAnalyticsIdentity {
   readonly email: string;
 }
 
+interface PendingAnalyticsInit {
+  readonly epoch: number;
+  readonly done: Promise<void>;
+}
+
 // eslint-disable-next-line unicorn/no-useless-undefined -- explicit unset sentinel
 let activeIdentity: ActiveAnalyticsIdentity | undefined = undefined;
+// eslint-disable-next-line unicorn/no-useless-undefined -- explicit unset sentinel
+let pendingInit: PendingAnalyticsInit | undefined = undefined;
 let lifecycleEpoch = 0;
 
 interface AnalyticsSurfaceContext {
@@ -96,6 +103,29 @@ const publishIdentity = (
   activeIdentity = { client, email };
 };
 
+type PostHogClientFactory = Awaited<ReturnType<typeof loadPostHogClientFactory>>;
+
+const loadPostHogClientFactorySafely = async (): Promise<PostHogClientFactory | undefined> => {
+  try {
+    return await loadPostHogClientFactory();
+  } catch (error) {
+    console.warn('PostHog analytics unavailable: failed to load client.', error);
+    return undefined;
+  }
+};
+
+const initPostHogClientSafely = (
+  PostHogClient: PostHogClientFactory,
+  apiKey: string
+): PostHog | undefined => {
+  try {
+    return initPostHogClient(PostHogClient, apiKey);
+  } catch (error) {
+    console.warn('PostHog analytics unavailable: failed to initialize client.', error);
+    return undefined;
+  }
+};
+
 export const shouldStartAnalytics = ({
   firefoxUsageDataGranted,
   hasApiKey,
@@ -110,12 +140,11 @@ export const loadAnalyticsOptOut = async (storageArea: AnalyticsStorageArea): Pr
   return value === true;
 };
 
-export const initAnalytics = async (
+const runInitAnalytics = async (
   storageArea: AnalyticsStorageArea,
-  email: string
+  email: string,
+  epochAtStart: number
 ): Promise<boolean> => {
-  const epochAtStart = ++lifecycleEpoch;
-
   if (activeIdentity !== undefined) {
     if (activeIdentity.email === email) {
       return true;
@@ -161,12 +190,38 @@ export const initAnalytics = async (
     return false;
   }
 
-  const client = createPostHogClient(apiKey);
+  const PostHogClient = await loadPostHogClientFactorySafely();
+  if (PostHogClient === undefined || lifecycleEpoch !== epochAtStart) {
+    return false;
+  }
+
+  const client = initPostHogClientSafely(PostHogClient, apiKey);
+  if (client === undefined) {
+    return false;
+  }
+
   publishIdentity(client, email, {
     browser: isFirefoxBuild() ? 'firefox' : 'chrome',
     extensionVersion,
   });
   return true;
+};
+
+export const initAnalytics = (
+  storageArea: AnalyticsStorageArea,
+  email: string
+): Promise<boolean> => {
+  const epochAtStart = ++lifecycleEpoch;
+  const done = Promise.withResolvers<void>();
+  const pending: PendingAnalyticsInit = { done: done.promise, epoch: epochAtStart };
+  pendingInit = pending;
+
+  return runInitAnalytics(storageArea, email, epochAtStart).finally(() => {
+    if (pendingInit === pending) {
+      pendingInit = undefined;
+    }
+    done.resolve();
+  });
 };
 
 export const captureEvent = <EventName extends keyof AnalyticsEventMap>(
@@ -261,26 +316,44 @@ export const captureDailyActive = async (
   }
 };
 
-export const resetAnalyticsUser = ({ reason }: ResetAnalyticsUserOptions): Promise<void> => {
+export const resetAnalyticsUser = async ({ reason }: ResetAnalyticsUserOptions): Promise<void> => {
   lifecycleEpoch += 1;
+  const epochAtStart = lifecycleEpoch;
   const current = activeIdentity;
   activeIdentity = undefined;
 
   if (current !== undefined) {
     current.client.capture(EXTENSION_SIGNED_OUT_EVENT, { reason }, { send_instantly: true });
     current.client.reset();
-    return Promise.resolve();
+    return;
   }
 
   const apiKey = readApiKey();
   if (apiKey === undefined) {
-    return Promise.resolve();
+    return;
+  }
+
+  const PostHogClient = await loadPostHogClientFactorySafely();
+  if (PostHogClient === undefined) {
+    return;
+  }
+
+  // Only a newer sign-in that actually publishes an identity may suppress the scrub.
+  // A newer lifecycle call that is gated off must still clear stale state.
+  if (lifecycleEpoch !== epochAtStart) {
+    const newer = pendingInit;
+    if (newer !== undefined && newer.epoch > epochAtStart && newer.epoch === lifecycleEpoch) {
+      await newer.done;
+    }
+  }
+
+  if (activeIdentity !== undefined) {
+    return;
   }
 
   // Scrub stale ph_<token>_* localStorage identity from a prior session.
-  const ephemeral = createPostHogClient(apiKey);
-  ephemeral.reset();
-  return Promise.resolve();
+  const ephemeral = initPostHogClientSafely(PostHogClient, apiKey);
+  ephemeral?.reset();
 };
 
 export const setAnalyticsOptOut = async (

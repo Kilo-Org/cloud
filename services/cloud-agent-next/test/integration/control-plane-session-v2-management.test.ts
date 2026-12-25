@@ -44,6 +44,18 @@ vi.mock(import('@kilocode/worker-utils/runtime-authorization'), async importOrig
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
 const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
+type SessionMetadataSummary = Awaited<ReturnType<SandboxSessionV2['getSessionMetadataSummary']>>;
+
+/**
+ * `DurableObjectStub` maps this method's serializable return type to `never`,
+ * so type the promise through the DO's own method signature.
+ */
+function requestSessionMetadataSummary(
+  stub: DurableObjectStub<SandboxSessionV2>
+): Promise<SessionMetadataSummary> {
+  return stub.getSessionMetadataSummary();
+}
+
 const USER_ID = 'user_c1a';
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const MEMBERSHIP_ID = 'membership_c1a';
@@ -405,7 +417,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       sandboxId: await generateSandboxId(sessionId),
       kiloSessionId: kiloSessionId(),
     });
-    const summary = await stub.getSessionMetadataSummary();
+    const summary = await requestSessionMetadataSummary(stub);
     const snapshot = await stub.getSession();
     expect(summary.metadata).toEqual(await stub.getMetadata());
     expect(summary.snapshot.type).toBe('found');
@@ -417,7 +429,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     expect(summary.currentMessage).toBeNull();
     expect(messages).toEqual([]);
     const missing = sessions.get(sessions.idFromName(newSessionId()));
-    expect(await missing.getSessionMetadataSummary()).toEqual({
+    expect(await requestSessionMetadataSummary(missing)).toEqual({
       metadata: null,
       snapshot: { type: 'session-not-found' },
       currentMessage: null,
@@ -1659,7 +1671,7 @@ describe('hosted storage state on stream connect', () => {
     const sandboxId = await generateSandboxId(sessionId);
     const stub = await registerSession({ sessionId, sandboxId, kiloSessionId: kiloSessionId() });
     // The metadata read that opens a chat happens before the refusal is known.
-    expect((await stub.getSessionMetadataSummary()).hostedStorageLimit).toBe(false);
+    expect((await requestSessionMetadataSummary(stub)).hostedStorageLimit).toBe(false);
 
     await runInDurableObject(stub, (_instance, state) => {
       recordHostedRefusal(state.storage.kv, 'tenant_budget_exceeded');

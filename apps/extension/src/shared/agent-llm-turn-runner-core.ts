@@ -34,6 +34,7 @@ interface RunLlmTurnOptions<ToolCall extends ToolCallEvent> {
   readonly conversationEvents: AgentConversationEvent[];
   readonly executeToolCall: (toolCall: ToolCall) => Promise<EvalTabResult>;
   readonly fetch: FetchLike;
+  readonly isReadOnlyToolCall?: ((toolCall: ToolCall) => boolean) | undefined;
   readonly maxToolRounds: number;
   readonly model: string;
   readonly noResponseMessage: string;
@@ -202,6 +203,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
   conversationEvents,
   executeToolCall,
   fetch,
+  isReadOnlyToolCall,
   maxToolRounds,
   model,
   noResponseMessage,
@@ -570,23 +572,24 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       const executedResultEvents = await runToolCalls(
         toolCallEvents,
         guardedExecuteToolCall,
-        signal
+        signal,
+        isReadOnlyToolCall
       );
 
       // Every call needs a result: a stopped turn leaves the rest unanswered, and a provider rejects a replayed call that never got one.
-      const answeredToolCallIds = new Set(executedResultEvents.map(event => event.toolCallId));
-      const toolResultEvents: AgentConversationEvent[] = [
-        ...executedResultEvents,
-        ...toolCallEvents
-          .filter(toolCall => !answeredToolCallIds.has(toolCall.id))
-          .map(toolCall =>
-            createToolResult({
-              error: 'Stopped before this tool ran.',
-              ok: false,
-              toolCallId: toolCall.id,
-            })
-          ),
-      ];
+      // Emit results in the model's call order even when concurrent reads finished out of order or an abort left a gap.
+      const resultsByToolCallId = new Map(
+        executedResultEvents.map(event => [event.toolCallId, event] as const)
+      );
+      const toolResultEvents: AgentConversationEvent[] = toolCallEvents.map(
+        toolCall =>
+          resultsByToolCallId.get(toolCall.id) ??
+          createToolResult({
+            error: 'Stopped before this tool ran.',
+            ok: false,
+            toolCallId: toolCall.id,
+          })
+      );
 
       if (toolResultEvents.length > 0) {
         appendEvents(toolResultEvents);

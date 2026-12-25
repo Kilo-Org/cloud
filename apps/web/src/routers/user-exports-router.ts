@@ -48,14 +48,11 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   resolveEffectiveOrganizationSsoPolicies,
+  resolveOrganizationSsoProof,
   type EffectiveOrganizationSsoPolicy,
+  type InteractiveOrganizationSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  type SsoProof,
-} from '@kilocode/app-shared/organizations/sso-policy';
+import { admitsSsoPolicy } from '@kilocode/app-shared/organizations/sso-policy';
 
 const ExportIdSchema = z.object({ exportId: z.string().uuid() });
 const OrganizationExportSchema = z.object({ organizationId: z.string().uuid() });
@@ -216,32 +213,16 @@ async function exportableOrganizations(
 }
 
 async function filterOrganizationsBySsoPolicy(
-  ctx: Pick<
-    TRPCContext,
-    'signedOrganizationId' | 'userBearerFamily' | 'utsInteractiveSso' | 'browserSso'
-  >,
+  ctx: InteractiveOrganizationSsoContext,
   organizations: { id: string; name: string }[]
 ): Promise<{ id: string; name: string }[]> {
   if (organizations.length === 0) return organizations;
 
-  // Mirrors assertOrganizationSso / assertOrganizationsSso: an interactive UTS bearer
-  // proves SSO through its own provenance; a browser session through its browser
-  // provenance; credentials with neither carry no SSO proof and are not filtered here.
-  let proof: SsoProof;
-  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
-    proof = interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  } else if (ctx.browserSso !== undefined) {
-    proof = browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  } else {
-    return organizations;
-  }
+  // Mirrors assertOrganizationSso / assertOrganizationsSso: only a verified grant-based
+  // workload keeps its admission; every other credential answers to each organization's
+  // live policy.
+  const proof = resolveOrganizationSsoProof(ctx);
+  if (proof === null) return organizations;
 
   const canonicalIds = organizations.map(organization => organization.id.toLowerCase());
   let policies: Map<string, EffectiveOrganizationSsoPolicy>;
@@ -569,7 +550,7 @@ export const userExportsRouter = createTRPCRouter({
     .query(async ({ ctx }) => {
       requireSignedInSession(ctx);
       return {
-        enabled: await isCloudDataExportUIEnabled(ctx.user.google_user_email),
+        enabled: await isCloudDataExportUIEnabled(ctx.user.id),
         email: ctx.user.google_user_email,
       };
     }),

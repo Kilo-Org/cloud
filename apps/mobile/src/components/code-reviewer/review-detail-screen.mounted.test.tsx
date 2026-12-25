@@ -14,6 +14,7 @@ import type * as CodeReviewModule from '@kilocode/app-shared/code-review';
 import { i18n } from '@/i18n';
 import { openExternalUrl } from '@/lib/external-link';
 import { ReviewDetailScreen } from './review-detail-screen';
+import { ReviewSpectator } from './review-spectator';
 
 const detail = vi.hoisted(() => ({
   isLoading: false,
@@ -79,9 +80,14 @@ const spectatorQueries = vi.hoisted(() => ({
     data: null as unknown,
     refetch: vi.fn(),
   },
+  queryOptionsInputs: [] as { reviewId: string; cursor?: string }[],
+  queryFnContexts: [] as unknown[],
+  cachedData: undefined as unknown,
+  sessionMessagesResponse: undefined as unknown,
   sessionMessagesQuery: null as {
     enabled?: boolean;
     refetchInterval?: unknown;
+    queryFn?: (context?: unknown) => Promise<unknown>;
   } | null,
 }));
 const statusHelpers = vi.hoisted(() => ({
@@ -105,6 +111,25 @@ const githubAuthorization = vi.hoisted(() => ({
 const spectatorStream = vi.hoisted(() => ({
   createReviewSpectatorStream: vi.fn(),
 }));
+const appState = vi.hoisted(() => {
+  const listeners = new Set<(state: string) => void>();
+  return {
+    listeners,
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      listeners.add(listener);
+      return {
+        remove: () => {
+          listeners.delete(listener);
+        },
+      };
+    },
+    emit: (state: string): void => {
+      for (const listener of listeners) {
+        listener(state);
+      }
+    },
+  };
+});
 
 vi.mock('react-native', () => ({
   // Sheet registers the app-level Android Back listener while it is visible.
@@ -118,7 +143,7 @@ vi.mock('react-native', () => ({
   // SheetHeader reads the synchronous Android status-bar height the same way
   // the form-sheet detents do (src/lib/form-sheet.ts).
   StatusBar: { currentHeight: 24 },
-  AppState: { addEventListener: () => ({ remove: vi.fn() }) },
+  AppState: { addEventListener: appState.addEventListener },
   Alert: alertMock,
 }));
 vi.mock('react-native-safe-area-context', () => ({
@@ -178,7 +203,11 @@ vi.mock('react-native-reanimated', () => ({
 }));
 vi.mock('expo-router', () => ({
   useRouter: () => routerMock,
-  useNavigation: () => ({ addListener: () => () => undefined }),
+  useNavigation: () => ({
+    addListener: () => () => undefined,
+    isFocused: () => true,
+    getParent: () => undefined,
+  }),
   useFocusEffect: () => undefined,
 }));
 vi.mock('expo-haptics', () => ({
@@ -296,13 +325,29 @@ vi.mock('@/lib/trpc', () => ({
         queryOptions: () => ({ queryKey: ['codeReviews.getReviewStreamInfo'] }),
       },
       getSessionMessages: {
-        queryOptions: () => ({ queryKey: ['codeReviews.getSessionMessages'] }),
+        queryOptions: (input: { reviewId: string; cursor?: string }) => {
+          spectatorQueries.queryOptionsInputs.push(input);
+          return {
+            queryKey: ['codeReviews.getSessionMessages', input],
+            queryFn: (context?: unknown) => {
+              spectatorQueries.queryFnContexts.push(context);
+              return Promise.resolve(
+                spectatorQueries.sessionMessagesResponse ?? spectatorQueries.sessionMessages.data
+              );
+            },
+          };
+        },
       },
     },
   }),
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { queryKey?: unknown[]; enabled?: boolean; refetchInterval?: unknown }) => {
+  useQuery: (options: {
+    queryKey?: unknown[];
+    enabled?: boolean;
+    refetchInterval?: unknown;
+    queryFn?: (context?: unknown) => Promise<unknown>;
+  }) => {
     const key = options.queryKey?.[0];
     if (key === 'githubApps.getUserAuthorization') {
       githubAuthorization.enabled.push(options.enabled);
@@ -314,6 +359,9 @@ vi.mock('@tanstack/react-query', () => ({
     spectatorQueries.sessionMessagesQuery = options;
     return spectatorQueries.sessionMessages;
   },
+  useQueryClient: () => ({
+    getQueryData: () => spectatorQueries.cachedData,
+  }),
 }));
 vi.mock('@/components/code-reviewer/review-spectator-stream', () => ({
   createReviewSpectatorStream: spectatorStream.createReviewSpectatorStream,
@@ -390,12 +438,10 @@ function openTranscriptSheet() {
   act(open.onPress);
 }
 
-function mountScreen(openTranscript = false, scope = 'personal') {
+function mountScreen(openTranscript = false, scope = 'personal', reviewId = 'rev-1') {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
-    ref.current = TestRenderer.create(
-      createElement(ReviewDetailScreen, { scope, reviewId: 'rev-1' })
-    );
+    ref.current = TestRenderer.create(createElement(ReviewDetailScreen, { scope, reviewId }));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -439,6 +485,7 @@ beforeEach(() => {
   githubAuthorization.enabled = [];
   vi.mocked(openExternalUrl).mockClear();
   nativePlatform.OS = 'ios';
+  appState.listeners.clear();
   sessionListRenders.list = [];
   composerRenders.list = [];
   statusHelpers.cancellable = false;
@@ -460,6 +507,10 @@ beforeEach(() => {
   spectatorQueries.sessionMessages.isError = false;
   spectatorQueries.sessionMessages.data = { success: true, entries: [] };
   spectatorQueries.sessionMessages.refetch.mockClear();
+  spectatorQueries.queryOptionsInputs = [];
+  spectatorQueries.queryFnContexts = [];
+  spectatorQueries.cachedData = undefined;
+  spectatorQueries.sessionMessagesResponse = undefined;
   spectatorQueries.sessionMessagesQuery = null;
   spectatorStream.createReviewSpectatorStream.mockReset();
   spectatorStream.createReviewSpectatorStream.mockResolvedValue({
@@ -1314,6 +1365,44 @@ describe('ReviewDetailScreen error states', () => {
     expect(screenHeaders.rendered[0]?.subtitle).toBe('org/repo');
     expect(screenHeaders.rendered[0]?.reserveSubtitle).toBe(true);
   });
+
+  it('offers a Retry action on the stale-data banner that refetches the review', () => {
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+    detail.isError = true;
+    detail.error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
+
+    const texts = renderScreen();
+
+    expect(texts).toContain(i18n.t('codeReviewer.reviewDetail.couldNotGetLatest'));
+    const retry = stateActions.rendered.find(action => action.label === i18n.t('common.retry'));
+    expect(retry).toBeDefined();
+    act(() => {
+      retry?.onPress?.();
+    });
+    expect(detail.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('refetches the review when the route regains the foreground', () => {
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    mountScreen();
+    expect(detail.refetch).not.toHaveBeenCalled();
+
+    act(() => {
+      appState.emit('background');
+      appState.emit('active');
+    });
+
+    expect(detail.refetch).toHaveBeenCalledTimes(1);
+  });
 });
 
 function makeStreamInfo(over: Record<string, unknown> = {}) {
@@ -1539,6 +1628,147 @@ describe('ReviewDetailScreen spectator transcript', () => {
     expect(spectatorQueries.sessionMessagesQuery?.refetchInterval).toBe(2000);
     const items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
     expect(items?.map(item => item.message)).toEqual(['Tool: read']);
+  });
+
+  it('forwards the cached cursor and merges an incremental poll delta', async () => {
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'agent-1',
+      organizationId: 'org-1',
+    });
+    const initial = {
+      success: true,
+      entries: [{ timestamp: 't1', message: 'Tool: read', eventType: 'tool' }],
+      nextCursor: 'v1:1:abc',
+    };
+    spectatorQueries.sessionMessages.data = initial;
+    spectatorQueries.cachedData = initial;
+    spectatorQueries.sessionMessagesResponse = {
+      success: true,
+      entries: [{ timestamp: 't2', message: 'Tool: write', eventType: 'tool' }],
+      nextCursor: 'v1:2:def',
+      incremental: true,
+      fromIndex: 1,
+    };
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    renderScreen(true);
+
+    expect(spectatorQueries.queryOptionsInputs).toContainEqual({ reviewId: 'rev-1' });
+    const queryFn = spectatorQueries.sessionMessagesQuery?.queryFn;
+    expect(queryFn).toBeDefined();
+    let result: unknown = undefined;
+    await act(async () => {
+      result = await queryFn?.({
+        queryKey: ['codeReviews.getSessionMessages', { reviewId: 'rev-1' }],
+      });
+    });
+
+    expect(spectatorQueries.queryOptionsInputs).toContainEqual({
+      reviewId: 'rev-1',
+      cursor: 'v1:1:abc',
+    });
+    expect(spectatorQueries.queryFnContexts.at(-1)).toMatchObject({
+      queryKey: ['codeReviews.getSessionMessages', { reviewId: 'rev-1', cursor: 'v1:1:abc' }],
+    });
+    expect(result).toMatchObject({
+      success: true,
+      nextCursor: 'v1:2:def',
+      entries: [
+        { timestamp: 't1', message: 'Tool: read', eventType: 'tool' },
+        { timestamp: 't2', message: 'Tool: write', eventType: 'tool' },
+      ],
+    });
+  });
+
+  it('does not reuse another review rows when reviewId changes', () => {
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'agent-1',
+      organizationId: 'org-1',
+    });
+    spectatorQueries.sessionMessages.data = {
+      success: true,
+      entries: [{ timestamp: 't1', message: 'Old review row', eventType: 'text' }],
+      nextCursor: 'v1:1:a',
+    };
+    const renderSpectator = (reviewId: string) =>
+      createElement(ReviewSpectator, {
+        reviewId,
+        status: 'running',
+        prTitle: 'Fix login',
+        statusLabel: 'Running',
+      });
+
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      ref.current = TestRenderer.create(renderSpectator('rev-1'));
+    });
+    const renderer = ref.current;
+    if (renderer === undefined) {
+      throw new Error('renderer was not created');
+    }
+    renderers.push(renderer);
+    spectatorQueries.sessionMessages.data = {
+      success: true,
+      entries: [
+        { timestamp: 't2', message: 'New first', eventType: 'text' },
+        { timestamp: 't3', message: 'New second', eventType: 'text' },
+      ],
+      nextCursor: 'v1:2:b',
+      incremental: true,
+      fromIndex: 1,
+    };
+    act(() => {
+      renderer.update(renderSpectator('rev-2'));
+    });
+
+    const items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
+    expect(items?.map(item => item.message)).toEqual(['New first', 'New second']);
+  });
+
+  it('drops the transcript rows cache after a failed response', () => {
+    spectatorQueries.streamInfo.data = makeStreamInfo({
+      status: 'running',
+      cloudAgentSessionId: 'agent-1',
+      organizationId: 'org-1',
+    });
+    spectatorQueries.sessionMessages.data = {
+      success: true,
+      entries: [{ timestamp: 't1', message: 'Old row', eventType: 'text' }],
+      nextCursor: 'v1:1:a',
+    };
+    detail.data = {
+      success: true,
+      review: makeReview({ status: 'running' }),
+      tokenUsage: { input: 0, output: 0 },
+    };
+
+    const renderer = mountScreen(true);
+    spectatorQueries.sessionMessages.data = { success: false };
+    act(() => {
+      renderer.update(createElement(ReviewDetailScreen, { scope: 'personal', reviewId: 'rev-1' }));
+    });
+    spectatorQueries.sessionMessages.data = {
+      success: true,
+      entries: [
+        { timestamp: 't2', message: 'Fresh first', eventType: 'text' },
+        { timestamp: 't3', message: 'Fresh second', eventType: 'text' },
+      ],
+      nextCursor: 'v1:2:b',
+      incremental: true,
+      fromIndex: 1,
+    };
+    act(() => {
+      renderer.update(createElement(ReviewDetailScreen, { scope: 'personal', reviewId: 'rev-1' }));
+    });
+
+    const items = sessionListRenders.list.at(-1)?.items as { message?: string }[] | undefined;
+    expect(items?.map(item => item.message)).toEqual(['Fresh first', 'Fresh second']);
   });
 
   it('keeps org poll rows when a later snapshot is empty', () => {

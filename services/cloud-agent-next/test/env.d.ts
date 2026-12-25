@@ -10,6 +10,7 @@ type TestWorkerSelf = {
 declare module 'cloudflare:test' {
   // ProvidedEnv extends your worker's Env interface
   // This gives you typed access to bindings like env.SANDBOX_SESSION
+  // oxlint-disable-next-line typescript/no-empty-object-type -- Module augmentation extends Env through ProvidedEnv.
   interface ProvidedEnv extends Env {}
   export const SELF: TestWorkerSelf;
 }

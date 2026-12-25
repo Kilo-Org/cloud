@@ -21,7 +21,9 @@ fixed PRD column, document or repository is required. Saving or editing a task n
 connects or publishes a Cloud Agent profile and never executes a transition or launches work.
 
 Optional versioned task and unit text documents are documented in
-[kfactory-documents-api.md](kfactory-documents-api.md).
+[kfactory-documents-api.md](kfactory-documents-api.md). On-demand task and unit machine advancement,
+readiness projection and planning assertions are documented in
+[kfactory-transitions-api.md](kfactory-transitions-api.md).
 
 ## Data shapes
 
@@ -278,6 +280,11 @@ Creates a task from a prompt and configuration pin. Required header: `Idempotenc
 ```
 
 - `configurationId`, `configurationRevisionId` and non-empty `prompt` are required.
+Task and task revision reads also include `state` (the current task machine state) and
+`taskMachineVersion` (the pinned task machine version); each unit includes `version`, its unit
+instance row version used to guard transition commands. Task summaries keep the metadata-only shape
+above.
+
 - `milestones`, `units` and `machineVersion` are optional. Omit `units` and `milestones` to save a
   prompt-only draft. A single unit with no `milestoneId` is a direct unit with no synthetic group.
 - Milestone `plan` and `exitCriteria` are optional; `outline` defaults to `false`.

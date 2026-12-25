@@ -13,7 +13,10 @@ import { ErrorCard } from '@/components/ErrorCard';
 import { toast } from 'sonner';
 import { DEFAULT_MODES } from './default-modes';
 import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
-import { hasActiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
+import {
+  getOrganizationAutoRoute,
+  hasActiveOrganizationModelPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import type { ModeToolGroup } from '@kilocode/app-shared/organizations';
 
 type EditModeFormProps = {
@@ -84,9 +87,9 @@ export function EditModeForm({
   const { data: organizationData, isLoading: isOrganizationLoading } =
     useOrganizationWithMembers(organizationId);
   const currentRouteModel = defaultModeSlug
-    ? organizationData?.settings.org_auto_model?.routes[defaultModeSlug]
+    ? getOrganizationAutoRoute(organizationData?.settings, defaultModeSlug)
     : data?.mode
-      ? organizationData?.settings.org_auto_model?.routes[data.mode.slug]
+      ? getOrganizationAutoRoute(organizationData?.settings, data.mode.slug)
       : undefined;
   const isOrganizationAutoDefaultActive =
     organizationData?.settings.default_model === ORG_AUTO_MODEL.id;

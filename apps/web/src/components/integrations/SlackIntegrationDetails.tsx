@@ -99,8 +99,7 @@ export function SlackIntegrationDetails({
     );
   }, [openRouterModels]);
 
-  // Track selected model
-  const [selectedModel, setSelectedModel] = useState<string>('');
+  const displayedModel = installationData?.installation?.modelSlug ?? '';
   const [isStartingSlackConnection, setIsStartingSlackConnection] = useState(false);
 
   type ConnectionCheckState =
@@ -108,13 +107,6 @@ export function SlackIntegrationDetails({
     | { status: 'success' }
     | { status: 'error'; message: string };
   const [connectionCheck, setConnectionCheck] = useState<ConnectionCheckState>({ status: 'idle' });
-
-  // Initialize selected model from installation data
-  useEffect(() => {
-    if (installationData?.installation?.modelSlug) {
-      setSelectedModel(installationData.installation.modelSlug);
-    }
-  }, [installationData?.installation?.modelSlug]);
 
   // Reset the connection check state when the installation disappears
   useEffect(() => {
@@ -249,7 +241,6 @@ export function SlackIntegrationDetails({
   };
 
   const handleModelChange = (modelSlug: string) => {
-    setSelectedModel(modelSlug);
     updateModel.mutate(
       { modelSlug, organizationId },
       {
@@ -430,7 +421,7 @@ export function SlackIntegrationDetails({
                   label="AI Model"
                   helperText="Select the AI model to use when responding to Slack messages"
                   models={modelOptions}
-                  value={selectedModel}
+                  value={displayedModel}
                   onValueChange={handleModelChange}
                   isLoading={isLoadingModels}
                   placeholder="Select a model"

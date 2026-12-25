@@ -1221,6 +1221,7 @@
       "replied": "Përgjigja u dërgua",
       "empty": "Shkruani një përgjigje dhe më pas dërgojeni.",
       "failed": "Nuk mundi të përgjigjej. Prekni përsëri për të provuar përsëri.",
+      "locked": "Hap Kilo për të zhbllokuar dhe për t'u përgjigjur.",
       "unavailable": "Kjo kërkesë nuk pret më."
     }
   },

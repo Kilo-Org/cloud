@@ -1,3 +1,4 @@
+import { serializeJsonBounded } from './bounded-json';
 import { createCompactionSummary } from './agent-conversation';
 import type { AgentConversationEvent } from './agent-conversation';
 import {
@@ -68,17 +69,37 @@ const truncateToolText = (text: string): string =>
     ? text
     : `${text.slice(0, MAX_TOOL_TEXT_CHARS)}… [truncated ${text.length - MAX_TOOL_TEXT_CHARS} chars]`;
 
-const stringifyToolValue = (value: unknown): string => {
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- generic tool-value stringifier; value is an already-typed conversation event field that can hold any tool payload shape
+const formatToolValue = (value: unknown, maxChars: number): string | undefined => {
+  try {
+    const { text, truncated } = serializeJsonBounded(value, maxChars);
+
+    if (text === undefined) {
+      return undefined;
+    }
+
+    return truncated ? `${text}… [truncated]` : text;
+  } catch {
+    return truncateToolText(String(value));
+  }
+};
+
+const formatToolResult = (value: unknown): string => {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- generic tool-result formatter; value is an already-typed conversation event field that can hold any tool value shape
   if (typeof value === 'string') {
-    return value;
+    return truncateToolText(value);
   }
 
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
+  return formatToolValue(value, MAX_TOOL_TEXT_CHARS) ?? '';
+};
+
+const formatToolArguments = (value: unknown, prefix = ''): string | undefined => {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- generic tool-value formatter; value is an already-typed conversation event field that can hold any tool value shape
+  if (typeof value === 'string') {
+    return truncateToolText(`${prefix}${value}`);
   }
+
+  const formatted = formatToolValue(value, Math.max(0, MAX_TOOL_TEXT_CHARS - prefix.length));
+  return formatted === undefined ? undefined : `${prefix}${formatted}`;
 };
 
 const escapeXmlAttribute = (value: string): string =>
@@ -90,19 +111,20 @@ const getToolCallDetail = (
   event: Extract<AgentConversationEvent, { readonly type: 'tool-call' }>
 ): string | undefined => {
   if ('source' in event) {
-    return stringifyToolValue(event.arguments);
+    return formatToolArguments(event.arguments);
   }
 
   if ('webMcpOrigin' in event) {
-    return `from ${event.webMcpOrigin}: ${stringifyToolValue(event.arguments)}`;
+    return formatToolArguments(event.arguments, `from ${event.webMcpOrigin}: `);
   }
 
   if ('arguments' in event) {
-    return stringifyToolValue(event.arguments);
+    return formatToolArguments(event.arguments);
   }
 
   // What remains are the safe read tools, whose input is the query or memory id.
-  return event.query ?? event.memoryId;
+  const detail = event.query ?? event.memoryId;
+  return detail === undefined ? undefined : truncateToolText(detail);
 };
 
 const renderEvent = (event: AgentConversationEvent): string | undefined => {
@@ -123,8 +145,7 @@ const renderEvent = (event: AgentConversationEvent): string | undefined => {
     case 'tool-call': {
       // The tool input carries the facts the next turn needs (the call arguments).
       const detail = getToolCallDetail(event);
-      const body =
-        detail === undefined || detail === '' ? '' : escapeTranscriptText(truncateToolText(detail));
+      const body = detail === undefined || detail === '' ? '' : escapeTranscriptText(detail);
 
       return `<tool_call name="${escapeXmlAttribute(event.name)}">${body}</tool_call>`;
     }
@@ -149,7 +170,7 @@ const renderEvent = (event: AgentConversationEvent): string | undefined => {
 
       // The result payload (snapshot text, page facts) is often the only record.
       return `<untrusted_tool_result>${escapeTranscriptText(
-        `Tool result (ok): ${truncateToolText(stringifyToolValue(event.value))}`
+        `Tool result (ok): ${formatToolResult(event.value)}`
       )}</untrusted_tool_result>`;
     }
   }

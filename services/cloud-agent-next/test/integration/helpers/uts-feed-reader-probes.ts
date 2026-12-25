@@ -1,5 +1,9 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import type { FeedReaderBootstrap, FeedReaderHead } from '@kilocode/uts-contracts';
+import type {
+  FeedReaderBootstrap,
+  FeedReaderHead,
+  FeedReadsBinding,
+} from '@kilocode/uts-contracts';
 import { FeedReader } from '../../../../uts-feed/src/reader.js';
 import type { Env as FeedReaderEnv } from '../../../../uts-feed/src/env.js';
 import type { Env as CloudAgentEnv } from '../../../src/types.js';
@@ -172,7 +176,7 @@ export class ProductionFeedReader extends FeedReader {
 export class ProductionFeedReaderDown extends FeedReader {
   constructor(
     ctx: ExecutionContext,
-    env: CloudAgentEnv & { UTS_FEED_READS_DOWN: FeedReaderEnv['UTS_FEED_READS'] }
+    env: CloudAgentEnv & { UTS_FEED_READS_DOWN: FeedReadsBinding }
   ) {
     super(ctx, {
       ...env,

@@ -3,6 +3,11 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  ANDROID_PACKAGE_NAME,
+  ANDROID_PLAY_INTEGRITY_CERT_FINGERPRINTS,
+  androidReleaseWebAuthnOrigins,
+} from '@kilocode/app-shared/universal-links';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
@@ -539,6 +544,15 @@ describe('the UTS configs themselves', () => {
   it('requires public-only fetches in the deployed mint Worker', () => {
     expect(configAt(MINT_CONFIG).config.compatibility_flags).toContain(
       'global_fetch_strictly_public'
+    );
+  });
+
+  it('pins Android app identity and signing digests to app-shared', () => {
+    const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
+    expect(vars.WEBAUTHN_ANDROID_ORIGINS).toBe(androidReleaseWebAuthnOrigins().join(','));
+    expect(vars.ATTEST_PLAY_INTEGRITY_PACKAGE_NAME).toBe(ANDROID_PACKAGE_NAME);
+    expect(vars.ATTEST_PLAY_INTEGRITY_CERT_DIGESTS).toBe(
+      ANDROID_PLAY_INTEGRITY_CERT_FINGERPRINTS.join(',')
     );
   });
 

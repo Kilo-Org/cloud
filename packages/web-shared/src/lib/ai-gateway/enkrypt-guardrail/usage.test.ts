@@ -8,7 +8,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
 
 import { describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   enkrypt_usage_decision,
   enkrypt_usage_detector,
@@ -1066,6 +1066,208 @@ describe('recordEnkryptUsage', () => {
         crossedMinimumBalance: true,
         recipients: ['billing@example.com'],
         minimumBalanceMicrodollars: 8_000,
+      })
+    );
+  });
+
+  it('does not deadlock when a holder locks one member row then the organization row', async () => {
+    const owner = await insertTestUser({ id: `test-user-a-${randomUUID()}` });
+    const member = await insertTestUser({ id: `test-user-z-${randomUUID()}` });
+    const organization = await createTestOrganization(
+      `enkrypt-deadlock-${randomUUID()}`,
+      owner.id,
+      10_000_000
+    );
+    const organizationId = organization.id;
+    await db.insert(organization_memberships).values({
+      organization_id: organizationId,
+      kilo_user_id: member.id,
+      role: 'member',
+    });
+    const occurredAt = new Date().toISOString();
+    await db.insert(organization_user_usage).values({
+      organization_id: organizationId,
+      kilo_user_id: member.id,
+      usage_date: occurredAt.slice(0, 10),
+      limit_type: 'daily',
+      microdollar_usage: 100,
+    });
+    const base = {
+      organizationId,
+      sessionId: null,
+      microdollarUsageId: randomUUID(),
+      requestedModel: 'anthropic/claude-sonnet-4.5',
+      projectId: null,
+      decision: 'blocked' as const,
+      scannedCharacters: 100,
+      addedLatencyMs: 1,
+    };
+    const firstWrite = {
+      ...writeFor({ ...base, kiloUserId: owner.id, creditsCost: 7 }),
+      occurredAt,
+    };
+    const secondWrite = {
+      ...writeFor({
+        ...base,
+        kiloUserId: member.id,
+        microdollarUsageId: randomUUID(),
+        creditsCost: 5,
+      }),
+      occurredAt,
+    };
+
+    const { promise: lockHeld, resolve: signalLockHeld } = Promise.withResolvers<number>();
+    const { promise: holderMayProceed, resolve: releaseHolder } = Promise.withResolvers<void>();
+    const holder = db.transaction(async tx => {
+      await tx.execute(sql`
+        SELECT 1 FROM organization_user_usage
+        WHERE organization_id = ${organizationId} AND kilo_user_id = ${member.id}
+        FOR UPDATE
+      `);
+      const backend = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid()::int AS pid`);
+      const pid = backend.rows[0]?.pid;
+      if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
+      signalLockHeld(pid);
+      await holderMayProceed;
+      await tx.execute(sql`
+        SELECT 1 FROM organizations WHERE id = ${organizationId} FOR UPDATE NOWAIT
+      `);
+      await tx.execute(sql`
+        UPDATE organizations SET updated_at = now() WHERE id = ${organizationId}
+      `);
+    });
+
+    const holderPid = await lockHeld;
+    const batch = recordEnkryptUsageBatchLocally([firstWrite, secondWrite]);
+    let waiterFound = false;
+    try {
+      for (let attempt = 0; attempt < 2000 && !waiterFound; attempt += 1) {
+        const waiting = await db.execute(sql`
+          SELECT 1
+          FROM pg_stat_activity
+          WHERE datname = current_database()
+            AND wait_event_type = 'Lock'
+            AND ${holderPid} = ANY(pg_blocking_pids(pid))
+        `);
+        waiterFound = waiting.rows.length > 0;
+      }
+      expect(waiterFound).toBe(true);
+    } finally {
+      releaseHolder();
+    }
+
+    await expect(holder).resolves.toBeUndefined();
+    await expect(batch).resolves.toEqual(['recorded', 'recorded']);
+    expect(await organizationMicrodollarsUsed(organizationId)).toBe(1200);
+    expect(await enkryptLedgerRows(organizationId)).toHaveLength(2);
+    const dailyUsage = async (kiloUserId: string) =>
+      await db
+        .select({ microdollarUsage: organization_user_usage.microdollar_usage })
+        .from(organization_user_usage)
+        .where(
+          and(
+            eq(organization_user_usage.organization_id, organizationId),
+            eq(organization_user_usage.kilo_user_id, kiloUserId)
+          )
+        )
+        .then(rows => rows[0]?.microdollarUsage);
+    expect(await dailyUsage(owner.id)).toBe(700);
+    expect(await dailyUsage(member.id)).toBe(600);
+  }, 20000);
+
+  it('records two uppercase-organization writes in one transaction with one scheduling pass', async () => {
+    const first = await enkryptUsageRecordForNewOrganization();
+    const second = { ...first, microdollarUsageId: randomUUID(), creditsCost: 5 };
+    const scheduleAlert = jest.mocked(
+      organizationUsageScheduling.scheduleOrganizationLowBalanceAlert
+    );
+    const scheduleAutoTopUp = jest.mocked(
+      organizationUsageScheduling.scheduleOrganizationUsageAutoTopUp
+    );
+    scheduleAlert.mockClear();
+    scheduleAutoTopUp.mockClear();
+    const transaction = jest.spyOn(db, 'transaction');
+    try {
+      const statuses = await recordEnkryptUsageBatchLocally([
+        writeFor({ ...first, organizationId: first.organizationId.toUpperCase() }),
+        writeFor({ ...second, organizationId: first.organizationId.toUpperCase() }),
+      ]);
+
+      expect(statuses).toEqual(['recorded', 'recorded']);
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(scheduleAlert).toHaveBeenCalledTimes(1);
+      expect(scheduleAlert).toHaveBeenCalledWith(first.organizationId, expect.any(Object));
+      expect(scheduleAutoTopUp).toHaveBeenCalledTimes(1);
+      expect(scheduleAutoTopUp).toHaveBeenCalledWith(expect.any(Object));
+      expect(await organizationMicrodollarsUsed(first.organizationId)).toBe((7 + 5) * 100);
+    } finally {
+      transaction.mockRestore();
+    }
+  });
+
+  it('redelivers exactly once after a later pair in the batch fails', async () => {
+    const first = await enkryptUsageRecordForNewOrganization();
+    const organizationId = first.organizationId;
+    await db
+      .update(organizations)
+      .set({ auto_top_up_enabled: true })
+      .where(eq(organizations.id, organizationId));
+    const laterUserId = `missing-${randomUUID()}`;
+    const writes = [
+      writeFor(first),
+      writeFor({
+        ...first,
+        kiloUserId: laterUserId,
+        microdollarUsageId: randomUUID(),
+        creditsCost: 5,
+      }),
+    ];
+
+    const scheduleAutoTopUp = jest.mocked(
+      organizationUsageScheduling.scheduleOrganizationUsageAutoTopUp
+    );
+    scheduleAutoTopUp.mockClear();
+
+    await expect(recordEnkryptUsageBatchLocally(writes)).rejects.toThrow(
+      'Enkrypt usage organization or user not found'
+    );
+    expect(await organizationMicrodollarsUsed(organizationId)).toBe(700);
+    expect(scheduleAutoTopUp).toHaveBeenCalledTimes(1);
+    expect(scheduleAutoTopUp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        autoTopUpOrganization: expect.objectContaining({ microdollars_used: 700 }),
+      })
+    );
+
+    await insertTestUser({ id: laterUserId });
+    await db.insert(organization_memberships).values({
+      organization_id: organizationId,
+      kilo_user_id: laterUserId,
+      role: 'member',
+    });
+    scheduleAutoTopUp.mockClear();
+
+    await expect(recordEnkryptUsageBatchLocally(writes)).resolves.toEqual([
+      'duplicate',
+      'recorded',
+    ]);
+
+    expect(await organizationMicrodollarsUsed(organizationId)).toBe(1200);
+    expect(await enkryptLedgerRows(organizationId)).toHaveLength(2);
+    const [daily] = await db
+      .select({ microdollarUsage: organization_user_usage.microdollar_usage })
+      .from(organization_user_usage)
+      .where(
+        and(
+          eq(organization_user_usage.organization_id, organizationId),
+          eq(organization_user_usage.kilo_user_id, first.kiloUserId)
+        )
+      );
+    expect(daily?.microdollarUsage).toBe(700);
+    expect(scheduleAutoTopUp).toHaveBeenCalledTimes(1);
+    expect(scheduleAutoTopUp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        autoTopUpOrganization: expect.objectContaining({ microdollars_used: 1200 }),
       })
     );
   });

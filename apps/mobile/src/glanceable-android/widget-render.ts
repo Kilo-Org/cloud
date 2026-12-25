@@ -86,9 +86,9 @@ function validUntilFor(
     }
   };
   if (snapshot.status === 'happy' || snapshot.status === 'stale') {
-    clamp(Date.parse(snapshot.expiresAt));
+    clamp(parseTimestamp(snapshot.expiresAt).getTime());
     if (snapshot.status === 'happy') {
-      const updatedAt = Date.parse(snapshot.updatedAt);
+      const updatedAt = parseTimestamp(snapshot.updatedAt).getTime();
       if (Number.isFinite(updatedAt)) {
         clamp(updatedAt + GLANCEABLE_STALE_MS);
       }

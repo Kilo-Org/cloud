@@ -1277,6 +1277,7 @@
       "replied": "Odgovor poslan",
       "empty": "Vnesite odgovor in ga nato pošljite.",
       "failed": "Odgovoriti ni uspelo. Znova se dotaknite, da poskusite znova.",
+      "locked": "Odpri Kilo za odklepanje in odgovor.",
       "unavailable": "Ta zahteva ne čaka več."
     }
   },

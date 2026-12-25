@@ -34,10 +34,8 @@ import {
   DiffFontMetricsContext,
   useBoundedDiffFontMetrics,
 } from '@/components/pr-review/diff/diff-font-metrics';
-import {
-  PrDiffFileListHeader,
-  useDiffViewMode,
-} from '@/components/pr-review/diff/pr-diff-file-list-header';
+import { useDiffViewMode } from '@/components/pr-review/diff/pr-diff-file-list-header';
+import { PrDiffViewedCountHeader } from '@/components/pr-review/diff/pr-diff-viewed-count-header';
 import { PrDiffFileListState } from '@/components/pr-review/diff/pr-diff-file-list-state';
 import { PrDiffFileListLoading } from '@/components/pr-review/diff/pr-diff-file-list-loading';
 import { PrDiffFloatingActions } from '@/components/pr-review/diff/pr-diff-floating-actions';
@@ -53,7 +51,6 @@ import { usePrDiffContextLoader } from '@/lib/pr-review/diff/use-pr-diff-context
 import {
   useFetchToCompletion,
   usePrReviewFileListQuery,
-  usePrReviewViewedFiles,
 } from '@/lib/pr-review/diff/pr-review-file-list-state';
 import { usePrDiffListScroll } from '@/lib/pr-review/diff/use-pr-diff-list-scroll';
 import { usePrDiffListContentPadding } from '@/lib/pr-review/diff/use-pr-diff-list-content-padding';
@@ -98,7 +95,6 @@ export function PrReviewFileList({
   // one project on two GitLab instances — never share a set. On the GitHub
   // route the fallback ref is the triple itself, keeping the legacy bytes.
   const scope = useProviderPrScope({ owner, repo, number });
-  const viewed = usePrReviewViewedFiles(scope.ref, headSha);
   const fetchToCompletion = useFetchToCompletion(query, changedFiles);
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -142,16 +138,6 @@ export function PrReviewFileList({
   // Which provider's words the terminal and empty states use.
   const copy = usePrDiffStateCopy({ owner, repo, number });
 
-  const viewedCount = useMemo(() => {
-    let count = 0;
-    for (const file of files) {
-      if (viewed.isViewed(file.path)) {
-        count += 1;
-      }
-    }
-    return count;
-  }, [files, viewed]);
-
   const effectiveViewMode = isTablet ? viewMode : 'unified';
 
   const fileItems = useMemo(
@@ -168,14 +154,12 @@ export function PrReviewFileList({
           number,
           headSha,
           expandedContext,
-          viewed: viewed.isViewed,
         },
       }),
     [
       files,
       expanded,
       expandedContext,
-      viewed,
       headSha,
       owner,
       repo,
@@ -191,7 +175,6 @@ export function PrReviewFileList({
         files,
         expanded,
         expandedContext,
-        viewed: viewed.isViewed,
         headSha,
         owner,
         repo,
@@ -260,7 +243,7 @@ export function PrReviewFileList({
 
   const renderItem = useDiffRenderItem({
     source: 'pr',
-    viewed,
+    viewed: { ref: scope.ref, headSha },
     onRetryPage: useCallback(() => {
       void query.fetchNextPage();
       // query.fetchNextPage is a stable reference in React Query v5;
@@ -317,12 +300,13 @@ export function PrReviewFileList({
   return (
     <DiffFontMetricsContext.Provider value={diffFontMetrics}>
       <View className="flex-1" accessibilityLabel={t('prReview.fileList.filesList')}>
-        <PrDiffFileListHeader
+        <PrDiffViewedCountHeader
           owner={owner}
           repo={repo}
           number={number}
-          viewedCount={viewedCount}
-          totalListed={files.length}
+          viewRef={scope.ref}
+          headSha={headSha}
+          files={files}
           isTruncated={isTruncated}
           viewMode={effectiveViewMode}
           onViewModeChange={setViewMode}

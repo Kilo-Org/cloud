@@ -1,8 +1,9 @@
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
+  magic_link_tokens,
   pending_auth_links,
   user_auth_provider,
   uts_web_authority_versions,
@@ -19,13 +20,13 @@ import {
   type CreateOrUpdateUserArgs,
 } from '@/lib/user';
 import {
-  claimEmailCodeSend,
   cleanupExpiredPendingAuthLinks,
   completePendingLink,
   createPendingLink,
   createPendingLinkForDifferentOAuth,
   getPendingLinkMethods,
   hashPendingLinkSecret,
+  issuePendingLinkEmailCode,
   MAX_EMAIL_CODE_SENDS_PER_PENDING_LINK,
   releaseEmailCodeSend,
   resolvePendingLinkForUser,
@@ -349,21 +350,151 @@ describe('pending auth link attach rule', () => {
 
   it('caps email code sends per pending row and returns a released send', async () => {
     const user = await makeUser('pending-code-cap@example.com');
-    const { secret } = await createPendingLink({
+    const { secret, pendingLink } = await createPendingLink({
       kiloUserId: user.id,
       kind: 'existing_account',
       identity: githubIdentity(user.google_user_email),
       emailCodeAllowed: true,
     });
 
-    for (let i = 0; i < MAX_EMAIL_CODE_SENDS_PER_PENDING_LINK; i++) {
-      await expect(claimEmailCodeSend(secret)).resolves.toBe(true);
-    }
-    await expect(claimEmailCodeSend(secret)).resolves.toBe(false);
+    try {
+      for (let i = 0; i < MAX_EMAIL_CODE_SENDS_PER_PENDING_LINK; i++) {
+        const result = await issuePendingLinkEmailCode(secret, user.google_user_email);
+        expect(result.status).toBe('issued');
+      }
+      const before = await db
+        .select()
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.email, user.google_user_email));
+      expect(before).toHaveLength(1);
 
-    await releaseEmailCodeSend(secret);
-    await expect(claimEmailCodeSend(secret)).resolves.toBe(true);
-    await expect(claimEmailCodeSend(secret)).resolves.toBe(false);
+      await expect(issuePendingLinkEmailCode(secret, user.google_user_email)).resolves.toEqual({
+        status: 'too_many_codes',
+      });
+      const unchanged = await db
+        .select()
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.email, user.google_user_email));
+      expect(unchanged).toHaveLength(1);
+      expect(unchanged[0]?.token_hash).toBe(before[0]?.token_hash);
+
+      await releaseEmailCodeSend(secret);
+      const released = await issuePendingLinkEmailCode(secret, user.google_user_email);
+      if (released.status !== 'issued') throw new Error('expected issued');
+      await expect(issuePendingLinkEmailCode(secret, user.google_user_email)).resolves.toEqual({
+        status: 'too_many_codes',
+      });
+
+      const [row] = await db
+        .select()
+        .from(pending_auth_links)
+        .where(eq(pending_auth_links.id, pendingLink.id));
+      expect(row?.email_code_send_count).toBe(MAX_EMAIL_CODE_SENDS_PER_PENDING_LINK);
+      expect(row?.email_code_challenge_id).toBe(released.challengeId);
+    } finally {
+      await db.delete(magic_link_tokens).where(eq(magic_link_tokens.email, user.google_user_email));
+    }
+  });
+
+  it('rolls back the send count, challenge, and code when code creation fails', async () => {
+    const user = await makeUser('pending-code-rollback@example.com');
+    const { secret, pendingLink } = await createPendingLink({
+      kiloUserId: user.id,
+      kind: 'existing_account',
+      identity: githubIdentity(user.google_user_email),
+      emailCodeAllowed: true,
+    });
+    const env = jest.replaceProperty(process, 'env', { ...process.env });
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    delete process.env.NEXTAUTH_SECRET;
+    globalThis.__kilocodeServerSecretRead = undefined;
+    try {
+      await expect(issuePendingLinkEmailCode(secret, user.google_user_email)).rejects.toThrow(
+        'The Web token signer is not configured'
+      );
+      const [row] = await db
+        .select()
+        .from(pending_auth_links)
+        .where(eq(pending_auth_links.id, pendingLink.id));
+      expect(row?.email_code_send_count).toBe(0);
+      expect(row?.email_code_challenge_id).toBeNull();
+      const tokens = await db
+        .select()
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.email, user.google_user_email));
+      expect(tokens).toEqual([]);
+    } finally {
+      env.restore();
+      globalThis.__kilocodeServerSecretRead = priorRead;
+      await db.delete(magic_link_tokens).where(eq(magic_link_tokens.email, user.google_user_email));
+    }
+  });
+
+  it('reports expired for past-expiry and consumed pending links without touching codes', async () => {
+    const user = await makeUser('pending-code-expired@example.com');
+    const { secret, pendingLink } = await createPendingLink({
+      kiloUserId: user.id,
+      kind: 'existing_account',
+      identity: githubIdentity(user.google_user_email),
+      emailCodeAllowed: true,
+    });
+
+    try {
+      await db
+        .update(pending_auth_links)
+        .set({ expires_at: sql`NOW() - interval '1 minute'` })
+        .where(eq(pending_auth_links.id, pendingLink.id));
+      await expect(issuePendingLinkEmailCode(secret, user.google_user_email)).resolves.toEqual({
+        status: 'expired',
+      });
+
+      await db
+        .update(pending_auth_links)
+        .set({ expires_at: sql`NOW() + interval '15 minutes'`, consumed_at: sql`NOW()` })
+        .where(eq(pending_auth_links.id, pendingLink.id));
+      await expect(issuePendingLinkEmailCode(secret, user.google_user_email)).resolves.toEqual({
+        status: 'expired',
+      });
+
+      const tokens = await db
+        .select()
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.email, user.google_user_email));
+      expect(tokens).toEqual([]);
+    } finally {
+      await db.delete(magic_link_tokens).where(eq(magic_link_tokens.email, user.google_user_email));
+    }
+  });
+
+  it('serializes concurrent issuance so the challenge matches the live code', async () => {
+    const user = await makeUser('pending-code-concurrent@example.com');
+    const { secret, pendingLink } = await createPendingLink({
+      kiloUserId: user.id,
+      kind: 'existing_account',
+      identity: githubIdentity(user.google_user_email),
+      emailCodeAllowed: true,
+    });
+
+    try {
+      const results = await Promise.all([
+        issuePendingLinkEmailCode(secret, user.google_user_email),
+        issuePendingLinkEmailCode(secret, user.google_user_email),
+      ]);
+      expect(results.every(result => result.status === 'issued')).toBe(true);
+      const tokens = await db
+        .select()
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.email, user.google_user_email));
+      expect(tokens).toHaveLength(1);
+      const [row] = await db
+        .select()
+        .from(pending_auth_links)
+        .where(eq(pending_auth_links.id, pendingLink.id));
+      expect(row?.email_code_send_count).toBe(2);
+      expect(row?.email_code_challenge_id).toBe(tokens[0]?.challenge_id);
+    } finally {
+      await db.delete(magic_link_tokens).where(eq(magic_link_tokens.email, user.google_user_email));
+    }
   });
 
   it('claims and reads owner metadata without separate selects', async () => {

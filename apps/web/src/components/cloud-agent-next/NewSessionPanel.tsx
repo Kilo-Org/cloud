@@ -35,10 +35,11 @@ import { MobileToolbarPopover } from './MobileToolbarPopover';
 import { BrowseCommandsDialog } from './BrowseCommandsDialog';
 
 import {
-  useProfileMetadata,
-  useCombinedProfileMetadata,
   useProfile,
+  type ProfileAgent,
+  type ProfileKiloCommand,
 } from '@/hooks/useCloudAgentProfiles';
+import { useSessionProfileLayers } from '@/hooks/useSessionProfileLayers';
 import { useRefreshRepositories } from '@/hooks/useRefreshRepositories';
 import { useSlashCommandAutocomplete } from '@/hooks/useSlashCommandAutocomplete';
 import { commandsOrDefault } from '@cloud-agent-shared';
@@ -255,11 +256,9 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     if (!window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) return;
     textareaRef.current?.focus({ preventScroll: true });
   }, []);
-  const [selectedRepo, setSelectedRepo] = useState('');
-  const [selectedGitHubIntegrationId, setSelectedGitHubIntegrationId] = useState<
-    string | undefined
-  >();
-  const [selectedPlatform, setSelectedPlatform] = useState<RepositoryPlatform>('github');
+  const [pickedRepo, setPickedRepo] = useState('');
+  const [pickedGitHubIntegrationId, setPickedGitHubIntegrationId] = useState<string | undefined>();
+  const [pickedPlatform, setPickedPlatform] = useState<RepositoryPlatform>('github');
   const [stackedWorkspaceTarget, setStackedWorkspaceTarget] = useAtom(stackedWorkspaceTargetAtom);
   const stackedTarget =
     stackedWorkspaceTarget &&
@@ -278,6 +277,50 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   const stackIpAllowListMessage = stackedTarget ? stackedSourceQuery.ipAllowListMessage : null;
   // A failed refetch keeps the last source, so a refusal shows even while one is still held.
   const stackRefusalMessage = stackedTarget ? stackedSourceQuery.refusalMessage : null;
+  // Dev-only: clone a public repository by URL when no source-control
+  // integration is configured. See `public-repo-url`.
+  const [pickedPublicRepoUrl, setPickedPublicRepoUrl] = useState('');
+  const stackedSelection = useMemo(() => {
+    if (!stackedTarget || !stackedSource) return undefined;
+    const provider = stackedSource.providerInput;
+    if (stackedSource.platform === 'git') {
+      return {
+        repo: stackedSource.repository,
+        platform: pickedPlatform,
+        githubIntegrationId: undefined,
+        publicRepoUrl: provider.publicRepoUrl ?? stackedSource.gitUrl,
+      };
+    }
+    if (stackedSource.platform === 'bitbucket') {
+      return {
+        repo: provider.bitbucketRepo?.fullName ?? stackedSource.repository,
+        platform: 'bitbucket' as const,
+        githubIntegrationId: undefined,
+        publicRepoUrl: '',
+      };
+    }
+    if (stackedSource.platform === 'gitlab') {
+      return {
+        repo: provider.gitlabProject ?? stackedSource.repository,
+        platform: 'gitlab' as const,
+        githubIntegrationId: undefined,
+        publicRepoUrl: '',
+      };
+    }
+    return {
+      repo: provider.githubRepo ?? stackedSource.repository,
+      platform: 'github' as const,
+      githubIntegrationId:
+        stackedSource.githubIntegrationId ?? provider.githubIntegrationId ?? undefined,
+      publicRepoUrl: '',
+    };
+  }, [pickedPlatform, stackedSource, stackedTarget]);
+  const selectedRepo = stackedSelection?.repo ?? pickedRepo;
+  const selectedPlatform = stackedSelection?.platform ?? pickedPlatform;
+  const selectedGitHubIntegrationId = stackedSelection
+    ? stackedSelection.githubIntegrationId
+    : pickedGitHubIntegrationId;
+  const publicRepoUrl = stackedSelection?.publicRepoUrl ?? pickedPublicRepoUrl;
   const [mode, setMode] = useState<AgentMode>('code');
   const [model, setModel] = useState<string>('');
   const [variant, setVariant] = useState<string | undefined>(undefined);
@@ -291,9 +334,6 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     const timeout = setTimeout(() => setStartValidation(null), 5000);
     return () => clearTimeout(timeout);
   }, [startValidation]);
-  // Dev-only: clone a public repository by URL when no source-control
-  // integration is configured. See `public-repo-url`.
-  const [publicRepoUrl, setPublicRepoUrl] = useState('');
   const isPublicRepoDevEnabled = isPublicRepoUrlEnabled();
   const trimmedPublicRepoUrl = publicRepoUrl.trim();
   const publicRepoUrlError =
@@ -428,29 +468,6 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     },
     [model, persistServerLastSelected]
   );
-
-  const { data: combinedProfilesData } = useCombinedProfileMetadata({
-    organizationId: organizationId ?? '',
-    enabled: !!organizationId,
-  });
-  const { data: personalProfiles } = useProfileMetadata({
-    organizationId: undefined,
-    enabled: !organizationId,
-  });
-
-  const allProfiles = organizationId
-    ? [
-        ...(combinedProfilesData?.orgProfiles ?? []),
-        ...(combinedProfilesData?.personalProfiles ?? []),
-      ]
-    : (personalProfiles ?? []);
-
-  useEffect(() => {
-    if (!selectedProfileId || allProfiles.length === 0) return;
-    if (!allProfiles.some(p => p.id === selectedProfileId)) {
-      setSelectedProfileId(null);
-    }
-  }, [allProfiles, selectedProfileId, setSelectedProfileId]);
 
   const {
     data: githubRepoData,
@@ -599,42 +616,77 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   const { requestedEnvironment } = sessionEnvironment;
   const startValidationMessage =
     startValidation?.field === 'repository'
-      ? 'Select a repository to start the session.'
+      ? !selectedRepo && !hasPublicRepo
+        ? 'Select a repository to start the session.'
+        : null
       : startValidation?.field === 'environment' && sessionEnvironment.selection.status === 'choose'
         ? 'Select an environment to start the session.'
         : null;
 
-  // Resolve the profile whose custom agents should appear in the mode picker.
-  // Prefers an explicit selection; otherwise falls back to the effective
-  // default (personal default wins over org default). This mirrors the
-  // server-side resolution in mergeProfileConfiguration for a useful preview.
-  const effectiveAgentProfileId =
-    selectedProfileId ??
-    (organizationId
-      ? combinedProfilesData?.effectiveDefaultId
-      : (personalProfiles?.find(p => p.isDefault)?.id ?? null)) ??
-    null;
-  const effectiveAgentProfileOrg =
-    effectiveAgentProfileId && organizationId
-      ? combinedProfilesData?.orgProfiles.some(p => p.id === effectiveAgentProfileId)
-        ? organizationId
-        : undefined
-      : undefined;
-  const { data: selectedProfileDetails } = useProfile(effectiveAgentProfileId ?? '', {
-    organizationId: effectiveAgentProfileOrg,
-    enabled: !!effectiveAgentProfileId,
+  const { allProfiles, baseProfile, topProfile } = useSessionProfileLayers({
+    organizationId,
+    selectedOverrideProfileId: selectedProfileId,
+    repoFullName: selectedRepo || undefined,
+    platform: profileBindingPlatform,
+    environment: repositoryEnvironment,
   });
-  // Expose only agents that would actually surface in the chat picker:
-  // not disabled, not hidden, not subagent-only, and carrying an id of its own,
-  // because the profile read keeps reserved ids out of a session.
-  // Matches the extension's `session.agents().filter(a => a.mode !== 'subagent' && !a.hidden)`.
-  const visibleCustomAgents = (selectedProfileDetails?.agents ?? []).filter(
-    a =>
-      !a.config.disable &&
-      !a.config.hidden &&
-      a.config.mode !== 'subagent' &&
-      !isReservedAgentSlug(a.slug)
-  );
+
+  useEffect(() => {
+    if (!selectedProfileId || allProfiles.length === 0) return;
+    if (!allProfiles.some(p => p.id === selectedProfileId)) {
+      setSelectedProfileId(null);
+    }
+  }, [allProfiles, selectedProfileId, setSelectedProfileId]);
+
+  // Resolve the profile layers (repo-binding base and explicit/default top)
+  // with the same rules as the server-side merge in mergeProfileConfiguration.
+  const layerOrganizationId = (profile: typeof baseProfile) => {
+    if (!organizationId || !profile) return undefined;
+    const summary = allProfiles.find(p => p.id === profile.id);
+    return summary?.ownerType === 'organization' ? organizationId : undefined;
+  };
+  const { data: baseProfileDetails } = useProfile(baseProfile?.id ?? '', {
+    organizationId: layerOrganizationId(baseProfile),
+    enabled: !!baseProfile,
+  });
+  const { data: topProfileDetails } = useProfile(topProfile?.id ?? '', {
+    organizationId: layerOrganizationId(topProfile),
+    enabled: !!topProfile,
+  });
+
+  const visibleCustomAgents = useMemo(() => {
+    const agentsBySlug = new Map<string, ProfileAgent>();
+    for (const agent of baseProfileDetails?.agents ?? []) {
+      agentsBySlug.set(agent.slug, agent);
+    }
+    for (const agent of topProfileDetails?.agents ?? []) {
+      agentsBySlug.set(agent.slug, agent);
+    }
+    // Expose only agents that would actually surface in the chat picker:
+    // not disabled, not hidden, not subagent-only, and carrying an id of its own,
+    // because the profile read keeps reserved ids out of a session.
+    // Matches the extension's `session.agents().filter(a => a.mode !== 'subagent' && !a.hidden)`.
+    return Array.from(agentsBySlug.values()).filter(
+      a =>
+        !a.config.disable &&
+        !a.config.hidden &&
+        a.config.mode !== 'subagent' &&
+        !isReservedAgentSlug(a.slug)
+    );
+  }, [baseProfileDetails?.agents, topProfileDetails?.agents]);
+
+  const profileKiloCommands = useMemo(() => {
+    const commandsByName = new Map<string, ProfileKiloCommand>();
+    // Match getKiloCommandsForSession: each layer loads only enabled commands
+    // before merging, so a disabled command never shadows a lower-layer entry.
+    for (const command of baseProfileDetails?.kiloCommands ?? []) {
+      if (command.enabled) commandsByName.set(command.name, command);
+    }
+    for (const command of topProfileDetails?.kiloCommands ?? []) {
+      if (command.enabled) commandsByName.set(command.name, command);
+    }
+    return Array.from(commandsByName.values());
+  }, [baseProfileDetails?.kiloCommands, topProfileDetails?.kiloCommands]);
   const customModeOptions: ModeOption<AgentMode>[] = visibleCustomAgents.map(a => ({
     value: a.slug as AgentMode,
     label: a.name,
@@ -696,15 +748,15 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const handleRepoSelect = useCallback(
     (repo: RepositoryOption, userInitiated = true) => {
-      setSelectedRepo(repo.fullName);
-      setSelectedGitHubIntegrationId(
+      setPickedRepo(repo.fullName);
+      setPickedGitHubIntegrationId(
         repo.platform === 'github' ? repo.platformIntegrationId : undefined
       );
-      setPublicRepoUrl('');
+      setPickedPublicRepoUrl('');
       setStartValidation(null);
       if (userInitiated) setIsRepoUserSelected(true);
       if (repo.platform) {
-        setSelectedPlatform(repo.platform);
+        setPickedPlatform(repo.platform);
         if (userInitiated) {
           setLastUsedRepo(repo.fullName, repo.platform, organizationId, repo.platformIntegrationId);
         }
@@ -712,6 +764,21 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     },
     [organizationId]
   );
+
+  const commitStackedSelection = useCallback(() => {
+    if (!stackedTarget || !stackedSource) return;
+    setPickedRepo(selectedRepo);
+    setPickedPlatform(selectedPlatform);
+    setPickedGitHubIntegrationId(selectedGitHubIntegrationId);
+    setPickedPublicRepoUrl(publicRepoUrl);
+  }, [
+    publicRepoUrl,
+    selectedGitHubIntegrationId,
+    selectedPlatform,
+    selectedRepo,
+    stackedSource,
+    stackedTarget,
+  ]);
 
   useEffect(() => {
     if (!stackedWorkspaceTarget) return;
@@ -730,36 +797,6 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
       });
     };
   }, [setStackedWorkspaceTarget]);
-
-  useEffect(() => {
-    if (!stackedSource) return;
-    const provider = stackedSource.providerInput;
-    if (stackedSource.platform === 'git') {
-      setPublicRepoUrl(provider.publicRepoUrl ?? stackedSource.gitUrl);
-      setSelectedRepo(stackedSource.repository);
-      setSelectedGitHubIntegrationId(undefined);
-      return;
-    }
-    setPublicRepoUrl('');
-    setStartValidation(null);
-    if (stackedSource.platform === 'bitbucket') {
-      setSelectedPlatform('bitbucket');
-      setSelectedRepo(provider.bitbucketRepo?.fullName ?? stackedSource.repository);
-      setSelectedGitHubIntegrationId(undefined);
-      return;
-    }
-    if (stackedSource.platform === 'gitlab') {
-      setSelectedPlatform('gitlab');
-      setSelectedRepo(provider.gitlabProject ?? stackedSource.repository);
-      setSelectedGitHubIntegrationId(undefined);
-      return;
-    }
-    setSelectedPlatform('github');
-    setSelectedRepo(provider.githubRepo ?? stackedSource.repository);
-    setSelectedGitHubIntegrationId(
-      stackedSource.githubIntegrationId ?? provider.githubIntegrationId ?? undefined
-    );
-  }, [stackedSource]);
 
   // Auto-select repo from saved preference, recent session, or the only
   // available repository, in that priority order.
@@ -1110,16 +1147,14 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
       description: cmd.description ?? '',
       expansion: '',
     }));
-    const profileCommands = (selectedProfileDetails?.kiloCommands ?? [])
-      .filter(cmd => cmd.enabled)
-      .map(cmd => ({
-        trigger: cmd.name,
-        label: cmd.name,
-        description: cmd.description ?? '',
-        expansion: '',
-      }));
+    const profileCommands = profileKiloCommands.map(cmd => ({
+      trigger: cmd.name,
+      label: cmd.name,
+      description: cmd.description ?? '',
+      expansion: '',
+    }));
     return [...defaults, ...profileCommands];
-  }, [selectedProfileDetails?.kiloCommands]);
+  }, [profileKiloCommands]);
 
   const handleSelectCommand = useCallback((command: SlashCommand, autoSend = false) => {
     if (autoSend) {
@@ -1264,12 +1299,14 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
       return;
     }
     if (stackedTarget && stackedSourceQuery.isError) {
+      commitStackedSelection();
       toast.error(stackRefusalMessage ?? 'That workspace is no longer available to stack on.');
       setStackedWorkspaceTarget(null);
       guard.end();
       return;
     }
     if (parsedStackedWorktreeId && !parsedStackedWorktreeId.success) {
+      commitStackedSelection();
       toast.error('That workspace is no longer available to stack on.');
       setStackedWorkspaceTarget(null);
       guard.end();
@@ -1361,6 +1398,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   }, [
     attachmentUpload,
     bitbucketRepo,
+    commitStackedSelection,
     createLocalSession,
     creationInput,
     hasAgentModelOverride,
@@ -1819,7 +1857,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                           placeholder="https://github.com/owner/repo.git"
                           value={publicRepoUrl}
                           onChange={event => {
-                            setPublicRepoUrl(event.target.value);
+                            setPickedPublicRepoUrl(event.target.value);
                             setStartValidation(null);
                           }}
                           aria-invalid={publicRepoUrlError ? true : undefined}
@@ -2015,7 +2053,10 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                   status={
                     stackedSource ? 'ready' : stackedSourceQuery.isError ? 'missing' : 'loading'
                   }
-                  onRemove={() => setStackedWorkspaceTarget(null)}
+                  onRemove={() => {
+                    commitStackedSelection();
+                    setStackedWorkspaceTarget(null);
+                  }}
                 />
               )}
             </div>

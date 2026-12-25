@@ -67,7 +67,7 @@ function codingPlanNameOf(
  * categories no writer has classified, which must keep their stored
  * description rather than borrow another writer's wording.
  */
-function deductionOf(
+export function deductionOf(
   creditCategory: string | null,
   codingPlanNamesBySubscription: ReadonlyMap<string, string>
 ): { reason: CreditDeductionReason | null; planName: string | null } {

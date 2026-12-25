@@ -239,6 +239,11 @@ export async function whenAskBindingSettled(): Promise<void> {
 
 // ── Test-only helpers ──────────────────────────────────────────────────────
 
+/** How many draw listeners are currently subscribed. */
+export function _askBoundListenerCountForTests(): number {
+  return boundListeners.size;
+}
+
 /** Settle every bind still reading, whatever the record names by now. */
 export async function _whenAskBindsSettledForTests(): Promise<void> {
   while (inFlight.size > 0) {

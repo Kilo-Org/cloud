@@ -18,7 +18,7 @@ import type * as toolSummaryTranslationClient from './tool-summary-translation-c
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { type CachedToolSummaryTranslation } from '@/lib/persist/tool-summary-translation-cache';
 
-import { persistTranslation, readStoredTranslations } from './tool-summary-translation-store';
+import { persistTranslations, readStoredTranslations } from './tool-summary-translation-store';
 
 /** The default translation model: matches the web `kilo-auto/small` entry. */
 export const DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL = KILO_AUTO_MODEL_TIERS.small;
@@ -616,16 +616,13 @@ function remember(resolved: ResolvedTranslation[]): void {
   }
   version += 1;
   emit();
-  for (const entry of resolved) {
-    if (cleanupBarrier.kind === 'armed') {
-      deferredPersists.push({
-        entry,
-        accountResetEpoch,
-        authEpoch: currentAuthEpoch(),
-      });
-    } else {
-      trackPersist(persistTranslation(entry));
+  if (cleanupBarrier.kind === 'armed') {
+    const authEpoch = currentAuthEpoch();
+    for (const entry of resolved) {
+      deferredPersists.push({ entry, accountResetEpoch, authEpoch });
     }
+  } else {
+    trackPersist(persistTranslations(resolved));
   }
 }
 
@@ -1130,10 +1127,11 @@ export function beginToolSummaryTranslationCleanupBarrier(): () => void {
     const deferred = deferredPersists.splice(0);
     const resetEpoch = accountResetEpoch;
     const authEpoch = currentAuthEpoch();
-    for (const item of deferred) {
-      if (item.accountResetEpoch === resetEpoch && item.authEpoch === authEpoch) {
-        trackPersist(persistTranslation(item.entry));
-      }
+    const eligible = deferred
+      .filter(item => item.accountResetEpoch === resetEpoch && item.authEpoch === authEpoch)
+      .map(item => item.entry);
+    if (eligible.length > 0) {
+      trackPersist(persistTranslations(eligible));
     }
   };
 }

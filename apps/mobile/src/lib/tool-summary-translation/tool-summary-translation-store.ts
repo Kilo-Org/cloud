@@ -1,7 +1,7 @@
 import {
   type CachedToolSummaryTranslation,
   type readToolSummaryTranslations,
-  type writeToolSummaryTranslation,
+  type writeToolSummaryTranslations,
 } from '@/lib/persist/tool-summary-translation-cache';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 
@@ -16,7 +16,7 @@ import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 
 type CacheStore = {
   readToolSummaryTranslations: typeof readToolSummaryTranslations;
-  writeToolSummaryTranslation: typeof writeToolSummaryTranslation;
+  writeToolSummaryTranslations: typeof writeToolSummaryTranslations;
 };
 
 let storePromise: Promise<CacheStore> | null = null;
@@ -44,16 +44,21 @@ export async function readStoredTranslations(): Promise<CachedToolSummaryTransla
 }
 
 /**
- * Fire-and-forget write of one resolved translation; never throws. The auth
- * epoch is captured at dispatch — before the store module loads — and handed
- * to the write, so a write that lands after a sign-out or direct-switch scope
- * clear removes itself instead of recreating the previous account's entry.
+ * Fire-and-forget write of one resolved batch; never throws. The auth epoch is
+ * captured at dispatch — before the store module loads — and handed to the
+ * write, so a write that lands after a sign-out or direct-switch scope clear
+ * removes itself instead of recreating the previous account's entries.
  */
-export async function persistTranslation(entry: CachedToolSummaryTranslation): Promise<void> {
+export async function persistTranslations(
+  entries: readonly CachedToolSummaryTranslation[]
+): Promise<void> {
+  if (entries.length === 0) {
+    return;
+  }
   const epoch = currentAuthEpoch();
   try {
-    const { writeToolSummaryTranslation: write } = await loadStore();
-    await write(entry, epoch);
+    const { writeToolSummaryTranslations: write } = await loadStore();
+    await write(entries, epoch);
   } catch {
     // A cache write failure is not a transcript failure.
   }

@@ -79,14 +79,14 @@ const secureStoreMock = vi.hoisted(() => ({
 const toolSummaryTranslationCacheMock = vi.hoisted(() => ({
   clearToolSummaryTranslationsForSignOut: vi.fn(async (): Promise<void> => undefined),
   readToolSummaryTranslations: vi.fn(async (): Promise<CachedToolSummaryTranslation[]> => []),
-  writeToolSummaryTranslation: vi.fn(async (): Promise<void> => undefined),
+  writeToolSummaryTranslations: vi.fn(async (): Promise<void> => undefined),
 }));
 
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   clearToolSummaryTranslationsForSignOut:
     toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut,
   readToolSummaryTranslations: toolSummaryTranslationCacheMock.readToolSummaryTranslations,
-  writeToolSummaryTranslation: toolSummaryTranslationCacheMock.writeToolSummaryTranslation,
+  writeToolSummaryTranslations: toolSummaryTranslationCacheMock.writeToolSummaryTranslations,
 }));
 
 const requestToolSummaryTranslationsMock = vi.hoisted(() =>
@@ -155,7 +155,7 @@ beforeEach(() => {
     undefined
   );
   toolSummaryTranslationCacheMock.readToolSummaryTranslations.mockResolvedValue([]);
-  toolSummaryTranslationCacheMock.writeToolSummaryTranslation.mockResolvedValue(undefined);
+  toolSummaryTranslationCacheMock.writeToolSummaryTranslations.mockResolvedValue(undefined);
   toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut.mockResolvedValue(
     undefined
   );
@@ -570,22 +570,24 @@ describe('CachePersistenceMount', () => {
         'de:Ran unit tests'
       );
     });
-    expect(toolSummaryTranslationCacheMock.writeToolSummaryTranslation).not.toHaveBeenCalled();
+    expect(toolSummaryTranslationCacheMock.writeToolSummaryTranslations).not.toHaveBeenCalled();
     expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
     expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
 
     diskClearGate.resolve(undefined);
     await vi.waitFor(() => {
-      expect(toolSummaryTranslationCacheMock.writeToolSummaryTranslation).toHaveBeenCalledTimes(1);
+      expect(toolSummaryTranslationCacheMock.writeToolSummaryTranslations).toHaveBeenCalledTimes(1);
     });
     await flushMicrotasks();
 
-    expect(toolSummaryTranslationCacheMock.writeToolSummaryTranslation).toHaveBeenCalledWith(
-      expect.objectContaining({
-        itemId: 'part-u2',
-        text: 'Ran unit tests',
-        translation: 'de:Ran unit tests',
-      }),
+    expect(toolSummaryTranslationCacheMock.writeToolSummaryTranslations).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          itemId: 'part-u2',
+          text: 'Ran unit tests',
+          translation: 'de:Ran unit tests',
+        }),
+      ],
       expect.any(Number)
     );
     expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u2');

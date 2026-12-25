@@ -877,6 +877,73 @@ export async function setItemWithSignal(
     .run();
 }
 
+type KvBatchItem = { readonly k: string; readonly value: string };
+
+// Each row binds four parameters (scope, k, v, updated_at). Chunking at 200
+// rows keeps a statement at 800 parameters, safely below SQLite's historical
+// 999 parameter limit while still writing a full translation batch in one
+// statement.
+const SET_ITEMS_CHUNK_SIZE = 200;
+// Each delete chunk binds one scope parameter plus one key per entry.
+const REMOVE_ITEMS_CHUNK_SIZE = 500;
+
+/**
+ * Writes or overwrites a batch of values in one `INSERT ... ON CONFLICT DO
+ * UPDATE` per chunk, recording one `Date.now()` for the whole call. Duplicate
+ * keys collapse last-write-wins. Empty input validates the scope and returns
+ * without opening the database.
+ */
+export async function setItems(scope: string, items: readonly KvBatchItem[]): Promise<void> {
+  validateScope(scope);
+  if (items.length === 0) {
+    return;
+  }
+  const deduped = new Map<string, string>();
+  for (const item of items) {
+    validateItemKey(scope, item.k);
+    validateValue(item.value);
+    deduped.set(item.k, item.value);
+  }
+  const db = await openDatabase();
+  const updatedAt = Date.now();
+  const rows = [...deduped].map(([k, v]) => ({ scope, k, v, updatedAt }));
+  for (let start = 0; start < rows.length; start += SET_ITEMS_CHUNK_SIZE) {
+    db.insert(kv)
+      .values(rows.slice(start, start + SET_ITEMS_CHUNK_SIZE))
+      .onConflictDoUpdate({
+        target: [kv.scope, kv.k],
+        set: { v: sql`excluded.v`, updatedAt: sql`excluded.updated_at` },
+      })
+      .run();
+  }
+}
+
+/**
+ * Removes a batch of keys from one scope in a single `DELETE ... WHERE scope =
+ * ? AND k IN (...)` per chunk. Duplicate keys collapse. Empty input validates
+ * the scope and returns without opening the database.
+ */
+export async function removeItems(scope: string, keys: readonly string[]): Promise<void> {
+  validateScope(scope);
+  if (keys.length === 0) {
+    return;
+  }
+  const deduped = new Set<string>();
+  for (const key of keys) {
+    validateItemKey(scope, key);
+    deduped.add(key);
+  }
+  const db = await openDatabase();
+  const list = [...deduped];
+  for (let start = 0; start < list.length; start += REMOVE_ITEMS_CHUNK_SIZE) {
+    db.delete(kv)
+      .where(
+        and(eq(kv.scope, scope), inArray(kv.k, list.slice(start, start + REMOVE_ITEMS_CHUNK_SIZE)))
+      )
+      .run();
+  }
+}
+
 /** Removes one value; a missing key is not an error. */
 export async function removeItem(scope: string, k: string, signal?: AbortSignal): Promise<void> {
   validateItemKey(scope, k);

@@ -16,7 +16,7 @@ vi.mock('./tool-summary-translation-client', () => ({
 }));
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   readToolSummaryTranslations: readMock,
-  writeToolSummaryTranslation: writeMock,
+  writeToolSummaryTranslations: writeMock,
 }));
 
 const MODEL = { id: 'kilo-auto/small', name: 'Auto Small' };
@@ -702,7 +702,7 @@ describe('tool summary translation hydration', () => {
     expect(mod.getTranslation('part-1', 'Hello', 'de', MODEL.id)).toBe('de:Hello');
   });
 
-  it('writes one store entry per item with its own item id after a batch resolves', async () => {
+  it('persists a resolved batch in one store call with one entry per item id', async () => {
     const mod = await loadRuntime();
     echoBatch();
 
@@ -714,28 +714,27 @@ describe('tool summary translation hydration', () => {
     ]);
 
     await vi.waitFor(() => {
-      expect(writeMock).toHaveBeenCalledTimes(2);
+      expect(writeMock).toHaveBeenCalledTimes(1);
     });
     expect(writeMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        itemId: 'part-a',
-        language: 'de',
-        modelId: MODEL.id,
-        text: 'Alpha',
-        translation: 'de:Alpha',
-        storedAt: expect.any(Number),
-      }),
-      expect.any(Number)
-    );
-    expect(writeMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        itemId: 'part-b',
-        language: 'de',
-        modelId: MODEL.id,
-        text: 'Beta',
-        translation: 'de:Beta',
-        storedAt: expect.any(Number),
-      }),
+      [
+        expect.objectContaining({
+          itemId: 'part-a',
+          language: 'de',
+          modelId: MODEL.id,
+          text: 'Alpha',
+          translation: 'de:Alpha',
+          storedAt: expect.any(Number),
+        }),
+        expect.objectContaining({
+          itemId: 'part-b',
+          language: 'de',
+          modelId: MODEL.id,
+          text: 'Beta',
+          translation: 'de:Beta',
+          storedAt: expect.any(Number),
+        }),
+      ],
       expect.any(Number)
     );
   });
@@ -755,10 +754,10 @@ describe('tool summary translation hydration', () => {
     expect(requestCalls()[0]?.texts).toEqual(['Same summary']);
 
     await vi.waitFor(() => {
-      expect(writeMock).toHaveBeenCalledTimes(2);
+      expect(writeMock).toHaveBeenCalledTimes(1);
     });
     const writtenIds = writeMock.mock.calls
-      .map(call => (call[0] as { itemId: string }).itemId)
+      .flatMap(call => (call[0] as { itemId: string }[]).map(entry => entry.itemId))
       .toSorted();
     expect(writtenIds).toEqual(['part-a', 'part-b']);
   });
@@ -1174,6 +1173,30 @@ describe('retry of unresolved summaries after a connection recovery', () => {
     await vi.waitFor(() => {
       expect(writeMock).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('regression: persists all eligible deferred entries in one store call when the cleanup barrier releases', async () => {
+    const mod = await loadRuntime();
+    echoBatch();
+
+    const releaseBarrier = mod.beginToolSummaryTranslationCleanupBarrier();
+    await mod.clearToolSummaryTranslationMemoryForSignOut();
+    mod.ensureTranslation({ itemId: 'part-a', text: 'Alpha', language: 'de', model: MODEL });
+    mod.ensureTranslation({ itemId: 'part-b', text: 'Beta', language: 'de', model: MODEL });
+    await waitForTranslations(mod, [
+      { itemId: 'part-a', text: 'Alpha' },
+      { itemId: 'part-b', text: 'Beta' },
+    ]);
+    expect(writeMock).not.toHaveBeenCalled();
+
+    releaseBarrier();
+    await vi.waitFor(() => {
+      expect(writeMock).toHaveBeenCalledTimes(1);
+    });
+    const writtenIds = ((writeMock.mock.calls[0]?.[0] ?? []) as { itemId: string }[])
+      .map(entry => entry.itemId)
+      .toSorted();
+    expect(writtenIds).toEqual(['part-a', 'part-b']);
   });
 
   it('regression: overlapping cleanup barriers stay armed until every cleanup releases', async () => {

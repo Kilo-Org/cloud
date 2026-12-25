@@ -28,7 +28,7 @@ vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => 
 }));
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   readToolSummaryTranslations: readMock,
-  writeToolSummaryTranslation: writeMock,
+  writeToolSummaryTranslations: writeMock,
 }));
 
 vi.mock('react-native', () => ({

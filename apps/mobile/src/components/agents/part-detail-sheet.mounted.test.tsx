@@ -36,7 +36,7 @@ vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => 
 // import; mock it the same way as the client so this suite stays native-free.
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   readToolSummaryTranslations: readMock,
-  writeToolSummaryTranslation: writeMock,
+  writeToolSummaryTranslations: writeMock,
 }));
 
 vi.mock('@/lib/hooks/use-theme-colors', () => ({

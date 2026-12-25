@@ -7,7 +7,7 @@ import type * as runtimeModule from './tool-summary-translation-runtime';
  * exercises: it must not wait forever on a store write that hangs, and it must
  * not leave a rejected write tracked. The store module is mocked here (the
  * sibling suite mocks the cache below it) so a write can hang or reject — the
- * real `persistTranslation` swallows both and would hide the tracker's
+ * real `persistTranslations` swallows both and would hide the tracker's
  * contract.
  */
 
@@ -22,7 +22,7 @@ vi.mock('./tool-summary-translation-client', () => ({
 }));
 vi.mock('./tool-summary-translation-store', () => ({
   readStoredTranslations: readMock,
-  persistTranslation: persistMock,
+  persistTranslations: persistMock,
 }));
 
 const MODEL = { id: 'kilo-auto/small', name: 'Auto Small' };

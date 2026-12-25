@@ -13,17 +13,25 @@ const kvMock = vi.hoisted(() => {
     getItem: vi.fn<(scope: string, k: string) => Promise<string | null>>(
       async (scope, k) => scopes.get(scope)?.get(k)?.v ?? null
     ),
-    setItem: vi.fn(async (scope: string, k: string, v: string) => {
-      clock += 1;
+    setItems: vi.fn(async (scope: string, items: { k: string; value: string }[]) => {
       let bucket = scopes.get(scope);
       if (!bucket) {
         bucket = new Map();
         scopes.set(scope, bucket);
       }
-      bucket.set(k, { v, updatedAt: clock });
+      for (const item of items) {
+        clock += 1;
+        bucket.set(item.k, { v: item.value, updatedAt: clock });
+      }
     }),
-    removeItem: vi.fn(async (scope: string, k: string) => {
-      scopes.get(scope)?.delete(k);
+    removeItems: vi.fn(async (scope: string, keys: string[]) => {
+      const bucket = scopes.get(scope);
+      if (!bucket) {
+        return;
+      }
+      for (const k of keys) {
+        bucket.delete(k);
+      }
     }),
     removeItemIfValue: vi.fn(async (scope: string, k: string, v: string) => {
       const bucket = scopes.get(scope);
@@ -51,8 +59,8 @@ const kvMock = vi.hoisted(() => {
 
 vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItem: kvMock.getItem,
-  setItem: kvMock.setItem,
-  removeItem: kvMock.removeItem,
+  setItems: kvMock.setItems,
+  removeItems: kvMock.removeItems,
   removeItemIfValue: kvMock.removeItemIfValue,
   clearScope: kvMock.clearScope,
   listEntries: kvMock.listEntries,
@@ -69,7 +77,7 @@ import {
   TOOL_SUMMARY_TRANSLATION_CACHE_CAP,
   TOOL_SUMMARY_TRANSLATION_SCOPE_CLEAR_TIMEOUT_MS,
   waitForToolSummaryTranslationClearBarrier,
-  writeToolSummaryTranslation,
+  writeToolSummaryTranslations,
 } from './tool-summary-translation-cache';
 /* eslint-enable import/first */
 
@@ -106,10 +114,12 @@ describe('tool summary translation cache', () => {
   it('round-trips an entry under its item id key', async () => {
     const entry = makeEntry();
 
-    await writeToolSummaryTranslation(entry);
+    await writeToolSummaryTranslations([entry]);
 
     await expect(readToolSummaryTranslations()).resolves.toEqual([entry]);
-    expect(kvMock.setItem).toHaveBeenCalledWith(SCOPE, ITEM_KEY, JSON.stringify(entry));
+    expect(kvMock.setItems).toHaveBeenCalledWith(SCOPE, [
+      { k: ITEM_KEY, value: JSON.stringify(entry) },
+    ]);
   });
 
   it('reads an empty scope as no entries', async () => {
@@ -132,8 +142,8 @@ describe('tool summary translation cache', () => {
     async variant => {
       const original = makeEntry();
       const changed = makeEntry(variant);
-      await writeToolSummaryTranslation(original);
-      await writeToolSummaryTranslation(changed);
+      await writeToolSummaryTranslations([original]);
+      await writeToolSummaryTranslations([changed]);
 
       expect(kvMock.scopes.get(SCOPE)?.size).toBe(2);
       await expect(readToolSummaryTranslations()).resolves.toEqual([original, changed]);
@@ -162,23 +172,25 @@ describe('tool summary translation cache', () => {
   });
 
   it('swallows a KV write failure', async () => {
-    kvMock.setItem.mockRejectedValueOnce(new Error('kv down'));
+    kvMock.setItems.mockRejectedValueOnce(new Error('kv down'));
 
-    await expect(writeToolSummaryTranslation(makeEntry())).resolves.toBeUndefined();
+    await expect(writeToolSummaryTranslations([makeEntry()])).resolves.toBeUndefined();
     await expect(readToolSummaryTranslations()).resolves.toEqual([]);
   });
 
   it('ignores an entry that fails validation', async () => {
-    await writeToolSummaryTranslation({ ...makeEntry(), storedAt: Number.NaN });
+    await writeToolSummaryTranslations([{ ...makeEntry(), storedAt: Number.NaN }]);
 
-    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
     await expect(readToolSummaryTranslations()).resolves.toEqual([]);
   });
 
   it('rejects oversized text and translation on write and read', async () => {
-    await writeToolSummaryTranslation({ ...makeEntry(), text: 'a'.repeat(501) });
-    await writeToolSummaryTranslation({ ...makeEntry(), translation: 'a'.repeat(2001) });
-    expect(kvMock.setItem).not.toHaveBeenCalled();
+    await writeToolSummaryTranslations([
+      { ...makeEntry(), text: 'a'.repeat(501) },
+      { ...makeEntry(), translation: 'a'.repeat(2001) },
+    ]);
+    expect(kvMock.setItems).not.toHaveBeenCalled();
 
     seed([
       [
@@ -199,7 +211,7 @@ describe('tool summary translation cache', () => {
       // Sequential writes keep `updated_at` strictly increasing so the evicted
       // entries are deterministic.
       // eslint-disable-next-line no-await-in-loop -- eviction order depends on write order.
-      await writeToolSummaryTranslation(makeEntry({ itemId: `item-${index}` }));
+      await writeToolSummaryTranslations([makeEntry({ itemId: `item-${index}` })]);
     }
 
     const keys = [...(kvMock.scopes.get(SCOPE)?.keys() ?? [])];
@@ -209,31 +221,114 @@ describe('tool summary translation cache', () => {
     expect(keys).toContain(`tt:de:kilo-auto/small:item-${total - 1}:Ran the tests`);
   });
 
+  it('persists a batch in one setItems call and evicts once with one removeItems call', async () => {
+    const seeded = Array.from({ length: TOOL_SUMMARY_TRANSLATION_CACHE_CAP }, (_, index) =>
+      makeEntry({ itemId: `item-${index}` })
+    );
+    await writeToolSummaryTranslations(seeded);
+    kvMock.setItems.mockClear();
+    kvMock.listEntries.mockClear();
+    kvMock.removeItems.mockClear();
+
+    await writeToolSummaryTranslations([
+      makeEntry({ itemId: 'item-new-1' }),
+      makeEntry({ itemId: 'item-new-2' }),
+    ]);
+
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.setItems.mock.calls[0]?.[1]).toHaveLength(2);
+    expect(kvMock.listEntries).toHaveBeenCalledTimes(1);
+    expect(kvMock.removeItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.removeItems).toHaveBeenCalledWith(SCOPE, [
+      'tt:de:kilo-auto/small:item-0:Ran the tests',
+      'tt:de:kilo-auto/small:item-1:Ran the tests',
+    ]);
+  });
+
+  it('drops malformed entries without failing valid siblings in the same batch', async () => {
+    const valid = makeEntry({ itemId: 'item-valid' });
+    await writeToolSummaryTranslations([
+      valid,
+      { ...makeEntry({ itemId: 'item-bad' }), storedAt: Number.NaN },
+      makeEntry({ itemId: 'item-valid-2' }),
+    ]);
+
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.setItems.mock.calls[0]?.[1]).toHaveLength(2);
+    const entries = await readToolSummaryTranslations();
+    expect(entries.map(entry => entry.itemId).toSorted()).toEqual(['item-valid', 'item-valid-2']);
+  });
+
+  it('deduplicates duplicate keys last-write-wins within a batch', async () => {
+    const first = makeEntry({ translation: 'Alt' });
+    const last = makeEntry({ translation: 'Neu' });
+
+    await writeToolSummaryTranslations([first, last]);
+
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.setItems.mock.calls[0]?.[1]).toEqual([
+      { k: ITEM_KEY, value: JSON.stringify(last) },
+    ]);
+    await expect(readToolSummaryTranslations()).resolves.toEqual([last]);
+  });
+
+  it('trims an over-cap batch to its newest entries before writing', async () => {
+    const entries = Array.from({ length: TOOL_SUMMARY_TRANSLATION_CACHE_CAP + 3 }, (_, index) =>
+      makeEntry({ itemId: `item-${index}` })
+    );
+
+    await writeToolSummaryTranslations(entries);
+
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.setItems.mock.calls[0]?.[1]).toHaveLength(TOOL_SUMMARY_TRANSLATION_CACHE_CAP);
+    const writtenKeys = ((kvMock.setItems.mock.calls[0]?.[1] ?? []) as { k: string }[]).map(
+      item => item.k
+    );
+    expect(writtenKeys).not.toContain('tt:de:kilo-auto/small:item-0:Ran the tests');
+    expect(writtenKeys).not.toContain('tt:de:kilo-auto/small:item-2:Ran the tests');
+    expect(writtenKeys[0]).toBe('tt:de:kilo-auto/small:item-3:Ran the tests');
+    expect(kvMock.scopes.get(SCOPE)?.size).toBe(TOOL_SUMMARY_TRANSLATION_CACHE_CAP);
+  });
+
+  it('does not touch KV for an empty or all-invalid batch', async () => {
+    await writeToolSummaryTranslations([]);
+    await writeToolSummaryTranslations([{ ...makeEntry(), storedAt: Number.NaN }]);
+
+    expect(kvMock.setItems).not.toHaveBeenCalled();
+    expect(kvMock.listEntries).not.toHaveBeenCalled();
+  });
+
   it('keeps two entries apart that share the text but not the item id', async () => {
-    await writeToolSummaryTranslation(makeEntry({ itemId: 'item-1' }));
-    await writeToolSummaryTranslation(makeEntry({ itemId: 'item-2' }));
+    await writeToolSummaryTranslations([
+      makeEntry({ itemId: 'item-1' }),
+      makeEntry({ itemId: 'item-2' }),
+    ]);
 
     const entries = await readToolSummaryTranslations();
     expect(entries).toHaveLength(2);
     expect(entries.map(entry => entry.itemId).toSorted()).toEqual(['item-1', 'item-2']);
-    expect(kvMock.setItem).toHaveBeenCalledWith(
-      SCOPE,
-      'tt:de:kilo-auto/small:item-1:Ran the tests',
-      JSON.stringify(makeEntry({ itemId: 'item-1' }))
-    );
-    expect(kvMock.setItem).toHaveBeenCalledWith(
-      SCOPE,
-      'tt:de:kilo-auto/small:item-2:Ran the tests',
-      JSON.stringify(makeEntry({ itemId: 'item-2' }))
-    );
+    expect(kvMock.setItems).toHaveBeenCalledWith(SCOPE, [
+      {
+        k: 'tt:de:kilo-auto/small:item-1:Ran the tests',
+        value: JSON.stringify(makeEntry({ itemId: 'item-1' })),
+      },
+      {
+        k: 'tt:de:kilo-auto/small:item-2:Ran the tests',
+        value: JSON.stringify(makeEntry({ itemId: 'item-2' })),
+      },
+    ]);
   });
 
   it('keeps two entries apart that share the item id but not the source text', async () => {
     // A part whose source string changed: the write for the old text must not
     // replace the current text's entry, or a cold-start offline row misses its
     // translation.
-    await writeToolSummaryTranslation(makeEntry({ text: 'Previous summary', translation: 'Alt' }));
-    await writeToolSummaryTranslation(makeEntry({ text: 'Current summary', translation: 'Neu' }));
+    await writeToolSummaryTranslations([
+      makeEntry({ text: 'Previous summary', translation: 'Alt' }),
+    ]);
+    await writeToolSummaryTranslations([
+      makeEntry({ text: 'Current summary', translation: 'Neu' }),
+    ]);
 
     const entries = await readToolSummaryTranslations();
     expect(entries).toHaveLength(2);
@@ -243,15 +338,19 @@ describe('tool summary translation cache', () => {
     ]);
 
     // A late write for the old text leaves the current text's entry intact.
-    await writeToolSummaryTranslation(makeEntry({ text: 'Previous summary', translation: 'Alt' }));
+    await writeToolSummaryTranslations([
+      makeEntry({ text: 'Previous summary', translation: 'Alt' }),
+    ]);
     const after = await readToolSummaryTranslations();
     const current = after.find(entry => entry.text === 'Current summary');
     expect(current?.translation).toBe('Neu');
   });
 
   it('sign-out clear drops the whole scope', async () => {
-    await writeToolSummaryTranslation(makeEntry({ itemId: 'item-1' }));
-    await writeToolSummaryTranslation(makeEntry({ itemId: 'item-2' }));
+    await writeToolSummaryTranslations([
+      makeEntry({ itemId: 'item-1' }),
+      makeEntry({ itemId: 'item-2' }),
+    ]);
 
     await clearToolSummaryTranslationsForSignOut();
 
@@ -265,7 +364,7 @@ describe('tool summary translation cache', () => {
   });
 
   it('swallows a KV clear failure so sign-out can continue', async () => {
-    await writeToolSummaryTranslation(makeEntry());
+    await writeToolSummaryTranslations([makeEntry()]);
     kvMock.clearScope.mockRejectedValueOnce(new Error('kv down'));
 
     await expect(clearToolSummaryTranslationsForSignOut()).resolves.toBeUndefined();
@@ -281,7 +380,7 @@ describe('tool summary translation cache', () => {
       // eslint-disable-next-line @typescript-eslint/promise-function-async -- the mock hands back a promise that never settles
       () => new Promise<void>(() => undefined)
     );
-    await writeToolSummaryTranslation(makeEntry());
+    await writeToolSummaryTranslations([makeEntry()]);
 
     let settled = false;
     const clear = (async () => {
@@ -298,17 +397,25 @@ describe('tool summary translation cache', () => {
     // A store write the sign-out drain would have abandoned: it is still in
     // flight when the scope is cleared, and lands afterwards.
     const gate = Promise.withResolvers<undefined>();
-    kvMock.setItem.mockImplementationOnce(async (scope: string, k: string, v: string) => {
-      await gate.promise;
-      // The native write commits after the clear, as a slow SQLCipher write
-      // would; without the fence the entry survives the clear.
-      kvMock.scopes.set(scope, new Map([[k, { v, updatedAt: 1 }]]));
-    });
+    kvMock.setItems.mockImplementationOnce(
+      async (scope: string, items: { k: string; value: string }[]) => {
+        await gate.promise;
+        // The native write commits after the clear, as a slow SQLCipher write
+        // would; without the fence the entry survives the clear.
+        kvMock.scopes.set(
+          scope,
+          new Map(items.map(item => [item.k, { v: item.value, updatedAt: 1 }]))
+        );
+      }
+    );
 
-    // `persistTranslation` captures the epoch at dispatch, before the store
+    // `persistTranslations` captures the epoch at dispatch, before the store
     // module can load.
     const dispatchedEpoch = currentAuthEpoch();
-    const write = writeToolSummaryTranslation(makeEntry({ itemId: 'item-late' }), dispatchedEpoch);
+    const write = writeToolSummaryTranslations(
+      [makeEntry({ itemId: 'item-late' })],
+      dispatchedEpoch
+    );
 
     // Sign-out (or a direct account switch) moves the epoch and clears the
     // scope while the write is still in flight.
@@ -332,18 +439,25 @@ describe('tool summary translation cache', () => {
     // promise does not settle until the gate opens, so a newer write under the
     // current epoch can land on the same key in between.
     const gate = Promise.withResolvers<undefined>();
-    kvMock.setItem.mockImplementationOnce(async (scope: string, k: string, v: string) => {
-      let bucket = kvMock.scopes.get(scope);
-      if (!bucket) {
-        bucket = new Map();
-        kvMock.scopes.set(scope, bucket);
+    kvMock.setItems.mockImplementationOnce(
+      async (scope: string, items: { k: string; value: string }[]) => {
+        let bucket = kvMock.scopes.get(scope);
+        if (!bucket) {
+          bucket = new Map();
+          kvMock.scopes.set(scope, bucket);
+        }
+        for (const item of items) {
+          bucket.set(item.k, { v: item.value, updatedAt: 1 });
+        }
+        await gate.promise;
       }
-      bucket.set(k, { v, updatedAt: 1 });
-      await gate.promise;
-    });
+    );
 
     const dispatchedEpoch = currentAuthEpoch();
-    const late = writeToolSummaryTranslation(makeEntry({ itemId: 'item-shared' }), dispatchedEpoch);
+    const late = writeToolSummaryTranslations(
+      [makeEntry({ itemId: 'item-shared' })],
+      dispatchedEpoch
+    );
 
     // The epoch moves and the scope is cleared while the write is unsettled.
     bumpAuthEpoch();
@@ -356,7 +470,7 @@ describe('tool summary translation cache', () => {
       translation: 'Neu',
       storedAt: 1_700_000_001_000,
     });
-    await writeToolSummaryTranslation(newer);
+    await writeToolSummaryTranslations([newer]);
 
     gate.resolve(undefined);
     await late;
@@ -366,25 +480,30 @@ describe('tool summary translation cache', () => {
   });
 
   it('keeps a write made under the current auth epoch', async () => {
-    await writeToolSummaryTranslation(makeEntry({ itemId: 'item-current' }), currentAuthEpoch());
+    await writeToolSummaryTranslations([makeEntry({ itemId: 'item-current' })], currentAuthEpoch());
 
     await expect(readToolSummaryTranslations()).resolves.toEqual([
       makeEntry({ itemId: 'item-current' }),
     ]);
-    expect(kvMock.removeItem).not.toHaveBeenCalled();
+    expect(kvMock.removeItemIfValue).not.toHaveBeenCalled();
   });
 
   it('regression: an in-flight write removes itself after a clear without an auth epoch change', async () => {
     const gate = Promise.withResolvers<undefined>();
-    kvMock.setItem.mockImplementationOnce(async (scope: string, k: string, v: string) => {
-      await gate.promise;
-      kvMock.scopes.set(scope, new Map([[k, { v, updatedAt: 1 }]]));
-    });
+    kvMock.setItems.mockImplementationOnce(
+      async (scope: string, items: { k: string; value: string }[]) => {
+        await gate.promise;
+        kvMock.scopes.set(
+          scope,
+          new Map(items.map(item => [item.k, { v: item.value, updatedAt: 1 }]))
+        );
+      }
+    );
     const epoch = currentAuthEpoch();
     // Dispatch the write and the clear in the same tick: the write is pre-clear
     // and must start its store call before the clear begins.
-    const write = writeToolSummaryTranslation(makeEntry({ itemId: 'item-late' }), epoch);
-    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    const write = writeToolSummaryTranslations([makeEntry({ itemId: 'item-late' })], epoch);
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
 
     // The clear must not wait for the pre-clear write, and the write must
     // remove its value because the clear generation moved even though the auth
@@ -457,15 +576,15 @@ describe('tool summary translation cache', () => {
       expect(kvMock.clearScope).toHaveBeenCalled();
     });
 
-    const write = writeToolSummaryTranslation(makeEntry({ itemId: 'item-new' }));
+    const write = writeToolSummaryTranslations([makeEntry({ itemId: 'item-new' })]);
     await Promise.resolve();
     await Promise.resolve();
-    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
 
     gate.resolve(undefined);
     await clear;
     await write;
-    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
     await expect(readToolSummaryTranslations()).resolves.toEqual([
       makeEntry({ itemId: 'item-new' }),
     ]);
@@ -487,20 +606,20 @@ describe('tool summary translation cache', () => {
     // A write for B enters during clear 1 and waits behind it at the same epoch.
     const epoch = currentAuthEpoch();
     const accountBEntry = makeEntry({ itemId: 'item-b', translation: 'Konto B' });
-    const accountBWrite = writeToolSummaryTranslation(accountBEntry, epoch);
+    const accountBWrite = writeToolSummaryTranslations([accountBEntry], epoch);
     await Promise.resolve();
     await Promise.resolve();
-    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
 
     // Clear 2 (B -> C) runs without changing authEpoch while clear 1 is still
     // open, then a legitimate write for C enters after clear 2 started.
     const secondClear = clearToolSummaryTranslationsForSignOut();
     await secondClear;
     const accountCEntry = makeEntry({ itemId: 'item-c', translation: 'Konto C' });
-    const accountCWrite = writeToolSummaryTranslation(accountCEntry, epoch);
+    const accountCWrite = writeToolSummaryTranslations([accountCEntry], epoch);
     await Promise.resolve();
     await Promise.resolve();
-    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvMock.setItems).not.toHaveBeenCalled();
 
     // Releasing clear 1 must discard B's waiting write (generation moved from
     // 1 to 2) while allowing C's write (captured generation 2) to persist.
@@ -509,12 +628,13 @@ describe('tool summary translation cache', () => {
     await accountBWrite;
     await accountCWrite;
 
-    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
-    expect(kvMock.setItem).toHaveBeenCalledWith(
-      SCOPE,
-      'tt:de:kilo-auto/small:item-c:Ran the tests',
-      JSON.stringify(accountCEntry)
-    );
+    expect(kvMock.setItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.setItems).toHaveBeenCalledWith(SCOPE, [
+      {
+        k: 'tt:de:kilo-auto/small:item-c:Ran the tests',
+        value: JSON.stringify(accountCEntry),
+      },
+    ]);
     await expect(readToolSummaryTranslations()).resolves.toEqual([accountCEntry]);
   });
 

@@ -20,8 +20,11 @@ function readPipelineSchema(relativePath: string): StreamSchemaDescriptor {
 function captureStreamRecord(write: (env: Env, waitUntil: (p: Promise<unknown>) => void) => void) {
   const records: unknown[][] = [];
   const waitUntilPromises: Promise<unknown>[] = [];
+  const aeDataPoints: AnalyticsEngineDataPoint[] = [];
   const env = {
-    O11Y_API_METRICS: { writeDataPoint: () => {} },
+    O11Y_API_METRICS: {
+      writeDataPoint: (point: AnalyticsEngineDataPoint) => aeDataPoints.push(point),
+    },
     O11Y_SESSION_METRICS: { writeDataPoint: () => {} },
     API_METRICS_STREAM: {
       send: (batch: unknown[]) => {
@@ -37,7 +40,7 @@ function captureStreamRecord(write: (env: Env, waitUntil: (p: Promise<unknown>) 
     },
   } as unknown as Env;
   write(env, promise => waitUntilPromises.push(promise));
-  return { records, waitUntilPromises };
+  return { records, waitUntilPromises, aeDataPoints };
 }
 
 function assertConformsToSchema(record: Record<string, unknown>, schema: StreamSchemaDescriptor) {
@@ -106,6 +109,15 @@ describe('metrics stream schema contracts', () => {
     expect(record.is_streaming).toBe(true);
     expect(record.is_anonymous).toBe(false);
     expect(record.stream_outcome).toBeUndefined();
+    expect(record.tools_available).toBe('[]');
+    expect(record.tools_used).toBe('[]');
+    expect(record.tools_available_count).toBe(0);
+    expect(record.tools_used_count).toBe(0);
+    expect(record.input_tokens).toBeUndefined();
+    expect(record.output_tokens).toBeUndefined();
+    expect(record.cache_write_tokens).toBeUndefined();
+    expect(record.cache_hit_tokens).toBeUndefined();
+    expect(record.total_tokens).toBeUndefined();
   });
 
   it('emitted API metrics record preserves populated optional attributes', async () => {
@@ -120,12 +132,19 @@ describe('metrics stream schema contracts', () => {
       inferenceProvider: 'anthropic',
       requestedModel: 'claude',
       resolvedModel: 'claude-sonnet',
-      toolsAvailable: [],
-      toolsUsed: [],
+      toolsAvailable: ['function:get_weather', 'function:searchDocs'],
+      toolsUsed: ['function:searchDocs'],
       ttfbMs: 50,
       completeRequestMs: 200,
       statusCode: 502,
       streamOutcome: 'upstream_error',
+      tokens: {
+        inputTokens: 10,
+        outputTokens: 20,
+        cacheWriteTokens: 0,
+        cacheHitTokens: 3,
+        totalTokens: 30,
+      },
     });
     const { records, waitUntilPromises } = captureStreamRecord((env, waitUntil) =>
       writeApiMetricsDataPoint(params, 'kilo-gateway', env, waitUntil)
@@ -142,7 +161,71 @@ describe('metrics stream schema contracts', () => {
       is_streaming: false,
       is_anonymous: false,
       stream_outcome: 'upstream_error',
+      tools_available: '["function:get_weather","function:searchDocs"]',
+      tools_used: '["function:searchDocs"]',
+      tools_available_count: 2,
+      tools_used_count: 1,
+      input_tokens: 10,
+      output_tokens: 20,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 3,
+      total_tokens: 30,
     });
+  });
+
+  it('bounds oversized tool lists while preserving full counts in both outputs', async () => {
+    const oversizedTool = `function:${'y'.repeat(10_000)}`;
+    const toolsAvailable = Array.from(
+      { length: 200 },
+      (_, index) => `function:${'x'.repeat(40)}_${index}`
+    );
+    const toolsUsed = [
+      oversizedTool,
+      ...Array.from({ length: 300 }, (_, index) => `function:${'u'.repeat(40)}_${index}`),
+    ];
+    const params = ApiMetricsParamsSchema.parse({
+      kiloUserId: 'user-1',
+      isAnonymous: false,
+      isStreaming: true,
+      userByok: false,
+      provider: 'anthropic',
+      requestedModel: 'claude',
+      resolvedModel: 'claude-sonnet',
+      toolsAvailable,
+      toolsUsed,
+      ttfbMs: 10,
+      completeRequestMs: 20,
+      statusCode: 200,
+    });
+    const { records, waitUntilPromises, aeDataPoints } = captureStreamRecord((env, waitUntil) =>
+      writeApiMetricsDataPoint(params, 'kilo-gateway', env, waitUntil)
+    );
+    await Promise.all(waitUntilPromises);
+
+    expect(records).toHaveLength(1);
+    const [record] = records[0] as [Record<string, unknown>];
+    assertConformsToSchema(record, API_METRICS_STREAM_SCHEMA);
+    expect(aeDataPoints).toHaveLength(1);
+    const [aeDataPoint] = aeDataPoints;
+    expect(aeDataPoint.blobs?.[13]).toBe(record.tools_available);
+    expect(aeDataPoint.blobs?.[14]).toBe(record.tools_used);
+    expect(aeDataPoint.doubles?.[3]).toBe(toolsAvailable.length);
+    expect(aeDataPoint.doubles?.[4]).toBe(toolsUsed.length);
+    expect(record.tools_available_count).toBe(toolsAvailable.length);
+    expect(record.tools_used_count).toBe(toolsUsed.length);
+
+    for (const serialized of [record.tools_available, record.tools_used]) {
+      expect(typeof serialized).toBe('string');
+      expect(new TextEncoder().encode(serialized as string).byteLength).toBeLessThanOrEqual(5_120);
+    }
+    const parsedAvailable = JSON.parse(record.tools_available as string) as string[];
+    expect(parsedAvailable.length).toBeGreaterThan(0);
+    expect(parsedAvailable.length).toBeLessThan(toolsAvailable.length);
+    expect(parsedAvailable[0]).toBe(toolsAvailable[0]);
+    const parsedUsed = JSON.parse(record.tools_used as string) as string[];
+    expect(parsedUsed.length).toBeGreaterThan(0);
+    expect(parsedUsed.length).toBeLessThan(toolsUsed.length);
+    expect(parsedUsed[0]).toBe(oversizedTool.slice(0, 256));
   });
 
   it('emitted session metrics record conforms to the canonical descriptor', async () => {

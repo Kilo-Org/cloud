@@ -377,7 +377,10 @@ describe('committed cloud eligibility refresh', () => {
     expect(await activeIds()).toEqual([cliSessionId]);
     expect(fixture.messages).toEqual([]);
     expect(vi.mocked(console.warn).mock.calls).toEqual([
-      ['Cloud Agent glanceable refresh failed', { cloudAgentSessionId, errorName: 'Error' }],
+      [
+        'Cloud Agent glanceable refresh failed',
+        { stage: 'notification_refresh', cloudAgentSessionId, errorName: 'Error' },
+      ],
     ]);
     expect(vi.mocked(console.error).mock.calls).toEqual([]);
   });

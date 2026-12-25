@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Transcript rendering contract tests share fixture builders. */
 import { describe, expect, it, vi } from 'vitest';
 import {
   createAssistantMessage,
@@ -164,6 +165,30 @@ describe('render events as transcript', () => {
       createToolResult({ ok: true, toolCallId: 'call-1', value: 'x'.repeat(5000) }),
     ]);
     expect(text).toContain('[truncated 3000 chars]');
+    expect(text.length).toBeLessThan(3000);
+  });
+
+  it('bounds serialization work for oversized object tool results', () => {
+    const item = 'x'.repeat(50);
+    let reads = 0;
+    const value = new Proxy(
+      Array.from({ length: 500 }, () => item),
+      {
+        get(target, property, receiver): unknown {
+          reads += 1;
+          const result: unknown = Reflect.get(target, property, receiver);
+          return result;
+        },
+      }
+    );
+
+    const text = renderEventsAsTranscript([
+      createToolResult({ ok: true, toolCallId: 'call-1', value }),
+    ]);
+
+    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeLessThan(200);
+    expect(text).toContain('… [truncated]');
     expect(text.length).toBeLessThan(3000);
   });
 

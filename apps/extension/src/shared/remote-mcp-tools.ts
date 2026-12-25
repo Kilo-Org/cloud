@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { REMOTE_MCP_TOOL_PREFIX } from './agent-conversation';
 import type { AgentMode, RemoteMcpAgentToolName } from './agent-conversation';
 import type { KiloGatewayToolDefinition } from './kilo-api-client';
+import { stringifyJsonBounded } from './bounded-json';
 import type { RemoteMcpCachedTool, RemoteMcpServer } from './remote-mcp';
 
 export interface RemoteMcpToolRoute {
@@ -132,7 +133,7 @@ export const resolveRemoteMcpToolRoute = (
 };
 
 export const capRemoteMcpToolResult = (value: unknown) => {
-  const serialized = JSON.stringify(value);
+  const serialized = stringifyJsonBounded(value, MAX_REMOTE_MCP_RESULT_CHARS + 1);
 
   if (serialized === undefined || serialized.length <= MAX_REMOTE_MCP_RESULT_CHARS) {
     return value;

@@ -12,6 +12,7 @@ import {
   MAX_BATCH_SAMPLES,
   MAX_PAYLOAD_BYTES,
 } from '@kilocode/app-shared/observability';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { readBoundedBody } from '@kilocode/worker-utils';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -23,6 +24,7 @@ import {
   userBearerFamily,
   type UserBearerEnv,
 } from '@kilocode/worker-uts-auth';
+import { LatencyIngestSecretConfigError } from './secrets.js';
 export { MAX_BATCH_SAMPLES, MAX_PAYLOAD_BYTES } from '@kilocode/app-shared/observability';
 
 /**
@@ -161,6 +163,39 @@ function clientKey(request: Request): string {
 }
 
 /**
+ * Attribute a failed legacy signing-secret read with bounded fields only: the secret
+ * name, the error class, and for a typed STS refusal its reason, retryability, and
+ * code. Raw error messages and secret values never reach the log.
+ */
+function logSecretReadError(deps: LatencyIngestDeps, error: unknown): void {
+  if (error instanceof SecretUnavailableError) {
+    deps.log({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: 'SecretUnavailableError',
+      secretReason: error.reason,
+      retryable: error.retryable,
+      errorCode: error.code,
+    });
+    return;
+  }
+  if (error instanceof LatencyIngestSecretConfigError) {
+    deps.log({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: 'LatencyIngestSecretConfigError',
+      secretReason: error.reason,
+    });
+    return;
+  }
+  deps.log({
+    type: 'secret_read_error',
+    secret: 'NEXTAUTH_SECRET',
+    errorClass: error instanceof Error ? error.name : typeof error,
+  });
+}
+
+/**
  * Verify the bearer before any telemetry is read. A UTS access token is verified against the
  * revocation feed; a legacy Kilo JWT against the account signing secret, with the mode that has
  * always admitted an audience-less legacy token. Neither family falls back into the other.
@@ -184,8 +219,21 @@ async function authenticateBearer(
     }
     return 401;
   }
-  const secret = await deps.readNextAuthSecret();
-  if (secret === undefined || secret.length === 0) return 503;
+  let secret: string | undefined;
+  try {
+    secret = await deps.readNextAuthSecret();
+  } catch (error) {
+    logSecretReadError(deps, error);
+    return 503;
+  }
+  if (secret === undefined || secret.length === 0) {
+    deps.log({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: secret === undefined ? 'MissingSecret' : 'EmptySecret',
+    });
+    return 503;
+  }
   try {
     await verifyKiloTokenForResource(token, secret, {
       audience: KILO_API_AUDIENCE,

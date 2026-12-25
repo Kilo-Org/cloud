@@ -30,13 +30,7 @@ export default {
       environment: env.WORKER_ENV,
       feed: env.UTS_FEED,
       feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, LATENCY_INGEST_SERVICE_NAME),
-      readNextAuthSecret: async () => {
-        try {
-          return await readLatencyIngestSecret(env, 'NEXTAUTH_SECRET', ctx);
-        } catch {
-          return undefined;
-        }
-      },
+      readNextAuthSecret: () => readLatencyIngestSecret(env, 'NEXTAUTH_SECRET', ctx),
       waitUntil: promise => ctx.waitUntil(promise),
     });
   },

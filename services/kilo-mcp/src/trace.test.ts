@@ -162,6 +162,14 @@ describe('SEP-414 W3C trace context extraction', () => {
         durationMs: 1,
         errorType: 'method_not_found',
       });
+      logTracedMcpOperation({
+        trace,
+        method: 'tools/call',
+        protocolVersion: '2025-11-25',
+        toolName: 'search',
+        success: false,
+        durationMs: 1,
+      });
 
       const logs = spy.mock.calls.map(
         call => JSON.parse(String(call[0])) as Record<string, unknown>
@@ -170,6 +178,7 @@ describe('SEP-414 W3C trace context extraction', () => {
       expect(logs[1]?.['error.type']).toBe('invalid_params');
       expect(logs[2]?.['error.type']).toBe('unknown');
       expect(logs[3]?.['error.type']).toBe('method_not_found');
+      expect(logs[4]?.['error.type']).toBe('unknown');
     } finally {
       spy.mockRestore();
     }

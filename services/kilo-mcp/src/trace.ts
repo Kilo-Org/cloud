@@ -124,8 +124,8 @@ export function logTracedMcpOperation(input: {
       'mcp.protocol.version': input.protocolVersion,
       ...(input.toolName !== undefined ? { 'gen_ai.tool.name': input.toolName } : {}),
       success: input.success,
-      ...(input.success === false && input.errorType !== undefined
-        ? { 'error.type': boundedTraceErrorType(input.errorType) }
+      ...(input.success === false
+        ? { 'error.type': boundedTraceErrorType(input.errorType ?? 'unknown') }
         : {}),
       durationMs: Math.round(input.durationMs * 100) / 100,
     })

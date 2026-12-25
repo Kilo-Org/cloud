@@ -1223,10 +1223,21 @@ describe('recordEnkryptUsage', () => {
       }),
     ];
 
+    const scheduleAutoTopUp = jest.mocked(
+      organizationUsageScheduling.scheduleOrganizationUsageAutoTopUp
+    );
+    scheduleAutoTopUp.mockClear();
+
     await expect(recordEnkryptUsageBatchLocally(writes)).rejects.toThrow(
       'Enkrypt usage organization or user not found'
     );
     expect(await organizationMicrodollarsUsed(organizationId)).toBe(700);
+    expect(scheduleAutoTopUp).toHaveBeenCalledTimes(1);
+    expect(scheduleAutoTopUp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        autoTopUpOrganization: expect.objectContaining({ microdollars_used: 700 }),
+      })
+    );
 
     await insertTestUser({ id: laterUserId });
     await db.insert(organization_memberships).values({
@@ -1234,9 +1245,6 @@ describe('recordEnkryptUsage', () => {
       kilo_user_id: laterUserId,
       role: 'member',
     });
-    const scheduleAutoTopUp = jest.mocked(
-      organizationUsageScheduling.scheduleOrganizationUsageAutoTopUp
-    );
     scheduleAutoTopUp.mockClear();
 
     await expect(recordEnkryptUsageBatchLocally(writes)).resolves.toEqual([

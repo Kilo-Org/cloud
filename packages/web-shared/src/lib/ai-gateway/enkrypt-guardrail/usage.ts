@@ -980,9 +980,13 @@ export async function recordEnkryptUsageBatchLocally(
     for (const [organizationId, organizationUsage] of organizationUsages) {
       try {
         scheduleOrganizationLowBalanceAlert(organizationId, organizationUsage);
+      } catch {
+        console.warn('enkrypt usage low-balance alert unavailable', { organizationId });
+      }
+      try {
         scheduleOrganizationUsageAutoTopUp(organizationUsage);
       } catch {
-        continue;
+        console.warn('enkrypt usage auto-top-up unavailable', { organizationId });
       }
     }
   }

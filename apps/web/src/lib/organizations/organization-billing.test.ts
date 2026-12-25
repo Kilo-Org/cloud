@@ -2,7 +2,9 @@ import { describe, test, expect, beforeEach } from '@jest/globals';
 import {
   getOrCreateStripeCustomerIdForOrganization,
   getTopUpConfirmationRecipientsForOrganization,
+  hasCurrentOrganizationPaymentTrustMetadata,
   processTopupForOrganization,
+  reconcileOrganizationStripeCustomerTrustMetadata,
 } from '@/lib/organizations/organization-billing';
 import {
   addUserToOrganization,
@@ -1365,5 +1367,177 @@ describe('processTopupForOrganization', () => {
     expect(updatedOrg?.created_at).toBe(testOrganization.created_at);
     expect(updatedOrg?.auto_top_up_enabled).toBe(testOrganization.auto_top_up_enabled);
     expect(updatedOrg?.stripe_customer_id).toBe(testOrganization.stripe_customer_id);
+  });
+});
+
+describe('organization payment trust metadata', () => {
+  describe('hasCurrentOrganizationPaymentTrustMetadata', () => {
+    test('matches when all expected metadata entries are present', () => {
+      expect(
+        hasCurrentOrganizationPaymentTrustMetadata(
+          { organizationId: 'org_1', rootOrganizationId: 'root_1' },
+          { rootOrganizationId: 'root_1' }
+        )
+      ).toBe(true);
+    });
+
+    test('does not match when metadata is missing or differs', () => {
+      expect(
+        hasCurrentOrganizationPaymentTrustMetadata(
+          { organizationId: 'org_1' },
+          { rootOrganizationId: 'root_1' }
+        )
+      ).toBe(false);
+      expect(
+        hasCurrentOrganizationPaymentTrustMetadata(
+          { rootOrganizationId: 'root_2' },
+          { rootOrganizationId: 'root_1' }
+        )
+      ).toBe(false);
+      expect(
+        hasCurrentOrganizationPaymentTrustMetadata(null, { rootOrganizationId: 'root_1' })
+      ).toBe(false);
+    });
+  });
+
+  describe('reconcileOrganizationStripeCustomerTrustMetadata', () => {
+    let testUser: User;
+    let parent: Organization;
+    let child: Organization;
+
+    beforeEach(async () => {
+      testUser = await insertTestUser();
+      parent = await createOrganization('Trust Parent Organization', testUser.id);
+      child = await createOrganization('Trust Child Organization', testUser.id);
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, child.id));
+    });
+
+    function createStripeMock(retrieveResult: unknown) {
+      const retrieve = jest.fn(async (_customerId: string) => retrieveResult);
+      const update = jest.fn(
+        async (_customerId: string, _params: { metadata: Record<string, string> }) => ({})
+      );
+      return {
+        retrieve,
+        update,
+        client: { customers: { retrieve, update } } as unknown as Stripe,
+      };
+    }
+
+    test('dry run reports an update without writing for a child organization', async () => {
+      const { retrieve, update, client } = createStripeMock({
+        id: 'cus_child',
+        metadata: {},
+      });
+
+      const result = await reconcileOrganizationStripeCustomerTrustMetadata({
+        organizationId: child.id,
+        stripeCustomerId: 'cus_child',
+        execute: false,
+        client,
+      });
+
+      expect(result).toEqual({
+        status: 'updated',
+        metadata: { rootOrganizationId: parent.id },
+      });
+      expect(retrieve).toHaveBeenCalledWith('cus_child');
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    test('execute writes the canonical metadata for a root organization', async () => {
+      const { update, client } = createStripeMock({ id: 'cus_root', metadata: {} });
+
+      const result = await reconcileOrganizationStripeCustomerTrustMetadata({
+        organizationId: parent.id,
+        stripeCustomerId: 'cus_root',
+        execute: true,
+        client,
+      });
+
+      expect(result).toEqual({
+        status: 'updated',
+        metadata: { rootOrganizationId: parent.id },
+      });
+      expect(update).toHaveBeenCalledWith('cus_root', {
+        metadata: { rootOrganizationId: parent.id },
+      });
+    });
+
+    test('skips customers whose metadata is already current', async () => {
+      const { update, client } = createStripeMock({
+        id: 'cus_child',
+        metadata: { organizationId: child.id, rootOrganizationId: parent.id },
+      });
+
+      const result = await reconcileOrganizationStripeCustomerTrustMetadata({
+        organizationId: child.id,
+        stripeCustomerId: 'cus_child',
+        execute: true,
+        client,
+      });
+
+      expect(result).toEqual({
+        status: 'unchanged',
+        metadata: { rootOrganizationId: parent.id },
+      });
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    test('treats deleted and missing Stripe customers as missing', async () => {
+      const deleted = createStripeMock({ id: 'cus_deleted', deleted: true });
+      await expect(
+        reconcileOrganizationStripeCustomerTrustMetadata({
+          organizationId: parent.id,
+          stripeCustomerId: 'cus_deleted',
+          execute: true,
+          client: deleted.client,
+        })
+      ).resolves.toEqual({
+        status: 'missing',
+        metadata: { rootOrganizationId: parent.id },
+      });
+      expect(deleted.update).not.toHaveBeenCalled();
+
+      const notFound = {
+        retrieve: jest.fn(async () => {
+          throw new Error('No such customer: cus_missing');
+        }),
+        update: jest.fn(async () => ({})),
+      };
+      await expect(
+        reconcileOrganizationStripeCustomerTrustMetadata({
+          organizationId: parent.id,
+          stripeCustomerId: 'cus_missing',
+          execute: true,
+          client: { customers: notFound } as unknown as Stripe,
+        })
+      ).resolves.toEqual({
+        status: 'missing',
+        metadata: { rootOrganizationId: parent.id },
+      });
+      expect(notFound.update).not.toHaveBeenCalled();
+    });
+
+    test('propagates other Stripe errors', async () => {
+      const failing = {
+        retrieve: jest.fn(async () => {
+          throw new Error('Stripe is unavailable');
+        }),
+        update: jest.fn(async () => ({})),
+      };
+
+      await expect(
+        reconcileOrganizationStripeCustomerTrustMetadata({
+          organizationId: parent.id,
+          stripeCustomerId: 'cus_error',
+          execute: true,
+          client: { customers: failing } as unknown as Stripe,
+        })
+      ).rejects.toThrow('Stripe is unavailable');
+    });
   });
 });

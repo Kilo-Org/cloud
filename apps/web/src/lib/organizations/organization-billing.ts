@@ -50,6 +50,49 @@ export async function getOrganizationPaymentTrustMetadata(
   return { rootOrganizationId: family?.payerRootOrganizationId ?? organizationId };
 }
 
+export function hasCurrentOrganizationPaymentTrustMetadata(
+  current: Record<string, string> | null | undefined,
+  expected: OrganizationPaymentTrustMetadata
+): boolean {
+  return Object.entries(expected).every(([key, value]) => current?.[key] === value);
+}
+
+export type ReconcileOrganizationStripeCustomerTrustMetadataResult = {
+  status: 'updated' | 'unchanged' | 'missing';
+  metadata: OrganizationPaymentTrustMetadata;
+};
+
+const NO_SUCH_CUSTOMER = 'No such customer';
+
+export async function reconcileOrganizationStripeCustomerTrustMetadata(params: {
+  organizationId: Organization['id'];
+  stripeCustomerId: string;
+  execute: boolean;
+  client?: Stripe;
+}): Promise<ReconcileOrganizationStripeCustomerTrustMetadataResult> {
+  const metadata = await getOrganizationPaymentTrustMetadata(params.organizationId);
+  const client = params.client ?? (await getStripeClient());
+  try {
+    const stripeCustomer = await client.customers.retrieve(params.stripeCustomerId);
+    if ('deleted' in stripeCustomer) {
+      return { status: 'missing', metadata };
+    }
+    if (hasCurrentOrganizationPaymentTrustMetadata(stripeCustomer.metadata, metadata)) {
+      return { status: 'unchanged', metadata };
+    }
+    if (params.execute) {
+      await client.customers.update(params.stripeCustomerId, { metadata });
+    }
+    return { status: 'updated', metadata };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes(NO_SUCH_CUSTOMER)) {
+      return { status: 'missing', metadata };
+    }
+    throw error;
+  }
+}
+
 /**
  * Rewrites an organization customer's `rootOrganizationId` after a hierarchy change moves it to a
  * different family root. Best-effort: a failure is logged and never fails the change, and the
@@ -65,11 +108,9 @@ export async function syncOrganizationStripeRootMetadata(
       .where(eq(organizations.id, organizationId))
       .limit(1);
     if (!org?.stripeCustomerId) return;
-    const family = await findOrganizationPayerFamily(db, organizationId);
+    const trustMetadata = await getOrganizationPaymentTrustMetadata(organizationId);
     const client = await getStripeClient();
-    await client.customers.update(org.stripeCustomerId, {
-      metadata: { rootOrganizationId: family?.payerRootOrganizationId ?? organizationId },
-    });
+    await client.customers.update(org.stripeCustomerId, { metadata: trustMetadata });
   } catch (error) {
     captureException(error, {
       tags: { source: 'organization_stripe_root_metadata' },

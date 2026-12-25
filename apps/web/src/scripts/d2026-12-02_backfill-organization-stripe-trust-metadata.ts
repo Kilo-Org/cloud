@@ -13,13 +13,22 @@
 
 import '../lib/load-env';
 
-import { and, asc, gt, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, asc, gt, isNotNull, isNull } from 'drizzle-orm';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { organizations } from '@kilocode/db/schema';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import {
+  reconcileOrganizationStripeCustomerTrustMetadata,
+  type OrganizationPaymentTrustMetadata,
+} from '@/lib/organizations/organization-billing';
 
 const DEFAULT_BATCH_SIZE = 50;
-const NO_SUCH_CUSTOMER = 'No such customer';
+
+function formatTrustMetadata(metadata: OrganizationPaymentTrustMetadata): string {
+  return Object.entries(metadata)
+    .map(([key, value]) => `${key}=${value}`)
+    .join(' ');
+}
 
 type Options = { execute: boolean; batchSize: number };
 
@@ -47,7 +56,6 @@ function parseArgs(): Options {
 type OrganizationCustomer = {
   organizationId: string;
   stripeCustomerId: string;
-  rootOrganizationId: string;
 };
 
 async function loadPage(
@@ -58,7 +66,6 @@ async function loadPage(
     .select({
       organizationId: organizations.id,
       stripeCustomerId: organizations.stripe_customer_id,
-      rootOrganizationId: sql<string>`coalesce(${organizations.parent_organization_id}, ${organizations.id})`,
     })
     .from(organizations)
     .where(
@@ -77,7 +84,6 @@ async function loadPage(
           {
             organizationId: row.organizationId,
             stripeCustomerId: row.stripeCustomerId,
-            rootOrganizationId: row.rootOrganizationId,
           },
         ]
       : []
@@ -100,31 +106,27 @@ async function backfill(options: Options): Promise<void> {
     for (const customer of page) {
       examined++;
       try {
-        const stripeCustomer = await client.customers.retrieve(customer.stripeCustomerId);
-        if ('deleted' in stripeCustomer) {
+        const result = await reconcileOrganizationStripeCustomerTrustMetadata({
+          organizationId: customer.organizationId,
+          stripeCustomerId: customer.stripeCustomerId,
+          execute: options.execute,
+          client,
+        });
+        if (result.status === 'missing') {
           missing++;
           continue;
         }
-        if (stripeCustomer.metadata?.rootOrganizationId === customer.rootOrganizationId) {
+        if (result.status === 'unchanged') {
           unchanged++;
           continue;
         }
         console.log(
           `${options.execute ? 'Updating' : 'Would update'} ${customer.stripeCustomerId}: ` +
-            `rootOrganizationId=${customer.rootOrganizationId}`
+            formatTrustMetadata(result.metadata)
         );
-        if (options.execute) {
-          await client.customers.update(customer.stripeCustomerId, {
-            metadata: { rootOrganizationId: customer.rootOrganizationId },
-          });
-        }
         updated++;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (message.includes(NO_SUCH_CUSTOMER)) {
-          missing++;
-          continue;
-        }
         failures.push({ stripeCustomerId: customer.stripeCustomerId, error: message });
         console.error(`✗ Failed ${customer.stripeCustomerId}: ${message}`);
       }

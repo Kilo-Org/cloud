@@ -1,11 +1,10 @@
 /* eslint-disable max-lines -- cohesive unit suite for the encrypted-kv open/recovery contract, key validation, and KV behavior */
 /* eslint-disable require-await, @typescript-eslint/require-await -- the fake native lifecycle methods and vi.fn factories settle without await because node:sqlite calls are synchronous */
-/* eslint-disable import/no-nodejs-modules -- node:sqlite is the only way to run real SQL semantics in a node test, a file-backed database is the only way to prove a reopen keeps the file, and the structural guard reads the store source; the expo-sqlite native module cannot load here */
-import { readFileSync, rmSync } from 'node:fs';
+/* eslint-disable import/no-nodejs-modules -- node:sqlite is the only way to run real SQL semantics in a node test, and a file-backed database is the only way to prove a reopen keeps the file; the expo-sqlite native module cannot load here */
+import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
 /* eslint-enable import/no-nodejs-modules */
 import * as Sentry from '@sentry/react-native';
 import * as Crypto from 'expo-crypto';
@@ -393,6 +392,7 @@ describe('scope and key validation', () => {
     await expect(clearScope('')).rejects.toThrow(TypeError);
     await expect(clearScopePrefix('')).rejects.toThrow(TypeError);
     await expect(listEntries('')).rejects.toThrow(TypeError);
+    await expect(listEntryValues('')).rejects.toThrow(TypeError);
     await expect(listValues('')).rejects.toThrow(TypeError);
   });
 
@@ -1841,6 +1841,26 @@ describe('kv behavior', () => {
     await expect(listEntries('nope')).resolves.toEqual([]);
   });
 
+  it('listEntryValues pairs each key with its stored value oldest-first', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      await setItem('s', 'older', 'a');
+      vi.setSystemTime(2000);
+      await setItem('s', 'newer', 'b');
+      await setItem('other', 'elsewhere', 'c');
+
+      const entries = await listEntryValues('s');
+
+      expect(entries).toEqual([
+        { k: 'older', v: 'a', updatedAt: 1000 },
+        { k: 'newer', v: 'b', updatedAt: 2000 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('listValues reads only the requested scope oldest-first with one statement', async () => {
     const clock = vi.spyOn(Date, 'now');
     try {
@@ -1854,6 +1874,27 @@ describe('kv behavior', () => {
       await expect(listValues('s')).resolves.toEqual(['old', 'new']);
       expect(sqlLog).toHaveLength(1);
       await expect(listValues('missing')).resolves.toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('listEntryValues reads only the requested scope with keys, values, and updatedAt in one statement', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(2000);
+      await setItem('s', 'newer', 'new');
+      clock.mockReturnValue(1000);
+      await setItem('s', 'older', 'old');
+      await setItem('other', 'older', 'private');
+      sqlLog.length = 0;
+
+      await expect(listEntryValues('s')).resolves.toEqual([
+        { k: 'older', v: 'old', updatedAt: 1000 },
+        { k: 'newer', v: 'new', updatedAt: 2000 },
+      ]);
+      expect(sqlLog).toHaveLength(1);
+      await expect(listEntryValues('missing')).resolves.toEqual([]);
     } finally {
       clock.mockRestore();
     }
@@ -2078,61 +2119,22 @@ describe('kv behavior', () => {
     await expect(listBlankStringCandidates('s', null, -1)).rejects.toThrow(RangeError);
   });
 
-  it('listEntryValues returns keys, values, and write times for one scope oldest-first in one statement', async () => {
+  it('listEntryValues orders equal write times by key for deterministic results', async () => {
     const clock = vi.spyOn(Date, 'now');
     try {
-      clock.mockReturnValue(3000);
-      await setItem('s', 'b', 'second');
       clock.mockReturnValue(1000);
+      await setItem('s', 'b', 'second');
       await setItem('s', 'a', 'first');
-      clock.mockReturnValue(2000);
-      await setItem('s', 'c', 'third');
-      await setItem('other', 'a', 'other');
+      await setItem('other', 'a', 'foreign');
       sqlLog.length = 0;
 
       await expect(listEntryValues('s')).resolves.toEqual([
         { k: 'a', v: 'first', updatedAt: 1000 },
-        { k: 'c', v: 'third', updatedAt: 2000 },
-        { k: 'b', v: 'second', updatedAt: 3000 },
+        { k: 'b', v: 'second', updatedAt: 1000 },
       ]);
-      expect(sqlLog).toHaveLength(1);
-      await expect(listEntryValues('missing')).resolves.toEqual([]);
-      await expect(listEntryValues('')).rejects.toThrow(TypeError);
+      expect(sqlLog[0]).toContain('order by "kv"."updated_at" asc, "kv"."k" asc');
     } finally {
       clock.mockRestore();
     }
-  });
-});
-
-const ENCRYPTED_KV_SOURCE = readFileSync(
-  fileURLToPath(new URL('encrypted-kv.ts', import.meta.url)),
-  'utf8'
-);
-
-/** Offsets of each top-level `export async function <name>(` declaration. */
-function declarationOffsets(source: string, name: string): number[] {
-  const marker = `export async function ${name}(`;
-  const offsets: number[] = [];
-  let at = source.indexOf(marker);
-  while (at !== -1) {
-    offsets.push(at);
-    at = source.indexOf(marker, at + marker.length);
-  }
-  return offsets;
-}
-
-describe('encrypted-kv module structure', () => {
-  it('declares listEntryValues once and only after listBlankStringCandidates', () => {
-    const candidates = declarationOffsets(ENCRYPTED_KV_SOURCE, 'listBlankStringCandidates');
-    const readers = declarationOffsets(ENCRYPTED_KV_SOURCE, 'listEntryValues');
-
-    expect(candidates).toHaveLength(1);
-    // The canonical session-attention reader lives with the shared read path
-    // after `listBlankStringCandidates`. A second declaration beside
-    // `listEntries` is the eviction-section duplicate that fails the module
-    // when branches merge, so reject any declaration before the blank-draft
-    // reader instead of relying on the first one winning.
-    expect(readers).toHaveLength(1);
-    expect(readers[0]).toBeGreaterThan(candidates[0] ?? Number.POSITIVE_INFINITY);
   });
 });

@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { environmentManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type ElementType, type ReactElement } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -15,6 +15,9 @@ const preferences = vi.hoisted(() => ({ enabled: false }));
 const network = vi.hoisted(() => ({ offline: false }));
 const routeFocus = vi.hoisted(() => ({ focused: true }));
 const queryKey = ['briefing-list'];
+// Mounted tests run without a DOM, so TanStack Query treats this project as a
+// server and never schedules refetch intervals unless a suite opts out.
+const isServerAtImport = environmentManager.isServer();
 
 vi.mock('@shopify/flash-list', () => ({
   FlashList: ({
@@ -185,7 +188,9 @@ afterEach(() => {
   preferences.enabled = false;
   network.offline = false;
   routeFocus.focused = true;
+  vi.clearAllTimers();
   vi.useRealTimers();
+  environmentManager.setIsServer(() => isServerAtImport);
 });
 
 it('does not poll stale multi-page briefings and refreshes only page one on focus regain', async () => {
@@ -199,6 +204,7 @@ it('does not poll stale multi-page briefings and refreshes only page one on focu
     pageParams: ['cursor-1', 'cursor-2', 'cursor-3'],
   });
   requests.list.mockResolvedValue({ reports: [report], nextCursor: null });
+  environmentManager.setIsServer(() => false);
   vi.useFakeTimers();
   act(() => {
     renderer = TestRenderer.create(screenElement(queryClient));
@@ -209,7 +215,9 @@ it('does not poll stale multi-page briefings and refreshes only page one on focu
   });
   expect(requests.list).not.toHaveBeenCalled();
 
+  vi.clearAllTimers();
   vi.useRealTimers();
+  environmentManager.setIsServer(() => isServerAtImport);
   routeFocus.focused = false;
   act(() => {
     renderer?.update(screenElement(queryClient));

@@ -123,6 +123,7 @@ import {
 } from '@/components/agents/session-working-state';
 import {
   countInFlightMessages,
+  indexMessagesById,
   lastVisibleMessageFailure,
   resolveRetryPrompt,
   resolveRetryTarget,
@@ -410,13 +411,14 @@ export function SessionDetailContent({
   }, []);
 
   const messages = useAtomValue(manager.atoms.messagesList);
-  // The live list behind a stable identity for the callbacks the transcript
+  const messagesById = useMemo(() => indexMessagesById(messages), [messages]);
+  // The id index behind a stable identity for the callbacks the transcript
   // hands to its memoized rows. `renderItem` and `handleRetryMessage` read the
-  // current list through this ref instead of capturing `messages`, so neither
-  // changes identity on a streaming publish. Assigned during render, the same
-  // way `liveModelPickerSelectionScopeRef` below is.
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
+  // current index through this ref instead of capturing it, so neither changes
+  // identity on a streaming publish. Assigned during render, the same way
+  // `liveModelPickerSelectionScopeRef` below is.
+  const messagesByIdRef = useRef(messagesById);
+  messagesByIdRef.current = messagesById;
   // Per-screen incremental tracker for the header's todo chip. Kept in a ref so
   // mounted screens never share the retained snapshot and unmounting drops it.
   const todoSummaryTrackerRef = useRef<SessionTodoSummaryTracker | null>(null);
@@ -1660,7 +1662,7 @@ export function SessionDetailContent({
       if (store.get(manager.atoms.isReadOnly) || !store.get(manager.atoms.canSend)) {
         return;
       }
-      const target = resolveRetryTarget(message, messagesRef.current);
+      const target = resolveRetryTarget(message, messagesByIdRef.current);
       if (target === null) {
         return;
       }
@@ -1902,9 +1904,9 @@ export function SessionDetailContent({
           ? pendingMessages.get(item.message.info.id)
           : undefined;
       // Suppress Retry on an assistant failure with no preceding user row.
-      // Read the live list through the ref: capturing `messages` here would
-      // change this callback's identity on every streaming publish.
-      const retryPrompt = resolveRetryPrompt(item.message, messagesRef.current);
+      // Read the live id index through the ref: capturing it here would change
+      // this callback's identity on every streaming publish.
+      const retryPrompt = resolveRetryPrompt(item.message, messagesByIdRef.current);
       const bubble = (
         <MessageBubble
           message={item.message}
@@ -2268,7 +2270,7 @@ export function SessionDetailContent({
     () =>
       lastVisibleMessageFailure({
         displayedMessages,
-        messages,
+        messages: messagesById,
         pendingMessages,
         canceledQueuedMessages,
         dropUnrenderableUserRows,
@@ -2276,7 +2278,7 @@ export function SessionDetailContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the captured copy is language-driven, not message-derived
     [
       displayedMessages,
-      messages,
+      messagesById,
       pendingMessages,
       canceledQueuedMessages,
       dropUnrenderableUserRows,

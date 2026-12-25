@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { type MessageDeliveryState, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
-import { lastVisibleMessageFailure } from './session-detail-content-helpers';
+import { indexMessagesById, lastVisibleMessageFailure } from './session-detail-content-helpers';
 import { assistantMessage, userMessage } from './message-bubble-test-utils';
 
 /** The assistant row that answers `parentID`, as server data links them. */
@@ -11,6 +11,15 @@ function withParent(message: StoredMessage, parentID: string): StoredMessage {
     return message;
   }
   return { ...message, info: { ...message.info, parentID } };
+}
+
+class CountingMap extends Map<string, StoredMessage> {
+  getCalls = 0;
+
+  override get(id: string): StoredMessage | undefined {
+    this.getCalls += 1;
+    return super.get(id);
+  }
 }
 
 describe('lastVisibleMessageFailure', () => {
@@ -88,6 +97,22 @@ describe('lastVisibleMessageFailure', () => {
     });
     expect(failure?.canAddCredits).toBe(true);
     expect(failure?.detailKey).toBe('agentChat.messageFailure.assistantCreditsRefusal');
+  });
+
+  it('resolves a pre-indexed assistant failure with one map lookup', () => {
+    const messages: StoredMessage[] = [
+      userMessage('m1'),
+      withParent(assistantMessageWithError('m2', 'APIError'), 'm1'),
+    ];
+    const counting = new CountingMap(indexMessagesById(messages));
+    const failure = lastVisibleMessageFailure({
+      displayedMessages: messages,
+      messages: counting,
+      pendingMessages: noPending,
+      canceledQueuedMessages: nothingCanceled,
+    });
+    expect(failure?.kind).toBe('assistant');
+    expect(counting.getCalls).toBe(1);
   });
 
   it('returns null for an assistant failure with no preceding user row (no Retry)', () => {

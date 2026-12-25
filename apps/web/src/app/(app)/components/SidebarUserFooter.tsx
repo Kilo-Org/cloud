@@ -32,6 +32,7 @@ import {
   sidebarAccessQueryKey,
 } from '@/lib/sidebar-access-queries';
 import { SIDEBAR_FOOTER_ROUTE_PATHS } from './sidebar-footer-routes';
+import { useKFactorySidebarAccess } from './use-kfactory-sidebar-access';
 
 type User = {
   id: string;
@@ -86,24 +87,7 @@ export default function SidebarUserFooter({
     exportUIAccess?.enabled === true &&
     exportUIAccess.email === user?.google_user_email;
 
-  const kfactoryAccess = useQuery({
-    queryKey: sidebarAccessQueryKey('kfactory', user),
-    queryFn: async ({ signal }) => {
-      const result = await trpcClient.kfactory.uiAccess.query(undefined, { signal });
-      if (queryClient) pruneSidebarAccessCache(queryClient, 'kfactory');
-      return result;
-    },
-    enabled: kfactoryAvailable && !isLoading && !!user,
-    ...SIDEBAR_ACCESS_QUERY_OPTIONS,
-    retry: false,
-  });
-  const showKFactory =
-    kfactoryAvailable &&
-    !isLoading &&
-    kfactoryAccess.isSuccess &&
-    !kfactoryAccess.isPlaceholderData &&
-    kfactoryAccess.data.enabled &&
-    kfactoryAccess.data.email === user?.google_user_email;
+  const showKFactory = useKFactorySidebarAccess({ user, isLoading, kfactoryAvailable });
 
   return (
     <SidebarUserFooterView

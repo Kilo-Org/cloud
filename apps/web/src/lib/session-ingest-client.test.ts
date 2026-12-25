@@ -1188,6 +1188,26 @@ describe('fetchSessionDiff', () => {
     });
     await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).resolves.toBeNull();
   });
+
+  it('propagates ServiceFetchTimeoutError when reading a 404 body stalls', async () => {
+    jest.useFakeTimers();
+    try {
+      mockFetch.mockReset();
+      mockCaptureException.mockReset();
+      const stalledStream = new ReadableStream({
+        start() {},
+      });
+      mockFetch.mockResolvedValueOnce(new Response(stalledStream, { status: 404 }));
+
+      const pending = fetchSessionDiff('ses_abc123', { token: 'uts-token' }).catch(
+        (error: unknown) => error
+      );
+      await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+      await expect(pending).resolves.toBeInstanceOf(ServiceFetchTimeoutError);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('fetchSharedSession', () => {

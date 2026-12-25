@@ -615,7 +615,10 @@ export async function fetchSessionDiff(
       response,
       Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)),
       CONTROL_PLANE_UPSTREAM_BUDGET_MS
-    ).catch(() => undefined);
+    ).catch((error: unknown) => {
+      if (error instanceof ServiceFetchTimeoutError) throw error;
+      return undefined;
+    });
     if (SessionDiffMissingResponseSchema.safeParse(body).success) {
       return { kind: 'missing' };
     }

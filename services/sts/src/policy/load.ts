@@ -15,10 +15,7 @@ import {
   type CloudflareDeployPins,
 } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
-import {
-  deployGrantCoverageTail,
-  normalizeDeployGrantCoverage,
-} from '../deploy-tokens/grant-coverage';
+import { deployGrantSnapshotKey } from '../deploy-tokens/grant-coverage';
 import {
   CLOUDFLARE_DEPLOY_GRANT,
   CloudflareDeployGrantSchema,
@@ -89,15 +86,7 @@ function dynamicKey(entry: DynamicGrant): string {
   }
   // The full canonical grant: an id swap, a renamed group, a scope or zone change and the review
   // lists all change what the policy grants or checks, so each moves the hash.
-  const coverage = normalizeDeployGrantCoverage(entry);
-  const groups = coverage.permissionGroups
-    .map(([id, scope, name]) => `${id}:${scope}:${name}`)
-    .join('+');
-  const zones = coverage.zones.join('+');
-  const perRun = entry.maxPerRun === undefined ? '' : `:run${entry.maxPerRun}`;
-  const scripts = JSON.stringify(coverage.intendedScripts);
-  const routes = JSON.stringify(coverage.intendedRoutes);
-  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${deployGrantCoverageTail(coverage)}`;
+  return deployGrantSnapshotKey(entry);
 }
 
 /** The verified token claims that select a policy without parsing every sibling policy. */

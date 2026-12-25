@@ -568,6 +568,23 @@
       }
     },
     {
+      // The admission and access-token overlap keeps its deferred-gate suite beside
+      // the wire tests for the same actions.
+      "files": ["src/lib/auth/passkey-management.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Passkey management keeps the admission proof, token acquisition, and all
+      // four wire actions in one module so their failure classification shares a
+      // single owner.
+      "files": ["src/lib/auth/passkey-management.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 380, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The floor poll keeps its payload comparison, refusal publishing, and
       // self-scheduling backoff in one module so the cache and abort fences
       // share a single owner.

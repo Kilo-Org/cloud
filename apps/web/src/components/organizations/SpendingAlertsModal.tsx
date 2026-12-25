@@ -77,7 +77,6 @@ export function SpendingAlertsModal({
   }, [open, settings]);
 
   const handleAddEmail = () => {
-    markDirty();
     const trimmedEmail = newEmail.trim();
     if (!trimmedEmail) {
       return;
@@ -93,6 +92,7 @@ export function SpendingAlertsModal({
       return;
     }
 
+    markDirty();
     setEmails([...emails, trimmedEmail]);
     setNewEmail('');
     setEmailError(null);
@@ -230,7 +230,6 @@ export function SpendingAlertsModal({
                       setEmailError(null);
                     }}
                     onBlur={() => {
-                      markDirty();
                       if (newEmail.trim() && !isValidEmail(newEmail)) {
                         setEmailError('Please enter a valid email address');
                       }

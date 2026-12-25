@@ -289,4 +289,19 @@ describe('SpendingAlertsModal draft sync', () => {
     await rerenderModal(makeSettings({ minimumBalance: 300, emails: ['owner@example.com'] }));
     expect(thresholdInput().value).toBe('300');
   });
+
+  test('discards a dirty draft when the dialog is closed and reopened', async () => {
+    await mountModal(makeSettings({ minimumBalance: 100, emails: ['owner@example.com'] }));
+    await act(async () => {
+      setInputValue(thresholdInput(), '250');
+    });
+    expect(thresholdInput().value).toBe('250');
+
+    await rerenderModal(
+      makeSettings({ minimumBalance: 100, emails: ['owner@example.com'] }),
+      false
+    );
+    await rerenderModal(makeSettings({ minimumBalance: 400, emails: ['owner@example.com'] }));
+    expect(thresholdInput().value).toBe('400');
+  });
 });

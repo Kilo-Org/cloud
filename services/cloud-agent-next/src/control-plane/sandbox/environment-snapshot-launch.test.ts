@@ -335,7 +335,6 @@ describe('environmentSnapshotDecision', () => {
   it.each([
     { status: 'not_needed' as const },
     { status: 'skipped' as const, reason: 'revision_superseded' as const },
-    { status: 'skipped' as const, reason: 'build_in_progress' as const },
   ])('asks for a new session on scope_mismatch when admission is $status', admission => {
     expect(
       environmentSnapshotDecision(
@@ -577,11 +576,7 @@ describe('environmentSnapshotDecision', () => {
   ] as const)(
     'explains a build skipped for %s across replaceable snapshot reasons',
     (skipReason, blockReason, detail) => {
-      const reasons =
-        skipReason === 'build_in_progress'
-          ? (['missing', 'expired', 'incompatible'] as const)
-          : (['missing', 'expired', 'incompatible', 'scope_mismatch'] as const);
-      for (const reason of reasons) {
+      for (const reason of ['missing', 'expired', 'incompatible', 'scope_mismatch'] as const) {
         expect(
           environmentSnapshotDecision(
             { ...CANDIDATE, buildCommands: 1 },

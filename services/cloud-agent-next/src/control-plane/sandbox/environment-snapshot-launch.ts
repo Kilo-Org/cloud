@@ -311,20 +311,6 @@ function blockedEnvironment(
             buildId,
           };
         case 'build_in_progress':
-          if (resolution.reason === 'scope_mismatch') {
-            return {
-              reason: 'environment_snapshot_unavailable',
-              detail: ENVIRONMENT_SNAPSHOT_MESSAGES.newSession,
-              environmentId,
-              buildId,
-            };
-          }
-          return {
-            reason: 'environment_building',
-            detail: 'Environment is building. Retry when it finishes.',
-            environmentId,
-            buildId,
-          };
         case 'cleanup_pending':
           return {
             reason: 'environment_building',

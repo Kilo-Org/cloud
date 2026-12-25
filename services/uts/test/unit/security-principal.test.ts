@@ -79,7 +79,38 @@ const botLinkInput = {
 } as const;
 
 function logged(errors: { mock: { calls: unknown[][] } }): Record<string, unknown>[] {
-  return errors.mock.calls.map(([line]) => JSON.parse(String(line)));
+  return errors.mock.calls.map(args => {
+    expect(args).toHaveLength(1);
+    const [line] = args;
+    expect(typeof line).toBe('string');
+    expect(line).not.toMatch(/[\r\n]/);
+    return JSON.parse(line as string);
+  });
+}
+
+function responseWithRejectedCancel(
+  body: string,
+  init: ResponseInit
+): { response: Response; cancel: ReturnType<typeof vi.fn> } {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(body));
+    },
+  });
+  const response = new Response(stream, init);
+  // A locked stream makes `getReader()` throw, so `fetchWithTimeout` returns the response
+  // unchanged, and `body.cancel()` rejects directly for the production guard to handle.
+  stream.getReader();
+  const cancel = vi.spyOn(response.body!, 'cancel');
+  return { response, cancel: cancel as unknown as ReturnType<typeof vi.fn> };
+}
+
+async function expectRejectedCancel(cancel: ReturnType<typeof vi.fn>): Promise<void> {
+  expect(cancel).toHaveBeenCalled();
+  for (const result of cancel.mock.results) {
+    if (result.type !== 'return') throw new Error(`cancel did not return: ${result.type}`);
+    await expect(result.value).rejects.toThrow();
+  }
 }
 
 function webTokenBinding(scope: string, token = 'synthetic-web-token'): PrincipalMintBinding {
@@ -462,7 +493,6 @@ it('logs a denied security-principal token with its stage and denied reason', as
     reason: 'token_denied',
     deniedReason: 'identity_rejected',
   });
-  expect(JSON.stringify(lines[0])).not.toContain('synthetic-web-token');
 });
 
 it('logs a failed security-principal Web request as a bounded network category', async () => {
@@ -486,13 +516,17 @@ it('logs a failed security-principal Web request as a bounded network category',
     error: 'network',
   });
   expect(JSON.stringify(lines[0])).not.toContain('sensitive network detail');
+  expect(JSON.stringify(lines[0])).not.toContain('synthetic-web-token');
 });
 
 it('does not log expected security-principal 404 or work-grant-link 404 outcomes', async () => {
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  const notFound = new Response('missing', { status: 404 });
-  vi.spyOn(notFound.body!, 'cancel').mockRejectedValue(new Error('cancel failed'));
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(notFound);
+  const cancels: ReturnType<typeof vi.fn>[] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+    const { response, cancel } = responseWithRejectedCancel('missing', { status: 404 });
+    cancels.push(cancel);
+    return response;
+  });
 
   const resolve = securityPrincipalResolver(
     webTokenBinding(UTS_SECURITY_PRINCIPAL_SCOPE),
@@ -511,12 +545,19 @@ it('does not log expected security-principal 404 or work-grant-link 404 outcomes
   await expect(validateLink(securityLinkInput)).resolves.toBe('not_found');
 
   expect(errors.mock.calls).toEqual([]);
+  expect(cancels).toHaveLength(2);
+  for (const cancel of cancels) {
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await expectRejectedCancel(cancel);
+  }
 });
 
 it('logs an unexpected security-principal status once even when body cancellation rejects', async () => {
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  const failed = Response.json({ detail: 'synthetic-body-detail' }, { status: 500 });
-  vi.spyOn(failed.body!, 'cancel').mockRejectedValue(new Error('cancel failed'));
+  const { response: failed, cancel } = responseWithRejectedCancel(
+    '{"detail":"synthetic-body-detail"}',
+    { status: 500 }
+  );
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(failed);
   const resolve = securityPrincipalResolver(
     webTokenBinding(UTS_SECURITY_PRINCIPAL_SCOPE),
@@ -527,6 +568,8 @@ it('logs an unexpected security-principal status once even when body cancellatio
 
   await expect(resolve(securityPrincipalInput)).resolves.toEqual({ status: 'unavailable' });
 
+  expect(cancel).toHaveBeenCalledTimes(2);
+  await expectRejectedCancel(cancel);
   const lines = logged(errors);
   expect(lines).toHaveLength(1);
   expect(lines[0]).toMatchObject({
@@ -536,6 +579,7 @@ it('logs an unexpected security-principal status once even when body cancellatio
     status: 500,
   });
   expect(JSON.stringify(lines[0])).not.toContain('synthetic-body-detail');
+  expect(JSON.stringify(lines[0])).not.toContain('synthetic-web-token');
 });
 
 it.each([

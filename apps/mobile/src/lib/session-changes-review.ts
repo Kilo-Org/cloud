@@ -21,8 +21,11 @@ import {
   type WorktreeReviewAnchor,
   type WorktreeReviewCapture,
   type WorktreeReviewComment,
+  type WorktreeReviewQuoteLine,
 } from '@kilocode/app-shared/worktree-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+
+import { type ParsedDiffLine } from './pr-review/diff/parse-patch';
 
 type WorktreeChangesOutput =
   inferRouterOutputs<MobileRouter>['cloudAgentNext']['getWorktreeChanges'];
@@ -32,6 +35,13 @@ export type SessionChangesFileResult =
   inferRouterOutputs<MobileRouter>['cloudAgentNext']['getWorktreeFile'];
 
 export type SessionChangesDraft = { comments: WorktreeReviewComment[] };
+
+/** A tapped diff line, optionally carrying the quote resolved from already-parsed rows. */
+export type SessionChangesReviewLine = {
+  side: 'deletions' | 'additions';
+  lineNumber: number;
+  quoteLine?: WorktreeReviewQuoteLine;
+};
 
 export const EMPTY_SESSION_CHANGES_DRAFT: SessionChangesDraft = { comments: [] };
 
@@ -271,6 +281,46 @@ function collectSessionChangesPatchRows(patch: string): SessionChangesPatchRow[]
     }
   }
   return rows;
+}
+
+/**
+ * The review quote line for a row that the diff view has already parsed. The
+ * saved patch format terminates every line with a newline unless the row was
+ * marked as having no newline at end of file.
+ */
+export function sessionChangesQuoteLineFromParsedLine(
+  line: ParsedDiffLine
+): WorktreeReviewQuoteLine | null {
+  const lineNumber = line.type === 'del' ? line.oldLine : (line.newLine ?? line.oldLine);
+  if (lineNumber === undefined || !Number.isSafeInteger(lineNumber) || lineNumber <= 0) {
+    return null;
+  }
+  let kind: WorktreeReviewQuoteLine['kind'] = 'context';
+  if (line.type === 'add') {
+    kind = 'addition';
+  } else if (line.type === 'del') {
+    kind = 'deletion';
+  }
+  return {
+    lineNumber,
+    kind,
+    text: line.noNewlineAtEndOfFile ? line.text : `${line.text}\n`,
+  };
+}
+
+/** An O(1) row lookup for a patch, keyed by review side and line number. */
+export function sessionChangesQuoteLineIndexFromPatch(
+  patch: string
+): ReadonlyMap<string, WorktreeReviewQuoteLine> {
+  const index = new Map<string, WorktreeReviewQuoteLine>();
+  for (const row of collectSessionChangesPatchRows(patch)) {
+    const side = row.kind === 'deletion' ? 'deletions' : 'additions';
+    const key = `${side}:${row.lineNumber}`;
+    if (!index.has(key)) {
+      index.set(key, { lineNumber: row.lineNumber, kind: row.kind, text: row.text });
+    }
+  }
+  return index;
 }
 
 function normalizeReviewQuoteText(text: string): string {
@@ -609,14 +659,50 @@ export function sessionChangesAnchorForLine({
   path,
   patch,
   line,
+  quoteLine,
 }: {
   capture: WorktreeReviewCapture;
   path: string;
   patch: string;
   line: { side: 'deletions' | 'additions'; lineNumber: number };
+  quoteLine?: WorktreeReviewQuoteLine;
 }): { ok: true; anchor: WorktreeReviewAnchor } | { ok: false; error: string } {
-  const result = createWorktreeReviewAnchorFromPatch({ capture, path, patch, line });
-  return result.ok ? { ok: true, anchor: result.value } : result;
+  if (quoteLine === undefined) {
+    const result = createWorktreeReviewAnchorFromPatch({ capture, path, patch, line });
+    return result.ok ? { ok: true, anchor: result.value } : result;
+  }
+  const captureError = getWorktreeReviewCaptureError(capture);
+  if (captureError) {
+    return { ok: false, error: captureError };
+  }
+  if (!isValidWorktreeReviewPath(path)) {
+    return { ok: false, error: 'The saved review path is invalid.' };
+  }
+  if (!Number.isSafeInteger(line.lineNumber) || line.lineNumber <= 0) {
+    return { ok: false, error: 'Select a valid line range on one side of the diff.' };
+  }
+  const kindMatches =
+    line.side === 'deletions'
+      ? quoteLine.kind === 'deletion'
+      : quoteLine.kind === 'addition' || quoteLine.kind === 'context';
+  if (quoteLine.lineNumber !== line.lineNumber || !kindMatches) {
+    return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
+  }
+  const lines: WorktreeReviewQuoteLine[] = [
+    { lineNumber: quoteLine.lineNumber, kind: quoteLine.kind, text: quoteLine.text },
+  ];
+  const range = deriveWorktreeReviewRange(lines);
+  if (range === undefined) {
+    return { ok: false, error: 'The selected lines are not fully available in this saved diff.' };
+  }
+  const anchor: WorktreeReviewAnchor = {
+    capture: cloneWorktreeReviewCapture(capture),
+    path,
+    range,
+    quote: { source: 'saved-patch', lines },
+  };
+  const anchorError = getWorktreeReviewAnchorError(anchor);
+  return anchorError ? { ok: false, error: anchorError } : { ok: true, anchor };
 }
 
 export function addSessionChangesComment(

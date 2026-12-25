@@ -1,4 +1,8 @@
-import { isAllowedSentryProjectSlug, SentryTagKeySchema } from '@kilocode/sts-contracts';
+import {
+  buildSentryProjectionSchemas,
+  isAllowedSentryProjectSlug,
+  SentryTagKeySchema,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
   COOKIE_HEADER_RE,
@@ -408,38 +412,37 @@ export function createSentryProjections() {
   const ReleaseVersionText = z.string().transform(memoReleaseVersion);
   const OptionalText = Text.nullish().catch(undefined);
   const OptionalInt = z.number().int().nullish().catch(undefined);
+  // Sentry reports ids as strings on some endpoints and numbers on others; project both as text.
+  const OptionalIdText = z
+    .union([
+      Text,
+      z
+        .number()
+        .int()
+        .transform(value => String(value)),
+    ])
+    .nullish()
+    .catch(undefined);
 
-  const buildProjectRef = () => z.object({ id: Text, slug: Text, name: OptionalText });
-  const buildProject = () =>
-    buildProjectRef().extend({
-      platform: OptionalText,
-      status: OptionalText,
-      dateCreated: OptionalText,
-    });
-  const buildIssue = () =>
-    z.object({
-      id: Text,
-      shortId: Text,
-      title: OptionalText,
-      culprit: OptionalText,
-      level: OptionalText,
-      status: OptionalText,
-      project: buildProjectRef().optional().catch(undefined),
-      count: OptionalText,
-      userCount: OptionalInt,
-      firstSeen: OptionalText,
-      lastSeen: OptionalText,
-      permalink: OptionalText,
-      metadata: z
-        .object({
-          type: OptionalText,
-          value: OptionalText,
-          filename: OptionalText,
-          function: OptionalText,
-        })
-        .optional()
-        .catch(undefined),
-    });
+  const shared = buildSentryProjectionSchemas({
+    mode: 'lenient' as const,
+    text: Text,
+    releaseText: ReleaseVersionText,
+    optionalText: OptionalText,
+    optionalInt: OptionalInt,
+    optionalBoolean: z.boolean().nullish().catch(undefined),
+    eventRelease: z
+      .union([
+        ReleaseVersionText,
+        z.object({ version: ReleaseVersionText }).transform(release => release.version),
+      ])
+      .nullish()
+      .catch(undefined),
+    groupID: OptionalIdText,
+    projectID: OptionalIdText,
+    // Raw tags: allowed keys are checked before any projection of tag values (see above).
+    tags: z.unknown().optional().catch(undefined),
+  });
 
   // Raw-scope filter for `issues.list`: runs on the unredacted element, before projection.
   // The resolved issue's own project slug must be server-allowlisted even when the caller
@@ -457,12 +460,13 @@ export function createSentryProjections() {
       isAllowedSentryProjectSlug(issue.project.slug) &&
       (project === undefined || issue.project.slug === project);
 
+  const buildProject = () => shared.Project;
+  const buildIssue = () => shared.Issue;
+
   const buildRelease = () =>
     z
       .object({
-        version: ReleaseVersionText,
-        dateCreated: OptionalText,
-        lastCommit: z.object({ id: Text }).nullish().catch(undefined),
+        ...shared.Release.shape,
         // Raw upstream release scope, checked then stripped: a release is visible only when
         // at least one of its projects is server-allowlisted. Missing scope fails closed.
         projects: z
@@ -485,84 +489,25 @@ export function createSentryProjections() {
       });
 
   const buildEvent = () => {
-    const Frame = z.object({
-      filename: OptionalText,
-      function: OptionalText,
-      module: OptionalText,
-      lineNo: OptionalInt,
-      colNo: OptionalInt,
-      inApp: z.boolean().nullish().catch(undefined),
+    const RawThread = z.object({
+      ...shared.Thread.shape,
+      // Defer stacktrace projection until after the crashed/current filter so discarded threads
+      // never project frames.
+      stacktrace: z.unknown().optional(),
     });
-
-    const Exception = z.object({
-      values: z.array(
-        z.object({
-          type: OptionalText,
-          value: OptionalText,
-          module: OptionalText,
-          stacktrace: z
-            .object({ frames: z.array(Frame) })
-            .optional()
-            .catch(undefined),
-        })
-      ),
-    });
-
-    const Stacktrace = z.object({ frames: z.array(Frame) });
     const Threads = z.object({
-      values: z.array(
-        z.object({
-          crashed: z.boolean().nullish().catch(undefined),
-          current: z.boolean().nullish().catch(undefined),
-          stacktrace: z.unknown().optional(),
-        })
-      ),
+      values: z.array(RawThread),
     });
-    // Sentry reports ids as strings on some endpoints and numbers on others; project both as text.
-    const OptionalIdText = z
-      .union([
-        Text,
-        z
-          .number()
-          .int()
-          .transform(value => String(value)),
-      ])
-      .nullish()
-      .catch(undefined);
 
     const Breadcrumbs = z.object({
-      values: z.array(
-        z.object({
-          category: OptionalText,
-          level: OptionalText,
-          message: OptionalText,
-          timestamp: OptionalText,
-          type: OptionalText,
-        })
-      ),
+      values: z.array(shared.Breadcrumb),
     });
 
     const Message = z.object({ formatted: OptionalText, message: OptionalText });
 
     return z
       .object({
-        eventID: Text,
-        dateCreated: OptionalText,
-        title: OptionalText,
-        message: OptionalText,
-        platform: OptionalText,
-        release: z
-          .union([
-            ReleaseVersionText,
-            z.object({ version: ReleaseVersionText }).transform(release => release.version),
-          ])
-          .nullish()
-          .catch(undefined),
-        environment: OptionalText,
-        groupID: OptionalIdText,
-        projectID: OptionalIdText,
-        // Raw tags: allowed keys are checked before any projection of tag values (see above).
-        tags: z.unknown().optional().catch(undefined),
+        ...shared.EventBaseShape,
         entries: z
           .array(z.object({ type: z.string(), data: z.unknown() }).nullable().catch(null))
           .optional()
@@ -606,7 +551,7 @@ export function createSentryProjections() {
           .map(thread => ({
             crashed: thread.crashed,
             current: thread.current,
-            stacktrace: Stacktrace.safeParse(thread.stacktrace).data,
+            stacktrace: shared.Stacktrace.safeParse(thread.stacktrace).data,
           }));
         return {
           ...event,
@@ -615,13 +560,13 @@ export function createSentryProjections() {
           release: event.release ?? tagValue('release'),
           environment: event.environment ?? tagValue('environment'),
           exception: firstEntry.has('exception')
-            ? Exception.safeParse(firstEntry.get('exception')).data
+            ? shared.Exception.safeParse(firstEntry.get('exception')).data
             : undefined,
           breadcrumbs: firstEntry.has('breadcrumbs')
             ? Breadcrumbs.safeParse(firstEntry.get('breadcrumbs')).data?.values
             : undefined,
           stacktrace: firstEntry.has('stacktrace')
-            ? Stacktrace.safeParse(firstEntry.get('stacktrace')).data
+            ? shared.Stacktrace.safeParse(firstEntry.get('stacktrace')).data
             : undefined,
           threads,
         };

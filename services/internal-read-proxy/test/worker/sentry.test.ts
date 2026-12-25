@@ -1601,6 +1601,112 @@ describe('Sentry internal read proxy', () => {
     ).toBeUndefined();
   });
 
+  it('projects shared contract fields from one builder across project, issue, event, and release schemas', () => {
+    const projections = createSentryProjections();
+    const project = projections.Project.parse({
+      id: 'reader@example.test',
+      slug: 'kilocode-web',
+      name: 'reader@example.test',
+      platform: 'javascript',
+      status: 'active',
+      dateCreated: '2026-01-01T00:00:00.000Z',
+      extra: 'drop',
+    });
+    expect(project).toEqual({
+      id: '[email]',
+      slug: 'kilocode-web',
+      name: '[email]',
+      platform: 'javascript',
+      status: 'active',
+      dateCreated: '2026-01-01T00:00:00.000Z',
+    });
+
+    const issue = projections.Issue.parse({
+      id: 'reader@example.test',
+      shortId: 'WEB-1',
+      title: 'token: alpha beta',
+      culprit: 'reader@example.test',
+      project: { id: '1', slug: 'kilocode-web', name: 'Web', extra: 'drop' },
+      metadata: { type: 'Error', value: 'password: hidden', extra: 'drop' },
+      extra: 'drop',
+    });
+    expect(issue.id).toBe('[email]');
+    expect(issue.project).toEqual({ id: '1', slug: 'kilocode-web', name: 'Web' });
+    expect(issue.title).not.toContain('alpha');
+    expect(issue.metadata).toEqual({ type: 'Error', value: '[redacted-header]=[secret]' });
+
+    const event = projections.Event.parse({
+      eventID: EVENT_ID,
+      title: 'token: alpha beta',
+      message: 'reader@example.test only',
+      tags: [
+        { key: 'environment', value: 'staging' },
+        { key: 'release', value: 'web-2.0.0-beta.rc-canary' },
+        { key: 'user.email', value: 'private' },
+      ],
+      entries: [
+        {
+          type: 'exception',
+          data: {
+            values: [
+              {
+                type: 'Error',
+                value: 'password: hidden',
+                stacktrace: {
+                  frames: [
+                    { filename: 'a.ts', function: 'reader@example.test', lineNo: 1, extra: 'drop' },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: 'breadcrumbs',
+          data: {
+            values: [{ category: 'x', message: 'token: alpha beta', data: { secret: true } }],
+          },
+        },
+      ],
+    });
+    expect(event.title).not.toContain('alpha');
+    expect(event.message).toBe('[email] only');
+    expect(event.tags).toEqual([
+      { key: 'environment', value: 'staging' },
+      { key: 'release', value: 'web-2.0.0-beta.rc-canary' },
+    ]);
+    expect(event.release).toBe('web-2.0.0-beta.rc-canary');
+    expect(event.environment).toBe('staging');
+    expect(event.exception?.values[0]?.value).toBe('[redacted-header]=[secret]');
+    expect(event.exception?.values[0]?.stacktrace?.frames[0]).toEqual({
+      filename: 'a.ts',
+      function: '[email]',
+      lineNo: 1,
+    });
+    expect(event.breadcrumbs?.[0]).toEqual({
+      category: 'x',
+      message: '[redacted-header]=[secret]',
+    });
+
+    const release = projections.Release.parse({
+      version: 'web-2.0.0-beta.rc-canary',
+      lastCommit: { id: 'reader@example.test', extra: 'drop' },
+      projects: [{ slug: 'kilocode-web' }],
+      extra: 'drop',
+    });
+    expect(release).toEqual({
+      version: 'web-2.0.0-beta.rc-canary',
+      lastCommit: { id: '[email]' },
+      inScope: true,
+    });
+    expect(
+      projections.Release.parse({
+        version: 'person@1.2.3-beta.example.com',
+        projects: [{ slug: 'kilocode-web' }],
+      }).version
+    ).toBe('[email]');
+  });
+
   it('stops array projection at the 2 MiB envelope without projecting later elements', async () => {
     const largeTitle = 'x'.repeat(512 * 1024);
     const valid = () => ({ eventID: EVENT_ID, title: largeTitle });

@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
+  buildSentryProjectionSchemas,
   InternalReadProxySentryResultSchema,
   isAllowedSentryQuery,
+  SentryEventProjectionSchema,
   SentryEventsGetRequestSchema,
+  SentryIssueProjectionSchema,
   SentryIssuesEventsRequestSchema,
   SentryIssuesGetRequestSchema,
   SentryIssuesListRequestSchema,
+  SentryProjectProjectionSchema,
   SentryProjectsListRequestSchema,
+  SentryReleaseProjectionSchema,
   SentryReleasesGetRequestSchema,
 } from './internal-read-proxy-sentry';
 
@@ -276,5 +282,164 @@ describe('Sentry response contracts', () => {
       InternalReadProxySentryResultSchema.safeParse({ status: 'ok', durationMs: 1, ...payload })
         .success
     ).toBe(false);
+  });
+
+  it('rejects unknown keys at every shared projection nesting level', () => {
+    expect(
+      SentryProjectProjectionSchema.safeParse({
+        id: '1',
+        slug: 'web',
+        name: 'Web',
+        platform: 'javascript',
+        status: 'active',
+        dateCreated: '2026-01-01T00:00:00.000Z',
+      }).success
+    ).toBe(true);
+    expect(
+      SentryProjectProjectionSchema.safeParse({ id: '1', slug: 'web', extra: true }).success
+    ).toBe(false);
+
+    const project = { id: '1', slug: 'web', name: 'Web' };
+    const issue = {
+      id: '123',
+      shortId: 'WEB-1',
+      project,
+      metadata: { type: 'Error' },
+    };
+    expect(SentryIssueProjectionSchema.safeParse(issue).success).toBe(true);
+    expect(
+      SentryIssueProjectionSchema.safeParse({ ...issue, project: { ...project, extra: true } })
+        .success
+    ).toBe(false);
+    expect(
+      SentryIssueProjectionSchema.safeParse({
+        ...issue,
+        metadata: { ...issue.metadata, extra: true },
+      }).success
+    ).toBe(false);
+
+    const frame = {
+      filename: 'a.ts',
+      function: 'run',
+      module: 'm',
+      lineNo: 1,
+      colNo: 2,
+      inApp: true,
+    };
+    const event = {
+      eventID: eventId,
+      dateCreated: null,
+      title: null,
+      message: null,
+      platform: null,
+      release: null,
+      environment: null,
+      groupID: null,
+      projectID: null,
+      tags: [{ key: 'environment', value: 'production' }],
+      exception: {
+        values: [{ type: 'Error', value: 'x', module: 'm', stacktrace: { frames: [frame] } }],
+      },
+      breadcrumbs: [
+        { category: 'c', level: 'error', message: 'm', timestamp: 't', type: 'default' },
+      ],
+      stacktrace: { frames: [frame] },
+      threads: [{ crashed: true, current: false, stacktrace: { frames: [frame] } }],
+    };
+    expect(SentryEventProjectionSchema.safeParse(event).success).toBe(true);
+    expect(
+      SentryEventProjectionSchema.safeParse({
+        ...event,
+        stacktrace: { frames: [{ ...frame, extra: true }] },
+      }).success
+    ).toBe(false);
+    expect(
+      SentryEventProjectionSchema.safeParse({
+        ...event,
+        exception: {
+          values: [
+            {
+              ...event.exception.values[0],
+              stacktrace: { frames: [{ ...frame, extra: true }] },
+            },
+          ],
+        },
+      }).success
+    ).toBe(false);
+    expect(
+      SentryEventProjectionSchema.safeParse({
+        ...event,
+        breadcrumbs: [{ ...event.breadcrumbs[0], extra: true }],
+      }).success
+    ).toBe(false);
+    expect(
+      SentryEventProjectionSchema.safeParse({
+        ...event,
+        threads: [{ ...event.threads[0], extra: true }],
+      }).success
+    ).toBe(false);
+    expect(
+      SentryEventProjectionSchema.safeParse({
+        ...event,
+        tags: [{ key: 'environment', value: 'production', extra: true }],
+      }).success
+    ).toBe(false);
+
+    expect(
+      SentryReleaseProjectionSchema.safeParse({
+        version: 'v1',
+        dateCreated: null,
+        lastCommit: { id: 'abc' },
+      }).success
+    ).toBe(true);
+    expect(
+      SentryReleaseProjectionSchema.safeParse({
+        version: 'v1',
+        lastCommit: { id: 'abc', extra: true },
+      }).success
+    ).toBe(false);
+  });
+
+  it('builds strict and lenient projection families from one canonical shape config', () => {
+    const transformText = z.string().transform(value => `projected:${value}`);
+    const lenient = buildSentryProjectionSchemas({
+      mode: 'lenient',
+      text: transformText,
+      releaseText: z.string().transform(value => `release:${value}`),
+      optionalText: transformText.nullish().catch(undefined),
+      optionalInt: z.number().int().nullish().catch(undefined),
+      optionalBoolean: z.boolean().nullish().catch(undefined),
+    });
+    expect(
+      lenient.Project.parse({
+        id: 'a',
+        slug: 'b',
+        name: 'c',
+        platform: 'javascript',
+        extra: 'drop',
+      })
+    ).toEqual({
+      id: 'projected:a',
+      slug: 'projected:b',
+      name: 'projected:c',
+      platform: 'projected:javascript',
+    });
+    expect(
+      lenient.Release.parse({
+        version: 'v1',
+        lastCommit: { id: 'c', extra: 'drop' },
+        extra: 'drop',
+      })
+    ).toEqual({ version: 'release:v1', lastCommit: { id: 'projected:c' } });
+
+    const strict = buildSentryProjectionSchemas({
+      mode: 'strict',
+      text: z.string(),
+      optionalText: z.string().nullable().optional(),
+      optionalInt: z.number().int().nullable().optional(),
+      optionalBoolean: z.boolean().nullable().optional(),
+    });
+    expect(strict.Project.safeParse({ id: 'a', slug: 'b', extra: true }).success).toBe(false);
+    expect(strict.Project.safeParse({ id: 'a', slug: 'b', name: null }).success).toBe(true);
   });
 });

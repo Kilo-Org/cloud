@@ -284,39 +284,6 @@ export const SentryStatsRowSchema = z.strictObject({
   quantity: z.number().finite().nonnegative(),
 });
 
-const OptionalText = z.string().nullable().optional();
-const OptionalInt = z.number().int().nullable().optional();
-const ProjectRefSchema = z.strictObject({ id: z.string(), slug: z.string(), name: OptionalText });
-
-export const SentryProjectProjectionSchema = ProjectRefSchema.extend({
-  platform: OptionalText,
-  status: OptionalText,
-  dateCreated: OptionalText,
-});
-
-export const SentryIssueProjectionSchema = z.strictObject({
-  id: z.string(),
-  shortId: z.string(),
-  title: OptionalText,
-  culprit: OptionalText,
-  level: OptionalText,
-  status: OptionalText,
-  project: ProjectRefSchema.optional(),
-  count: OptionalText,
-  userCount: OptionalInt,
-  firstSeen: OptionalText,
-  lastSeen: OptionalText,
-  permalink: OptionalText,
-  metadata: z
-    .strictObject({
-      type: OptionalText,
-      value: OptionalText,
-      filename: OptionalText,
-      function: OptionalText,
-    })
-    .optional(),
-});
-
 export const SentryTagKeySchema = z.enum([
   'environment',
   'release',
@@ -332,66 +299,254 @@ export const SentryTagKeySchema = z.enum([
   'mechanism',
 ]);
 
-const SentryFrameSchema = z.strictObject({
-  filename: OptionalText,
-  function: OptionalText,
-  module: OptionalText,
-  lineNo: OptionalInt,
-  colNo: OptionalInt,
-  inApp: z.boolean().nullable().optional(),
-});
+export type SentryProjectionMode = 'strict' | 'lenient';
 
-export const SentryEventProjectionSchema = z.strictObject({
-  eventID: z.string(),
-  dateCreated: OptionalText,
-  title: OptionalText,
-  message: OptionalText,
-  platform: OptionalText,
-  release: OptionalText,
-  environment: OptionalText,
-  groupID: OptionalText,
-  projectID: OptionalText,
-  tags: z.array(z.strictObject({ key: SentryTagKeySchema, value: z.string() })).optional(),
-  exception: z
-    .strictObject({
-      values: z.array(
-        z.strictObject({
-          type: OptionalText,
-          value: OptionalText,
-          module: OptionalText,
-          stacktrace: z.strictObject({ frames: z.array(SentryFrameSchema) }).optional(),
+export interface SentryProjectionSchemaConfig<
+  Text extends z.ZodTypeAny = z.ZodTypeAny,
+  OptionalText extends z.ZodTypeAny = z.ZodTypeAny,
+  OptionalInt extends z.ZodTypeAny = z.ZodTypeAny,
+  OptionalBoolean extends z.ZodTypeAny = z.ZodTypeAny,
+  ReleaseText extends z.ZodTypeAny = Text,
+  EventRelease extends z.ZodTypeAny = OptionalText,
+  GroupID extends z.ZodTypeAny = OptionalText,
+  ProjectID extends z.ZodTypeAny = OptionalText,
+  Tags extends z.ZodTypeAny | undefined = undefined,
+> {
+  mode: SentryProjectionMode;
+  text: Text;
+  releaseText?: ReleaseText;
+  optionalText: OptionalText;
+  optionalInt: OptionalInt;
+  optionalBoolean: OptionalBoolean;
+  eventRelease?: EventRelease;
+  groupID?: GroupID;
+  projectID?: ProjectID;
+  tags?: Tags;
+}
+
+/**
+ * Canonical Sentry response projection shapes. Strict contracts and the lenient upstream server
+ * projections both derive from this builder so the wire contract and the server projection cannot
+ * drift: strict mode emits strict objects for unknown-key rejection, while lenient mode strips
+ * unknown upstream keys and lets callers supply `.catch(undefined)` field schemas.
+ */
+export function buildSentryProjectionSchemas<
+  Text extends z.ZodTypeAny,
+  OptionalText extends z.ZodTypeAny,
+  OptionalInt extends z.ZodTypeAny,
+  OptionalBoolean extends z.ZodTypeAny,
+  ReleaseText extends z.ZodTypeAny = Text,
+  EventRelease extends z.ZodTypeAny = OptionalText,
+  GroupID extends z.ZodTypeAny = OptionalText,
+  ProjectID extends z.ZodTypeAny = OptionalText,
+  Tags extends z.ZodTypeAny | undefined = undefined,
+>(
+  config: SentryProjectionSchemaConfig<
+    Text,
+    OptionalText,
+    OptionalInt,
+    OptionalBoolean,
+    ReleaseText,
+    EventRelease,
+    GroupID,
+    ProjectID,
+    Tags
+  >
+) {
+  const object = <Shape extends z.ZodRawShape>(shape: Shape): z.ZodObject<Shape> =>
+    config.mode === 'strict' ? z.strictObject(shape) : z.object(shape);
+  const optionalSchema = <Schema extends z.ZodTypeAny>(schema: Schema) =>
+    config.mode === 'strict' ? schema.optional() : schema.optional().catch(undefined);
+  const nullableOptionalSchema = <Schema extends z.ZodTypeAny>(schema: Schema) =>
+    config.mode === 'strict' ? schema.nullable().optional() : schema.nullish().catch(undefined);
+
+  const buildProjectRef = () =>
+    object({
+      id: config.text,
+      slug: config.text,
+      name: config.optionalText,
+    });
+  let projectRefSchema: ReturnType<typeof buildProjectRef> | undefined;
+  const getProjectRef = () => (projectRefSchema ??= buildProjectRef());
+
+  const buildProject = () =>
+    object({
+      ...getProjectRef().shape,
+      platform: config.optionalText,
+      status: config.optionalText,
+      dateCreated: config.optionalText,
+    });
+  let projectSchema: ReturnType<typeof buildProject> | undefined;
+  const getProject = () => (projectSchema ??= buildProject());
+
+  const buildIssue = () =>
+    object({
+      id: config.text,
+      shortId: config.text,
+      title: config.optionalText,
+      culprit: config.optionalText,
+      level: config.optionalText,
+      status: config.optionalText,
+      project: optionalSchema(getProjectRef()),
+      count: config.optionalText,
+      userCount: config.optionalInt,
+      firstSeen: config.optionalText,
+      lastSeen: config.optionalText,
+      permalink: config.optionalText,
+      metadata: optionalSchema(
+        object({
+          type: config.optionalText,
+          value: config.optionalText,
+          filename: config.optionalText,
+          function: config.optionalText,
         })
       ),
-    })
-    .optional(),
-  breadcrumbs: z
-    .array(
-      z.strictObject({
-        category: OptionalText,
-        level: OptionalText,
-        message: OptionalText,
-        timestamp: OptionalText,
-        type: OptionalText,
-      })
-    )
-    .optional(),
-  stacktrace: z.strictObject({ frames: z.array(SentryFrameSchema) }).optional(),
-  threads: z
-    .array(
-      z.strictObject({
-        crashed: z.boolean().nullable().optional(),
-        current: z.boolean().nullable().optional(),
-        stacktrace: z.strictObject({ frames: z.array(SentryFrameSchema) }).optional(),
-      })
-    )
-    .optional(),
+    });
+  let issueSchema: ReturnType<typeof buildIssue> | undefined;
+  const getIssue = () => (issueSchema ??= buildIssue());
+
+  const buildTag = () => object({ key: SentryTagKeySchema, value: config.text });
+  let tagSchema: ReturnType<typeof buildTag> | undefined;
+  const getTag = () => (tagSchema ??= buildTag());
+
+  const buildFrame = () =>
+    object({
+      filename: config.optionalText,
+      function: config.optionalText,
+      module: config.optionalText,
+      lineNo: config.optionalInt,
+      colNo: config.optionalInt,
+      inApp: config.optionalBoolean,
+    });
+  let frameSchema: ReturnType<typeof buildFrame> | undefined;
+  const getFrame = () => (frameSchema ??= buildFrame());
+
+  const buildStacktrace = () => object({ frames: z.array(getFrame()) });
+  let stacktraceSchema: ReturnType<typeof buildStacktrace> | undefined;
+  const getStacktrace = () => (stacktraceSchema ??= buildStacktrace());
+
+  const buildException = () =>
+    object({
+      values: z.array(
+        object({
+          type: config.optionalText,
+          value: config.optionalText,
+          module: config.optionalText,
+          stacktrace: optionalSchema(getStacktrace()),
+        })
+      ),
+    });
+  let exceptionSchema: ReturnType<typeof buildException> | undefined;
+  const getException = () => (exceptionSchema ??= buildException());
+
+  const buildBreadcrumb = () =>
+    object({
+      category: config.optionalText,
+      level: config.optionalText,
+      message: config.optionalText,
+      timestamp: config.optionalText,
+      type: config.optionalText,
+    });
+  let breadcrumbSchema: ReturnType<typeof buildBreadcrumb> | undefined;
+  const getBreadcrumb = () => (breadcrumbSchema ??= buildBreadcrumb());
+
+  const buildThread = () =>
+    object({
+      crashed: config.optionalBoolean,
+      current: config.optionalBoolean,
+      stacktrace: optionalSchema(getStacktrace()),
+    });
+  let threadSchema: ReturnType<typeof buildThread> | undefined;
+  const getThread = () => (threadSchema ??= buildThread());
+
+  const buildRelease = () =>
+    object({
+      version: config.releaseText ?? config.text,
+      dateCreated: config.optionalText,
+      lastCommit: nullableOptionalSchema(object({ id: config.text })),
+    });
+  let releaseSchema: ReturnType<typeof buildRelease> | undefined;
+  const getRelease = () => (releaseSchema ??= buildRelease());
+
+  const buildEventBaseShape = () => ({
+    eventID: config.text,
+    dateCreated: config.optionalText,
+    title: config.optionalText,
+    message: config.optionalText,
+    platform: config.optionalText,
+    release: config.eventRelease ?? config.optionalText,
+    environment: config.optionalText,
+    groupID: config.groupID ?? config.optionalText,
+    projectID: config.projectID ?? config.optionalText,
+    tags: config.tags ?? optionalSchema(z.array(getTag())),
+  });
+
+  const buildEvent = () =>
+    object({
+      ...buildEventBaseShape(),
+      exception: optionalSchema(getException()),
+      breadcrumbs: optionalSchema(z.array(getBreadcrumb())),
+      stacktrace: optionalSchema(getStacktrace()),
+      threads: optionalSchema(z.array(getThread())),
+    });
+  let eventSchema: ReturnType<typeof buildEvent> | undefined;
+  const getEvent = () => (eventSchema ??= buildEvent());
+
+  return {
+    get ProjectRef() {
+      return getProjectRef();
+    },
+    get Project() {
+      return getProject();
+    },
+    get Issue() {
+      return getIssue();
+    },
+    get Release() {
+      return getRelease();
+    },
+    get Frame() {
+      return getFrame();
+    },
+    get Stacktrace() {
+      return getStacktrace();
+    },
+    get Exception() {
+      return getException();
+    },
+    get Breadcrumb() {
+      return getBreadcrumb();
+    },
+    get Thread() {
+      return getThread();
+    },
+    get EventBaseShape() {
+      return buildEventBaseShape();
+    },
+    get Event() {
+      return getEvent();
+    },
+  };
+}
+
+const OptionalText = z.string().nullable().optional();
+const OptionalInt = z.number().int().nullable().optional();
+
+const strictSentryProjections = buildSentryProjectionSchemas({
+  mode: 'strict' as const,
+  text: z.string(),
+  optionalText: OptionalText,
+  optionalInt: OptionalInt,
+  optionalBoolean: z.boolean().nullable().optional(),
 });
 
-export const SentryReleaseProjectionSchema = z.strictObject({
-  version: z.string(),
-  dateCreated: OptionalText,
-  lastCommit: z.strictObject({ id: z.string() }).nullable().optional(),
-});
+export const SentryProjectProjectionSchema = strictSentryProjections.Project;
+
+export const SentryIssueProjectionSchema = strictSentryProjections.Issue;
+
+export const SentryEventProjectionSchema = strictSentryProjections.Event;
+
+export const SentryReleaseProjectionSchema = strictSentryProjections.Release;
 
 const Ok = { status: z.literal('ok'), durationMs: z.number().int().nonnegative() };
 const Page = {

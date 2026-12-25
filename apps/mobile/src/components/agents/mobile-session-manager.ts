@@ -394,13 +394,17 @@ export function createMobileAgentSessionManager({
     return catalogCache.row;
   };
   const rememberResolvedReadOnly = (sessionId: KiloSessionId, row: CatalogSession | null): void => {
-    if (!readScope.signal.aborted) {
-      resolvedReadOnly = {
-        sessionId,
-        row,
-        expiresAt: Date.now() + SESSION_METADATA_TTL_MS,
-      };
+    if (readScope.signal.aborted) {
+      return;
     }
+    // Keep an unexpired entry's original deadline so the fetch fast path
+    // feeding a cached row back cannot slide the TTL forward on every reopen.
+    const existing = resolvedReadOnly;
+    const expiresAt =
+      existing?.sessionId === sessionId && existing.expiresAt > Date.now()
+        ? existing.expiresAt
+        : Date.now() + SESSION_METADATA_TTL_MS;
+    resolvedReadOnly = { sessionId, row, expiresAt };
   };
   const clearResolvedReadOnly = (sessionId: KiloSessionId): void => {
     if (resolvedReadOnly?.sessionId === sessionId) {

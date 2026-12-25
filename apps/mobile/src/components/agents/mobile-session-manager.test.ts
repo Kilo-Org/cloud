@@ -1380,6 +1380,34 @@ describe('createMobileAgentSessionManager cold open', () => {
     expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
   });
 
+  it('does not extend cached read-only metadata expiry across reopen cycles', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));
+      activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+      const { config } = setup();
+
+      await config.resolveSession(SESSION_ID);
+      await config.fetchSession(SESSION_ID);
+      vi.advanceTimersByTime(20_000);
+      await config.resolveSession(SESSION_ID);
+      await config.fetchSession(SESSION_ID);
+      expect(getSessionQuery).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(20_000);
+      getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: 'agent_2' }));
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        type: 'cloud-agent',
+        cloudAgentSessionId: 'agent_2',
+      });
+
+      expect(getSessionQuery).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('expires cached read-only metadata after the TTL', async () => {
     vi.useFakeTimers();
     try {

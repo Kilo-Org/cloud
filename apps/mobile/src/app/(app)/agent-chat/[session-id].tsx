@@ -134,6 +134,9 @@ export default function SessionDetailScreen() {
   // of issuing its own `getWithRuntimeState`, so this key is the single refresh.
   useRouteForegroundRefresh([
     trpc.cliSessionsV2.getWithRuntimeState.queryKey({ session_id: sessionId ?? '' }),
+    // Share state still reads `cliSessionsV2.get`, so foreground refresh keeps
+    // that query fresh alongside the route metadata read.
+    trpc.cliSessionsV2.get.queryKey({ session_id: sessionId ?? '' }),
     [['modelPreferences']],
   ]);
 
@@ -147,6 +150,14 @@ export default function SessionDetailScreen() {
   // a fresh sign-in is not a restore, so the route must stay pending
   // (`identityPending`) until `user.getMe` answers.
   const restoredUserId = useRestoredAccountId(owner.authEpoch, owner.restored);
+  // The route metadata query owns the session's metadata read only when the
+  // live owner can address the personal session. A restored identity or an
+  // explicit organization route keeps the session screen's own refresh path.
+  const routeMetadataQueryEnabled =
+    isAuthenticatedOwner(owner) &&
+    routeOrganizationId === undefined &&
+    sessionId !== null &&
+    isAddressableStoredSessionId(sessionId);
   const sessionQuery = useQuery(
     {
       ...trpc.cliSessionsV2.getWithRuntimeState.queryOptions(
@@ -192,11 +203,7 @@ export default function SessionDetailScreen() {
       // without an organization. The rule accepts every id shape the store can
       // hold, not only the canonical one, because an older stored session is
       // addressed by the id it was created with.
-      enabled:
-        isAuthenticatedOwner(owner) &&
-        routeOrganizationId === undefined &&
-        sessionId !== null &&
-        isAddressableStoredSessionId(sessionId),
+      enabled: routeMetadataQueryEnabled,
     }
     // The route renders the session's own subtree; no suspense boundary.
   );
@@ -430,7 +437,7 @@ export default function SessionDetailScreen() {
         openStartedAt={openStart.current.startedAt}
         resumeAt={resumeAt}
         routeMetadataRefresh={
-          routeOrganizationId === undefined
+          routeMetadataQueryEnabled
             ? {
                 associatedPr: sessionQuery.data?.associatedPr ?? null,
                 updatedAt: sessionQuery.dataUpdatedAt,

@@ -1038,6 +1038,7 @@ export function SessionDetailContent({
   routeMetadataRefreshRef.current = routeMetadataRefresh;
   const routeMetadataRefreshEnabled = routeMetadataRefresh !== undefined;
   const routeMetadataUpdatedAt = routeMetadataRefresh?.updatedAt ?? 0;
+  const routeFocusedRef = useRef(false);
   const routeFollowUpRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skipNextRouteFollowUpRef = useRef(false);
   const clearRouteFollowUp = useCallback(() => {
@@ -1047,11 +1048,14 @@ export function SessionDetailContent({
     }
   }, []);
   const scheduleRouteFollowUp = useCallback(() => {
-    if (routeFollowUpRef.current !== null) {
+    if (!routeFocusedRef.current || routeFollowUpRef.current !== null) {
       return;
     }
     routeFollowUpRef.current = setTimeout(() => {
       routeFollowUpRef.current = null;
+      if (!routeFocusedRef.current) {
+        return;
+      }
       const latest = routeMetadataRefreshRef.current;
       if (!latest) {
         return;
@@ -1070,13 +1074,63 @@ export function SessionDetailContent({
     }, 4000);
   }, []);
 
+  // Mirror route metadata onto the manager once its fetched session data has
+  // landed. A route refresh can resolve before the manager finishes opening
+  // the session, so the effect subscribes rather than dropping the update. When
+  // the route query has no data yet, the manager's fetched PR still drives the
+  // one-shot pending-review follow-up.
   useEffect(() => {
-    const route = routeMetadataRefreshRef.current;
+    if (!routeMetadataRefreshEnabled) {
+      return undefined;
+    }
+    let active = true;
+    const syncFetchedData = () => {
+      if (!active) {
+        return;
+      }
+      const fetched = store.get(manager.atoms.fetchedSessionData);
+      if (fetched?.kiloSessionId !== sessionId) {
+        return;
+      }
+      const route = routeMetadataRefreshRef.current;
+      if (route && route.updatedAt > 0) {
+        if (fetched.associatedPr !== route.associatedPr) {
+          manager.updateFetchedAssociatedPr(route.associatedPr);
+        }
+        return;
+      }
+      if (fetched.associatedPr?.reviewDecisionPending && !skipNextRouteFollowUpRef.current) {
+        scheduleRouteFollowUp();
+      }
+    };
+    syncFetchedData();
+    const unsubscribe = store.sub(manager.atoms.fetchedSessionData, syncFetchedData);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [
+    manager,
+    sessionId,
+    store,
+    routeMetadataRefreshEnabled,
+    routeMetadataUpdatedAt,
+    scheduleRouteFollowUp,
+  ]);
+
+  useEffect(() => {
+    if (!routeMetadataRefreshEnabled) {
+      return;
+    }
     clearRouteFollowUp();
+    const route = routeMetadataRefreshRef.current;
     if (!route || routeMetadataUpdatedAt <= 0) {
       return;
     }
-    manager.updateFetchedAssociatedPr(route.associatedPr);
+    const fetched = store.get(manager.atoms.fetchedSessionData);
+    if (fetched?.kiloSessionId === sessionId && fetched.associatedPr !== route.associatedPr) {
+      manager.updateFetchedAssociatedPr(route.associatedPr);
+    }
     if (skipNextRouteFollowUpRef.current) {
       skipNextRouteFollowUpRef.current = false;
       return;
@@ -1084,7 +1138,15 @@ export function SessionDetailContent({
     if (route.associatedPr?.reviewDecisionPending) {
       scheduleRouteFollowUp();
     }
-  }, [manager, routeMetadataUpdatedAt, clearRouteFollowUp, scheduleRouteFollowUp]);
+  }, [
+    manager,
+    sessionId,
+    store,
+    routeMetadataUpdatedAt,
+    routeMetadataRefreshEnabled,
+    clearRouteFollowUp,
+    scheduleRouteFollowUp,
+  ]);
   useEffect(
     () => () => {
       clearRouteFollowUp();
@@ -1102,8 +1164,21 @@ export function SessionDetailContent({
   useFocusEffect(
     useCallback(() => {
       if (routeMetadataRefreshEnabled) {
+        routeFocusedRef.current = true;
         skipNextRouteFollowUpRef.current = false;
+        const route = routeMetadataRefreshRef.current;
+        if (route && route.updatedAt > 0) {
+          if (route.associatedPr?.reviewDecisionPending) {
+            scheduleRouteFollowUp();
+          }
+        } else {
+          const fetched = store.get(manager.atoms.fetchedSessionData);
+          if (fetched?.kiloSessionId === sessionId && fetched.associatedPr?.reviewDecisionPending) {
+            scheduleRouteFollowUp();
+          }
+        }
         return () => {
+          routeFocusedRef.current = false;
           clearRouteFollowUp();
         };
       }
@@ -1179,7 +1254,14 @@ export function SessionDetailContent({
           clearTimeout(pendingTimeout);
         }
       };
-    }, [manager, sessionId, store, routeMetadataRefreshEnabled, clearRouteFollowUp])
+    }, [
+      manager,
+      sessionId,
+      store,
+      routeMetadataRefreshEnabled,
+      clearRouteFollowUp,
+      scheduleRouteFollowUp,
+    ])
   );
 
   useEffect(() => {

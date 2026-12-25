@@ -1253,6 +1253,87 @@ describe('createMobileAgentSessionManager seeded route metadata', () => {
     expect(getSessionQuery).not.toHaveBeenCalled();
     expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
   });
+
+  it('reuses the route runtime state for a workspace fetchCloudSession without a DO read', async () => {
+    const workspaceId = 'workspace_route_runtime_seed';
+    const { config } = setup({
+      sessionId: SESSION_ID,
+      data: runtimeRow({
+        cloud_agent_session_id: workspaceId,
+        runtimeState: {
+          sessionId: workspaceId,
+          title: 'Route workspace title',
+        },
+      }),
+      fetchedAt: Date.now(),
+    });
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      type: 'cloud-agent',
+      cloudAgentSessionId: workspaceId,
+    });
+    const fetchCloudSession = config.fetchCloudSession;
+    if (!fetchCloudSession) {
+      throw new Error('expected fetchCloudSession');
+    }
+    await expect(fetchCloudSession(workspaceId as CloudAgentSessionId)).resolves.toMatchObject({
+      sessionId: workspaceId,
+      title: 'Route workspace title',
+    });
+
+    expect(getCloudSessionQuery).not.toHaveBeenCalled();
+    expect(getOrganizationCloudSessionQuery).not.toHaveBeenCalled();
+  });
+
+  it('keeps seed-derived metadata anchored to the seed expiry instead of sliding the TTL', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      getSessionQuery.mockResolvedValue(catalogRow());
+      const { config } = setup({
+        sessionId: SESSION_ID,
+        data: runtimeRow(),
+        fetchedAt: Date.now(),
+      });
+
+      // Consume the seed partway through its TTL. A memo whose deadline was
+      // restamped at consumption would stay valid for another 20s past the
+      // seed's own expiry, while the anchored entry expires on time.
+      vi.advanceTimersByTime(20_000);
+      await config.fetchSession(SESSION_ID);
+      vi.advanceTimersByTime(11_000);
+      await config.resolveSession(SESSION_ID);
+
+      expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps seed-derived read-only evidence anchored to the seed expiry', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));
+      activeSessionsListQuery.mockResolvedValue({ sessions: [] });
+      const { config } = setup({
+        sessionId: SESSION_ID,
+        data: runtimeRow({ cloud_agent_session_id: null }),
+        fetchedAt: Date.now(),
+      });
+
+      // Consume the seed partway through its TTL, then cross its own expiry
+      // while a restamped read-only entry would still be unexpired.
+      vi.advanceTimersByTime(20_000);
+      await config.resolveSession(SESSION_ID);
+      vi.advanceTimersByTime(11_000);
+      await config.resolveSession(SESSION_ID);
+
+      expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('createMobileAgentSessionManager cold open', () => {

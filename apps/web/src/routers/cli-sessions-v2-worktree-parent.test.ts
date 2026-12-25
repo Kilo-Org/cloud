@@ -688,7 +688,7 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     ).resolves.toBeNull();
     await expect(
       caller.getWithRuntimeState({ session_id: ANCHOR_KILO_SESSION_ID })
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     await expect(
       caller.getSession({ cloudAgentSessionId: ANCHOR_SESSION_ID })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });

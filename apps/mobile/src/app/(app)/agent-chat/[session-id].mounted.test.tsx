@@ -48,6 +48,7 @@ const queryOptionsMock = vi.hoisted(() => vi.fn());
 const cliSessionGetQueryKeyMock = vi.hoisted(() =>
   vi.fn(() => [['cliSessionsV2', 'getWithRuntimeState']])
 );
+const cliSessionCatalogQueryKeyMock = vi.hoisted(() => vi.fn(() => [['cliSessionsV2', 'get']]));
 const organizations = vi.hoisted(() => [
   {
     organizationId: '3f6c1d9a-8b2e-4c7f-9a1d-5e8b2c4f6a10',
@@ -254,6 +255,9 @@ vi.mock('@/lib/trpc', () => ({
       getWithRuntimeState: {
         queryOptions: queryOptionsMock,
         queryKey: cliSessionGetQueryKeyMock,
+      },
+      get: {
+        queryKey: cliSessionCatalogQueryKeyMock,
       },
     },
   }),
@@ -1023,6 +1027,13 @@ describe('SessionDetailScreen restored scope', () => {
     }
   );
 
+  it('leaves metadata refresh to the session screen while the route query is disabled', async () => {
+    const renderer = await mountRestoredScope();
+    const content = findByType(renderer.root, 'SessionDetailContent');
+    expect(content).toHaveLength(1);
+    expect(propOf(content[0], 'routeMetadataRefresh')).toBeUndefined();
+  });
+
   it('remounts the session when the confirmation names a different account than the hint', async () => {
     const renderer = await mountRestoredScope();
     expect(findByType(renderer.root, 'SessionDetailContent')).toHaveLength(1);
@@ -1218,9 +1229,16 @@ describe('SessionDetailScreen foreground refresh scope', () => {
     expect(cliSessionGetQueryKeyMock).toHaveBeenCalledWith({
       session_id: 'ses_12345678901234567890123456',
     });
+    expect(cliSessionCatalogQueryKeyMock).toHaveBeenCalledWith({
+      session_id: 'ses_12345678901234567890123456',
+    });
     expect(useRouteForegroundRefreshMock).toHaveBeenCalled();
     const keys = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[0];
-    expect(keys).toEqual([[['cliSessionsV2', 'getWithRuntimeState']], [['modelPreferences']]]);
+    expect(keys).toEqual([
+      [['cliSessionsV2', 'getWithRuntimeState']],
+      [['cliSessionsV2', 'get']],
+      [['modelPreferences']],
+    ]);
     // The whole-procedure prefix would refetch every retained `cliSessionsV2`
     // query — the stored `cliSessionsV2.list` pages behind this pushed route.
     expect(keys).not.toContainEqual([['cliSessionsV2']]);

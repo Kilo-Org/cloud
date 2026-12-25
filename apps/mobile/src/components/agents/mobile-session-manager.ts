@@ -418,17 +418,24 @@ export function createMobileAgentSessionManager({
     }
     return catalogCache.row;
   };
-  const rememberResolvedReadOnly = (sessionId: KiloSessionId, row: CatalogSession | null): void => {
+  const rememberResolvedReadOnly = (
+    sessionId: KiloSessionId,
+    row: CatalogSession | null,
+    anchorExpiresAt?: number
+  ): void => {
     if (readScope.signal.aborted) {
       return;
     }
-    // Keep an unexpired entry's original deadline so the fetch fast path
-    // feeding a cached row back cannot slide the TTL forward on every reopen.
+    // Keep an unexpired entry's original deadline (or the seed's deadline when
+    // derived from route metadata) so feeding a cached row back cannot slide
+    // the TTL forward on every reopen.
+    const now = Date.now();
     const existing = resolvedReadOnly;
     const expiresAt =
-      existing?.sessionId === sessionId && existing.expiresAt > Date.now()
+      anchorExpiresAt ??
+      (existing?.sessionId === sessionId && existing.expiresAt > now
         ? existing.expiresAt
-        : Date.now() + SESSION_METADATA_TTL_MS;
+        : now + SESSION_METADATA_TTL_MS);
     resolvedReadOnly = { sessionId, row, expiresAt };
   };
   const clearResolvedReadOnly = (sessionId: KiloSessionId): void => {
@@ -438,22 +445,25 @@ export function createMobileAgentSessionManager({
   };
   const rememberFetchedMetadata = (
     sessionId: KiloSessionId,
-    cloudAgentSessionId: CloudAgentSessionId | null
+    cloudAgentSessionId: CloudAgentSessionId | null,
+    anchorExpiresAt?: number
   ): void => {
     if (!readScope.signal.aborted) {
       fetchedMetadata = {
         sessionId,
         cloudAgentSessionId,
-        expiresAt: Date.now() + SESSION_METADATA_TTL_MS,
+        expiresAt: anchorExpiresAt ?? Date.now() + SESSION_METADATA_TTL_MS,
       };
       if (cloudAgentSessionId === null) {
-        rememberResolvedReadOnly(sessionId, null);
+        rememberResolvedReadOnly(sessionId, null, anchorExpiresAt);
       } else {
         clearResolvedReadOnly(sessionId);
       }
     }
   };
-  const peekSeededRuntimeMetadata = (sessionId: KiloSessionId): SessionWithRuntimeState | null => {
+  const peekSeededRuntimeMetadata = (
+    sessionId: KiloSessionId
+  ): { data: SessionWithRuntimeState; expiresAt: number } | null => {
     if (seededRuntimeMetadata?.sessionId !== sessionId) {
       return null;
     }
@@ -461,15 +471,39 @@ export function createMobileAgentSessionManager({
       seededRuntimeMetadata = null;
       return null;
     }
-    return seededRuntimeMetadata.data;
+    return {
+      data: seededRuntimeMetadata.data,
+      expiresAt: seededRuntimeMetadata.expiresAt,
+    };
   };
-  const takeSeededRuntimeMetadata = (sessionId: KiloSessionId): SessionWithRuntimeState | null => {
+  const takeSeededRuntimeMetadata = (
+    sessionId: KiloSessionId
+  ): { data: SessionWithRuntimeState; expiresAt: number } | null => {
     if (seededRuntimeMetadata?.sessionId !== sessionId) {
       return null;
     }
     const entry = seededRuntimeMetadata;
     seededRuntimeMetadata = null;
-    return entry.expiresAt > Date.now() ? entry.data : null;
+    return entry.expiresAt > Date.now() ? { data: entry.data, expiresAt: entry.expiresAt } : null;
+  };
+  const takeSeededCloudSessionMetadata = (
+    cloudAgentSessionId: CloudAgentSessionId
+  ): SessionWithRuntimeState['runtimeState'] | null => {
+    const entry = seededRuntimeMetadata;
+    if (entry === null) {
+      return null;
+    }
+    if (entry.expiresAt <= Date.now()) {
+      seededRuntimeMetadata = null;
+      return null;
+    }
+    if (parseCloudAgentSessionId(entry.data.cloud_agent_session_id) !== cloudAgentSessionId) {
+      return null;
+    }
+    seededRuntimeMetadata = null;
+    organizationId ??= parseOrganizationScope(entry.data.organization_id);
+    const runtimeState = entry.data.runtimeState;
+    return runtimeState?.sessionId === cloudAgentSessionId ? runtimeState : null;
   };
   const sessionDataFromRuntime = (
     kiloSessionId: KiloSessionId,
@@ -609,13 +643,15 @@ export function createMobileAgentSessionManager({
       if (!fromMemo) {
         const seeded = peekSeededRuntimeMetadata(kiloSessionId);
         if (seeded) {
-          organizationId ??= parseOrganizationScope(seeded.organization_id);
-          cloudAgentSessionId = parseCloudAgentSessionId(seeded.cloud_agent_session_id);
+          const { data, expiresAt } = seeded;
+          organizationId ??= parseOrganizationScope(data.organization_id);
+          cloudAgentSessionId = parseCloudAgentSessionId(data.cloud_agent_session_id);
           if (cloudAgentSessionId?.startsWith('workspace_')) {
-            takeSeededRuntimeMetadata(kiloSessionId);
-            rememberFetchedMetadata(kiloSessionId, cloudAgentSessionId);
+            // Keep the seed for `fetchCloudSession` so the workspace open reuses
+            // the route's runtime state instead of reading the DO again.
+            rememberFetchedMetadata(kiloSessionId, cloudAgentSessionId, expiresAt);
           } else if (cloudAgentSessionId === null) {
-            rememberResolvedReadOnly(kiloSessionId, null);
+            rememberResolvedReadOnly(kiloSessionId, null, expiresAt);
           } else {
             clearResolvedReadOnly(kiloSessionId);
           }
@@ -739,6 +775,10 @@ export function createMobileAgentSessionManager({
       const cloudAgentSessionId = parseCloudAgentSessionId(sessionId);
       if (cloudAgentSessionId === null) {
         throw new Error('Cloud Agent session metadata requires a session id');
+      }
+      const seededRuntimeState = takeSeededCloudSessionMetadata(cloudAgentSessionId);
+      if (seededRuntimeState !== null) {
+        return seededRuntimeState;
       }
       const metadata = organizationId
         ? await trpcClient.organizations.cloudAgentNext.getSession.query({
@@ -893,10 +933,11 @@ export function createMobileAgentSessionManager({
     fetchSession: async (kiloSessionId: KiloSessionId): Promise<FetchedSessionData> => {
       const seeded = takeSeededRuntimeMetadata(kiloSessionId);
       if (seeded) {
-        organizationId ??= parseOrganizationScope(seeded.organization_id);
-        const cloudAgentSessionId = parseCloudAgentSessionId(seeded.cloud_agent_session_id);
-        rememberFetchedMetadata(kiloSessionId, cloudAgentSessionId);
-        return sessionDataFromRuntime(kiloSessionId, seeded);
+        const { data, expiresAt } = seeded;
+        organizationId ??= parseOrganizationScope(data.organization_id);
+        const cloudAgentSessionId = parseCloudAgentSessionId(data.cloud_agent_session_id);
+        rememberFetchedMetadata(kiloSessionId, cloudAgentSessionId, expiresAt);
+        return sessionDataFromRuntime(kiloSessionId, data);
       }
       let catalogRow = takeCatalogSession(kiloSessionId);
       if (catalogRow === null) {

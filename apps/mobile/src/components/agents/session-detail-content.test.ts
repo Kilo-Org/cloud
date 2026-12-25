@@ -3610,6 +3610,123 @@ describe('session detail route-owned metadata refresh', () => {
 
     expect(cliGetWithRuntimeStateQuery).not.toHaveBeenCalled();
   });
+
+  it('applies route PR metadata once the manager fetched session data lands', async () => {
+    const metadata = Promise.withResolvers<undefined>();
+    associatedPrMountOption = null;
+    const refetch = vi.fn(() => Promise.resolve({ isError: false }));
+    const view = await mountDetails([], {
+      metadataReady: metadata.promise,
+      routeMetadataRefresh: {
+        associatedPr: ASSOCIATED_PR,
+        updatedAt: 1,
+        refetch,
+      },
+    });
+    expect(view.store.get(view.manager.atoms.fetchedSessionData)).toBeNull();
+
+    await act(async () => {
+      metadata.resolve(undefined);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(
+      () => view.store.get(view.manager.atoms.fetchedSessionData)?.kiloSessionId === ROOT_ID
+    );
+
+    expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toEqual(
+      ASSOCIATED_PR
+    );
+  });
+
+  it('schedules the pending-review follow-up from fetched data when route data is absent', async () => {
+    associatedPrMountOption = { ...ASSOCIATED_PR, reviewDecisionPending: true };
+    const refetch = vi.fn(() => Promise.resolve({ isError: false }));
+    const focusEffectsBefore = vi.mocked(useFocusEffect).mock.calls.length;
+    const view = await mountDetails([], {
+      routeMetadataRefresh: {
+        associatedPr: null,
+        updatedAt: 0,
+        refetch,
+      },
+    });
+    await waitFor(
+      () => view.store.get(view.manager.atoms.fetchedSessionData)?.kiloSessionId === ROOT_ID
+    );
+    const focusEffects = vi
+      .mocked(useFocusEffect)
+      .mock.calls.slice(focusEffectsBefore)
+      .map(([effect]) => effect);
+
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        for (const effect of focusEffects) {
+          effect();
+        }
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+        await Promise.resolve();
+      });
+      expect(refetch).toHaveBeenCalledTimes(1);
+
+      // One follow-up per focus: an unrelated fetched-data write before the
+      // route metadata lands must not arm a second timer.
+      act(() => {
+        view.manager.updateFetchedAssociatedPr({
+          ...ASSOCIATED_PR,
+          title: 'Updated while route data is absent',
+          reviewDecisionPending: true,
+        });
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+        await Promise.resolve();
+      });
+      expect(refetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not arm the route pending-review follow-up while unfocused', async () => {
+    associatedPrMountOption = null;
+    const refetch = vi.fn(() => Promise.resolve({ isError: false }));
+    const routeMetadataRefresh: {
+      current: NonNullable<ComponentProps<typeof SessionDetailContent>['routeMetadataRefresh']>;
+    } = {
+      current: {
+        associatedPr: null,
+        updatedAt: 0,
+        refetch,
+      },
+    };
+    const view = await mountDetails([], {
+      routeMetadataRefreshRef: routeMetadataRefresh,
+    });
+    await waitFor(
+      () => view.store.get(view.manager.atoms.fetchedSessionData)?.kiloSessionId === ROOT_ID
+    );
+
+    routeMetadataRefresh.current = {
+      associatedPr: { ...ASSOCIATED_PR, reviewDecisionPending: true },
+      updatedAt: 1,
+      refetch,
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await view.rerenderRouteMetadata();
+      expect(vi.getTimerCount()).toBe(0);
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+        await Promise.resolve();
+      });
+      expect(refetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('session detail connection latch', () => {

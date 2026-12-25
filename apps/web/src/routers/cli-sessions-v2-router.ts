@@ -205,6 +205,7 @@ import {
   readHostedSessionCandidates,
   readHostedSessionRow,
   type HostedSessionCandidate,
+  type HostedSessionRow,
 } from '@/lib/cloud-agent/hosted-session-rows';
 import { mergeOrderedSessionPages } from '@/lib/cloud-agent/session-list-merge';
 import {
@@ -781,6 +782,94 @@ export async function loadCliSessionWithMetadata(sessionId: string, userId: stri
 export type AuthorizedCliSessionRow = NonNullable<
   Awaited<ReturnType<typeof loadCliSessionWithMetadata>>
 >;
+
+type SessionAssociatedPrCacheFields = Pick<
+  AuthorizedCliSessionRow,
+  | 'pr_url'
+  | 'pr_number'
+  | 'pr_state'
+  | 'pr_title'
+  | 'pr_head_sha'
+  | 'pr_observations'
+  | 'pr_last_synced_at'
+  | 'pr_review_decision'
+  | 'review_decision_pending'
+  | 'pr_base_ref'
+  | 'stack_number'
+  | 'stack_position'
+  | 'stack_size'
+  | 'pr_from_workspace'
+>;
+
+const EMPTY_SESSION_ASSOCIATED_PR: SessionAssociatedPrCacheFields = {
+  pr_url: null,
+  pr_number: null,
+  pr_state: null,
+  pr_title: null,
+  pr_head_sha: null,
+  pr_observations: null,
+  pr_last_synced_at: null,
+  pr_review_decision: null,
+  review_decision_pending: null,
+  pr_base_ref: null,
+  stack_number: null,
+  stack_position: null,
+  stack_size: null,
+  pr_from_workspace: false,
+};
+
+function pickSessionAssociatedPrFields(
+  row: AuthorizedCliSessionRow
+): SessionAssociatedPrCacheFields {
+  return {
+    pr_url: row.pr_url,
+    pr_number: row.pr_number,
+    pr_state: row.pr_state,
+    pr_title: row.pr_title,
+    pr_head_sha: row.pr_head_sha,
+    pr_observations: row.pr_observations,
+    pr_last_synced_at: row.pr_last_synced_at,
+    pr_review_decision: row.pr_review_decision,
+    review_decision_pending: row.review_decision_pending,
+    pr_base_ref: row.pr_base_ref,
+    stack_number: row.stack_number,
+    stack_position: row.stack_position,
+    stack_size: row.stack_size,
+    pr_from_workspace: row.pr_from_workspace,
+  };
+}
+
+/**
+ * Presents a Session Sync hosted summary in the legacy row shape, keeping the
+ * hosted title and identity while preserving a dual-written row's linked PR
+ * evidence.
+ */
+function buildHostedCliSessionRow(
+  hosted: HostedSessionRow,
+  legacy: AuthorizedCliSessionRow | undefined
+): AuthorizedCliSessionRow {
+  const { latest_run_status, latest_run_failure_kind, latest_run_terminal_at, ...hostedSession } =
+    hosted;
+  const session = legacy
+    ? {
+        ...hostedSession,
+        platform: hostedSession.platform ?? legacy.session.platform,
+        pr_url: hostedSession.pr_url ?? legacy.session.pr_url,
+        pr_number: hostedSession.pr_number ?? legacy.session.pr_number,
+        pr_head_ref: hostedSession.pr_head_ref ?? legacy.session.pr_head_ref,
+        pr_head_sha: hostedSession.pr_head_sha ?? legacy.session.pr_head_sha,
+        pr_link_verified_at:
+          hostedSession.pr_link_verified_at ?? legacy.session.pr_link_verified_at,
+      }
+    : hostedSession;
+  return {
+    session,
+    latest_run_status,
+    latest_run_failure_kind,
+    latest_run_terminal_at,
+    ...(legacy ? pickSessionAssociatedPrFields(legacy) : EMPTY_SESSION_ASSOCIATED_PR),
+  };
+}
 
 function isReusablePreloadedSession(
   preloadedRow: PrefetchedCliSession | null | undefined,
@@ -2754,16 +2843,55 @@ export const cliSessionsV2Router = createTRPCRouter({
     .query(async ({ ctx, input, signal }) => {
       const { session_id } = input;
 
-      // 1. Fetch from DB with ownership check, LEFT JOINing the PR cache by PR
-      //    identity through the shared predicate. A session with no verified
-      //    stored link joins nothing and shows no PR.
-      const row = await loadCliSessionWithMetadata(session_id, ctx.user.id);
+      // 1. Fetch from DB without the owner filter first, LEFT JOINing the PR
+      //    cache by PR identity through the shared predicate, so a session that
+      //    exists for another account is distinguishable from one that does
+      //    not exist. The session-resume gate and the mobile route render those
+      //    denials differently, matching `get`.
+      const rows = await db
+        .select({
+          session: cli_sessions_v2,
+          ...latestRunFields,
+          ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
+        })
+        .from(cli_sessions_v2)
+        .leftJoinLateral(sessionAssociatedPr, sql`true`)
+        .where(eq(cli_sessions_v2.session_id, session_id));
+
+      const ownedRow = rows.find(candidate => candidate.session.kilo_user_id === ctx.user.id);
+      let row = ownedRow;
+
+      // A hosted session is read from Session Sync first, whether or not the
+      // dual-written legacy row still exists: the cutover must not stay hidden
+      // behind that row. A local CLI session and a Session Sync outage keep the
+      // legacy row.
+      if (
+        hostedSummariesConfigured() &&
+        (ownedRow === undefined || ownedRow.session.cloud_agent_session_id !== null)
+      ) {
+        const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId: session_id });
+        if (hosted !== null) {
+          row = buildHostedCliSessionRow(hosted.row, ownedRow);
+        } else if (ownedRow !== undefined && ownedRow.session.cloud_agent_session_id !== null) {
+          logHostedSummaryFallback('session_get', {
+            userId: ctx.user.id,
+            organizationId: ownedRow.session.organization_id,
+          });
+        }
+      }
 
       if (!row) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Session not found',
-        });
+        throw new TRPCError(
+          rows.length > 0
+            ? {
+                code: 'UNAUTHORIZED',
+                message: 'You do not have access to this session',
+              }
+            : {
+                code: 'NOT_FOUND',
+                message: 'Session not found',
+              }
+        );
       }
 
       const { session } = row;

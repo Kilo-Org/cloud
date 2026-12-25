@@ -17,6 +17,30 @@ jest.mock('@/lib/cloud-agent/session-sync-summaries', () => ({
     mockLookupSummary(...args),
 }));
 
+jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => {
+  const actual = jest.requireActual('@/lib/cloud-agent-next/cloud-agent-client') as Record<
+    string,
+    unknown
+  >;
+  return {
+    ...actual,
+    createCloudAgentNextClient: jest.fn(() => ({
+      getSessionIfPresent: jest.fn(async () => null),
+    })),
+  };
+});
+
+jest.mock('@/lib/cloud-agent-next/request-control-token', () => {
+  const actual = jest.requireActual('@/lib/cloud-agent-next/request-control-token') as Record<
+    string,
+    unknown
+  >;
+  return {
+    ...actual,
+    createCloudAgentControlToken: jest.fn(async () => 'test-cloud-agent-control-token'),
+  };
+});
+
 jest.mock('@/lib/cloud-agent/hosted-session-rows', () => {
   const actual = jest.requireActual('@/lib/cloud-agent/hosted-session-rows') as Record<
     string,
@@ -303,6 +327,62 @@ describe('hosted list and search tenant scope', () => {
     const caller = await createCallerForUser(user.id);
     await expect(caller.cliSessionsV2.get({ session_id: ORG_SESSION })).resolves.toMatchObject({
       title: 'Session Sync org title',
+    });
+  });
+
+  it('reads a hosted-only session with runtime state when no legacy row exists', async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, ORG_SESSION));
+    mockLookupSummary.mockImplementation(
+      async (scope: { userId: string }, identity: { sessionId?: string }) =>
+        identity.sessionId === ORG_SESSION && scope.userId === user.id
+          ? {
+              ok: true,
+              value: summary(
+                ORG_SESSION,
+                ORG_CLOUD,
+                { type: 'organization', id: organization.id },
+                'Session Sync hosted-only title'
+              ),
+            }
+          : { ok: true, value: null }
+    );
+    const caller = await createCallerForUser(user.id);
+
+    await expect(
+      caller.cliSessionsV2.getWithRuntimeState({ session_id: ORG_SESSION })
+    ).resolves.toMatchObject({
+      session_id: ORG_SESSION,
+      title: 'Session Sync hosted-only title',
+      cloud_agent_session_id: ORG_CLOUD,
+      organization_id: organization.id,
+      runtimeState: null,
+    });
+  });
+
+  it('prefers the Session Sync title for a dual-written hosted session with runtime state', async () => {
+    mockLookupSummary.mockImplementation(
+      async (scope: { userId: string }, identity: { sessionId?: string }) =>
+        identity.sessionId === ORG_SESSION && scope.userId === user.id
+          ? {
+              ok: true,
+              value: summary(
+                ORG_SESSION,
+                ORG_CLOUD,
+                { type: 'organization', id: organization.id },
+                'Session Sync dual-write title'
+              ),
+            }
+          : { ok: true, value: null }
+    );
+    const caller = await createCallerForUser(user.id);
+
+    await expect(
+      caller.cliSessionsV2.getWithRuntimeState({ session_id: ORG_SESSION })
+    ).resolves.toMatchObject({
+      session_id: ORG_SESSION,
+      title: 'Session Sync dual-write title',
+      cloud_agent_session_id: ORG_CLOUD,
+      organization_id: organization.id,
     });
   });
 

@@ -15,6 +15,22 @@
         precondition(limit + inputTokens + 512 <= 4096)
       }
     }
+    // Reusing the provider-counted input is limited to matching transcript sizes.
+    precondition(
+      AppleModelBudget.reusableInputTokens(
+        countedInputTokens: 123, countedEntries: 4, consumedEntries: 4
+      ) == 123
+    )
+    precondition(
+      AppleModelBudget.reusableInputTokens(
+        countedInputTokens: 123, countedEntries: 4, consumedEntries: 5
+      ) == nil
+    )
+    precondition(
+      AppleModelBudget.reusableInputTokens(
+        countedInputTokens: nil, countedEntries: 4, consumedEntries: 4
+      ) == nil
+    )
     print("AppleModelBudget: all checks passed")
   }
 }

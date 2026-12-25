@@ -71,6 +71,42 @@ it('uses the counted transcript budget for generation and reported truncation', 
   expect(inferSource).toContain('usageSource == "reported"');
   expect(inferSource).toContain('outputTokens >= responseLimit');
   expect(inferSource).toContain('completion.stop = "maxTokens"');
+  expect(inferSource).toContain('AppleModelStreamDelta.appendOnlyDelta');
+  expect(inferSource).toContain('AppleModelBudget.reusableInputTokens');
+  expect(inferSource).toContain('responseLimit.inputTokens');
+  expect(inferSource).toContain('responseLimit.inputEntryCount');
+  const inferDefer = /defer \{[^}]*\}/.exec(inferSource)?.[0] ?? '';
+  expect(inferDefer).toContain('abandonRound(token)');
+  expect(inferDefer).toContain('retry = AppleModelRetry()');
+  expect(inferDefer).toContain('toolCallCache.reset()');
+
+  const answerSource = swiftFunctionSource('answer');
+  expect(answerSource).toContain('open.index.claim(name: name, arguments: arguments)');
+  expect(answerSource).toContain('newestCalls(in: reference)');
+  expect(normalizedModuleSource).toMatch(/@available\(iOS 26\.0, \*\) fileprivate func answer\(/);
+
+  const newestCallsSource = swiftFunctionSource('newestCalls');
+  expect(newestCallsSource).toContain('toolCallCache.newest(in: session.transcript');
+  expect(normalizedModuleSource).toMatch(/@available\(iOS 26\.0, \*\) private func newestCalls\(/);
+
+  const streamDeltaSource = readFileSync(
+    new URL('ios/AppleModelStreamDelta.swift', import.meta.url),
+    'utf8'
+  );
+  expect(streamDeltaSource).toContain('withUTF8');
+  expect(streamDeltaSource).toContain('memcmp');
+  expect(streamDeltaSource).not.toContain('next.utf8.starts(with: output.utf8)');
+  expect(streamDeltaSource).not.toContain('next.utf8.dropFirst');
+
+  const budgetSource = readFileSync(new URL('ios/AppleModelBudget.swift', import.meta.url), 'utf8');
+  expect(budgetSource).toContain('static func reusableInputTokens(');
+
+  const toolRoundSource = readFileSync(
+    new URL('ios/AppleModelToolRound.swift', import.meta.url),
+    'utf8'
+  );
+  expect(toolRoundSource).toContain('struct AppleModelNewestToolCallCache');
+  expect(toolRoundSource).toContain('final class AppleModelToolCallIndex');
 
   const toolsSource = swiftFunctionSource('tools');
   expect(toolsSource).toContain('ToolSchema.decodeBounded');
@@ -119,6 +155,22 @@ if (toolchain === undefined) {
       prefix: 'apple-model-tool-schema-',
       binaryName: 'tool-schema-tests',
       sources: ['ios/AppleModelToolSchema.swift', 'tests/AppleModelToolSchemaTests.swift'],
+    });
+  });
+
+  it('executes native streaming delta checks', () => {
+    runSwiftChecks(toolchain, {
+      prefix: 'apple-model-stream-delta-',
+      binaryName: 'stream-delta-tests',
+      sources: ['ios/AppleModelStreamDelta.swift', 'tests/AppleModelStreamDeltaTests.swift'],
+    });
+  });
+
+  it('executes native tool round checks', () => {
+    runSwiftChecks(toolchain, {
+      prefix: 'apple-model-tool-round-',
+      binaryName: 'tool-round-tests',
+      sources: ['ios/AppleModelToolRound.swift', 'tests/AppleModelToolRoundTests.swift'],
     });
   });
 }

@@ -2,6 +2,8 @@ import { generateKeyPairSync } from 'node:crypto';
 import { canContinueEnvironmentSetup } from '@/components/cloud-agent-next/environment-setup-display';
 import type * as SetupWorker from '@/lib/cloud-agent/environment-setup/worker';
 import type * as PublishValidation from '@/lib/cloud-agent/environment-setup/publish-validation';
+import type * as GitLabIntegrationHelpers from '@/lib/cloud-agent/gitlab-integration-helpers';
+import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import { beforeAll, beforeEach, afterEach, describe, expect, jest, test } from '@jest/globals';
 import {
   createCallerFactory,
@@ -77,6 +79,14 @@ const mockClient = {
   interruptSession: jest.fn<(sessionId: string) => Promise<unknown>>().mockResolvedValue({}),
   getEgressAudit: mockGetEgressAudit,
 };
+const mockUserCloudAgentClient = jest.fn<() => Promise<typeof mockClient>>(async () => mockClient);
+const mockResolveGitHubPrepareParams = jest.fn(async (input: { githubRepo: string }) => ({
+  githubRepo: input.githubRepo,
+  platform: 'github',
+}));
+const mockGetGitLabInstanceUrlForUser = jest.fn<(userId: string) => Promise<string>>(
+  async () => 'https://gitlab.com'
+);
 const mockCapabilities = jest.fn<
   () => Promise<{
     enabled: boolean;
@@ -93,18 +103,25 @@ const mockCapabilities = jest.fn<
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   isReleaseToggleEnabled: mockEnabled,
 }));
+jest.mock('@kilocode/cloud-agent-profile', () => {
+  const actual = jest.requireActual<typeof CloudAgentProfile>('@kilocode/cloud-agent-profile');
+  return { ...actual, getEnvironment: jest.fn(actual.getEnvironment) };
+});
 jest.mock('@/lib/cloud-agent/environment-setup/worker', () => ({
   ...jest.requireActual<typeof SetupWorker>('@/lib/cloud-agent/environment-setup/worker'),
-  userCloudAgentClient: jest.fn(async () => mockClient),
+  userCloudAgentClient: mockUserCloudAgentClient,
 }));
 jest.mock('@/lib/cloud-agent-next/sandbox-allocation-offers', () => ({
   loadSandboxCapabilities: mockCapabilities,
 }));
 jest.mock('@/lib/cloud-agent-next/github-prepare-params', () => ({
-  resolveGitHubPrepareParams: jest.fn(async (input: { githubRepo: string }) => ({
-    githubRepo: input.githubRepo,
-    platform: 'github',
-  })),
+  resolveGitHubPrepareParams: mockResolveGitHubPrepareParams,
+}));
+jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
+  ...jest.requireActual<typeof GitLabIntegrationHelpers>(
+    '@/lib/cloud-agent/gitlab-integration-helpers'
+  ),
+  getGitLabInstanceUrlForUser: mockGetGitLabInstanceUrlForUser,
 }));
 
 async function buildCaller() {
@@ -264,6 +281,8 @@ describe('environment setup user procedures', () => {
     });
     expect(await db.select().from(runs)).toEqual([]);
     expect(await db.select().from(environments)).toEqual([]);
+    expect(mockCapabilities).not.toHaveBeenCalled();
+    expect(mockGetGitLabInstanceUrlForUser).not.toHaveBeenCalled();
     expect(mockPrepare).not.toHaveBeenCalled();
   });
   test.each([undefined, 'unrestricted', 'allowlist'] as const)(
@@ -362,6 +381,86 @@ describe('environment setup user procedures', () => {
     expect((await getSetupRun(db, run.id, owner)).data.pending_verification).toMatchObject({
       sandboxAllocation: 'cloudflare-containers-standard-3',
     });
+  });
+  test('start parallelizes independent I/O without a preflight target lookup', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user', id: user.id } as const;
+    const target = await db.transaction(tx =>
+      createEnvironment(tx, '', {
+        owner,
+        createdByUserId: user.id,
+        name: 'Existing large environment',
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+        sandboxAllocation: 'cloudflare-containers-standard-4',
+      })
+    );
+    let gitLabStarted!: () => void;
+    const gitLabStartedPromise = new Promise<void>(resolve => {
+      gitLabStarted = resolve;
+    });
+    let releaseGitLab!: () => void;
+    const gitLabGate = new Promise<void>(resolve => {
+      releaseGitLab = resolve;
+    });
+    let gitLabFinished = false;
+    let capabilitiesRanConcurrently = false;
+    mockGetGitLabInstanceUrlForUser.mockImplementationOnce(async () => {
+      gitLabStarted();
+      await gitLabGate;
+      gitLabFinished = true;
+      return 'https://gitlab.com';
+    });
+    mockCapabilities.mockImplementationOnce(async () => {
+      capabilitiesRanConcurrently = !gitLabFinished;
+      return {
+        enabled: true,
+        options: [
+          { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') },
+          { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-4') },
+        ],
+      };
+    });
+    let clientStarted!: () => void;
+    const clientStartedPromise = new Promise<void>(resolve => {
+      clientStarted = resolve;
+    });
+    let releaseClient!: () => void;
+    const clientGate = new Promise<void>(resolve => {
+      releaseClient = resolve;
+    });
+    let clientFinished = false;
+    let prepareParamsRanConcurrently = false;
+    mockUserCloudAgentClient.mockImplementationOnce(async () => {
+      clientStarted();
+      await clientGate;
+      clientFinished = true;
+      return mockClient;
+    });
+    mockResolveGitHubPrepareParams.mockImplementationOnce(async input => {
+      prepareParamsRanConcurrently = !clientFinished;
+      return { githubRepo: input.githubRepo, platform: 'github' };
+    });
+
+    const started = caller(user).start({
+      repositories: [...repositories, { platform: 'gitlab', projectPath: 'acme/other' }],
+      requirements: 'Run tests',
+      model: 'test/model',
+      targetEnvironmentId: target.id,
+    });
+    await gitLabStartedPromise;
+    releaseGitLab();
+    await clientStartedPromise;
+    releaseClient();
+    const result = await started;
+
+    expect(result.runId).toBeTruthy();
+    expect(capabilitiesRanConcurrently).toBe(true);
+    expect(prepareParamsRanConcurrently).toBe(true);
+    const mockedGetEnvironment = jest.requireMock<typeof CloudAgentProfile>(
+      '@kilocode/cloud-agent-profile'
+    ).getEnvironment;
+    expect(jest.mocked(mockedGetEnvironment)).not.toHaveBeenCalled();
+    expect(mockPrepare).toHaveBeenCalledWith(expect.objectContaining({ autoInitiate: true }));
   });
   test('start cancels the run when its session fails to start', async () => {
     const user = await insertTestUser();

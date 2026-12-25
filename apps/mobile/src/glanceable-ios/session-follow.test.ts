@@ -17,6 +17,8 @@ import {
   _resetSessionCardScopeStoreForTests,
   _setSessionCardScopeStoreForTests,
   _settleSessionCardScopeWritesForTests,
+  clearSessionCardScopes,
+  forgetSessionCardScopes,
   pruneSessionCardScopes,
   readSessionCardScopes,
   rememberSessionCardScope,
@@ -142,6 +144,33 @@ const scopeStore = {
     return Promise.resolve();
   },
 };
+
+function countingStore(): {
+  reads: { count: number };
+  writes: { count: number };
+  store: typeof scopeStore;
+} {
+  const reads = { count: 0 };
+  const writes = { count: 0 };
+  return {
+    reads,
+    writes,
+    store: {
+      getItemAsync: (key: string) => {
+        if (key === SESSION_CARD_SCOPE_KEY) {
+          reads.count += 1;
+        }
+        return scopeStore.getItemAsync(key);
+      },
+      setItemAsync: (key: string, value: string) => {
+        if (key === SESSION_CARD_SCOPE_KEY) {
+          writes.count += 1;
+        }
+        return scopeStore.setItemAsync(key, value);
+      },
+    },
+  };
+}
 
 const RUNNING = {
   id: 'session-1',
@@ -519,33 +548,6 @@ describe('restore cleanup batching', () => {
     return cards;
   }
 
-  function countingStore(): {
-    reads: { count: number };
-    writes: { count: number };
-    store: typeof scopeStore;
-  } {
-    const reads = { count: 0 };
-    const writes = { count: 0 };
-    return {
-      reads,
-      writes,
-      store: {
-        getItemAsync: (key: string) => {
-          if (key === SESSION_CARD_SCOPE_KEY) {
-            reads.count += 1;
-          }
-          return scopeStore.getItemAsync(key);
-        },
-        setItemAsync: (key: string, value: string) => {
-          if (key === SESSION_CARD_SCOPE_KEY) {
-            writes.count += 1;
-          }
-          return scopeStore.setItemAsync(key, value);
-        },
-      },
-    };
-  }
-
   it('ends many out-of-scope cards with one scope store read-modify-write', async () => {
     const cards = seededOutOfScopeCards(6);
     discoverSessionCards();
@@ -617,6 +619,130 @@ describe('restore cleanup batching', () => {
 
     expect(reads.count).toBe(0);
     expect(writes.count).toBe(0);
+  });
+});
+
+describe('coalesced scope writes', () => {
+  it('applies a burst of queued mutations with one read and one write in FIFO order', async () => {
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    rememberSessionCardScope('session-1', CTX);
+    rememberSessionCardScope('session-2', { userId: CTX.userId, organizationId: null });
+    rememberSessionCardScope('session-3', { userId: 'user-2', organizationId: 'org-2' });
+    forgetSessionCardScopes(['session-1', 'session-missing']);
+
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(1);
+    expect(writes.count).toBe(1);
+    const stored = await readSessionCardScopes();
+    expect(stored?.size).toBe(2);
+    expect(stored?.has('session-1')).toBe(false);
+    expect(stored?.has('session-2')).toBe(true);
+    expect(stored?.has('session-3')).toBe(true);
+    expect(stored?.get('session-2')).toMatchObject({ userId: CTX.userId, organizationId: null });
+  });
+
+  it('issues a newer revision when a prune and a re-follow share one batch', async () => {
+    storedScopes.set(
+      SESSION_CARD_SCOPE_KEY,
+      JSON.stringify({
+        version: 1,
+        cards: {
+          'session-1': { userId: CTX.userId, organizationId: CTX.organizationId, revision: 7 },
+        },
+      })
+    );
+    const snapshot = new Map([['session-1', { ...CTX, revision: 7 }]]);
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    pruneSessionCardScopes([], snapshot);
+    rememberSessionCardScope('session-1', CTX);
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(1);
+    expect(writes.count).toBe(1);
+    const stored = await readSessionCardScopes();
+    expect(stored?.get('session-1')).toMatchObject({ ...CTX, revision: 8 });
+  });
+
+  it('skips the write when a coalesced batch changes nothing', async () => {
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    forgetSessionCardScopes(['session-missing']);
+    clearSessionCardScopes();
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(1);
+    expect(writes.count).toBe(0);
+  });
+
+  it('queues no read for an empty forget or a prune with nothing to drop', async () => {
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    forgetSessionCardScopes([]);
+    pruneSessionCardScopes(['session-1'], new Map([['session-1', { ...CTX, revision: 1 }]]));
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(0);
+    expect(writes.count).toBe(0);
+  });
+
+  it('drops a coalesced batch once when the store cannot be read', async () => {
+    storedScopes.delete(WIDGET_STORE_CLASS_MARKER.key);
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    rememberSessionCardScope('session-1', CTX);
+    rememberSessionCardScope('session-2', CTX);
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(1);
+    expect(writes.count).toBe(0);
+    expect(storedScopes.has(SESSION_CARD_SCOPE_KEY)).toBe(false);
+  });
+
+  it('drains mutations queued while a write is in flight', async () => {
+    const writing = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    let pendingWrites = 0;
+    const reads = { count: 0 };
+    const writes = { count: 0 };
+    _setSessionCardScopeStoreForTests({
+      getItemAsync: (key: string) => {
+        if (key === SESSION_CARD_SCOPE_KEY) {
+          reads.count += 1;
+        }
+        return scopeStore.getItemAsync(key);
+      },
+      setItemAsync: async (key: string, value: string) => {
+        if (key === SESSION_CARD_SCOPE_KEY) {
+          writes.count += 1;
+          pendingWrites += 1;
+          if (pendingWrites === 1) {
+            writing.resolve(undefined);
+            await release.promise;
+          }
+        }
+        return scopeStore.setItemAsync(key, value);
+      },
+    });
+
+    rememberSessionCardScope('session-1', CTX);
+    await writing.promise;
+    rememberSessionCardScope('session-2', CTX);
+    release.resolve(undefined);
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(2);
+    expect(writes.count).toBe(2);
+    const stored = await readSessionCardScopes();
+    expect(stored?.has('session-1')).toBe(true);
+    expect(stored?.has('session-2')).toBe(true);
   });
 });
 

@@ -28,7 +28,9 @@ import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import {
   conversationStoreAtom,
   getStoredConversationDisplayTitle,
+  isStoredConversationHydrated,
   normalizeStoredConversations,
+  stripLegacyLeadingGreeting,
 } from '@/src/shared/agent-conversation-tabs';
 import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import type {
@@ -45,6 +47,7 @@ export {
   getSortedStoredConversationHistory,
   getStoredConversationTitle,
   isStoredConversationEmpty,
+  isStoredConversationHydrated,
   isStoredConversationOpen,
   openStoredConversation,
   setActiveStoredConversation,
@@ -424,6 +427,13 @@ const toStoredConversationMetadata = (
   };
 };
 
+const toSkippedConversationMetadata = (
+  conversation: StoredAgentConversation
+): StoredConversationMetadata => ({
+  ...toStoredConversationMetadata(conversation),
+  skipped: true,
+});
+
 const toPersistedConversationIndex = (
   store: StoredAgentConversationStore,
   skippedConversations: readonly StoredConversationMetadata[] = []
@@ -431,7 +441,7 @@ const toPersistedConversationIndex = (
   activeConversationId: store.activeConversationId,
   conversations: [
     ...store.conversations.map(toStoredConversationMetadata),
-    ...skippedConversations,
+    ...skippedConversations.map(metadata => ({ ...metadata, skipped: true })),
   ],
   openConversationIds: [...store.openConversationIds],
   version: 2 as const,
@@ -441,6 +451,8 @@ export interface PersistedConversationSnapshot {
   readonly activeConversationId: string;
   readonly conversationOrder: readonly string[];
   readonly conversations: ReadonlyMap<string, StoredAgentConversation>;
+  /** Forces one rewrite after loading an index that needs backfilled metadata or skip markers. */
+  readonly indexDirty?: boolean;
   readonly knownConversationIds: ReadonlySet<string>;
   readonly openConversationIds: readonly string[];
   readonly skippedConversations?: readonly StoredConversationMetadata[];
@@ -639,10 +651,21 @@ const loadPartitionedConversationStore = async (
     hydratedIds.add(index.activeConversationId);
   }
 
+  let indexDirty = false;
   const itemKeys = new Map<string, `local:${string}`>();
   for (const metadata of index.conversations) {
-    if (hydratedIds.has(metadata.id)) {
-      itemKeys.set(metadata.id, conversationItemStoreKey(scope.account, metadata.id));
+    if (metadata.skipped !== true) {
+      /*
+       * Indexes written before cached metadata existed cannot render closed history
+       * titles until their item is read, so hydrate those rows once during upgrade.
+       */
+      if (!hydratedIds.has(metadata.id) && metadata.hasUserMessage === undefined) {
+        hydratedIds.add(metadata.id);
+        indexDirty = true;
+      }
+      if (hydratedIds.has(metadata.id)) {
+        itemKeys.set(metadata.id, conversationItemStoreKey(scope.account, metadata.id));
+      }
     }
   }
   const items = await readConversationItems([...itemKeys.values()]);
@@ -653,32 +676,19 @@ const loadPartitionedConversationStore = async (
   const loadedConversations: StoredAgentConversation[] = [];
   const skippedConversations: StoredConversationMetadata[] = [];
   for (const metadata of index.conversations) {
-    const itemKey = itemKeys.get(metadata.id);
-    if (itemKey === undefined) {
-      loadedConversations.push({
-        events: [],
-        eventsLoaded: false,
-        id: metadata.id,
-        ...(metadata.displayTitle === undefined ? {} : { displayTitle: metadata.displayTitle }),
-        ...(metadata.hasUserMessage === undefined
-          ? {}
-          : { hasUserMessage: metadata.hasUserMessage }),
-        ...(metadata.mode === undefined ? {} : { mode: metadata.mode }),
-        ...(metadata.model === undefined ? {} : { model: metadata.model }),
-        ...(metadata.selectedTabId === undefined ? {} : { selectedTabId: metadata.selectedTabId }),
-        ...(metadata.thinkingEffort === undefined
-          ? {}
-          : { thinkingEffort: metadata.thinkingEffort }),
-        title: metadata.title,
-        updatedAt: metadata.updatedAt ?? new Date().toISOString(),
-      });
+    if (metadata.skipped === true) {
+      skippedConversations.push({ ...metadata, skipped: true });
     } else {
-      const parsedItem = storedConversationEventsSchema.safeParse(items.get(itemKey));
-      if (parsedItem.success) {
+      const itemKey = itemKeys.get(metadata.id);
+      if (itemKey === undefined) {
         loadedConversations.push({
-          events: normalizeParsedConversationEvents(parsedItem.data.events),
-          eventsLoaded: true,
+          events: [],
+          eventsLoaded: false,
           id: metadata.id,
+          ...(metadata.displayTitle === undefined ? {} : { displayTitle: metadata.displayTitle }),
+          ...(metadata.hasUserMessage === undefined
+            ? {}
+            : { hasUserMessage: metadata.hasUserMessage }),
           ...(metadata.mode === undefined ? {} : { mode: metadata.mode }),
           ...(metadata.model === undefined ? {} : { model: metadata.model }),
           ...(metadata.selectedTabId === undefined
@@ -691,7 +701,27 @@ const loadPartitionedConversationStore = async (
           updatedAt: metadata.updatedAt ?? new Date().toISOString(),
         });
       } else {
-        skippedConversations.push(metadata);
+        const parsedItem = storedConversationEventsSchema.safeParse(items.get(itemKey));
+        if (parsedItem.success) {
+          loadedConversations.push({
+            events: normalizeParsedConversationEvents(parsedItem.data.events),
+            eventsLoaded: true,
+            id: metadata.id,
+            ...(metadata.mode === undefined ? {} : { mode: metadata.mode }),
+            ...(metadata.model === undefined ? {} : { model: metadata.model }),
+            ...(metadata.selectedTabId === undefined
+              ? {}
+              : { selectedTabId: metadata.selectedTabId }),
+            ...(metadata.thinkingEffort === undefined
+              ? {}
+              : { thinkingEffort: metadata.thinkingEffort }),
+            title: metadata.title,
+            updatedAt: metadata.updatedAt ?? new Date().toISOString(),
+          });
+        } else {
+          skippedConversations.push({ ...metadata, skipped: true });
+          indexDirty = true;
+        }
       }
     }
   }
@@ -702,11 +732,14 @@ const loadPartitionedConversationStore = async (
     conversations: new Map(
       loadedConversations.map(conversation => [conversation.id, conversation])
     ),
+    indexDirty,
     knownConversationIds: new Set(index.conversations.map(conversation => conversation.id)),
     openConversationIds: [...index.openConversationIds],
     skippedConversations,
     sourceEvents: new Map(
-      loadedConversations.map(conversation => [conversation.id, conversation.events])
+      loadedConversations
+        .filter(conversation => isStoredConversationHydrated(conversation))
+        .map(conversation => [conversation.id, conversation.events])
     ),
   };
   const hydrated = normalizeStoredConversations({
@@ -821,7 +854,9 @@ export const planConversationPersistence = ({
   );
   const skippedIds = new Set(skippedConversations.map(metadata => metadata.id));
   const indexChanged =
-    previous === undefined || !sameIndexMetadata(previous, retained, skippedConversations);
+    previous === undefined ||
+    previous.indexDirty === true ||
+    !sameIndexMetadata(previous, retained, skippedConversations);
   const writes = indexChanged
     ? [
         ...itemWrites,
@@ -849,52 +884,75 @@ export const planConversationPersistence = ({
     openConversationIds: [...retained.openConversationIds],
     skippedConversations,
     sourceEvents: new Map(
-      retained.conversations.map(conversation => [conversation.id, conversation.events])
+      retained.conversations
+        .filter(conversation => isStoredConversationHydrated(conversation))
+        .map(conversation => [conversation.id, conversation.events])
     ),
   };
   return { removeKeys, snapshot, writes };
 };
 
 /*
- * A write computed before an on-demand hydration may have marked a closed item
- * as skipped; keep those reserved entries when that in-flight write completes.
+ * A write computed before an on-demand hydration can complete after the
+ * hydration updated the snapshot. Keep the newer hydration state while still
+ * recording what this write actually persisted so the next write sees the
+ * correct baseline.
  */
-const mergePersistedSkippedConversations = (
+const mergePersistedSnapshot = (
   latest: PersistedConversationSnapshot | null,
   snapshot: PersistedConversationSnapshot
 ): PersistedConversationSnapshot => {
-  const latestSkipped = latest?.skippedConversations ?? [];
-  if (latestSkipped.length === 0) {
+  if (latest === null) {
     return snapshot;
   }
-  const skippedConversations = [...(snapshot.skippedConversations ?? [])];
-  const skippedIds = new Set(skippedConversations.map(metadata => metadata.id));
-  const reservedIds = new Set<string>();
-  for (const metadata of latestSkipped) {
-    reservedIds.add(metadata.id);
-    if (!skippedIds.has(metadata.id)) {
-      skippedConversations.push(metadata);
-      skippedIds.add(metadata.id);
+  const skippedById = new Map<string, StoredConversationMetadata>();
+  for (const metadata of snapshot.skippedConversations ?? []) {
+    skippedById.set(metadata.id, metadata);
+  }
+  let mergedUnwrittenSkip = false;
+  for (const metadata of latest.skippedConversations ?? []) {
+    if (!skippedById.has(metadata.id)) {
+      skippedById.set(metadata.id, metadata);
+      mergedUnwrittenSkip = true;
     }
   }
+  const reservedIds = new Set(skippedById.keys());
   const conversations = new Map(
     [...snapshot.conversations].filter(([conversationId]) => !reservedIds.has(conversationId))
   );
   const conversationOrder = snapshot.conversationOrder.filter(
     conversationId => !reservedIds.has(conversationId)
   );
-  if (
-    skippedConversations.length === (snapshot.skippedConversations?.length ?? 0) &&
-    conversations.size === snapshot.conversations.size
-  ) {
-    return snapshot;
+  const knownConversationIds = new Set([...snapshot.knownConversationIds, ...reservedIds]);
+  const sourceEvents = new Map<string, AgentConversationEvent[]>();
+  for (const [conversationId, events] of latest.sourceEvents) {
+    if (
+      knownConversationIds.has(conversationId) &&
+      !reservedIds.has(conversationId) &&
+      !snapshot.sourceEvents.has(conversationId)
+    ) {
+      sourceEvents.set(conversationId, events);
+    }
   }
+  for (const [conversationId, events] of snapshot.sourceEvents) {
+    if (!reservedIds.has(conversationId)) {
+      sourceEvents.set(conversationId, events);
+    }
+  }
+  const skippedConversations = [...skippedById.values()];
+  const metadataChanged =
+    mergedUnwrittenSkip ||
+    conversations.size !== snapshot.conversations.size ||
+    conversationOrder.length !== snapshot.conversationOrder.length ||
+    skippedConversations.length !== (snapshot.skippedConversations?.length ?? 0);
   return {
     ...snapshot,
     conversationOrder,
     conversations,
-    knownConversationIds: new Set([...snapshot.knownConversationIds, ...skippedIds]),
+    ...(metadataChanged || snapshot.indexDirty === true ? { indexDirty: true } : {}),
+    knownConversationIds,
     skippedConversations,
+    sourceEvents,
   };
 };
 
@@ -926,10 +984,7 @@ const persistConversationWrite = async (
   if (accountScopeGeneration() !== write.generation) {
     return;
   }
-  persistedSnapshot.current = mergePersistedSkippedConversations(
-    persistedSnapshot.current,
-    plan.snapshot
-  );
+  persistedSnapshot.current = mergePersistedSnapshot(persistedSnapshot.current, plan.snapshot);
   if (!needsLegacyCleanup.current) {
     return;
   }
@@ -967,6 +1022,8 @@ export type SetTransientConversationStore = (
 ) => void;
 const hydrationInFlightKey = (generation: number, conversationId: string): string =>
   `${generation}:${conversationId}`;
+const MAX_HYDRATION_RETRIES = 3;
+const hydrationRetryDelayMs = (attempt: number): number => 50 * attempt;
 
 export const useStoredAgentConversations = (): readonly [
   StoredAgentConversationStore,
@@ -997,7 +1054,11 @@ export const useStoredAgentConversations = (): readonly [
   const isLoadedRef = useRef(false);
   const pendingPersistRef = useRef(false);
   const pendingTransientRef = useRef(false);
+  const isMountedRef = useRef(true);
   const hydrationInFlightRef = useRef(new Set<string>());
+  const hydrationRetriesRef = useRef(new Map<string, number>());
+  const hydrationTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const [hydrationRetryTick, setHydrationRetryTick] = useState(0);
   const setConversationStoreAtom = useSetAtom(conversationStoreAtom);
 
   const enqueueWrite = useCallback((snapshot: StoredAgentConversationStore): void => {
@@ -1094,6 +1155,16 @@ export const useStoredAgentConversations = (): readonly [
       return;
     }
     const { current } = storeRef;
+    const currentConversationIds = new Set(
+      current.conversations.map(conversation => conversation.id)
+    );
+    const retryPrefix = `${scope.generation}:`;
+    for (const retryKey of hydrationRetriesRef.current.keys()) {
+      const conversationId = retryKey.slice(retryPrefix.length);
+      if (!retryKey.startsWith(retryPrefix) || !currentConversationIds.has(conversationId)) {
+        hydrationRetriesRef.current.delete(retryKey);
+      }
+    }
     const openIds = new Set(current.openConversationIds);
     if (openIds.size === 0) {
       for (const conversation of current.conversations) {
@@ -1112,28 +1183,40 @@ export const useStoredAgentConversations = (): readonly [
 
     for (const conversationId of pendingIds) {
       const hydrationKey = hydrationInFlightKey(scope.generation, conversationId);
+      const pendingTimer = hydrationTimersRef.current.get(hydrationKey);
+      if (pendingTimer !== undefined) {
+        clearTimeout(pendingTimer);
+        hydrationTimersRef.current.delete(hydrationKey);
+      }
       hydrationInFlightRef.current.add(hydrationKey);
       void (async (): Promise<void> => {
         try {
           const itemKey = conversationItemStoreKey(scope.account, conversationId);
           const items = await readConversationItems([itemKey]);
-          if (accountScopeGeneration() !== scope.generation || !isLoadedRef.current) {
+          if (
+            accountScopeGeneration() !== scope.generation ||
+            !isLoadedRef.current ||
+            !isMountedRef.current
+          ) {
             return;
           }
           const target = storeRef.current.conversations.find(
             conversation => conversation.id === conversationId
           );
           if (target === undefined || target.eventsLoaded !== false) {
+            hydrationRetriesRef.current.delete(hydrationKey);
             return;
           }
           const parsedItem = storedConversationEventsSchema.safeParse(items.get(itemKey));
           if (!parsedItem.success) {
-            const metadata = toStoredConversationMetadata(target);
+            hydrationRetriesRef.current.delete(hydrationKey);
+            const metadata = toSkippedConversationMetadata(target);
             const snapshot = persistedSnapshotRef.current;
             if (snapshot !== null) {
               const skippedConversations = snapshot.skippedConversations ?? [];
               persistedSnapshotRef.current = {
                 ...snapshot,
+                indexDirty: true,
                 skippedConversations: skippedConversations.some(
                   candidate => candidate.id === conversationId
                 )
@@ -1156,9 +1239,9 @@ export const useStoredAgentConversations = (): readonly [
                   conversations: latest.conversations.filter(
                     conversation => conversation.id !== conversationId
                   ),
-                  openConversationIds: latest.openConversationIds.filter(
-                    openId => openId !== conversationId
-                  ),
+                  // Pass the unfiltered list so removing the only open id does not
+                  // Trigger the legacy "empty means all open" sentinel.
+                  openConversationIds: latest.openConversationIds,
                 },
               }),
               true
@@ -1166,6 +1249,7 @@ export const useStoredAgentConversations = (): readonly [
             return;
           }
 
+          hydrationRetriesRef.current.delete(hydrationKey);
           const hydratedEvents = normalizeParsedConversationEvents(parsedItem.data.events);
           const latest = storeRef.current;
           const latestTarget = latest.conversations.find(
@@ -1175,10 +1259,10 @@ export const useStoredAgentConversations = (): readonly [
             return;
           }
           const currentEventIds = new Set(latestTarget.events.map(event => event.id));
-          const mergedEvents = [
+          const mergedEvents = stripLegacyLeadingGreeting([
             ...hydratedEvents.filter(event => !currentEventIds.has(event.id)),
             ...latestTarget.events,
-          ];
+          ]);
           const hydratedConversation: StoredAgentConversation = {
             events: mergedEvents,
             eventsLoaded: true,
@@ -1212,15 +1296,37 @@ export const useStoredAgentConversations = (): readonly [
             true
           );
         } catch {
-          // Leave the conversation unhydrated so a later store update can retry the read.
+          if (
+            accountScopeGeneration() !== scope.generation ||
+            !isLoadedRef.current ||
+            !isMountedRef.current
+          ) {
+            return;
+          }
+          const attempts = hydrationRetriesRef.current.get(hydrationKey) ?? 0;
+          if (attempts >= MAX_HYDRATION_RETRIES) {
+            return;
+          }
+          const nextAttempt = attempts + 1;
+          hydrationRetriesRef.current.set(hydrationKey, nextAttempt);
+          const timer = setTimeout(() => {
+            hydrationTimersRef.current.delete(hydrationKey);
+            if (isMountedRef.current) {
+              setHydrationRetryTick(value => value + 1);
+            }
+          }, hydrationRetryDelayMs(nextAttempt));
+          hydrationTimersRef.current.set(hydrationKey, timer);
         } finally {
           hydrationInFlightRef.current.delete(hydrationKey);
         }
       })();
     }
-  }, [applyUpdate, isLoaded, storeState]);
+  }, [applyUpdate, hydrationRetryTick, isLoaded, storeState]);
 
   useEffect(() => {
+    isMountedRef.current = true;
+    const hydrationTimers = hydrationTimersRef.current;
+    const hydrationRetries = hydrationRetriesRef.current;
     /*
      * Re-publish the loaded store after a StrictMode remount or provider swap so
      * derived readers never observe a cleared atom while the hook stays loaded.
@@ -1229,6 +1335,12 @@ export const useStoredAgentConversations = (): readonly [
       setConversationStoreAtom(storeRef.current);
     }
     return () => {
+      isMountedRef.current = false;
+      for (const timer of hydrationTimers.values()) {
+        clearTimeout(timer);
+      }
+      hydrationTimers.clear();
+      hydrationRetries.clear();
       // Reset the canonical store so derived readers see the unloaded state.
       setConversationStoreAtom(undefined);
     };

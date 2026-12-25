@@ -61,6 +61,7 @@ import {
   getActiveStoredConversation,
   getOpenStoredConversations,
   isStoredConversationEmpty,
+  isStoredConversationHydrated,
   isStoredConversationOpen,
   openStoredConversation,
   setActiveStoredConversation,
@@ -358,17 +359,23 @@ const hasAtomFamilyParam = (
 
 const getSendBlockedReason = ({
   isCompacting,
+  isConversationHydrated,
   isModelSelected,
   isStoreLoaded,
   isTabSelected,
 }: {
   readonly isCompacting: boolean;
+  readonly isConversationHydrated: boolean;
   readonly isModelSelected: boolean;
   readonly isStoreLoaded: boolean;
   readonly isTabSelected: boolean;
 }): string | undefined => {
   if (!isStoreLoaded) {
     return undefined;
+  }
+
+  if (!isConversationHydrated) {
+    return 'Loading this conversation.';
   }
 
   if (!isTabSelected) {
@@ -426,6 +433,7 @@ export const AgentChatPanel = ({
     organizationId,
   });
   const activeConversation = getActiveStoredConversation(conversationStore);
+  const activeConversationHydrated = isStoredConversationHydrated(activeConversation);
   const { events, id: activeConversationId, mode = defaultMode } = activeConversation;
   const selectedTabId = getSelectedInspectableTabId({
     inspectableTabs,
@@ -487,7 +495,11 @@ export const AgentChatPanel = ({
       );
       const runModel = conversation?.model ?? '';
 
-      if (conversation === undefined || !isModelInCatalog(runModel)) {
+      if (
+        conversation === undefined ||
+        !isModelInCatalog(runModel) ||
+        !isStoredConversationHydrated(conversation)
+      ) {
         return;
       }
 
@@ -582,11 +594,13 @@ export const AgentChatPanel = ({
 
   const canSend =
     isConversationStoreLoaded &&
+    activeConversationHydrated &&
     selectedModel !== undefined &&
     selectedTabId !== undefined &&
     !isCompacting;
   const sendBlockedReason = getSendBlockedReason({
     isCompacting,
+    isConversationHydrated: activeConversationHydrated,
     isModelSelected: selectedModel !== undefined,
     isStoreLoaded: isConversationStoreLoaded,
     isTabSelected: selectedTabId !== undefined,
@@ -1160,7 +1174,7 @@ export const AgentChatPanel = ({
       candidate => candidate.id === conversationId
     );
 
-    if (conversation === undefined) {
+    if (conversation === undefined || !isStoredConversationHydrated(conversation)) {
       return;
     }
 
@@ -1207,6 +1221,7 @@ export const AgentChatPanel = ({
           selectedTabId: conversation.selectedTabId,
         }) !== undefined,
       isCompacting: store.get(compactingConversationIdsAtom).includes(conversation.id),
+      isConversationHydrated: isStoredConversationHydrated(conversation),
       isRunning: store.get(runningConversationIdsAtom).includes(conversation.id),
       isStoreLoaded: isConversationStoreLoaded,
       text,
@@ -1251,6 +1266,7 @@ export const AgentChatPanel = ({
      */
     if (
       conversation === undefined ||
+      !isStoredConversationHydrated(conversation) ||
       runSelectedTabId === undefined ||
       runSelectedTab === undefined ||
       !isModelInCatalog(conversation.model ?? '') ||
@@ -1294,6 +1310,15 @@ export const AgentChatPanel = ({
     if (workflowRunRequest === undefined) {
       return;
     }
+    const activeConversationForRun = conversationStoreRef.current.conversations.find(
+      candidate => candidate.id === activeConversationId
+    );
+    if (
+      activeConversationForRun === undefined ||
+      !isStoredConversationHydrated(activeConversationForRun)
+    ) {
+      return;
+    }
     const request = workflowRunRequest;
 
     void (async (): Promise<void> => {
@@ -1303,7 +1328,7 @@ export const AgentChatPanel = ({
       const initialConversation = conversationStoreRef.current.conversations.find(
         candidate => candidate.id === activeConversationId
       );
-      if (initialConversation === undefined) {
+      if (initialConversation === undefined || !isStoredConversationHydrated(initialConversation)) {
         return;
       }
       const conversationId = initialConversation.id;
@@ -1344,7 +1369,7 @@ export const AgentChatPanel = ({
       const conversation = conversationStoreRef.current.conversations.find(
         candidate => candidate.id === conversationId
       );
-      if (conversation === undefined) {
+      if (conversation === undefined || !isStoredConversationHydrated(conversation)) {
         return;
       }
       const runModel = conversation.model ?? '';
@@ -1472,6 +1497,7 @@ export const AgentChatPanel = ({
   }, [
     workflowRunRequest,
     activeConversationId,
+    conversationStore,
     isConversationStoreLoaded,
     modelOptions,
     store,
@@ -1499,6 +1525,7 @@ export const AgentChatPanel = ({
 
       if (
         queued !== undefined &&
+        isStoredConversationHydrated(conversation) &&
         !runningIds.includes(conversation.id) &&
         !compactingIds.includes(conversation.id) &&
         isModelInCatalog(conversation.model ?? '') &&

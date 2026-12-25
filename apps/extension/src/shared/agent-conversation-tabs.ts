@@ -60,7 +60,9 @@ export const getConversationEmptyHint = ({
     ? 'Pick a tab, then ask Kilo about it.'
     : `Ask Kilo about ${targetTabTitle}.`;
 
-const stripLegacyLeadingGreeting = (events: AgentConversationEvent[]): AgentConversationEvent[] => {
+export const stripLegacyLeadingGreeting = (
+  events: AgentConversationEvent[]
+): AgentConversationEvent[] => {
   const [first] = events;
 
   if (
@@ -242,6 +244,9 @@ export const isStoredConversationOpen = (
   store: StoredAgentConversationStore,
   conversationId: string
 ): boolean => getOpenConversationIds(store).includes(conversationId);
+
+export const isStoredConversationHydrated = (conversation: StoredAgentConversation): boolean =>
+  conversation.eventsLoaded !== false;
 
 export const isStoredConversationEmpty = (conversation: StoredAgentConversation): boolean => {
   if (conversation.eventsLoaded === false) {

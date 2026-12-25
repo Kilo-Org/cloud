@@ -155,6 +155,7 @@ const storedConversationMetadataShape = {
   mode: z.enum(AGENT_MODES).optional(),
   model: z.string().optional(),
   selectedTabId: z.number().optional(),
+  skipped: z.boolean().optional(),
   thinkingEffort: z.string().optional(),
   title: z.string(),
   updatedAt: z.string().optional(),

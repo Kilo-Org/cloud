@@ -483,11 +483,15 @@ describe('agent conversation tabs', () => {
       },
     });
 
-    expect(store.conversations.map(conversation => conversation.id)).toStrictEqual([
-      'conversation-1',
-      'conversation-2',
-    ]);
-    expect(getStoredConversationTitle(closedConversation)).toBe('Cached title');
+    const [, normalizedConversation] = store.conversations;
+    expect(normalizedConversation).toMatchObject({
+      displayTitle: 'Cached title',
+      events: [],
+      eventsLoaded: false,
+      hasUserMessage: true,
+      id: 'conversation-2',
+    });
+    expect(getStoredConversationTitle(normalizedConversation!)).toBe('Cached title');
     expect(
       getSortedStoredConversationHistory(store).map(conversation => conversation.id)
     ).toStrictEqual(['conversation-1', 'conversation-2']);

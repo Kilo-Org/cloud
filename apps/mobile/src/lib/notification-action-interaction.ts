@@ -19,9 +19,9 @@
  * carries no identity and keeps the earlier path, including the initial session
  * read that supplies its organization scope and ack identity. With a raise id
  * that initial read is skipped: the manager resolves its own organization
- * scope, and the raise is checked just before answering (or when no request
- * reaches the session), so a stale notification opens the session before it is
- * reported unavailable and nothing is sent.
+ * scope, and the raise is checked just before answering, or after one poll
+ * interval without a request, so a stale notification opens the session before
+ * it is reported unavailable and nothing is sent.
  *
  * Outcomes:
  * - `ok` — the matching raise was answered and acked; or an approve found the
@@ -82,8 +82,11 @@ import {
 } from '@/lib/context-scope';
 import {
   presentedRaiseGate,
+  presentedRaiseStaleChecker,
+  readPendingRequestId,
   readPresentedRaiseState,
   unavailableWhenRaiseStale,
+  waitForPendingRequestId,
 } from '@/lib/notification-raise';
 import { ackSessionAttention } from '@/lib/session-attention';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
@@ -340,9 +343,16 @@ export async function runNeedsInputInteraction({
         waitBudgetMs,
         pollIntervalMs,
         isCurrent: isFenceCurrent,
+        checkStale: presentedRaiseStaleChecker({
+          getSession,
+          kiloSessionId,
+          action,
+          raiseId,
+          ack: fencedAck,
+        }),
       });
-      if (wait.kind === 'aborted') {
-        return 'retryable';
+      if (wait.kind === 'aborted' || wait.kind === 'stale') {
+        return wait.kind === 'stale' && isFenceCurrent() ? 'unavailable' : 'retryable';
       }
       let requestId = wait.kind === 'found' ? wait.requestId : null;
       if (requestId === null) {
@@ -412,60 +422,6 @@ export async function runNeedsInputInteraction({
     // Manager setup, the switch, the answer, and the ticket mint can all throw
     // on a dead transport. The raise is untouched, so a retry is safe.
     return 'retryable';
-  }
-}
-
-/**
- * Read the request id of the pending raise that matches `action`, or null when
- * the manager's atoms hold no matching raise yet.
- */
-function readPendingRequestId(
-  store: JotaiStore,
-  manager: NeedsInputSessionManager,
-  action: NeedsInputAction
-): string | null {
-  const atom = action === 'approve' ? manager.atoms.activePermission : manager.atoms.activeQuestion;
-  return store.get(atom)?.requestId ?? null;
-}
-
-/**
- * Wait for the matching raise to reach the atoms the in-app card reads. Polling
- * (rather than an atom subscription) keeps the whole wait on the injectable
- * clock, so tests settle deterministically.
- */
-type PendingWaitResult =
-  | { kind: 'found'; requestId: string }
-  | { kind: 'timeout' }
-  | { kind: 'aborted' };
-
-async function waitForPendingRequestId(args: {
-  store: JotaiStore;
-  manager: NeedsInputSessionManager;
-  action: NeedsInputAction;
-  now: () => number;
-  sleep: (ms: number) => Promise<void>;
-  waitBudgetMs: number;
-  pollIntervalMs: number;
-  isCurrent: () => boolean;
-}): Promise<PendingWaitResult> {
-  const { store, manager, action, now, sleep, waitBudgetMs, pollIntervalMs, isCurrent } = args;
-  const deadlineMs = now() + waitBudgetMs;
-  for (;;) {
-    if (!isCurrent()) {
-      return { kind: 'aborted' };
-    }
-    const requestId = readPendingRequestId(store, manager, action);
-    if (requestId !== null) {
-      return { kind: 'found', requestId };
-    }
-    if (now() >= deadlineMs) {
-      return { kind: 'timeout' };
-    }
-    // eslint-disable-next-line no-await-in-loop -- bounded poll cadence
-    await sleep(pollIntervalMs);
-    if (!isCurrent()) {
-      return { kind: 'aborted' };
-    }
   }
 }
 

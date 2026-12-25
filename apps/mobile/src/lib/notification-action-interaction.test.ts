@@ -1306,7 +1306,46 @@ describe('runNeedsInputInteraction', () => {
       expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
     });
 
-    it('reports a vanished session on a read-only session as unavailable at the fallback gate', async () => {
+    it('returns unavailable for a stale raise after one poll instead of spending the wait budget', async () => {
+      const fake = createFakeManager({
+        onSwitch: seeds => {
+          seeds.store.set(seeds.activity, { type: 'idle' });
+        },
+      });
+      const getSession = vi.fn(async () => ({
+        organization_id: 'org-1',
+        status: 'idle',
+        status_updated_at: '2026-09-18T21:05:00.000Z',
+      }));
+      const ack =
+        vi.fn<(kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void>();
+      const clock = createFakeClock();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        raiseId: PRESENTED,
+        deps: {
+          createManager: () => fake.manager,
+          store: fake.store,
+          getSession,
+          ack,
+          now: clock.now,
+          sleep: clock.sleep,
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+          missingRaiseSettleMs: POLL_INTERVAL_MS,
+        },
+      });
+
+      expect(outcome).toBe('unavailable');
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(ack).toHaveBeenCalledWith(SESSION_ID, 'permission', PRESENTED);
+      expect(getSession).toHaveBeenCalledTimes(1);
+      expect(clock.now()).toBeLessThan(WAIT_BUDGET_MS);
+    });
+
+    it('reports a vanished session on a read-only session as unavailable without sending', async () => {
       const fake = createFakeManager({
         onSwitch: seeds => {
           seeds.store.set(seeds.activity, { type: 'idle' });

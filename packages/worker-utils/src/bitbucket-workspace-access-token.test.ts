@@ -348,6 +348,13 @@ describe('Bitbucket Workspace Access Token contract', () => {
     expect(formatBitbucketWorkspaceAccessTokenRequiredPermissions()).toBe(
       'Account Read, Repository Read, Repository Write, Pull request Read, and Webhooks Read and Write'
     );
+    expect(formatBitbucketWorkspaceAccessTokenRequiredPermissions([])).toBe('');
+    expect(formatBitbucketWorkspaceAccessTokenRequiredPermissions(['Account Read'])).toBe(
+      'Account Read'
+    );
+    expect(
+      formatBitbucketWorkspaceAccessTokenRequiredPermissions(['Account Read', 'Repository Read'])
+    ).toBe('Account Read and Repository Read');
     expect(hasRequiredBitbucketWorkspaceAccessTokenScopes(['account', 'repository:write'])).toBe(
       false
     );

@@ -1058,6 +1058,7 @@ export async function transferCreditLotsBatch(
     actorId: string;
     transfers: CreditLotTransfer[];
     now?: Date;
+    lockedOwnerStates?: ReadonlyMap<string, OwnerState>;
   }
 ): Promise<void> {
   if (params.transfers.length === 0) return;
@@ -1066,7 +1067,11 @@ export async function transferCreditLotsBatch(
       throw new Error('Cannot transfer credits to the same owner');
   }
   const owners = [params.from, ...params.transfers.map(transfer => transfer.to)];
-  const states = await lockCreditOwners(tx, owners, params.now ?? new Date());
+  const lockedOwnerStates = params.lockedOwnerStates;
+  const states =
+    lockedOwnerStates && owners.every(owner => lockedOwnerStates.has(ownerKey(owner)))
+      ? lockedOwnerStates
+      : await lockCreditOwners(tx, owners, params.now ?? new Date());
   const from = states.get(ownerKey(params.from));
   if (!from) throw new Error('Credit owner not found');
 

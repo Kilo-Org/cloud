@@ -291,12 +291,18 @@ export const EnvVarsSchema = RawEnvVarsSchema.superRefine((vars, ctx) => {
   }
 });
 
+/** The manager identities that serve secret CRUD: production `crud` and the `dev`-only `dev-crud`. */
+export const CRUD_MANAGER_PRINCIPALS = ['crud', 'dev-crud'] as const;
+
 /**
- * The two manager identities STS logs in as: `refresher` for every folder read but `/ci/minting`,
+ * Every manager identity STS logs in as: `refresher` for every folder read but `/ci/minting`,
  * `minting` for the deploy-token object's `/ci/minting` read alone (README "Cloudflare deploy
- * tokens").
+ * tokens"), plus the secret-CRUD identities above.
  */
-export type ManagerPrincipal = 'refresher' | 'minting' | 'crud' | 'dev-crud';
+export const MANAGER_PRINCIPALS = ['refresher', 'minting', ...CRUD_MANAGER_PRINCIPALS] as const;
+
+export type CrudManagerPrincipal = (typeof CRUD_MANAGER_PRINCIPALS)[number];
+export type ManagerPrincipal = (typeof MANAGER_PRINCIPALS)[number];
 
 export type { ManagerConfig, ManagerLoginClaims };
 
@@ -392,6 +398,23 @@ export type Env = z.input<typeof EnvVarsSchema> & {
 };
 
 export { MANAGER_AUTH_PATH, MANAGER_JWKS_PATH };
+
+/** The manager config one identity logs in with, or null when an optional identity is unconfigured. */
+export function managerConfigFor(
+  config: StsConfig,
+  principal: ManagerPrincipal
+): ManagerConfig | null {
+  switch (principal) {
+    case 'refresher':
+      return config.manager;
+    case 'minting':
+      return config.minting;
+    case 'crud':
+      return config.crud;
+    case 'dev-crud':
+      return config.devCrud;
+  }
+}
 
 /** The manager config one identity logs in with; its subject names the principal that signs. */
 function managerConfig(

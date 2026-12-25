@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   GitLabSessionCapabilityCodec,
   GitLabSessionCapabilityError,
+  gitLabSessionIdentitySchema,
   validateGitLabSessionCapabilityPath,
 } from './gitlab-session-capability.js';
 
@@ -350,3 +351,14 @@ describe.each([{ type: 'integration' }, claims.source] as const)(
     });
   }
 );
+
+describe('gitLabSessionIdentitySchema', () => {
+  it('requires at least one non-null account field', () => {
+    expect(
+      gitLabSessionIdentitySchema.safeParse({ accountId: null, accountLogin: null }).success
+    ).toBe(false);
+    expect(
+      gitLabSessionIdentitySchema.safeParse({ accountId: '42', accountLogin: null }).success
+    ).toBe(true);
+  });
+});

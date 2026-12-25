@@ -315,22 +315,44 @@ export type GetGitLabTokenFailureReason =
   | 'project_lookup_failed'
   | 'no_project_token';
 
-export type GitLabSessionIdentity = {
-  accountId: string | null;
-  accountLogin: string | null;
-};
+export const gitLabSessionIdentitySchema = z
+  .object({
+    accountId: z.string().min(1).nullable(),
+    accountLogin: z.string().min(1).nullable(),
+  })
+  .strict()
+  .refine(identity => identity.accountId !== null || identity.accountLogin !== null);
 
-export type GitLabCapabilityCredentialSource =
-  | { type: 'integration' }
-  | { type: 'integration'; credentialId: string }
-  | { type: 'integration'; credentialId: string; credentialVersion: number }
-  | { type: 'project'; projectId: number; tokenDigest: string }
-  | {
-      type: 'project';
-      projectId: number;
-      credentialId: string;
-      credentialVersion: number;
-    };
+export type GitLabSessionIdentity = z.infer<typeof gitLabSessionIdentitySchema>;
+
+const gitLabProjectTokenDigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
+const gitLabCredentialIdSchema = z.object({ credentialId: z.uuid() });
+const gitLabCredentialFenceSchema = gitLabCredentialIdSchema.extend({
+  credentialVersion: z.number().int().positive(),
+});
+
+export const gitLabCapabilityCredentialSourceSchema = z.union([
+  z.object({ type: z.literal('integration') }).strict(),
+  gitLabCredentialIdSchema.extend({ type: z.literal('integration') }).strict(),
+  gitLabCredentialFenceSchema.extend({ type: z.literal('integration') }).strict(),
+  z
+    .object({
+      type: z.literal('project'),
+      projectId: z.number().int().positive(),
+      tokenDigest: gitLabProjectTokenDigestSchema,
+    })
+    .strict(),
+  gitLabCredentialFenceSchema
+    .extend({
+      type: z.literal('project'),
+      projectId: z.number().int().positive(),
+    })
+    .strict(),
+]);
+
+export type GitLabCapabilityCredentialSource = z.infer<
+  typeof gitLabCapabilityCredentialSourceSchema
+>;
 
 export type GetGitLabTokenSuccess = {
   success: true;
@@ -349,10 +371,15 @@ export type GetGitLabTokenFailure = {
 
 export type GetGitLabTokenResult = GetGitLabTokenSuccess | GetGitLabTokenFailure;
 
-export type GitLabSessionCapabilityFailureReason =
-  | 'invalid_capability'
-  | 'expired_capability'
-  | 'capability_configuration_error';
+export const gitLabSessionCapabilityFailureReasonSchema = z.enum([
+  'invalid_capability',
+  'expired_capability',
+  'capability_configuration_error',
+]);
+
+export type GitLabSessionCapabilityFailureReason = z.infer<
+  typeof gitLabSessionCapabilityFailureReasonSchema
+>;
 
 export type IssueGitLabSessionCapabilityParams = GetGitLabTokenParams & {
   gitUrl: string;

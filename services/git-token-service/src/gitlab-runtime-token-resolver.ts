@@ -7,43 +7,19 @@ import {
   type GitLabRepositoryMatch,
 } from './gitlab-lookup-service.js';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
-import type { GitLabCapabilityCredentialSource } from './gitlab-session-capability.js';
+import type {
+  GetGitLabTokenFailure,
+  GetGitLabTokenParams,
+  GetGitLabTokenSuccess as SharedGetGitLabTokenSuccess,
+  GitLabCapabilityCredentialSource,
+} from '@kilocode/worker-utils/github-authorization';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { fetchGitLabInstance } from './lib/gitlab-instance-fetch.js';
 
-export type GetGitLabTokenParams = {
-  userId: string;
-  orgId?: string;
-  repositoryUrl?: string;
-  createdOnPlatform?: string;
-};
+export type { GetGitLabTokenFailure, GetGitLabTokenParams };
 
-export type GetGitLabTokenSuccess = {
-  success: true;
-  token: string;
-  instanceUrl: string;
-  glabIsOAuth2: boolean;
-  integrationId: string;
-  source: GitLabCapabilityCredentialSource;
-};
-
-export type GetGitLabTokenFailure = {
-  success: false;
-  reason:
-    | 'database_not_configured'
-    | 'no_integration_found'
-    | 'invalid_org_id'
-    | 'no_token'
-    | 'token_refresh_failed'
-    | 'token_expired_no_refresh'
-    | 'invalid_instance_url'
-    | 'repository_url_required'
-    | 'invalid_repository_url'
-    | 'no_matching_integration'
-    | 'ambiguous_integration'
-    | 'project_lookup_failed'
-    | 'no_project_token';
-};
+export type GetGitLabTokenSuccess = SharedGetGitLabTokenSuccess &
+  Required<Pick<SharedGetGitLabTokenSuccess, 'integrationId' | 'source'>>;
 
 export type GetGitLabTokenResult = GetGitLabTokenSuccess | GetGitLabTokenFailure;
 

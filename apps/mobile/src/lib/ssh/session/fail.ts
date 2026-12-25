@@ -15,6 +15,8 @@ type FailOptions = Readonly<{
   origin?: 'connect' | 'session';
   /** Skip automatic reconnect scheduling (e.g. sign-out interrupted an attempt). */
   skipReconnect?: boolean;
+  /** Whether the rejected key attempt carried a supplied passphrase. */
+  passphraseFailed?: boolean;
 }>;
 
 const failing = new WeakSet<LiveSession>();
@@ -50,7 +52,7 @@ export function fail(entry: LiveSession, reason: SshCloseReason, options: FailOp
       return;
     }
     if (reason === 'WrongPassphrase') {
-      setPhase(entry, { kind: 'awaiting-passphrase', failed: true });
+      setPhase(entry, { kind: 'awaiting-passphrase', failed: options.passphraseFailed !== false });
       finishReconnect(entry, 'requires_input');
       return;
     }

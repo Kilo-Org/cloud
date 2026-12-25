@@ -44,7 +44,12 @@ type ChainOpening = Readonly<{
 }>;
 
 type AuthResult =
-  | { readonly kind: 'auth'; readonly auth: SshPackage.SshAuth }
+  | {
+      readonly kind: 'auth';
+      readonly auth: SshPackage.SshAuth;
+      /** Whether a passphrase was supplied, so a rejection can prompt accurately. */
+      readonly passphraseSupplied: boolean;
+    }
   | { readonly kind: 'interrupted' }
   | { readonly kind: 'cancelled' };
 
@@ -133,7 +138,7 @@ async function openChain(
     return await openChain(opening, hops.slice(1), nativeSessionId);
   } catch (error) {
     await abandonOpened(entry, opened);
-    fail(entry, reasonOf(error), { hop });
+    fail(entry, reasonOf(error), { hop, passphraseFailed: result.passphraseSupplied });
     return false;
   }
 }
@@ -307,7 +312,7 @@ async function authFor(entry: LiveSession, db: SshDatabase, host: SshHost): Prom
         return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
       }
     }
-    return { kind: 'auth', auth: { type: 'password', password } };
+    return { kind: 'auth', auth: { type: 'password', password }, passphraseSupplied: false };
   }
 
   if (host.authMethod === 'key') {
@@ -326,26 +331,14 @@ async function authFor(entry: LiveSession, db: SshDatabase, host: SshHost): Prom
       return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
     }
     const passphrase = entry.passphrase ?? key.passphrase ?? undefined;
-    try {
-      const ssh = await sshPackage();
-      ssh.parsePrivateKey(key.privateKeyOpenssh, passphrase);
-    } catch (error) {
-      const reason = reasonOf(error);
-      if (reason === 'WrongPassphrase') {
-        setPhase(entry, { kind: 'awaiting-passphrase', failed: passphrase !== undefined });
-        finishReconnect(entry, 'requires_input');
-        return { kind: 'cancelled' };
-      }
-      fail(entry, reason);
-      return { kind: 'cancelled' };
-    }
     return {
       kind: 'auth',
       auth: { type: 'key', privateKeyOpenssh: key.privateKeyOpenssh, passphrase },
+      passphraseSupplied: passphrase !== undefined,
     };
   }
 
-  return { kind: 'auth', auth: { type: 'keyboardInteractive' } };
+  return { kind: 'auth', auth: { type: 'keyboardInteractive' }, passphraseSupplied: false };
 }
 
 function tmuxAttachCommand(host: SshHost): string | null {

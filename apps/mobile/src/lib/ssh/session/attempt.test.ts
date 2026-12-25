@@ -31,6 +31,7 @@ const state = vi.hoisted(() => ({
   connectVia: vi.fn(),
   getHost: vi.fn<(db: unknown, id: string) => SshHost | null>(),
   openShell: vi.fn(),
+  parsePrivateKey: vi.fn(),
   access: vi.fn(),
   host: {
     id: 'host',
@@ -68,7 +69,10 @@ vi.mock('./biometric', async importOriginal => {
   return { ...original, requireKeyAccess: state.access };
 });
 vi.mock('../native', () => ({
-  nativeErrorCode: () => 'ChannelClosed',
+  nativeErrorCode: (cause: unknown) =>
+    typeof cause === 'object' && cause !== null && 'code' in cause && typeof cause.code === 'string'
+      ? cause.code
+      : 'ChannelClosed',
   sshPackage: () =>
     Promise.resolve({
       disconnect: state.disconnect,
@@ -76,7 +80,7 @@ vi.mock('../native', () => ({
       connect: state.connect,
       connectVia: state.connectVia,
       openShell: state.openShell,
-      parsePrivateKey: vi.fn(),
+      parsePrivateKey: state.parsePrivateKey,
     }),
 }));
 
@@ -643,6 +647,66 @@ it('fails the attempt when sign-out rolls back while abandoning an opened connec
     retryable: true,
   });
   expect(entry.connecting).toBe(false);
+});
+
+it('does not parse the private key on the JavaScript thread for key-authenticated attempts', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  await attempt(entry);
+  expect(state.parsePrivateKey).not.toHaveBeenCalled();
+  expect(state.connect).toHaveBeenCalledWith(
+    expect.objectContaining({
+      auth: { type: 'key', privateKeyOpenssh: 'key', passphrase: undefined },
+    })
+  );
+  expect(sessionById('app')?.phase.kind).toBe('connected');
+});
+
+it('prompts for a passphrase without marking it failed when no passphrase was supplied', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  entry.reconnecting = true;
+  state.connect.mockRejectedValueOnce(
+    Object.assign(new Error('passphrase'), { code: 'WrongPassphrase' })
+  );
+  await attempt(entry);
+  expect(sessionById('app')?.phase).toEqual({ kind: 'awaiting-passphrase', failed: false });
+  expect(vi.mocked(captureEvent)).toHaveBeenCalledWith(SSH_RECONNECT_EVENT, {
+    outcome: 'requires_input',
+  });
+});
+
+it('marks the passphrase prompt failed when the supplied passphrase was rejected', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  entry.passphrase = 'secret';
+  state.connect.mockRejectedValueOnce(
+    Object.assign(new Error('passphrase'), { code: 'WrongPassphrase' })
+  );
+  await attempt(entry);
+  expect(state.connect).toHaveBeenCalledWith(
+    expect.objectContaining({
+      auth: { type: 'key', privateKeyOpenssh: 'key', passphrase: 'secret' },
+    })
+  );
+  expect(sessionById('app')?.phase).toEqual({ kind: 'awaiting-passphrase', failed: true });
+});
+
+it('abandons opened jump sessions and closes with non-passphrase key errors', async () => {
+  const target: SshHost = { ...state.host, jumpHostId: 'jump' };
+  const jump: SshHost = { ...state.host, id: 'jump', hostname: 'jump.test' };
+  state.getHost.mockImplementation((_db, id) => (id === 'jump' ? jump : target));
+  state.connect.mockResolvedValue('hop');
+  state.connectVia.mockRejectedValueOnce(Object.assign(new Error('bad key'), { code: 'KeyParse' }));
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  await attempt(entry);
+  expect(state.disconnect).toHaveBeenCalledWith('hop');
+  expect(sessionById('app')?.phase).toEqual({
+    kind: 'closed',
+    reason: 'KeyParse',
+    retryable: false,
+  });
 });
 
 it('reports a failed reconnect when the last retry ends with a session disconnect', () => {

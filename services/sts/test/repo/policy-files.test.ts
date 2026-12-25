@@ -95,7 +95,9 @@ describe('policy files', () => {
 
   it('keeps the workflow list used by carve-out tests in sync with the workflows directory', () => {
     expect([...CLOUD_WORKFLOW_FILES].sort()).toEqual(
-      readdirSync(join(repoRoot, '.github/workflows')).sort()
+      readdirSync(join(repoRoot, '.github/workflows'))
+        .filter(file => /\.ya?ml$/.test(file))
+        .sort()
     );
   });
 

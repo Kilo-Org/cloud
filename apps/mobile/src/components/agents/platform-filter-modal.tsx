@@ -1,5 +1,5 @@
 import { Check } from '@/components/ui/icons';
-import { useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -45,7 +45,8 @@ type SessionFilterModalProps = {
 type FilterCheckboxRowProps = {
   label: string;
   isChecked: boolean;
-  onPress: () => void;
+  value: string;
+  onToggle: (value: string) => void;
 };
 
 /** Every git URL that renders to one project label, offered as a single row. */
@@ -92,13 +93,20 @@ function normalisePlatform(platform: string): string {
   return knownPlatformBucket(platform) ?? platform;
 }
 
-function FilterCheckboxRow({ label, isChecked, onPress }: Readonly<FilterCheckboxRowProps>) {
+const FilterCheckboxRow = memo(function FilterCheckboxRow({
+  label,
+  isChecked,
+  value,
+  onToggle,
+}: Readonly<FilterCheckboxRowProps>) {
   const colors = useThemeColors();
 
   return (
     <Pressable
       className={cn(ROW_TARGET_CLASS, 'flex-row items-center gap-3 px-4 py-3 active:opacity-70')}
-      onPress={onPress}
+      onPress={() => {
+        onToggle(value);
+      }}
       {...selectableRowA11y({ multi: true, selected: isChecked })}
     >
       <View
@@ -114,7 +122,7 @@ function FilterCheckboxRow({ label, isChecked, onPress }: Readonly<FilterCheckbo
       </Text>
     </Pressable>
   );
-}
+});
 
 export function SessionFilterModal({
   visible,
@@ -143,10 +151,10 @@ function SessionFilterContent({
 }: Readonly<Omit<SessionFilterModalProps, 'visible'>>) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
-  const [draftPlatforms, setDraftPlatforms] = useState<string[]>(() => [
-    ...new Set(selectedPlatforms.map(platform => normalisePlatform(platform))),
-  ]);
-  const [draftProjects, setDraftProjects] = useState<string[]>(selectedProjects);
+  const [draftPlatforms, setDraftPlatforms] = useState<Set<string>>(
+    () => new Set(selectedPlatforms.map(platform => normalisePlatform(platform)))
+  );
+  const [draftProjects, setDraftProjects] = useState<Set<string>>(() => new Set(selectedProjects));
   // The sheet re-renders on every checkbox toggle, so the merged platform rows
   // and the project lookup derive from the props only. Keying the memos on those
   // props keeps the derived values stable while the draft selection changes, so
@@ -177,22 +185,46 @@ function SessionFilterContent({
     }
     return groups;
   }, [projectOptions, selectedProjects]);
+  // Keep the row entries stable while the draft selection changes, so a toggle
+  // does not rebuild the list of project groups.
+  const projectEntries = useMemo(() => [...projectGroups.entries()], [projectGroups]);
 
-  const togglePlatform = (platform: string) => {
-    setDraftPlatforms(prev =>
-      prev.includes(platform) ? prev.filter(value => value !== platform) : [...prev, platform]
-    );
-  };
+  const togglePlatform = useCallback((platform: string) => {
+    setDraftPlatforms(prev => {
+      const next = new Set(prev);
+      if (next.has(platform)) {
+        next.delete(platform);
+      } else {
+        next.add(platform);
+      }
+      return next;
+    });
+  }, []);
 
   // Toggle the whole group: every alias is stored or removed together, so the
   // server query keeps the sessions of both variants filtered in.
-  const toggleProjectGroup = (group: ProjectFilterGroup) => {
-    setDraftProjects(prev =>
-      group.gitUrls.some(gitUrl => prev.includes(gitUrl))
-        ? prev.filter(gitUrl => !group.gitUrls.includes(gitUrl))
-        : [...prev, ...group.gitUrls.filter(gitUrl => !prev.includes(gitUrl))]
-    );
-  };
+  const toggleProjectGroup = useCallback(
+    (key: string) => {
+      const group = projectGroups.get(key);
+      if (!group) {
+        return;
+      }
+      setDraftProjects(prev => {
+        const next = new Set(prev);
+        if (group.gitUrls.some(gitUrl => next.has(gitUrl))) {
+          for (const gitUrl of group.gitUrls) {
+            next.delete(gitUrl);
+          }
+        } else {
+          for (const gitUrl of group.gitUrls) {
+            next.add(gitUrl);
+          }
+        }
+        return next;
+      });
+    },
+    [projectGroups]
+  );
 
   return (
     <View className="flex-1">
@@ -200,8 +232,8 @@ function SessionFilterContent({
         title={t('agentChat.sessionFilter.title')}
         onDone={() => {
           onApply({
-            platformFilter: draftPlatforms,
-            projectFilter: draftProjects,
+            platformFilter: [...draftPlatforms],
+            projectFilter: [...draftProjects],
           });
           onClose();
         }}
@@ -227,11 +259,10 @@ function SessionFilterContent({
               {platforms.map(platform => (
                 <FilterCheckboxRow
                   key={platform}
+                  value={platform}
                   label={platformFilterLabel(platform)}
-                  isChecked={draftPlatforms.includes(platform)}
-                  onPress={() => {
-                    togglePlatform(platform);
-                  }}
+                  isChecked={draftPlatforms.has(platform)}
+                  onToggle={togglePlatform}
                 />
               ))}
             </RowGroup>
@@ -240,14 +271,13 @@ function SessionFilterContent({
         {projectGroups.size > 0 ? (
           <Section label={t('agentChat.sessionFilter.project')}>
             <RowGroup>
-              {[...projectGroups.entries()].map(([key, group]) => (
+              {projectEntries.map(([key, group]) => (
                 <FilterCheckboxRow
                   key={key}
+                  value={key}
                   label={group.displayName}
-                  isChecked={group.gitUrls.some(gitUrl => draftProjects.includes(gitUrl))}
-                  onPress={() => {
-                    toggleProjectGroup(group);
-                  }}
+                  isChecked={group.gitUrls.some(gitUrl => draftProjects.has(gitUrl))}
+                  onToggle={toggleProjectGroup}
                 />
               ))}
             </RowGroup>

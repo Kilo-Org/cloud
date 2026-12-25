@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Google Play-ге қосылу мүмкін болмады. Қосылымды тексеріп, қайта көріңіз.",
     "productsUnavailablePlay": "Google Play өнімдері қолжетімсіз",
     "purchaseDifferentAccountPlay": "Бұл Google Play сатып алуы Kilo аккаунтыңызға байланыспаған. Сатып алу үшін пайдаланылған Google Аккаунты арқылы кіріңіз де, қайта көріңіз.",
-    "purchaseMissingPurchaseToken": "Google Play сатып алуы сатып алу таңбасын қамтымады."
+    "purchaseMissingPurchaseToken": "Google Play сатып алуы сатып алу таңбасын қамтымады.",
+    "shareReferral": "Рефералды бөлісу"
   },
   "consent": {
     "kilo": "Kilo",

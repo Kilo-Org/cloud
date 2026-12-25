@@ -65,6 +65,8 @@ export const WEB_SOURCE_GUARD_TESTS = [
   'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.test.ts',
   'apps/web/src/routers/auto-routing-analytics-savings.test.ts',
   'apps/web/src/routers/privileged-inventory.test.ts',
+  'apps/web/src/routers/privileged-inventory-source-guards.test.ts',
+  'apps/web/src/routers/privileged-inventory-audit-sites.test.ts',
   'apps/web/src/routers/admin/support-access-router.test.ts',
   'apps/web/src/routers/trpc-parity-manifest.test.ts',
   'packages/web-shared/src/lib/ai-gateway/providers/provider-api-key-header.test.ts',
@@ -196,6 +198,27 @@ export function loadFilters() {
   return JSON.parse(readFileSync(new URL('./ci-path-filters.json', import.meta.url), 'utf8'));
 }
 
+// Jest test files apps/web/jest.config.ts can run: `**/src/**/*.test.ts(x)` under
+// apps/web, minus the ignored `src/scripts/**` tree (mcp-catalog and
+// script-outcome tests excepted). Playwright specs under apps/web/tests never
+// run in Jest.
+const WEB_JEST_TEST_RE =
+  /^apps\/web\/src\/(?!scripts\/(?!mcp-catalog\/|lib\/script-outcome\.test\.ts$)).+\.test\.tsx?$/;
+
+// Whether a Jest `web-test` file is among the test-only files the affected
+// detector attributed to the web workspace. A change outside apps/web (for
+// example a mobile change) that a Playwright spec under apps/web/tests reads as
+// data selects `web` in test_only_packages with no Jest file, so the package
+// name alone must not fan out all 36 web-test shards. When the detector names
+// web with no apps/web test file at all, fail closed so a new attribution rule
+// cannot silently skip web-test.
+export function webTestFromTestOnly(affected) {
+  if (!(affected.test_only_packages ?? []).includes('web')) return 'false';
+  const webFiles = (affected.test_only_files ?? []).filter(file => file.startsWith('apps/web/'));
+  if (webFiles.length === 0) return 'true';
+  return webFiles.some(file => WEB_JEST_TEST_RE.test(file)) ? 'true' : 'false';
+}
+
 export function evaluateFilters({
   changedFiles,
   baseValid,
@@ -282,8 +305,8 @@ export function evaluateFilters({
   // On PRs and merge-queue entries where every cloud-agent-next-relevant changed
   // file is a leaf cloud-agent-next test file (with any sibling files strictly in
   // graph-verified disjoint workspaces), run only those exact test files instead
-  // of fanning out all 39 shards. push: main, dependency inputs, and any other
-  // file (including workflow/dev/script/apps/web/packages files) fail closed to all 39 shards.
+  // of fanning out all parts. push: main, dependency inputs, and any other
+  // file (including workflow/dev/script/apps/web/packages files) fail closed to all parts.
   const canTestFiles = changedFiles.filter(file =>
     CAN_TARGETED_TEST_PATTERNS.some(pattern => pattern.test(file))
   );
@@ -301,7 +324,8 @@ export function evaluateFilters({
     if (canTestFiles.some(file => CAN_UNIT_TEST_RE.test(file))) parts.push('unit-targeted');
     if (canTestFiles.some(file => CAN_WORKERS_TEST_RE.test(file))) parts.push('workers-targeted');
     if (canTestFiles.some(file => CAN_WRAPPER_TEST_RE.test(file))) parts.push('wrapper-targeted');
-    if (canTestFiles.some(file => CAN_POSTGRES_TEST_RE.test(file))) parts.push('other-pg');
+    if (canTestFiles.some(file => CAN_POSTGRES_TEST_RE.test(file)))
+      parts.push('other-pg-1', 'other-pg-2', 'other-pg-3');
     outputs.cloud_agent_next_targeted_parts = JSON.stringify(parts);
     outputs.cloud_agent_next_targeted_files = JSON.stringify(canTestFiles);
   } else {
@@ -311,7 +335,9 @@ export function evaluateFilters({
   return outputs;
 }
 
-if (import.meta.main) {
+if (import.meta.main && process.argv.includes('--web-test-from-test-only')) {
+  process.stdout.write(webTestFromTestOnly(JSON.parse(readFileSync(0, 'utf8'))));
+} else if (import.meta.main) {
   const baseSha = process.env.BASE_SHA ?? '';
   const mainReused = process.env.MAIN_REUSED === 'true' || process.env.SKIP_HEAVY === 'true';
   const eventName = process.env.GITHUB_EVENT_NAME ?? '';

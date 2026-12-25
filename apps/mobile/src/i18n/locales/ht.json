@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Pa t ka konekte ak Google Play. Tcheke koneksyon ou epi eseye ankò.",
     "productsUnavailablePlay": "Pwodui Google Play pa disponib",
     "purchaseDifferentAccountPlay": "Acha Google Play sa a pa lye ak kont Kilo ou. Konekte ak kont Google yo te itilize pou acha a, epi eseye ankò.",
-    "purchaseMissingPurchaseToken": "Acha Google Play a pa t enkli yon tokèn acha."
+    "purchaseMissingPurchaseToken": "Acha Google Play a pa t enkli yon tokèn acha.",
+    "shareReferral": "Pataje referans"
   },
   "consent": {
     "kilo": "Kilo",

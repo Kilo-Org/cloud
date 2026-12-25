@@ -49,7 +49,10 @@ import {
   KeyCollisionError,
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
-import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
+import {
+  nativeAdmissionRefusalResponse,
+  verifyNativeAdmissionOrRefuse,
+} from '@/lib/auth/native-admission-gate';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import {
   startNativeTokenTelemetry,
@@ -130,10 +133,6 @@ function eligibilityResponse(eligibility: Exclude<DomainSignInEligibility, { ok:
     },
     { status: eligibility.status }
   );
-}
-
-function admissionRequiredResponse() {
-  return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
 }
 
 /**
@@ -369,7 +368,7 @@ async function settleNativeSignIn(params: {
   if (admission.existingKeyUserId && admission.existingKeyUserId !== result.user.id) {
     captureMessage('native_attested_key_ownership_mismatch');
     countAdmissionCondition('native_admission_refused');
-    return { ok: false, response: admissionRequiredResponse() };
+    return { ok: false, response: nativeAdmissionRefusalResponse() };
   }
 
   const rateLimited = await userRateLimitResponse(request, result.user.id);
@@ -550,7 +549,7 @@ async function createNativeSignInSession(params: {
   } catch (error) {
     if (error instanceof KeyCollisionError) {
       reportAttestedKeyCollision();
-      return { ok: false, response: admissionRequiredResponse() };
+      return { ok: false, response: nativeAdmissionRefusalResponse() };
     }
     // The owner went missing/blocked/pepper-rotated mid-sign-in: refuse
     // cleanly instead of falling through to a plainer path that would mint
@@ -858,7 +857,7 @@ async function passkeySignIn(
   if (admission.existingKeyUserId && admission.existingKeyUserId !== user.id) {
     captureMessage('native_attested_key_ownership_mismatch');
     countAdmissionCondition('native_admission_refused');
-    return admissionRequiredResponse();
+    return nativeAdmissionRefusalResponse();
   }
 
   if (isBlockedAccount(user)) {

@@ -4,6 +4,8 @@ import {
   SavingsBaselineError,
   type SavingsBaseline,
 } from '@/lib/usage-analytics/savings-baseline';
+import { SAVINGS_BASELINE_ERROR_CODES } from '@/lib/usage-analytics/savings-baseline-policy';
+import { DailySavingsOutputSchema } from '@/routers/auto-routing-analytics-schemas';
 import { getCachedSavingsBaselines } from './savings-baseline-cache';
 
 jest.mock('@/lib/usage-analytics/savings-baseline', () => ({
@@ -86,5 +88,13 @@ describe('getCachedSavingsBaselines', () => {
       status: 'unavailable',
       reason: 'coverage',
     });
+  });
+
+  test('every baseline error code and benchmark validate as an output failure reason', () => {
+    const reasonSchema = DailySavingsOutputSchema.shape.baselineUnavailableReason;
+    for (const code of SAVINGS_BASELINE_ERROR_CODES) {
+      expect(reasonSchema.safeParse(code).success).toBe(true);
+    }
+    expect(reasonSchema.safeParse('benchmark').success).toBe(true);
   });
 });

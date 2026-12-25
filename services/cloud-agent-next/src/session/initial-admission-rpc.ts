@@ -5,6 +5,10 @@ import { logger } from '../logger.js';
 import { confirmedTransientCloudflareErrorKind } from '../shared/sentry.js';
 import { createDOReplayBudget } from '../utils/do-replay-budget.js';
 
+// Full session creation persists the registration and admits the initial turn,
+// so its replay needs a wider bounded window than fast reads and sends.
+const INITIAL_ADMISSION_REPLAY_BUDGET_MS = 2_000;
+
 type AdmissionStub = Pick<SandboxSessionV2, 'createSessionWithInitialAdmission'>;
 type AdmissionInput = Parameters<AdmissionStub['createSessionWithInitialAdmission']>[0];
 
@@ -49,7 +53,11 @@ export async function createWithInitialAdmissionReplay(
       throw unconfirmedAdmission(firstError);
     }
 
-    const replay = await createDOReplayBudget(signal).replay(admit, rejectedAt);
+    const replay = await createDOReplayBudget(
+      signal,
+      Infinity,
+      INITIAL_ADMISSION_REPLAY_BUDGET_MS
+    ).replay(admit, rejectedAt);
     const replayFields = { ...fields, addedWaitMs: replay.addedWaitMs };
     if (replay.outcome !== 'recovered') {
       logger

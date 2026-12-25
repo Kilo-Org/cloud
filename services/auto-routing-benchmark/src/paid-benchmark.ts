@@ -1726,7 +1726,13 @@ export async function pauseUnfundedPaidRequests(
 export async function reconcilePaidBenchmarkRequests(
   env: PaidBenchmarkEnv,
   options: { now?: number; fetchImpl?: typeof fetch; ctx?: SecretsExecutionContext } = {}
-): Promise<{ staged: number; completed: string[]; failed: string[]; closed: string[] }> {
+): Promise<{
+  staged: number;
+  completed: string[];
+  failed: string[];
+  closed: string[];
+  receipts: { recorded: number; pending: number; mismatched: number };
+}> {
   const db = env.BENCH_DB;
   const now = options.now ?? Date.now();
   const summary = {
@@ -1923,12 +1929,12 @@ export async function reconcilePaidBenchmarkRequests(
   await drainPaidBillingOutbox(env, { limit: 25, fetchImpl: options.fetchImpl, ctx: options.ctx });
   // Deferred native usage becomes an accounting receipt as soon as the primary gateway read
   // sees it; anything still absent stays disclosed as pending.
-  await reconcilePaidUsageReceipts(env, {
+  const receipts = await reconcilePaidUsageReceipts(env, {
     limit: 50,
     fetchImpl: options.fetchImpl,
     ctx: options.ctx,
   });
-  return summary;
+  return { ...summary, receipts };
 }
 
 /**

@@ -431,6 +431,12 @@ function validate(workflow) {
   const prResult = workflow.jobs[prResultJobName];
   const prepare = workflow.jobs[prepareJobName];
   const merge = workflow.jobs[mergeJobName];
+  const index = workflow.jobs[stsIndexJobName];
+  assert.deepEqual(workflow.concurrency, {
+    group:
+      "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}",
+    'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+  });
 
   // Triggers: PRs on every branch head (the check is required and must always
   // report); pushes on main only. The 2-vCPU detection job gates the heavy
@@ -465,7 +471,11 @@ function validate(workflow) {
   );
   assert.equal(prResult.if, "${{ !cancelled() && github.event_name == 'pull_request' }}");
   assert.deepEqual(prResult.permissions, { contents: 'read' });
-  assert.equal(prResult['runs-on'], 'ubuntu-latest');
+  assert.equal(
+    prResult['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || 'ubuntu-latest' }}",
+    `${prResultJobName}: fast-lane aggregator with ubuntu-latest fallback`
+  );
   const prResultStep = findStep(
     prResult,
     step => step.name === 'Check catalog PR results',
@@ -501,6 +511,16 @@ function validate(workflow) {
   assert.deepEqual(merge.environment, { name: 'production-catalog-merge', deployment: false });
   assert.equal(prepare.permissions['id-token'], undefined);
   assert.equal(merge.permissions['id-token'], 'write');
+  assert.equal(
+    merge.concurrency,
+    undefined,
+    `${mergeJobName}: no job concurrency, so unrelated main pushes never cancel or drop it`
+  );
+  assert.deepEqual(index.concurrency, {
+    group: '${{ github.workflow }}-index-${{ github.ref }}',
+    'cancel-in-progress': false,
+    queue: 'max',
+  });
   assert.ok(
     !workflow.on.pull_request?.paths,
     'pull_request must not filter by path: a skipped required check blocks unrelated PRs'
@@ -788,6 +808,87 @@ function validate(workflow) {
     step => step.run === embedCommand,
     `${stsIndexJobName} upserts Vectorize`
   );
+  const indexGate = findStep(
+    indexJob,
+    step => step.id === 'index_gate',
+    `${stsIndexJobName} decides before minting whether an upsert is needed`
+  );
+  assert.equal(indexGate.env?.BASE_SHA, '${{ github.event.before }}');
+  assert.ok(
+    indexJob.steps.indexOf(indexGate) < indexJob.steps.indexOf(upsert),
+    `${stsIndexJobName}: index gate runs before the Vectorize upsert`
+  );
+  for (const input of [
+    'services/kilo-mcp/catalog.json',
+    'services/kilo-mcp/scripts/embed-catalog.ts',
+    'services/kilo-mcp/src/embedding.ts',
+  ]) {
+    assert.ok(
+      (indexGate.run ?? '').includes(`inputs=(${input} `) ||
+        (indexGate.run ?? '').includes(`${input})`) ||
+        (indexGate.run ?? '').includes(` ${input}`),
+      `${stsIndexJobName}: index gate diffs ${input}`
+    );
+  }
+  assert.match(
+    indexGate.run ?? '',
+    /git diff --name-only "\$base" HEAD -- "\$\{inputs\[@\]\}"/,
+    `${stsIndexJobName}: index gate diffs the push against HEAD`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /git fetch --no-tags --filter=blob:none origin main/,
+    `${stsIndexJobName}: index gate fetches latest main without shallowing history`
+  );
+  assert.doesNotMatch(
+    indexGate.run ?? '',
+    /--depth=/,
+    `${stsIndexJobName}: index gate must not shallow the full-history checkout before prune_ids`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /if ! changed="\$\(git diff --name-only "\$base" HEAD -- "\$\{inputs\[@\]\}"\)"/,
+    `${stsIndexJobName}: index gate fails closed if git diff errors`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /git rev-parse FETCH_HEAD:services\/kilo-mcp\/catalog\.json/,
+    `${stsIndexJobName}: stale check reads the latest catalog blob`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /git rev-parse HEAD:services\/kilo-mcp\/catalog\.json/,
+    `${stsIndexJobName}: stale check reads this run's catalog blob`
+  );
+  assert.ok(
+    (indexGate.run ?? '').match(/emit "[^"]*" false/g)?.length >= 2,
+    `${stsIndexJobName}: unchanged inputs and a stale catalog both skip the upsert`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /echo "needs_upsert=\$2"/,
+    `${stsIndexJobName}: index gate publishes needs_upsert`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /all zeros; failing closed/,
+    `${stsIndexJobName}: an all-zero push base fails closed`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /No usable push base SHA; failing closed/,
+    `${stsIndexJobName}: a missing push base fails closed`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /unreachable; failing closed/,
+    `${stsIndexJobName}: an unreachable push base fails closed`
+  );
+  assert.equal(
+    upsert.if,
+    "steps.index_gate.outputs.needs_upsert == 'true'",
+    `${stsIndexJobName}: mint-gated upsert never runs for unchanged or stale index inputs`
+  );
   assert.equal(
     upsert.env?.CLOUDFLARE_API_TOKEN,
     '${{ steps.sts.outputs.token }}',
@@ -865,10 +966,29 @@ function validate(workflow) {
   const mint = findStep(indexJob, step => step.id === 'sts', 'the index mints a deploy token');
   assert.equal(mint.run, 'bash scripts/ci/sts-deploy-token.sh mint');
   assert.equal(mint.env?.STS_ENVIRONMENT, 'production');
+  assert.ok(
+    indexJob.steps.indexOf(indexGate) < indexJob.steps.indexOf(mint),
+    `${stsIndexJobName}: index gate decides before any STS mint`
+  );
+  for (const [label, gated] of [
+    ['prune-id collection', ids],
+    ['STS mint', mint],
+  ]) {
+    assert.equal(
+      gated.if,
+      "steps.index_gate.outputs.needs_upsert == 'true'",
+      `${stsIndexJobName}: ${label} is skipped when no upsert is needed`
+    );
+  }
   const aiCheck = findStep(
     indexJob,
     step => step.run === 'bash scripts/ci/check-catalog-workers-ai.sh',
     'the index verifies Workers AI authorization before using it'
+  );
+  assert.equal(
+    aiCheck.if,
+    "steps.index_gate.outputs.needs_upsert == 'true'",
+    `${stsIndexJobName}: Workers AI check is skipped when no upsert is needed`
   );
   assert.equal(aiCheck.env?.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
   assert.equal(aiCheck.env?.CLOUDFLARE_ACCOUNT_ID, upsert.env?.CLOUDFLARE_ACCOUNT_ID);

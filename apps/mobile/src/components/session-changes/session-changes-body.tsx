@@ -18,10 +18,9 @@ import { useSideInsetStyle } from '@/lib/screen-insets';
 import {
   type SessionChangesFile,
   type SessionChangesFilePatch,
+  type SessionChangesReviewLine,
 } from '@/lib/session-changes-review';
 import { type WorktreeReviewComment } from '@kilocode/app-shared/worktree-review';
-
-type ReviewLine = { side: 'deletions' | 'additions'; lineNumber: number };
 
 type SessionChangesBodyProps = {
   sessionPending: boolean;
@@ -52,7 +51,7 @@ type SessionChangesBodyProps = {
   fileFailed: boolean;
   commentsForFile: WorktreeReviewComment[];
   commentsDisabledReason: string | undefined;
-  onTapLine: (line: ReviewLine) => void;
+  onTapLine: (line: SessionChangesReviewLine) => void;
   onRetryFile: () => void;
 };
 

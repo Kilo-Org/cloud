@@ -58,6 +58,12 @@ function dates(items: readonly UsageTableRow[]): string[] {
   return items.map(item => item.datetime);
 }
 
+function parseSerialized(query: string) {
+  return parseUsageBreakdownQuery(Object.fromEntries(new URLSearchParams(query)));
+}
+
+const parseFilters = (filters: string) => parseUsageBreakdownQuery({ filters }).filters;
+
 describe('sortUsageTableRows', () => {
   const cases: readonly (readonly [UsageTableSortKey, string[], string[]])[] = [
     [
@@ -195,15 +201,17 @@ describe('usage breakdown query params', () => {
     filters: { ...clearUsageFilters(), models: ['acme/model'], excludedFeatures: ['code-review'] },
   };
   const defaults = { range: '30d', dimension: 'none', filters: clearUsageFilters() };
+  const overrides = { inferenceProviders: ['bedrock'], excludedInferenceProviders: ['openai'] };
+  const providerFilters = { ...clearUsageFilters(), ...overrides };
+  const dimension = 'inferenceProvider' as const;
+  const providerParams = { range: '90d' as const, dimension, filters: providerFilters };
 
   it('round-trips range, dimension and active filters', () => {
-    const search = new URLSearchParams(serializeUsageBreakdownQuery(params));
-    const parsed = parseUsageBreakdownQuery({
-      range: search.get('range') ?? undefined,
-      dimension: search.get('dimension') ?? undefined,
-      filters: search.get('filters') ?? undefined,
-    });
-    expect(parsed).toEqual(params);
+    for (const current of [params, providerParams]) {
+      expect(parseSerialized(serializeUsageBreakdownQuery(current))).toEqual(current);
+    }
+    const href = buildUsageBreakdownHref({ kind: 'personal' }, providerParams);
+    expect(href).toContain('dimension=inferenceProvider');
   });
 
   it('accepts a still-encoded filters value and falls back on malformed input', () => {
@@ -211,6 +219,10 @@ describe('usage breakdown query params', () => {
     const parsed = parseUsageBreakdownQuery({ filters: encoded });
     expect(parsed.filters.models).toEqual(['acme/model']);
     expect(parsed).toMatchObject({ range: '30d', dimension: 'none' });
+    const providerJson = JSON.stringify(providerParams.filters);
+    for (const filters of [providerJson, encodeURIComponent(providerJson)]) {
+      expect(parseFilters(filters)).toEqual(providerParams.filters);
+    }
     const fallback = parseUsageBreakdownQuery({
       range: 'bogus',
       dimension: 'bogus',
@@ -219,24 +231,22 @@ describe('usage breakdown query params', () => {
     expect(fallback).toEqual(defaults);
   });
 
-  it('opens a saved provider grouping by inference provider', () => {
-    expect(parseUsageBreakdownQuery({ dimension: 'provider' }).dimension).toBe('inferenceProvider');
+  it('opens a saved provider grouping by inference provider with provider filters', () => {
+    const filters = encodeURIComponent(JSON.stringify(providerParams.filters));
+    const parsed = parseUsageBreakdownQuery({ range: '90d', dimension: 'provider', filters });
+    expect(parsed).toEqual({ ...providerParams, dimension: 'inferenceProvider' });
   });
 
   it('handles literal and malformed percent sequences in filters', () => {
     const pctFilters = { ...clearUsageFilters(), models: ['100%'], excludedModels: ['50%20off'] };
     const filtersJson = JSON.stringify({ models: ['100%'], excludedModels: ['50%20off'] });
     expect(parseUsageBreakdownQuery({ filters: filtersJson }).filters).toEqual(pctFilters);
-    const search = new URLSearchParams(
-      serializeUsageBreakdownQuery({ range: '7d', dimension: 'model', filters: pctFilters })
-    );
-    expect(
-      parseUsageBreakdownQuery({
-        range: search.get('range') ?? undefined,
-        dimension: search.get('dimension') ?? undefined,
-        filters: search.get('filters') ?? undefined,
-      })
-    ).toEqual({ ...params, filters: pctFilters });
+    const query = serializeUsageBreakdownQuery({
+      range: '7d',
+      dimension: 'model',
+      filters: pctFilters,
+    });
+    expect(parseSerialized(query)).toEqual({ ...params, filters: pctFilters });
     for (const filters of ['%', '%E0%A4%A']) {
       expect(() => parseUsageBreakdownQuery({ filters })).not.toThrow();
       expect(parseUsageBreakdownQuery({ filters }).filters).toEqual(clearUsageFilters());
@@ -245,11 +255,11 @@ describe('usage breakdown query params', () => {
 
   it('rejects schema-invalid JSON and unwraps repeated query parameters', () => {
     const invalid = ['{"models":"not-an-array"}', '{"models":[123]}', '["not-an-object"]', 'null'];
-    for (const payload of invalid) {
-      for (const filters of [payload, encodeURIComponent(payload)]) {
-        expect(parseUsageBreakdownQuery({ filters }).filters).toEqual(clearUsageFilters());
-      }
-    }
+    const bad = ['{"inferenceProviders":"bedrock"}', '{"excludedInferenceProviders":[123]}'];
+    const payloads = [...invalid, ...bad].flatMap(p => [p, encodeURIComponent(p)]);
+    expect(payloads.map(filters => parseFilters(filters))).toEqual(
+      payloads.map(() => clearUsageFilters())
+    );
     const filtersJson = encodeURIComponent(JSON.stringify({ models: ['acme/model'] }));
     const repeated = parseUsageBreakdownQuery({
       range: ['7d', '90d'],

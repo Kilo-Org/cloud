@@ -1,9 +1,11 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
-import { organizations } from '@kilocode/db/schema';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 import {
+  activeMembershipAccountCondition,
   liveOrganizationCondition,
   parentOrganizationJoinCondition,
+  parentOrganizationMembershipsTable,
 } from '@kilocode/worker-utils/organization-membership';
 import { sql } from 'drizzle-orm';
 import type { SessionDataItem } from '../types/session-sync';
@@ -127,6 +129,10 @@ const INHERITED_ACCESS_SUFFIX = sql.raw(`
 
 const PARENT_ORGANIZATION_JOIN = parentOrganizationJoinCondition();
 const LIVE_ORGANIZATION = liveOrganizationCondition(organizations);
+const DIRECT_MEMBERSHIP_ACCOUNT = sql`
+          and ${activeMembershipAccountCondition(organization_memberships)}`;
+const PARENT_MEMBERSHIP_ACCOUNT = sql`
+          and ${activeMembershipAccountCondition(parentOrganizationMembershipsTable)}`;
 
 export function lockScopedUploadAccess(
   tx: UploadLockDb,
@@ -179,7 +185,7 @@ async function lockUploadAccess(
       : sql` and "cli_sessions_v2"."organization_id" = ${expectedOrganizationId}`;
 
   const result = await tx.execute(sql`
-    ${ACCOUNT_AND_SESSION_PREFIX}${kiloUserId}${ACCOUNT_AND_SESSION_AFTER_USER}${kiloUserId}${ACCOUNT_AND_SESSION_AFTER_SESSION_USER}${sessionId}${organizationFilter}${ACCOUNT_AND_SESSION_SUFFIX}${kiloUserId}${DIRECT_ACCESS_MIDDLE}${LIVE_ORGANIZATION}${DIRECT_ACCESS_SUFFIX}${PARENT_ORGANIZATION_JOIN}${INHERITED_ACCESS_PREFIX}${kiloUserId}${INHERITED_ACCESS_BEFORE_ROLES}${ORGANIZATION_PARENT_ACCESS_ROLES}${INHERITED_ACCESS_WHERE}${LIVE_ORGANIZATION}${INHERITED_ACCESS_SUFFIX}
+    ${ACCOUNT_AND_SESSION_PREFIX}${kiloUserId}${ACCOUNT_AND_SESSION_AFTER_USER}${kiloUserId}${ACCOUNT_AND_SESSION_AFTER_SESSION_USER}${sessionId}${organizationFilter}${ACCOUNT_AND_SESSION_SUFFIX}${kiloUserId}${DIRECT_MEMBERSHIP_ACCOUNT}${DIRECT_ACCESS_MIDDLE}${LIVE_ORGANIZATION}${DIRECT_ACCESS_SUFFIX}${PARENT_ORGANIZATION_JOIN}${INHERITED_ACCESS_PREFIX}${kiloUserId}${PARENT_MEMBERSHIP_ACCOUNT}${INHERITED_ACCESS_BEFORE_ROLES}${ORGANIZATION_PARENT_ACCESS_ROLES}${INHERITED_ACCESS_WHERE}${LIVE_ORGANIZATION}${INHERITED_ACCESS_SUFFIX}
   `);
   const row = result.rows[0] as LockRow | undefined;
   if (row === undefined) return false;

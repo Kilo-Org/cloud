@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Hindi makakonekta sa Google Play. Suriin ang iyong koneksyon at subukan muli.",
     "productsUnavailablePlay": "Hindi available ang mga product sa Google Play",
     "purchaseDifferentAccountPlay": "Hindi naka-link ang pagbiling ito sa Google Play sa iyong Kilo account. Mag-sign in sa Google account na ginamit sa pagbili, pagkatapos subukan muli.",
-    "purchaseMissingPurchaseToken": "Hindi kasama ang purchase token sa pagbili sa Google Play."
+    "purchaseMissingPurchaseToken": "Hindi kasama ang purchase token sa pagbili sa Google Play.",
+    "shareReferral": "Ibahagi ang referral"
   },
   "consent": {
     "kilo": "Kilo",

@@ -58,8 +58,8 @@ export function PlatformOverviewScreen({
   const scopeTitle = useReviewerScopeTitle(scope);
   const colors = useThemeColors();
   const capabilities = PLATFORM_CAPABILITIES[platform];
-  const githubStatus = useGitHubStatus(scope);
-  const gitlabStatus = useGitLabStatus(scope);
+  const githubStatus = useGitHubStatus(scope, { enabled: platform === 'github' });
+  const gitlabStatus = useGitLabStatus(scope, { enabled: platform === 'gitlab' });
   const config = useReviewConfig(scope, platform);
   const toggle = useToggleReviewer(scope, platform);
   const save = useSaveReviewConfig(scope, platform);

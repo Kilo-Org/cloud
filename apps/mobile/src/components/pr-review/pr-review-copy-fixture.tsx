@@ -93,16 +93,13 @@ const scope: ProviderPrScope = {
 
 /**
  * The standalone CHECKS surface: the section renders from a read its screen
- * owns, so this surface owns one the way the overview does, and the card paints
- * only once that read has answered — the only shape it has in the app.
+ * owns, so this surface owns one the way the overview does, including the
+ * section's own loading card while the read has no answer yet.
  */
 function ChecksSectionSurface() {
   const queries = useProviderPrQueries(triple);
   const read = useQuery(queries.checksOptions(headSha, true));
   const sideInsetMarginStyle = useSideInsetMarginStyle();
-  if (read.isLoading) {
-    return null;
-  }
   return (
     <ScrollView contentContainerClassName={SCREEN_BODY_CLASS} style={sideInsetMarginStyle}>
       <PrReviewChecksSection {...triple} checks={read} />
@@ -221,9 +218,6 @@ export function PrReviewCopyFixture() {
               void queryClient.invalidateQueries();
             },
             isRetrying: false,
-          }}
-          onRefetch={async () => {
-            await queryClient.invalidateQueries();
           }}
           onDismiss={() => {
             router.back();

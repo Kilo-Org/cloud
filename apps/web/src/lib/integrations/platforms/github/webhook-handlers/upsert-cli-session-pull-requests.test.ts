@@ -711,6 +711,86 @@ describe('upsertCliSessionPullRequestsFromWebhook', () => {
     expect(await sessionVerifiedAt(sessionId)).toBeNull();
   });
 
+  it('matches a whitespace-padded stored head SHA after trimming', async () => {
+    const branch = 'feature/padded-sha';
+    const sessionId = await seedSession({
+      branch,
+      owner: testOwner,
+      prNumber: 714,
+      prHeadSha: '  sha-padded  ',
+    });
+
+    const written = await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'opened',
+        prNumber: 714,
+        state: 'open',
+        headRef: branch,
+        headSha: 'sha-padded',
+      }),
+      testOwner
+    );
+
+    expect(written).toBe(1);
+    expect(await sessionVerifiedAt(sessionId)).not.toBeNull();
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+  });
+
+  it.each(['', '   '])(
+    'verifies a session with a blank stored head SHA (%j) via its reported head ref',
+    async headSha => {
+      const branch = 'feature/blank-sha';
+      const sessionId = await seedSession({
+        branch,
+        owner: testOwner,
+        prNumber: 715,
+        prHeadRef: branch,
+        prHeadSha: headSha,
+      });
+
+      const written = await upsertCliSessionPullRequestsFromWebhook(
+        makePayload({
+          action: 'opened',
+          prNumber: 715,
+          state: 'open',
+          headRef: branch,
+          headSha: 'sha-other',
+        }),
+        testOwner
+      );
+
+      expect(written).toBe(1);
+      expect(await sessionVerifiedAt(sessionId)).not.toBeNull();
+      await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+    }
+  );
+
+  it('verifies a session with a blank stored head ref via its stored branch', async () => {
+    const branch = 'feature/blank-ref';
+    const sessionId = await seedSession({
+      branch,
+      owner: testOwner,
+      prNumber: 716,
+      prHeadRef: '',
+      prHeadSha: null,
+    });
+
+    const written = await upsertCliSessionPullRequestsFromWebhook(
+      makePayload({
+        action: 'opened',
+        prNumber: 716,
+        state: 'open',
+        headRef: branch,
+        headSha: 'sha-blank-ref',
+      }),
+      testOwner
+    );
+
+    expect(written).toBe(1);
+    expect(await sessionVerifiedAt(sessionId)).not.toBeNull();
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+  });
+
   it('does not match when the stored head SHA differs from the payload head SHA', async () => {
     const sessionId = await seedSession({
       branch: 'feature/sha-mismatch',

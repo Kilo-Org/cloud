@@ -28,7 +28,7 @@ import { TabScreenScrollView } from '@/components/tab-screen';
 import { GitBranch, Plus } from '@/components/ui/icons';
 import { IconButton } from '@/components/ui/icon-button';
 import { RowGroup } from '@/components/ui/row-group';
-import { useAgentProfileList } from '@/lib/hooks/use-agent-profiles';
+import { useAgentProfileMetadataList } from '@/lib/hooks/use-agent-profiles';
 import { useOrganizationProfilePermission } from '@/lib/hooks/use-can-manage-profiles';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import {
@@ -82,7 +82,6 @@ export function RepoBindingsScreen({
     connectivity: committedConnectivity,
   });
   const { bind, unbind } = useRepoBindingMutations(organizationId);
-  const profileList = useAgentProfileList(organizationId);
   // Personal scope is always manageable; an organization bind, unbind or
   // profile create needs a manage role, and the server rejects them without
   // one. `resolving` is not yet a refusal, so the slot that holds those actions
@@ -97,6 +96,10 @@ export function RepoBindingsScreen({
   const readErrorTerminal = bindingsQuery.isError && !readError.showRetry;
 
   const [isAdding, setIsAdding] = useState(false);
+  // The picker needs the active scope's profile metadata only while the Add
+  // flow is open, so the screen does not read a profile list on mount, while
+  // viewing or unbinding rows, or for a member who cannot open Add.
+  const profileList = useAgentProfileMetadataList(organizationId, isAdding);
   const [selectedRepo, setSelectedRepo] = useState<RepoOption | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState('');
   const [repoPickerOpen, setRepoPickerOpen] = useState(false);
@@ -123,8 +126,7 @@ export function RepoBindingsScreen({
   }, [canManage, readErrorTerminal]);
 
   const repoOptions = useRepoOptions(organizationId, isAdding);
-  const profileChoices =
-    organizationId === undefined ? profileList.personalProfiles : profileList.orgProfiles;
+  const profileChoices = profileList.profiles;
   const selectedRepoKey = selectedRepo === null ? null : repositoryOptionKey(selectedRepo);
   const chosenRepo: ChosenRepo =
     selectedRepo === null ? { kind: 'none' } : { kind: 'chosen', repo: selectedRepo };

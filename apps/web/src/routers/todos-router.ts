@@ -54,6 +54,7 @@ type TodoList = {
   createdAt: string;
   updatedAt: string;
   openCount: number;
+  totalCount: number;
 };
 
 type TodoLinkedSession = {
@@ -186,7 +187,7 @@ async function positionForMove(
   return null;
 }
 
-function serializeList(row: TodoListRow, openCount: number): TodoList {
+function serializeList(row: TodoListRow, openCount: number, totalCount: number): TodoList {
   return {
     id: row.id,
     organizationId: row.organization_id,
@@ -201,28 +202,33 @@ function serializeList(row: TodoListRow, openCount: number): TodoList {
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
     openCount,
+    totalCount,
   };
 }
 
 async function selectLists(executor: Executor, where: SQL | undefined): Promise<TodoList[]> {
   // A left join, not a correlated subquery: Drizzle writes an interpolated
   // column unqualified, so inside a subquery `todo_lists.id` would resolve to
-  // the subquery's own `todo_items.id`.
+  // the subquery's own `todo_items.id`. The join includes finished items so
+  // one pass counts both totals and open items.
   const rows = await executor
-    .select({ list: todo_lists, openCount: count(todo_items.id) })
+    .select({
+      list: todo_lists,
+      openCount: sql<number>`count(${todo_items.id}) filter (where ${todo_items.done_at} is null)`,
+      totalCount: count(todo_items.id),
+    })
     .from(todo_lists)
     .leftJoin(
       todo_items,
       and(
         eq(todo_items.list_id, todo_lists.id),
-        eq(todo_items.kilo_user_id, todo_lists.kilo_user_id),
-        isNull(todo_items.done_at)
+        eq(todo_items.kilo_user_id, todo_lists.kilo_user_id)
       )
     )
     .where(where)
     .groupBy(todo_lists.id)
     .orderBy(asc(todo_lists.position), asc(todo_lists.id));
-  return rows.map(row => serializeList(row.list, Number(row.openCount)));
+  return rows.map(row => serializeList(row.list, Number(row.openCount), Number(row.totalCount)));
 }
 
 async function loadListRow(executor: Executor, userId: string, id: string): Promise<TodoListRow> {
@@ -265,18 +271,22 @@ async function requireItemWithList(
   return row;
 }
 
-async function countOpenItems(executor: Executor, userId: string, listId: string): Promise<number> {
+async function countListItems(
+  executor: Executor,
+  userId: string,
+  listId: string
+): Promise<{ openCount: number; totalCount: number }> {
   const [row] = await executor
-    .select({ openCount: count(todo_items.id) })
+    .select({
+      openCount: sql<number>`count(${todo_items.id}) filter (where ${todo_items.done_at} is null)`,
+      totalCount: count(todo_items.id),
+    })
     .from(todo_items)
-    .where(
-      and(
-        eq(todo_items.kilo_user_id, userId),
-        eq(todo_items.list_id, listId),
-        isNull(todo_items.done_at)
-      )
-    );
-  return Number(row?.openCount ?? 0);
+    .where(and(eq(todo_items.kilo_user_id, userId), eq(todo_items.list_id, listId)));
+  return {
+    openCount: Number(row?.openCount ?? 0),
+    totalCount: Number(row?.totalCount ?? 0),
+  };
 }
 
 async function loadLinkedSessions(
@@ -466,7 +476,7 @@ const listsRouter = createTRPCRouter({
         if (!row) {
           throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'List creation failed' });
         }
-        return serializeList(row, 0);
+        return serializeList(row, 0, 0);
       });
     }),
 
@@ -525,7 +535,8 @@ const listsRouter = createTRPCRouter({
         )
         .returning();
       if (!row) throw notFound('List not found');
-      return serializeList(row, await countOpenItems(db, ctx.user.id, row.id));
+      const counts = await countListItems(db, ctx.user.id, row.id);
+      return serializeList(row, counts.openCount, counts.totalCount);
     }),
 
   move: baseProcedure
@@ -534,7 +545,8 @@ const listsRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const authorized = await requireListRow(db, ctx, input.id);
       if (input.beforeId == null && input.afterId == null) {
-        return serializeList(authorized, await countOpenItems(db, ctx.user.id, authorized.id));
+        const counts = await countListItems(db, ctx.user.id, authorized.id);
+        return serializeList(authorized, counts.openCount, counts.totalCount);
       }
       const updated = await db.transaction(async tx => {
         await lockPositions(tx, ctx.user.id);
@@ -602,7 +614,8 @@ const listsRouter = createTRPCRouter({
         return row;
       });
       const row = updated ?? authorized;
-      return serializeList(row, await countOpenItems(db, ctx.user.id, row.id));
+      const counts = await countListItems(db, ctx.user.id, row.id);
+      return serializeList(row, counts.openCount, counts.totalCount);
     }),
 
   delete: baseProcedure
@@ -667,13 +680,13 @@ const itemsRouter = createTRPCRouter({
     .input(z.object({ id: idSchema }))
     .query(async ({ ctx, input }) => {
       const { item, list } = await requireItemWithList(db, ctx, input.id);
-      const [sessions, openCount] = await Promise.all([
+      const [sessions, counts] = await Promise.all([
         loadLinkedSessions(db, ctx.user.id, list.organization_id, [item.id]),
-        countOpenItems(db, ctx.user.id, list.id),
+        countListItems(db, ctx.user.id, list.id),
       ]);
       return {
         ...serializeItem(item, sessions.get(item.id) ?? []),
-        list: serializeList(list, openCount),
+        list: serializeList(list, counts.openCount, counts.totalCount),
       };
     }),
 

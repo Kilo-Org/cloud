@@ -362,6 +362,18 @@ export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS = {
   pullrequest: 'Pull request Read',
   webhook: 'Webhooks Read and Write',
 } satisfies Record<BitbucketWorkspaceAccessTokenRequiredScope, string>;
+export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS =
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES.map(
+    scope => BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS[scope]
+  );
+
+export function formatBitbucketWorkspaceAccessTokenRequiredPermissions(
+  labels: readonly string[] = BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS
+): string {
+  if (labels.length <= 1) return labels.join('');
+  if (labels.length === 2) return labels.join(' and ');
+  return `${labels.slice(0, -1).join(', ')}, and ${labels[labels.length - 1] ?? ''}`;
+}
 
 export const BITBUCKET_OAUTH_SCOPES = [
   'account',

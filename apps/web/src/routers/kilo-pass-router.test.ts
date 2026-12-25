@@ -289,7 +289,7 @@ type KiloPassCaller = {
     hasMore: boolean;
     cursor: string | null;
   }>;
-  getCreditHistory: (input: { cursor?: string }) => Promise<{
+  getCreditHistory: (input: { cursor?: string | null; limit?: number }) => Promise<{
     entries: Array<{
       id: string;
       date: string;
@@ -6252,6 +6252,31 @@ describe('kiloPassRouter', () => {
   });
 
   describe('getCreditHistory', () => {
+    async function insertAuditLinkedBaseTopUp(params: {
+      userId: string;
+      subscriptionId: string;
+      id: string;
+      amountMicrodollars: number;
+      description: string;
+      createdAt: string;
+    }): Promise<void> {
+      await db.insert(credit_transactions).values({
+        id: params.id,
+        kilo_user_id: params.userId,
+        is_free: false,
+        amount_microdollars: params.amountMicrodollars,
+        stripe_payment_id: `kilo-pass-base-upgrade-topup:${params.id}`,
+        description: params.description,
+        created_at: params.createdAt,
+      });
+      await db.insert(kilo_pass_audit_log).values({
+        action: KiloPassAuditLogAction.BaseCreditsIssued,
+        result: KiloPassAuditLogResult.Success,
+        kilo_user_id: params.userId,
+        kilo_pass_subscription_id: params.subscriptionId,
+        related_credit_transaction_id: params.id,
+      });
+    }
     it('returns issuance items for the current subscription', async () => {
       const user = await insertTestUser({
         google_user_email: 'kilo-pass-credit-history-ok@example.com',
@@ -6570,6 +6595,214 @@ describe('kiloPassRouter', () => {
         description: 'Kilo Pass monthly base credits (tier19, yearly)',
         expiryDate: null,
       });
+    });
+
+    it('keyset-pages mixed issuance and audit top-up rows across tied timestamps and concurrent head inserts', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-credit-history-keyset@example.com',
+      });
+      const { id: subscriptionId } = await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_credit_history_keyset',
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+      });
+
+      const issuanceItemIds = {
+        base: '00000000-0000-4000-8000-000000000001',
+        bonus: '00000000-0000-4000-8000-000000000002',
+      };
+      const issuanceTransactionIds = {
+        base: '00000000-0000-4000-8000-000000000011',
+        bonus: '00000000-0000-4000-8000-000000000012',
+      };
+      const topUpIds = {
+        tiedWithBonus: '00000000-0000-4000-8000-000000000003',
+        olderTieHigh: '00000000-0000-4000-8000-000000000005',
+        olderTieLow: '00000000-0000-4000-8000-000000000004',
+        newerHead: '00000000-0000-4000-8000-000000000006',
+      };
+
+      const [issuance] = await db
+        .insert(kilo_pass_issuances)
+        .values({
+          kilo_pass_subscription_id: subscriptionId,
+          issue_month: '2026-05-01',
+          source: KiloPassIssuanceSource.StripeInvoice,
+          stripe_invoice_id: 'in_test_credit_history_keyset',
+          created_at: '2026-05-01T00:00:00.000Z',
+        })
+        .returning({ id: kilo_pass_issuances.id });
+      if (!issuance) throw new Error('Expected issuance');
+
+      await db.insert(credit_transactions).values([
+        {
+          id: issuanceTransactionIds.base,
+          kilo_user_id: user.id,
+          amount_microdollars: 10_000_000,
+          is_free: false,
+          description: 'Kilo Pass base credits (keyset)',
+          created_at: '2026-05-01T00:00:02.000001Z',
+        },
+        {
+          id: issuanceTransactionIds.bonus,
+          kilo_user_id: user.id,
+          amount_microdollars: 5_000_000,
+          is_free: true,
+          description: 'Kilo Pass bonus credits (keyset)',
+          created_at: '2026-05-01T00:00:02.000000Z',
+        },
+      ]);
+      await db.insert(kilo_pass_issuance_items).values([
+        {
+          id: issuanceItemIds.base,
+          kilo_pass_issuance_id: issuance.id,
+          kind: KiloPassIssuanceItemKind.Base,
+          credit_transaction_id: issuanceTransactionIds.base,
+          amount_usd: 10,
+          created_at: '2026-05-01T00:00:02.000001Z',
+        },
+        {
+          id: issuanceItemIds.bonus,
+          kilo_pass_issuance_id: issuance.id,
+          kind: KiloPassIssuanceItemKind.Bonus,
+          credit_transaction_id: issuanceTransactionIds.bonus,
+          amount_usd: 5,
+          created_at: '2026-05-01T00:00:02.000000Z',
+        },
+      ]);
+
+      await insertAuditLinkedBaseTopUp({
+        userId: user.id,
+        subscriptionId,
+        id: topUpIds.tiedWithBonus,
+        amountMicrodollars: 3_000_000,
+        description: 'Kilo Pass top-up 3',
+        createdAt: '2026-05-01T00:00:02.000000Z',
+      });
+      await insertAuditLinkedBaseTopUp({
+        userId: user.id,
+        subscriptionId,
+        id: topUpIds.olderTieLow,
+        amountMicrodollars: 4_000_000,
+        description: 'Kilo Pass top-up 4',
+        createdAt: '2026-05-01T00:00:01.500000Z',
+      });
+      await insertAuditLinkedBaseTopUp({
+        userId: user.id,
+        subscriptionId,
+        id: topUpIds.olderTieHigh,
+        amountMicrodollars: 5_000_000,
+        description: 'Kilo Pass top-up 5',
+        createdAt: '2026-05-01T00:00:01.500000Z',
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const firstPage = await caller.kiloPass.getCreditHistory({ limit: 2 });
+
+      expect(firstPage.entries.map(entry => entry.id)).toEqual([
+        issuanceItemIds.base,
+        topUpIds.tiedWithBonus,
+      ]);
+      expect(firstPage.entries.map(entry => entry.amountUsd)).toEqual([10, 3]);
+      expect(firstPage.hasMore).toBe(true);
+      expect(firstPage.cursor).toContain(`|${topUpIds.tiedWithBonus}`);
+
+      // A newer row lands at the head between requests; keyset paging continues
+      // from the cursor row instead of shifting later pages.
+      await insertAuditLinkedBaseTopUp({
+        userId: user.id,
+        subscriptionId,
+        id: topUpIds.newerHead,
+        amountMicrodollars: 6_000_000,
+        description: 'Kilo Pass top-up 6',
+        createdAt: '2026-05-01T00:00:03.000000Z',
+      });
+
+      const secondPage = await caller.kiloPass.getCreditHistory({
+        cursor: firstPage.cursor,
+        limit: 2,
+      });
+      expect(secondPage.entries.map(entry => entry.id)).toEqual([
+        issuanceItemIds.bonus,
+        topUpIds.olderTieHigh,
+      ]);
+      expect(secondPage.hasMore).toBe(true);
+      expect(secondPage.cursor).toContain(`|${topUpIds.olderTieHigh}`);
+
+      const thirdPage = await caller.kiloPass.getCreditHistory({
+        cursor: secondPage.cursor,
+        limit: 2,
+      });
+      expect(thirdPage.entries.map(entry => entry.id)).toEqual([topUpIds.olderTieLow]);
+      expect(thirdPage.hasMore).toBe(false);
+      expect(thirdPage.cursor).toBeNull();
+
+      expect(
+        [...firstPage.entries, ...secondPage.entries, ...thirdPage.entries].map(entry => entry.id)
+      ).toEqual([
+        issuanceItemIds.base,
+        topUpIds.tiedWithBonus,
+        issuanceItemIds.bonus,
+        topUpIds.olderTieHigh,
+        topUpIds.olderTieLow,
+      ]);
+    });
+
+    it('falls back to the first page for malformed, legacy, and stale cursors', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-credit-history-cursor-fallback@example.com',
+      });
+      const { id: subscriptionId } = await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_credit_history_cursor_fallback',
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+      });
+
+      const entryIds = {
+        newer: '00000000-0000-4000-8000-000000000021',
+        older: '00000000-0000-4000-8000-000000000022',
+      };
+      await insertAuditLinkedBaseTopUp({
+        userId: user.id,
+        subscriptionId,
+        id: entryIds.newer,
+        amountMicrodollars: 2_000_000,
+        description: 'Kilo Pass top-up newer',
+        createdAt: '2026-05-02T00:00:00.000Z',
+      });
+      await insertAuditLinkedBaseTopUp({
+        userId: user.id,
+        subscriptionId,
+        id: entryIds.older,
+        amountMicrodollars: 1_000_000,
+        description: 'Kilo Pass top-up older',
+        createdAt: '2026-05-01T00:00:00.000Z',
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const firstPage = await caller.kiloPass.getCreditHistory({});
+      expect(firstPage.entries.map(entry => entry.id)).toEqual([entryIds.newer, entryIds.older]);
+      expect(firstPage.hasMore).toBe(false);
+      expect(firstPage.cursor).toBeNull();
+
+      const cursorCandidates = [
+        '1',
+        '25',
+        'not-a-cursor',
+        '2026-05-01 00:00:00+00|not-a-uuid',
+        '2026-02-30 00:00:00+00|00000000-0000-4000-8000-000000000023',
+        '2030-01-01 00:00:00+00|00000000-0000-4000-8000-000000000023',
+      ];
+      for (const cursor of cursorCandidates) {
+        const page = await caller.kiloPass.getCreditHistory({ cursor });
+        expect(page.entries.map(entry => entry.id)).toEqual([entryIds.newer, entryIds.older]);
+        expect(page.hasMore).toBe(false);
+        expect(page.cursor).toBeNull();
+      }
     });
   });
 

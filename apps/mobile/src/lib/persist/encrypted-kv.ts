@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one encrypted store: the key, the open recovery, and every kv query share one module-level open */
 import * as Sentry from '@sentry/react-native';
-import { and, asc, eq, like, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, like, sql } from 'drizzle-orm';
 // The `drizzle-orm/expo-sqlite` barrel also pulls in `useLiveQuery`, which
 // imports expo-sqlite for change listeners this store never uses; the driver
 // subpath is the same `drizzle()` without that.
@@ -811,6 +811,47 @@ export async function getItem(scope: string, k: string): Promise<string | null> 
   return row?.v ?? null;
 }
 
+// SQLite's default bind-parameter limit leaves headroom for the scope value
+// when one statement carries up to this many keys.
+const MAX_KEYS_PER_BATCH_READ = 500;
+
+/**
+ * Reads many values in one scope, returning only the keys that are present.
+ * Keys are deduplicated and split into bounded statements so a long chat list
+ * stays within SQLite's bind-parameter limit.
+ */
+export async function getItems(
+  scope: string,
+  keys: readonly string[]
+): Promise<Map<string, string>> {
+  validateScope(scope);
+  for (const key of keys) {
+    validateItemKey(scope, key);
+  }
+  const unique = [...new Set(keys)];
+  const found = new Map<string, string>();
+  if (unique.length === 0) {
+    return found;
+  }
+  const db = await openDatabase();
+  for (let start = 0; start < unique.length; start += MAX_KEYS_PER_BATCH_READ) {
+    const rows = db
+      .select({ k: kv.k, v: kv.v })
+      .from(kv)
+      .where(
+        and(
+          eq(kv.scope, scope),
+          inArray(kv.k, unique.slice(start, start + MAX_KEYS_PER_BATCH_READ))
+        )
+      )
+      .all();
+    for (const row of rows) {
+      found.set(row.k, row.v);
+    }
+  }
+  return found;
+}
+
 type KvWrite = { readonly value: string; readonly signal?: AbortSignal };
 
 /** Writes or overwrites one value, recording `Date.now()`. */
@@ -834,6 +875,73 @@ export async function setItemWithSignal(
     .values({ scope, k, v, updatedAt })
     .onConflictDoUpdate({ target: [kv.scope, kv.k], set: { v, updatedAt } })
     .run();
+}
+
+type KvBatchItem = { readonly k: string; readonly value: string };
+
+// Each row binds four parameters (scope, k, v, updated_at). Chunking at 200
+// rows keeps a statement at 800 parameters, safely below SQLite's historical
+// 999 parameter limit while still writing a full translation batch in one
+// statement.
+const SET_ITEMS_CHUNK_SIZE = 200;
+// Each delete chunk binds one scope parameter plus one key per entry.
+const REMOVE_ITEMS_CHUNK_SIZE = 500;
+
+/**
+ * Writes or overwrites a batch of values in one `INSERT ... ON CONFLICT DO
+ * UPDATE` per chunk, recording one `Date.now()` for the whole call. Duplicate
+ * keys collapse last-write-wins. Empty input validates the scope and returns
+ * without opening the database.
+ */
+export async function setItems(scope: string, items: readonly KvBatchItem[]): Promise<void> {
+  validateScope(scope);
+  if (items.length === 0) {
+    return;
+  }
+  const deduped = new Map<string, string>();
+  for (const item of items) {
+    validateItemKey(scope, item.k);
+    validateValue(item.value);
+    deduped.set(item.k, item.value);
+  }
+  const db = await openDatabase();
+  const updatedAt = Date.now();
+  const rows = [...deduped].map(([k, v]) => ({ scope, k, v, updatedAt }));
+  for (let start = 0; start < rows.length; start += SET_ITEMS_CHUNK_SIZE) {
+    db.insert(kv)
+      .values(rows.slice(start, start + SET_ITEMS_CHUNK_SIZE))
+      .onConflictDoUpdate({
+        target: [kv.scope, kv.k],
+        set: { v: sql`excluded.v`, updatedAt: sql`excluded.updated_at` },
+      })
+      .run();
+  }
+}
+
+/**
+ * Removes a batch of keys from one scope in a single `DELETE ... WHERE scope =
+ * ? AND k IN (...)` per chunk. Duplicate keys collapse. Empty input validates
+ * the scope and returns without opening the database.
+ */
+export async function removeItems(scope: string, keys: readonly string[]): Promise<void> {
+  validateScope(scope);
+  if (keys.length === 0) {
+    return;
+  }
+  const deduped = new Set<string>();
+  for (const key of keys) {
+    validateItemKey(scope, key);
+    deduped.add(key);
+  }
+  const db = await openDatabase();
+  const list = [...deduped];
+  for (let start = 0; start < list.length; start += REMOVE_ITEMS_CHUNK_SIZE) {
+    db.delete(kv)
+      .where(
+        and(eq(kv.scope, scope), inArray(kv.k, list.slice(start, start + REMOVE_ITEMS_CHUNK_SIZE)))
+      )
+      .run();
+  }
 }
 
 /** Removes one value; a missing key is not an error. */

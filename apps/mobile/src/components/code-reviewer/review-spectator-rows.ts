@@ -101,6 +101,44 @@ function isCompletedStatus(status: string | undefined): boolean {
 }
 
 /**
+ * Accumulate rows across batches, keeping the key-to-index map in sync so each
+ * batch only touches its own rows instead of rebuilding the index over the
+ * whole transcript. Each `append` returns a fresh array snapshot; the internal
+ * array is mutated in place and never exposed.
+ */
+export type SpectatorRowAccumulator = {
+  append: (batch: readonly SpectatorRow[]) => SpectatorRow[];
+};
+
+export function createSpectatorRowAccumulator(
+  initial: readonly SpectatorRow[] = []
+): SpectatorRowAccumulator {
+  const rows = [...initial];
+  const indexByKey = new Map<string, number>();
+  for (const [index, row] of rows.entries()) {
+    if (row.key !== undefined) {
+      indexByKey.set(row.key, index);
+    }
+  }
+  return {
+    append: batch => {
+      for (const next of batch) {
+        const index = next.key === undefined ? undefined : indexByKey.get(next.key);
+        if (index === undefined) {
+          if (next.key !== undefined) {
+            indexByKey.set(next.key, rows.length);
+          }
+          rows.push(next);
+        } else {
+          rows[index] = next;
+        }
+      }
+      return [...rows];
+    },
+  };
+}
+
+/**
  * Append a batch of rows. A keyed row replaces the row with the same key; an
  * unkeyed row is always appended. One pass over the batch keeps a stream replay
  * of thousands of events linear.
@@ -109,25 +147,7 @@ export function appendSpectatorRows(
   rows: readonly SpectatorRow[],
   batch: readonly SpectatorRow[]
 ): SpectatorRow[] {
-  const updated = [...rows];
-  const indexByKey = new Map<string, number>();
-  for (const [index, row] of updated.entries()) {
-    if (row.key !== undefined) {
-      indexByKey.set(row.key, index);
-    }
-  }
-  for (const next of batch) {
-    const index = next.key === undefined ? undefined : indexByKey.get(next.key);
-    if (index === undefined) {
-      if (next.key !== undefined) {
-        indexByKey.set(next.key, updated.length);
-      }
-      updated.push(next);
-    } else {
-      updated[index] = next;
-    }
-  }
-  return updated;
+  return createSpectatorRowAccumulator(rows).append(batch);
 }
 
 function toRowFromKilocode(
@@ -224,31 +244,19 @@ function toRowFromKilocode(
   return null;
 }
 
+const streamEventMessageKeys = new Map<string, string>([
+  ['started', 'codeReviewer.reviewDetail.executionStarted'],
+  ['complete', 'codeReviewer.reviewDetail.reviewCompleted'],
+  ['interrupted', 'codeReviewer.reviewDetail.reviewInterrupted'],
+]);
+
 /** Map a live cloud-agent stream event to a transcript row (field rules copied from apps/web's `toCodeReviewDisplayEvent`). */
 export function toSpectatorRow(event: CloudAgentEvent, t: TFunction): SpectatorRow | null {
   const { streamEventType, timestamp, data } = event;
   const payload = asRecord(data);
-
-  if (streamEventType === 'started') {
-    return {
-      timestamp,
-      message: t('codeReviewer.reviewDetail.executionStarted'),
-      eventType: streamEventType,
-    };
-  }
-  if (streamEventType === 'complete') {
-    return {
-      timestamp,
-      message: t('codeReviewer.reviewDetail.reviewCompleted'),
-      eventType: streamEventType,
-    };
-  }
-  if (streamEventType === 'interrupted') {
-    return {
-      timestamp,
-      message: t('codeReviewer.reviewDetail.reviewInterrupted'),
-      eventType: streamEventType,
-    };
+  const fixedMessage = streamEventMessageKeys.get(streamEventType);
+  if (fixedMessage !== undefined) {
+    return { timestamp, message: t(fixedMessage), eventType: streamEventType };
   }
   if (streamEventType === 'error') {
     const errorMsg = asString(payload?.message) ?? t('codeReviewer.reviewDetail.anErrorOccurred');
@@ -319,14 +327,23 @@ export function formatSpectatorTime(timestamp: string): string {
   return dateTimeFormat(i18n.language, { timeStyle: 'short' }).format(date);
 }
 
+/** Fixed coalescing window for live spectator row commits. */
+export const SPECTATOR_ROW_BATCH_WINDOW_MS = 50;
+
 /**
- * Collect live rows and commit them once per tick. The server replays the whole
- * event log on connect, one event per frame; a commit per event would cost one
- * render per event.
+ * Collect live rows and commit them once per coalescing window. The server
+ * replays the whole event log on connect, one event per frame; flushing on
+ * every event-loop turn would still commit once per frame. A fixed window
+ * bounds both replay commits and live-update latency without starving a
+ * continuous stream.
  */
-export function createSpectatorRowBatcher(commit: (batch: SpectatorRow[]) => void) {
+export function createSpectatorRowBatcher(
+  commit: (batch: SpectatorRow[]) => void,
+  windowMs = SPECTATOR_ROW_BATCH_WINDOW_MS
+) {
   const pending: SpectatorRow[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
   const flush = () => {
     timer = null;
     const batch = pending.splice(0);
@@ -336,10 +353,14 @@ export function createSpectatorRowBatcher(commit: (batch: SpectatorRow[]) => voi
   };
   return {
     push: (row: SpectatorRow) => {
+      if (disposed) {
+        return;
+      }
       pending.push(row);
-      timer ??= setTimeout(flush, 0);
+      timer ??= setTimeout(flush, windowMs);
     },
     dispose: () => {
+      disposed = true;
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;

@@ -37,7 +37,6 @@ import {
   SESSION_DELETE_RETRY,
   WORKSPACE_IDENTITY_CONFLICT,
   type KiloSdkMessageHistory,
-  type SessionDiffRead,
 } from '@kilocode/session-ingest-contracts';
 
 import type { Env } from '../env';
@@ -59,6 +58,7 @@ import {
 } from '@kilocode/worker-utils';
 import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { getSessionIngestDO, SHARE_INFO_TOO_LARGE_ERROR } from '../dos/SessionIngestDO';
+import type { StoredSessionDiffRead } from '../dos/kilo-sdk-materialization';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { CLI_RELAY_GRANT_HEADER, serializeCliRelayGrantWire } from '../dos/cli-relay-grant';
@@ -1542,6 +1542,11 @@ api.get('/session/:sessionId/export', async c => {
   });
 });
 
+const storedSessionDiffReadSchema = z.union([
+  sessionDiffReadSchema,
+  z.object({ kind: z.literal('missing') }),
+]);
+
 /**
  * The stored cumulative session diff (`session_diff` item) for one Kilo
  * session the user can read. Reads only that row, never the transcript.
@@ -1590,8 +1595,17 @@ api.get('/session/:sessionId/diff', async c => {
   ) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
-  const read = sessionDiffReadSchema.safeParse(rawDiff);
-  const diff: SessionDiffRead = read.success ? read.data : { kind: 'invalid_data' };
+  const read = storedSessionDiffReadSchema.safeParse(rawDiff);
+  const diff: StoredSessionDiffRead = read.success ? read.data : { kind: 'invalid_data' };
+  if (diff.kind === 'missing') {
+    console.log({
+      event: 'session_diff_read',
+      sessionId: parsed.data,
+      outcome: 'missing',
+      fileCount: 0,
+    });
+    return c.json({ success: false, error: 'session_diff_missing' }, 404);
+  }
   console.log({
     event: 'session_diff_read',
     sessionId: parsed.data,
@@ -2674,6 +2688,11 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
 api.get('/sessions/active', async c => {
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
+  const sessionId = c.req.query('sessionId');
+  if (sessionId !== undefined) {
+    const session = await stub.getActiveSession(sessionId);
+    return c.json({ sessions: session ? [session] : [] }, 200);
+  }
   const sessions = await stub.getActiveSessions();
   return c.json({ sessions }, 200);
 });

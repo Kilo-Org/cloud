@@ -79,46 +79,58 @@ export async function resolveContainedScmCredential<G extends ContainedScmGrant>
   url: string;
   outboundContainerId: string;
   now?: number;
+  /** The caller already validated `grant` against `schema`; skip the redundant input parse. */
+  grantValidated?: boolean;
   /** Bounds the broker refresh. Without it the refresh is awaited as it is. */
   bound?: <T>(work: Promise<T>) => Promise<T>;
 }): Promise<{ grant: G; credential: string } | null> {
   const now = input.now ?? Date.now();
-  const parsed = input.schema.safeParse(input.grant);
+  let grant: G;
+  if (input.grantValidated) {
+    grant = input.grant;
+  } else {
+    const parsed = input.schema.safeParse(input.grant);
+    if (!parsed.success) return null;
+    grant = parsed.data;
+  }
   const alias = parseControlPlaneCredential(input.credential);
   if (
-    !parsed.success ||
-    alias?.sandboxId !== parsed.data.sandboxId ||
-    input.outboundContainerId !== parsed.data.outboundContainerId ||
-    now < parsed.data.preparedAt ||
-    now >= parsed.data.expiresAt
+    alias === null ||
+    alias.sandboxId !== grant.sandboxId ||
+    input.outboundContainerId !== grant.outboundContainerId ||
+    now < grant.preparedAt ||
+    now >= grant.expiresAt
   )
     return null;
   try {
     const url = new URL(input.url);
     if (url.protocol !== 'https:' || url.username || url.password || url.hash) return null;
-    const entry = selectScmEntry(parsed.data, input.credential, url);
+    const entry = selectScmEntry(grant, input.credential, url);
     if (!entry || entry.scm.purpose !== alias.purpose || entry.repository.type === 'git')
       return null;
     const refresh = refreshScmCapability(
       input.env,
-      parsed.data,
+      grant,
       entry.repository,
       input.outboundContainerId,
       now,
       entry.scm
     );
     const scm = await (input.bound ? input.bound(refresh) : refresh);
-    const grant = input.schema.parse({
-      ...parsed.data,
+    if (!scm.capability) return null;
+    // An unchanged cached capability needs no output parse or clone.
+    if (scm === entry.scm) return { grant, credential: scm.capability.credential };
+    const renewed = input.schema.parse({
+      ...grant,
       ...(entry.additionalIndex === undefined
         ? { scm }
         : {
-            additionalRepositories: parsed.data.additionalRepositories?.map((value, index) =>
+            additionalRepositories: grant.additionalRepositories?.map((value, index) =>
               index === entry.additionalIndex ? { ...value, scm } : value
             ),
           }),
     });
-    return scm.capability ? { grant, credential: scm.capability.credential } : null;
+    return { grant: renewed, credential: scm.capability.credential };
   } catch {
     return null;
   }

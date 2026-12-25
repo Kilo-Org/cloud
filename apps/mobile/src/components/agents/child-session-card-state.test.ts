@@ -569,4 +569,27 @@ describe('getChildSessionStreaming', () => {
   it('returns false for an empty messages list', () => {
     expect(getChildSessionStreaming([], subagentSessionId)).toBe(false);
   });
+
+  it('scans newest-first and does not read older messages parts when the tail matches', () => {
+    let olderPartsReads = 0;
+    const olderParts = [makeTextPart('old')];
+    const olderMessage = makeAssistantMessage(olderParts, 'msg-old');
+    Object.defineProperty(olderMessage, 'parts', {
+      get() {
+        olderPartsReads += 1;
+        return olderParts;
+      },
+    });
+    const messages = [olderMessage, makeAssistantMessage([makeTaskPart('running')], 'msg-new')];
+    expect(getChildSessionStreaming(messages, subagentSessionId)).toBe(true);
+    expect(olderPartsReads).toBe(0);
+  });
+
+  it('finds a running task in an earlier message when newer messages do not match', () => {
+    const messages = [
+      makeAssistantMessage([makeTaskPart('running')], 'msg-old'),
+      makeAssistantMessage([makeTextPart('newer')], 'msg-new'),
+    ];
+    expect(getChildSessionStreaming(messages, subagentSessionId)).toBe(true);
+  });
 });

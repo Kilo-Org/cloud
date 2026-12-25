@@ -116,6 +116,14 @@ export function expireIfStale(row: SecretChangeRow, now: number): SecretChangeRo
   return row;
 }
 
+function approvedMutationRefusal(row: SecretChangeRow, sub: string, admins: readonly string[]) {
+  if (row.status === 'executing') return refused('already_executing');
+  if (row.status === 'expired') return refused('slot_expired');
+  if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
+  if (!approversStillAllowed(row, admins)) return refused('approver_revoked');
+  return sub === row.requesterSub ? null : refused('not_requester');
+}
+
 export type SecretCrudDecision = 'approve' | 'reject';
 
 /**
@@ -204,16 +212,14 @@ export function applyOpenSlot(
 ): Transition {
   const row = expireIfStale(input, now);
   if (row.operation === 'delete') return refused('operation_mismatch');
-  if (row.status === 'executing') return refused('already_executing');
   // Still one consumption per approval: a slot whose token was already claimed can never
   // reopen. An unconsumed slot may be reopened, because a lost open-slot reply would
   // otherwise strand the approval; the newest hash replaces the old one atomically, so
   // only the newest token ever works and the original 8-hour window is unchanged.
+  if (row.status === 'executing') return refused('already_executing');
   if (row.slotConsumedAt !== null) return refused('slot_consumed');
-  if (row.status === 'expired') return refused('slot_expired');
-  if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
-  if (!approversStillAllowed(row, superAdmins)) return refused('approver_revoked');
-  if (sub !== row.requesterSub) return refused('not_requester');
+  const refusal = approvedMutationRefusal(row, sub, superAdmins);
+  if (refusal !== null) return refusal;
   return {
     ok: true,
     row: {
@@ -243,11 +249,8 @@ export function applyConsumeSlot(
 ): Transition {
   const row = expireIfStale(input, now);
   if (row.operation === 'delete') return refused('operation_mismatch');
-  if (row.status === 'executing') return refused('already_executing');
-  if (row.status === 'expired') return refused('slot_expired');
-  if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
-  if (!approversStillAllowed(row, superAdmins)) return refused('approver_revoked');
-  if (sub !== row.requesterSub) return refused('not_requester');
+  const refusal = approvedMutationRefusal(row, sub, superAdmins);
+  if (refusal !== null) return refusal;
   if (
     slotTokenHash !== undefined &&
     (row.slotTokenHash === null || row.slotTokenHash !== slotTokenHash)
@@ -271,11 +274,8 @@ export function applyClaimDelete(
 ): Transition {
   const row = expireIfStale(input, now);
   if (row.operation !== 'delete') return refused('operation_mismatch');
-  if (row.status === 'executing') return refused('already_executing');
-  if (row.status === 'expired') return refused('slot_expired');
-  if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
-  if (!approversStillAllowed(row, superAdmins)) return refused('approver_revoked');
-  if (sub !== row.requesterSub) return refused('not_requester');
+  const refusal = approvedMutationRefusal(row, sub, superAdmins);
+  if (refusal !== null) return refusal;
   return {
     ok: true,
     row: { ...row, status: 'executing', claimAttemptId: attemptId, updatedAt: now },

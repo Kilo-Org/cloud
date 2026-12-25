@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Δεν ήταν δυνατή η σύνδεση με το Google Play. Ελέγξτε τη σύνδεσή σας και δοκιμάστε ξανά.",
     "productsUnavailablePlay": "Τα προϊόντα του Google Play δεν είναι διαθέσιμα",
     "purchaseDifferentAccountPlay": "Αυτή η αγορά από το Google Play δεν συνδέεται με τον λογαριασμό σας στο Kilo. Συνδεθείτε με τον λογαριασμό Google που χρησιμοποιήθηκε για την αγορά και δοκιμάστε ξανά.",
-    "purchaseMissingPurchaseToken": "Η αγορά στο Google Play δεν περιλάμβανε διακριτικό αγοράς."
+    "purchaseMissingPurchaseToken": "Η αγορά στο Google Play δεν περιλάμβανε διακριτικό αγοράς.",
+    "shareReferral": "Κοινοποίηση παραπομπής"
   },
   "consent": {
     "kilo": "Kilo",

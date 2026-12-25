@@ -708,6 +708,14 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'organization',
   },
   {
+    id: 'rest.cloudAgentFork.reviewFixSession',
+    surface: 'rest',
+    route: '/cloud-agent-fork/review/[reviewId]',
+    read: 'support_read',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
     id: 'rest.payments.topup',
     surface: 'rest',
     route: '/payments/topup*',
@@ -1267,6 +1275,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
 export const ADMIN_REST_WRITING_GET_ROUTES: readonly string[] = [
   '/admin/api/api-request-log/download',
   '/admin/api/provider-metadata/download',
+  '/admin/api/slack-bot/stats',
 ];
 
 export type OrganizationElevationAudit =
@@ -1429,6 +1438,20 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
     route: '/api/internal/glanceable-agents-snapshot',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
+  },
+  {
+    route: '/cloud-agent-fork/review/[reviewId]',
+    method: 'GET',
+    audit: { kind: 'skipped', reason: 'redirects to the confirmation page; writes nothing' },
+  },
+  {
+    route: '/cloud-agent-fork/review/[reviewId]',
+    method: 'POST',
+    audit: {
+      kind: 'skipped',
+      reason:
+        'prepares a cloud agent session under the caller; writes no elevated organization record',
+    },
   },
   {
     route: '/organizations/[id]/integrations/linear/reinstall',

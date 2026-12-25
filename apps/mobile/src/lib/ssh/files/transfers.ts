@@ -10,6 +10,7 @@ import {
   calls,
   jobs,
   publishTransfers,
+  setClearTransfersHook,
   type SshTransfer,
   subscribeTransfers,
   type TransferCall,
@@ -20,6 +21,23 @@ import {
 export { type SshTransfer, subscribeTransfers, transfersSnapshot };
 
 const MAX_FINISHED = 20;
+/** Leading+trailing window for coalescing native SFTP progress callbacks. */
+export const PROGRESS_COALESCE_MS = 50;
+
+type TransferPatch = Partial<Omit<SshTransfer, 'id'>>;
+
+const pendingProgress = new Map<string, TransferPatch>();
+const progressTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelPendingProgress(): void {
+  for (const timer of progressTimers.values()) {
+    clearTimeout(timer);
+  }
+  progressTimers.clear();
+  pendingProgress.clear();
+}
+
+setClearTransfersHook(cancelPendingProgress);
 
 let counter = 0;
 
@@ -82,7 +100,7 @@ async function perform(id: string, call: TransferCall, controller: AbortControll
   try {
     const ssh = await sshPackage();
     const onProgress = (progress: { transferred: number; total: number | null }): void => {
-      update(id, { bytes: progress.transferred, total: progress.total });
+      updateProgress(id, { bytes: progress.transferred, total: progress.total });
     };
     const options = { onProgress, signal: controller.signal };
     const localUri = call.localUri;
@@ -93,10 +111,7 @@ async function perform(id: string, call: TransferCall, controller: AbortControll
       await ssh.download(call.sftpId, call.remotePath, localUri, options);
     }
     jobs.delete(id);
-    update(id, {
-      status: 'done',
-      bytes: transfers.get(id)?.total ?? transfers.get(id)?.bytes ?? 0,
-    });
+    update(id, { status: 'done' });
     trackSshSftpTransfer(call.kind, 'completed', null);
   } catch (error) {
     jobs.delete(id);
@@ -124,12 +139,86 @@ function errorCodeOf(error: unknown): SshErrorCode | null {
   return code === null ? null : (code as SshErrorCode);
 }
 
-function update(id: string, patch: Partial<Omit<SshTransfer, 'id'>>): void {
+function updateProgress(id: string, patch: TransferPatch): void {
+  const current = transfers.get(id);
+  if (current?.status !== 'active') {
+    return;
+  }
+  if (progressTimers.has(id)) {
+    pendingProgress.set(id, { ...pendingProgress.get(id), ...patch });
+    return;
+  }
+  if (!progressChanged(current, patch)) {
+    return;
+  }
+  transfers.set(id, { ...current, ...patch });
+  publishTransfers();
+  progressTimers.set(
+    id,
+    setTimeout(() => {
+      flushProgress(id);
+    }, PROGRESS_COALESCE_MS)
+  );
+}
+
+function progressChanged(transfer: SshTransfer, patch: TransferPatch): boolean {
+  return (
+    (patch.bytes !== undefined && patch.bytes !== transfer.bytes) ||
+    (patch.total !== undefined && patch.total !== transfer.total)
+  );
+}
+
+function flushProgress(id: string): void {
+  const timer = progressTimers.get(id);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    progressTimers.delete(id);
+  }
+  const patch = pendingProgress.get(id);
+  pendingProgress.delete(id);
+  if (patch === undefined) {
+    return;
+  }
+  const current = transfers.get(id);
+  if (current?.status !== 'active') {
+    return;
+  }
+  if (!progressChanged(current, patch)) {
+    return;
+  }
+  transfers.set(id, { ...current, ...patch });
+  publishTransfers();
+}
+
+function takePendingProgress(id: string): TransferPatch | undefined {
+  const timer = progressTimers.get(id);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    progressTimers.delete(id);
+  }
+  const patch = pendingProgress.get(id);
+  pendingProgress.delete(id);
+  return patch;
+}
+
+function update(id: string, patch: TransferPatch): void {
   const current = transfers.get(id);
   if (current === undefined) {
     return;
   }
-  transfers.set(id, { ...current, ...patch });
+  const terminal = patch.status !== undefined && patch.status !== 'active';
+  if (!terminal) {
+    transfers.set(id, { ...current, ...patch });
+    publishTransfers();
+    return;
+  }
+  const pending = takePendingProgress(id);
+  let next =
+    pending === undefined ? { ...current, ...patch } : { ...current, ...pending, ...patch };
+  if (next.status === 'done' && patch.bytes === undefined) {
+    next = { ...next, bytes: next.total ?? next.bytes };
+  }
+  transfers.set(id, next);
   prune();
   publishTransfers();
 }

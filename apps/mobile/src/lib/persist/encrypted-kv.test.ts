@@ -323,6 +323,7 @@ import {
   clearScope,
   clearScopePrefix,
   getItem,
+  getItems,
   isValidDbKey,
   listEntries,
   listEntryValues,
@@ -331,8 +332,10 @@ import {
   readPersistedResetNotice,
   removeItem,
   removeItemIfValue,
+  removeItems,
   resetEncryptedKvOpenForTests,
   setItem,
+  setItems,
   setItemWithSignal,
   validateItemKey,
   validateScope,
@@ -376,8 +379,11 @@ afterAll(() => {
 describe('scope and key validation', () => {
   it('rejects an empty scope on every API', async () => {
     await expect(getItem('', 'k')).rejects.toThrow(TypeError);
+    await expect(getItems('', ['k'])).rejects.toThrow(TypeError);
     await expect(setItem('', 'k', 'v')).rejects.toThrow(TypeError);
+    await expect(setItems('', [{ k: 'k', value: 'v' }])).rejects.toThrow(TypeError);
     await expect(removeItem('', 'k')).rejects.toThrow(TypeError);
+    await expect(removeItems('', ['k'])).rejects.toThrow(TypeError);
     await expect(removeItemIfValue('', 'k', 'v')).rejects.toThrow(TypeError);
     await expect(clearScope('')).rejects.toThrow(TypeError);
     await expect(clearScopePrefix('')).rejects.toThrow(TypeError);
@@ -387,19 +393,37 @@ describe('scope and key validation', () => {
 
   it('rejects an empty key', async () => {
     await expect(getItem('s', '')).rejects.toThrow(TypeError);
+    await expect(getItems('s', ['k', ''])).rejects.toThrow(TypeError);
     await expect(setItem('s', '', 'v')).rejects.toThrow(TypeError);
+    await expect(setItems('s', [{ k: '', value: 'v' }])).rejects.toThrow(TypeError);
     await expect(removeItem('s', '')).rejects.toThrow(TypeError);
+    await expect(removeItems('s', [''])).rejects.toThrow(TypeError);
     await expect(removeItemIfValue('s', '', 'v')).rejects.toThrow(TypeError);
   });
 
   it('rejects a non-string value', async () => {
     await expect(setItem('s', 'k', 123 as unknown as string)).rejects.toThrow(TypeError);
+    await expect(setItems('s', [{ k: 'k', value: 123 as unknown as string }])).rejects.toThrow(
+      TypeError
+    );
     await expect(removeItemIfValue('s', 'k', 123 as unknown as string)).rejects.toThrow(TypeError);
   });
 
   it('validates before opening the database', async () => {
     await expect(getItem('', 'k')).rejects.toThrow(TypeError);
     expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
+  });
+
+  it('validates every key before opening the database', async () => {
+    await expect(getItems('', ['k'])).rejects.toThrow(TypeError);
+    await expect(getItems('s', ['k', ''])).rejects.toThrow(TypeError);
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
+  });
+
+  it('returns an empty map without opening the database for no keys', async () => {
+    await expect(getItems('s', [])).resolves.toEqual(new Map());
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
+    expect(sqlLog).toHaveLength(0);
   });
 
   it('validateScope and validateItemKey reject empty input directly', () => {
@@ -1579,6 +1603,32 @@ describe('kv behavior', () => {
     await expect(getItem('draft:u1', 'missing')).resolves.toBeNull();
   });
 
+  it('getItems reads present keys in one deduplicated statement and isolates scopes', async () => {
+    await setItem('s', 'a', 'x');
+    await setItem('s', 'b', 'y');
+    await setItem('other', 'a', 'z');
+    sqlLog.length = 0;
+
+    const found = await getItems('s', ['a', 'b', 'a', 'missing']);
+
+    expect(Object.fromEntries(found)).toEqual({ a: 'x', b: 'y' });
+    expect(found.has('missing')).toBe(false);
+    expect(sqlLog).toHaveLength(1);
+  });
+
+  it('getItems chunks keys to stay within SQLite bind-parameter limits', async () => {
+    const keys = Array.from({ length: 501 }, (_, index) => `key-${index}`);
+    await Promise.all(keys.map(key => setItem('s', key, `value-${key}`)));
+    sqlLog.length = 0;
+
+    const found = await getItems('s', keys);
+
+    expect(found.size).toBe(501);
+    expect(found.get('key-0')).toBe('value-key-0');
+    expect(found.get('key-500')).toBe('value-key-500');
+    expect(sqlLog).toHaveLength(2);
+  });
+
   it('upserts in place: value and updated_at update, row count stays one', async () => {
     await setItem('s', 'k', 'one');
     const before = await listEntries('s');
@@ -1730,6 +1780,81 @@ describe('kv behavior', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it('setItems writes a batch in one statement, deduplicates last-write-wins, and upserts', async () => {
+    await setItem('s', 'existing', 'old');
+    sqlLog.length = 0;
+
+    await setItems('s', [
+      { k: 'a', value: 'x' },
+      { k: 'b', value: 'y' },
+      { k: 'a', value: 'z' },
+      { k: 'existing', value: 'new' },
+    ]);
+
+    expect(sqlLog).toHaveLength(1);
+    expect(sqlLog[0]).toMatch(/^insert into "kv"/i);
+    expect(sqlLog[0]).toMatch(/on conflict/i);
+    await expect(getItem('s', 'a')).resolves.toBe('z');
+    await expect(getItem('s', 'b')).resolves.toBe('y');
+    await expect(getItem('s', 'existing')).resolves.toBe('new');
+  });
+
+  it('setItems chunks batches below the bind-parameter limit', async () => {
+    await setItem('s', 'seed', 'seed');
+    const items = Array.from({ length: 401 }, (_, index) => ({
+      k: `k-${index}`,
+      value: `v-${index}`,
+    }));
+    sqlLog.length = 0;
+
+    await setItems('s', items);
+
+    expect(sqlLog).toHaveLength(3);
+    await expect(getItem('s', 'k-0')).resolves.toBe('v-0');
+    await expect(getItem('s', 'k-400')).resolves.toBe('v-400');
+  });
+
+  it('setItems and removeItems validate and return early for empty input', async () => {
+    await setItem('s', 'a', 'x');
+    sqlLog.length = 0;
+
+    await setItems('s', []);
+    await removeItems('s', []);
+
+    expect(sqlLog).toHaveLength(0);
+    await expect(getItem('s', 'a')).resolves.toBe('x');
+  });
+
+  it('removeItems removes a batch in one statement and leaves other scopes alone', async () => {
+    await setItem('s', 'a', 'x');
+    await setItem('s', 'b', 'y');
+    await setItem('s', 'c', 'z');
+    await setItem('other', 'a', 'keep');
+    sqlLog.length = 0;
+
+    await removeItems('s', ['a', 'b', 'a']);
+
+    expect(sqlLog).toHaveLength(1);
+    expect(sqlLog[0]).toMatch(/^delete from "kv"/i);
+    await expect(getItem('s', 'a')).resolves.toBeNull();
+    await expect(getItem('s', 'b')).resolves.toBeNull();
+    await expect(getItem('s', 'c')).resolves.toBe('z');
+    await expect(getItem('other', 'a')).resolves.toBe('keep');
+  });
+
+  it('removeItems chunks large key lists', async () => {
+    const keys = Array.from({ length: 501 }, (_, index) => `k-${index}`);
+    await setItem('s', 'k-0', 'first');
+    await setItem('s', 'k-500', 'last');
+    sqlLog.length = 0;
+
+    await removeItems('s', keys);
+
+    expect(sqlLog).toHaveLength(2);
+    await expect(getItem('s', 'k-0')).resolves.toBeNull();
+    await expect(getItem('s', 'k-500')).resolves.toBeNull();
   });
 
   it('listEntryValues pairs each key with its stored value oldest-first', async () => {

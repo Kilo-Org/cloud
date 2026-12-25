@@ -120,6 +120,103 @@ export function buildResultRowsModel(output: string, kind: ResultRowsKind): Resu
   return { caption, rows, truncated };
 }
 
+function isTrimWhitespace(codeUnit: number): boolean {
+  return (
+    codeUnit === 9 ||
+    codeUnit === 10 ||
+    codeUnit === 11 ||
+    codeUnit === 12 ||
+    codeUnit === 13 ||
+    codeUnit === 32 ||
+    codeUnit === 160 ||
+    codeUnit === 5760 ||
+    (codeUnit >= 8192 && codeUnit <= 8202) ||
+    codeUnit === 8232 ||
+    codeUnit === 8233 ||
+    codeUnit === 8239 ||
+    codeUnit === 8287 ||
+    codeUnit === 12288 ||
+    codeUnit === 65279
+  );
+}
+
+function hasNonWhitespace(output: string, start: number, end: number): boolean {
+  for (let index = start; index < end; index += 1) {
+    if (!isTrimWhitespace(output.codePointAt(index) ?? 0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+type CountContext = {
+  output: string;
+  kind: ResultRowsKind;
+};
+
+function isCountedResultLine(context: CountContext, start: number, end: number): boolean {
+  const { output, kind } = context;
+  const length = end - start;
+  if (kind === 'glob' && length === 3 && output.startsWith('---', start)) {
+    return false;
+  }
+
+  if (kind === 'glob' && length >= 2 && output.codePointAt(start) === 91) {
+    const line = output.slice(start, end);
+    if (TRUNCATED_LINE_PATTERN.test(line)) {
+      return false;
+    }
+  }
+
+  if (kind === 'glob' || kind === 'grep') {
+    if (length === EMPTY_RESULT_LINE.length && output.startsWith(EMPTY_RESULT_LINE, start)) {
+      return false;
+    }
+    if (length >= 2 && output.codePointAt(start) === 40 && output.codePointAt(end - 1) === 41) {
+      const line = output.slice(start, end);
+      if (STATUS_NOTE_PATTERN.test(line)) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Count the display rows `buildResultRowsModel` would produce without
+ * allocating a row model. Stops at `RESULT_ROW_CAP`.
+ */
+export function countResultRows(output: string, kind: ResultRowsKind): number {
+  const context: CountContext = { output, kind };
+  let count = 0;
+  let sawFirstNonBlankLine = false;
+  let start = 0;
+
+  while (start <= output.length) {
+    const newline = output.indexOf('\n', start);
+    const end = newline === -1 ? output.length : newline;
+
+    if (hasNonWhitespace(output, start, end)) {
+      const isCaption = !sawFirstNonBlankLine && CAPTION_PATTERN.test(output.slice(start, end));
+      sawFirstNonBlankLine = true;
+      if (!isCaption && isCountedResultLine(context, start, end)) {
+        count += 1;
+        if (count >= RESULT_ROW_CAP) {
+          return RESULT_ROW_CAP;
+        }
+      }
+    }
+
+    if (newline === -1) {
+      break;
+    }
+    start = newline + 1;
+  }
+
+  return count;
+}
+
 export type TodoTask = {
   content: string;
   status: SessionLiveTodoStatus;

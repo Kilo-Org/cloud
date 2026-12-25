@@ -209,7 +209,6 @@ describe('PrMergeSheet durable drafts', () => {
       await edit(renderer, 'Commit message', 'Retained message');
       await submit(renderer, mode === 'merge' ? 'Merge' : 'Enable auto-merge');
       expect(baseProps.onDismiss).not.toHaveBeenCalled();
-      expect(baseProps.onRefetch).not.toHaveBeenCalled();
       await unmount(renderer);
       expect(storedDraft()).toEqual({
         title: 'Retained title',

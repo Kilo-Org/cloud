@@ -116,8 +116,8 @@ async function approveFromCard() {
 }
 
 /** When a mock was called, relative to every other mock; fails when never called. */
-function callOrder(mock: { mock: { invocationCallOrder: number[] } }): number {
-  const order = mock.mock.invocationCallOrder[0];
+function callOrder(mock: { mock: { invocationCallOrder: number[] } }, index = 0): number {
+  const order = mock.mock.invocationCallOrder[index];
   if (order === undefined) {
     throw new Error('expected the mock to have been called');
   }
@@ -240,6 +240,44 @@ describe('handleGlanceableInteraction', () => {
     expect(approvingDuringAnswer).toBe(true);
     // The first render carries the pill.
     expect(mocks.renderedApproving[0]).toBe(true);
+  });
+
+  it('overlaps the approving render with the answer and clears the card before the tray poll', async () => {
+    const optimistic = Promise.withResolvers<undefined>();
+    const renders: { approving: boolean; options?: { skipRestore?: boolean } }[] = [];
+    mocks.renderStoredSnapshotWithNotice.mockImplementation(
+      async (options?: { skipRestore?: boolean }) => {
+        renders.push({ approving: mocks.approving, options });
+        if (renders.length === 1) {
+          await optimistic.promise;
+        }
+      }
+    );
+    let answerStarted = false;
+    mocks.runGlanceableApprove.mockImplementation(() => {
+      answerStarted = true;
+      return Promise.resolve({ kind: 'approved' });
+    });
+
+    const press = approveFromCard();
+    await vi.waitFor(() => {
+      expect(answerStarted).toBe(true);
+    });
+
+    // The pill is set before the answer starts, and its render overlaps the
+    // answer instead of blocking it.
+    expect(mocks.approving).toBe(true);
+    expect(renders).toEqual([{ approving: true, options: { skipRestore: true } }]);
+
+    optimistic.resolve(undefined);
+    await expect(press).resolves.toEqual({ kind: 'approved' });
+
+    // The cleared state is drawn before the multi-poll tray refresh runs.
+    expect(renders.map(render => render.approving)).toEqual([true, false]);
+    expect(renders.every(render => render.options?.skipRestore === true)).toBe(true);
+    expect(callOrder(mocks.renderStoredSnapshotWithNotice, 1)).toBeLessThan(
+      callOrder(mocks.refreshGlanceableSnapshot)
+    );
   });
 
   it.each([
@@ -522,6 +560,35 @@ describe('handleGlanceableInteraction on a session card', () => {
     ]);
     expect(pressAttempt.abandon).toHaveBeenCalledTimes(1);
     expect(pressAttempt.fail).not.toHaveBeenCalled();
+  });
+
+  it('runs the optimistic card render concurrently with the answer', async () => {
+    const optimistic = Promise.withResolvers<undefined>();
+    mocks.renderSessionCardPress.mockImplementationOnce(() => optimistic.promise);
+    let answerStarted = false;
+    mocks.runGlanceableApprove.mockImplementation(() => {
+      answerStarted = true;
+      return Promise.resolve({ kind: 'approved' });
+    });
+
+    const press = handleGlanceableInteraction(
+      event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET)
+    );
+    await vi.waitFor(
+      () => {
+        expect(answerStarted).toBe(true);
+      },
+      { timeout: 500 }
+    );
+
+    // The optimistic render is still pending; the answer did not wait for it,
+    // and the post-answer render waits for both.
+    expect(mocks.renderSessionCardPress).toHaveBeenCalledTimes(1);
+    expect(mocks.runGlanceableApprove).toHaveBeenCalledTimes(1);
+
+    optimistic.resolve(undefined);
+    await expect(press).resolves.toEqual({ kind: 'approved' });
+    expect(mocks.renderSessionCardPress).toHaveBeenCalledTimes(2);
   });
 
   it('keeps Approve with the failure line after a retryable failure', async () => {

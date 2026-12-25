@@ -33,6 +33,7 @@ const permissionState = vi.hoisted(() => ({
   canEdit: true,
   canManage: true,
 }));
+const hookCalls = vi.hoisted(() => ({ screenRenders: 0 }));
 const status = vi.hoisted(() => ({
   connected: true,
   gitlabConnected: false,
@@ -203,7 +204,12 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
     primaryForeground: '#111111',
   }),
 }));
-vi.mock('@/lib/hooks/use-reviewer-models', () => ({ useReviewerModels: () => ({ models: [] }) }));
+vi.mock('@/lib/hooks/use-reviewer-models', () => ({
+  useReviewerModels: () => {
+    hookCalls.screenRenders += 1;
+    return { models: [] };
+  },
+}));
 /** The permission the screen reads, driven per test through `permissionState`. */
 function reviewerPermission() {
   if (permissionState.status === 'loading') {
@@ -385,6 +391,7 @@ beforeEach(() => {
   operationKey.getKey.mockClear();
   operationKey.rotateKey.mockClear();
   scrollToSpy.mockClear();
+  hookCalls.screenRenders = 0;
 });
 
 describe.each(['android', 'ios'] as const)(
@@ -1251,6 +1258,71 @@ describe('ManualReviewScreen instructions limit', () => {
         requestNoun: i18n.t('common.pullRequest'),
       })
     );
+
+    unmount();
+  });
+
+  it('keeps screen-level hooks from re-running while typing across the counter boundaries', async () => {
+    const { renderer, unmount } = await renderScreen();
+    const rendersAfterMount = hookCalls.screenRenders;
+    const atLimit = i18n.t('codeReviewer.manualReview.instructionsAtLimit', {
+      max: MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH,
+    });
+
+    const edit = (value: string) => {
+      typeInto(instructionsField(renderer.root), value);
+      expect(hookCalls.screenRenders).toBe(rendersAfterMount);
+    };
+
+    edit('Check the retry budget');
+    edit('x'.repeat(2_999));
+    expect(counterRow(renderer.root, 1_001)).toHaveLength(0);
+    expect(renderedTexts(renderer.root)).not.toContain(atLimit);
+
+    edit('x'.repeat(3_000));
+    expect(counterRow(renderer.root, 1_000)).toHaveLength(1);
+    edit('x'.repeat(3_999));
+    expect(counterRow(renderer.root, 1)).toHaveLength(1);
+
+    edit('x'.repeat(4_000));
+    expect(renderedTexts(renderer.root)).toContain(atLimit);
+    edit('x'.repeat(4_000));
+    expect(renderedTexts(renderer.root)).toContain(atLimit);
+
+    edit('x'.repeat(3_999));
+    expect(counterRow(renderer.root, 1)).toHaveLength(1);
+    expect(renderedTexts(renderer.root)).not.toContain(atLimit);
+    edit('x'.repeat(3_000));
+    expect(counterRow(renderer.root, 1_000)).toHaveLength(1);
+    edit('short note');
+    expect(renderedTexts(renderer.root)).not.toContain(atLimit);
+    expect(counterRow(renderer.root, 1_001)).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('withdraws a failed start when the instructions are edited', async () => {
+    status.mutate.mockImplementationOnce(
+      (_vars: unknown, callbacks: { onError: (error: Error) => void }) => {
+        callbacks.onError(startFailure());
+      }
+    );
+    const { renderer, unmount } = await renderScreen();
+
+    act(() => {
+      (propOf(urlInput(renderer.root), 'onChangeText') as (next: string) => void)(GITHUB_PR_URL);
+    });
+    const action = only(findAllOfType(renderer.root, 'Button'), 'primary action');
+    act(() => {
+      (propOf(action, 'onPress') as () => void)();
+    });
+    expect(renderedTexts(renderer.root)).toContain(startFailureText());
+
+    typeInto(instructionsField(renderer.root), 'Check the retry budget');
+    expect(renderedTexts(renderer.root)).not.toContain(startFailureText());
+    expect(
+      findAllOfType(renderer.root, 'Button').map(node => propOf(node, 'variant'))
+    ).not.toContain('outline');
 
     unmount();
   });

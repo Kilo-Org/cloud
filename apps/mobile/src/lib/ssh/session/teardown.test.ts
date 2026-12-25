@@ -127,7 +127,7 @@ vi.mock('../hosts', () => ({
   listHosts: () => [HOST],
   updateHost: vi.fn(),
 }));
-vi.mock('../forwards', () => ({ listForwardsForHost: () => [] }));
+vi.mock('../forwards', () => ({ listForwards: () => [] }));
 vi.mock('../forwards-runtime', () => ({
   clearAllSessionForwards: vi.fn(() => {
     const gate = state.forwardsTeardownGates[state.forwardsTeardownCalls];

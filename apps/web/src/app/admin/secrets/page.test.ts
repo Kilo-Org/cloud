@@ -725,6 +725,41 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(audit).toContain('Approved by sub-missing');
   });
 
+  it('partitions every lifecycle status into pending approvals or audit history exclusively', () => {
+    const statuses = [
+      'pending_approvals',
+      'approved_awaiting_write',
+      'executing',
+      'executed',
+      'expired',
+      'rejected',
+      'failed',
+    ] as const;
+    const active = new Set(['pending_approvals', 'approved_awaiting_write', 'executing']);
+    mockRequests = statuses.map((status, index) =>
+      pendingRequest({
+        id: `00000000-0000-4000-8000-00000000000${index + 1}`,
+        key: `STATUS_${status.toUpperCase()}`,
+        status,
+      })
+    );
+    renderPage();
+    goProduction();
+
+    const pending = sectionByHeading('Pending approvals').textContent ?? '';
+    const history = sectionByHeading('Audit history').textContent ?? '';
+    for (const status of statuses) {
+      const key = `STATUS_${status.toUpperCase()}`;
+      if (active.has(status)) {
+        expect(pending).toContain(key);
+        expect(history).not.toContain(key);
+      } else {
+        expect(history).toContain(key);
+        expect(pending).not.toContain(key);
+      }
+    }
+  });
+
   it('shows Rejected by in audit history for a request rejected while pending, with raw-sub fallback', () => {
     mockActors = {
       'sub-requester': { name: 'Rita Requester', email: 'rita@example.com' },

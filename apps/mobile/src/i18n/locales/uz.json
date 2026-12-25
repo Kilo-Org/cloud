@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Google Play'ga ulanib bo'lmadi. Ulanishingizni tekshiring va qayta urinib ko'ring.",
     "productsUnavailablePlay": "Google Play mahsulotlari mavjud emas",
     "purchaseDifferentAccountPlay": "Bu Google Play xaridi Kilo hisobingizga bog'lanmagan. Xarid uchun ishlatilgan Google hisobiga kiring va qayta urinib ko'ring.",
-    "purchaseMissingPurchaseToken": "Google Play xaridi xarid tokenini o'z ichiga olmadi."
+    "purchaseMissingPurchaseToken": "Google Play xaridi xarid tokenini o'z ichiga olmadi.",
+    "shareReferral": "Referalni ulashish"
   },
   "consent": {
     "kilo": "Kilo",

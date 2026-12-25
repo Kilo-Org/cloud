@@ -576,20 +576,27 @@ describe('NewSessionRepositorySection connect card collapse', () => {
     expect(collapseState.setConnectCtaCollapsed).toHaveBeenCalledWith('github', !collapsed);
   });
 
-  it('renders no card or branch row until the region is settled', () => {
+  it('renders no card until the region settles but mounts the branch selector hidden', () => {
     // The form paints the rows below the section on this same signal, so an
-    // unsettled region must contribute no height at all.
+    // unsettled region must contribute no height at all. The branch selector
+    // still mounts hidden so its branch query starts in parallel.
     const unsettled = mountSection({
       settled: false,
       value: 'github:owner/repo',
-      groups: [group('github', 'connect')],
+      groups: [group('github', 'loading')],
+      repositories: [],
     });
 
     const text = renderedText(unsettled);
     expect(text).not.toContain(i18n.t('common.connectGithub'));
     expect(text).not.toContain(i18n.t('agentChat.newSession.connectGithubDescription'));
     expect(pressables(unsettled)).toHaveLength(0);
-    expect(branchSelectorProps(unsettled)).toBeUndefined();
+    expect(branchSelectorProps(unsettled)?.visible).toBe(false);
+    expect(branchSelectorProps(unsettled)?.repository).toEqual({
+      platform: 'github',
+      fullName: 'owner/repo',
+      isPrivate: false,
+    });
 
     // The same groups paint the card and the branch row once the region has
     // settled.
@@ -599,7 +606,19 @@ describe('NewSessionRepositorySection connect card collapse', () => {
     });
 
     expect(renderedText(settled)).toContain(i18n.t('common.connectGithub'));
+    expect(branchSelectorProps(settled)?.visible).toBe(true);
     expect(branchSelectorProps(settled)?.repository).toEqual(githubRow);
+  });
+
+  it('does not synthesize a preliminary Bitbucket repository while unsettled', () => {
+    const renderer = mountSection({
+      settled: false,
+      value: 'bitbucket:team/repo',
+      groups: [group('bitbucket', 'loading')],
+      repositories: [],
+    });
+
+    expect(branchSelectorProps(renderer)?.repository).toBeNull();
   });
 
   it.each([

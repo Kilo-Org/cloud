@@ -1,3 +1,5 @@
+import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
+
 /**
  * Total budget for one `/connect-ticket` mint: the bearer's pepper read through
  * Hyperdrive (`authenticateToken`) plus the warm shard Durable Object mint
@@ -18,3 +20,19 @@
  * "Incorrect type for map entry 'TICKET_MINT_BUDGET_MS'".
  */
 export const TICKET_MINT_BUDGET_MS = 8_000;
+
+/**
+ * Effective budget for one mint. `undefined` (every deployed Worker: the var
+ * is in no wrangler config) and any value that is not a positive integer
+ * below the client deadline resolve to the production budget. Tests bind a
+ * short budget so deadline expiry does not cost the real 8s per case; the
+ * production value stays covered by the budget assertions in the suite.
+ */
+export function resolveTicketMintBudgetMs(override: string | undefined): number {
+  if (override === undefined || override === '') return TICKET_MINT_BUDGET_MS;
+  const parsed = Number(override);
+  if (!Number.isInteger(parsed) || parsed <= 0 || parsed >= CONTROL_PLANE_DEADLINE_MS) {
+    return TICKET_MINT_BUDGET_MS;
+  }
+  return parsed;
+}

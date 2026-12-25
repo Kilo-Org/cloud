@@ -1,4 +1,8 @@
-import { ACCESS_TOKEN_ALGORITHM, MlDsa87PublicJwkSchema } from '@kilocode/sts-contracts';
+import {
+  ACCESS_TOKEN_ALGORITHM,
+  Ed25519PublicJwkSchema,
+  MlDsa87PublicJwkSchema,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
   TOKEN_KEY_CURRENT_MS,
@@ -16,74 +20,115 @@ import {
  */
 export type TokenKeyState = 'next' | 'current' | 'retired';
 
-const Ed25519TokenKeyFieldsSchema = z.strictObject({
-  kid: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  /**
-   * The Ed25519 private key, PKCS#8, base64url; null once retired, since a retired key never
-   * signs again. Never leaves the token signer object.
-   */
-  pkcs8: z.string().min(1).nullable(),
+const KidSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const TimestampSchema = z.number().int().nonnegative();
+
+const Ed25519ActiveTokenKeySchema = z.strictObject({
+  kid: KidSchema,
+  /** The Ed25519 private key, PKCS#8, base64url. Never leaves the token signer object. */
+  pkcs8: z.string().min(1),
   /** The public key, base64url (JWK `x`). */
-  x: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  state: z.enum(['next', 'current', 'retired']),
-  createdAt: z.number().int().nonnegative(),
-  /** When a next key becomes current; when a current or retired key did. */
-  activatesAt: z.number().int().nonnegative(),
-  retiredAt: z.number().int().nonnegative().nullable(),
+  x: Ed25519PublicJwkSchema.shape.x,
+  state: z.enum(['next', 'current']),
+  createdAt: TimestampSchema,
+  /** When a next key becomes current; when a current key did. */
+  activatesAt: TimestampSchema,
+  retiredAt: z.null(),
   /** Latest `exp` (seconds) of a token this key signed, rounded up to a whole minute; 0 for none. */
-  maxExp: z.number().int().nonnegative(),
+  maxExp: TimestampSchema,
 });
 
-const MlDsa87TokenKeyFieldsSchema = z.strictObject({
-  kid: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+const Ed25519RetiredTokenKeySchema = z.strictObject({
+  kid: KidSchema,
+  pkcs8: z.null(),
+  x: Ed25519PublicJwkSchema.shape.x,
+  state: z.literal('retired'),
+  createdAt: TimestampSchema,
+  activatesAt: TimestampSchema,
+  retiredAt: TimestampSchema,
+  maxExp: TimestampSchema,
+});
+
+const MlDsa87ActiveTokenKeySchema = z.strictObject({
+  kid: KidSchema,
   alg: z.literal('ML-DSA-87'),
-  /** Base64url JWK `priv`; null once retired, since a retired key never signs again. */
-  priv: z.string().min(1).nullable(),
+  /** Base64url JWK `priv`. */
+  priv: z.string().min(1),
   /** Base64url JWK `pub` (RFC 9964 AKP). */
   pub: MlDsa87PublicJwkSchema.shape.pub,
-  state: z.enum(['next', 'current', 'retired']),
-  createdAt: z.number().int().nonnegative(),
-  activatesAt: z.number().int().nonnegative(),
-  retiredAt: z.number().int().nonnegative().nullable(),
-  maxExp: z.number().int().nonnegative(),
+  state: z.enum(['next', 'current']),
+  createdAt: TimestampSchema,
+  activatesAt: TimestampSchema,
+  retiredAt: z.null(),
+  maxExp: TimestampSchema,
 });
 
-const TokenKeyFieldsSchema = z.union([Ed25519TokenKeyFieldsSchema, MlDsa87TokenKeyFieldsSchema]);
+const MlDsa87RetiredTokenKeySchema = z.strictObject({
+  kid: KidSchema,
+  alg: z.literal('ML-DSA-87'),
+  priv: z.null(),
+  pub: MlDsa87PublicJwkSchema.shape.pub,
+  state: z.literal('retired'),
+  createdAt: TimestampSchema,
+  activatesAt: TimestampSchema,
+  retiredAt: TimestampSchema,
+  maxExp: TimestampSchema,
+});
 
-export function hasPrivateKey(key: z.infer<typeof TokenKeyFieldsSchema>): boolean {
-  return 'alg' in key ? key.priv !== null : key.pkcs8 !== null;
+const ActiveTokenKeySchema = z.union([Ed25519ActiveTokenKeySchema, MlDsa87ActiveTokenKeySchema]);
+const RetiredTokenKeySchema = z.union([Ed25519RetiredTokenKeySchema, MlDsa87RetiredTokenKeySchema]);
+export type ActiveTokenKey = z.infer<typeof ActiveTokenKeySchema>;
+export type RetiredTokenKey = z.infer<typeof RetiredTokenKeySchema>;
+
+/** A key's lifecycle state is bound to its `retiredAt` and private material presence. */
+export const TokenKeySchema = z.union([ActiveTokenKeySchema, RetiredTokenKeySchema]);
+export type TokenKey = ActiveTokenKey | RetiredTokenKey;
+
+export function hasPrivateKey(key: TokenKey): boolean {
+  return key.state !== 'retired';
 }
-
-const TokenKeySchema = TokenKeyFieldsSchema.refine(
-  key => !hasPrivateKey(key) === (key.state === 'retired'),
-  { message: 'a retired key, and only a retired key, has no private key' }
-);
-export type TokenKey = z.infer<typeof TokenKeySchema>;
 
 const KeyRingSchema = z.strictObject({ keys: z.array(TokenKeySchema).max(16) });
 export type KeyRing = z.infer<typeof KeyRingSchema>;
 
 /** A stored ring, which an earlier build may have written with a retired key's private key. */
-const StoredKeyRingSchema = z.strictObject({ keys: z.array(TokenKeyFieldsSchema).max(16) });
+const Ed25519StoredTokenKeySchema = Ed25519ActiveTokenKeySchema.extend({
+  pkcs8: z.string().min(1).nullable(),
+  state: z.enum(['next', 'current', 'retired']),
+  retiredAt: TimestampSchema.nullable().optional(),
+});
+const MlDsa87StoredTokenKeySchema = MlDsa87ActiveTokenKeySchema.extend({
+  priv: z.string().min(1).nullable(),
+  state: z.enum(['next', 'current', 'retired']),
+  retiredAt: TimestampSchema.nullable().optional(),
+});
+const StoredKeyRingSchema = z.strictObject({
+  keys: z.array(z.union([Ed25519StoredTokenKeySchema, MlDsa87StoredTokenKeySchema])).max(16),
+});
 
 /**
  * Reads the stored ring. A retired key that still holds its private key (stored before retired
- * keys dropped it) loses it here; `cleaned` says the ring must be written back.
+ * keys dropped it) loses it here, and a legacy retired key missing `retiredAt` falls back to its
+ * `activatesAt`; `cleaned` says the ring must be written back.
  */
 export function readStoredKeyRing(stored: unknown): { ring: KeyRing; cleaned: boolean } {
   const { keys } = StoredKeyRingSchema.parse(stored);
   let cleaned = false;
-  for (const key of keys) {
-    if (key.state === 'retired' && hasPrivateKey(key)) {
-      if ('alg' in key) {
-        key.priv = null;
-      } else {
-        key.pkcs8 = null;
-      }
+  const normalized = keys.map(key => {
+    if (key.state !== 'retired') return key;
+    let retiredAt = key.retiredAt;
+    if (retiredAt == null) {
+      retiredAt = key.activatesAt;
       cleaned = true;
     }
-  }
-  return { ring: KeyRingSchema.parse({ keys }), cleaned };
+    if ('alg' in key) {
+      if (key.priv !== null) cleaned = true;
+      return { ...key, retiredAt, priv: null };
+    }
+    if (key.pkcs8 !== null) cleaned = true;
+    return { ...key, retiredAt, pkcs8: null };
+  });
+  return { ring: KeyRingSchema.parse({ keys: normalized }), cleaned };
 }
 
 export type GeneratedKey =
@@ -148,16 +193,56 @@ function overlaps(
   );
 }
 
-function newKey(generated: GeneratedKey, state: TokenKeyState, now: number, activatesAt: number) {
-  return { ...generated, state, createdAt: now, activatesAt, retiredAt: null, maxExp: 0 };
+function newKey(
+  generated: GeneratedKey,
+  state: 'next' | 'current',
+  now: number,
+  activatesAt: number
+): ActiveTokenKey {
+  if ('alg' in generated) {
+    return {
+      kid: generated.kid,
+      alg: 'ML-DSA-87',
+      priv: generated.priv,
+      pub: generated.pub,
+      state,
+      createdAt: now,
+      activatesAt,
+      retiredAt: null,
+      maxExp: 0,
+    };
+  }
+  return {
+    kid: generated.kid,
+    pkcs8: generated.pkcs8,
+    x: generated.x,
+    state,
+    createdAt: now,
+    activatesAt,
+    retiredAt: null,
+    maxExp: 0,
+  };
 }
+
+function activateKey(key: ActiveTokenKey): ActiveTokenKey {
+  return { ...key, state: 'current' };
+}
+
+function retireKey(key: ActiveTokenKey, retiredAt: number): RetiredTokenKey {
+  if ('alg' in key) {
+    return { ...key, state: 'retired', retiredAt, priv: null };
+  }
+  return { ...key, state: 'retired', retiredAt, pkcs8: null };
+}
+
+const isRetiredKey = (key: TokenKey): key is RetiredTokenKey => key.state === 'retired';
 
 /**
  * When a retired key leaves the key set: once its last token, or its retirement if later, is past
  * the verifier clock skew. No legitimate token verifies under it after that.
  */
-function removalAt(key: TokenKey): number {
-  return Math.max(key.maxExp * 1000, key.retiredAt ?? key.activatesAt) + TOKEN_KEY_RETIRED_GRACE_MS;
+function removalAt(key: RetiredTokenKey): number {
+  return Math.max(key.maxExp * 1000, key.retiredAt) + TOKEN_KEY_RETIRED_GRACE_MS;
 }
 
 /**
@@ -165,7 +250,7 @@ function removalAt(key: TokenKey): number {
  * A key generated late (an object that slept through the date) still activates no sooner than a
  * full publish-ahead period after it was published.
  */
-function nextActivation(current: TokenKey, now: number): number {
+function nextActivation(current: ActiveTokenKey, now: number): number {
   return Math.max(current.activatesAt + TOKEN_KEY_CURRENT_MS, now + TOKEN_KEY_PUBLISH_AHEAD_MS);
 }
 
@@ -189,7 +274,7 @@ export async function advanceKeyRing(
   const changes: KeyRingChange[] = [];
   const revocations: KeyRevocation[] = [];
   let tombstones = (options.tombstones ?? []).map(tombstone => ({ ...tombstone }));
-  let keys = ring.keys.map(key => ({ ...key }));
+  let keys: TokenKey[] = ring.keys.map(key => ({ ...key }));
 
   const listed = keys.filter(key => revokedKids.includes(key.kid));
   // A listed kid already pruned from the ring still condemns the keys that overlapped it.
@@ -222,7 +307,7 @@ export async function advanceKeyRing(
   const revokedNext = revocations.find(revocation => revocation.state === 'next');
   if (revokedNext !== undefined) {
     // A fresh next key, published now and active no sooner than a full publish-ahead period on.
-    const current = keys.find(key => key.state === 'current');
+    const current = keys.find((key): key is ActiveTokenKey => key.state === 'current');
     if (current === undefined) throw new Error('the key ring has no current key');
     const replacement = newKey(await generate(), 'next', now, nextActivation(current, now));
     keys.push(replacement);
@@ -230,9 +315,9 @@ export async function advanceKeyRing(
   }
 
   for (;;) {
-    const current = keys.find(key => key.state === 'current');
+    const current = keys.find((key): key is ActiveTokenKey => key.state === 'current');
     if (current === undefined) throw new Error('the key ring has no current key');
-    const next = keys.find(key => key.state === 'next');
+    const next = keys.find((key): key is ActiveTokenKey => key.state === 'next');
     if (next === undefined) {
       if (now < current.activatesAt + TOKEN_KEY_CURRENT_MS - TOKEN_KEY_PUBLISH_AHEAD_MS) break;
       const published = newKey(await generate(), 'next', now, nextActivation(current, now));
@@ -241,27 +326,24 @@ export async function advanceKeyRing(
       continue;
     }
     if (now < next.activatesAt) break;
-    current.state = 'retired';
-    current.retiredAt = now;
-    if ('alg' in current) {
-      current.priv = null;
-    } else {
-      current.pkcs8 = null;
-    }
-    next.state = 'current';
+    const retired = retireKey(current, now);
+    const activated = activateKey(next);
+    keys = keys.map(key =>
+      key.kid === current.kid ? retired : key.kid === next.kid ? activated : key
+    );
     changes.push({ change: 'activated', kid: next.kid, retiredKid: current.kid });
   }
 
-  for (const key of keys.filter(candidate => candidate.state === 'retired')) {
+  for (const key of keys.filter(isRetiredKey)) {
     if (now < removalAt(key)) continue;
     changes.push({ change: 'removed', kid: key.kid, lastTokenExp: key.maxExp });
     tombstones.push({
       kid: key.kid,
       createdAt: key.createdAt,
-      retiredAt: key.retiredAt ?? key.activatesAt,
+      retiredAt: key.retiredAt,
     });
   }
-  keys = keys.filter(key => key.state !== 'retired' || now < removalAt(key));
+  keys = keys.filter(key => !isRetiredKey(key) || now < removalAt(key));
   // A tombstone matters only while a live key overlaps it; the rest can be forgotten.
   tombstones = tombstones
     .filter(
@@ -281,7 +363,7 @@ export function keyRingDueAt(
   now: number,
   tombstones: readonly KeyTombstone[] = []
 ): number {
-  const current = ring.keys.find(key => key.state === 'current');
+  const current = ring.keys.find((key): key is ActiveTokenKey => key.state === 'current');
   if (current === undefined || ring.keys.some(key => revokedKids.includes(key.kid))) return now;
   if (
     tombstones.some(
@@ -291,13 +373,13 @@ export function keyRingDueAt(
   ) {
     return now;
   }
-  const next = ring.keys.find(key => key.state === 'next');
+  const next = ring.keys.find((key): key is ActiveTokenKey => key.state === 'next');
   let due =
     next === undefined
       ? current.activatesAt + TOKEN_KEY_CURRENT_MS - TOKEN_KEY_PUBLISH_AHEAD_MS
       : next.activatesAt;
   for (const key of ring.keys) {
-    if (key.state === 'retired') due = Math.min(due, removalAt(key));
+    if (isRetiredKey(key)) due = Math.min(due, removalAt(key));
   }
   return due;
 }
@@ -329,10 +411,10 @@ export function keepLatestSignedExp(next: KeyRing, latest: KeyRing): void {
 /** Only public fields can cross the RPC boundary or enter a persisted document. */
 export const PublicTokenJwkSchema = z.discriminatedUnion('kty', [
   z.strictObject({
-    kty: z.literal('OKP'),
-    crv: z.literal('Ed25519'),
-    x: z.string().min(1),
-    kid: z.string().min(1),
+    kty: Ed25519PublicJwkSchema.shape.kty,
+    crv: Ed25519PublicJwkSchema.shape.crv,
+    x: Ed25519PublicJwkSchema.shape.x,
+    kid: Ed25519PublicJwkSchema.shape.kid,
     alg: z.literal(ACCESS_TOKEN_ALGORITHM),
     use: z.literal('sig'),
   }),

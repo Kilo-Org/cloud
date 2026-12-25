@@ -44,7 +44,21 @@ vi.mock('@/lib/chat/gguf-models', () => ({
     retryLoad: store.retryLoad,
   },
   ggufUrlSource: vi.fn(),
-  useGgufModels: () => store.snapshot,
+  useGgufFileState: (fileId: string) => ({
+    record: store.snapshot.models.find(model => model.fileId === fileId),
+    download: store.snapshot.download?.fileId === fileId ? store.snapshot.download : undefined,
+    failure: store.snapshot.failure?.fileId === fileId ? store.snapshot.failure : undefined,
+    downloading: store.snapshot.download !== null,
+    loadFailed: store.snapshot.loadFailed,
+  }),
+  useGgufModelSectionState: () => ({
+    models: store.snapshot.models,
+    downloadFileId: store.snapshot.download?.fileId,
+    downloadName: store.snapshot.download?.name,
+    failureFileId: store.snapshot.failure?.fileId,
+    failureProblem: store.snapshot.failure?.problem,
+    loadFailed: store.snapshot.loadFailed,
+  }),
 }));
 
 const FILE_ID = 'q2_k-file';

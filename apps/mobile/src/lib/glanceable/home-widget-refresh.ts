@@ -1,4 +1,7 @@
-import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import {
+  buildOpaqueScopeKey,
+  isTerminalGlanceableStatus,
+} from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildHomeWidgetPresentation,
   buildHomeWidgetPresentationTimeline,
@@ -186,8 +189,7 @@ async function configureHomeWidget(
   const data = getLastHomeWidgetData();
   if (
     data === null ||
-    data.snapshot.status === 'signed_out' ||
-    data.snapshot.status === 'privacy' ||
+    isTerminalGlanceableStatus(data.snapshot.status) ||
     isSignOutActive() ||
     isGlanceableOrgLost()
   ) {

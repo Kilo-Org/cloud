@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import {
   type ArtifactCrawlDeps,
+  type ArtifactMaterializeResult,
   buildSessionArtifacts,
   type CrawledArtifact,
   extractSessionArtifacts,
@@ -84,6 +85,9 @@ export const MIRROR_BYTE_BUDGET = 250 * 1024 * 1024;
 
 /** Artifacts one run fetches at most; the rest of a page waits for the next run. */
 export const MAX_ARTIFACTS_PER_RUN = 200;
+
+/** Artifact downloads one message page keeps in flight at once. */
+export const MAX_CONCURRENT_ARTIFACT_DOWNLOADS = 4;
 
 // The persisted run state, validated at the KV boundary: the store is
 // encrypted but still untrusted storage after a restore, so a malformed row
@@ -227,10 +231,10 @@ type SessionAdvance = {
 type AdvanceOutcome = { discarded: boolean; failed: number; files: number };
 
 /** One artifact's share of an outcome, including whether it is retryable. */
-type ArtifactNote = { discarded: boolean; failed: number; files: number; retryable: boolean };
+type ArtifactNote = { failed: number; files: number; retryable: boolean };
 
 function artifactNote(overrides: Partial<ArtifactNote> = {}): ArtifactNote {
-  return { discarded: false, failed: 0, files: 0, retryable: false, ...overrides };
+  return { failed: 0, files: 0, retryable: false, ...overrides };
 }
 
 // Single-flight memo plus a generation so a reset (tests, sign-out) can drop
@@ -545,14 +549,165 @@ async function materializePage(
     }
     return { ...outcome, failed: 1 };
   }
-  let retryable = false;
 
+  // Classify every artifact before any bytes move: path checks, known or
+  // written-off ids, and duplicate ids in the page are decided in discovery
+  // order, while the downloads below run in a bounded pool. The duplicate check
+  // also keeps two workers from sharing one generation-scoped staging path.
+  const entries: PageArtifact[] = [];
+  const candidates: PageArtifact[] = [];
+  const candidateIds = new Set<string>();
   for (const artifact of extractSessionArtifacts(page.messages)) {
-    // eslint-disable-next-line no-await-in-loop -- each artifact is checked against the byte cap and the fence before the next
-    const note = await materializeOne(artifact, advance);
-    if (note.discarded) {
-      return { ...outcome, discarded: true, failed: outcome.failed + note.failed };
+    if (!isSafeMirrorPathSegment(artifact.id)) {
+      entries.push({ artifact, download: null, note: artifactNote({ failed: 1 }) });
+    } else if (
+      advance.known.has(artifact.id) ||
+      advance.state.terminal[artifact.id] !== undefined
+    ) {
+      entries.push({ artifact, download: null, note: artifactNote() });
+    } else if (!isMirrorEntryName(artifact.id)) {
+      entries.push({ artifact, download: null, note: artifactNote({ failed: 1 }) });
+    } else if (candidateIds.has(artifact.id)) {
+      entries.push({ artifact, download: null, note: artifactNote() });
+    } else {
+      candidateIds.add(artifact.id);
+      const entry: PageArtifact = { artifact, download: null, note: null };
+      entries.push(entry);
+      candidates.push(entry);
     }
+  }
+
+  let nextCandidate = 0;
+  const pool = { activeDownloads: 0, discarded: false };
+  const waiters: (() => void)[] = [];
+
+  function wakeWaiters(): void {
+    for (const wake of waiters.splice(0)) {
+      wake();
+    }
+  }
+
+  async function waitForReservationRelease(): Promise<void> {
+    await new Promise<void>(resolve => {
+      waiters.push(resolve);
+    });
+  }
+
+  function deferRemaining(): void {
+    while (nextCandidate < candidates.length) {
+      const candidate = candidates[nextCandidate];
+      nextCandidate += 1;
+      if (candidate !== undefined) {
+        candidate.note ??= artifactNote({ retryable: true });
+      }
+    }
+  }
+
+  async function runDownload(entry: PageArtifact, staged: StagedTarget): Promise<void> {
+    const { artifact } = entry;
+    advance.budget.artifacts -= 1;
+    advance.budget.bytes -= MAX_ARTIFACT_BYTES;
+    pool.activeDownloads += 1;
+    let spentBytes = 0;
+    try {
+      const result = await materializeArtifact(artifact, staged.staging, advance.deps);
+      spentBytes = result.ok ? result.size : 0;
+      // The download is the run's longest await, and sign-out can land inside
+      // it: teardown has already dropped the mirror by then, so the fence is
+      // read again before the bytes that just arrived enter the commit pass.
+      if (!canPublish(advance.epoch)) {
+        deleteQuietly(staged.staging);
+        pool.discarded = true;
+        wakeWaiters();
+        return;
+      }
+      entry.download = { result, staged };
+    } finally {
+      advance.budget.bytes += MAX_ARTIFACT_BYTES - spentBytes;
+      pool.activeDownloads -= 1;
+      wakeWaiters();
+    }
+  }
+
+  function prepareStagedTarget(candidate: PageArtifact): StagedTarget | null {
+    try {
+      const staged = mirrorStagedTarget(advance.sessionId, candidate.artifact, advance);
+      if (staged === null) {
+        candidate.note = artifactNote();
+      }
+      return staged;
+    } catch {
+      candidate.note = artifactNote({ failed: 1, retryable: true });
+      return null;
+    }
+  }
+
+  async function runWorker(): Promise<void> {
+    for (;;) {
+      if (pool.discarded) {
+        return;
+      }
+      if (!canPublish(advance.epoch)) {
+        pool.discarded = true;
+        wakeWaiters();
+        return;
+      }
+      if (nextCandidate >= candidates.length) {
+        return;
+      }
+      if (advance.budget.artifacts <= 0) {
+        deferRemaining();
+        return;
+      }
+      // The size is unknown until the transfer ends, so a run starts one only
+      // while the largest artifact still fits. After reserving for the maximum,
+      // a worker waits for a refund instead of deferring a small artifact that
+      // the in-flight transfers could still fit.
+      if (advance.budget.bytes < MAX_ARTIFACT_BYTES) {
+        if (pool.activeDownloads === 0) {
+          deferRemaining();
+          return;
+        }
+        // eslint-disable-next-line no-await-in-loop -- a worker waits for an in-flight reservation to free headroom
+        await waitForReservationRelease();
+      } else {
+        const candidate = candidates[nextCandidate];
+        if (candidate !== undefined) {
+          nextCandidate += 1;
+          const staged = prepareStagedTarget(candidate);
+          if (staged !== null) {
+            // eslint-disable-next-line no-await-in-loop -- a worker runs one download at a time
+            await runDownload(candidate, staged);
+          }
+        }
+      }
+    }
+  }
+
+  const workers: Promise<void>[] = [];
+  for (let index = 0; index < MAX_CONCURRENT_ARTIFACT_DOWNLOADS; index += 1) {
+    workers.push(runWorker());
+  }
+  await Promise.all(workers);
+
+  // The fence is read once more before committing any bytes or crawl state: a
+  // sign-out between the last download and this pass must discard every
+  // unpromoted staging file without touching a canonical path.
+  if (pool.discarded || !canPublish(advance.epoch)) {
+    for (const entry of entries) {
+      if (entry.download !== null) {
+        deleteQuietly(entry.download.staged.staging);
+      }
+    }
+    return { ...outcome, discarded: true };
+  }
+
+  // One synchronous pass in discovery order keeps the manifest deterministic
+  // regardless of which download finished first, and serializes every state
+  // mutation across the page.
+  let retryable = false;
+  for (const entry of entries) {
+    const note = commitDownload(entry, advance);
     retryable = retryable || note.retryable;
     outcome.failed += note.failed;
     outcome.files += note.files;
@@ -565,73 +720,38 @@ async function materializePage(
   return outcome;
 }
 
+/** One page artifact, either resolved before dispatch or downloaded by a worker. */
+type PageArtifact = {
+  artifact: CrawledArtifact;
+  download: { result: ArtifactMaterializeResult; staged: StagedTarget } | null;
+  note: ArtifactNote | null;
+};
+
 /**
- * Materialize one artifact: skip what is already mirrored or already written
- * off, honor the byte cap through {@link materializeArtifact}, and classify a
- * failure into one of three outcomes.
+ * Record one page artifact's outcome in discovery order. The bytes land in a
+ * staging file named for this run and are promoted onto the canonical path only
+ * once the fence still holds. A discarded run therefore only ever removes bytes
+ * it wrote itself: the canonical path may already hold what a later generation
+ * wrote for the same artifact after sign-out/sign-in, and a stale cleanup there
+ * would delete that newer file under a manifest that still lists it.
  *
- * - **Skipped**: already in the mirror, or recorded in `terminal` by an earlier
- *   run, so no network request and no staging file is made. An id that cannot
- *   name a file is skipped for good.
- * - **Deferred**: the run's {@link RunBudget} may not hold another one. Nothing is
- *   fetched, and the held cursor brings the artifact back next run.
+ * The outcomes match the single-artifact path:
+ * - **Skipped**: already in the mirror, recorded in `terminal`, or an id that
+ *   cannot name a file. No network request or staging file was made.
+ * - **Deferred**: the run's {@link RunBudget} may not hold another one. Nothing
+ *   was fetched, and the held cursor brings the artifact back next run.
  * - **Terminal**: the origin said the object is missing, or its size is over the
- *   cap. The cause is recorded so the page cursor may advance; without that the
- *   page would be re-read and the artifact re-probed on every run.
+ *   cap. The cause is recorded so the page cursor may advance.
  * - **Temporary**: a transport or origin moment. The attempt is counted, and
  *   only once {@link MAX_ARTIFACT_ATTEMPTS} is spent does the artifact become
  *   terminal (`attempts-exhausted`) instead of holding the cursor forever.
- *
- * The bytes land in a staging file named for this run and are promoted onto the
- * canonical path only once the fence still holds. A discarded run therefore
- * only ever removes bytes it wrote itself: the canonical path may already hold
- * what a later generation wrote for the same artifact after sign-out/sign-in,
- * and a stale cleanup there would delete that newer file under a manifest that
- * still lists it.
  */
-async function materializeOne(
-  artifact: CrawledArtifact,
-  advance: SessionAdvance
-): Promise<ArtifactNote> {
-  if (!isSafeMirrorPathSegment(artifact.id)) {
-    return artifactNote({ failed: 1 });
+function commitDownload(entry: PageArtifact, advance: SessionAdvance): ArtifactNote {
+  const { artifact, download } = entry;
+  if (download === null) {
+    return entry.note ?? artifactNote();
   }
-  if (advance.known.has(artifact.id) || advance.state.terminal[artifact.id] !== undefined) {
-    return artifactNote();
-  }
-  if (!isMirrorEntryName(artifact.id)) {
-    return artifactNote({ failed: 1 });
-  }
-  if (!canPublish(advance.epoch)) {
-    return artifactNote({ discarded: true });
-  }
-  // The size is unknown until the transfer ends, so a run starts one only while
-  // the largest artifact still fits.
-  if (advance.budget.artifacts <= 0 || advance.budget.bytes < MAX_ARTIFACT_BYTES) {
-    return artifactNote({ retryable: true });
-  }
-  let staged: StagedTarget | null = null;
-  try {
-    staged = mirrorStagedTarget(advance.sessionId, artifact, advance);
-  } catch {
-    return artifactNote({ failed: 1, retryable: true });
-  }
-  if (staged === null) {
-    return artifactNote();
-  }
-
-  advance.budget.artifacts -= 1;
-  const result = await materializeArtifact(artifact, staged.staging, advance.deps);
-  if (result.ok) {
-    advance.budget.bytes -= result.size;
-  }
-  // The download is the run's longest await, and sign-out can land inside it:
-  // teardown has already cleared the mirror by then, so the fence is read again
-  // before the bytes that just arrived are promoted to the canonical path.
-  if (!canPublish(advance.epoch)) {
-    deleteQuietly(staged.staging);
-    return artifactNote({ discarded: true });
-  }
+  const { result, staged } = download;
   if (!result.ok) {
     deleteQuietly(staged.staging);
     if (result.reason.kind === 'terminal') {
@@ -854,10 +974,10 @@ function canPublish(epoch: number): boolean {
  * A session that lost bytes keeps the files it still has and restarts its crawl
  * from the first page: the lost artifact may sit behind an earlier cursor, so
  * the cursor must go for the crawl to reach it again, while the files that
- * survived stay in the index and are never fetched a second time. The walk is
- * one existence check per stored file, and a session it cannot inspect keeps
- * its stored state, because this probe reads the filesystem and must not fail a
- * run.
+ * survived stay in the index and are never fetched a second time. A session
+ * with stored files is inspected with a single directory listing, and a session
+ * it cannot inspect keeps its stored state, because this probe reads the
+ * filesystem and must not fail a run.
  */
 function reconcileWithDisk(state: MirrorSyncState, deps: ArtifactMirrorSyncDeps): MirrorSyncState {
   const sessions: Record<string, MirrorSyncSessionState> = {};
@@ -884,38 +1004,53 @@ function reconcileSession(
   deps: ArtifactMirrorSyncDeps
 ): MirrorSyncSessionState {
   const safeFiles = session.files.filter(file => isSafeMirrorPathSegment(file.id));
+  if (safeFiles.length === 0) {
+    return reconciledSession(session, safeFiles);
+  }
+  let present = safeFiles;
   try {
     const directory = deps.mirrorSessionDir(sessionId);
     // No browsable container means nothing was ever materialized there, so the
-    // state is kept as it is.
-    const present =
-      directory === null
-        ? safeFiles
-        : safeFiles.filter(file => new File(directory, file.id).exists);
-    return present.length === session.files.length
-      ? session
-      : {
-          cursor: null,
-          done: false,
-          files: present,
-          terminal: permanentTerminalCauses(session.terminal),
-          attempts: {},
-          updatedAt: session.updatedAt,
-          lastAdvancedAt: session.lastAdvancedAt,
-        };
+    // state is kept as it is. A deleted session folder means the crawl restarts
+    // from the first page.
+    if (directory !== null) {
+      present = directory.exists ? presentStoredFiles(directory, safeFiles) : [];
+    }
   } catch {
-    return safeFiles.length === session.files.length
-      ? session
-      : {
-          cursor: null,
-          done: false,
-          files: safeFiles,
-          terminal: permanentTerminalCauses(session.terminal),
-          attempts: {},
-          updatedAt: session.updatedAt,
-          lastAdvancedAt: session.lastAdvancedAt,
-        };
+    present = safeFiles;
   }
+  return reconciledSession(session, present);
+}
+
+/** The stored files still on disk, in discovery order, ignoring subdirectories. */
+function presentStoredFiles(
+  directory: Directory,
+  safeFiles: MirrorSyncSessionState['files']
+): MirrorSyncSessionState['files'] {
+  const names = new Set<string>();
+  for (const entry of directory.list()) {
+    if (entry instanceof File) {
+      names.add(entry.name);
+    }
+  }
+  return safeFiles.filter(file => names.has(file.id));
+}
+
+function reconciledSession(
+  session: MirrorSyncSessionState,
+  present: MirrorSyncSessionState['files']
+): MirrorSyncSessionState {
+  return present.length === session.files.length
+    ? session
+    : {
+        cursor: null,
+        done: false,
+        files: present,
+        terminal: permanentTerminalCauses(session.terminal),
+        attempts: {},
+        updatedAt: session.updatedAt,
+        lastAdvancedAt: session.lastAdvancedAt,
+      };
 }
 
 function isWithinMinInterval(lastRunAt: number | null, now: number): boolean {

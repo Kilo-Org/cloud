@@ -34,7 +34,7 @@ vi.mock('@/lib/auth/uts-api', () => ({
 vi.mock('expo-secure-store', () => ({ getItemAsync }));
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   readToolSummaryTranslations: readMock,
-  writeToolSummaryTranslation: writeMock,
+  writeToolSummaryTranslations: writeMock,
 }));
 
 const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();

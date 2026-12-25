@@ -130,6 +130,7 @@ const tickerNow = vi.hoisted(() => ({ value: null as number | null }));
 vi.mock('@/lib/hooks/use-now-ticker', () => ({
   useNowTicker: () => tickerNow.value ?? Date.now(),
   useRelativeTimeNow: () => tickerNow.value ?? Date.now(),
+  useRelativeTimeBucketNow: () => tickerNow.value ?? Date.now(),
 }));
 
 const session: StoredSession = {

@@ -2884,7 +2884,8 @@
     "couldNotConnectToPlay": "تعذّر الاتصال بـ Google Play. تحقق من اتصالك وحاول مرة أخرى.",
     "productsUnavailablePlay": "منتجات Google Play غير متاحة",
     "purchaseDifferentAccountPlay": "عملية الشراء هذه من Google Play غير مرتبطة بحساب Kilo الخاص بك. سجّل الدخول إلى حساب Google المستخدم للشراء، ثم حاول مرة أخرى.",
-    "purchaseMissingPurchaseToken": "لم تتضمن عملية الشراء من Google Play رمز الشراء."
+    "purchaseMissingPurchaseToken": "لم تتضمن عملية الشراء من Google Play رمز الشراء.",
+    "shareReferral": "مشاركة الإحالة"
   },
   "consent": {
     "kilo": "Kilo",

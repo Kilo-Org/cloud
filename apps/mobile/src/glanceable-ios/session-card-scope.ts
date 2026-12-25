@@ -217,6 +217,16 @@ export function pruneSessionCardScopes(
   snapshot: Map<string, SessionCardRecord>
 ): void {
   const keep = new Set(kept);
+  let hasDroppable = false;
+  for (const sessionId of snapshot.keys()) {
+    if (!keep.has(sessionId)) {
+      hasDroppable = true;
+      break;
+    }
+  }
+  if (!hasDroppable) {
+    return;
+  }
   enqueue(async () => {
     const scopes = await readSessionCardScopes();
     if (scopes === null) {

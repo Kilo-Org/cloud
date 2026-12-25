@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Tsy afaka nifandray tamin'ny Google Play. Jereo ny fifandraisanao ary andramo indray.",
     "productsUnavailablePlay": "Tsy misy ny vokatra Google Play",
     "purchaseDifferentAccountPlay": "Ity fividianana Google Play ity dia tsy mifandray amin'ny kaonty Kilo anao. Midira amin'ny kaonty Google nampiasaina tamin'ny fividianana, avy eo andramo indray.",
-    "purchaseMissingPurchaseToken": "Tsy nampidirina ny purchase token tamin'ny fividianana Google Play."
+    "purchaseMissingPurchaseToken": "Tsy nampidirina ny purchase token tamin'ny fividianana Google Play.",
+    "shareReferral": "Zarao ny fanondroana"
   },
   "consent": {
     "kilo": "Kilo",

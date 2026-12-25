@@ -274,7 +274,7 @@ describe('todos ownership', () => {
       title: 'Private',
       doneAt: null,
       sessions: [],
-      list: { name: 'Mine', openCount: 1 },
+      list: { name: 'Mine', openCount: 1, totalCount: 1 },
     });
     expect(await readLinks()).toEqual([]);
   });
@@ -378,7 +378,25 @@ describe('todos ordering', () => {
       'Third',
       'Second',
     ]);
-    expect((await caller.lists.list({})).map(row => row.openCount)).toEqual([1]);
+    expect((await caller.lists.list({})).map(row => [row.openCount, row.totalCount])).toEqual([
+      [1, 3],
+    ]);
+    expect(await caller.lists.update({ id: list.id, name: 'Renamed' })).toMatchObject({
+      openCount: 1,
+      totalCount: 3,
+    });
+    expect(await caller.lists.move({ id: list.id, beforeId: null, afterId: null })).toMatchObject({
+      openCount: 1,
+      totalCount: 3,
+    });
+    expect((await caller.items.get({ id: first.id })).list).toMatchObject({
+      openCount: 1,
+      totalCount: 3,
+    });
+    expect(await caller.lists.create({ name: 'Empty' })).toMatchObject({
+      openCount: 0,
+      totalCount: 0,
+    });
 
     await caller.items.update({ id: third.id, done: false });
     expect(await openTitles(list.id)).toEqual(['Third', 'First']);

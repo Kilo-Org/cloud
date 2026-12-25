@@ -73,20 +73,22 @@ export function PrReviewOverview({
 
   const pr = useQuery(queries.overviewOptions());
 
-  // The checks card below the description grows downward from whatever frame
-  // it first paints: a head with no runs renders one copy line (plus the
-  // view-on-provider button when the screen published a URL), a head with runs
-  // renders a count header plus one row per status group. The Review button and
-  // PrMergeSection sit below it, so a card that painted a placeholder first and
-  // its body later pushed them down by the difference (30.9 dp on
-  // dev/pr-review-copy-fixture/overview, design gate at b3b389e1), and a
-  // placeholder that reserved the tallest shape pulled them ~100 dp upward
-  // whenever the head had no checks (`pr-review-acme-widgets-1`). No single
-  // placeholder height holds in all three states, so the body paints only once
-  // this read has settled: the card's first frame is its final one and the two
-  // actions never move. The read is enabled by the overview's own answer (it
-  // needs the head SHA), and a failed read settles here too, so the error arm
-  // and the empty/terminal states paint at once.
+  // The checks section owns its own loading card, so the overview body paints
+  // as soon as the PR/MR read answers instead of waiting behind a serial
+  // `listChecks` round trip for the title, description and actions. GitHub
+  // still needs the head SHA from that answer to enable its checks read, while
+  // GitLab and Bitbucket query checks by MR/PR identity and can start in
+  // parallel with the overview read as soon as the provider scope is ready.
+  //
+  // Accepted tradeoff: the settled checks card's height depends on the answer
+  // (the no-checks card, or a count strip plus up to four status rows), so no
+  // single loading placeholder can own every shape — reserving the tallest
+  // pulled the actions below up ~100 dp on a no-checks head, and a shorter one
+  // pushed them down by the difference on a taller head. The loading card
+  // reserves the no-checks card geometry, and the one-time settle shift on the
+  // taller shapes is accepted rather than reintroducing the serial body gate.
+  // The overview copy-fixture surfaces cover the settled shapes in the design
+  // gate.
   //
   // The key carries the head SHA, so a refresh that returns a new commit starts
   // a new read. `keepPreviousData` keeps the card that is already on screen
@@ -94,8 +96,9 @@ export function PrReviewOverview({
   // skeleton on every head change, and the card's own answer would arrive into
   // an empty page.
   const headSha = pr.data?.headSha;
+  const checksEnabled = isGitHub ? headSha !== undefined : queries.isReady;
   const checks = useQuery({
-    ...queries.checksOptions(headSha ?? '', headSha !== undefined),
+    ...queries.checksOptions(headSha ?? '', checksEnabled),
     placeholderData: keepPreviousData,
   });
 
@@ -264,7 +267,7 @@ export function PrReviewOverview({
   }
 
   const data = pr.data;
-  if (!data || checks.isLoading) {
+  if (!data) {
     return (
       <DetailScreenScrollView
         className="flex-1"

@@ -15,7 +15,8 @@ import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 import {
   _resetHomeWidgetDataForTests,
   _setHomeWidgetStoreForTests,
-  restoreHomeWidgetData,
+  applyHomeWidgetDataRestore,
+  readHomeWidgetDataForRestore,
 } from './home-widget-data';
 import { readSignedInScope, type SignedInScope } from './scope';
 
@@ -69,6 +70,11 @@ let mirrorWrite: Promise<void> | null = null;
 // may exist and name a card owner, so a caller that retires cards on a null
 // snapshot has to check this first.
 let restoreUnavailable = false;
+
+// The restore currently running, shared by every concurrent caller so a cold
+// start that asks from several paths still issues one set of SecureStore reads.
+let inFlightRestore: Promise<void> | null = null;
+let inFlightRestoreToken: symbol | null = null;
 
 // How many restores have a read in flight right now. While this is non-zero a
 // null snapshot is "not read yet", not "nothing persisted": the mirror may still
@@ -258,12 +264,42 @@ export async function getAuthenticatedGlanceableScopeKey(): Promise<string | nul
  * already-set in-memory state (a remount) is never overwritten: only a real
  * JS restart starts null and must restore from the persisted record.
  */
-export async function restorePersistedGlanceable(): Promise<void> {
+export function restorePersistedGlanceable(): Promise<void> {
   // A snapshot this process already published is authoritative — including a
-  // terminal blank — so a stale persisted mirror must never replace it.
+  // terminal blank — so a stale persisted mirror must never replace it, and a
+  // caller that just published must not wait on an older read either.
   if (snapshotWrittenInProcess) {
-    return;
+    return Promise.resolve();
   }
+  // A running restore owns the state until it lands, even when a prior read
+  // left a settled snapshot marked unavailable: the first caller clears that
+  // flag synchronously, so checking settled state first would let a concurrent
+  // caller skip the in-flight retry.
+  if (inFlightRestore !== null) {
+    return inFlightRestore;
+  }
+  // A restore that already settled with a record and a resolved identity needs
+  // no keychain round trip. An empty mirror, an unreadable mirror, or an
+  // unresolved identity stays retryable: none of those is a settled answer.
+  if (
+    lastSnapshot !== null &&
+    !restoreUnavailable &&
+    (restoredScope === 'match' || restoredScope === 'mismatch')
+  ) {
+    return Promise.resolve();
+  }
+  const token = Symbol('inFlightRestore');
+  inFlightRestoreToken = token;
+  const pending = runPersistedRestore(token);
+  // A body that settles synchronously has already cleared the token in its
+  // `finally`, so never retain its promise as in-flight.
+  if (inFlightRestoreToken === token) {
+    inFlightRestore = pending;
+  }
+  return pending;
+}
+
+async function runPersistedRestore(token: symbol): Promise<void> {
   const startEpoch = persistEpoch;
   restoreUnavailable = false;
   // Re-open the read window on every restore, not just the first: a later read
@@ -271,7 +307,13 @@ export async function restorePersistedGlanceable(): Promise<void> {
   // "not read yet" until this read lands too.
   restoresInFlight += 1;
   try {
-    const snapshot = await readGatedValueForUpdate(getSecureStore, GLANCEABLE_SNAPSHOT_KEY);
+    // Snapshot, signed-in scope, and Home-widget records are independent
+    // SecureStore items: start all three reads before awaiting any of them so a
+    // cold restore is one keychain round trip instead of serial awaits.
+    const snapshotRead = readGatedValueForUpdate(getSecureStore, GLANCEABLE_SNAPSHOT_KEY);
+    const signedInScopeRead = readSignedInScope(getSecureStore());
+    const homeWidgetRestore = readHomeWidgetDataForRestore();
+    const snapshot = await snapshotRead;
     // A mirror the keychain would not hand over — a locked device, or a read
     // that failed — may still name an owner, so the uncertainty is recorded
     // instead of the null snapshot reading as an empty mirror.
@@ -284,7 +326,7 @@ export async function restorePersistedGlanceable(): Promise<void> {
       return;
     }
     const stored = snapshot.value === null ? null : parseStoredSnapshot(snapshot.value);
-    const authenticatedScope = await readSignedInScope(getSecureStore());
+    const authenticatedScope = await signedInScopeRead;
     // A live write that landed during the identity read owns the state, the
     // same as one that landed during the record read: skip the fill rather than
     // clobber it with what was read before it.
@@ -315,7 +357,7 @@ export async function restorePersistedGlanceable(): Promise<void> {
       }
       restoredScope = 'none';
       if (localScopeKey === null || localScopeKey === authenticatedScopeKey) {
-        await restoreHomeWidgetData(authenticatedScopeKey);
+        await applyHomeWidgetDataRestore(authenticatedScopeKey, homeWidgetRestore);
       }
     } else {
       lastSnapshot ??= stored;
@@ -330,7 +372,7 @@ export async function restorePersistedGlanceable(): Promise<void> {
       if (restoredScope === 'match' && !terminalRecord) {
         localScopeKey ??= stored.scopeKey;
         if (localScopeKey === stored.scopeKey) {
-          await restoreHomeWidgetData(authenticatedScopeKey);
+          await applyHomeWidgetDataRestore(authenticatedScopeKey, homeWidgetRestore);
         }
       }
     }
@@ -342,6 +384,13 @@ export async function restorePersistedGlanceable(): Promise<void> {
     restoreUnavailable = true;
     reportSecureStoreFailure('read', error);
   } finally {
+    // Clear before waking waiters or resolving the caller-visible promise so a
+    // waiter that retries immediately starts a fresh restore instead of
+    // receiving the already-settled promise.
+    if (inFlightRestoreToken === token) {
+      inFlightRestore = null;
+      inFlightRestoreToken = null;
+    }
     // Settled on every path, including the live-write early return and a failed
     // read, so a null snapshot stops meaning "the read has not finished" once
     // every in-flight read has consulted the record.
@@ -389,6 +438,8 @@ export function _setLastGlanceableSnapshotForTests(
   // Seeding the mirror models a completed restore: callers act on this state as
   // the read's result, the same way `restorePersistedGlanceable` would.
   restoresInFlight = 0;
+  inFlightRestore = null;
+  inFlightRestoreToken = null;
 }
 
 export function _setGlanceableRestoreUnavailableForTests(unavailable: boolean): void {
@@ -409,6 +460,8 @@ export function _resetGlanceablePersistForTests(): void {
   localScopeKey = null;
   restoreUnavailable = false;
   restoresInFlight = 0;
+  inFlightRestore = null;
+  inFlightRestoreToken = null;
   settleWaiters = [];
   secureStoreForTests = null;
   _resetHomeWidgetDataForTests();

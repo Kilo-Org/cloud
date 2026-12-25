@@ -8,6 +8,7 @@ import {
   addWorktreeReviewComment,
   cloneWorktreeReviewCapture,
   createWorktreeReviewAnchorFromPatch,
+  createWorktreeReviewAnchorFromQuoteLine,
   deriveWorktreeReviewRange,
   getWorktreeReviewAnchorError,
   getWorktreeReviewCaptureError,
@@ -21,8 +22,11 @@ import {
   type WorktreeReviewAnchor,
   type WorktreeReviewCapture,
   type WorktreeReviewComment,
+  type WorktreeReviewQuoteLine,
 } from '@kilocode/app-shared/worktree-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+
+import { type ParsedDiffLine, type ParsedPatch } from './pr-review/diff/parse-patch';
 
 type WorktreeChangesOutput =
   inferRouterOutputs<MobileRouter>['cloudAgentNext']['getWorktreeChanges'];
@@ -32,6 +36,22 @@ export type SessionChangesFileResult =
   inferRouterOutputs<MobileRouter>['cloudAgentNext']['getWorktreeFile'];
 
 export type SessionChangesDraft = { comments: WorktreeReviewComment[] };
+
+/**
+ * A quote line resolved from a specific saved patch. The patch is carried so a
+ * stale quote from another patch can never anchor against the current one.
+ */
+export type SessionChangesResolvedQuoteLine = {
+  patch: string;
+  line: WorktreeReviewQuoteLine;
+};
+
+/** A tapped diff line, optionally carrying the quote resolved from already-parsed rows. */
+export type SessionChangesReviewLine = {
+  side: 'deletions' | 'additions';
+  lineNumber: number;
+  quoteLine?: SessionChangesResolvedQuoteLine;
+};
 
 export const EMPTY_SESSION_CHANGES_DRAFT: SessionChangesDraft = { comments: [] };
 
@@ -271,6 +291,75 @@ function collectSessionChangesPatchRows(patch: string): SessionChangesPatchRow[]
     }
   }
   return rows;
+}
+
+/**
+ * The review quote line for a row that the diff view has already parsed. The
+ * saved patch format terminates every line with a newline unless the row was
+ * marked as having no newline at end of file.
+ */
+export function sessionChangesQuoteLineFromParsedLine(
+  line: ParsedDiffLine
+): WorktreeReviewQuoteLine | null {
+  const lineNumber = line.type === 'del' ? line.oldLine : (line.newLine ?? line.oldLine);
+  if (lineNumber === undefined || !Number.isSafeInteger(lineNumber) || lineNumber <= 0) {
+    return null;
+  }
+  let kind: WorktreeReviewQuoteLine['kind'] = 'context';
+  if (line.type === 'add') {
+    kind = 'addition';
+  } else if (line.type === 'del') {
+    kind = 'deletion';
+  }
+  return {
+    lineNumber,
+    kind,
+    text: line.noNewlineAtEndOfFile ? line.text : `${line.text}\n`,
+  };
+}
+
+/**
+ * Quote lines for every row of a parsed patch, keyed by review side and line
+ * number. Returns an empty map for CRLF patches: the diff parser strips `\r`,
+ * so those rows cannot be quoted from parsed text without diverging from the
+ * saved patch, and the review hook resolves them from the raw patch instead.
+ */
+export function sessionChangesQuoteLinesForParsedPatch(
+  patch: string,
+  parsed: ParsedPatch
+): ReadonlyMap<string, SessionChangesResolvedQuoteLine> {
+  const index = new Map<string, SessionChangesResolvedQuoteLine>();
+  if (patch.includes('\r')) {
+    return index;
+  }
+  for (const hunk of parsed.hunks) {
+    for (const line of hunk.lines) {
+      const quoteLine = sessionChangesQuoteLineFromParsedLine(line);
+      if (quoteLine !== null) {
+        const side = quoteLine.kind === 'deletion' ? 'deletions' : 'additions';
+        const key = `${side}:${quoteLine.lineNumber}`;
+        if (!index.has(key)) {
+          index.set(key, { patch, line: quoteLine });
+        }
+      }
+    }
+  }
+  return index;
+}
+
+/** An O(1) row lookup for a patch, keyed by review side and line number. */
+export function sessionChangesQuoteLineIndexFromPatch(
+  patch: string
+): ReadonlyMap<string, WorktreeReviewQuoteLine> {
+  const index = new Map<string, WorktreeReviewQuoteLine>();
+  for (const row of collectSessionChangesPatchRows(patch)) {
+    const side = row.kind === 'deletion' ? 'deletions' : 'additions';
+    const key = `${side}:${row.lineNumber}`;
+    if (!index.has(key)) {
+      index.set(key, { lineNumber: row.lineNumber, kind: row.kind, text: row.text });
+    }
+  }
+  return index;
 }
 
 function normalizeReviewQuoteText(text: string): string {
@@ -609,13 +698,26 @@ export function sessionChangesAnchorForLine({
   path,
   patch,
   line,
+  quoteLine,
 }: {
   capture: WorktreeReviewCapture;
   path: string;
   patch: string;
   line: { side: 'deletions' | 'additions'; lineNumber: number };
+  quoteLine?: SessionChangesResolvedQuoteLine;
 }): { ok: true; anchor: WorktreeReviewAnchor } | { ok: false; error: string } {
-  const result = createWorktreeReviewAnchorFromPatch({ capture, path, patch, line });
+  // CRLF patches are never quoted from parsed rows (the parser strips `\r`);
+  // fall back to the raw patch so a caller-supplied quote cannot drift from it.
+  if (quoteLine === undefined || quoteLine.patch !== patch || patch.includes('\r')) {
+    const result = createWorktreeReviewAnchorFromPatch({ capture, path, patch, line });
+    return result.ok ? { ok: true, anchor: result.value } : result;
+  }
+  const result = createWorktreeReviewAnchorFromQuoteLine({
+    capture,
+    path,
+    line,
+    quoteLine: quoteLine.line,
+  });
   return result.ok ? { ok: true, anchor: result.value } : result;
 }
 

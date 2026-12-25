@@ -103,11 +103,11 @@ describe('artifacts File Provider extension contract', () => {
     // from the shared app group defaults before touching the cache or disk.
     expect(extensionSource).toContain('enum ArtifactLockState {');
     expect(extensionSource).toContain('static func isWithheld(now: Date = Date()) -> Bool {');
-    const guardIndex = manifestBody.indexOf('ArtifactLockState.isWithheld()');
+    const guardIndex = manifestWithStampBody.indexOf('ArtifactLockState.isWithheld()');
     expect(guardIndex).toBeGreaterThan(-1);
-    expect(guardIndex).toBeLessThan(manifestBody.indexOf('Self.manifestURL()'));
-    expect(guardIndex).toBeLessThan(manifestBody.indexOf('cachedStamp == stamp'));
-    expect(manifestBody).toMatch(
+    expect(guardIndex).toBeLessThan(manifestWithStampBody.indexOf('Self.manifestURL()'));
+    expect(guardIndex).toBeLessThan(manifestWithStampBody.indexOf('cachedStamp == stamp'));
+    expect(manifestWithStampBody).toMatch(
       /if ArtifactLockState\.isWithheld\(\) \{[\s\S]*?cachedManifest = nil[\s\S]*?cachedStamp = nil[\s\S]*?return nil/
     );
 
@@ -256,7 +256,7 @@ describe('artifacts File Provider extension contract', () => {
     expect(extensionSource).toContain('filename: session.title');
     // The file item's filename is the session-resolved safe name, never the
     // raw manifest name (see the filename resolution test below).
-    expect(extensionSource).toContain('filename: name,');
+    expect(extensionSource).toContain('filename: filenames.ordered[index],');
     expect(extensionSource).toContain('contentType: UTType(mimeType: file.mime) ?? .data');
   });
 
@@ -274,11 +274,18 @@ describe('artifacts File Provider extension contract', () => {
       'static func unique(_ name: String, taken: inout Set<String>) -> String'
     );
     expect(extensionSource).toContain('static let maxBytes = 200');
-    // Enumeration resolves every entry through the sanitizer, in the
-    // manifest's own order, so the first duplicate keeps its name and a later
-    // one takes a counter suffix.
-    expect(itemsBody).toContain('ArtifactFileName.sanitize(');
-    expect(itemsBody).toContain('ArtifactFileName.unique(');
+    // Enumeration resolves every entry through the mirror's cached per-session
+    // resolver, which sanitizes and deduplicates in the manifest's own order,
+    // so the first duplicate keeps its name and a later one takes a counter
+    // suffix, and per-item lookups share that one pass.
+    const computeFilenamesBody = swiftFunctionBody('private static func computeResolvedFilenames(');
+    expect(computeFilenamesBody).toContain('ArtifactFileName.sanitize(');
+    expect(computeFilenamesBody).toContain('ArtifactFileName.unique(');
+    expect(itemsBody).toContain('resolvedFilenames(');
+    expect(itemsBody).toContain('for: snapshot.session,');
+    expect(itemsBody).toContain('stamp: snapshot.stamp');
+    expect(itemsBody).not.toContain('ArtifactFileName.sanitize(');
+    expect(itemsBody).not.toContain('ArtifactFileName.unique(');
     // The stage path holds the invariant at the boundary: the component it
     // appends to the per-fetch UUID directory is sanitized again as a
     // last-resort fallback, so an unsafe name can never reach the path API.
@@ -725,6 +732,12 @@ function providerModuleBody(signature: string): string {
 }
 
 const manifestBody = swiftFunctionBody('func manifest() -> ArtifactManifest? {');
+const manifestWithStampBody = swiftFunctionBody(
+  'private func manifestWithStampLocked() -> (manifest: ArtifactManifest, stamp: ManifestStamp?)? {'
+);
+const sessionWithStampBody = swiftFunctionBody(
+  'private func sessionWithStamp(id: String) -> (session: ArtifactManifest.Session, stamp: ManifestStamp?)? {'
+);
 const sessionBody = swiftFunctionBody('func session(id: String) -> ArtifactManifest.Session? {');
 const fileBody = swiftFunctionBody(
   'func file(sessionId: String, fileId: String) -> ArtifactManifest.File? {'
@@ -792,6 +805,10 @@ describe('artifacts File Provider manifest memoization', () => {
     expect(extensionSource).toContain('private let lock = NSLock()');
     expect(manifestBody).toContain('lock.lock()');
     expect(manifestBody).toContain('defer { lock.unlock() }');
+    expect(manifestBody).toContain('manifestWithStampLocked()');
+    expect(sessionWithStampBody).toContain('lock.lock()');
+    expect(sessionWithStampBody).toContain('defer { lock.unlock() }');
+    expect(sessionWithStampBody).toContain('manifestWithStampLocked()');
     expect(extensionSource).toContain('private var cachedManifest: ArtifactManifest?');
     expect(extensionSource).toMatch(/private struct ManifestStamp: Equatable \{/u);
   });
@@ -802,14 +819,14 @@ describe('artifacts File Provider manifest memoization', () => {
     expect(extensionSource).toContain('forKeys: [.contentModificationDateKey, .fileSizeKey]');
     expect(extensionSource).toContain('.contentModificationDateKey');
     expect(extensionSource).toContain('.fileSizeKey');
-    expect(manifestBody).toContain('cachedStamp = stamp');
+    expect(manifestWithStampBody).toContain('cachedStamp = stamp');
   });
 
   it('returns the cached manifest when the stamp matches and re-reads when it changes', () => {
     // The stamp comparison is the cache-hit return path and it sits before the
     // read, so a matching stamp never touches the file.
-    const comparison = manifestBody.indexOf('cachedStamp == stamp');
-    const read = manifestBody.indexOf('Data(contentsOf: url)');
+    const comparison = manifestWithStampBody.indexOf('cachedStamp == stamp');
+    const read = manifestWithStampBody.indexOf('Data(contentsOf: url)');
     expect(comparison).toBeGreaterThan(-1);
     expect(read).toBeGreaterThan(-1);
     expect(comparison).toBeLessThan(read);
@@ -857,18 +874,18 @@ describe('artifacts File Provider manifest memoization', () => {
     // entry: a missing, undecodable or unknown-version index holds nothing
     // instead of leaving the last decode to be served when the stamp matches
     // again.
-    expect(manifestBody).toContain(
+    expect(manifestWithStampBody).toContain(
       'if let cached = cachedManifest, let stamp, cachedStamp == stamp'
     );
-    expect(manifestBody.match(/cachedManifest = nil/gu)).toHaveLength(3);
-    expect(manifestBody.match(/cachedStamp = nil/gu)).toHaveLength(3);
-    expect(manifestBody).toMatch(
+    expect(manifestWithStampBody.match(/cachedManifest = nil/gu)).toHaveLength(3);
+    expect(manifestWithStampBody.match(/cachedStamp = nil/gu)).toHaveLength(3);
+    expect(manifestWithStampBody).toMatch(
       /if ArtifactLockState\.isWithheld\(\) \{[\s\S]*?cachedManifest = nil[\s\S]*?cachedStamp = nil[\s\S]*?return nil/u
     );
-    expect(manifestBody).toMatch(
+    expect(manifestWithStampBody).toMatch(
       /guard let url = Self\.manifestURL\(\) else \{[\s\S]*?cachedManifest = nil[\s\S]*?cachedStamp = nil/u
     );
-    expect(manifestBody).toMatch(
+    expect(manifestWithStampBody).toMatch(
       /guard let data = try\? Data\(contentsOf: url\),[\s\S]*?manifest\.version == Self\.supportedManifestVersion[\s\S]*?else \{[\s\S]*?cachedManifest = nil[\s\S]*?cachedStamp = nil/u
     );
 
@@ -900,7 +917,7 @@ describe('artifacts File Provider manifest memoization', () => {
       ...extensionSource.matchAll(/JSONDecoder\(\)\.decode\(\s*ArtifactManifest\.self/gu),
     ];
     expect(decodeSites).toHaveLength(1);
-    expect(manifestBody).toContain('JSONDecoder().decode(ArtifactManifest.self');
+    expect(manifestWithStampBody).toContain('JSONDecoder().decode(ArtifactManifest.self');
   });
 
   it('resolves every lookup through the memoized manifest', () => {
@@ -913,6 +930,564 @@ describe('artifacts File Provider manifest memoization', () => {
     expect(sessionBody).toContain('manifest()?.sessions.first');
     expect(fileBody).toContain('session(id: sessionId)?.files.first');
     expect(itemsBody).toContain('manifest()?.sessions ?? []');
-    expect(itemsBody).toContain('guard let session = session(id: sessionId) else');
+    expect(itemsBody).toContain('guard let snapshot = sessionWithStamp(id: sessionId) else');
+  });
+});
+
+// Per-session filename memoization.
+//
+// The system asks for one item at a time and then fetches its contents, so a
+// session with N files used to run the sanitizer and deduplicator over all N
+// entries on every item lookup: O(N^2) work for one browse. The mirror now
+// resolves each session once per manifest stamp, serves both enumeration and
+// per-item lookups from that cache, and shares one mirror with the enumerator.
+// Xcode and a simulator are unavailable here, so the shape is pinned against
+// the Swift source and the same cache algorithm is exercised in JS.
+
+type CachedFile = { id: string; name: string; mime: string; size: number };
+type CachedSession = { id: string; files: CachedFile[] };
+type CachedManifest = { sessions: CachedSession[] };
+
+type CachedSessionSnapshot = {
+  session: CachedSession;
+  stamp: string | null;
+};
+
+type CachedResolver = {
+  setRead: (stamp: string | null, manifest: CachedManifest | null) => void;
+  setNow: (value: number) => void;
+  invalidate: () => void;
+  session: (sessionId: string) => CachedSession | undefined;
+  items: (sessionId: string, afterSessionSnapshot?: () => void) => string[];
+  resolvedFilename: (
+    file: CachedFile,
+    sessionId: string,
+    afterSessionSnapshot?: () => void
+  ) => string;
+  workCount: () => number;
+};
+
+const CACHED_FILENAME_MAX_BYTES = 200;
+const utf8Encoder = new TextEncoder();
+const utf8ByteLength = (value: string): number => utf8Encoder.encode(value).length;
+
+/** Swift's `ArtifactFileName.splitExtension`: the stem and the dot-extension. */
+function splitFilenameExtension(name: string): { stem: string; extension: string } {
+  const start = name.lastIndexOf('.');
+  if (start > 0 && start < name.length - 1) {
+    return { stem: name.slice(0, start), extension: name.slice(start) };
+  }
+  return { stem: name, extension: '' };
+}
+
+/** Swift's `ArtifactFileName.truncateUtf8`: trim without splitting a code point. */
+function truncateUtf8Bytes(value: string, maxBytes: number): string {
+  if (utf8ByteLength(value) <= maxBytes) {
+    return value;
+  }
+  let result = '';
+  let used = 0;
+  for (const character of value) {
+    const bytes = utf8ByteLength(character);
+    if (used + bytes > maxBytes) {
+      break;
+    }
+    result += character;
+    used += bytes;
+  }
+  return result;
+}
+
+/**
+ * The mirror's per-session filename cache as a value, including the manifest
+ * stamp gate, TTL (negative elapsed expires), bounded LRU order and explicit
+ * invalidation. `workCount` counts sanitizer calls so O(N) versus O(N^2) is a
+ * deterministic structural assertion rather than a wall-clock one.
+ */
+function createCachedFilenameResolver(options: {
+  maxSessions: number;
+  ttlMs: number;
+  sanitize: (file: CachedFile) => string;
+}): CachedResolver {
+  type Entry = {
+    stamp: string;
+    ordered: string[];
+    byId: Map<string, string>;
+    createdAt: number;
+  };
+  let now = 0;
+  let work = 0;
+  let readStamp: string | null = null;
+  let readManifest: CachedManifest | null = null;
+  let cachedManifest: CachedManifest | null = null;
+  let cachedStamp: string | null = null;
+  const cache = new Map<string, Entry>();
+  const order: string[] = [];
+
+  const clearFilenames = (): void => {
+    cache.clear();
+    order.length = 0;
+  };
+
+  const touch = (sessionId: string): void => {
+    const index = order.indexOf(sessionId);
+    if (index !== -1) {
+      order.splice(index, 1);
+    }
+    order.push(sessionId);
+  };
+
+  const manifestWithStamp = (): { manifest: CachedManifest; stamp: string | null } | null => {
+    if (readManifest === null) {
+      clearFilenames();
+      cachedManifest = null;
+      cachedStamp = null;
+      return null;
+    }
+    if (cachedManifest !== null && readStamp !== null && cachedStamp === readStamp) {
+      return { manifest: cachedManifest, stamp: readStamp };
+    }
+    clearFilenames();
+    cachedManifest = readManifest;
+    cachedStamp = readStamp;
+    return { manifest: readManifest, stamp: readStamp };
+  };
+
+  const compute = (session: CachedSession): { ordered: string[]; byId: Map<string, string> } => {
+    const taken = new Set<string>();
+    const ordered: string[] = [];
+    const byId = new Map<string, string>();
+    for (const file of session.files) {
+      work += 1;
+      let name = options.sanitize(file);
+      if (taken.has(name)) {
+        const { stem, extension } = splitFilenameExtension(name);
+        const boundedExtension = truncateUtf8Bytes(extension, CACHED_FILENAME_MAX_BYTES / 2);
+        for (let index = 2; index <= taken.size + 2; index += 1) {
+          const suffix = ` (${index})`;
+          const stemBudget =
+            CACHED_FILENAME_MAX_BYTES - utf8ByteLength(boundedExtension) - utf8ByteLength(suffix);
+          const candidate = `${truncateUtf8Bytes(stem, stemBudget)}${suffix}${boundedExtension}`;
+          if (!taken.has(candidate)) {
+            name = candidate;
+            break;
+          }
+        }
+      }
+      taken.add(name);
+      ordered.push(name);
+      byId.set(file.id, name);
+    }
+    return { ordered, byId };
+  };
+
+  const resolve = (
+    session: CachedSession,
+    stamp: string | null
+  ): { ordered: string[]; byId: Map<string, string> } => {
+    if (stamp === null) {
+      return compute(session);
+    }
+    if (cachedManifest !== null && cachedStamp === stamp) {
+      const entry = cache.get(session.id);
+      if (entry?.stamp === stamp) {
+        const elapsed = now - entry.createdAt;
+        if (elapsed >= 0 && elapsed < options.ttlMs) {
+          touch(session.id);
+          return { ordered: entry.ordered, byId: entry.byId };
+        }
+        cache.delete(session.id);
+        const index = order.indexOf(session.id);
+        if (index !== -1) {
+          order.splice(index, 1);
+        }
+      }
+    }
+    const resolved = compute(session);
+    if (cachedManifest !== null && cachedStamp === stamp) {
+      cache.set(session.id, {
+        stamp,
+        ordered: resolved.ordered,
+        byId: resolved.byId,
+        createdAt: now,
+      });
+      touch(session.id);
+      while (cache.size > options.maxSessions) {
+        const oldest = order.shift();
+        if (oldest !== undefined) {
+          cache.delete(oldest);
+        }
+      }
+    }
+    return resolved;
+  };
+
+  const sessionWithStamp = (sessionId: string): CachedSessionSnapshot | undefined => {
+    const current = manifestWithStamp();
+    if (current === null) {
+      return undefined;
+    }
+    const session = current.manifest.sessions.find(candidate => candidate.id === sessionId);
+    if (session === undefined) {
+      return undefined;
+    }
+    return { session, stamp: current.stamp };
+  };
+
+  const sessionOf = (sessionId: string): CachedSession | undefined =>
+    sessionWithStamp(sessionId)?.session;
+
+  return {
+    setRead: (stamp, value) => {
+      readStamp = stamp;
+      readManifest = value;
+    },
+    setNow: value => {
+      now = value;
+    },
+    invalidate: () => {
+      cachedManifest = null;
+      cachedStamp = null;
+      clearFilenames();
+    },
+    session: sessionOf,
+    items: (sessionId, afterSessionSnapshot) => {
+      const snapshot = sessionWithStamp(sessionId);
+      afterSessionSnapshot?.();
+      return snapshot === undefined ? [] : resolve(snapshot.session, snapshot.stamp).ordered;
+    },
+    resolvedFilename: (file, sessionId, afterSessionSnapshot) => {
+      const snapshot = sessionWithStamp(sessionId);
+      afterSessionSnapshot?.();
+      if (snapshot === undefined) {
+        return options.sanitize(file);
+      }
+      return resolve(snapshot.session, snapshot.stamp).byId.get(file.id) ?? options.sanitize(file);
+    },
+    workCount: () => work,
+  };
+}
+
+const cachedFiles: CachedFile[] = Array.from({ length: 40 }, (_, index) => ({
+  id: index < 2 ? 'duplicate-id' : `file-${index}`,
+  name: index < 12 ? 'report.txt' : `artifact-${index}.txt`,
+  mime: 'text/plain',
+  size: index + 1,
+}));
+
+const cachedFileAt = (index: number): CachedFile => {
+  const file = cachedFiles[index];
+  if (file === undefined) {
+    throw new Error(`missing cached file ${index}`);
+  }
+  return file;
+};
+
+describe('artifacts File Provider per-session filename cache', () => {
+  it('pins the cache shape, bounds, invalidation and shared mirror wiring', () => {
+    expect(extensionSource).toContain('static let maxCachedSessions = 64');
+    expect(extensionSource).toContain('static let filenameCacheTTL: TimeInterval = 5 * 60');
+    expect(extensionSource).toContain(
+      'private var filenameCache: [String: FilenameCacheEntry] = [:]'
+    );
+    expect(extensionSource).toContain('private var filenameCacheOrder: [String] = []');
+
+    const resolverBody = swiftFunctionBody('private func resolvedFilenames(');
+    expect(resolverBody).toContain('lock.lock()');
+    expect(resolverBody).toContain('lock.unlock()');
+    expect(resolverBody).toContain('filenameCache[sessionId]');
+    expect(resolverBody).toContain('cachedStamp == stamp');
+    expect(resolverBody).toContain('entry.stamp == stamp');
+    expect(resolverBody).toContain('elapsed >= 0 && elapsed < Self.filenameCacheTTL');
+    expect(resolverBody).toContain('touchFilenameCacheLocked(sessionId)');
+    expect(resolverBody).toContain('storeFilenameCacheLocked(');
+
+    const storeBody = swiftFunctionBody('private func storeFilenameCacheLocked(');
+    expect(storeBody).toContain('while filenameCache.count > Self.maxCachedSessions');
+    expect(storeBody).toContain('filenameCache.removeValue(forKey: oldest)');
+
+    const singleBody = swiftFunctionBody(
+      'func resolvedFilename(for file: ArtifactManifest.File, inSession sessionId: String) -> String {'
+    );
+    expect(singleBody).toContain('sessionWithStamp(id: sessionId)');
+    expect(singleBody).toContain('resolvedFilenames(');
+    expect(singleBody).toContain('for: snapshot.session,');
+    expect(singleBody).toContain('stamp: snapshot.stamp');
+    expect(singleBody).toContain('filenames.byId[file.id]');
+
+    expect(itemsBody).toContain('resolvedFilenames(');
+    expect(itemsBody).toContain('for: snapshot.session,');
+    expect(itemsBody).toContain('stamp: snapshot.stamp');
+    expect(itemsBody).toContain('filenames.ordered[index]');
+
+    const delegateBody = swiftFunctionBody(
+      'private func resolvedFilename(file: ArtifactManifest.File, sessionId: String) -> String {'
+    );
+    expect(delegateBody).toContain('mirror.resolvedFilename(for: file, inSession: sessionId)');
+    expect(delegateBody).not.toContain('mirror.session');
+    expect(delegateBody).not.toContain('ArtifactFileName.unique');
+
+    // Enumeration and item callbacks share the extension's mirror instance so
+    // enumeration warms the caches the later callbacks read.
+    expect(extensionSource).toContain('ArtifactsEnumerator(container: .root, mirror: mirror)');
+    expect(extensionSource).toContain(
+      'ArtifactsEnumerator(container: .session(sessionId), mirror: mirror)'
+    );
+    expect(extensionSource).toContain('ArtifactsEnumerator(container: .unknown, mirror: mirror)');
+    expect(extensionSource).toContain('private let mirror: ArtifactMirror');
+    expect(extensionSource).toContain(
+      'init(container: ArtifactItemIdentifier, mirror: ArtifactMirror = ArtifactMirror())'
+    );
+
+    // Explicit teardown invalidation and every manifest failure/changed-stamp
+    // path clears the filename cache.
+    const extensionInvalidateBody = swiftFunctionBody('func invalidate() {');
+    expect(extensionInvalidateBody).toContain('mirror.invalidateCache()');
+    const invalidateCacheBody = swiftFunctionBody('func invalidateCache() {');
+    expect(invalidateCacheBody).toContain('cachedManifest = nil');
+    expect(invalidateCacheBody).toContain('cachedStamp = nil');
+    expect(invalidateCacheBody).toContain('clearFilenameCacheLocked()');
+    expect(manifestWithStampBody.match(/clearFilenameCacheLocked\(\)/gu)).toHaveLength(4);
+    expect(extensionSource).toContain(
+      'if ArtifactLockState.isWithheld() {\n      clearFilenameCacheLocked()\n      cachedManifest = nil'
+    );
+  });
+
+  it('reads each session and its manifest stamp under one lock', () => {
+    // `session` and filename resolution are separate lock acquisitions, so the
+    // resolution path must take a snapshot that carries the manifest stamp it
+    // was read under and validate that exact stamp on both cache hit and store.
+    expect(sessionWithStampBody).toContain('lock.lock()');
+    expect(sessionWithStampBody).toContain('defer { lock.unlock() }');
+    expect(sessionWithStampBody).toContain('manifestWithStampLocked()');
+    expect(sessionWithStampBody).toContain('return (session, snapshot.stamp)');
+
+    expect(itemsBody).toContain('guard let snapshot = sessionWithStamp(id: sessionId) else');
+    expect(itemsBody).toContain('stamp: snapshot.stamp');
+
+    const singleBody = swiftFunctionBody(
+      'func resolvedFilename(for file: ArtifactManifest.File, inSession sessionId: String) -> String {'
+    );
+    expect(singleBody).toContain('guard let snapshot = sessionWithStamp(id: sessionId) else');
+    expect(singleBody).toContain('stamp: snapshot.stamp');
+
+    const resolverBody = swiftFunctionBody('private func resolvedFilenames(');
+    expect(resolverBody).toContain('stamp: ManifestStamp?');
+    expect(resolverBody).not.toContain('let snapshotStamp');
+    expect(resolverBody.match(/if cachedManifest != nil, cachedStamp == stamp/gu)).toHaveLength(2);
+  });
+
+  it('never pairs a stale session snapshot with cached filenames from another manifest', () => {
+    const resolver = createCachedFilenameResolver({
+      maxSessions: 64,
+      ttlMs: 300_000,
+      sanitize: file => file.name,
+    });
+    const oldShared: CachedFile = {
+      id: 'shared',
+      name: 'old.txt',
+      mime: 'text/plain',
+      size: 1,
+    };
+    const older: CachedManifest = {
+      sessions: [
+        {
+          id: 'session-a',
+          files: [oldShared, { id: 'other', name: 'old-other.txt', mime: 'text/plain', size: 2 }],
+        },
+      ],
+    };
+    const newer: CachedManifest = {
+      sessions: [
+        {
+          id: 'session-a',
+          files: [{ id: 'shared', name: 'new.txt', mime: 'text/plain', size: 3 }],
+        },
+      ],
+    };
+    resolver.setRead('modified:1 size:100', older);
+
+    // Another thread loads the rewritten manifest and warms its filename cache
+    // after this enumeration captured the older session but before it resolves
+    // names. The older enumeration must keep its own names and length instead
+    // of indexing the newer manifest's shorter array.
+    const enumerated = resolver.items('session-a', () => {
+      resolver.setRead('modified:2 size:100', newer);
+      expect(resolver.items('session-a')).toEqual(['new.txt']);
+    });
+    expect(enumerated).toEqual(['old.txt', 'old-other.txt']);
+    expect(resolver.workCount()).toBe(3);
+    // The stale computation was not stored under the newer stamp, so the newer
+    // session is still served from its own cache entry.
+    expect(resolver.items('session-a')).toEqual(['new.txt']);
+    expect(resolver.workCount()).toBe(3);
+
+    // The same interleaving through a single-item lookup must also resolve the
+    // older file against the older snapshot rather than the newer cache entry.
+    resolver.setRead('modified:1 size:100', older);
+    const staleResolved = resolver.resolvedFilename(oldShared, 'session-a', () => {
+      resolver.setRead('modified:2 size:100', newer);
+      expect(resolver.items('session-a')).toEqual(['new.txt']);
+    });
+    expect(staleResolved).toBe('old.txt');
+  });
+
+  it('does not store stale session filenames under a rewritten manifest stamp', () => {
+    const resolver = createCachedFilenameResolver({
+      maxSessions: 64,
+      ttlMs: 300_000,
+      sanitize: file => file.name,
+    });
+    const oldFile: CachedFile = { id: 'shared', name: 'old.txt', mime: 'text/plain', size: 1 };
+    const newFile: CachedFile = { id: 'shared', name: 'new.txt', mime: 'text/plain', size: 3 };
+    const older: CachedManifest = { sessions: [{ id: 'session-a', files: [oldFile] }] };
+    const newer: CachedManifest = { sessions: [{ id: 'session-a', files: [newFile] }] };
+    resolver.setRead('modified:1 size:100', older);
+
+    // The manifest is reloaded while this lookup holds the older snapshot, but
+    // nothing has resolved the newer session yet, so its filename cache is
+    // empty when the stale computation finishes.
+    const resolved = resolver.resolvedFilename(oldFile, 'session-a', () => {
+      resolver.setRead('modified:2 size:100', newer);
+      expect(resolver.session('session-a')?.files[0]?.name).toBe('new.txt');
+    });
+    expect(resolved).toBe('old.txt');
+    expect(resolver.workCount()).toBe(1);
+    // The stale byId dictionary was not stored under the newer stamp: the
+    // newer session resolves its own duplicate file id to its own name.
+    expect(resolver.resolvedFilename(newFile, 'session-a')).toBe('new.txt');
+    expect(resolver.workCount()).toBe(2);
+  });
+
+  it('resolves a session once per manifest stamp, not once per item lookup', () => {
+    const resolver = createCachedFilenameResolver({
+      maxSessions: 64,
+      ttlMs: 5 * 60 * 1000,
+      sanitize: file => file.name,
+    });
+    const manifest: CachedManifest = {
+      sessions: [{ id: 'session-a', files: cachedFiles }],
+    };
+    resolver.setRead('modified:1 size:100', manifest);
+
+    const enumerated = resolver.items('session-a');
+    expect(enumerated).toHaveLength(cachedFiles.length);
+    // Duplicate names take ordered counter suffixes before the extension,
+    // matching Swift's `ArtifactFileName.unique`.
+    expect(enumerated.slice(0, 3)).toEqual(['report.txt', 'report (2).txt', 'report (3).txt']);
+    // One O(N) pass, and duplicate file ids resolve to the last entry's name
+    // exactly as the previous full-session loop did.
+    expect(resolver.workCount()).toBe(cachedFiles.length);
+    for (const [index, file] of cachedFiles.entries()) {
+      // The two entries sharing `duplicate-id` both resolve to the last
+      // matching entry's name, exactly as the old full-session loop did.
+      expect(resolver.resolvedFilename(file, 'session-a')).toBe(
+        file.id === 'duplicate-id' ? enumerated[1] : enumerated[index]
+      );
+    }
+    expect(resolver.workCount()).toBe(cachedFiles.length);
+    expect(resolver.resolvedFilename(cachedFileAt(0), 'session-a')).toBe('report (2).txt');
+    expect(resolver.workCount()).toBe(cachedFiles.length);
+
+    // A changed manifest stamp invalidates the cache and resolves the new
+    // session once; the old stamp cannot serve stale names.
+    const rewritten: CachedManifest = {
+      sessions: [
+        {
+          id: 'session-a',
+          files: [{ id: 'file-new', name: 'renamed.txt', mime: 'text/plain', size: 1 }],
+        },
+      ],
+    };
+    resolver.setRead('modified:2 size:2', rewritten);
+    expect(resolver.items('session-a')).toEqual(['renamed.txt']);
+    expect(resolver.workCount()).toBe(cachedFiles.length + 1);
+    const renamed = rewritten.sessions[0]?.files[0];
+    if (renamed === undefined) {
+      throw new Error('missing renamed file');
+    }
+    expect(resolver.resolvedFilename(renamed, 'session-a')).toBe('renamed.txt');
+    expect(resolver.workCount()).toBe(cachedFiles.length + 1);
+  });
+
+  it('expires entries by TTL, treats negative elapsed as expired, and bounds LRU', () => {
+    const resolver = createCachedFilenameResolver({
+      maxSessions: 2,
+      ttlMs: 300,
+      sanitize: file => file.name,
+    });
+    const session = (id: string, name: string): CachedSession => ({
+      id,
+      files: [{ id: `${id}-file`, name, mime: 'text/plain', size: 1 }],
+    });
+    const manifest: CachedManifest = {
+      sessions: [
+        session('one', 'one.txt'),
+        session('two', 'two.txt'),
+        session('three', 'three.txt'),
+      ],
+    };
+    resolver.setRead('stamp:1', manifest);
+    resolver.setNow(100);
+
+    expect(resolver.items('one')).toEqual(['one.txt']);
+    expect(resolver.items('two')).toEqual(['two.txt']);
+    // Touching one makes two the least recently used, so three evicts two.
+    expect(resolver.items('one')).toEqual(['one.txt']);
+    expect(resolver.items('three')).toEqual(['three.txt']);
+    expect(resolver.workCount()).toBe(3);
+    // Touching one again makes three the least recently used, so two evicts
+    // three and one is still served from the cache.
+    expect(resolver.items('one')).toEqual(['one.txt']);
+    expect(resolver.workCount()).toBe(3);
+    expect(resolver.items('two')).toEqual(['two.txt']);
+    expect(resolver.workCount()).toBe(4);
+    expect(resolver.items('one')).toEqual(['one.txt']);
+    expect(resolver.workCount()).toBe(4);
+
+    // At exactly the TTL the entry is expired; a negative elapsed interval
+    // (clock moved backwards) is expired as well.
+    resolver.setNow(100 + 300);
+    expect(resolver.items('one')).toEqual(['one.txt']);
+    expect(resolver.workCount()).toBe(5);
+    resolver.setNow(50);
+    expect(resolver.items('one')).toEqual(['one.txt']);
+    expect(resolver.workCount()).toBe(6);
+
+    // Explicit invalidation and a withheld/absent manifest both clear entries.
+    resolver.invalidate();
+    resolver.setNow(50);
+    expect(resolver.items('one')).toEqual(['one.txt']);
+    expect(resolver.workCount()).toBe(7);
+    resolver.setRead(null, null);
+    expect(resolver.items('one')).toEqual([]);
+    resolver.setRead('stamp:1', manifest);
+    expect(resolver.items('one')).toEqual(['one.txt']);
+    expect(resolver.workCount()).toBe(8);
+  });
+
+  it('keeps enumeration and per-item lookups byte-identical and falls back cleanly', () => {
+    const resolver = createCachedFilenameResolver({
+      maxSessions: 64,
+      ttlMs: 300_000,
+      sanitize: file => `safe-${file.name}`,
+    });
+    const files: CachedFile[] = [
+      { id: 'same', name: 'a.txt', mime: 'text/plain', size: 1 },
+      { id: 'same', name: 'a.txt', mime: 'text/plain', size: 2 },
+      { id: 'other', name: 'b.txt', mime: 'text/plain', size: 3 },
+    ];
+    resolver.setRead('stamp:same', { sessions: [{ id: 'session', files }] });
+    const enumerated = resolver.items('session');
+    expect(enumerated).toEqual(['safe-a.txt', 'safe-a (2).txt', 'safe-b.txt']);
+    const duplicate = files[1];
+    if (duplicate === undefined) {
+      throw new Error('missing duplicate file');
+    }
+    expect(resolver.resolvedFilename(duplicate, 'session')).toBe('safe-a (2).txt');
+    // A file from a missing session falls back to a safe sanitized name.
+    expect(
+      resolver.resolvedFilename({ id: 'x', name: 'x.txt', mime: 'text/plain', size: 1 }, 'missing')
+    ).toBe('safe-x.txt');
   });
 });

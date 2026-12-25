@@ -3245,7 +3245,8 @@
     "couldNotConnectToPlay": "ບໍ່ສາມາດເຊື່ອມຕໍ່ກັບ Google Play ໄດ້. ກະລຸນາກວດເບິ່ງການເຊື່ອມຕໍ່ຂອງທ່ານ ແລະ ລອງອີກຄັ້ງ.",
     "productsUnavailablePlay": "ບໍ່ສາມາດໃຊ້ຜະລິດຕະພັນ Google Play ໄດ້",
     "purchaseDifferentAccountPlay": "ການຊື້ Google Play ນີ້ບໍ່ກ່ຽວຂ້ອງກັບບັນຊີ Kilo ຂອງທ່ານ. ເຂົ້າສູ່ລະບົບບັນຊີ Google ທີ່ໃຊ້ສຳລັບການຊື້, ຈາກນັ້ນລອງອີກຄັ້ງ.",
-    "purchaseMissingPurchaseToken": "ການຊື້ Google Play ບໍ່ລວມມີ token ການຊື້."
+    "purchaseMissingPurchaseToken": "ການຊື້ Google Play ບໍ່ລວມມີ token ການຊື້.",
+    "shareReferral": "ແບ່ງປັນການແນະນຳ"
   },
   "consent": {
     "kilo": "Kilo",

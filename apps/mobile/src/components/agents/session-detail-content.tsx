@@ -97,7 +97,10 @@ import {
 import { SessionPrBadge } from '@/components/agents/session-pr-badge';
 import { SessionTasksChip, SessionTasksRow } from '@/components/agents/session-tasks-indicator';
 import { VisibleSessionPublisher } from '@/components/agents/visible-session-publisher';
-import { selectSessionTodoSummary } from '@/components/agents/session-todo-summary';
+import {
+  createSessionTodoSummaryTracker,
+  type SessionTodoSummaryTracker,
+} from '@/components/agents/session-todo-summary';
 import { selectSessionCostInputs } from '@/components/agents/session-list-helpers';
 import { buildRemoteAttachmentParts } from '@/components/agents/mobile-session-manager-helpers';
 import { isCancelQueuedUpgradeRequired } from '@/components/agents/mobile-session-manager';
@@ -120,6 +123,7 @@ import {
 } from '@/components/agents/session-working-state';
 import {
   countInFlightMessages,
+  indexMessagesById,
   lastVisibleMessageFailure,
   resolveRetryPrompt,
   resolveRetryTarget,
@@ -160,6 +164,7 @@ import { getLanguageSnapshot } from '@/i18n';
 import { SessionMessageList } from '@/components/agents/session-message-list';
 import { composerInsetForSession } from '@/components/agents/session-message-list-anchor';
 import {
+  clearCondenseTranscriptCache,
   collectTranscriptItemKeysByPart,
   condenseTranscriptToolRuns,
   getSessionTranscriptItemKey,
@@ -406,13 +411,19 @@ export function SessionDetailContent({
   }, []);
 
   const messages = useAtomValue(manager.atoms.messagesList);
-  // The live list behind a stable identity for the callbacks the transcript
+  const messagesById = useMemo(() => indexMessagesById(messages), [messages]);
+  // The id index behind a stable identity for the callbacks the transcript
   // hands to its memoized rows. `renderItem` and `handleRetryMessage` read the
-  // current list through this ref instead of capturing `messages`, so neither
-  // changes identity on a streaming publish. Assigned during render, the same
-  // way `liveModelPickerSelectionScopeRef` below is.
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
+  // current index through this ref instead of capturing it, so neither changes
+  // identity on a streaming publish. Assigned during render, the same way
+  // `liveModelPickerSelectionScopeRef` below is.
+  const messagesByIdRef = useRef(messagesById);
+  messagesByIdRef.current = messagesById;
+  // Per-screen incremental tracker for the header's todo chip. Kept in a ref so
+  // mounted screens never share the retained snapshot and unmounting drops it.
+  const todoSummaryTrackerRef = useRef<SessionTodoSummaryTracker | null>(null);
+  const todoSummaryTracker = todoSummaryTrackerRef.current ?? createSessionTodoSummaryTracker();
+  todoSummaryTrackerRef.current = todoSummaryTracker;
   const isLoading = useAtomValue(manager.atoms.isLoading);
   const error = useAtomValue(manager.atoms.error);
   // The typed kind of the transcript-read failure that set `error`, when the
@@ -1407,16 +1418,23 @@ export function SessionDetailContent({
   // FlashList's viewport anchor survives. The effect refreshes the map after the
   // commit, so the render that first shows the change still reads the old one.
   const carriedTranscriptKeysByPartRef = useRef<TranscriptItemKeysByPart | null>(null);
-  const transcript = useMemo(
-    () =>
-      condenseToolCalls
-        ? condenseTranscriptToolRuns(
-            baseTranscript,
-            carriedTranscriptKeysByPartRef.current ?? undefined
-          )
-        : baseTranscript,
-    [condenseToolCalls, baseTranscript]
-  );
+  // The condensed prefix cache is module-global and strongly retains each
+  // cached transcript's message/part graphs. Drop it before a session's first
+  // condense rather than after the commit, so the previous session's graphs go
+  // without discarding the transcript just built.
+  const condenseSessionIdRef = useRef<KiloSessionId | null>(null);
+  const transcript = useMemo(() => {
+    if (condenseSessionIdRef.current !== sessionId) {
+      condenseSessionIdRef.current = sessionId;
+      clearCondenseTranscriptCache();
+    }
+    return condenseToolCalls
+      ? condenseTranscriptToolRuns(
+          baseTranscript,
+          carriedTranscriptKeysByPartRef.current ?? undefined
+        )
+      : baseTranscript;
+  }, [condenseToolCalls, baseTranscript, sessionId]);
   // Only the condensed build reads the map back, so while condensing is off the
   // walk over every content-rendering part and its `Map` allocation would be
   // dead work on every streaming update. The guard skips both; the map is
@@ -1427,6 +1445,9 @@ export function SessionDetailContent({
     }
     carriedTranscriptKeysByPartRef.current = collectTranscriptItemKeysByPart(transcript);
   }, [condenseToolCalls, transcript]);
+  // Unmounting drops the cache for the same reason; the account boundary also
+  // clears it in case the last session screen never unmounted.
+  useEffect(() => clearCondenseTranscriptCache, []);
 
   // The list branch must never mount with zero items: a zero-item FlashList
   // paints blank dead space with no loading and no empty state (mobile-app
@@ -1641,7 +1662,7 @@ export function SessionDetailContent({
       if (store.get(manager.atoms.isReadOnly) || !store.get(manager.atoms.canSend)) {
         return;
       }
-      const target = resolveRetryTarget(message, messagesRef.current);
+      const target = resolveRetryTarget(message, messagesByIdRef.current);
       if (target === null) {
         return;
       }
@@ -1883,9 +1904,9 @@ export function SessionDetailContent({
           ? pendingMessages.get(item.message.info.id)
           : undefined;
       // Suppress Retry on an assistant failure with no preceding user row.
-      // Read the live list through the ref: capturing `messages` here would
-      // change this callback's identity on every streaming publish.
-      const retryPrompt = resolveRetryPrompt(item.message, messagesRef.current);
+      // Read the live id index through the ref: capturing it here would change
+      // this callback's identity on every streaming publish.
+      const retryPrompt = resolveRetryPrompt(item.message, messagesByIdRef.current);
       const bubble = (
         <MessageBubble
           message={item.message}
@@ -2249,7 +2270,7 @@ export function SessionDetailContent({
     () =>
       lastVisibleMessageFailure({
         displayedMessages,
-        messages,
+        messages: messagesById,
         pendingMessages,
         canceledQueuedMessages,
         dropUnrenderableUserRows,
@@ -2257,7 +2278,7 @@ export function SessionDetailContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the captured copy is language-driven, not message-derived
     [
       displayedMessages,
-      messages,
+      messagesById,
       pendingMessages,
       canceledQueuedMessages,
       dropUnrenderableUserRows,
@@ -2441,7 +2462,10 @@ export function SessionDetailContent({
   const prBadge = associatedPr ? <SessionPrBadge pr={associatedPr} loading={false} /> : null;
   // The model's latest todo list. With a goal it is a chip under the PR pill;
   // without one it is a one-line row under the header.
-  const todoSummary = useMemo(() => selectSessionTodoSummary(messages), [messages]);
+  const todoSummary = useMemo(
+    () => todoSummaryTracker.select(messages),
+    [messages, todoSummaryTracker]
+  );
   const goalTrailing =
     prBadge || todoSummary ? (
       <>
@@ -3006,6 +3030,11 @@ export function SessionDetailContent({
   // The sheet can render `content` before hydration reports ready (live child
   // rows already exist), so default every non-ready state.
   const openChildSessionId = childSessionSheet.sheet?.sessionId ?? null;
+  const openChildSessionStreaming = useMemo(
+    () =>
+      openChildSessionId === null ? false : getChildSessionStreaming(messages, openChildSessionId),
+    [messages, openChildSessionId]
+  );
   const openChildHydrationState =
     openChildSessionId === null ? null : getChildSessionHydrationState(openChildSessionId);
   const childHasOlderMessages =
@@ -3184,7 +3213,7 @@ export function SessionDetailContent({
               getIndicatorMessages={getChildMessages}
               hydrationState={getChildSessionHydrationState(childSessionSheet.sheet.sessionId)}
               sessionError={getChildSessionError(childSessionSheet.sheet.sessionId)}
-              isStreaming={getChildSessionStreaming(messages, childSessionSheet.sheet.sessionId)}
+              isStreaming={openChildSessionStreaming}
               hasOlderMessages={childHasOlderMessages}
               isLoadingOlderMessages={childIsLoadingOlderMessages}
               olderMessagesError={childOlderMessagesError}

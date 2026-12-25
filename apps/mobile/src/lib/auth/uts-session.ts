@@ -259,6 +259,22 @@ async function clearRevokedRecord(refreshToken: string, key?: string): Promise<b
   return deleteRetiredRecord(refreshToken);
 }
 
+/**
+ * Revokes a credential that is already durably staged for retirement without holding up local
+ * teardown. The record deletion runs on the auth-transition queue so a replacement sign-in is
+ * never removed.
+ */
+function scheduleRetiredCredentialCleanup(refreshToken: string, key?: string): void {
+  void (async () => {
+    try {
+      await revokeRetiredCredential(refreshToken, key);
+      await chainSave('auth-transition', () => deleteRetiredRecord(refreshToken));
+    } catch {
+      // The durable `revoking` record stays so a later launch or sign-in retries the cleanup.
+    }
+  })();
+}
+
 async function refresh(input: { key: string; refreshToken: string; scopes: readonly string[] }) {
   const { key, refreshToken, scopes } = input;
   const params = tokenSelection(scopes);
@@ -686,6 +702,10 @@ async function retireHeldGrant(held: Active, onLocallyRetired?: () => void): Pro
     dropActiveMobileGrant();
   }
   onLocallyRetired?.();
+  if (staged || superseded) {
+    scheduleRetiredCredentialCleanup(refreshToken, key);
+    return;
+  }
   const RESTAGE_BACKOFF_MS = [250, 500, 1000, 2000, 5000] as const;
 
   async function attemptRestage(): Promise<'staged' | 'superseded' | 'retry'> {
@@ -733,13 +753,11 @@ async function retireHeldGrant(held: Active, onLocallyRetired?: () => void): Pro
   } catch {
     // Staging failed and revocation was not attempted either: keep the revocation obligation by
     // trying again now that the failed request has settled.
-    if (!staged && !superseded) {
-      const outcome = await attemptRestage();
-      if (outcome === 'retry') {
-        // The first retry runs inline so a transient failure settles before sign-out returns;
-        // later retries continue in the background rather than holding the caller indefinitely.
-        void continueRestage(0);
-      }
+    const outcome = await attemptRestage();
+    if (outcome === 'retry') {
+      // The first retry runs inline so a transient failure settles before sign-out returns;
+      // later retries continue in the background rather than holding the caller indefinitely.
+      void continueRestage(0);
     }
   }
 }
@@ -805,7 +823,7 @@ export async function retireMobileGrant(onLocallyRetired?: () => void): Promise<
   onLocallyRetired?.();
   // If the network is down, the durable retirement cannot restore the account.
   // The next sign-in retries revocation before it can replace this record.
-  await clearRevokedRecord(refreshToken, record?.key).catch(() => undefined);
+  scheduleRetiredCredentialCleanup(refreshToken, record?.key);
 }
 
 export function widgetGrantOwner(userId: string, epoch: number): string {

@@ -6,7 +6,6 @@ import ai.kilo.reactnativessh.uniffi.ByteSink
 import ai.kilo.reactnativessh.uniffi.ShellChannel
 import ai.kilo.reactnativessh.uniffi.SshException
 import ai.kilo.reactnativessh.uniffi.SshSession
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * A shell channel as the terminal view sees it: bytes go straight from Rust to
@@ -83,18 +82,30 @@ internal class SshShellSource private constructor(
  * observe them. Listeners run on the thread that delivers the bytes.
  */
 internal class ShellActivity {
-  private val listeners = CopyOnWriteArrayList<() -> Unit>()
+  private val lock = Any()
+
+  @Volatile private var listeners: Array<() -> Unit> = emptyArray()
 
   fun markOutput() {
-    listeners.forEach { it() }
+    val snapshot = listeners
+
+    var index = 0
+    while (index < snapshot.size) {
+      snapshot[index]()
+      index += 1
+    }
   }
 
   fun addListener(listener: () -> Unit) {
-    listeners.add(listener)
+    synchronized(lock) {
+      listeners = listeners + listener
+    }
   }
 
   fun removeListener(listener: () -> Unit) {
-    listeners.remove(listener)
+    synchronized(lock) {
+      listeners = listeners.filterNot { it === listener }.toTypedArray()
+    }
   }
 }
 

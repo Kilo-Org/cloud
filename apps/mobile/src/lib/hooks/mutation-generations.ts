@@ -31,9 +31,21 @@ export function nextMutationGeneration(key: string): number {
  * account switch would write the previous account's snapshot into the next
  * account's cache.
  */
-export function isLatestMutationGeneration(key: string, generation: number): boolean {
+function isLatestGenerationForCurrentAccount(key: string, generation: number): boolean {
   const latest = generations.get(key);
-  return (
-    latest?.generation === generation && isCurrentAuthEpoch(latest.epoch) && !isSignOutActive()
-  );
+  return latest?.generation === generation && isCurrentAuthEpoch(latest.epoch);
+}
+
+export function isLatestMutationGeneration(key: string, generation: number): boolean {
+  return isLatestGenerationForCurrentAccount(key, generation) && !isSignOutActive();
+}
+
+/**
+ * True when the generation is still the newest for the current account even
+ * while a sign-out is in progress. Sign-out teardown keeps its decision to
+ * avoid fetching separate from deciding whether a settling save may still mark
+ * a cache that a failed sign-out keeps stale.
+ */
+export function isLatestMutationGenerationForAccount(key: string, generation: number): boolean {
+  return isLatestGenerationForCurrentAccount(key, generation);
 }

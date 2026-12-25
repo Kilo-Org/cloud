@@ -320,6 +320,12 @@ function takeResweepRequest(): boolean {
  * press never runs twice. The marker is cleared before the action is invoked, so
  * a crash mid-action reads as a dropped press instead of a repeated one.
  *
+ * The pass reads the timeline itself instead of reusing a snapshot taken while
+ * validating a live event: another press may have patched a marker in after that
+ * snapshot, and the clearing write would replace the timeline and erase it. The
+ * fresh read picks that marker up, so the newer press is answered rather than
+ * dropped when its own event arrives after the write.
+ *
  * A marker past its TTL is cleared by that same write but never run: the
  * extension stops carrying a press after `PENDING_ACTION_TTL_MS`, and a marker
  * that somehow outlived one must not be answered late.
@@ -388,6 +394,9 @@ async function sweepPendingActions(): Promise<void> {
 export async function runPendingWidgetActions(
   event?: Pick<UserInteractionEvent, 'source'>
 ): Promise<void> {
+  if (event !== undefined && event.source !== WIDGET_NAME) {
+    return;
+  }
   if (sweeping) {
     resweepRequested = true;
     const carry = carryPendingPress(event);
@@ -398,9 +407,16 @@ export async function runPendingWidgetActions(
   sweeping = true;
   try {
     if (event !== undefined) {
+      // Validation only: the sweep reads the timeline again before clearing,
+      // so a marker patched after this snapshot is still in the write's base.
       const timeline = await ActiveAgentsWidget.getTimeline();
       if (pendingActionForEvent(event, timeline) === null) {
-        return;
+        // A press may have landed while this read was in flight. Settle its
+        // delivery read and run a fresh pass for it rather than dropping it.
+        await settleCarries();
+        if (!takeResweepRequest()) {
+          return;
+        }
       }
     }
     do {

@@ -1,34 +1,10 @@
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getPromoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
-import { has_Payment } from '@kilocode/web-shared/lib/promoCustomerRequirement';
+import { getRevenueKpiMultiplierCategoryLists } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { sql } from 'drizzle-orm';
 import {
   isPaidCreditReportingSql,
   paidCreditPrincipalSql,
 } from '@kilocode/web-shared/lib/paidCreditReporting';
-
-const coreMultiplierCategories = [
-  'multiplier-promo',
-  'fibonacci-topup-bonus',
-  'payment-tripled',
-  'non-card-payment-promotion',
-];
-const multiplierCategoriesIncludingFirstTopUp = [
-  '20-usd-after-first-top-up',
-  'first-topup-bonus',
-  ...coreMultiplierCategories,
-];
-
-async function getMultiplierCategories(includeFirstTopupCategories: boolean): Promise<string[]> {
-  const baseCategories = includeFirstTopupCategories
-    ? multiplierCategoriesIncludingFirstTopUp
-    : coreMultiplierCategories;
-  return (await getPromoCreditCategories())
-    .filter(
-      c => baseCategories.includes(c.credit_category) || c.customer_requirement === has_Payment
-    )
-    .map(c => c.credit_category);
-}
 
 // Legacy credit fields retain their existing credit_transactions semantics.
 // Service-fee fields are a separate settled-assessment series grouped in UTC;
@@ -55,6 +31,7 @@ export type RevenueKpiData = {
 export type RevenueKpiResponse = {
   data: RevenueKpiData[];
   multiplierCategories: string[];
+  firstTopupMultiplierCategories: string[];
 };
 
 /** Fetch daily legacy credit metrics and separate settled service-fee metrics. */
@@ -63,7 +40,8 @@ export async function getRevenueKpiData(
   startDate: string,
   endDate: string
 ): Promise<RevenueKpiResponse> {
-  const multiplierCategories = await getMultiplierCategories(includeFirstTopupCategories);
+  const { multiplierCategories, firstTopupMultiplierCategories } =
+    await getRevenueKpiMultiplierCategoryLists(includeFirstTopupCategories);
   const query = sql`
     WITH credit_rows AS (
         SELECT *, ${isPaidCreditReportingSql} AS is_paid_reporting,
@@ -178,7 +156,7 @@ export async function getRevenueKpiData(
     service_fee_exempt_count: Number(row.service_fee_exempt_count),
   }));
 
-  return { data, multiplierCategories };
+  return { data, multiplierCategories, firstTopupMultiplierCategories };
 }
 
 const REVENUE_KPI_CACHE_MAX_ENTRIES = 64;

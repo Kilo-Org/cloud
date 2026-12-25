@@ -83,10 +83,20 @@ describe('secret unavailable classification', () => {
     expect(isRetryableSecretUnavailableError(new Error('unrelated'))).toBe(false);
   });
 
+  it('finds a secret error wrapped in seven cause links', () => {
+    let error: Error = secretError({ reason: 'unavailable', retryable: true });
+    for (let depth = 0; depth < 7; depth++) error = new Error('wrapper', { cause: error });
+    expect(isSecretUnavailableError(error)).toBe(true);
+    expect(getSecretUnavailableReason(error)).toBe('unavailable');
+    expect(isRetryableSecretUnavailableError(error)).toBe(true);
+  });
+
   it('does not walk more than eight cause links', () => {
     let error: Error = secretError({ reason: 'unavailable', retryable: true });
     for (let depth = 0; depth < 8; depth++) error = new Error('wrapper', { cause: error });
     expect(isSecretUnavailableError(error)).toBe(false);
+    expect(getSecretUnavailableReason(error)).toBeUndefined();
+    expect(isRetryableSecretUnavailableError(error)).toBe(false);
   });
 
   it.each([
@@ -97,6 +107,7 @@ describe('secret unavailable classification', () => {
     { reason: 'unavailable', retryable: false, expected: false },
     { reason: 'denied', retryable: true, expected: false },
     { reason: 'missing', retryable: true, expected: false },
+    { reason: 'not_granted', retryable: true, expected: false },
     { reason: 'unavailable', retryable: undefined, expected: true },
     { reason: undefined, retryable: true, expected: true },
     { reason: undefined, retryable: false, expected: false },
@@ -107,6 +118,13 @@ describe('secret unavailable classification', () => {
       expect(isRetryableSecretUnavailableError(secretError({ reason, retryable }))).toBe(expected);
     }
   );
+
+  it('overrides retryable=true for a not_granted secret error wrapped in a cause chain', () => {
+    const wrapped = new Error('setup failed', {
+      cause: secretError({ reason: 'not_granted', retryable: true }),
+    });
+    expect(isRetryableSecretUnavailableError(wrapped)).toBe(false);
+  });
 });
 
 describe('readServerSecrets', () => {

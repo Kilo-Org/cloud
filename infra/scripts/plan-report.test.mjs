@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +25,9 @@ cmd="\${1:-}"
 shift || true
 has_arg() { local want="$1"; shift; for arg in "$@"; do [ "$arg" = "$want" ] && return 0; done; return 1; }
 has_arg -no-color "$@" || exit 97
+if [ -n "\${FAKE_ENV_LOG:-}" ]; then
+  echo "$cmd cloudflare=\${CLOUDFLARE_API_TOKEN-unset} vercel=\${VERCEL_API_TOKEN-unset}" >> "$FAKE_ENV_LOG"
+fi
 is_saved_plan() { [ "\${1##*/}" = tfplan ] && cmp -s "$1" "$FAKE_PLAN_JSON"; }
 case "$cmd" in
   init)
@@ -140,9 +152,9 @@ function setup({ hcl = DEFAULT_HCL, planText, planObject, env = {} } = {}) {
 
 function run(fixture, args, env = {}) {
   const baseEnv = { ...process.env };
-  delete baseEnv.TF_LOG;
-  delete baseEnv.TF_LOG_CORE;
-  delete baseEnv.TF_LOG_PATH;
+  for (const name of Object.keys(baseEnv)) {
+    if (name.startsWith('TF_LOG') || name === 'TOFU_BIN') delete baseEnv[name];
+  }
   const result = spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
@@ -342,6 +354,8 @@ test('malformed plans are unchecked even when the plan exit code says drift', ()
     '{"resource_changes":"bad"}',
     '{not json',
     '{"resource_changes":[{"address":"x","change":{}}]}',
+    '{"resource_changes":[{"address":"x","change":{"actions":[]}}]}',
+    '{"output_changes":{"x":{"actions":[]}}}',
   ]) {
     const fixture = setup({ planText, env: { FAKE_PLAN_EXIT: '2' } });
     try {
@@ -388,6 +402,8 @@ test('403 failure prints strict HTTP status, permission, and masked address only
   }
 });
 
+const titleHash = title => createHash('sha256').update(title).digest('hex').slice(0, 12);
+
 test('sign-in failure prints plan_failed, keeps the real exit code, and hides provider text', () => {
   const fixture = setup({
     planObject: plan(),
@@ -401,7 +417,7 @@ test('sign-in failure prints plan_failed, keeps the real exit code, and hides pr
     assert.equal(result.status, 7);
     assert.match(result.stdout, /^state: unchecked$/m);
     assert.match(result.stdout, /^stage: plan$/m);
-    assert.match(result.stdout, /^error: plan_failed$/m);
+    assert.match(result.stdout, /^error: plan_failed title=[0-9a-f]{12}$/m);
     assert.equal(result.stdout.includes('invalid credentials'), false);
     assert.equal(result.stdout.includes('failed to sign in'), false);
   } finally {
@@ -467,6 +483,113 @@ test('provider permission errors name the status and permission only', () => {
       assert.equal(result.status, 1);
       assert.match(result.stdout, expected);
       assert.ok(!`${result.stdout}${result.stderr}`.includes(CANARY));
+    } finally {
+      cleanup(fixture);
+    }
+  }
+});
+
+test('a failed Vercel request names the cause and the declared resource only', () => {
+  const hcl = `provider "vercel" {}
+resource "vercel_project" "app" {}
+resource "vercel_project_domain" "all" {}
+resource "vercel_project_crons" "all" {}
+resource "vercel_project_deployment_retention" "all" {}
+resource "vercel_project_rolling_release" "all" {}
+resource "vercel_project_speed_insights" "app" {}
+resource "vercel_project_web_analytics" "app" {}
+resource "vercel_blob_store" "all" {}
+resource "vercel_team_config" "team" {}
+locals {
+  id     = "prj_declared"
+  store  = "store_declared"
+  domain = "docs.example.test"
+}
+`;
+  // The texts keep the provider's own wording and OpenTofu's line wrapping.
+  const cases = [
+    [
+      `Error: Error reading project\n\nCould not get project team_${CANARY}\nprj_declared, unexpected error: unable to get project:\nforbidden - Not authorized ${CANARY}`,
+      'resource: vercel_project (prj_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading project domain configuration\n\nCould not get DNS configuration for domain docs.example.test and project\nprj_declared, unexpected error: unable to get domain config: forbidden - Not\nauthorized ${CANARY}`,
+      'resource: vercel_project_domain (docs.example.test)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading project crons\n\nCould not get project crons team_${CANARY} prj_declared, unexpected\nerror: unable to get project: forbidden - ${CANARY}`,
+      'resource: vercel_project_crons (prj_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading project deployment retention\n\nCould not get project deployment retention team_${CANARY}\nprj_declared, unexpected error: forbidden - ${CANARY}`,
+      'resource: vercel_project_deployment_retention (prj_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading project rolling release\n\nCould not get project rolling release team_${CANARY}\nprj_declared, unexpected error: error getting rolling-release: forbidden -\n${CANARY}`,
+      'resource: vercel_project_rolling_release (prj_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading Project Speed Insights\n\nCould not get Project Speed Insights team_${CANARY} prj_declared,\nunexpected error: forbidden - ${CANARY}`,
+      'resource: vercel_project_speed_insights (prj_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error importing project Web Analytics\n\nunable to get project: forbidden - ${CANARY}`,
+      'resource: vercel_project_web_analytics\nerror: http_403\n',
+    ],
+    [
+      `Error: Error importing Blob store\n\nCould not read Blob store team_${CANARY} store_declared, unexpected\nerror: forbidden - ${CANARY}`,
+      'resource: vercel_blob_store (store_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error importing Blob store\n\nCould not read Blob store store_declared, unexpected error: error performing\nAPI request: 403 {"${CANARY}":1}`,
+      'resource: vercel_blob_store (store_declared)\nerror: http_403\n',
+    ],
+    [
+      `Error: Error importing Blob store\n\nCould not read Blob store store_declared, unexpected error: error\nunmarshaling response for status code 502: ${CANARY} Error 404 HTTP 500`,
+      'resource: vercel_blob_store (store_declared)\nerror: http_502\n',
+    ],
+    [
+      `Error: Error reading team\n\nCould not get team team_${CANARY}, unexpected error: forbidden - ${CANARY}`,
+      'resource: vercel_team_config\nerror: http_403\n',
+    ],
+    [
+      `Error: Unexpected error reading Vercel Team\n\n  with provider["registry.opentofu.org/vercel/vercel"],\n  on versions.tf line 21, in provider "vercel":\n  21: provider "vercel" {\n\nCould not read Vercel Team team_${CANARY}, unexpected error:\nforbidden - Not authorized ${CANARY}`,
+      'resource: provider.vercel\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading project\n\nCould not get project prj_${CANARY}, unexpected error: forbidden - docs.example.test`,
+      'resource: vercel_project\nerror: http_403\n',
+    ],
+    [
+      `Error: Error reading ${CANARY.replace(/[^A-Z]/g, ' ')}\n\nunexpected error: forbidden - ${CANARY}`,
+      'stage: plan\nerror: http_403\n',
+    ],
+    [
+      `Error: Cannot import disabled Web Analytics \n\nWeb Analytics is not enabled for project prj_${CANARY}.`,
+      'stage: plan\nresource: vercel_project_web_analytics\nerror: not_enabled\n',
+    ],
+    [
+      `Error: Cannot import disabled Project Speed Insights\n\nSpeed Insights is not enabled for project prj_${CANARY}`,
+      'stage: plan\nresource: vercel_project_speed_insights\nerror: not_enabled\n',
+    ],
+    [
+      `Error: Error reading project\n\nforbidden - ${CANARY}`,
+      `stage: plan\nerror: plan_failed title=${titleHash('Error reading project')}\n`,
+    ],
+    [
+      `Error: Unknown ${CANARY}\n\n${CANARY}`,
+      `stage: plan\nerror: plan_failed title=${titleHash(`Unknown ${CANARY}`)}\n`,
+    ],
+  ];
+  for (const [stderr, expected] of cases) {
+    const fixture = setup({ hcl });
+    try {
+      const result = run(fixture, ['plan', '--root', fixture.root], {
+        FAKE_PLAN_EXIT: '1',
+        FAKE_PLAN_STDERR: stderr,
+      });
+      assert.equal(result.status, 1);
+      assert.ok(result.stdout.endsWith(expected), result.stdout);
     } finally {
       cleanup(fixture);
     }
@@ -582,7 +705,7 @@ test('each error is reported with its own resource', () => {
     assert.equal(result.status, 1);
     assert.ok(
       result.stdout.endsWith(
-        'stage: plan\nresource: cloudflare_d1_database.first\nerror: plan_failed\nresource: cloudflare_queue.second\nerror: http_403\n'
+        `stage: plan\nresource: cloudflare_d1_database.first\nerror: plan_failed title=${titleHash(`timeout ${CANARY}`)}\nresource: cloudflare_queue.second\nerror: http_403\n`
       ),
       result.stdout
     );
@@ -632,6 +755,25 @@ test('canary near permission, address, credential, and status words never leaks'
     assert.equal(result.stdout.includes('resource:'), false);
     assert.equal(result.stdout.includes('permission='), false);
     assert.equal(result.stdout.includes('http_'), false);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('only tofu plan and tofu apply receive the provider tokens', () => {
+  const fixture = setup();
+  const log = join(fixture.base, 'env.log');
+  const env = { FAKE_ENV_LOG: log, CLOUDFLARE_API_TOKEN: 'cf-test', VERCEL_API_TOKEN: 'vc-test' };
+  const args = ['--root', fixture.root, '--plan-dir', fixture.planDir];
+  try {
+    assert.equal(run(fixture, ['plan', ...args], env).status, 0);
+    assert.equal(run(fixture, ['apply', ...args], env).status, 0);
+    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
+      'init cloudflare=unset vercel=unset',
+      'plan cloudflare=cf-test vercel=vc-test',
+      'show cloudflare=unset vercel=unset',
+      'apply cloudflare=cf-test vercel=vc-test',
+    ]);
   } finally {
     cleanup(fixture);
   }

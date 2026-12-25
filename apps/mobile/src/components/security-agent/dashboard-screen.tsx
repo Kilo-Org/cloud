@@ -61,6 +61,7 @@ import {
 } from '@/lib/security-agent-ledger';
 import { useSecurityAgentSyncRunning } from '@/lib/hooks/use-security-agent-sync-running';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
+import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useManageRepositoryAccess } from '@/lib/hooks/use-manage-repository-access';
 import { useSecurityScopeTitle } from '@/lib/hooks/use-security-scope-title';
 import {
@@ -343,6 +344,7 @@ export function DashboardScreen({ scope }: Readonly<{ scope: string }>) {
   const pushOnce = useSinglePushRoute();
   const colors = useThemeColors();
   const { t } = useTranslation();
+  const { userId } = useCurrentUserId();
   const scopeTitle = useSecurityScopeTitle(scope);
   // The step a trial refusal offers, for the reader who can take it. A stored
   // dismissal failure records which refusal it was, not which reader saw it, so
@@ -434,13 +436,53 @@ export function DashboardScreen({ scope }: Readonly<{ scope: string }>) {
   // the failed dismiss drafts on focus: a fresh failure must show a card and
   // an accepted dismissal must drop it. The same focus is the return from the
   // settings screen a precondition copy sends the reader to.
+  //
+  // `useFocusEffect` runs its callback immediately when the screen mounts
+  // focused, where both hooks have already started their own mount loads;
+  // refreshing there would duplicate encrypted storage scans. The mount flag
+  // is recorded in an effect declared after the focus effect, so the focus
+  // call that runs during a focused mount is the only one skipped: a screen
+  // mounted unfocused (deep-linked beneath another route, or an anchor) has
+  // the flag set before its first real focus regain, which still refreshes.
+  // Refs keep the callback identity stable across userId or scope changes
+  // (the hooks reload those themselves) while a later focus regain still
+  // invokes the latest refresh callbacks.
+  const hasMountedRef = useRef(false);
+  const refreshDismissFailuresRef = useRef(refreshDismissFailures);
+  refreshDismissFailuresRef.current = refreshDismissFailures;
+  const refreshOutboxRef = useRef(refreshOutbox);
+  refreshOutboxRef.current = refreshOutbox;
   useFocusEffect(
     useCallback(() => {
-      refreshDismissFailures();
-      refreshOutbox();
+      if (!hasMountedRef.current) {
+        return;
+      }
+      refreshDismissFailuresRef.current();
+      refreshOutboxRef.current();
       clearSyncPreconditionFailure();
-    }, [refreshDismissFailures, refreshOutbox, clearSyncPreconditionFailure])
+    }, [clearSyncPreconditionFailure])
   );
+  useEffect(() => {
+    hasMountedRef.current = true;
+    return () => {
+      hasMountedRef.current = false;
+    };
+  }, []);
+
+  // The focus callback no longer changes identity with the scope or account,
+  // so an in-place switch must clear a precondition rejection from the previous
+  // one explicitly: the sync mutation observer is not keyed by scope and would
+  // otherwise keep the old scope's precondition copy and disabled control. The
+  // first render skips this so an initial read is left untouched.
+  const scopeUserKey = `${scope}\u0000${userId ?? ''}`;
+  const previousScopeUserKeyRef = useRef(scopeUserKey);
+  useEffect(() => {
+    if (previousScopeUserKeyRef.current === scopeUserKey) {
+      return;
+    }
+    previousScopeUserKeyRef.current = scopeUserKey;
+    clearSyncPreconditionFailure();
+  }, [scopeUserKey, clearSyncPreconditionFailure]);
 
   // A failed repositories fetch disables the filter controls until a refetch
   // succeeds; the same focus/foreground invalidation the findings list mounts

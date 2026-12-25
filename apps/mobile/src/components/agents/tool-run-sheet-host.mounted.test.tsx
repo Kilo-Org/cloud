@@ -9,11 +9,11 @@ import { ToolRunSheetHost } from './tool-run-sheet-host';
 // DOM-free node project. The host's own resolution logic never touches it.
 vi.mock('./tool-run-sheet', () => ({ ToolRunSheet: 'ToolRunSheet' }));
 
-function makeCompletedToolPart(id: string, tool = 'bash'): ToolPart {
+function makeCompletedToolPart(id: string, messageId = `msg-${id}`, tool = 'bash'): ToolPart {
   return {
     id,
     sessionID: 's1',
-    messageID: `msg-${id}`,
+    messageID: messageId,
     type: 'tool',
     callID: `call-${id}`,
     tool,
@@ -29,11 +29,11 @@ function makeCompletedToolPart(id: string, tool = 'bash'): ToolPart {
 }
 
 /** A tool call still streaming: the open sheet must track this part as it resolves. */
-function makeRunningToolPart(id: string): ToolPart {
+function makeRunningToolPart(id: string, messageId = `msg-${id}`): ToolPart {
   return {
     id,
     sessionID: 's1',
-    messageID: `msg-${id}`,
+    messageID: messageId,
     type: 'tool',
     callID: `call-${id}`,
     tool: 'bash',
@@ -45,15 +45,13 @@ function makeRunningToolPart(id: string): ToolPart {
   };
 }
 
-type CountingMessages = { messages: StoredMessage[]; partReads: () => number };
-
-// `indexPartsById` iterates every message's parts. A getter counts those reads
-// so a case can prove the closed host never builds an index it will not use.
-function makeCountingMessages(parts: Part[]): CountingMessages {
+// Target lookup reads `message.parts` only on messages that own an opened
+// target, so a getter counts those reads per message.
+function makeCountingMessage(messageId: string, parts: Part[]) {
   let reads = 0;
   const message = {
     info: {
-      id: `msg-${parts[0]?.id ?? 'empty'}`,
+      id: messageId,
       sessionID: 's1',
       role: 'assistant',
       time: { created: 1 },
@@ -65,7 +63,7 @@ function makeCountingMessages(parts: Part[]): CountingMessages {
       return parts;
     },
   } as unknown as StoredMessage;
-  return { messages: [message], partReads: () => reads };
+  return { message, partReads: () => reads };
 }
 
 type Opener = { current: ((parts: readonly ToolPart[]) => void) | null };
@@ -93,32 +91,38 @@ function mountHost(opener: Opener, messages: readonly StoredMessage[]) {
   return ref.current;
 }
 
-describe('ToolRunSheetHost part index', () => {
-  it('does not index parts while the run sheet is closed', () => {
+describe('ToolRunSheetHost part resolution', () => {
+  it('does not read parts while the run sheet is closed', () => {
     const opener: Opener = { current: null };
-    const first = makeCountingMessages([makeRunningToolPart('t1')]);
-    const renderer = mountHost(opener, first.messages);
+    const first = makeCountingMessage('msg-t1', [makeRunningToolPart('t1')]);
+    const renderer = mountHost(opener, [first.message]);
 
     expect(first.partReads()).toBe(0);
-    expect(renderer.root.findByType('ToolRunSheet').props.visible).toBe(false);
+    expect(renderer.root.findByType('ToolRunSheet').props).toMatchObject({
+      visible: false,
+      parts: [],
+    });
 
     // A streaming publish hands the host a rebuilt messages array; a closed host
-    // must not pay for an index no open sheet will read.
-    const second = makeCountingMessages([makeRunningToolPart('t1')]);
+    // must not pay for part work no open sheet will read.
+    const second = makeCountingMessage('msg-t1', [makeRunningToolPart('t1')]);
     TestRenderer.act(() => {
-      renderer.update(hostElement(opener, second.messages));
+      renderer.update(hostElement(opener, [second.message]));
     });
     expect(second.partReads()).toBe(0);
 
     renderer.unmount();
   });
 
-  it('indexes the live parts once while open and tracks a streamed rebuild', () => {
+  it('reads only target messages while open and tracks a streamed rebuild', () => {
     const opener: Opener = { current: null };
-    const running = makeRunningToolPart('t1');
-    const first = makeCountingMessages([running]);
-    const renderer = mountHost(opener, first.messages);
+    const running = makeRunningToolPart('t1', 'm2');
+    const older = makeCountingMessage('m1', [makeCompletedToolPart('t0', 'm1')]);
+    const target = makeCountingMessage('m2', [running]);
+    const newer = makeCountingMessage('m3', [makeCompletedToolPart('t3', 'm3')]);
+    const renderer = mountHost(opener, [older.message, target.message, newer.message]);
 
+    const firstOpener = opener.current;
     TestRenderer.act(() => {
       opener.current?.([running]);
     });
@@ -127,19 +131,52 @@ describe('ToolRunSheetHost part index', () => {
       visible: true,
       parts: [running],
     });
-    expect(first.partReads()).toBeGreaterThanOrEqual(1);
+    expect(target.partReads()).toBe(1);
+    expect(older.partReads()).toBe(0);
+    expect(newer.partReads()).toBe(0);
 
-    // The next publish resolves the completed part through the rebuilt index.
-    const resolved = makeCompletedToolPart('t1');
-    const second = makeCountingMessages([resolved]);
+    // The next publish resolves the completed part from only its own message.
+    const resolved = makeCompletedToolPart('t1', 'm2');
+    const olderRebuild = makeCountingMessage('m1', [makeCompletedToolPart('t0', 'm1')]);
+    const targetRebuild = makeCountingMessage('m2', [resolved]);
+    const newerRebuild = makeCountingMessage('m3', [makeCompletedToolPart('t3', 'm3')]);
     TestRenderer.act(() => {
-      renderer.update(hostElement(opener, second.messages));
+      renderer.update(
+        hostElement(opener, [olderRebuild.message, targetRebuild.message, newerRebuild.message])
+      );
     });
     expect(renderer.root.findByType('ToolRunSheet').props).toMatchObject({
       visible: true,
       parts: [resolved],
     });
-    expect(second.partReads()).toBeGreaterThanOrEqual(1);
+    expect(opener.current).toBe(firstOpener);
+    expect(targetRebuild.partReads()).toBe(1);
+    expect(olderRebuild.partReads()).toBe(0);
+    expect(newerRebuild.partReads()).toBe(0);
+
+    renderer.unmount();
+  });
+
+  it('preserves run order for a run spanning several messages', () => {
+    const opener: Opener = { current: null };
+    const first = makeCompletedToolPart('t1', 'm1');
+    const second = makeCompletedToolPart('t2', 'm2', 'read');
+    const messages = [makeCountingMessage('m2', [second]), makeCountingMessage('m1', [first])];
+    const renderer = mountHost(
+      opener,
+      messages.map(item => item.message)
+    );
+
+    TestRenderer.act(() => {
+      opener.current?.([first, second]);
+    });
+
+    expect(renderer.root.findByType('ToolRunSheet').props).toMatchObject({
+      visible: true,
+      parts: [first, second],
+    });
+    expect(messages[0]?.partReads()).toBe(1);
+    expect(messages[1]?.partReads()).toBe(1);
 
     renderer.unmount();
   });

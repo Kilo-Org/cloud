@@ -1,4 +1,5 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import type * as StsContractsModule from '@kilocode/sts-contracts';
 import {
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   SECRET_CRUD_PATHS,
@@ -21,6 +22,7 @@ import {
   STS_SECRET_CRUD_OPEN_SLOT_PATH,
   STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
   STS_SECRET_CRUD_VALIDATE_CREATE_PATH,
+  TOKEN_CLOCK_SKEW_SECONDS,
   type SecretCrudPath,
 } from '@kilocode/sts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -55,6 +57,7 @@ import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
 import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
 import { loadPolicies } from '../../src/policy/load';
 import { PublicTokenJwkSchema, type TokenJwk } from '../../src/tokens/key-ring';
+import type * as SecretCrudHttpModule from '../../src/secret-crud/http';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
 import {
   axiomMaxSeqApl,
@@ -78,10 +81,17 @@ import {
 } from '../../src/secret-crud/gates';
 import {
   BUNDLE_DELIVERED_EVENT_TYPE,
+  bundleAuditStreamPrefix,
   bundleDeliveredEvent,
+  bundleDeliveredSource,
   stsSource,
 } from '../../src/audit/events';
 import { projectBundleDeliveredKeys } from '../../src/audit/log';
+import {
+  formatSharedRefSource,
+  parseSharedRefSource,
+  UNKNOWN_SECRET_SOURCE,
+} from '../../src/types';
 import {
   AUDIT_TABLE_SPECS,
   auditEvent,
@@ -1028,6 +1038,14 @@ describe('axiom delete gate', () => {
     expect(development).toContain(`['kilo-audit-development']`);
     expect(development).toContain(`source == 'kilo:sts:development'`);
     expect(relaySignalsApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
+    // Deletion-gate filters stay aligned with the bundle streams producers emit.
+    for (const environment of ['development', 'production'] as const) {
+      const prefix = bundleAuditStreamPrefix(environment);
+      expect(prefix).toBe(`sts:${environment}:bundle:`);
+      const apl = relaySignalsApl(environment);
+      expect(apl).toContain(`contains_cs(raw_message, '${prefix}')`);
+      expect(apl).toContain(`tostring(event.stream) startswith '${prefix}'`);
+    }
     expect(relaySignalsApl('production')).toContain(`ScriptName == 'audit-relay'`);
     expect(relaySweepApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
     expect(watermarkApl('development')).toContain(`['kilo-audit-development']`);
@@ -1043,6 +1061,44 @@ describe('axiom delete gate', () => {
     );
     expect(relaySweepApl('development', 'audit-relay-local')).not.toContain(
       'audit-relay-development'
+    );
+  });
+
+  it('shares the canonical shared-reference and unknown-provenance encoding across producer, projection, and delete gate', () => {
+    const sharedRef = formatSharedRefSource('POSTGRES_URL');
+    expect(sharedRef).toBe('ref:/shared/POSTGRES_URL');
+    expect(parseSharedRefSource(sharedRef)).toBe('POSTGRES_URL');
+    expect(parseSharedRefSource('ref:/shared/')).toBe('');
+    expect(parseSharedRefSource('shared')).toBeUndefined();
+    expect(parseSharedRefSource(undefined)).toBeUndefined();
+    expect(bundleDeliveredSource({ sharedTarget: 'POSTGRES_URL' })).toBe(sharedRef);
+    expect(bundleDeliveredSource({})).toBe(UNKNOWN_SECRET_SOURCE);
+    expect(UNKNOWN_SECRET_SOURCE).toBe('unknown');
+
+    const event = bundleDeliveredEvent({
+      environment: 'production',
+      workload: 'fly-app',
+      etag: '"etag"',
+      stale: false,
+      secrets: [
+        { name: 'ALIAS_KEY', version: 1, sharedTarget: 'POSTGRES_URL' },
+        { name: 'LEGACY_KEY', version: 1 },
+      ],
+      missing: [],
+      run: null,
+    });
+    expect(event.data.attributes).toMatchObject({
+      sources: [sharedRef, UNKNOWN_SECRET_SOURCE],
+    });
+    expect(projectBundleDeliveredKeys(event)).toEqual(
+      expect.arrayContaining([
+        { key: 'ALIAS_KEY', ownFolder: 1 },
+        { key: 'POSTGRES_URL', ownFolder: 0 },
+        { key: 'LEGACY_KEY', ownFolder: 1 },
+      ])
+    );
+    expect(deleteGateApl('/shared', 'POSTGRES_URL', 'production')).toContain(
+      `tostring(named) == '${sharedRef}'`
     );
   });
 
@@ -4078,6 +4134,131 @@ describe('secret-crud serve flow', () => {
     }
   );
 
+  it('HTTP route accepts a workload token expired within the clock skew and refuses one past it', async () => {
+    const { privateKey, publicKey } = await generateKeyPair('EdDSA', {
+      crv: 'Ed25519',
+      extractable: true,
+    });
+    const exported = await exportJWK(publicKey);
+    const kid = 'sts-http-clock-skew-1';
+    const workloadJwk = PublicTokenJwkSchema.parse({ ...exported, kid, alg: 'EdDSA', use: 'sig' });
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const signWorkloadToken = async (exp: number) =>
+      await new SignJWT({
+        iss: config.issuer,
+        aud: STS_SECRET_CRUD.audience,
+        sub: 'service:web',
+        client_id: 'web',
+        req: 'web',
+        scope: STS_SECRET_CRUD.scope,
+        env: config.environment,
+        iat: exp - 120,
+        exp,
+        jti: 'http-clock-skew',
+      })
+        .setProtectedHeader({ alg: 'EdDSA', typ: ACCESS_TOKEN_TYPE, kid })
+        .sign(privateKey);
+    const requestWith = async (workloadToken: string) =>
+      await handleSecretCrudRequest({
+        request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${workloadToken}`,
+            'x-uts-staff-authorization': 'Bearer staff-token',
+          },
+          body: JSON.stringify({ environment: 'production' }),
+        }),
+        env,
+        config,
+        policies: loadPolicies({}),
+        loadTokenJwks: async () => [workloadJwk],
+        readBody: async () => ({ status: 'ok', text: '{}' }),
+        waitUntil: () => undefined,
+      });
+
+    // Within the skew window the workload token verifies and the request reaches the staff
+    // verifier, which is unavailable without a feed binding; past it the route refuses at 401.
+    const withinSkew = await requestWith(
+      await signWorkloadToken(nowSeconds - TOKEN_CLOCK_SKEW_SECONDS + 30)
+    );
+    expect(withinSkew.status).toBe(503);
+    const pastSkew = await requestWith(
+      await signWorkloadToken(nowSeconds - TOKEN_CLOCK_SKEW_SECONDS - 5)
+    );
+    expect(pastSkew.status).toBe(401);
+    await expect(pastSkew.json()).resolves.toEqual({ status: 'identity_rejected' });
+  });
+
+  it('HTTP route follows TOKEN_CLOCK_SKEW_SECONDS from @kilocode/sts-contracts for workload tokens', async () => {
+    const customSkew = 15;
+    const actual = await vi.importActual<typeof StsContractsModule>('@kilocode/sts-contracts');
+    vi.doMock('@kilocode/sts-contracts', () => ({
+      ...actual,
+      TOKEN_CLOCK_SKEW_SECONDS: customSkew,
+    }));
+    try {
+      const moduleSpecifier = '../../src/secret-crud/http?clock-skew-drift';
+      const { handleSecretCrudRequest: mockedHandleSecretCrudRequest } = (await import(
+        /* @vite-ignore */ moduleSpecifier
+      )) as typeof SecretCrudHttpModule;
+      const { privateKey, publicKey } = await generateKeyPair('EdDSA', {
+        crv: 'Ed25519',
+        extractable: true,
+      });
+      const exported = await exportJWK(publicKey);
+      const kid = 'sts-http-clock-skew-drift-1';
+      const workloadJwk = PublicTokenJwkSchema.parse({
+        ...exported,
+        kid,
+        alg: 'EdDSA',
+        use: 'sig',
+      });
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const signWorkloadToken = async (exp: number) =>
+        await new SignJWT({
+          iss: config.issuer,
+          aud: STS_SECRET_CRUD.audience,
+          sub: 'service:web',
+          client_id: 'web',
+          req: 'web',
+          scope: STS_SECRET_CRUD.scope,
+          env: config.environment,
+          iat: exp - 120,
+          exp,
+          jti: 'http-clock-skew-drift',
+        })
+          .setProtectedHeader({ alg: 'EdDSA', typ: ACCESS_TOKEN_TYPE, kid })
+          .sign(privateKey);
+      const requestWith = async (workloadToken: string) =>
+        await mockedHandleSecretCrudRequest({
+          request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${workloadToken}`,
+              'x-uts-staff-authorization': 'Bearer staff-token',
+            },
+            body: JSON.stringify({ environment: 'production' }),
+          }),
+          env,
+          config,
+          policies: loadPolicies({}),
+          loadTokenJwks: async () => [workloadJwk],
+          readBody: async () => ({ status: 'ok', text: '{}' }),
+          waitUntil: () => undefined,
+        });
+
+      const withinSkew = await requestWith(await signWorkloadToken(nowSeconds - customSkew + 8));
+      expect(withinSkew.status).toBe(503);
+      const pastSkew = await requestWith(await signWorkloadToken(nowSeconds - customSkew - 10));
+      expect(pastSkew.status).toBe(401);
+      await expect(pastSkew.json()).resolves.toEqual({ status: 'identity_rejected' });
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+    }
+  });
+
   it('HTTP route rejects a DPoP-bound (cnf.jkt) workload token presented as plain Bearer', async () => {
     const { privateKey, publicKey } = await generateKeyPair('EdDSA', {
       crv: 'Ed25519',
@@ -5488,6 +5669,52 @@ describe('secret-crud serve flow', () => {
       now: Date.now(),
     });
     expect(consumed).toEqual({ ok: false, reason: 'folder_not_canonical_owner' });
+  });
+
+  it('the ledger resolves compiled production policies once for a write claim', async () => {
+    const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
+    const d = deps(entries);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#78',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('gate submit failed');
+    }
+    const requestId = submitted.request.id;
+    await approveVia(d, 'admin-1', requestId);
+    const slot = await serveSecretCrud(
+      STS_SECRET_CRUD_OPEN_SLOT_PATH,
+      { requestId },
+      staff('requester-serve'),
+      d
+    );
+    if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('gate slot failed');
+    const previousOverride = SecretCrudDO.policyIndexOverride;
+    SecretCrudDO.policyIndexOverride = policiesIndex;
+    const forEnvironment = vi.spyOn(policiesIndex, 'forEnvironment');
+    try {
+      const consumed = await getSecretCrudStub(env, config).consumeSlot({
+        requestId,
+        requesterSub: 'requester-serve',
+        slotTokenHash: await sha256Hex(slot.slotToken),
+        now: Date.now(),
+      });
+      expect(consumed.ok).toBe(true);
+      expect(forEnvironment).toHaveBeenCalledTimes(1);
+    } finally {
+      forEnvironment.mockRestore();
+      SecretCrudDO.policyIndexOverride = previousOverride;
+    }
   });
 
   it('the ledger authorizes dev operations from its own staff list and disable switch', async () => {

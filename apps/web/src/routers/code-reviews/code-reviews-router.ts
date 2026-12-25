@@ -58,7 +58,7 @@ import {
   RetriggerCodeReviewInputSchema,
   type Owner,
 } from '@/lib/code-reviews/core';
-import { DEFAULT_LIST_LIMIT } from '@/lib/code-reviews/core/constants';
+import { DEFAULT_LIST_LIMIT, DEFAULT_LIST_OFFSET } from '@/lib/code-reviews/core/constants';
 import { selectedModelFromReviewSources } from '@/lib/code-reviews/core/model-selection';
 import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
@@ -288,7 +288,7 @@ export const codeReviewRouter = createTRPCRouter({
         };
 
         const limit = fullInput.limit ?? DEFAULT_LIST_LIMIT;
-        const offset = fullInput.offset ?? 0;
+        const offset = fullInput.offset ?? DEFAULT_LIST_OFFSET;
 
         const [reviews, total] = await withControlPlaneReadBudget({
           clock: ctx,
@@ -365,7 +365,7 @@ export const codeReviewRouter = createTRPCRouter({
       };
 
       const limit = input.limit ?? DEFAULT_LIST_LIMIT;
-      const offset = input.offset ?? 0;
+      const offset = input.offset ?? DEFAULT_LIST_OFFSET;
 
       try {
         // Both reads are unbounded lists/counts over one owner, so a slow

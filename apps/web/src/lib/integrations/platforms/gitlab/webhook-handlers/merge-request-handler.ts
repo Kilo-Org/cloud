@@ -54,6 +54,7 @@ import {
   logAutomatedReviewAdmissionSkipped,
   readAutomatedReviewAdmission,
 } from '@/lib/code-reviews/core/organization-admission';
+import { CODE_REVIEW_CANCELLATION_MESSAGES } from '@kilocode/app-shared/code-review';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import {
   isPullRequestClosedCancellation,
@@ -61,14 +62,14 @@ import {
 } from '@/lib/code-reviews/retry-review';
 import type { GitLabCredentialActor } from '../credential-broker-client';
 
-const SUPERSEDED_BY_NEW_PUSH_REASON = 'Superseded by new push';
-const DUPLICATE_MERGE_CONTINUATION_REASON = 'Superseded by duplicate merge-commit continuation';
+const SUPERSEDED_BY_NEW_PUSH_REASON = CODE_REVIEW_CANCELLATION_MESSAGES.supersededByNewPush;
+const DUPLICATE_MERGE_CONTINUATION_REASON =
+  CODE_REVIEW_CANCELLATION_MESSAGES.supersededByDuplicateMergeCommitContinuation;
 
 type ProjectWebhookBinding = {
   integration: PlatformIntegration;
   projectId: number;
   instanceUrl: string;
-  claimDelivery: () => Promise<boolean>;
 };
 
 const gitLabWebhookMergeRequestIdentity = z.object({
@@ -356,9 +357,6 @@ export async function handleMergeRequestCodeReview(
           { message: 'Merge request no longer matches webhook' },
           { status: 200 }
         );
-      }
-      if (!(await binding.claimDelivery())) {
-        return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
       }
       providerRepositoryId = buildGitLabPlatformRepositoryId(binding);
     }

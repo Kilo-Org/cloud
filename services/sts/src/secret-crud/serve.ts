@@ -48,6 +48,7 @@ import { SECRET_CRUD_LEDGER_DEADLINE_MS } from '../constants';
 import type { SecretCrudDO } from '../dos/SecretCrudDO';
 import type { ManagerConfig } from '../env';
 import type { InfisicalClient } from '../infisical/client';
+import { hasSecretReferenceSyntax } from '../infisical/reference';
 import type { Policy } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 import { checkAxiomZeroReads, DELETE_EVIDENCE_WINDOW_HOURS } from './axiom';
@@ -1018,7 +1019,7 @@ async function serveSecretCrudRoutes(
       // CRUD writes are literals only: a reference value is refused before the slot is
       // claimed, so this route can never create a cross-key dependency (and a refused
       // syntax check never burns the slot or a direct claim).
-      if (parsed.data.value.includes('${')) return refused('reference_not_allowed');
+      if (hasSecretReferenceSyntax(parsed.data.value)) return refused('reference_not_allowed');
       // Authorize and reserve FIRST: requester identity, approval state and (for legacy
       // slot clients) the slot token are all validated by the atomic claim before any
       // production value is compared, so this route can never serve as an unapproved
@@ -1515,7 +1516,7 @@ async function serveSecretCrudRoutes(
         return refused('folder_not_canonical_owner');
       }
       // Dev values are literals: CRUD never creates a new Infisical reference.
-      if (parsed.data.value.includes('${')) return refused('reference_not_allowed');
+      if (hasSecretReferenceSyntax(parsed.data.value)) return refused('reference_not_allowed');
       // The attempt is durably audited BEFORE the mutation reaches Infisical, so even
       // a Worker crash or a failed settled-outcome audit cannot hide that it was sent.
       const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_write' });

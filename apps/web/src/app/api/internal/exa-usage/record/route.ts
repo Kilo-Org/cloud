@@ -7,12 +7,14 @@ import {
   USAGE_WRITE_SOURCE_HEADER,
   USAGE_WRITE_SOURCES,
   USAGE_WRITER_OVERLOADED_ERROR,
+  ExaUsageBatchWriteSchema,
   ExaUsageRecordSchema,
   ExaUsageWriteResponseSchema,
-  type ExaUsageWriteResponse,
+  type ExaUsageBatchWriteResponse,
+  type ExaUsageRecord,
 } from '@kilocode/usage-contracts';
 import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
-import { recordExaUsage } from '@/lib/exa-usage';
+import { recordExaUsage, recordExaUsageBatch } from '@/lib/exa-usage';
 import { describeDatabaseError } from '@kilocode/web-shared/lib/ai-gateway/usage-record-diagnostics';
 import { taggedWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
 
@@ -46,18 +48,40 @@ export async function POST(request: NextRequest): Promise<Response> {
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
   }
 
-  const parsed = ExaUsageRecordSchema.safeParse(body);
-  if (!parsed.success) {
-    console.error('[exa-usage] usage record request failed validation', {
-      issues: parsed.error.issues.map(issue => ({ path: issue.path.join('.'), code: issue.code })),
-    });
-    return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
+  const isBatch = typeof body === 'object' && body !== null && Object.hasOwn(body, 'records');
+  let records: ExaUsageRecord[];
+  let batch: boolean;
+  if (isBatch) {
+    const parsed = ExaUsageBatchWriteSchema.safeParse(body);
+    if (!parsed.success) {
+      console.error('[exa-usage] usage record request failed validation', {
+        issues: parsed.error.issues.map(issue => ({
+          path: issue.path.join('.'),
+          code: issue.code,
+        })),
+      });
+      return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
+    }
+    records = parsed.data.records;
+    batch = true;
+  } else {
+    const parsed = ExaUsageRecordSchema.safeParse(body);
+    if (!parsed.success) {
+      console.error('[exa-usage] usage record request failed validation', {
+        issues: parsed.error.issues.map(issue => ({
+          path: issue.path.join('.'),
+          code: issue.code,
+        })),
+      });
+      return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
+    }
+    records = [parsed.data];
+    batch = false;
   }
-  const record = parsed.data;
 
   const admission =
     request.headers.get(USAGE_WRITE_SOURCE_HEADER) === USAGE_WRITE_SOURCES.QUEUE
-      ? await taggedWriterAdmission.acquire(USAGE_WRITE_SOURCES.QUEUE, record.id, {
+      ? await taggedWriterAdmission.acquire(USAGE_WRITE_SOURCES.QUEUE, records[0].id, {
           maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
           signal: request.signal,
         })
@@ -72,18 +96,31 @@ export async function POST(request: NextRequest): Promise<Response> {
     );
   }
 
-  let status: ExaUsageWriteResponse['status'];
   try {
-    status = await recordExaUsage(record, admission ? { fromDb: taggedWriterDb } : undefined);
+    if (batch) {
+      const statuses = await recordExaUsageBatch(
+        records,
+        admission ? { fromDb: taggedWriterDb } : undefined
+      );
+      const results: ExaUsageBatchWriteResponse['results'] = records.map((record, index) => ({
+        status: statuses[index],
+        usageId: record.id,
+      }));
+      return NextResponse.json({ results } satisfies ExaUsageBatchWriteResponse);
+    }
+    const status = await recordExaUsage(
+      records[0],
+      admission ? { fromDb: taggedWriterDb } : undefined
+    );
+    return NextResponse.json(ExaUsageWriteResponseSchema.parse({ status, usageId: records[0].id }));
   } catch (error) {
     console.error('[exa-usage] failed to record usage in the primary region', {
-      usage_id: record.id,
+      usage_id: records[0].id,
+      ...(batch ? { record_count: records.length } : {}),
       error: describeDatabaseError(error),
     });
     return NextResponse.json({ error: 'Usage write failed' }, { status: 500 });
   } finally {
     admission?.release();
   }
-
-  return NextResponse.json(ExaUsageWriteResponseSchema.parse({ status, usageId: record.id }));
 }

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the briefing state helpers and their safeguards share one contract suite. */
 import { type BriefingReport } from '@kilocode/app-shared/agent-briefing';
 import { describe, expect, it } from 'vitest';
 
@@ -13,6 +14,7 @@ import {
   briefingSummaryStatusKey,
   briefingSyncDelayMs,
   canReadBriefingContext,
+  currentBriefingRefetchInterval,
   parseBriefingSafeguardInput,
   readableBriefingOrganizationIds,
   visibleHomeBriefing,
@@ -339,5 +341,24 @@ describe('briefingSyncDelayMs', () => {
     expect(briefingSyncDelayMs(2)).toBe(8000);
     expect(briefingSyncDelayMs(3)).toBeNull();
     expect(briefingSyncDelayMs(10)).toBeNull();
+  });
+});
+
+describe('currentBriefingRefetchInterval', () => {
+  it('polls every 30 seconds while focused and a briefing is in flight', () => {
+    const pending = { ...report, summary: { ...report.summary, status: 'pending' as const } };
+    const running = { ...report, summary: { ...report.summary, status: 'running' as const } };
+    expect(currentBriefingRefetchInterval([pending], true)).toBe(30_000);
+    expect(currentBriefingRefetchInterval([pending, running], true)).toBe(30_000);
+    expect(currentBriefingRefetchInterval([pending], false)).toBe(false);
+  });
+
+  it('stops for terminal summaries, empty lists, and missing data', () => {
+    for (const status of ['ready', 'failed', 'unavailable', 'disabled'] as const) {
+      const terminal = { ...report, summary: { ...report.summary, status } };
+      expect(currentBriefingRefetchInterval([terminal], true)).toBe(false);
+    }
+    expect(currentBriefingRefetchInterval([], true)).toBe(false);
+    expect(currentBriefingRefetchInterval(undefined, true)).toBe(false);
   });
 });

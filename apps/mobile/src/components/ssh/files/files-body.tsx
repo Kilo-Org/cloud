@@ -1,5 +1,6 @@
 import { FlashList } from '@shopify/flash-list';
 import { type SftpEntry } from '../../../../modules/kilo-ssh/src';
+import { memo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -15,6 +16,8 @@ import { useSshSessionsRehydrated } from '@/lib/ssh/session/use-sessions';
 import { type SshSession } from '@/lib/ssh/session/types';
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4];
+
+const keyExtractor = (entry: SftpEntry): string => entry.name;
 
 type FilesBodyProps = Readonly<{
   session: SshSession | null;
@@ -33,7 +36,7 @@ type FilesBodyProps = Readonly<{
 }>;
 
 /** The list and the states around it: waiting, loading, empty, error, rows. */
-export function FilesBody({
+export const FilesBody = memo(function FilesBody({
   session,
   connectionId,
   phase,
@@ -49,6 +52,12 @@ export function FilesBody({
 }: FilesBodyProps) {
   const { t } = useTranslation();
   const rehydrated = useSshSessionsRehydrated();
+  const renderItem = useCallback(
+    ({ item }: { item: SftpEntry }) => (
+      <FileRow entry={item} onPress={onOpen} onLongPress={onLongPress} />
+    ),
+    [onOpen, onLongPress]
+  );
 
   if (!rehydrated && session === null) {
     return (
@@ -145,22 +154,12 @@ export function FilesBody({
   return (
     <FlashList
       data={entries}
-      keyExtractor={entry => entry.name}
+      keyExtractor={keyExtractor}
       contentContainerClassName="gap-2 px-4 py-2"
       showsVerticalScrollIndicator={false}
       refreshing={refreshing}
       onRefresh={onRefresh}
-      renderItem={({ item }) => (
-        <FileRow
-          entry={item}
-          onPress={() => {
-            onOpen(item);
-          }}
-          onLongPress={() => {
-            onLongPress(item);
-          }}
-        />
-      )}
+      renderItem={renderItem}
     />
   );
-}
+});

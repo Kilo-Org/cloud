@@ -3590,6 +3590,49 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   /**
+   * One session row in the same shape `getActiveSessions` emits, or `null` when
+   * the session is not live on any connected CLI. The owner index answers an
+   * inactive lookup in constant time, before any socket or session scan.
+   */
+  getActiveSession(sessionId: string):
+    | (HeartbeatSession & {
+        connectionId: string;
+        protocolVersion?: string;
+        capabilities?: ConnectionCapabilities;
+      })
+    | null {
+    this.ensureState();
+    const ownerConnectionId = this.sessionOwners.get(sessionId);
+    if (ownerConnectionId === undefined) return null;
+    const liveConnectionIds = this.liveCliConnectionIds();
+    if (!liveConnectionIds.has(ownerConnectionId)) return null;
+    const sessions = this.connectionSessions.get(ownerConnectionId);
+    if (sessions === undefined) return null;
+    const session = sessions.find(row => row.id === sessionId && !row.parentSessionId);
+    if (session === undefined) return null;
+    if (this.sessionOwners.get(session.id) !== ownerConnectionId) return null;
+
+    // Match `aggregateSessions`'s hoisted child attention across live sockets.
+    const hoistedStatus = new Map<string, string>();
+    for (const [connectionId, connectionSessions] of this.connectionSessions) {
+      if (!liveConnectionIds.has(connectionId)) continue;
+      for (const [root, status] of hoistedChildAttention(connectionSessions)) {
+        hoistedStatus.set(root, status);
+      }
+    }
+    const protocolVersion = this.connectionProtocolVersion.get(ownerConnectionId);
+    const capabilities = this.connectionCapabilities.get(ownerConnectionId);
+    return {
+      ...session,
+      status: hoistedStatus.get(session.id) ?? session.status,
+      connectionId: ownerConnectionId,
+      ...(protocolVersion ? { protocolVersion } : {}),
+      ...(capabilities ? { capabilities } : {}),
+      ...(session.platform ? { platform: session.platform } : {}),
+    };
+  }
+
+  /**
    * Live-socket scan of currently connected CLI WebSockets. Each socket whose
    * attachment carries an `instance` (i.e. it is a `kilo remote` spawner)
    * contributes one row; legacy CLIs that predate the spawner never report

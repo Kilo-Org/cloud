@@ -2701,7 +2701,8 @@
     "couldNotConnectToPlay": "Google Playに接続できませんでした。接続を確認して、もう一度お試しください。",
     "productsUnavailablePlay": "Google Play製品を利用できません",
     "purchaseDifferentAccountPlay": "このGoogle Play購入はKiloアカウントにリンクされていません。購入に使用したGoogle Accountにサインインして、もう一度お試しください。",
-    "purchaseMissingPurchaseToken": "Google Playの購入に購入トークンが含まれていませんでした。"
+    "purchaseMissingPurchaseToken": "Google Playの購入に購入トークンが含まれていませんでした。",
+    "shareReferral": "紹介を共有"
   },
   "consent": {
     "kilo": "Kilo",

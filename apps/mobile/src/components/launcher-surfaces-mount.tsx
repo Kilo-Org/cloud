@@ -19,6 +19,7 @@ import {
 } from '@/lib/native-launcher-surfaces';
 import { useOrganization } from '@/lib/organization-context';
 import {
+  batchSessionAttention,
   isAttentionAcked,
   reconcileSessionAttention,
   type SessionAttentionHydration,
@@ -92,9 +93,11 @@ export function LauncherSurfacesMount(): null {
     if (!orgLoaded) {
       return;
     }
-    for (const session of activeSessions) {
-      reconcileSessionAttention(session.id, session.status, null);
-    }
+    batchSessionAttention(() => {
+      for (const session of activeSessions) {
+        reconcileSessionAttention(session.id, session.status, null);
+      }
+    });
   }, [activeSessions, orgLoaded, attentionRevision]);
 
   const waiting = selectWaitingSessions(activeSessions, attentionHydration);

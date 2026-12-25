@@ -4448,6 +4448,129 @@ describe('error message normalization', () => {
   });
 });
 
+describe('updateCodeReviewAttemptForCallback verified attempt', () => {
+  let testUser: User;
+  const reviewIds: string[] = [];
+
+  beforeAll(async () => {
+    testUser = await insertTestUser();
+  });
+
+  afterEach(async () => {
+    if (reviewIds.length === 0) return;
+    await db
+      .delete(cloud_agent_code_reviews)
+      .where(inArray(cloud_agent_code_reviews.id, reviewIds));
+    reviewIds.length = 0;
+  });
+
+  afterAll(async () => {
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
+  });
+
+  async function insertReview() {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values({
+        owned_by_user_id: testUser.id,
+        repo_full_name: REPO,
+        pr_number: 1,
+        pr_url: `https://github.com/${REPO}/pull/1`,
+        pr_title: 'Test PR',
+        pr_author: 'octocat',
+        base_ref: 'main',
+        head_ref: 'feature/test',
+        head_sha: `sha-${crypto.randomUUID()}`,
+        status: 'running',
+      })
+      .returning({ id: cloud_agent_code_reviews.id });
+    reviewIds.push(review.id);
+    return review.id;
+  }
+
+  it('skips the ownership select when the verified attempt matches', async () => {
+    const reviewId = await insertReview();
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: 'agent-verified',
+    });
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const updated = await updateCodeReviewAttemptForCallback({
+        codeReviewId: reviewId,
+        attemptId: attempt.id,
+        verifiedAttempt: { id: attempt.id, code_review_id: reviewId },
+        status: 'failed',
+        errorMessage: 'verified callback',
+        terminalReason: 'sandbox_error',
+      });
+
+      expect(updated.id).toBe(attempt.id);
+      expect(updated.status).toBe('failed');
+      expect(updated.error_message).toBe('verified callback');
+      expect(selectSpy).not.toHaveBeenCalled();
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('ignores a verified attempt that belongs to another review and throws not-found', async () => {
+    const reviewId = await insertReview();
+    const otherReviewId = await insertReview();
+    const foreignAttempt = await createCodeReviewAttempt({
+      codeReviewId: otherReviewId,
+      status: 'running',
+      sessionId: 'agent-foreign',
+    });
+
+    await expect(
+      updateCodeReviewAttemptForCallback({
+        codeReviewId: reviewId,
+        attemptId: foreignAttempt.id,
+        verifiedAttempt: { id: foreignAttempt.id, code_review_id: otherReviewId },
+        status: 'failed',
+        errorMessage: 'must not touch the foreign row',
+      })
+    ).rejects.toThrow('not found');
+
+    const stored = await getCodeReviewAttemptForReview(otherReviewId, foreignAttempt.id);
+    expect(stored?.status).toBe('running');
+    expect(stored?.error_message).toBeNull();
+  });
+
+  it('returns a terminal verified attempt unchanged', async () => {
+    const reviewId = await insertReview();
+    const terminalAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'failed',
+      sessionId: 'agent-terminal-verified',
+      errorMessage: 'startup failed',
+      terminalReason: 'sandbox_error',
+    });
+
+    const returned = await updateCodeReviewAttemptForCallback({
+      codeReviewId: reviewId,
+      attemptId: terminalAttempt.id,
+      verifiedAttempt: { id: terminalAttempt.id, code_review_id: reviewId },
+      status: 'cancelled',
+      errorMessage: 'late callback',
+      terminalReason: 'superseded',
+    });
+
+    expect(returned.id).toBe(terminalAttempt.id);
+    expect(returned.status).toBe('failed');
+    expect(returned.error_message).toBe('startup failed');
+    expect(returned.terminal_reason).toBe('sandbox_error');
+
+    const stored = await getCodeReviewAttemptForReview(reviewId, terminalAttempt.id);
+    expect(stored?.status).toBe('failed');
+    expect(stored?.error_message).toBe('startup failed');
+    expect(stored?.terminal_reason).toBe('sandbox_error');
+    expect(stored?.completed_at).toBe(terminalAttempt.completed_at);
+  });
+});
+
 describe('review list paging', () => {
   let testUser: User;
   const reviewIds: string[] = [];

@@ -3424,7 +3424,8 @@
     "couldNotConnectToPlay": "Nelze se připojit k Google Play. Zkontrolujte připojení a zkuste to znovu.",
     "productsUnavailablePlay": "Produkty Google Play nejsou k dispozici",
     "purchaseDifferentAccountPlay": "Tento nákup na Google Play není propojen s vaším účtem Kilo. Přihlaste se k účtu Google použitému k nákupu a zkuste to znovu.",
-    "purchaseMissingPurchaseToken": "Nákup na Google Play neobsahoval token nákupu."
+    "purchaseMissingPurchaseToken": "Nákup na Google Play neobsahoval token nákupu.",
+    "shareReferral": "Sdílet doporučení"
   },
   "consent": {
     "kilo": "Kilo",

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- catalog derivation, policy toggles, save decisions and search helpers share one model-access contract */
 import {
   modelAllowListChanges,
   type ModelSelection,
@@ -51,6 +52,22 @@ export function canonicalProviders(ids: readonly string[]): string[] {
 export function catalogProviderSlugs(models: readonly CatalogModel[]): string[] {
   const slugs = models.flatMap(model => model.inference_provider_ids ?? []);
   return canonicalProviders(slugs);
+}
+
+/**
+ * Whether the catalog names at least one inference provider. Exits on the first
+ * non-empty normalized slug instead of collecting, deduplicating and sorting
+ * every slug in the catalog.
+ */
+export function hasCatalogProviders(models: readonly CatalogModel[]): boolean {
+  for (const model of models) {
+    for (const providerId of model.inference_provider_ids ?? []) {
+      if (normalizeInferenceProviderId(providerId).length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -223,6 +240,27 @@ export function draftsEqual(a: ModelAccessDraft, b: ModelAccessDraft): boolean {
   );
 }
 
+function isServedByAllowedProvider(
+  providerIds: readonly string[] | undefined,
+  allowedProviders: ReadonlySet<string>
+): boolean {
+  if (providerIds === undefined || providerIds.length === 0) {
+    return true;
+  }
+  let hasProvider = false;
+  for (const providerId of providerIds) {
+    const slug = normalizeInferenceProviderId(providerId);
+    if (slug.length > 0) {
+      hasProvider = true;
+      if (allowedProviders.has(slug)) {
+        return true;
+      }
+    }
+  }
+  // A model that names no provider is only gated by the model allow list.
+  return !hasProvider;
+}
+
 /**
  * Dedicated routes bypass both policy lists. A virtual router still needs a
  * target, so it cannot keep a route open by itself, even when explicitly listed.
@@ -237,9 +275,10 @@ export function usableModelIds(params: {
   const usable = new Set<string>();
   for (const model of params.models) {
     const id = normalizeModelId(model.id);
-    const providers = normalizeInferenceProviderIds(model.inference_provider_ids ?? []);
-    const servedByAllowedProvider =
-      providers.length === 0 || providers.some(slug => allowedProviders.has(slug));
+    const servedByAllowedProvider = isServedByAllowedProvider(
+      model.inference_provider_ids,
+      allowedProviders
+    );
     const permitted =
       params.exemptModelIds?.has(id) === true || (allowed.has(id) && servedByAllowedProvider);
     if (permitted && !isVirtualRouter(id)) {
@@ -247,6 +286,83 @@ export function usableModelIds(params: {
     }
   }
   return [...usable].sort((a, b) => a.localeCompare(b));
+}
+
+/** One catalog model with the policy-independent work already done. */
+type PreparedUsableModel = Readonly<{
+  id: string;
+  exempt: boolean;
+  providerSlugs: readonly string[];
+}>;
+
+type PreparedUsableModels = readonly PreparedUsableModel[];
+
+/**
+ * Normalizes the catalog once for repeated policy checks: model ids, virtual
+ * router exclusion, exemption lookups, and provider slugs. The result only
+ * changes when the catalog or the exemption set changes.
+ */
+export function prepareUsableModels(
+  models: readonly CatalogModel[],
+  exemptModelIds?: ReadonlySet<string>
+): PreparedUsableModels {
+  const prepared: PreparedUsableModel[] = [];
+  for (const model of models) {
+    const id = normalizeModelId(model.id);
+    if (!isVirtualRouter(id)) {
+      prepared.push({
+        id,
+        exempt: exemptModelIds?.has(id) === true,
+        providerSlugs: normalizeInferenceProviderIds(model.inference_provider_ids ?? []),
+      });
+    }
+  }
+  return prepared;
+}
+
+type PreparedModelSource =
+  | { models: readonly CatalogModel[]; preparedModels?: PreparedUsableModels }
+  | { models?: undefined; preparedModels: PreparedUsableModels };
+
+/**
+ * Whether the draft leaves at least one model usable. Exits on the first one
+ * instead of collecting, deduplicating and sorting the whole usable set.
+ */
+export function hasUsableModel(
+  params: PreparedModelSource & {
+    draft: ModelAccessDraft;
+    exemptModelIds?: ReadonlySet<string>;
+  }
+): boolean {
+  const allowedProviders = new Set(normalizeInferenceProviderIds(params.draft.providerAllowList));
+  const allowed = new Set(params.draft.modelAllowList.map(normalizeModelId));
+  if (params.preparedModels !== undefined) {
+    for (const model of params.preparedModels) {
+      if (model.exempt) {
+        return true;
+      }
+      if (
+        allowed.has(model.id) &&
+        (model.providerSlugs.length === 0 ||
+          model.providerSlugs.some(slug => allowedProviders.has(slug)))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  for (const model of params.models ?? []) {
+    const id = normalizeModelId(model.id);
+    if (
+      !isVirtualRouter(id) &&
+      (params.exemptModelIds?.has(id) === true ||
+        (allowed.has(id) &&
+          isServedByAllowedProvider(model.inference_provider_ids, allowedProviders)))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -309,10 +425,12 @@ export function modelAccessSave(params: {
    * are a policy-filtered subset, so no save may write them.
    */
   providerCatalogLoaded: boolean;
-  /** The gateway catalog plus the organization's available models. */
-  models: readonly CatalogModel[];
   /** Bare ids classified by modelRows, where public catalog rows take precedence. */
-  exemptModelIds: ReadonlySet<string>;
+  exemptModelIds?: ReadonlySet<string>;
+  /** Precomputed by `prepareUsableModels`; when absent, prepared once here. */
+  preparedModels?: PreparedUsableModels;
+  /** The gateway catalog plus the organization's available models. */
+  models?: readonly CatalogModel[];
 }): ModelAccessSave {
   const providersChanged =
     params.draft.providerAllowList.join('\n') !== params.baseline.providerAllowList.join('\n');
@@ -329,10 +447,15 @@ export function modelAccessSave(params: {
   if (providerAllowList?.length === 0 && params.baseline.providerAllowList.length > 0) {
     return { kind: 'empty-provider-list' };
   }
-  if (
-    usableModelIds(params).length === 0 &&
-    usableModelIds({ ...params, draft: params.baseline }).length > 0
-  ) {
+  const hasUsable = (draft: ModelAccessDraft) =>
+    params.preparedModels
+      ? hasUsableModel({ draft, preparedModels: params.preparedModels })
+      : hasUsableModel({
+          draft,
+          models: params.models ?? [],
+          exemptModelIds: params.exemptModelIds,
+        });
+  if (!hasUsable(params.draft) && hasUsable(params.baseline)) {
     return { kind: 'empty-model-list' };
   }
   return {
@@ -342,22 +465,46 @@ export function modelAccessSave(params: {
   };
 }
 
-/** Whether any of a row's searchable fields contains the query, case-insensitively. */
-export function matchesSearch(fields: readonly (string | undefined)[], query: string): boolean {
-  const normalized = query.trim().toLocaleLowerCase();
-  if (normalized.length === 0) {
+export type PreparedSearchQuery = Readonly<{ normalized: string; folded: string }>;
+
+export type PreparedSearchField = Readonly<{ lowered: string; folded: string }>;
+
+/** Folds a query once so every row in a list can reuse it. */
+export function prepareSearchQuery(query: string): PreparedSearchQuery {
+  return { normalized: query.trim().toLocaleLowerCase(), folded: foldForSearch(query).trim() };
+}
+
+/** Precomputes the lowercase and folded forms of a row's defined search fields. */
+export function prepareSearchFields(
+  fields: readonly (string | undefined)[]
+): PreparedSearchField[] {
+  const prepared: PreparedSearchField[] = [];
+  for (const field of fields) {
+    if (field !== undefined) {
+      prepared.push({ lowered: field.toLocaleLowerCase(), folded: foldForSearch(field) });
+    }
+  }
+  return prepared;
+}
+
+/** Matches a row against a query prepared once for the whole list. */
+export function matchesPreparedSearch(
+  fields: readonly PreparedSearchField[],
+  query: PreparedSearchQuery
+): boolean {
+  if (query.normalized.length === 0) {
     return true;
   }
-  const folded = foldForSearch(query).trim();
-  return fields.some(field => {
-    if (field === undefined) {
-      return false;
-    }
-    if (field.toLocaleLowerCase().includes(normalized)) {
-      return true;
-    }
-    // Extra match, never a replacement: a row the locale-aware lowercase
-    // already found keeps matching, and folding adds "mistral" for "Mistrál".
-    return folded.length > 0 && foldForSearch(field).includes(folded);
-  });
+  // Extra match, never a replacement: a row the locale-aware lowercase
+  // already found keeps matching, and folding adds "mistral" for "Mistrál".
+  return fields.some(
+    field =>
+      field.lowered.includes(query.normalized) ||
+      (query.folded.length > 0 && field.folded.includes(query.folded))
+  );
+}
+
+/** Whether any of a row's searchable fields contains the query, case-insensitively. */
+export function matchesSearch(fields: readonly (string | undefined)[], query: string): boolean {
+  return matchesPreparedSearch(prepareSearchFields(fields), prepareSearchQuery(query));
 }

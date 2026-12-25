@@ -1,7 +1,14 @@
 /* eslint-disable typescript-eslint/no-deprecated -- react-test-renderer is the DOM-free renderer used to mount React/RN trees under vitest (same pattern as src/test/render-with-providers.tsx) */
+/* eslint-disable max-lines -- the FlashList viewport harness and the stale-cell recovery cases share one sheet mock */
 import '@/i18n';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { createElement } from 'react';
+import {
+  type ComponentType,
+  createElement,
+  Fragment,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,6 +26,53 @@ const { requestMock, readMock, writeMock } = vi.hoisted(() => ({
   writeMock: vi.fn(),
 }));
 
+/** The mounted viewport keeps only its first window of rows. */
+const FLASH_LIST_VIEWPORT_ROWS = 12;
+
+type FlashListMockProps = {
+  data?: readonly (ToolPart | undefined)[];
+  renderItem?: (info: { item: ToolPart | undefined; index: number }) => ReactNode;
+  keyExtractor?: (item: ToolPart | undefined, index: number) => string;
+  ListHeaderComponent?: ReactNode;
+  ListFooterComponent?: ReactNode;
+  ItemSeparatorComponent?: ComponentType | null;
+};
+
+const flashListMock = vi.hoisted(() => (props: FlashListMockProps) => {
+  const data = props.data ?? [];
+  const visible = data.slice(0, FLASH_LIST_VIEWPORT_ROWS);
+  const children: ReactNode[] = [];
+  if (props.ListHeaderComponent) {
+    children.push(createElement(Fragment, { key: 'header' }, props.ListHeaderComponent));
+  }
+  for (const [index, item] of visible.entries()) {
+    children.push(
+      createElement(
+        Fragment,
+        // Key by slot so a replaced item recycles the same cell fiber, the
+        // way FlashList reuses cells across data changes.
+        { key: index },
+        props.renderItem?.({ item, index }) ?? null
+      )
+    );
+    if (index < visible.length - 1 && props.ItemSeparatorComponent) {
+      children.push(
+        createElement(
+          Fragment,
+          { key: `separator-${index}` },
+          createElement(props.ItemSeparatorComponent)
+        )
+      );
+    }
+  }
+  if (props.ListFooterComponent) {
+    children.push(createElement(Fragment, { key: 'footer' }, props.ListFooterComponent));
+  }
+  return createElement('FlashList', props, ...children);
+});
+
+vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
+
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => ({
   requestToolSummaryTranslations: requestMock,
 }));
@@ -27,7 +81,7 @@ vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => 
 // hydration settles before the batch window closes.
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   readToolSummaryTranslations: readMock,
-  writeToolSummaryTranslation: writeMock,
+  writeToolSummaryTranslations: writeMock,
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({
@@ -111,6 +165,18 @@ function malformedPart(id: string): ToolPart {
   return { ...makePart(id, 'read', {}), state: null as unknown as ToolPart['state'] };
 }
 
+function sheetElement(
+  parts: readonly ToolPart[],
+  onOpenPart: (partId: string) => void
+): ReactElement {
+  return createElement(ToolRunSheet, {
+    visible: true,
+    parts,
+    onClose: vi.fn<() => void>(),
+    onOpenPart,
+  });
+}
+
 async function mountSheet(
   parts: readonly ToolPart[],
   onOpenPart: (partId: string) => void = vi.fn()
@@ -118,14 +184,7 @@ async function mountSheet(
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   await act(async () => {
     await Promise.resolve();
-    ref.current = TestRenderer.create(
-      createElement(ToolRunSheet, {
-        visible: true,
-        parts,
-        onClose: vi.fn<() => void>(),
-        onOpenPart,
-      })
-    );
+    ref.current = TestRenderer.create(sheetElement(parts, onOpenPart));
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -234,6 +293,81 @@ describe('ToolRunSheet mounted', () => {
         node => typeof node.type === 'string' && (node.type as string) === 'VanishedPartState'
       )
     ).toHaveLength(1);
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.unmount();
+    });
+  });
+
+  it('virtualizes long runs through FlashList instead of mounting every row', async () => {
+    const longParts = Array.from({ length: 120 }, (_, index) =>
+      makePart(`p${index}`, 'read', { filePath: `/repo/file-${index}.ts` })
+    );
+    const renderer = await mountSheet(longParts);
+
+    const lists = renderer.root.findAll(node => String(node.type) === 'FlashList');
+    expect(lists).toHaveLength(1);
+    const list = lists[0];
+    if (!list) {
+      throw new Error('FlashList not found');
+    }
+    expect(propOf(list, 'nestedScrollEnabled')).toBe(true);
+    expect(propOf(list, 'maintainVisibleContentPosition')).toEqual({ disabled: true });
+    expect(renderer.root.findAll(node => String(node.type) === 'ScrollView')).toHaveLength(0);
+    expect(renderer.root.findAllByType(FixedPartRow)).toHaveLength(FLASH_LIST_VIEWPORT_ROWS);
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.unmount();
+    });
+  });
+
+  it('tolerates stale FlashList indices past a shortened parts array', async () => {
+    const renderer = await mountSheet(PARTS);
+    const list = renderer.root.findAll(node => String(node.type) === 'FlashList')[0];
+    if (!list) {
+      throw new Error('FlashList not found');
+    }
+    const keyExtractor = propOf(list, 'keyExtractor') as (
+      item: ToolPart | undefined,
+      index: number
+    ) => string;
+    const renderItem = propOf(list, 'renderItem') as (info: {
+      item: ToolPart | undefined;
+      index: number;
+    }) => ReactNode;
+
+    expect(keyExtractor(PARTS[0], 0)).toBe('t1');
+    expect(keyExtractor(undefined, 99)).toBe('99');
+    expect(renderItem({ item: undefined, index: 99 })).toBeNull();
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.unmount();
+    });
+  });
+
+  it('recovers a recycled cell when a malformed part is replaced by a healthy one', async () => {
+    const onOpenPart = vi.fn<(partId: string) => void>();
+    const renderer = await mountSheet([malformedPart('bad')], onOpenPart);
+    expect(textsOf(renderer.root)).toContain('Failed to render content');
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(
+        sheetElement([makePart('t1', 'read', { filePath: '/repo/app.ts' })], onOpenPart)
+      );
+    });
+
+    expect(textsOf(renderer.root)).not.toContain('Failed to render content');
+    const rows = renderer.root.findAllByType(FixedPartRow);
+    expect(rows).toHaveLength(1);
+    const row = rows[0];
+    if (!row) {
+      throw new Error('row not found');
+    }
+    expect(propOf(row, 'label')).toBe('app.ts');
 
     await act(async () => {
       await Promise.resolve();

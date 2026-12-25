@@ -7,7 +7,6 @@ import {
   findingsEmptyCopyKey,
   flattenCouncilFindings,
   gateThresholdLabel,
-  reviewCancellationCopy,
   reviewFailureCopy,
   selectRetryAction,
   severityLabelKey,
@@ -81,8 +80,6 @@ describe('reviewFailureCopy', () => {
     ['selected_model_unavailable', 'selectedModelUnavailable'],
     ['repeated_repository_clone_timeout', 'repeatedRepositoryCloneTimeout'],
   ] as const)('uses localized action-required copy for %s', (reason, copyKey) => {
-    // The action-required description ends with its own instruction, so the
-    // caller must not print a second one under it.
     expect(reviewFailureCopy(i18n.t, 'Internal diagnostic', reason)).toEqual({
       message: i18n.t(`codeReviewer.actionRequired.${copyKey}.description`),
       namesRecovery: true,
@@ -92,8 +89,6 @@ describe('reviewFailureCopy', () => {
   it.each([null, 'upstream_error', 'future-reason'])(
     'does not expose unknown diagnostics for %s',
     reason => {
-      // The generic failure statement promises nothing, so the caller owns the
-      // recovery control and this copy never asks for a retry.
       expect(reviewFailureCopy(i18n.t, 'Internal diagnostic', reason)).toEqual({
         message: i18n.t('codeReviewer.reviewDetail.reviewFailed'),
         namesRecovery: false,
@@ -200,111 +195,10 @@ describe('selectRetryAction', () => {
   });
 });
 
-describe('reviewCancellationCopy', () => {
-  const copy = (over: {
-    status: string;
-    errorMessage: string | null;
-    terminalReason?: string | null;
-    platformLabel?: string;
-  }) =>
-    reviewCancellationCopy(i18n.t, {
-      platformLabel: 'GitHub',
-      ...over,
-    });
-
-  it('leaves reviews that did not end cancelled or interrupted alone', () => {
-    expect(
-      copy({ status: 'completed', errorMessage: 'Superseded by new push', terminalReason: null })
-    ).toBeNull();
-  });
-
-  it('shows nothing when there is no stored message to explain', () => {
-    expect(copy({ status: 'cancelled', errorMessage: null })).toBeNull();
-  });
-
-  it('explains a review replaced by a newer commit, by reason or by message', () => {
-    const expected = {
-      message: i18n.t('codeReviewer.reviewDetail.cancelReasonSuperseded'),
-      // A replacement states the outcome and no way forward of its own, so the
-      // caller still owns the sentence that explains the recovery control.
-      namesRecovery: false,
-    };
-    expect(copy({ status: 'cancelled', errorMessage: 'Superseded by new push' })).toEqual(expected);
-    expect(
-      copy({
-        status: 'cancelled',
-        errorMessage: 'Superseded by duplicate merge-commit continuation',
-      })
-    ).toEqual(expected);
-    expect(
-      copy({ status: 'cancelled', errorMessage: 'worker stopped', terminalReason: 'superseded' })
-    ).toEqual(expected);
-  });
-
-  it('names the disconnected platform in the recovery step', () => {
-    const message = 'Platform integration disconnected';
-    expect(copy({ status: 'cancelled', errorMessage: message, platformLabel: 'GitLab' })).toEqual({
-      message: i18n.t('codeReviewer.reviewDetail.cancelReasonIntegrationDisconnected', {
-        platform: 'GitLab',
-      }),
-      // The sentence ends by saying to reconnect and re-run, so the card must not
-      // print a second instruction under it.
-      namesRecovery: true,
-    });
-  });
-
-  it('explains both Bitbucket cancellation causes', () => {
-    expect(copy({ status: 'cancelled', errorMessage: 'Bitbucket Code Reviewer disabled' })).toEqual(
-      {
-        message: i18n.t('codeReviewer.reviewDetail.cancelReasonBitbucketReviewerDisabled'),
-        // Ending with "Enable it again, then re-run the review." makes this the
-        // second sentence that carries its own instruction.
-        namesRecovery: true,
-      }
-    );
-    expect(
-      copy({
-        status: 'cancelled',
-        errorMessage: 'Bitbucket pull request state superseded this review',
-      })
-    ).toEqual({
-      message: i18n.t('codeReviewer.reviewDetail.cancelReasonBitbucketPullRequestChanged'),
-      namesRecovery: false,
-    });
-  });
-
-  it('falls back to the outcome for a cause the row cannot tell apart', () => {
-    expect(copy({ status: 'cancelled', errorMessage: 'Cancelled by user' })).toEqual({
-      message: i18n.t('codeReviewer.reviewDetail.cancelReasonCancelled'),
-      // "This review was cancelled." names no next step either.
-      namesRecovery: false,
-    });
-    expect(copy({ status: 'interrupted', errorMessage: 'container restarted' })).toEqual({
-      message: i18n.t('codeReviewer.reviewDetail.cancelReasonInterrupted'),
-      namesRecovery: false,
-    });
-  });
-
-  it('reads an interrupt persisted as cancelled by its reason', () => {
-    expect(
-      copy({
-        status: 'cancelled',
-        errorMessage: 'container restarted',
-        terminalReason: 'interrupted',
-      })
-    ).toEqual({
-      message: i18n.t('codeReviewer.reviewDetail.cancelReasonInterrupted'),
-      namesRecovery: false,
-    });
-  });
-});
-
 describe('findingsEmptyCopyKey', () => {
   it.each(['queued', 'pending', 'running'])(
     'reports an unfinished review as still in progress (%s)',
     status => {
-      // A review that has not ended has no result to report, so the section may
-      // never read as a clean "no findings" outcome.
       expect(findingsEmptyCopyKey(status)).toBe('codeReviewer.reviewDetail.findingsInProgress');
     }
   );
@@ -318,19 +212,13 @@ describe('findingsEmptyCopyKey', () => {
   it('says the results are unavailable without repeating the failure', () => {
     expect(findingsEmptyCopyKey('failed')).toBe('codeReviewer.reviewDetail.findingsUnavailable');
     const line = i18n.t('codeReviewer.reviewDetail.findingsUnavailable');
-    // The badge and the reason card state the failure, so this line only says
-    // that the section has nothing to show and its results are unavailable.
     expect(line).not.toBe(i18n.t('codeReviewer.reviewDetail.reviewFailed'));
     expect(line).not.toMatch(/fail/i);
-    // "No findings" is the result of a review that finished clean, so a failed
-    // review may never read as one.
     expect(line).not.toBe(i18n.t('codeReviewer.reviewDetail.noFindings'));
   });
 
   it('reports an ended review with no findings as a result', () => {
     expect(findingsEmptyCopyKey('completed')).toBe('codeReviewer.reviewDetail.noFindings');
-    // A status the catalog does not know yet still ended, so a clean result is
-    // the only claim left to make.
     expect(findingsEmptyCopyKey('something-new')).toBe('codeReviewer.reviewDetail.noFindings');
   });
 

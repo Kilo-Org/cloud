@@ -43,6 +43,12 @@ export const calls = new Map<string, TransferCall>();
 
 const listeners = new Set<() => void>();
 let snapshot: readonly SshTransfer[] = [];
+let clearTransfersHook: (() => void) | null = null;
+
+/** Lets the transfer store cancel pending coalesced progress before a wipe. */
+export function setClearTransfersHook(hook: () => void): void {
+  clearTransfersHook = hook;
+}
 
 export function publishTransfers(): void {
   snapshot = [...transfers.values()].toReversed();
@@ -68,6 +74,7 @@ export function transfersSnapshot(): readonly SshTransfer[] {
  * metadata at an account boundary.
  */
 export function clearAllTransfers(): void {
+  clearTransfersHook?.();
   for (const job of jobs.values()) {
     job.controller.abort();
   }

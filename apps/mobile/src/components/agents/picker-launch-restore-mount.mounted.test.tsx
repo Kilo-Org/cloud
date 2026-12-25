@@ -14,8 +14,7 @@ const appState = vi.hoisted(() => ({
   currentState: 'active' as string,
   listeners: new Set<(next: string) => void>(),
 }));
-const readPickerRestoreRecord = vi.hoisted(() => vi.fn());
-const clearPickerRestoreRecord = vi.hoisted(() => vi.fn());
+const consumePickerRestoreRecord = vi.hoisted(() => vi.fn());
 
 vi.mock('expo-router', () => ({
   useRouter: () => ({ navigate: routerNavigate }),
@@ -46,8 +45,7 @@ vi.mock('@/lib/hooks/use-current-user-id', () => ({
 vi.mock('@/lib/agent-attachments/picker-launch-context', () => ({
   // The restore reads the shared recovery window from this module.
   PICKER_LAUNCH_CONTEXT_TTL_MS: 10 * 60 * 1000,
-  readPickerRestoreRecord,
-  clearPickerRestoreRecord,
+  consumePickerRestoreRecord,
 }));
 
 function launchContext(overrides: Record<string, unknown> = {}) {
@@ -104,12 +102,12 @@ beforeEach(() => {
   state.segments = ['(app)', '(tabs)', '(0_home)'];
   appState.currentState = 'active';
   appState.listeners.clear();
-  readPickerRestoreRecord.mockResolvedValue(launchContext());
+  consumePickerRestoreRecord.mockResolvedValue(launchContext());
 });
 
 describe('PickerLaunchRestoreMount', () => {
   it('reopens the new-session composer when the app starts back in the foreground', async () => {
-    readPickerRestoreRecord.mockResolvedValue(launchContext({ organizationId: 'org_123' }));
+    consumePickerRestoreRecord.mockResolvedValue(launchContext({ organizationId: 'org_123' }));
 
     await mount();
 
@@ -117,11 +115,11 @@ describe('PickerLaunchRestoreMount', () => {
     expect(routerNavigate).toHaveBeenCalledWith('/(app)/agent-chat/new?organizationId=org_123');
     // The decision is taken once per start, so the record cannot reopen the
     // composer again on a later start.
-    expect(clearPickerRestoreRecord).toHaveBeenCalledTimes(1);
+    expect(consumePickerRestoreRecord).toHaveBeenCalledTimes(1);
   });
 
   it('reopens the session composer that launched the picker', async () => {
-    readPickerRestoreRecord.mockResolvedValue(
+    consumePickerRestoreRecord.mockResolvedValue(
       launchContext({ surface: 'agent-chat', sessionId: 'ses_0123456789abcdef0123456789' })
     );
 
@@ -153,7 +151,7 @@ describe('PickerLaunchRestoreMount', () => {
     state.userId = undefined;
     const renderer = await mount();
 
-    expect(readPickerRestoreRecord).not.toHaveBeenCalled();
+    expect(consumePickerRestoreRecord).not.toHaveBeenCalled();
     expect(routerNavigate).not.toHaveBeenCalled();
 
     state.userId = 'user-1';
@@ -169,11 +167,20 @@ describe('PickerLaunchRestoreMount', () => {
 
     expect(routerNavigate).not.toHaveBeenCalled();
     // Declining still retires the record: the start decided.
-    expect(clearPickerRestoreRecord).toHaveBeenCalledTimes(1);
+    expect(consumePickerRestoreRecord).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts cleanly when there is no restore record', async () => {
+    consumePickerRestoreRecord.mockResolvedValue(null);
+
+    await mount();
+
+    expect(consumePickerRestoreRecord).toHaveBeenCalledTimes(1);
+    expect(routerNavigate).not.toHaveBeenCalled();
   });
 
   it('ignores another account’s launch', async () => {
-    readPickerRestoreRecord.mockResolvedValue(launchContext({ userId: 'user-2' }));
+    consumePickerRestoreRecord.mockResolvedValue(launchContext({ userId: 'user-2' }));
 
     await mount();
 
@@ -181,7 +188,7 @@ describe('PickerLaunchRestoreMount', () => {
   });
 
   it('ignores a launch older than the recovery window', async () => {
-    readPickerRestoreRecord.mockResolvedValue(
+    consumePickerRestoreRecord.mockResolvedValue(
       launchContext({ launchedAt: Date.now() - 11 * 60 * 1000 })
     );
 

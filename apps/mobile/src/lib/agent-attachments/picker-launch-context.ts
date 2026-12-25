@@ -43,12 +43,11 @@ const pickerLaunchContextSchema = z.object({
   launchedAt: z.number(),
 });
 
-async function readStoredContext(key: string): Promise<PickerLaunchContext | null> {
+function parseStoredContext(raw: string | null): PickerLaunchContext | null {
+  if (!raw) {
+    return null;
+  }
   try {
-    const raw = await SecureStore.getItemAsync(key);
-    if (!raw) {
-      return null;
-    }
     const result = pickerLaunchContextSchema.safeParse(JSON.parse(raw));
     return result.success ? result.data : null;
   } catch {
@@ -56,9 +55,35 @@ async function readStoredContext(key: string): Promise<PickerLaunchContext | nul
   }
 }
 
-/** Persist the launching composer + account before the picker opens. */
-export async function writePickerLaunchContext(context: PickerLaunchContext): Promise<void> {
-  await SecureStore.setItemAsync(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(context));
+async function readStoredContext(key: string): Promise<PickerLaunchContext | null> {
+  try {
+    return parseStoredContext(await SecureStore.getItemAsync(key));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persist the launching composer + account and the restore record beside it
+ * before the picker opens. Both writes share one serialized value and start
+ * together; both are waited on before reporting the first failure so a partial
+ * write cannot race with a later clear. Any background retirement of an older
+ * restore record is awaited first so its delete cannot land after this write.
+ */
+export async function writePickerLaunchRecords(context: PickerLaunchContext): Promise<void> {
+  if (pendingRestoreRecordRetirement !== null) {
+    await waitForPendingRestoreRecordRetirement();
+  }
+  const serialized = JSON.stringify(context);
+  const results = await Promise.allSettled([
+    SecureStore.setItemAsync(PICKER_LAUNCH_CONTEXT_KEY, serialized),
+    SecureStore.setItemAsync(PICKER_RESTORE_RECORD_KEY, serialized),
+  ]);
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      throw result.reason;
+    }
+  }
 }
 
 /** Read and parse the stored context. Returns `null` on absence or a bad shape. */
@@ -73,18 +98,63 @@ export async function clearPickerLaunchContext(): Promise<void> {
 }
 
 /**
- * Persist the composer a launch belongs to, beside the launch context. The
- * composer removes it when the picker returns, so a record still here at the
- * next start is a composer the app lost and can reopen.
+ * Read and parse the composer record left by a launch, retiring any stored
+ * value in the background. Normal starts with no stored record never touch the
+ * store; a stored record is deleted best-effort without delaying the caller.
  */
-export async function writePickerRestoreRecord(context: PickerLaunchContext): Promise<void> {
-  await SecureStore.setItemAsync(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
+export async function consumePickerRestoreRecord(): Promise<PickerLaunchContext | null> {
+  let raw: string | null = null;
+  try {
+    raw = await SecureStore.getItemAsync(PICKER_RESTORE_RECORD_KEY);
+  } catch {
+    return null;
+  }
+  if (raw === null) {
+    return null;
+  }
+  startRetirePickerRestoreRecord();
+  return parseStoredContext(raw);
 }
 
-/** Read the composer record left by a launch, or `null` when there is none. */
-export async function readPickerRestoreRecord(): Promise<PickerLaunchContext | null> {
-  const record = await readStoredContext(PICKER_RESTORE_RECORD_KEY);
-  return record;
+/**
+ * Tracks the in-flight best-effort delete so a later launch write can wait for
+ * it instead of racing the delete and losing the fresh restore record.
+ */
+type PendingRestoreRecordRetirement = { promise: Promise<void> };
+
+let pendingRestoreRecordRetirement: PendingRestoreRecordRetirement | null = null;
+
+function startRetirePickerRestoreRecord(): void {
+  const previousRetirement = pendingRestoreRecordRetirement?.promise ?? null;
+  const pending: PendingRestoreRecordRetirement = { promise: Promise.resolve() };
+  pendingRestoreRecordRetirement = pending;
+  const run = async (): Promise<void> => {
+    if (previousRetirement !== null) {
+      await previousRetirement;
+    }
+    await retirePickerRestoreRecord();
+    if (pendingRestoreRecordRetirement === pending) {
+      pendingRestoreRecordRetirement = null;
+    }
+  };
+  pending.promise = run();
+}
+
+async function waitForPendingRestoreRecordRetirement(): Promise<void> {
+  const pendingRetirement = pendingRestoreRecordRetirement;
+  if (pendingRetirement === null) {
+    return;
+  }
+  await pendingRetirement.promise;
+  await waitForPendingRestoreRecordRetirement();
+}
+
+async function retirePickerRestoreRecord(): Promise<void> {
+  try {
+    await SecureStore.deleteItemAsync(PICKER_RESTORE_RECORD_KEY);
+  } catch {
+    // Best effort: the TTL retires a record that could not be deleted.
+  }
 }
 
 /** Remove the composer record once the app decided what to do with it. */

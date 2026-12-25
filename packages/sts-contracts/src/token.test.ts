@@ -30,6 +30,7 @@ import {
   STS_CODE_REVIEW_DISPATCH,
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
   STS_GIT_TOKEN_SERVICE_ROUTES,
   STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
   STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
@@ -1077,5 +1078,12 @@ describe('production origins', () => {
     expect(origin.protocol).toBe('https:');
     expect(origin.origin).toBe(SESSION_SYNC_PRODUCTION_ORIGIN);
     expect(SESSION_SYNC_PRODUCTION_ORIGIN).toBe('https://session-sync.kiloapps.io');
+  });
+
+  it('names the git-token-service production origin', () => {
+    const origin = new URL(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN);
+    expect(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN).toBe('https://git-token-service.kilosessions.ai');
   });
 });

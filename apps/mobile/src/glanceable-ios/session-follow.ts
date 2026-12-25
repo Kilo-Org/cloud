@@ -138,10 +138,26 @@ export function endCard(
  * Stop following one session in this process: its card, its press state, and
  * the scope record it was followed under.
  */
-export function forgetFollow(sessionId: string): void {
+function forgetFollow(sessionId: string): void {
   clearSessionCardPress(sessionId);
   cardScopes.forgetSessionCardScopes([sessionId]);
   if (cards.delete(sessionId)) {
+    emit();
+  }
+}
+
+/**
+ * Stop following a batch of sessions in this process: clear their press state,
+ * drop them from the map, and emit once. The caller owns the scope records, so
+ * a restore can clear them in one keychain write.
+ */
+export function dropFollowedSessions(sessionIds: readonly string[]): void {
+  let changed = false;
+  for (const sessionId of sessionIds) {
+    clearSessionCardPress(sessionId);
+    changed = cards.delete(sessionId) || changed;
+  }
+  if (changed) {
     emit();
   }
 }

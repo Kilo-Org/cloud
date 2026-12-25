@@ -46,6 +46,7 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
    temporary files, so teardown removes them instead of waiting for the reaper.
    */
   func invalidate() {
+    mirror.invalidateCache()
     try? FileManager.default.removeItem(at: Self.stagingRoot)
   }
 
@@ -136,21 +137,12 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
    The safe, single-component filename this extension hands out for a manifest
    entry: sanitized, then deduplicated against the rest of the session's
    entries in the manifest's own order, exactly as enumeration resolves them,
-   so the item's filename and the staged URL agree.
+   so the item's filename and the staged URL agree. The mirror resolves the
+   whole session once per manifest stamp and serves both enumeration and
+   per-item lookups from that cache.
    */
   private func resolvedFilename(file: ArtifactManifest.File, sessionId: String) -> String {
-    var taken = Set<String>()
-    var resolved: String?
-    for entry in mirror.session(id: sessionId)?.files ?? [] {
-      let candidate = ArtifactFileName.unique(
-        ArtifactFileName.sanitize(id: entry.id, name: entry.name, mime: entry.mime),
-        taken: &taken
-      )
-      if entry.id == file.id {
-        resolved = candidate
-      }
-    }
-    return resolved ?? ArtifactFileName.sanitize(id: file.id, name: file.name, mime: file.mime)
+    mirror.resolvedFilename(for: file, inSession: sessionId)
   }
 
   func createItem(
@@ -198,18 +190,18 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
   ) throws -> NSFileProviderEnumerator {
     switch ArtifactItemIdentifier(containerItemIdentifier) {
     case .root:
-      return ArtifactsEnumerator(container: .root)
+      return ArtifactsEnumerator(container: .root, mirror: mirror)
     case .session(let sessionId):
       guard mirror.session(id: sessionId) != nil else {
         throw NSFileProviderError(.noSuchItem)
       }
-      return ArtifactsEnumerator(container: .session(sessionId))
+      return ArtifactsEnumerator(container: .session(sessionId), mirror: mirror)
     case .file:
       throw NSFileProviderError(.noSuchItem)
     case .unknown:
       // The system asks for the working set and the trash on its own schedule;
       // this location has neither, so it enumerates nothing instead of failing.
-      return ArtifactsEnumerator(container: .unknown)
+      return ArtifactsEnumerator(container: .unknown, mirror: mirror)
     }
   }
 
@@ -432,11 +424,12 @@ final class ArtifactItem: NSObject, NSFileProviderItem {
  with no artifacts is an empty folder in the Files app, never an error.
  */
 final class ArtifactsEnumerator: NSObject, NSFileProviderEnumerator {
-  private let mirror = ArtifactMirror()
+  private let mirror: ArtifactMirror
   private let container: ArtifactItemIdentifier
 
-  init(container: ArtifactItemIdentifier) {
+  init(container: ArtifactItemIdentifier, mirror: ArtifactMirror = ArtifactMirror()) {
     self.container = container
+    self.mirror = mirror
     super.init()
   }
 
@@ -585,9 +578,32 @@ final class ArtifactMirror: @unchecked Sendable {
     let size: Int?
   }
 
+  /**
+   The most sessions whose resolved filenames are kept at once. Bounded so a
+   long-lived extension cannot retain names for every session it has ever
+   listed; the least recently used session is evicted first.
+   */
+  static let maxCachedSessions = 64
+  /** How long a resolved session filename set stays valid. */
+  static let filenameCacheTTL: TimeInterval = 5 * 60
+
+  /** One session's ordered filenames and the file-id dictionary beside them. */
+  private struct ResolvedFilenames {
+    let ordered: [String]
+    let byId: [String: String]
+  }
+
+  private struct FilenameCacheEntry {
+    let stamp: ManifestStamp
+    let filenames: ResolvedFilenames
+    let createdAt: Date
+  }
+
   private let lock = NSLock()
   private var cachedManifest: ArtifactManifest?
   private var cachedStamp: ManifestStamp?
+  private var filenameCache: [String: FilenameCacheEntry] = [:]
+  private var filenameCacheOrder: [String] = []
 
   /**
    The manifest, or nil when there is none (signed out, or a first run that has
@@ -604,31 +620,192 @@ final class ArtifactMirror: @unchecked Sendable {
   func manifest() -> ArtifactManifest? {
     lock.lock()
     defer { lock.unlock() }
+    return manifestWithStampLocked()?.manifest
+  }
+
+  /**
+   The memoized manifest together with the stamp of the file it was decoded
+   from, captured under the caller's held lock.
+
+   A lookup that pairs decoded content with per-session cached filenames needs
+   both from the same read: taking the session through `manifest()` and the
+   stamp under a second lock acquisition could pair one rewrite's session with
+   another rewrite's cached names.
+   */
+  private func manifestWithStampLocked() -> (manifest: ArtifactManifest, stamp: ManifestStamp?)? {
     if ArtifactLockState.isWithheld() {
+      clearFilenameCacheLocked()
       cachedManifest = nil
       cachedStamp = nil
       return nil
     }
     guard let url = Self.manifestURL() else {
+      clearFilenameCacheLocked()
       cachedManifest = nil
       cachedStamp = nil
       return nil
     }
     let stamp = Self.stamp(of: url)
     if let cached = cachedManifest, let stamp, cachedStamp == stamp {
-      return cached
+      return (cached, stamp)
     }
+    // A changed stamp means every resolved filename keyed to the old one is
+    // stale, so drop it before decoding the new manifest.
+    clearFilenameCacheLocked()
     guard let data = try? Data(contentsOf: url),
       let manifest = try? JSONDecoder().decode(ArtifactManifest.self, from: data),
       manifest.version == Self.supportedManifestVersion
     else {
+      clearFilenameCacheLocked()
       cachedManifest = nil
       cachedStamp = nil
       return nil
     }
     cachedManifest = manifest
     cachedStamp = stamp
-    return manifest
+    return (manifest, stamp)
+  }
+
+  /**
+   Drop every memoized decode and resolved filename set. Called from the
+   extension's teardown and whenever the underlying manifest stops being
+   readable.
+   */
+  func invalidateCache() {
+    lock.lock()
+    defer { lock.unlock() }
+    cachedManifest = nil
+    cachedStamp = nil
+    clearFilenameCacheLocked()
+  }
+
+  private func clearFilenameCacheLocked() {
+    filenameCache.removeAll()
+    filenameCacheOrder.removeAll()
+  }
+
+  private func touchFilenameCacheLocked(_ sessionId: String) {
+    if let index = filenameCacheOrder.firstIndex(of: sessionId) {
+      filenameCacheOrder.remove(at: index)
+    }
+    filenameCacheOrder.append(sessionId)
+  }
+
+  private func storeFilenameCacheLocked(
+    sessionId: String,
+    stamp: ManifestStamp,
+    filenames: ResolvedFilenames,
+    now: Date
+  ) {
+    filenameCache[sessionId] = FilenameCacheEntry(
+      stamp: stamp,
+      filenames: filenames,
+      createdAt: now
+    )
+    touchFilenameCacheLocked(sessionId)
+    while filenameCache.count > Self.maxCachedSessions, let oldest = filenameCacheOrder.first {
+      filenameCacheOrder.removeFirst()
+      filenameCache.removeValue(forKey: oldest)
+    }
+  }
+
+  private static func computeResolvedFilenames(files: [ArtifactManifest.File]) -> ResolvedFilenames {
+    var taken = Set<String>()
+    var ordered: [String] = []
+    ordered.reserveCapacity(files.count)
+    var byId: [String: String] = [:]
+    for file in files {
+      let name = ArtifactFileName.unique(
+        ArtifactFileName.sanitize(id: file.id, name: file.name, mime: file.mime),
+        taken: &taken
+      )
+      ordered.append(name)
+      byId[file.id] = name
+    }
+    return ResolvedFilenames(ordered: ordered, byId: byId)
+  }
+
+  /**
+   One session's sanitized, deduplicated filenames in manifest order, cached
+   against the manifest stamp that produced them.
+
+   Both the cache hit and the store validate against the stamp the session was
+   read under, so a session from one rewrite can never be paired with names
+   cached for another. The hit path is checked under the lock and touched for
+   LRU order. A miss computes outside the lock, then re-validates that the
+   cached manifest is still non-nil and carries the snapshot stamp before
+   storing, so a lock withholding, explicit invalidation, or manifest rewrite
+   racing the computation can never publish stale names.
+   */
+  private func resolvedFilenames(
+    for session: ArtifactManifest.Session,
+    sessionId: String,
+    stamp: ManifestStamp?,
+    now: Date = Date()
+  ) -> ResolvedFilenames {
+    guard let stamp else {
+      return Self.computeResolvedFilenames(files: session.files)
+    }
+    lock.lock()
+    if cachedManifest != nil, cachedStamp == stamp,
+      let entry = filenameCache[sessionId], entry.stamp == stamp
+    {
+      let elapsed = now.timeIntervalSince(entry.createdAt)
+      if elapsed >= 0 && elapsed < Self.filenameCacheTTL {
+        touchFilenameCacheLocked(sessionId)
+        lock.unlock()
+        return entry.filenames
+      }
+      filenameCache.removeValue(forKey: sessionId)
+      filenameCacheOrder.removeAll { $0 == sessionId }
+    }
+    lock.unlock()
+
+    let resolved = Self.computeResolvedFilenames(files: session.files)
+    lock.lock()
+    defer { lock.unlock() }
+    if cachedManifest != nil, cachedStamp == stamp {
+      storeFilenameCacheLocked(
+        sessionId: sessionId,
+        stamp: stamp,
+        filenames: resolved,
+        now: now
+      )
+    }
+    return resolved
+  }
+
+  /**
+   The safe, single-component filename for one manifest entry, using the
+   session's cached resolution so per-item lookups stay O(1) after the first
+   enumeration of a session.
+   */
+  func resolvedFilename(for file: ArtifactManifest.File, inSession sessionId: String) -> String {
+    guard let snapshot = sessionWithStamp(id: sessionId) else {
+      return ArtifactFileName.sanitize(id: file.id, name: file.name, mime: file.mime)
+    }
+    let filenames = resolvedFilenames(
+      for: snapshot.session,
+      sessionId: sessionId,
+      stamp: snapshot.stamp
+    )
+    return filenames.byId[file.id]
+      ?? ArtifactFileName.sanitize(id: file.id, name: file.name, mime: file.mime)
+  }
+
+  /**
+   A session together with the manifest stamp it was read under, captured in
+   one locked read so resolving its filenames never mixes rewrites.
+   */
+  private func sessionWithStamp(id: String) -> (session: ArtifactManifest.Session, stamp: ManifestStamp?)? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let snapshot = manifestWithStampLocked(),
+      let session = snapshot.manifest.sessions.first(where: { $0.id == id })
+    else {
+      return nil
+    }
+    return (session, snapshot.stamp)
   }
 
   func session(id: String) -> ArtifactManifest.Session? {
@@ -661,23 +838,23 @@ final class ArtifactMirror: @unchecked Sendable {
     case .root:
       return (manifest()?.sessions ?? []).map { ArtifactItem(session: $0) }
     case .session(let sessionId):
-      guard let session = session(id: sessionId) else {
+      guard let snapshot = sessionWithStamp(id: sessionId) else {
         return []
       }
-      // Names are sanitized and deduplicated here, so the item the
+      // Names are resolved once per session stamp, so the item the
       // enumeration hands out and the URL `fetchContents` stages agree on one
-      // safe filename per entry.
-      var taken = Set<String>()
-      return session.files.map { file in
-        let name = ArtifactFileName.unique(
-          ArtifactFileName.sanitize(id: file.id, name: file.name, mime: file.mime),
-          taken: &taken
-        )
+      // safe filename per entry without re-sanitizing every entry per lookup.
+      let filenames = resolvedFilenames(
+        for: snapshot.session,
+        sessionId: sessionId,
+        stamp: snapshot.stamp
+      )
+      return snapshot.session.files.enumerated().map { index, file in
         let modified = fileAttributes(sessionId: sessionId, fileId: file.id)?.modified
         return ArtifactItem(
           file: file,
           sessionId: sessionId,
-          filename: name,
+          filename: filenames.ordered[index],
           contentModificationDate: modified
         )
       }

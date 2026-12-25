@@ -4,6 +4,7 @@ import {
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
 
+import { STS_GIT_TOKEN_SERVICE_AUDIENCE } from '@kilocode/sts-contracts';
 import { GITHUB_USER_DISCONNECT_SCOPE, resourceOriginOf } from '@kilocode/uts-contracts';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import {
@@ -29,7 +30,7 @@ async function mintDisconnectBearer(
   const setup = existingBrowserSessionSetup();
   if (
     !setup ||
-    base.origin !== resourceOriginOf(setup.environment, 'git-token-service') ||
+    base.origin !== resourceOriginOf(setup.environment, STS_GIT_TOKEN_SERVICE_AUDIENCE) ||
     base.username ||
     base.password ||
     base.pathname !== '/' ||

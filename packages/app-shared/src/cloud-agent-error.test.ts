@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE,
+  isCloudAgentRefusalStatus,
   readCloudAgentErrorFields,
   sessionReadUnavailableMessage,
 } from './cloud-agent-error';
@@ -35,6 +36,36 @@ describe('CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE', () => {
     expect(
       (CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE as Record<number, string | undefined>)[418]
     ).toBeUndefined();
+  });
+});
+
+describe('isCloudAgentRefusalStatus', () => {
+  it.each([
+    [400, true],
+    [401, true],
+    [402, true],
+    [403, true],
+    [404, true],
+    [405, true],
+    [408, false],
+    [409, true],
+    [412, true],
+    [413, true],
+    [415, true],
+    [422, true],
+    [429, true],
+    [499, false],
+    [500, false],
+    [501, false],
+    [502, false],
+    [503, false],
+    [504, false],
+  ] as const)('classifies mapped status %i as refusal=%s', (status, refused) => {
+    expect(isCloudAgentRefusalStatus(status)).toBe(refused);
+  });
+
+  it.each([418, 700])('does not treat unmapped status %i as a refusal', status => {
+    expect(isCloudAgentRefusalStatus(status)).toBe(false);
   });
 });
 

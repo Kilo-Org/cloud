@@ -92,7 +92,6 @@ type PrMergeSheetProps = Readonly<{
    * gate derived from the merge state.
    */
   mergeStateRetry: Readonly<{ retry: () => void; isRetrying: boolean }>;
-  onRefetch: () => Promise<void>;
   onDismiss: () => void;
 }>;
 
@@ -115,7 +114,6 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
     mergeState,
     autoMergeCapability,
     mergeStateRetry,
-    onRefetch,
     onDismiss,
   } = props;
   const { t } = useTranslation();
@@ -189,7 +187,6 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
     titleRef,
     messageRef,
     clearMergeDraft,
-    onRefetch,
     onDismiss,
   });
 

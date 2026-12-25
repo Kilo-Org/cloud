@@ -15,6 +15,10 @@
  * caller `set`s them back to a value the predicate rejects, so the budget
  * bounds only what is no longer in use.
  *
+ * An optional `onEvict` hook is called whenever an entry leaves the cache —
+ * replacement, eviction, deletion, or clear — so a caller can keep secondary
+ * indexes in sync without retaining the removed value.
+ *
  * Bounding by weight — not by an entry count — keeps a transcript of a few huge
  * messages from pinning as much memory as a transcript of thousands of tiny
  * ones.
@@ -23,13 +27,19 @@ export class CharacterBoundedCache<T> {
   private readonly entries = new Map<string, { value: T; weight: number; pinned: boolean }>();
   private readonly maxWeight: number;
   private readonly pinned: (value: T) => boolean;
+  private readonly onEvict: ((key: string, value: T) => void) | undefined;
   private totalWeight = 0;
   private pinnedWeight = 0;
   private pinnedEntries = 0;
 
-  constructor(maxWeight: number, pinned: (value: T) => boolean = () => false) {
+  constructor(
+    maxWeight: number,
+    pinned: (value: T) => boolean = () => false,
+    onEvict?: (key: string, value: T) => void
+  ) {
     this.maxWeight = maxWeight;
     this.pinned = pinned;
+    this.onEvict = onEvict;
   }
 
   /** Entries currently held. */
@@ -136,6 +146,11 @@ export class CharacterBoundedCache<T> {
   }
 
   clear(): void {
+    if (this.onEvict !== undefined) {
+      for (const [key, entry] of this.entries) {
+        this.onEvict(key, entry.value);
+      }
+    }
     this.entries.clear();
     this.totalWeight = 0;
     this.pinnedWeight = 0;
@@ -153,6 +168,7 @@ export class CharacterBoundedCache<T> {
       this.pinnedWeight -= entry.weight;
       this.pinnedEntries -= 1;
     }
+    this.onEvict?.(key, entry.value);
   }
 
   private newestKey(): string | undefined {

@@ -8,6 +8,7 @@ import { type UsageScope, useUsageFilterSuggestions } from '@/lib/hooks/use-usag
 import { act } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
+import { foldForSearch } from '../../i18n/fold-for-search';
 import { UsageFilterSheet, UsageFilterSheetView } from './usage-filter-sheet';
 import {
   addUsageFilter,
@@ -27,18 +28,66 @@ const org = vi.hoisted(() => ({
   },
 }));
 
+const windowState = vi.hoisted(() => ({ fontScale: 1 }));
+const flashListHandle = vi.hoisted(() => ({ scrollToOffset: vi.fn() }));
+
+vi.mock('@shopify/flash-list', async () => {
+  // `vi.mock` factories are hoisted above this file's imports, so `react` has
+  // to be loaded from inside the factory rather than at the top of the module.
+  const React = await import('react');
+  return {
+    FlashList: React.forwardRef(
+      (
+        listProps: {
+          data?: readonly { key: string; label: string }[];
+          renderItem?: (info: {
+            item: { key: string; label: string };
+            index: number;
+          }) => React.ReactNode;
+          keyExtractor?: (item: { key: string; label: string }, index: number) => string;
+        },
+        ref
+      ) => {
+        React.useImperativeHandle(ref, () => ({ scrollToOffset: flashListHandle.scrollToOffset }));
+        const rows = (listProps.data ?? []).map((item, index) =>
+          React.createElement(
+            React.Fragment,
+            { key: listProps.keyExtractor ? listProps.keyExtractor(item, index) : String(index) },
+            listProps.renderItem ? listProps.renderItem({ item, index }) : null
+          )
+        );
+        return React.createElement('FlashList', listProps, ...rows);
+      }
+    ),
+  };
+});
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
   Platform: { OS: 'ios' },
   ScrollView: 'ScrollView',
   View: 'View',
+  useWindowDimensions: () => ({
+    fontScale: windowState.fontScale,
+    height: 844,
+    scale: 2,
+    width: 390,
+  }),
 }));
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/ui/sheet', () => ({ Sheet: 'Sheet' }));
 vi.mock('@/components/ui/filter-chip', () => ({ FilterChip: 'FilterChip' }));
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/ui/search-field', () => ({ SearchField: 'SearchField' }));
-vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+vi.mock('@/components/ui/row-group', async () => {
+  const actual = await vi.importActual<Record<string, unknown>>('@/components/ui/row-group');
+  return { ...actual, RowGroup: 'RowGroup', RowGroupItem: 'RowGroupItem' };
+});
+vi.mock('../../i18n/fold-for-search', async () => {
+  const actual = await vi.importActual<{ foldForSearch: (value: string) => string }>(
+    '../../i18n/fold-for-search'
+  );
+  return { foldForSearch: vi.fn(actual.foldForSearch) };
+});
 vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: 'ChoiceRow' }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -59,7 +108,10 @@ const ORG: UsageScope = { kind: 'organization', organizationId: 'org-1', orgWide
 afterEach(() => {
   org.result = { data: undefined, isPending: false };
   org.calls = [];
+  windowState.fontScale = 1;
+  flashListHandle.scrollToOffset.mockReset();
   vi.mocked(useUsageFilterSuggestions).mockReset();
+  vi.mocked(foldForSearch).mockClear();
 });
 
 type SuggestionState = {
@@ -283,6 +335,320 @@ describe('UsageFilterSheetView states', () => {
     compatibility.unmount();
   });
 
+  it('renders inference provider suggestions with display labels and adds raw keys', async () => {
+    const onAddFilter = vi.fn((): void => undefined);
+    const filters = addUsageFilter(clearUsageFilters(), 'inferenceProvider', 'include', 'bedrock');
+    const ui = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          dimension: 'inferenceProvider',
+          filters,
+          onAddFilter,
+          suggestions: suggestions({
+            keys: ['bedrock', 'wandb', 'custom-provider'],
+          }),
+        })
+      )
+    );
+    const rows = ui.renderer.root.findAll(type('ChoiceRow'));
+    expect(rows.map(row => row.props.label)).toEqual([
+      'Amazon Bedrock',
+      'Weights & Biases',
+      'Custom Provider',
+    ]);
+    expect(rows[0]?.props.selected).toBe(true);
+    expect(rows[0]?.props.disabled).toBe(true);
+    const wandbRow = rows[1];
+    if (wandbRow === undefined) {
+      throw new Error('expected a suggestion row');
+    }
+    (wandbRow.props.onPress as () => void)();
+    expect(onAddFilter).toHaveBeenCalledWith('inferenceProvider', 'include', 'wandb');
+    ui.unmount();
+  });
+
+  it('searches inference providers by folded display label and raw key', async () => {
+    const labelMatch = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          dimension: 'inferenceProvider',
+          search: 'amazon',
+          suggestions: suggestions({ keys: ['bedrock', 'wandb', 'custom-provider'] }),
+        })
+      )
+    );
+    expect(labelMatch.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual(
+      ['Amazon Bedrock']
+    );
+    labelMatch.unmount();
+
+    const weightsMatch = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          dimension: 'inferenceProvider',
+          search: 'weights',
+          suggestions: suggestions({ keys: ['bedrock', 'wandb', 'custom-provider'] }),
+        })
+      )
+    );
+    expect(
+      weightsMatch.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)
+    ).toEqual(['Weights & Biases']);
+    weightsMatch.unmount();
+
+    const rawKeyMatch = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          dimension: 'inferenceProvider',
+          search: 'wandb',
+          suggestions: suggestions({ keys: ['bedrock', 'wandb', 'custom-provider'] }),
+        })
+      )
+    );
+    expect(
+      rawKeyMatch.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)
+    ).toEqual(['Weights & Biases']);
+    rawKeyMatch.unmount();
+  });
+
+  it('virtualizes grouped suggestion rows in a bounded FlashList', async () => {
+    const ui = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          suggestions: suggestions({ keys: ['acme/one', 'acme/two', 'acme/three'] }),
+        })
+      )
+    );
+    const list = ui.renderer.root.findAll(type('FlashList'))[0];
+    if (list === undefined) {
+      throw new Error('expected a FlashList');
+    }
+    const style = list.props.style as { flex?: number; height?: number };
+    expect(style.flex).toBe(0);
+    expect(typeof style.height).toBe('number');
+    expect(style.height).toBeLessThanOrEqual(384);
+    expect(ui.renderer.root.findAll(type('RowGroup'))).toHaveLength(0);
+    expect(
+      ui.renderer.root.findAll(type('RowGroupItem')).map(group => group.props.position)
+    ).toEqual(['first', 'middle', 'last']);
+    ui.unmount();
+
+    const single = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({ suggestions: suggestions({ keys: ['acme/only'] }) })
+      )
+    );
+    expect(
+      single.renderer.root.findAll(type('RowGroupItem')).map(group => group.props.position)
+    ).toEqual(['only']);
+    single.unmount();
+  });
+
+  it('sizes the viewport from the row geometry and font scale', async () => {
+    const twoRows = suggestions({ keys: ['acme/one', 'acme/two'] });
+    const atDefault = await renderWithProviders(
+      createElement(UsageFilterSheetView, props({ suggestions: twoRows }))
+    );
+    expect(atDefault.renderer.root.findAll(type('FlashList'))[0]?.props.style).toEqual({
+      flex: 0,
+      height: 96.5,
+    });
+    atDefault.unmount();
+
+    windowState.fontScale = 2;
+    const atLargeText = await renderWithProviders(
+      createElement(UsageFilterSheetView, props({ suggestions: twoRows }))
+    );
+    expect(atLargeText.renderer.root.findAll(type('FlashList'))[0]?.props.style).toEqual({
+      flex: 0,
+      height: 112.5,
+    });
+    atLargeText.unmount();
+
+    windowState.fontScale = 1;
+    const sevenRows = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          suggestions: suggestions({
+            keys: ['one', 'two', 'three', 'four', 'five', 'six', 'seven'],
+          }),
+        })
+      )
+    );
+    expect(sevenRows.renderer.root.findAll(type('FlashList'))[0]?.props.style).toEqual({
+      flex: 0,
+      height: 339,
+    });
+    sevenRows.unmount();
+
+    const eightRows = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          suggestions: suggestions({
+            keys: ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'],
+          }),
+        })
+      )
+    );
+    expect(eightRows.renderer.root.findAll(type('FlashList'))[0]?.props.style).toEqual({
+      flex: 0,
+      height: 384,
+    });
+    eightRows.unmount();
+  });
+
+  it('uses the measured height of a wrapped suggestion row', async () => {
+    const ui = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({ suggestions: suggestions({ keys: ['acme/one', 'acme/two'] }) })
+      )
+    );
+    const firstRow = ui.renderer.root.findAll(type('RowGroupItem'))[0];
+    if (firstRow === undefined) {
+      throw new Error('expected a suggestion row');
+    }
+    const onLayout = firstRow.props.onLayout as (event: {
+      nativeEvent: { layout: { height: number } };
+    }) => void;
+    act(() => {
+      onLayout({ nativeEvent: { layout: { height: 84 } } });
+    });
+    expect(ui.renderer.root.findAll(type('FlashList'))[0]?.props.style).toEqual({
+      flex: 0,
+      height: 132,
+    });
+    ui.unmount();
+  });
+
+  it('resets the list to the top on search and dimension changes but not filters', async () => {
+    let viewProps = props({ suggestions: suggestions({ keys: ['code-review', 'slack'] }) });
+    const ui = await renderWithProviders(createElement(UsageFilterSheetView, viewProps));
+    const update = (overrides: ViewProps) => {
+      viewProps = { ...viewProps, ...overrides };
+      act(() => {
+        ui.renderer.update(
+          createElement(
+            QueryClientProvider,
+            { client: ui.queryClient },
+            createElement(UsageFilterSheetView, viewProps)
+          )
+        );
+      });
+    };
+
+    flashListHandle.scrollToOffset.mockClear();
+    update({ search: 'code' });
+    expect(flashListHandle.scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: false });
+
+    flashListHandle.scrollToOffset.mockClear();
+    update({
+      filters: addUsageFilter(clearUsageFilters(), 'feature', 'include', 'slack'),
+    });
+    expect(flashListHandle.scrollToOffset).not.toHaveBeenCalled();
+
+    flashListHandle.scrollToOffset.mockClear();
+    // Only the dimension changes: the search stays the same, so this proves
+    // the dimension itself resets the offset.
+    update({ dimension: 'model' });
+    expect(flashListHandle.scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: false });
+    ui.unmount();
+  });
+
+  it('keeps the search field mounted across body state transitions', async () => {
+    const viewProps = props({ suggestions: suggestions({ isLoading: true, keys: [] }) });
+    const ui = await renderWithProviders(createElement(UsageFilterSheetView, viewProps));
+    const field = ui.renderer.root.findAll(type('SearchField'))[0];
+    if (field === undefined) {
+      throw new Error('expected a search field');
+    }
+    act(() => {
+      ui.renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: ui.queryClient },
+          createElement(UsageFilterSheetView, {
+            ...viewProps,
+            suggestions: suggestions({ keys: ['code-review'] }),
+          })
+        )
+      );
+    });
+    expect(ui.renderer.root.findAll(type('SearchField'))[0]).toBe(field);
+    expect(ui.renderer.root.findAll(type('ChoiceRow'))).toHaveLength(1);
+    ui.unmount();
+  });
+
+  it('does no suggestion work or child rendering while closed', async () => {
+    const fold = vi.mocked(foldForSearch);
+    fold.mockClear();
+    const viewProps = props({
+      visible: false,
+      suggestions: suggestions({ keys: ['code-review', 'slack'] }),
+    });
+    const ui = await renderWithProviders(createElement(UsageFilterSheetView, viewProps));
+    expect(ui.renderer.root.findAll(type('Sheet'))).toHaveLength(1);
+    expect(ui.renderer.root.findAll(type('ChoiceRow'))).toHaveLength(0);
+    expect(ui.renderer.root.findAll(type('FlashList'))).toHaveLength(0);
+    expect(ui.renderer.root.findAll(type('SearchField'))).toHaveLength(0);
+    expect(fold).not.toHaveBeenCalled();
+
+    act(() => {
+      ui.renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: ui.queryClient },
+          createElement(UsageFilterSheetView, { ...viewProps, visible: true })
+        )
+      );
+    });
+    expect(ui.renderer.root.findAll(type('ChoiceRow'))).toHaveLength(2);
+    expect(fold).toHaveBeenCalled();
+    ui.unmount();
+  });
+
+  it('does not refold suggestions on search or direction changes', async () => {
+    const keys = ['code-review', 'slack', 'design'];
+    const viewProps = props({ suggestions: suggestions({ keys }) });
+    const ui = await renderWithProviders(createElement(UsageFilterSheetView, viewProps));
+    const fold = vi.mocked(foldForSearch);
+    const update = (overrides: ViewProps) => {
+      act(() => {
+        ui.renderer.update(
+          createElement(
+            QueryClientProvider,
+            { client: ui.queryClient },
+            createElement(UsageFilterSheetView, { ...viewProps, ...overrides })
+          )
+        );
+      });
+    };
+
+    fold.mockClear();
+    update({ search: 'code' });
+    expect(fold.mock.calls.map(([value]) => value)).toEqual(['code']);
+    expect(ui.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual([
+      'code-review',
+    ]);
+
+    fold.mockClear();
+    const filters = addUsageFilter(clearUsageFilters(), 'feature', 'include', 'slack');
+    update({ search: 'code', filters, direction: 'exclude' });
+    expect(fold).not.toHaveBeenCalled();
+    expect(ui.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual([
+      'code-review',
+    ]);
+    ui.unmount();
+  });
+
   it('offers user only in an organization-wide scope and both directions', async () => {
     const personal = await renderWithProviders(
       createElement(UsageFilterSheetView, props({ scope: PERSONAL }))
@@ -385,11 +751,8 @@ describe('UsageFilterSheet connected search state', () => {
     act(() => {
       (sheet.props.onDismiss as () => void)();
     });
-    expect(searchField()?.props.hasText).toBe(false);
-    expect(ui.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual([
-      'code-review',
-      'slack',
-    ]);
+    expect(searchField()).toBeUndefined();
+    expect(ui.renderer.root.findAll(type('ChoiceRow'))).toHaveLength(0);
 
     updateVisible(true);
     expect(searchField()?.props.hasText).toBe(false);

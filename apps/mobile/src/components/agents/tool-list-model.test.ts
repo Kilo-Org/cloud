@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildResultRowsModel,
   buildTodoListModel,
+  countResultRows,
   RESULT_ROW_CAP,
   RESULT_ROW_CHARACTER_CAP,
   TODO_CONTENT_CHARACTER_CAP,
@@ -446,5 +447,58 @@ describe('buildTodoListModel — caps', () => {
     expect(model.tasks).toHaveLength(TODO_TASK_CAP);
     expect(model.tasks[0]?.content).toBe('t1');
     expect(model.truncated).toBe(true);
+  });
+});
+
+describe('countResultRows', () => {
+  const cases: { name: string; output: string }[] = [
+    { name: 'empty output', output: '' },
+    { name: 'blank-only output', output: ' \n\t\n\u00A0\n\u3000' },
+    { name: 'simple lines', output: 'a\nb\nc' },
+    { name: 'leading blank lines before caption', output: '\n \nFound 2 matches\na\nb' },
+    { name: 'caption without rows', output: 'Found 1 match' },
+    { name: 'No files found', output: '\n  \nNo files found\n' },
+    {
+      name: 'glob separators and truncation marker',
+      output: 'src/a.ts\n---\n[3 files truncated]\n---\nsrc/b.ts',
+    },
+    {
+      name: 'parenthetical status notes',
+      output: 'a.ts\n(Results are truncated: showing first 1 files.)\nb.ts\n(Some note.)',
+    },
+    {
+      name: 'parenthetical with carriage return is not a status note',
+      output: 'a.ts\r\n(b)\r\nc',
+    },
+    { name: 'unicode whitespace blank lines', output: 'a\n\u00A0\n\u2028\nb' },
+    { name: 'line with unicode line separator', output: 'a\n(x\u2028y)\nb' },
+    { name: 'no trailing newline', output: 'a\nb\nc' },
+    { name: 'trailing newline', output: 'a\nb\nc\n' },
+    {
+      name: 'exactly at the cap',
+      output: Array.from({ length: RESULT_ROW_CAP }, (_, i) => `l${i}`).join('\n'),
+    },
+    {
+      name: 'over the cap with excluded lines mixed in',
+      output: [
+        'Found 600 files',
+        ...Array.from({ length: RESULT_ROW_CAP + 50 }, (_, i) => (i % 3 === 0 ? '---' : `l${i}`)),
+      ].join('\n'),
+    },
+  ];
+
+  for (const kind of ['glob', 'grep', 'list'] as const) {
+    for (const testCase of cases) {
+      it(`matches buildResultRowsModel for ${kind}: ${testCase.name}`, () => {
+        expect(countResultRows(testCase.output, kind)).toBe(
+          buildResultRowsModel(testCase.output, kind).rows.length
+        );
+      });
+    }
+  }
+
+  it('stops counting at RESULT_ROW_CAP', () => {
+    const output = Array.from({ length: RESULT_ROW_CAP * 4 }, (_, i) => `line-${i}`).join('\n');
+    expect(countResultRows(output, 'glob')).toBe(RESULT_ROW_CAP);
   });
 });

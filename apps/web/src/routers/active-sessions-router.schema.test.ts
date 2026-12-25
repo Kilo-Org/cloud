@@ -1,5 +1,9 @@
 import { describe, it, expect } from '@jest/globals';
-import { activeSessionSchema, resolveActiveSessionStatus } from './active-sessions-router';
+import {
+  activeSessionSchema,
+  activeSessionsRouter,
+  resolveActiveSessionStatus,
+} from './active-sessions-router';
 
 describe('resolveActiveSessionStatus', () => {
   it('prefers stored question/permission over live', () => {
@@ -11,6 +15,36 @@ describe('resolveActiveSessionStatus', () => {
     expect(resolveActiveSessionStatus('busy', 'idle')).toBe('busy');
     expect(resolveActiveSessionStatus('idle', null)).toBe('idle');
     expect(resolveActiveSessionStatus('busy', undefined)).toBe('busy');
+  });
+});
+
+describe('activeSessions.list sessionId input', () => {
+  type ListInputSchema = {
+    safeParse: (value: unknown) => { success: boolean; data?: { sessionId?: string } };
+  };
+  const listInputSchema = (
+    activeSessionsRouter as unknown as {
+      _def: { procedures: { list: { _def: { inputs: ListInputSchema[] } } } };
+    }
+  )._def.procedures.list._def.inputs[0]!;
+
+  it('trims a bounded sessionId before the handler forwards it', () => {
+    expect(listInputSchema.safeParse({ sessionId: '  ses_123  ' })).toMatchObject({
+      success: true,
+      data: { sessionId: 'ses_123' },
+    });
+  });
+
+  it('rejects a whitespace-only sessionId', () => {
+    expect(listInputSchema.safeParse({ sessionId: '   ' }).success).toBe(false);
+  });
+
+  it('rejects a sessionId over 200 characters', () => {
+    expect(listInputSchema.safeParse({ sessionId: 'a'.repeat(201) }).success).toBe(false);
+  });
+
+  it('accepts a sessionId at the 200-character bound', () => {
+    expect(listInputSchema.safeParse({ sessionId: 'a'.repeat(200) }).success).toBe(true);
   });
 });
 

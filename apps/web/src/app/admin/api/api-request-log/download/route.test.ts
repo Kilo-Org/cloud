@@ -672,6 +672,67 @@ describe('GET /admin/api/api-request-log/download', () => {
     });
   });
 
+  it('caps concurrent R2 blob reads per batch', async () => {
+    for (let index = 0; index < 5; index++) {
+      await insertLog({ created_at: `2026-08-01T12:00:0${index}.000Z` });
+    }
+    const send = fakeR2.send.bind(fakeR2);
+    let active = 0;
+    let maxActive = 0;
+    jest.spyOn(fakeR2, 'send').mockImplementation(async command => {
+      if (!(command instanceof GetObjectCommand)) return send(command);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        return await send(command);
+      } finally {
+        active -= 1;
+      }
+    });
+
+    await downloadEntries();
+
+    expect(maxActive).toBe(2);
+  });
+
+  it('passes structured blob fields directly to formatting without extra JSON passes', async () => {
+    const envelope = JSON.stringify({
+      version: 2,
+      request: { __marker: 'request', value: 1 },
+      response: null,
+      error: { __marker: 'error', value: 2 },
+    });
+    const row = await insertLog({}, envelope);
+    const stringify = jest.spyOn(JSON, 'stringify');
+    const parse = jest.spyOn(JSON, 'parse');
+    try {
+      const entries = await downloadEntries();
+
+      const serializedRequest = stringify.mock.calls.filter(
+        ([value]) =>
+          value !== null &&
+          typeof value === 'object' &&
+          '__marker' in value &&
+          value.__marker === 'request'
+      );
+      expect(serializedRequest).toHaveLength(1);
+      expect(serializedRequest[0]).toEqual([{ __marker: 'request', value: 1 }, null, 2]);
+      // The initial envelope parse is expected; structured fields must not be
+      // serialized and parsed again on the way to formatExportPayload.
+      const reparsed = parse.mock.calls.filter(
+        ([value]) => typeof value === 'string' && value !== envelope && value.includes('__marker')
+      );
+      expect(reparsed).toEqual([]);
+      expect(readEntry(entries, `_${row.id}_request.json`)).toBe(
+        JSON.stringify({ __marker: 'request', value: 1 }, null, 2)
+      );
+    } finally {
+      stringify.mockRestore();
+      parse.mockRestore();
+    }
+  });
+
   it('downloads only the requested log ID without requiring other filters', async () => {
     const row = await insertLog();
     await insertLog();

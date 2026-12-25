@@ -356,6 +356,20 @@ function makeDbFakes() {
     where: vi.fn((_condition: unknown) => select),
     orderBy: vi.fn(() => select),
     limit: vi.fn(() => select),
+    unionAll: vi.fn(async () => {
+      const manifestRows = await selectResult();
+      const legacyRows = await selectResult();
+      return [
+        ...manifestRows.map(row => ({
+          sourcePriority: 0,
+          ...(row as Record<string, unknown>),
+        })),
+        ...legacyRows.map(row => ({
+          sourcePriority: 1,
+          ...(row as Record<string, unknown>),
+        })),
+      ];
+    }),
     for: vi.fn(() => select),
     then: vi.fn((resolve: (v: unknown) => unknown) =>
       resolve(selectedTable === cli_session_retirements ? retirementResult() : selectResult())
@@ -3078,6 +3092,33 @@ describe('api routes', () => {
     expect(res.status).toBe(404);
     expect(await res.json()).toMatchObject({ success: false, error: 'session_not_found' });
     expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('GET /session/:sessionId/diff returns 404 when the stored diff is missing', async () => {
+    const ingestStub = {
+      readSessionDiff: vi.fn(async () => ({ kind: 'missing' as const })),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const res = await makeApiApp().fetch(
+        new Request('http://local/session/ses_12345678901234567890123456/diff', { method: 'GET' }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ success: false, error: 'session_diff_missing' });
+      expect(log).toHaveBeenCalledWith({
+        event: 'session_diff_read',
+        sessionId: 'ses_12345678901234567890123456',
+        outcome: 'missing',
+        fileCount: 0,
+      });
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('GET /session/:sessionId/export passes an upToMessageId cut to the DO export', async () => {
@@ -6530,6 +6571,42 @@ describe('api routes', () => {
     ).catch((error: unknown) => error);
 
     await expect(outcome).resolves.toBe(controller.signal.reason);
+  });
+
+  it('GET /sessions/active?sessionId targets one session through getActiveSession', async () => {
+    const session = {
+      id: 'ses_12345678901234567890123456',
+      status: 'active',
+      title: 'My Session',
+      connectionId: 'conn-1',
+    };
+    const connectionStub = {
+      getActiveSessions: vi.fn(async () => [session]),
+      getActiveSession: vi.fn(async (sessionId: string) =>
+        sessionId === session.id ? session : null
+      ),
+    };
+    vi.mocked(getUserConnectionDO).mockReturnValue(
+      connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
+    );
+
+    const app = makeApiApp();
+    const res = await app.fetch(
+      new Request(`http://local/sessions/active?sessionId=${session.id}`, { method: 'GET' }),
+      { HYPERDRIVE: { connectionString: 'postgres://test' } }
+    );
+
+    expect(res.status).toBe(200);
+    expect(connectionStub.getActiveSession).toHaveBeenCalledWith(session.id);
+    expect(connectionStub.getActiveSessions).not.toHaveBeenCalled();
+    expect(await res.json()).toEqual({ sessions: [session] });
+
+    const missing = await app.fetch(
+      new Request('http://local/sessions/active?sessionId=ses_missing', { method: 'GET' }),
+      { HYPERDRIVE: { connectionString: 'postgres://test' } }
+    );
+    expect(missing.status).toBe(200);
+    expect(await missing.json()).toEqual({ sessions: [] });
   });
 
   it('GET /sessions/active returns sessions from UserConnectionDO', async () => {

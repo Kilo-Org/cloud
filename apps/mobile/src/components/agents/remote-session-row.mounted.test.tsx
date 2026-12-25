@@ -57,9 +57,6 @@ vi.mock('@/lib/trpc', () => {
 vi.mock('@/components/agents/user-web-connection-provider', () => ({
   useUserWebConnection: () => ({ sendCommand: state.send }),
 }));
-vi.mock('@/lib/hooks/use-session-mutations', () => ({
-  useSessionMutations: () => ({ renameSession: state.renameSession }),
-}));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({ useThemeColors: () => ({ mutedSoft: '#777' }) }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, Pressable: 'Pressable', View: 'View' }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
@@ -112,7 +109,11 @@ async function render(row: ActiveSession = session) {
     const tree = createElement(
       QueryClientProvider,
       { client },
-      createElement(RemoteSessionRow, { session: row, onPress: vi.fn<() => void>() })
+      createElement(RemoteSessionRow, {
+        session: row,
+        onPress: vi.fn<() => void>(),
+        onRename: state.renameSession,
+      })
     );
     if (renderer) {
       renderer.update(tree);
@@ -339,7 +340,7 @@ describe('RemoteSessionRow long-press preview', () => {
       const tree = createElement(
         QueryClientProvider,
         { client },
-        createElement(RemoteSessionRow, { session, onPress })
+        createElement(RemoteSessionRow, { session, onPress, onRename: state.renameSession })
       );
       renderer = TestRenderer.create(tree);
       await flush();

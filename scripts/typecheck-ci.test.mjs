@@ -625,6 +625,35 @@ test('lightweight sidecar-free jobs prefer the fast-lane runners', () => {
   }
 });
 
+test('cloudflare-latency-ingest is a fast workspace-tests row with no service containers', () => {
+  const step = ciJobs.changes.steps.find(candidate => candidate.id === 'workspaces');
+  assert.match(
+    step.run,
+    /elif \$n == "cloudflare-latency-ingest" then\s+\(\. \+ \{runner:\$default, fast:true\}\)/,
+    'cloudflare-latency-ingest gets fast:true on the default runner'
+  );
+  assert.equal(
+    ciJobs['workspace-tests'].services,
+    undefined,
+    'workspace-tests: no service containers, so the fast lane needs no sidecars'
+  );
+  const runsOn = ciJobs['workspace-tests']['runs-on'];
+  assert.match(
+    runsOn,
+    /matrix\.workspace\.fast == true && startsWith\(vars\.KWF_FAST_RUNNER_LABEL/
+  );
+  assert.match(
+    runsOn,
+    /matrix\.workspace\.fast == true && startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL/
+  );
+  assert.match(runsOn, /startsWith\(vars\.KWF_WARM_RUNNER_LABEL/);
+  assert.match(runsOn, /startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL/);
+  assert.match(
+    runsOn,
+    /matrix\.workspace\.runner \|\| vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-2vcpu-ubuntu-2404'/
+  );
+});
+
 test('the required CI check runs the scoped webhook execution callback fixtures', () => {
   const id = 'webhook-execution-callbacks';
   const job = ciJobs[id];
@@ -1059,6 +1088,17 @@ test('path-gated jobs run only when their changed inputs need them', () => {
   const guards = ciJobs['repo-guards'];
   assert.equal(guards.needs, undefined, 'plugin and inventory guards start beside path detection');
   assert.equal(guards.if, undefined);
+  const guardStep = guards.steps.find(step => step.name === 'Run plugin and inventory guards');
+  assert.match(
+    guardStep.run,
+    /scripts\/email-literal-guardrail\.test\.mjs/,
+    'the no-install guard covers support email literals on every PR, including apps/mobile/src'
+  );
+  assert.match(
+    guardStep.run,
+    /scripts\/spend-writer-audit\.test\.mjs/,
+    'the no-install guard covers credit-spend writers on every PR, including apps/mobile/src'
+  );
   const acl = ciJobs['browser-acl'];
   assert.equal(acl.needs, 'changes');
   assert.equal(
@@ -1448,6 +1488,11 @@ test('the tRPC declarations action builds declarations in parallel and prunes di
     readFileSync(new URL('../packages/trpc/tsconfig.build.json', import.meta.url), 'utf8')
   );
   assert.equal(trpcTsconfig.compilerOptions?.declarationMap, false);
+  assert.deepEqual(
+    trpcTsconfig.exclude,
+    ['../../packages/db/src/**/*.test.ts'],
+    'db test files stay out of the declaration program'
+  );
 
   const rollupSource = readFileSync(
     new URL('../packages/trpc/rollup.config.mjs', import.meta.url),
@@ -1866,6 +1911,28 @@ test('the extension changes job carries the dependency-input install gate', () =
 const webTestInstall =
   "pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo";
 
+test('web-test starts from a Jest test-only file, not any web test-only package', () => {
+  assert.equal(
+    ciJobs.changes.outputs.web_test_from_test_only,
+    '${{ steps.affected.outputs.web_test_from_test_only }}'
+  );
+  const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
+  assert.match(
+    affected.run,
+    /web_test_from_test_only=\$\(node scripts\/ci\/match-path-filters\.mjs --web-test-from-test-only <<< "\$affected"\)/,
+    'the affected step asks the filter helper whether test_only files hold a web Jest test'
+  );
+  assert.match(affected.run, /echo "web_test_from_test_only=false"/, 'reuse skips web-test');
+  assert.match(affected.run, /echo "web_test_from_test_only=\$web_test_from_test_only"/);
+  const condition = ciJobs['web-test'].if;
+  assert.match(condition, /needs\.changes\.outputs\.web_test_from_test_only == 'true'/);
+  assert.doesNotMatch(
+    condition,
+    /test_only_packages/,
+    'a non-Jest apps/web file must not fan out all 36 web-test shards'
+  );
+});
+
 test('the web-test shards install the closure their Jest suite reads', () => {
   const job = ciJobs['web-test'];
   const install = job.steps.find(step => step.name === 'Install dependencies');
@@ -1920,13 +1987,17 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
   assert.match(
     affected.run,
-    /\["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg"\] as \$all/
+    /\["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "workers-25", "workers-26", "workers-27", "workers-28", "workers-29", "workers-30", "workers-31", "workers-32", "workers-33", "workers-34", "workers-35", "workers-36", "workers-37", "workers-38", "workers-39", "workers-40", "workers-41", "workers-42", "workers-43", "workers-44", "workers-45", "workers-46", "workers-47", "workers-48", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg-1", "other-pg-2", "other-pg-3"\] as \$all/
   );
   for (const part of [
     'unit-1',
     'unit-2',
     'unit-3',
     'unit-4',
+    'unit-5',
+    'unit-6',
+    'unit-7',
+    'unit-8',
     'wrapper-process',
     'wrapper-other-1',
     'wrapper-other-2',
@@ -1937,14 +2008,16 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     'wrapper-other-7',
     'wrapper-other-8',
     'other',
-    'other-pg',
+    'other-pg-1',
+    'other-pg-2',
+    'other-pg-3',
   ]) {
     assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
   }
   assert.doesNotMatch(
     affected.run,
-    /"workers-25"|"workers-26"/,
-    'only the 24 worker shards are listed'
+    /"workers-49"|"workers-50"/,
+    'only the 48 worker shards are listed'
   );
   assert.doesNotMatch(affected.run, /"wrapper-other"/, 'the unsharded wrapper-other part is gone');
   const other = job.steps.find(step => step.name === 'Run the other wrapper tests');
@@ -1953,21 +2026,23 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   assert.match(other.run, /awk -v shard="\$SHARD"/);
   assert.match(other.run, /bun test "\$\{files\[@\]\}"/);
 
-  for (let shard = 1; shard <= 24; shard += 1) {
+  for (let shard = 1; shard <= 48; shard += 1) {
     assert.match(affected.run, new RegExp(`"workers-${shard}"`), `workers-${shard} is selected`);
   }
   assert.doesNotMatch(affected.run, /"unit"/, 'the single unit part is gone');
+  assert.doesNotMatch(affected.run, /"other-pg"/, 'the unsharded other-pg part is gone');
   const workers = job.steps.find(step => step.name === 'Run cloud-agent-next Workers tests');
   assert.equal(workers.if, "startsWith(matrix.part, 'workers-')");
-  assert.match(workers.run, /--shard="\$SHARD\/24"/);
+  assert.match(workers.run, /--shard="\$SHARD\/48"/);
   const unit = job.steps.find(step => step.name === 'Run cloud-agent-next unit tests');
   assert.equal(unit.if, "startsWith(matrix.part, 'unit-')");
-  assert.match(unit.run, /--shard="\$SHARD\/4"/);
+  assert.match(unit.run, /--shard="\$SHARD\/8"/);
   const pgStep = job.steps.find(step => step.name === 'Run Cloud Agent Postgres aggregate tests');
-  assert.equal(pgStep.if, "matrix.part == 'other-pg'");
+  assert.equal(pgStep.if, "startsWith(matrix.part, 'other-pg-')");
+  assert.match(pgStep.run, /--shard="\$SHARD\/3"/);
   assert.match(
     String(job.services?.postgres?.image ?? ''),
-    /matrix\.part == 'other-pg'/,
+    /startsWith\(matrix\.part, 'other-pg-'\)/,
     'Postgres service container matches the Postgres aggregate test part'
   );
   assert.equal(
@@ -1998,7 +2073,7 @@ test('workspace-tests sizes heavy rows on medium and the rest on default', () =>
   );
   assert.equal(
     ciJobs['workspace-tests']['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}"
   );
 });
 
@@ -2819,7 +2894,7 @@ test('the typecheck script caps the native compiler threads per workspace', () =
 test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   // The four mint files run in one row, the rest of the Workers suite runs in
-  // six shards and the node suite in two shards.
+  // twelve shards and the node suite in two shards.
   const suites = [
     'mint',
     'rest-1',
@@ -2828,6 +2903,12 @@ test('the STS suite partitions are in the required test fan-in', () => {
     'rest-4',
     'rest-5',
     'rest-6',
+    'rest-7',
+    'rest-8',
+    'rest-9',
+    'rest-10',
+    'rest-11',
+    'rest-12',
     'node-1',
     'node-2',
   ];
@@ -2865,7 +2946,7 @@ test('the STS suite partitions are in the required test fan-in', () => {
   assert.equal(rest?.env.SUITE, '${{ matrix.workspace.suite }}');
   assert.match(
     rest?.run,
-    /SHARD="\$\{SUITE#rest-\}"\s+pnpm --filter cloudflare-sts run test:workers --exclude 'test\/worker\/mint-\*\.test\.ts' --shard="\$SHARD\/6"/
+    /SHARD="\$\{SUITE#rest-\}"\s+pnpm --filter cloudflare-sts run test:workers --exclude 'test\/worker\/mint-\*\.test\.ts' --shard="\$SHARD\/12"/
   );
 
   const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');
@@ -3171,7 +3252,7 @@ if (name === 'git') {
 } else {
   appendFileSync(process.env.COMMAND_LOG, name + ' ' + args.join(' ') + '\\n');
   if (name === 'pnpm' && args.includes('@kilocode/trpc')) process.exit(Number(process.env.BUILD_EXIT));
-  if (name === 'tsc') process.exit(Number(process.env.CHECK_EXIT));
+  if (name === 'tsc' || name === 'tsgo') process.exit(Number(process.env.CHECK_EXIT));
 }
 `;
   for (const name of ['pnpm', 'tsgo', 'tsc', 'git']) {
@@ -3212,13 +3293,13 @@ if (name === 'git') {
 test('standalone extension checks build tRPC before compiling', t => {
   const result = runTypecheck(t);
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['pnpm --filter @kilocode/trpc build', 'tsc --noEmit']);
+  assert.deepEqual(result.commands, ['pnpm --filter @kilocode/trpc build', 'tsgo --noEmit']);
 });
 
 test('extension checks reuse tRPC built by the root script', t => {
   const result = runTypecheck(t, { built: '1' });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['tsc --noEmit']);
+  assert.deepEqual(result.commands, ['tsgo --noEmit']);
 });
 
 test('a failed standalone tRPC build prevents extension compilation', t => {
@@ -3251,7 +3332,7 @@ test('a full run builds each prerequisite once and checks every workspace', t =>
   assert.equal(count('@kilocode/trpc'), 1);
   assert.equal(count('@kilocode/harness-sdk'), 1);
   assert.deepEqual(workspaceRuns(result), [fullWorkspaceTypecheck]);
-  assert.equal(result.commands.at(-1), 'tsc --noEmit');
+  assert.equal(result.commands.at(-1), 'tsgo --noEmit');
 });
 
 test('a failed root tRPC build stops the typecheck', t => {

@@ -336,6 +336,31 @@ describe('UsagePage overview prefetch', () => {
     );
   });
 
+  it.each([
+    {
+      name: 'TRPC TIMEOUT',
+      error: () =>
+        new TRPCError({ code: 'TIMEOUT', message: 'Usage data temporarily unavailable' }),
+    },
+    {
+      name: 'CancelledError',
+      error: () => Object.assign(new Error('cancelled'), { name: 'CancelledError' }),
+    },
+    {
+      name: 'AbortError',
+      error: () => Object.assign(new Error('aborted'), { name: 'AbortError' }),
+    },
+  ])(
+    'does not report an expected $name prefetch abort while within the deadline',
+    async ({ error }) => {
+      mockGetSummary.mockRejectedValue(error());
+      const page = await loadPageElement();
+
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(hydratedState(page).queries).toHaveLength(5);
+    }
+  );
+
   it('skips prefetch when the timeout elapses before the context resolves', async () => {
     let resolveContext: (ctx: Record<string, unknown>) => void = () => {};
     mockCreateTRPCContext.mockImplementation(
@@ -361,6 +386,85 @@ describe('UsagePage overview prefetch', () => {
       collectElements(page).some(element => element.type === mockUsageAnalyticsDashboard)
     ).toBe(true);
     expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('passes the prefetch deadline to the shared read scope', async () => {
+    const remainingBudgets: Array<number | undefined> = [];
+    mockGetSummary.mockImplementation(async () => {
+      remainingBudgets.push(currentUsageReadScope()?.remainingTimeoutMs());
+      return SUMMARY_DATA;
+    });
+
+    await loadPageElement();
+
+    expect(remainingBudgets).toEqual([1500]);
+  });
+
+  it('does not report a prefetch failure that arrives after the timeout', async () => {
+    let rejectContext: (reason: Error) => void = () => {};
+    mockCreateTRPCContext.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectContext = reject;
+        })
+    );
+    const pagePromise = loadPageElement();
+
+    await jest.advanceTimersByTimeAsync(0);
+    await jest.advanceTimersByTimeAsync(1500);
+    const page = await pagePromise;
+    rejectContext(new Error('late context failure'));
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(mockCaptureException).not.toHaveBeenCalled();
+    expect(hydratedState(page).queries).toEqual([]);
+  });
+
+  it('cancels in-flight prefetches on timeout while keeping settled queries', async () => {
+    let rejectTimeseries: (reason: Error) => void = () => {};
+    mockGetTimeseries.mockImplementation(
+      () =>
+        new Promise<typeof TIMESERIES_DATA>((_resolve, reject) => {
+          rejectTimeseries = reject;
+        })
+    );
+    const cancelSpy = jest.spyOn(QueryClient.prototype, 'cancelQueries');
+
+    try {
+      const pagePromise = loadPageElement();
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const page = await pagePromise;
+
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+      expect(hydratedState(page).queries).toHaveLength(5);
+      const inputs = expectedInputs();
+      expect(hydratedQueryData(page, ['usageAnalytics', 'getSummary', inputs.summary])).toEqual(
+        SUMMARY_DATA
+      );
+      expect(
+        hydratedQueryData(page, ['usageAnalytics', 'getTimeseries', inputs.timeseries])
+      ).toBeUndefined();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+
+      rejectTimeseries(new Error('late failure after timeout'));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it('does not cancel queries when the prefetch settles before the timeout', async () => {
+    const cancelSpy = jest.spyOn(QueryClient.prototype, 'cancelQueries');
+
+    try {
+      await loadPageElement();
+
+      expect(cancelSpy).not.toHaveBeenCalled();
+    } finally {
+      cancelSpy.mockRestore();
+    }
   });
 
   it('skips the prefetch on RSC navigations that re-render the page', async () => {

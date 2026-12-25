@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Ekki tókst að tengjast Google Play. Athugaðu tenginguna og reyndu aftur.",
     "productsUnavailablePlay": "Google Play-vörur ótiltækar",
     "purchaseDifferentAccountPlay": "Þessi Google Play-kaup eru ekki tengd Kilo-reikningnum þínum. Skráðu þig inn á Google-reikninginn sem notaður var við kaupin, og reyndu svo aftur.",
-    "purchaseMissingPurchaseToken": "Google Play-kaup innihéldu ekki kauplykil."
+    "purchaseMissingPurchaseToken": "Google Play-kaup innihéldu ekki kauplykil.",
+    "shareReferral": "Deila tilvísun"
   },
   "consent": {
     "kilo": "Kilo",

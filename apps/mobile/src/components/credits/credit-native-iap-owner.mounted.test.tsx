@@ -374,6 +374,41 @@ describe('CreditNativeIapOwner', () => {
     expect(mockedQuery.completePurchase).toHaveBeenCalledTimes(1);
   });
 
+  it('settles purchase completion while balance refetches are still pending', async () => {
+    mockedQuery.serverProductsData = {
+      appAccountToken: APP_ACCOUNT_TOKEN,
+      products: [{ appleProductId: APPLE_PRODUCT_ID, googleProductId: 'credits_usd10' }],
+    };
+    const balanceRefresh = Promise.withResolvers<undefined>();
+    const creditBlocksRefresh = Promise.withResolvers<undefined>();
+    mockedQuery.invalidateQueries.mockImplementation((filter: { queryKey: string[] }) =>
+      filter.queryKey[0] === 'balance' ? balanceRefresh.promise : creditBlocksRefresh.promise
+    );
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+    try {
+      const { handle } = await mountOwner();
+      await handle.value?.purchase(creditPack);
+      mockedIap.handlers?.onPurchaseSuccess(createPurchase());
+      await flushPromises();
+      expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['balance'] });
+      expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['credits'] });
+      expect(handle.value?.completedPurchaseCount).toBe(1);
+      expect(handle.value?.completingProductId).toBeNull();
+      balanceRefresh.reject(new Error('balance refresh failed'));
+      creditBlocksRefresh.reject(new Error('credit blocks refresh failed'));
+      await flushPromises();
+      expect(unhandledRejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+      balanceRefresh.resolve(undefined);
+      creditBlocksRefresh.resolve(undefined);
+    }
+  });
+
   it('does not publish a completion refusal after same-account unmount', async () => {
     mockedQuery.serverProductsData = {
       appAccountToken: APP_ACCOUNT_TOKEN,

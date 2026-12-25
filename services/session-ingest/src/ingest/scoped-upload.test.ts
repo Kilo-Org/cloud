@@ -106,6 +106,12 @@ describe('scoped upload access lock', () => {
     );
     expect(sql).toMatch(/"organizations"\."deleted_at" is null/i);
     expect(sql).toMatch(/"parent_organizations"\."deleted_at" is null/i);
+    expect(sql).toContain(
+      '"organization_service_accounts"."kilo_user_id" = "organization_memberships"."kilo_user_id"'
+    );
+    expect(sql).toContain(
+      '"organization_service_accounts"."kilo_user_id" = "parent_organization_memberships"."kilo_user_id"'
+    );
     const inheritedAccess = sql.slice(sql.indexOf('inherited_access AS MATERIALIZED'));
     expect(inheritedAccess).toMatch(
       /WHERE a\.organization_id IS NOT NULL\s+AND "organizations"\."deleted_at" is null\s+FOR SHARE OF "organizations", parent_organizations, parent_organization_memberships/i

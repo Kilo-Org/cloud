@@ -2736,7 +2736,8 @@
     "couldNotConnectToPlay": "Không thể kết nối với Google Play. Kiểm tra kết nối của bạn và thử lại.",
     "productsUnavailablePlay": "Sản phẩm Google Play không khả dụng",
     "purchaseDifferentAccountPlay": "Giao dịch mua Google Play này chưa được liên kết với tài khoản Kilo của bạn. Hãy đăng nhập bằng tài khoản Google đã dùng cho giao dịch mua, sau đó thử lại.",
-    "purchaseMissingPurchaseToken": "Giao dịch mua Google Play không bao gồm mã thông báo giao dịch mua."
+    "purchaseMissingPurchaseToken": "Giao dịch mua Google Play không bao gồm mã thông báo giao dịch mua.",
+    "shareReferral": "Chia sẻ giới thiệu"
   },
   "consent": {
     "kilo": "Kilo",

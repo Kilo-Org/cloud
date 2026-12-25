@@ -15,6 +15,13 @@
       "when": 1797811200000,
       "tag": "0001_db_migration_lease_alarm_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1799011200000,
+      "tag": "0002_db_migration_lease_pending_drop",
+      "breakpoints": true
     }
   ]
 }

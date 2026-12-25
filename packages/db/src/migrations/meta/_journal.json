@@ -3956,6 +3956,20 @@
       "when": 1798140323417,
       "tag": "0564_bot_requests_created_by_created_at_index",
       "breakpoints": true
+    },
+    {
+      "idx": 565,
+      "version": "7",
+      "when": 1798141000000,
+      "tag": "0565_org_mcp_connect_events_connection_list_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 566,
+      "version": "7",
+      "when": 1798150000000,
+      "tag": "0566_grant_session_sync_reader_service_accounts",
+      "breakpoints": true
     }
   ]
 }

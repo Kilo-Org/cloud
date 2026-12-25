@@ -12,6 +12,7 @@ const kvMock = vi.hoisted(() => ({
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
+  listValues: vi.fn(async (_scope: string): Promise<string[]> => []),
 }));
 
 vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
@@ -72,6 +73,12 @@ beforeEach(() => {
       .filter(entry => entry.scope === scope)
       .toSorted((a, b) => a.updatedAt - b.updatedAt)
       .map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
+  );
+  kvMock.listValues.mockImplementation(async scope =>
+    [...kvStore.values()]
+      .filter(entry => entry.scope === scope)
+      .toSorted((a, b) => a.updatedAt - b.updatedAt)
+      .map(entry => entry.v)
   );
 });
 
@@ -144,6 +151,7 @@ describe('round trip and absent load', () => {
     await expect(listOutboxRows('')).resolves.toEqual([]);
     expect(kvMock.setItem).not.toHaveBeenCalled();
     expect(kvMock.removeItem).not.toHaveBeenCalled();
+    expect(kvMock.listValues).not.toHaveBeenCalled();
   });
 });
 
@@ -191,15 +199,33 @@ describe('remove and list', () => {
     expect(rows?.map(r => r.fingerprint)).toEqual(['fp-2']);
   });
 
+  it('loads all rows with one listValues query instead of per-row reads', async () => {
+    seedStoredValue('outbox:u1', 'fp-1', JSON.stringify(safeRetryRow({ fingerprint: 'fp-1' })));
+    seedStoredValue(
+      'outbox:u1',
+      'fp-2',
+      JSON.stringify(safeRetryRow({ fingerprint: 'fp-2', taxonomy: 'reconcile-first' }))
+    );
+    seedStoredValue('outbox:u1', 'fp-corrupt', 'not-json{{{');
+
+    const rows = await listOutboxRows('u1');
+
+    expect(rows?.map(r => r.fingerprint)).toEqual(['fp-1', 'fp-2']);
+    expect(kvMock.listValues).toHaveBeenCalledTimes(1);
+    expect(kvMock.listValues).toHaveBeenCalledWith('outbox:u1');
+    expect(kvMock.getItem).not.toHaveBeenCalled();
+    expect(kvMock.listEntries).not.toHaveBeenCalled();
+  });
+
   it('returns null when the store read fails, never an empty list', async () => {
     // A failed read must not read as "no stored rows": a caller that trusts an
     // empty list mints a fresh operation key and can duplicate the mutation.
-    kvMock.listEntries.mockRejectedValueOnce(new Error('kv down'));
+    kvMock.listValues.mockRejectedValueOnce(new Error('kv down'));
     await expect(listOutboxRows('u1')).resolves.toBeNull();
-
-    await writeOutboxRow('u1', safeRetryRow({ fingerprint: 'fp-1' }));
-    kvMock.getItem.mockRejectedValueOnce(new Error('kv down'));
-    await expect(listOutboxRows('u1')).resolves.toBeNull();
+    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
+      level: 'warning',
+      tags: { 'error.subsystem': 'mutation-outbox', 'error.operation': 'list' },
+    });
   });
 });
 

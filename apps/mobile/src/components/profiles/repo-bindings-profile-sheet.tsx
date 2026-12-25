@@ -10,11 +10,11 @@ import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
 import { QueryError } from '@/components/query-error';
 import { SheetHeader } from '@/components/sheet-header';
-import { type AgentProfileListItem } from '@/lib/hooks/use-agent-profiles';
+import { type AgentProfileMetadataItem } from '@/lib/hooks/agent-profile-types';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 
 type ProfilePickerSheetProps = Readonly<{
-  profiles: readonly AgentProfileListItem[];
+  profiles: readonly AgentProfileMetadataItem[];
   isLoading: boolean;
   isError: boolean;
   /** The failed read's error, classified by the shared selector. */

@@ -16,6 +16,8 @@ export type UsageReadScopeOptions = {
   maxSize?: number;
   ttlMs?: number;
   now?: () => number;
+  /** Epoch millis by which work under this scope must finish. */
+  deadlineAt?: number;
 };
 
 /**
@@ -30,11 +32,13 @@ export class UsageReadScope {
   private readonly maxSize: number;
   private readonly ttlMs: number;
   private readonly now: () => number;
+  private readonly deadlineAt: number | undefined;
 
   constructor({
     maxSize = USAGE_READ_SCOPE_MAX_ENTRIES,
     ttlMs = USAGE_READ_SCOPE_TTL_MS,
     now = Date.now,
+    deadlineAt,
   }: UsageReadScopeOptions = {}) {
     if (!Number.isInteger(maxSize) || maxSize < 1) {
       throw new RangeError('UsageReadScope maxSize must be a positive integer');
@@ -42,9 +46,25 @@ export class UsageReadScope {
     if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
       throw new RangeError('UsageReadScope ttlMs must be a positive finite number');
     }
+    if (deadlineAt !== undefined && !Number.isFinite(deadlineAt)) {
+      throw new RangeError('UsageReadScope deadlineAt must be a finite number');
+    }
     this.maxSize = maxSize;
     this.ttlMs = ttlMs;
     this.now = now;
+    this.deadlineAt = deadlineAt;
+  }
+
+  /**
+   * Milliseconds left before the scope's deadline, rounded down and never less
+   * than 1 while time remains, or 0 once the deadline has elapsed. Undefined
+   * when the scope has no deadline.
+   */
+  remainingTimeoutMs(): number | undefined {
+    if (this.deadlineAt === undefined) return undefined;
+    const remaining = this.deadlineAt - this.now();
+    if (remaining <= 0) return 0;
+    return Math.max(1, Math.trunc(remaining));
   }
 
   /** The number of unexpired lookups currently cached. */

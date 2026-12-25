@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Google Play wajjin walitti qabamuu hin dandeenye. Walqabannaa kee sakatta'iitii deebi'ii yaali.",
     "productsUnavailablePlay": "Bu'aan Google Play hin jiru",
     "purchaseDifferentAccountPlay": "Gurgurri Google Play kun akaawuntii Kilo keetti hin hidhamne. Akaawuntii Google gurgurtaaf fayyadame sanatti seenii, sana booda deebi'ii yaali.",
-    "purchaseMissingPurchaseToken": "Gurgurri Google Play token gurgurtaa hin daballe."
+    "purchaseMissingPurchaseToken": "Gurgurri Google Play token gurgurtaa hin daballe.",
+    "shareReferral": "Referaalii qoodi"
   },
   "consent": {
     "kilo": "Kilo",

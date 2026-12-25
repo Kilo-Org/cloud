@@ -26,8 +26,11 @@ import {
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import compiledPolicies from './compiled.generated.json';
 import {
+  CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
   CLOUDFLARE_DEPLOY_PINS,
+  CLOUDFLARE_PRODUCTION_ZONES,
   CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
   type CloudflareDeployPins,
   DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
@@ -274,6 +277,12 @@ export type VercelEnvironment = z.infer<typeof VercelEnvironmentSchema>;
 
 export { VERCEL_ISSUER_PREFIX };
 
+/** The canonical Vercel identifier body: 4-64 alphanumeric characters after the prefix. */
+export const VERCEL_ID_BODY_PATTERN = '[A-Za-z0-9]{4,64}';
+export const VERCEL_TEAM_ID_PATTERN = new RegExp(`^team_${VERCEL_ID_BODY_PATTERN}$`);
+export const VERCEL_PROJECT_ID_PATTERN = new RegExp(`^prj_${VERCEL_ID_BODY_PATTERN}$`);
+export const VERCEL_PROJECT_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,99}$/;
+
 /**
  * Vercel function tokens after the custom-audience exchange (https://vercel.com/docs/oidc/reference).
  * The issuer is the team slug form `https://oidc.vercel.com/<teamSlug>`, the form the proof run
@@ -284,9 +293,9 @@ export { VERCEL_ISSUER_PREFIX };
 export const VercelIdentitySchema = z.strictObject({
   kind: z.literal('vercel-oidc'),
   teamSlug: SlugSchema,
-  teamId: z.string().regex(/^team_[A-Za-z0-9]{1,64}$/),
-  projectId: z.string().regex(/^prj_[A-Za-z0-9]{1,64}$/),
-  projectName: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/),
+  teamId: z.string().regex(VERCEL_TEAM_ID_PATTERN),
+  projectId: z.string().regex(VERCEL_PROJECT_ID_PATTERN),
+  projectName: z.string().regex(VERCEL_PROJECT_NAME_PATTERN),
   environments: z.tuple([VercelEnvironmentSchema]),
 });
 
@@ -396,6 +405,8 @@ function usesCiBundleCarveOut(policy: Policy, identity: GithubIdentity): boolean
   );
 }
 
+export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
+
 /** One policy's pinned `github-app-token` grant: every field, limits included, matches exactly. */
 type PinnedGithubAppGrant = {
   installation: GithubAppInstallationName;
@@ -439,25 +450,76 @@ const KILO_MCP_RELEASE_APP_GRANT = {
  * ids, one GitHub environment, one ref, one workflow file, one event and one pinned
  * `github-app-token` grant, with no bundle secret, token or environment grant. `githubProblems`
  * refuses `issue_comment` for every other policy, so adding an event here never widens another one.
+ * The fields are derived from `policy/ci-meta-janitor-approve.yaml` as compiled into
+ * `compiled.generated.json` and parsed through `PolicySchema`; the pin must still match the
+ * narrow exception below, so an edit that widens the YAML fails closed at module load instead of
+ * moving the pin in lockstep. The pin deliberately leaves `requireRefProtected` unpinned to
+ * preserve its existing contract.
  */
-export const CI_META_JANITOR_BUNDLE_EXCEPTION = [
-  {
-    workload: 'ci-meta-janitor-approve',
-    ...KILO_ORG_CLOUD_REPOSITORY,
-    environment: 'meta-janitor-approve',
-    refs: ['refs/heads/main'],
-    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main'],
-    events: ['issue_comment'],
-    environments: ['production'],
-    secrets: [],
-    githubAppToken: {
-      installation: 'kilo-maintainer',
-      repositories: ['Kilo-Org/cloud'],
-      permissions: { pull_requests: 'write' },
-      maxPerHour: 12,
-    },
+const CI_META_JANITOR_POLICY_KEY = 'ci-meta-janitor-approve.yaml';
+
+/** The narrow exception `ci-meta-janitor-approve.yaml` must declare exactly. */
+const CI_META_JANITOR_PINNED_POLICY: PinnedPolicy = {
+  workload: 'ci-meta-janitor-approve',
+  ...KILO_ORG_CLOUD_REPOSITORY,
+  environment: 'meta-janitor-approve',
+  refs: [GITHUB_PRODUCTION_REF],
+  jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main'],
+  events: ['issue_comment'],
+  environments: ['production'],
+  secrets: [],
+  githubAppToken: {
+    installation: 'kilo-maintainer',
+    repositories: ['Kilo-Org/cloud'],
+    permissions: { pull_requests: 'write' },
+    maxPerHour: 12,
   },
-] as const;
+};
+
+export function pinnedCiMetaJanitorPolicy(
+  document: unknown = compiledPolicies[CI_META_JANITOR_POLICY_KEY]
+): PinnedPolicy {
+  // Parse the compiled declaration so schema defaults (refs, dynamic) apply before deriving.
+  const policy = PolicySchema.parse(document);
+  const identity = policy.identity;
+  const grant = policy.dynamic.find(
+    (entry): entry is GithubAppTokenGrant => entry.grant === GITHUB_APP_TOKEN_GRANT
+  );
+  if (
+    identity.kind !== 'github-oidc' ||
+    identity.environment === undefined ||
+    grant === undefined
+  ) {
+    throw new Error(
+      'compiled ci-meta-janitor-approve policy must declare a github-oidc identity with an environment and one github-app-token grant'
+    );
+  }
+  if (!matchesPin(policy, identity, CI_META_JANITOR_PINNED_POLICY)) {
+    throw new Error(
+      'compiled ci-meta-janitor-approve policy must match its narrow pinned exception; widening the YAML requires updating the pin explicitly'
+    );
+  }
+  const { installation, repositories, permissions, maxPerHour, maxPerRun } = grant;
+  return {
+    workload: policy.workload,
+    repository: identity.repository,
+    repositoryId: identity.repositoryId,
+    repositoryOwnerId: identity.repositoryOwnerId,
+    environment: identity.environment,
+    refs: identity.refs,
+    jobWorkflowRefs: identity.jobWorkflowRefs,
+    events: identity.events,
+    environments: policy.environments,
+    secrets: policy.secrets,
+    githubAppToken: {
+      installation,
+      repositories,
+      permissions,
+      maxPerHour,
+      ...(maxPerRun === undefined ? {} : { maxPerRun }),
+    },
+  };
+}
 
 /** One policy pin: every listed field must match, and nothing may add a grant outside `secrets`. */
 type PinnedPolicy = {
@@ -479,27 +541,33 @@ type PinnedPolicy = {
   githubAppToken?: PinnedGithubAppGrant;
 };
 
-/**
- * Every policy the loader admits by exact match alone: one whose events or ref no other policy may
- * use. A later exception is one more entry here, pinned to the whole policy; it must not widen an
- * existing entry.
- */
-const PINNED_POLICIES: readonly PinnedPolicy[] = [
-  ...GITHUB_PRODUCTION_REF_EXCEPTIONS,
-  ...CI_META_JANITOR_BUNDLE_EXCEPTION,
-  {
-    ...KILO_ORG_CLOUD_REPOSITORY,
-    workload: 'ci-kilo-mcp-release',
-    environment: 'release-kilo-mcp',
-    refs: [GITHUB_PRODUCTION_REF],
-    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main'],
-    callerWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main'],
-    events: CARVE_OUT_EVENTS,
-    environments: ['production'],
-    secrets: [],
-    githubAppToken: KILO_MCP_RELEASE_APP_GRANT,
-  },
-];
+/** True when the policy exactly matches one pin, including its one `github-app-token` grant. */
+function matchesPin(policy: Policy, identity: GithubIdentity, pin: PinnedPolicy): boolean {
+  return (
+    policy.workload === pin.workload &&
+    identity.repository === pin.repository &&
+    identity.repositoryId === pin.repositoryId &&
+    identity.repositoryOwnerId === pin.repositoryOwnerId &&
+    identity.environment === pin.environment &&
+    sameList(identity.refs, pin.refs) &&
+    (pin.requireRefProtected === undefined ||
+      identity.requireRefProtected === pin.requireRefProtected) &&
+    sameList(identity.jobWorkflowRefs, pin.jobWorkflowRefs) &&
+    sameList(identity.events, pin.events) &&
+    identity.jobWorkflowEvents === undefined &&
+    (pin.callerWorkflowRefs === undefined ||
+      (identity.callerWorkflowRefs !== undefined &&
+        sameList(identity.callerWorkflowRefs, pin.callerWorkflowRefs))) &&
+    sameList(policy.environments, pin.environments) &&
+    sameList(policy.secrets, pin.secrets) &&
+    (pin.githubAppToken === undefined
+      ? policy.dynamic.length === 0
+      : matchesPinnedGithubAppGrant(policy, pin.githubAppToken)) &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0
+  );
+}
 
 /**
  * True when the policy is exactly one pin: the same workload, repository and ids, GitHub
@@ -508,31 +576,7 @@ const PINNED_POLICIES: readonly PinnedPolicy[] = [
  * environment grant.
  */
 function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean {
-  return PINNED_POLICIES.some(
-    pin =>
-      policy.workload === pin.workload &&
-      identity.repository === pin.repository &&
-      identity.repositoryId === pin.repositoryId &&
-      identity.repositoryOwnerId === pin.repositoryOwnerId &&
-      identity.environment === pin.environment &&
-      sameList(identity.refs, pin.refs) &&
-      (pin.requireRefProtected === undefined ||
-        identity.requireRefProtected === pin.requireRefProtected) &&
-      sameList(identity.jobWorkflowRefs, pin.jobWorkflowRefs) &&
-      sameList(identity.events, pin.events) &&
-      identity.jobWorkflowEvents === undefined &&
-      (pin.callerWorkflowRefs === undefined ||
-        (identity.callerWorkflowRefs !== undefined &&
-          sameList(identity.callerWorkflowRefs, pin.callerWorkflowRefs))) &&
-      sameList(policy.environments, pin.environments) &&
-      sameList(policy.secrets, pin.secrets) &&
-      (pin.githubAppToken === undefined
-        ? policy.dynamic.length === 0
-        : matchesPinnedGithubAppGrant(policy, pin.githubAppToken)) &&
-      policy.audiences.length === 0 &&
-      policy.scopes.length === 0 &&
-      Object.keys(policy.environmentGrants).length === 0
-  );
+  return PINNED_POLICIES.some(pin => matchesPin(policy, identity, pin));
 }
 
 export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
@@ -683,6 +727,49 @@ const CloudflarePermissionGroupSchema = z.strictObject({
   scope: z.enum(['account', 'zone']),
 });
 
+/** Symbolic permission-group keys a policy may use instead of inlining a catalog record. */
+const CloudflarePermissionGroupKeySchema = z.enum(
+  Object.keys(CLOUDFLARE_DEPLOY_PERMISSION_GROUPS) as [
+    keyof typeof CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
+    ...(keyof typeof CLOUDFLARE_DEPLOY_PERMISSION_GROUPS)[],
+  ]
+);
+
+/** A permission-group catalog key resolves to its canonical `{ id, name, scope }` record. */
+const CloudflarePermissionGroupEntrySchema = z
+  .union([CloudflarePermissionGroupSchema, CloudflarePermissionGroupKeySchema])
+  .transform(value =>
+    typeof value === 'string' ? CLOUDFLARE_DEPLOY_PERMISSION_GROUPS[value] : value
+  );
+
+/** A per-script entry may name a catalog key, which resolves to the group's id. */
+const CloudflarePermissionGroupIdOrKeySchema = z
+  .union([CloudflareIdSchema, CloudflarePermissionGroupKeySchema])
+  .transform(value =>
+    typeof value === 'string' && Object.hasOwn(CLOUDFLARE_DEPLOY_PERMISSION_GROUPS, value)
+      ? CLOUDFLARE_DEPLOY_PERMISSION_GROUPS[
+          value as keyof typeof CLOUDFLARE_DEPLOY_PERMISSION_GROUPS
+        ].id
+      : value
+  );
+
+/** Symbolic production-zone names a policy may use instead of raw zone ids. */
+const CloudflareProductionZoneNameSchema = z.enum(
+  Object.keys(CLOUDFLARE_PRODUCTION_ZONES) as [
+    keyof typeof CLOUDFLARE_PRODUCTION_ZONES,
+    ...(keyof typeof CLOUDFLARE_PRODUCTION_ZONES)[],
+  ]
+);
+
+/** A zone entry may name the canonical production zone, which resolves to its pinned id. */
+const CloudflareZoneSchema = z
+  .union([CloudflareIdSchema, CloudflareProductionZoneNameSchema])
+  .transform(value =>
+    typeof value === 'string' && Object.hasOwn(CLOUDFLARE_PRODUCTION_ZONES, value)
+      ? CLOUDFLARE_PRODUCTION_ZONES[value as keyof typeof CLOUDFLARE_PRODUCTION_ZONES]
+      : value
+  );
+
 // https://developers.cloudflare.com/workers/configuration/routing/routes/#validity
 const CloudflareRoutePatternSchema = z
   .string()
@@ -703,9 +790,9 @@ const CloudflareRoutePatternSchema = z
 export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
   permissionSet: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
-  permissionGroups: z.array(CloudflarePermissionGroupSchema).min(1).max(8),
+  permissionGroups: z.array(CloudflarePermissionGroupEntrySchema).min(1).max(8),
   zones: z
-    .array(CloudflareIdSchema)
+    .array(CloudflareZoneSchema)
     .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
     .default([]),
   intendedScripts: z
@@ -720,13 +807,16 @@ export const CloudflareDeployGrantSchema = z.strictObject({
    * outside `intendedScripts`/`scriptTags` and any id outside the pins or the base groups.
    */
   permissionGroupsByScript: z
-    .record(CloudflareDeployScriptSchema, z.array(CloudflareIdSchema))
+    .record(CloudflareDeployScriptSchema, z.array(CloudflarePermissionGroupIdOrKeySchema))
     .optional(),
   /** When set, narrows `zones` for every tagged script with an effective zone-scoped group. */
   zonesByScript: z
     .record(
       CloudflareDeployScriptSchema,
-      z.array(CloudflareIdSchema).min(1).max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
+      z
+        .array(CloudflareZoneSchema)
+        .min(1)
+        .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
     )
     .optional(),
   allowAllScripts: z.literal(true).optional(),
@@ -758,8 +848,6 @@ export const CloudflareDeployGrantSchema = z.strictObject({
 });
 
 export type CloudflareDeployGrant = z.infer<typeof CloudflareDeployGrantSchema>;
-
-export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
 
 /**
  * The most mints a `github-oidc` grant may allow per hour through `maxPerHour`; `maxPerRun`
@@ -1133,6 +1221,42 @@ function audiencesOf(scopes: readonly string[]): string[] {
   return [...new Set(scopes.map(scopeAudience))];
 }
 
+/**
+ * The effective secret list of a policy or environment grant: declared secrets first, then any
+ * local-only secret not already declared. Duplicates within either list are preserved so the
+ * cross-field checks can still reject them, while a name repeated in both lists is listed once.
+ */
+function unionSecrets(
+  secrets: readonly string[],
+  localOnlySecrets: readonly string[] | undefined
+): string[] {
+  if (localOnlySecrets === undefined) return [...secrets];
+  const declared = new Set(secrets);
+  return [...secrets, ...localOnlySecrets.filter(name => !declared.has(name))];
+}
+
+/**
+ * Merges an environment's secret grants into the base list. A name that the environment only
+ * restricts to local-only use is already granted when the base lists it, so that entry is not a
+ * duplicate. Explicit environment grants and duplicates within the environment list stay
+ * duplicated so the cross-field checks still reject them.
+ */
+function mergeEnvironmentSecrets(
+  base: readonly string[] | undefined,
+  extra: readonly string[] | undefined,
+  declared: readonly string[] | undefined
+): string[] | undefined {
+  if (extra === undefined) return base === undefined ? undefined : [...base];
+  const baseList = base ?? [];
+  const baseSecrets = new Set(baseList);
+  const declaredList = declared ?? extra;
+  const declaredSecrets = new Set(declaredList);
+  // A local-only name not also declared explicitly is a restriction when the base already grants
+  // it, so it does not repeat the base grant; every other derived name extends the list.
+  const derived = extra.filter(name => !declaredSecrets.has(name) && !baseSecrets.has(name));
+  return [...baseList, ...declaredList, ...derived];
+}
+
 /** Grants for one STS environment. */
 const EnvironmentGrantsSchema = z
   .strictObject({
@@ -1152,7 +1276,10 @@ const EnvironmentGrantsSchema = z
   .transform(grants => ({
     audiences: audiencesOf(grants.scopes),
     scopes: grants.scopes,
-    secrets: grants.secrets,
+    secrets: unionSecrets(grants.secrets, grants.localOnlySecrets),
+    // Keep the explicit grants so effectivePolicy can tell an explicit repeat from a local-only
+    // restriction of an already-granted base secret when checking for duplicates.
+    declaredSecrets: grants.secrets,
     localOnlySecrets: grants.localOnlySecrets,
     dynamic: grants.dynamic,
     aliases: grants.aliases,
@@ -1163,7 +1290,7 @@ export const PolicySchema = z
     workload: WorkloadNameSchema,
     environments: z.array(StsEnvironmentSchema).min(1).max(2),
     identity: PolicyIdentitySchema,
-    secrets: z.array(SecretNameSchema).max(256),
+    secrets: z.array(SecretNameSchema).max(256).default([]),
     localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
     sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
     /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
@@ -1183,7 +1310,7 @@ export const PolicySchema = z
     workload: policy.workload,
     environments: policy.environments,
     identity: policy.identity,
-    secrets: policy.secrets,
+    secrets: unionSecrets(policy.secrets, policy.localOnlySecrets),
     localOnlySecrets: policy.localOnlySecrets,
     audiences: audiencesOf(policy.scopes),
     scopes: policy.scopes,
@@ -1200,19 +1327,45 @@ export function effectivePolicy(policy: Policy, environment: StsEnvironment): Po
   const { environmentGrants } = policy;
   if (Object.keys(environmentGrants).length === 0) return policy;
   const extra = environmentGrants[environment];
+  const localOnlySecrets =
+    extra?.localOnlySecrets === undefined
+      ? policy.localOnlySecrets
+      : [...(policy.localOnlySecrets ?? []), ...extra.localOnlySecrets];
   return {
     ...policy,
     audiences: [...new Set([...policy.audiences, ...(extra?.audiences ?? [])])],
     scopes: [...policy.scopes, ...(extra?.scopes ?? [])],
-    secrets: [...policy.secrets, ...(extra?.secrets ?? [])],
-    ...(extra?.localOnlySecrets === undefined
-      ? {}
-      : { localOnlySecrets: [...(policy.localOnlySecrets ?? []), ...extra.localOnlySecrets] }),
+    secrets: mergeEnvironmentSecrets(policy.secrets, extra?.secrets, extra?.declaredSecrets) ?? [],
+    ...(localOnlySecrets === undefined ? {} : { localOnlySecrets }),
     dynamic: [...policy.dynamic, ...(extra?.dynamic ?? [])],
     ...(extra?.aliases === undefined ? {} : { aliases: extra.aliases }),
     environmentGrants: {},
   };
 }
+
+export const CI_META_JANITOR_BUNDLE_EXCEPTION = [pinnedCiMetaJanitorPolicy()] as const;
+
+/**
+ * Every policy the loader admits by exact match alone: one whose events or ref no other policy may
+ * use. A later exception is one more entry here, pinned to the whole policy; it must not widen an
+ * existing entry.
+ */
+const PINNED_POLICIES: readonly PinnedPolicy[] = [
+  ...GITHUB_PRODUCTION_REF_EXCEPTIONS,
+  ...CI_META_JANITOR_BUNDLE_EXCEPTION,
+  {
+    ...KILO_ORG_CLOUD_REPOSITORY,
+    workload: 'ci-kilo-mcp-release',
+    environment: 'release-kilo-mcp',
+    refs: [GITHUB_PRODUCTION_REF],
+    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main'],
+    callerWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main'],
+    events: CARVE_OUT_EVENTS,
+    environments: ['production'],
+    secrets: [],
+    githubAppToken: KILO_MCP_RELEASE_APP_GRANT,
+  },
+];
 
 export const PolicySnapshotEntrySchema = z.strictObject({
   workload: z.string(),
@@ -1404,7 +1557,7 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
  * write level can mint or grant a credential that outlives the one-hour token, and every list is
  * explicit (the schema refuses a wildcard).
  */
-function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
+export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
   const problems: string[] = [];
   const { identity } = policy;
   const isKwfPublisherGrant =

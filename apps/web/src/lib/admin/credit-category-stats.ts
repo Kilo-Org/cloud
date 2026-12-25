@@ -19,6 +19,7 @@ export const CREDIT_CATEGORY_STATS_CACHE_TTL_MS = 60_000;
 export const CREDIT_CATEGORY_STATS_CACHE_MAX_ENTRIES = 100;
 
 const ALL_CATEGORIES_CACHE_KEY = 'all';
+const EXPIRATION_CATEGORY_KEY = 'credits_expired';
 
 type CacheEntry = {
   value: CreditCategoryAggregateStats[];
@@ -134,8 +135,11 @@ export function invalidateCreditCategoryStatsCache(key?: string): void {
 
   const allCategoriesKey = cacheKeyFor(null);
   const categoryKey = cacheKeyFor(key);
+  const expirationCategoriesKey = cacheKeyFor(EXPIRATION_CATEGORY_KEY);
   cache.delete(allCategoriesKey);
   cache.delete(categoryKey);
+  cache.delete(expirationCategoriesKey);
   inFlight.delete(allCategoriesKey);
   inFlight.delete(categoryKey);
+  inFlight.delete(expirationCategoriesKey);
 }

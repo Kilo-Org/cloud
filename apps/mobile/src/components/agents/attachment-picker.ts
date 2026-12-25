@@ -13,13 +13,12 @@ import { IMAGE_PICKER_OPTIONS, launchImagePicker } from '@/lib/agent-attachments
 import {
   type AttachmentSurface,
   clearPickerRestoreRecord,
-  writePickerLaunchContext,
-  writePickerRestoreRecord,
+  writePickerLaunchRecords,
 } from '@/lib/agent-attachments/picker-launch-context';
 import { type AgentAttachmentCandidate } from '@/lib/agent-attachments/use-agent-attachment-upload';
 import { waitForActionSheetDismissal } from '@/lib/action-sheet-dismissal';
 import { type ThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
-import { registerTempFile } from '@/lib/temp-file-registry';
+import { registerTempFiles } from '@/lib/temp-file-registry';
 import { addTelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
 
 function showPermissionSettingsAlert({ message, title }: { message: string; title: string }) {
@@ -107,9 +106,7 @@ async function pickAgentCameraImage(): Promise<AgentAttachmentCandidate[]> {
   }
   const assets = await launchImagePicker(ImagePicker.launchCameraAsync(IMAGE_PICKER_OPTIONS));
   const candidates = assets.map(asset => normalizeImageAsset(asset));
-  for (const candidate of candidates) {
-    registerTempFile(candidate.uri);
-  }
+  registerTempFiles(candidates.map(candidate => candidate.uri));
   return candidates;
 }
 
@@ -123,9 +120,7 @@ async function pickAgentLibraryImages(
     })
   );
   const candidates = assets.map(asset => normalizeImageAsset(asset));
-  for (const candidate of candidates) {
-    registerTempFile(candidate.uri);
-  }
+  registerTempFiles(candidates.map(candidate => candidate.uri));
   return candidates;
 }
 
@@ -182,9 +177,7 @@ async function pickAgentDocuments(): Promise<AgentAttachmentCandidate[]> {
     return [];
   }
   const candidates = result.assets.map(normalizeDocumentAsset);
-  for (const candidate of candidates) {
-    registerTempFile(candidate.uri);
-  }
+  registerTempFiles(candidates.map(candidate => candidate.uri));
   return candidates;
 }
 
@@ -279,8 +272,7 @@ function showAttachmentSourceSheet(
           launchedAt: Date.now(),
         };
         try {
-          await writePickerLaunchContext(launchContext);
-          await writePickerRestoreRecord(launchContext);
+          await writePickerLaunchRecords(launchContext);
         } catch (error) {
           // A store write failure must not block the picker launch; the
           // recovery hook simply finds no context and nothing is attached.

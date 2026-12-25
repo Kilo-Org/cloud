@@ -13,6 +13,10 @@ const recentPrsMock = vi.hoisted(() => ({
   clearRecentPrs: vi.fn<() => Promise<void>>(),
 }));
 
+const systemSearchCollectMock = vi.hoisted(() => ({
+  clearRecentPrsCollectionCache: vi.fn(),
+}));
+
 const notificationsMock = vi.hoisted(() => ({
   dismissAllNotificationsAsync: vi.fn<() => Promise<void>>(),
   dismissNotificationAsync: vi.fn<(identifier: string) => Promise<void>>(),
@@ -110,6 +114,7 @@ vi.mock('@/lib/telemetry/error-sink', () => telemetryMock);
 // The stored PR recents are the other account-bound store this clear owns; the
 // recents module reaches SecureStore on import, so it is mocked here.
 vi.mock('@/lib/pr-review/recent-prs', () => recentPrsMock);
+vi.mock('@/lib/system-search-collect', () => systemSearchCollectMock);
 
 // The draft map has no reader outside a mounted form, so the boundary's call is
 // spied here; the store's own behavior is pinned in `lib/form-draft.mounted.test.tsx`.
@@ -195,6 +200,16 @@ import {
   highlightCacheStatsForTests,
   highlightLine,
 } from '@/lib/pr-review/diff/highlight';
+import {
+  clearDiffFileSliceCache,
+  diffFileSliceCacheStatsForTests,
+  getOrBuildDiffFileSlice,
+} from '@/lib/pr-review/diff/pr-diff-file-slice-cache';
+import {
+  buildSideBySideRows,
+  clearSideBySideRowCache,
+  sideBySideRowCacheStatsForTests,
+} from '@/lib/pr-review/diff/side-by-side';
 import { prLinkDraft } from '@/lib/pr-review/pr-link-draft';
 import {
   clearAllMergePartialSuccess,
@@ -257,9 +272,11 @@ const fakeFs = vi.hoisted(() => {
 
 const mocks = vi.hoisted(() => ({
   clearClipboardImages: vi.fn(),
+  clearLiveSessionFilterCache: vi.fn(),
   clearChatBackends: vi.fn(),
   waitForChatBackendsClear: vi.fn<() => Promise<void>>(),
   clearFilePartCache: vi.fn(),
+  clearCondenseTranscriptCache: vi.fn(),
   clearMarkdownImageConfirmMemory: vi.fn(),
   clearSessionAutoApprove: vi.fn(),
   clearUserSessionTitles: vi.fn(),
@@ -274,6 +291,7 @@ const mocks = vi.hoisted(() => ({
   clearTrustedImageHosts: vi.fn(),
   waitForTrustedImageHostsClear: vi.fn<() => Promise<void>>(),
   clearRepoSelectionSenders: vi.fn(),
+  clearCouncilSaveSenders: vi.fn(),
   clearLauncherSurfaces: vi.fn(),
   clearLastOpenedSession: vi.fn(),
   waitForLastOpenedSessionClear: vi.fn<() => Promise<void>>(),
@@ -296,11 +314,19 @@ vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
 vi.mock('@/components/agents/file-part-cache', () => ({
   clearFilePartCache: mocks.clearFilePartCache,
 }));
+// The derived live-session search cache is account-scoped memory; the boundary's
+// call is observed through this spy, and the filter suite pins what it caches.
+vi.mock('@/components/agents/live-session-filters', () => ({
+  clearLiveSessionFilterCache: mocks.clearLiveSessionFilterCache,
+}));
 vi.mock('@/components/agents/markdown-image-confirm', () => ({
   clearMarkdownImageConfirmMemory: mocks.clearMarkdownImageConfirmMemory,
 }));
 vi.mock('@/components/agents/session-auto-approve', () => ({
   clearSessionAutoApprove: mocks.clearSessionAutoApprove,
+}));
+vi.mock('@/components/agents/session-transcript', () => ({
+  clearCondenseTranscriptCache: mocks.clearCondenseTranscriptCache,
 }));
 // The per-session rename titles are account-scoped memory; the boundary's call is
 // observed through this spy, and the store's own suite pins what it clears.
@@ -348,6 +374,9 @@ vi.mock('@/lib/chat/settings-tools-switch', () => ({
 vi.mock('@/lib/hooks/repo-selection-senders', () => ({
   clearRepoSelectionSenders: mocks.clearRepoSelectionSenders,
 }));
+vi.mock('@/lib/hooks/council-save-senders', () => ({
+  clearCouncilSaveSenders: mocks.clearCouncilSaveSenders,
+}));
 // The OS launcher surfaces and the two durable records are device-wide and their
 // modules reach the native launcher bridge and SecureStore on import, so the
 // boundary suite observes their clears through these spies. Their own suites
@@ -377,8 +406,10 @@ const SESSION_MEMBERS = [
   mocks.clearTrustedHosts,
   mocks.clearTrustedImageHosts,
   mocks.clearMarkdownImageConfirmMemory,
+  mocks.clearLiveSessionFilterCache,
   mocks.clearToolCardImageCache,
   mocks.clearFilePartCache,
+  mocks.clearCondenseTranscriptCache,
   mocks.clearClipboardImages,
   mocks.clearSessionAutoApprove,
   mocks.clearUserSessionTitles,
@@ -387,6 +418,7 @@ const SESSION_MEMBERS = [
   mocks.clearChatBackends,
   mocks.clearSettingsToolsEnabled,
   mocks.clearRepoSelectionSenders,
+  mocks.clearCouncilSaveSenders,
   shareMock.clearAccountStagedSharePayloads,
   shareMock.clearAccountStagedShareNavigation,
   mocks.clearLauncherSurfaces,
@@ -407,6 +439,8 @@ async function flushMicrotasks(turns: number): Promise<void> {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  clearDiffFileSliceCache();
+  clearSideBySideRowCache();
   clearHighlightCacheForTests();
   _resetNeedsInputReplyDraftForTests();
   resetSelectedBranchOverrides();
@@ -526,6 +560,67 @@ describe('clearSessionScopedState', () => {
     expect(consumeMergePartialSuccess({ owner: 'acme', repo: 'private', number: 1 })).toBeNull();
   });
 
+  it('clears cached diff file slices', () => {
+    const file = {
+      path: 'a.ts',
+      previousPath: null,
+      status: 'modified',
+      additions: 1,
+      deletions: 1,
+      patch: null,
+      patchMissing: true,
+    };
+    getOrBuildDiffFileSlice({
+      file,
+      expanded: false,
+      viewed: null,
+      viewMode: 'unified',
+      source: { kind: 'session' },
+      now: Date.now(),
+      build: () => [
+        {
+          kind: 'file-header',
+          key: 'file-header:a.ts',
+          file,
+          expanded: false,
+          hasDiff: false,
+          viewed: null,
+        },
+      ],
+    });
+    expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 1, items: 1 });
+
+    void clearSessionScopedState();
+
+    expect(diffFileSliceCacheStatsForTests()).toEqual({ entries: 0, items: 0 });
+  });
+
+  it('clears cached side-by-side diff rows', () => {
+    const hunk = {
+      header: '@@ -1,1 +1,1 @@',
+      oldStart: 1,
+      oldLines: 1,
+      newStart: 1,
+      newLines: 1,
+      lines: [
+        {
+          type: 'context' as const,
+          oldLine: 1,
+          newLine: 1,
+          text: 'private diff line',
+          noNewlineAtEndOfFile: false,
+        },
+      ],
+    };
+    const first = buildSideBySideRows(hunk);
+    expect(sideBySideRowCacheStatsForTests().entries).toBe(1);
+
+    void clearSessionScopedState();
+
+    expect(sideBySideRowCacheStatsForTests()).toEqual({ entries: 0, rows: 0, characters: 0 });
+    expect(buildSideBySideRows(hunk)).not.toBe(first);
+  });
+
   it('awaits every durable SecureStore clear scheduled at the boundary', async () => {
     const gate = Promise.withResolvers<undefined>();
     mocks.waitForTrustedHostsClear.mockImplementationOnce(() => gate.promise);
@@ -558,6 +653,7 @@ describe('clearSessionScopedState', () => {
   it('drops the stored PR recents the index folds into every document set', () => {
     void clearSessionScopedState();
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
+    expect(systemSearchCollectMock.clearRecentPrsCollectionCache).toHaveBeenCalledTimes(1);
   });
 
   it('drops the open preview, the typed PR link and the merge results', () => {

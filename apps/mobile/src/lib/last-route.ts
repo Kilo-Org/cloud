@@ -128,11 +128,24 @@ async function dropMirroredRecord(): Promise<void> {
 // only after the one before it settled, so a sign-out delete cannot be overtaken
 // by a write still in flight and two rapid writes cannot settle out of order.
 // The operations swallow their own failures, so the chain never rejects; the
-// in-memory record stays the source of truth. An idle chain still starts its
-// operation synchronously, so a lone write mirrors immediately.
+// in-memory record stays the source of truth.
 let mirrorTail: Promise<void> | null = null;
 // The latest delete scheduled by clearLastRoute, so callers can await durability.
 let mirrorClear: Promise<void> | null = null;
+// Trailing window for coalescing mirror writes during navigation bursts. The
+// in-memory record updates synchronously; only the final route in a burst is
+// serialized and persisted once the window settles.
+const MIRROR_WRITE_COALESCE_MS = 100;
+// The newest route waiting for the trailing write. Only one route is retained,
+// so intermediate routes in a burst are dropped.
+let pendingMirrorRecord: LastRouteRecord | null = null;
+let mirrorTimer: ReturnType<typeof setTimeout> | null = null;
+// True while a single drain step is chained behind the in-flight mirror
+// operation, so a burst can never append multiple write steps.
+let mirrorWriteScheduled = false;
+// Bumped on every clearLastRoute so a write queued before the clear cannot
+// land after it or consume a record created after it.
+let clearEpoch = 0;
 
 function chainMirror(operation: () => Promise<void>): void {
   const run = async (): Promise<void> => {
@@ -142,6 +155,53 @@ function chainMirror(operation: () => Promise<void>): void {
     await operation();
   };
   mirrorTail = run();
+}
+
+function cancelMirrorTimer(): void {
+  if (mirrorTimer !== null) {
+    clearTimeout(mirrorTimer);
+    mirrorTimer = null;
+  }
+}
+
+function queuePendingMirror(): void {
+  if (pendingMirrorRecord === null || mirrorWriteScheduled) {
+    return;
+  }
+  mirrorWriteScheduled = true;
+  const scheduledClearEpoch = clearEpoch;
+  // Chain at most one drain behind the in-flight mirror operation. The pending
+  // route is consumed only when the step runs, so routes recorded while the
+  // previous write is in flight collapse into the newest one.
+  chainMirror(async () => {
+    try {
+      // A clear that landed after this step was queued owns the mirror now;
+      // skip without consuming any record written after the clear.
+      if (scheduledClearEpoch !== clearEpoch) {
+        return;
+      }
+      const pending = pendingMirrorRecord;
+      if (pending === null) {
+        return;
+      }
+      pendingMirrorRecord = null;
+      await mirrorRecord(JSON.stringify(pending));
+    } finally {
+      mirrorWriteScheduled = false;
+      // A route that arrived while this step was in flight may have had its
+      // trailing timer fire before the flag cleared, or this step may have
+      // been superseded by a clear. Drain it behind any clear delete.
+      if (pendingMirrorRecord !== null && mirrorTimer === null) {
+        queuePendingMirror();
+      }
+    }
+  });
+}
+
+/** Persist the newest pending route now, cancelling the trailing window. */
+export function flushLastRouteMirror(): void {
+  cancelMirrorTimer();
+  queuePendingMirror();
 }
 
 /**
@@ -204,11 +264,15 @@ export function recordLastRoute(href: string, userId: string | null): boolean {
   epoch += 1;
   record = { href, userId, storedAt: Date.now() };
   notify();
-  // The payload is captured now, at record time, not when the queued write runs.
-  const serialized = JSON.stringify(record);
-  chainMirror(async () => {
-    await mirrorRecord(serialized);
-  });
+  // Coalesce navigation bursts into one trailing mirror write of the final
+  // route. The record object is captured now; serialization is deferred until
+  // the trailing window settles.
+  pendingMirrorRecord = record;
+  cancelMirrorTimer();
+  mirrorTimer = setTimeout(() => {
+    mirrorTimer = null;
+    queuePendingMirror();
+  }, MIRROR_WRITE_COALESCE_MS);
   return true;
 }
 
@@ -261,7 +325,11 @@ export function clearLastRoute(): void {
   // Bump before the clear so an in-flight restart read cannot repopulate the
   // record after the caller dropped it.
   epoch += 1;
+  clearEpoch += 1;
   record = null;
+  // Drop any trailing write so a pre-clear route is never persisted.
+  cancelMirrorTimer();
+  pendingMirrorRecord = null;
   if (hadRecord) {
     notify();
   }
@@ -359,6 +427,10 @@ export function _resetLastRouteForTests(): void {
   hydrationVersion = 0;
   repairEvaluated = false;
   restoredRouteOpenHref = null;
+  cancelMirrorTimer();
+  pendingMirrorRecord = null;
+  mirrorWriteScheduled = false;
+  clearEpoch = 0;
   mirrorTail = null;
   mirrorClear = null;
   listeners.clear();

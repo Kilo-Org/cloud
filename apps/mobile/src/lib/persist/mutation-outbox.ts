@@ -192,17 +192,8 @@ export async function listOutboxRows(userId: string): Promise<OutboxRow[] | null
     return [];
   }
   try {
-    const entries = await encryptedKv.listEntries(outboxScope(userId));
-    const raws = await Promise.all(
-      entries.map(async entry => {
-        const raw = await encryptedKv.getItem(outboxScope(userId), entry.k);
-        return raw;
-      })
-    );
-    return raws
-      .filter((raw): raw is string => raw !== null)
-      .map(raw => parseOutboxRow(raw))
-      .filter((row): row is OutboxRow => row !== null);
+    const raws = await encryptedKv.listValues(outboxScope(userId));
+    return raws.map(raw => parseOutboxRow(raw)).filter((row): row is OutboxRow => row !== null);
   } catch (error) {
     reportOutboxFailure(error, 'list');
     return null;

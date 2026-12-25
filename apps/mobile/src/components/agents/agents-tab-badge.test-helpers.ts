@@ -29,6 +29,10 @@ const segments = vi.hoisted(() => ({
 export { attentionKv, fetchSessions, organization, routerNavigate, segments };
 
 vi.mock('@/lib/persist/encrypted-kv', () => attentionKv);
+vi.mock('@/lib/hooks/use-session-mutations', () => {
+  const renameSession = vi.fn();
+  return { useSessionMutations: () => ({ renameSession }) };
+});
 vi.mock('@/lib/trpc', () => {
   const trpc = {
     activeSessions: {

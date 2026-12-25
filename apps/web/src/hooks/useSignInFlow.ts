@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
-import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { signIn } from 'next-auth/react';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
@@ -29,18 +29,8 @@ export type FlowState = 'landing' | 'provider-select' | 'magic-link-sent' | 'red
 export type Tier = 'returning' | 'new' | 'invite';
 
 export const callbackAuthErrors: ReadonlySet<string> = new Set([
-  'BLOCKED',
-  'DIFFERENT-OAUTH',
-  PENDING_LINK_FAILURES.accountAlreadyLinked,
-  PENDING_LINK_FAILURES.providerAlreadyLinked,
-  PENDING_LINK_FAILURES.linkingFailed,
-  'SIGNUP-RATE-LIMITED',
-  'SIGNUP-STEP-UP',
-  'SIGNUP-UNAVAILABLE',
-  'EMAIL-ALREADY-USED',
-  'EMAIL-SIGNUP-DISABLED',
+  ...AUTH_ERROR_CODES,
   ...Object.values(MAGIC_LINK_EMAIL_ERRORS),
-  'EMAIL-REQUIRED',
 ]);
 
 function getInitialCallbackError(error: string | undefined): string {

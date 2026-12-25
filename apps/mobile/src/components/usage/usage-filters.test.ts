@@ -1,15 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { type UsageScope } from '@/lib/hooks/use-usage-analytics';
 
+import { foldForSearch } from '../../i18n/fold-for-search';
 import {
   activeUsageFilters,
   addUsageFilter,
+  buildUsageSuggestionIndex,
   buildUsageUserLabelMap,
   clearUsageFilters,
   clearUsageUserFilters,
   dimensionsForScope,
   EMPTY_USAGE_FILTERS,
+  filterUsageSuggestions,
   filterValuesFor,
   hasActiveUsageFilters,
   removeUsageFilter,
@@ -18,6 +21,13 @@ import {
   usageFilterValueLabel,
   usageScopeKey,
 } from './usage-filters';
+
+vi.mock('../../i18n/fold-for-search', async () => {
+  const actual = await vi.importActual<{ foldForSearch: (value: string) => string }>(
+    '../../i18n/fold-for-search'
+  );
+  return { foldForSearch: vi.fn(actual.foldForSearch) };
+});
 
 const PERSONAL: UsageScope = { kind: 'personal' };
 const ORG_SELF: UsageScope = { kind: 'organization', organizationId: 'org-1', orgWide: false };
@@ -177,5 +187,48 @@ describe('buildUsageUserLabelMap', () => {
     expect(labels.get('user-2')).toBe('Grace');
     expect(labels.has('invite-1')).toBe(false);
     expect(labels.size).toBe(2);
+  });
+});
+
+describe('usage suggestion indexing', () => {
+  it('resolves labels, folds each field once and skips empty keys', () => {
+    const fold = vi.mocked(foldForSearch);
+    fold.mockClear();
+    const userLabels = new Map([['user-1', 'Ada Lovelace']]);
+    const rows = buildUsageSuggestionIndex(
+      ['', 'user-1', 'plain'],
+      'user',
+      userId => userLabels.get(userId) ?? userId
+    );
+    expect(rows).toEqual([
+      {
+        key: 'user-1',
+        label: 'Ada Lovelace',
+        foldedKey: 'user-1',
+        foldedLabel: 'ada lovelace',
+      },
+      {
+        key: 'plain',
+        label: 'plain',
+        foldedKey: 'plain',
+        foldedLabel: 'plain',
+      },
+    ]);
+    expect(fold.mock.calls.map(([value]) => value)).toEqual(['user-1', 'Ada Lovelace', 'plain']);
+  });
+
+  it('matches folded labels and keys against a folded search', () => {
+    const rows = buildUsageSuggestionIndex(
+      ['bedrock', 'wandb', 'custom-provider'],
+      'inferenceProvider',
+      userId => userId
+    );
+    expect(filterUsageSuggestions(rows, foldForSearch('amazon')).map(row => row.key)).toEqual([
+      'bedrock',
+    ]);
+    expect(filterUsageSuggestions(rows, foldForSearch('wandb')).map(row => row.key)).toEqual([
+      'wandb',
+    ]);
+    expect(filterUsageSuggestions(rows, '')).toBe(rows);
   });
 });

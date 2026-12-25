@@ -65,6 +65,17 @@ function listenerStub() {
   return vi.fn<() => void>();
 }
 
+function durableStore(initial: string[] = []): string[] {
+  const durable = [...initial];
+  storeMocks.getViewedFiles.mockImplementation(() => Promise.resolve([...durable]));
+  storeMocks.toggleViewedFile.mockImplementation(async ({ path }: { path: string }) => {
+    await Promise.resolve();
+    const next = durable.filter(existing => existing !== path);
+    durable.splice(0, durable.length, ...(next.length === durable.length ? [...next, path] : next));
+  });
+  return durable;
+}
+
 beforeEach(() => {
   resetViewedFilesStoreForTests();
   storeMocks.getViewedFiles.mockReset().mockResolvedValue([] as string[]);
@@ -162,18 +173,19 @@ describe('viewed-files-store', () => {
     own.mockClear();
     otherRef.mockClear();
     otherSha.mockClear();
+    storeMocks.getViewedFiles.mockResolvedValue(['b.ts']);
     await revalidateViewedFiles(REF, SHA1);
 
     expect(own).toHaveBeenCalledTimes(1);
     expect(otherRef).not.toHaveBeenCalled();
     expect(otherSha).not.toHaveBeenCalled();
-    expect(getViewedFilesSnapshot(REF, SHA1).paths).toEqual(['a.ts']);
+    expect(getViewedFilesSnapshot(REF, SHA1).paths).toEqual(['b.ts']);
     expect(getViewedFilesSnapshot(OTHER_REF, SHA1).paths).toEqual(['a.ts']);
     expect(getViewedFilesSnapshot(REF, SHA2).paths).toEqual(['a.ts']);
   });
 
   it('publishes the optimistic toggle before the durable write settles, then revalidates every key', async () => {
-    storeMocks.getViewedFiles.mockResolvedValue([] as string[]);
+    const durable = durableStore();
     const own = listenerStub();
     const other = listenerStub();
     subscribeViewedFiles(REF, SHA1, own);
@@ -181,7 +193,15 @@ describe('viewed-files-store', () => {
     await waitFor(() => !getViewedFilesSnapshot(OTHER_REF, SHA1).isLoading);
 
     const writeGate = Promise.withResolvers<undefined>();
-    storeMocks.toggleViewedFile.mockReturnValue(writeGate.promise);
+    storeMocks.toggleViewedFile.mockImplementation(
+      async (input: { owner: string; repo: string; path: string }) => {
+        await writeGate.promise;
+        durable.push(input.path);
+      }
+    );
+    storeMocks.getViewedFiles.mockImplementation((ref: { repo: string }) =>
+      Promise.resolve(ref.repo === REF.repo ? [...durable] : [])
+    );
     storeMocks.getViewedFiles.mockClear();
     own.mockClear();
     other.mockClear();
@@ -194,35 +214,45 @@ describe('viewed-files-store', () => {
 
     writeGate.resolve(undefined);
     await toggling;
-    await waitFor(() => other.mock.calls.length > 0);
+    await waitFor(() => storeMocks.getViewedFiles.mock.calls.length >= 2);
+    await flushTurn();
 
     expect(storeMocks.toggleViewedFile).toHaveBeenCalledWith({
       ...REF,
       headSha: SHA1,
       path: 'a.ts',
     });
-    // Both open keys were re-read after the write.
+    // Both open keys were re-read after the write, but their matching snapshots
+    // are kept without notifying listeners again.
     expect(storeMocks.getViewedFiles).toHaveBeenCalledWith(REF, SHA1);
     expect(storeMocks.getViewedFiles).toHaveBeenCalledWith(OTHER_REF, SHA1);
-    expect(own).toHaveBeenCalledTimes(2);
-    expect(other).toHaveBeenCalledTimes(1);
+    expect(own).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
+    expect(getViewedFilesSnapshot(REF, SHA1).paths).toEqual(['a.ts']);
+    expect(getViewedFilesSnapshot(OTHER_REF, SHA1).paths).toEqual([]);
+  });
+
+  it('keeps the snapshot and does not notify when revalidation finds the same paths', async () => {
+    durableStore(['a.ts']);
+    const listener = listenerStub();
+    subscribeViewedFiles(REF, SHA1, listener);
+    await waitFor(() => !getViewedFilesSnapshot(REF, SHA1).isLoading);
+    const loaded = getViewedFilesSnapshot(REF, SHA1);
+
+    await revalidateViewedFiles(REF, SHA1);
+    expect(getViewedFilesSnapshot(REF, SHA1)).toBe(loaded);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    const toggling = applyViewedFilesToggle(REF, SHA1, 'b.ts');
+    const toggled = getViewedFilesSnapshot(REF, SHA1);
+    await toggling;
+    await flushTurn();
+    expect(getViewedFilesSnapshot(REF, SHA1)).toBe(toggled);
+    expect(listener).toHaveBeenCalledTimes(2);
   });
 
   it('drops a path on a second optimistic toggle', async () => {
-    const durable: string[] = ['a.ts'];
-    storeMocks.getViewedFiles.mockImplementation(async () => {
-      await Promise.resolve();
-      return [...durable];
-    });
-    storeMocks.toggleViewedFile.mockImplementation(async (input: { path: string }) => {
-      await Promise.resolve();
-      const index = durable.indexOf(input.path);
-      if (index === -1) {
-        durable.push(input.path);
-      } else {
-        durable.splice(index, 1);
-      }
-    });
+    durableStore(['a.ts']);
     subscribeViewedFiles(REF, SHA1, listenerStub());
     await waitFor(() => !getViewedFilesSnapshot(REF, SHA1).isLoading);
 

@@ -24,7 +24,7 @@ vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => 
 // hydration settles before the batch window closes.
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   readToolSummaryTranslations: readMock,
-  writeToolSummaryTranslation: writeMock,
+  writeToolSummaryTranslations: writeMock,
 }));
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },

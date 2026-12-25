@@ -1,4 +1,3 @@
-import { SIGN_IN_METHOD_SSO_REQUIRED_ERROR } from '@kilocode/app-shared/auth';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import {
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
@@ -6,6 +5,13 @@ import {
   UTS_SIGNUP_STEP_UP_PROVIDERS,
   type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
+
+export {
+  AUTH_ERROR_CODES,
+  isAuthErrorCode,
+  SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
+  type AuthErrorType,
+} from '@kilocode/app-shared/auth';
 
 /** Only Claude uses different provider IDs in Web and UTS. */
 export function webProviderIdForUtsProvider<T extends UtsOAuthProvider | 'workos' | 'email'>(
@@ -56,30 +62,6 @@ export const AUTH_PROVIDER_DISPLAY_NAMES: Record<AuthProviderId, string> = {
   workos: 'Enterprise SSO',
   passkey: 'Passkey',
 };
-
-export type AuthErrorType =
-  | 'BLOCKED'
-  | 'DIFFERENT-OAUTH'
-  | 'ACCOUNT-ALREADY-LINKED'
-  | 'PROVIDER-ALREADY-LINKED'
-  | 'LINKING-FAILED'
-  | 'USER-NOT-FOUND'
-  | 'UNKNOWN-ERROR'
-  | 'TURNSTILE_REQUIRED'
-  | 'SYSTEM_ERROR'
-  | 'INVALID_VERIFICATION'
-  | 'IP_MISMATCH'
-  | 'SIGNUP-RATE-LIMITED'
-  | 'SIGNUP-STEP-UP'
-  | 'SIGNUP-UNAVAILABLE'
-  | 'EMAIL-ALREADY-USED'
-  | 'EMAIL-SIGNUP-DISABLED'
-  | 'ADMISSION_REQUIRED'
-  | 'SSO_ERROR'
-  | 'EMAIL-REQUIRED'
-  | typeof SIGN_IN_METHOD_SSO_REQUIRED_ERROR;
-
-export { SIGN_IN_METHOD_SSO_REQUIRED_ERROR };
 
 /**
  * The sign-in methods a signup step-up can ask for, in display order. Bouncer may list other

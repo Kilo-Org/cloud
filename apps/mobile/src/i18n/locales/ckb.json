@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "نەتوانرا پەیوەندی بە Google Play بکرێت. پەیوەندییەکەت بپشکنە و دووبارە هەوڵبدەرەوە.",
     "productsUnavailablePlay": "بەرهەمەکانی Google Play بەردەست نین",
     "purchaseDifferentAccountPlay": "ئەم کڕینەی Google Play بە هەژماری Kiloـی تۆ نەبەستراوە. بەو هەژمارەی Google بچۆ ژوورەوە کە بۆ کڕینەکە بەکارهاتووە، پاشان دووبارە هەوڵبدەرەوە.",
-    "purchaseMissingPurchaseToken": "کڕینەکەی Google Play تۆکێنی کڕینی لەخۆ نەگرتبوو."
+    "purchaseMissingPurchaseToken": "کڕینەکەی Google Play تۆکێنی کڕینی لەخۆ نەگرتبوو.",
+    "shareReferral": "هاوبەشکردنی ڕێفراڵ"
   },
   "consent": {
     "kilo": "Kilo",

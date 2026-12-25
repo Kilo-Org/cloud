@@ -251,8 +251,7 @@ describe('project-bound GitLab webhook reviews', () => {
     target_branch: 'main',
     sha: HEAD_SHA,
   };
-  const claimDelivery = jest.fn().mockResolvedValue(true);
-  const binding = { projectId: 123, integration, instanceUrl, claimDelivery };
+  const binding = { projectId: 123, integration, instanceUrl };
 
   beforeEach(() => {
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
@@ -586,7 +585,6 @@ describe('project-bound GitLab webhook reviews', () => {
 
     await handleMergeRequestCodeReview(payload, row, binding);
 
-    expect(claimDelivery).not.toHaveBeenCalled();
     expect(mockCreateVerifiedGitLabWebhookReview).not.toHaveBeenCalled();
     expect(mockCancelSupersededReviewsForPR).not.toHaveBeenCalled();
   });

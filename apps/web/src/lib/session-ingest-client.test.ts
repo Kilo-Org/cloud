@@ -1171,6 +1171,43 @@ describe('fetchSessionDiff', () => {
     );
     expect(mockGenerateBoundedInternalServiceToken).not.toHaveBeenCalled();
   });
+
+  it('returns missing for a permanently missing diff and null for a plain 404', async () => {
+    mockFetch.mockReset();
+    mockCaptureException.mockReset();
+    mockFetch
+      .mockResolvedValueOnce(
+        Response.json({ success: false, error: 'session_diff_missing' }, { status: 404 })
+      )
+      .mockResolvedValueOnce(
+        Response.json({ success: false, error: 'session_not_found' }, { status: 404 })
+      );
+
+    await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).resolves.toEqual({
+      kind: 'missing',
+    });
+    await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).resolves.toBeNull();
+  });
+
+  it('propagates ServiceFetchTimeoutError when reading a 404 body stalls', async () => {
+    jest.useFakeTimers();
+    try {
+      mockFetch.mockReset();
+      mockCaptureException.mockReset();
+      const stalledStream = new ReadableStream({
+        start() {},
+      });
+      mockFetch.mockResolvedValueOnce(new Response(stalledStream, { status: 404 }));
+
+      const pending = fetchSessionDiff('ses_abc123', { token: 'uts-token' }).catch(
+        (error: unknown) => error
+      );
+      await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+      await expect(pending).resolves.toBeInstanceOf(ServiceFetchTimeoutError);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('fetchSharedSession', () => {

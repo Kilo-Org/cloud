@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GuardrailsForm } from './guardrails-form';
 import { i18n } from '@/i18n';
 import { resetLeaveSettle } from '@/lib/navigation/leave-settle';
+import type * as GuardrailsConfigKey from '@/lib/organization/guardrails-config-key';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 import {
   type GuardrailsDraft,
@@ -24,6 +25,7 @@ import { renderWithProviders } from '@/test/render-with-providers';
 
 const h = vi.hoisted(() => ({
   mutateAsync: vi.fn(),
+  configKeyCalls: 0,
   /** The edit callback the stubbed input section forwards to the form. */
   sectionOnChange: null as ((update: (current: GuardrailsDraft) => GuardrailsDraft) => void) | null,
   /** The draft the stubbed input section rendered, as the form holds it. */
@@ -84,6 +86,16 @@ vi.mock('@/components/ui/dialog', () => ({
 vi.mock('@/lib/hooks/use-org-settings-queries', () => ({
   useSaveOrgGuardrails: () => ({ mutateAsync: h.mutateAsync, isPending: false }),
 }));
+vi.mock('@/lib/organization/guardrails-config-key', async importOriginal => {
+  const actual = await importOriginal<typeof GuardrailsConfigKey>();
+  return {
+    ...actual,
+    configKey: (config: Parameters<typeof actual.configKey>[0]) => {
+      h.configKeyCalls += 1;
+      return actual.configKey(config);
+    },
+  };
+});
 // The real module opens the encrypted SQLCipher store, which this Node project
 // cannot import; the form reads only its key helper.
 vi.mock('@/lib/persist/drafts', () => ({
@@ -276,6 +288,7 @@ async function mountForm(refusedMessage: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.configKeyCalls = 0;
   resetLeaveSettle();
   h.mutateAsync.mockReset();
   h.sectionOnChange = null;
@@ -307,6 +320,24 @@ describe('GuardrailsForm save copy', () => {
     await pressSave(renderer);
 
     expect(statusText(renderer.root)).toBe(i18n.t('organizationGuardrails.statusFailed'));
+  });
+});
+
+describe('GuardrailsForm rendering', () => {
+  it('keeps the server key memoized across edits and unrelated renders', async () => {
+    await mountForm('refused');
+    h.configKeyCalls = 0;
+
+    editInputToggle();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.rerender?.();
+      await Promise.resolve();
+    });
+
+    expect(h.configKeyCalls).toBe(0);
   });
 });
 

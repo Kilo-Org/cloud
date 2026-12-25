@@ -3424,7 +3424,8 @@
     "couldNotConnectToPlay": "Не атрымалася падключыцца да Google Play. Праверце падключэнне і паспрабуйце яшчэ раз.",
     "productsUnavailablePlay": "Прадукты Google Play недаступныя",
     "purchaseDifferentAccountPlay": "Гэтая пакупка ў Google Play не звязана з вашым уліковым запісам Kilo. Увайдзіце ў Google Account, які выкарыстоўваўся для пакупкі, і паспрабуйце яшчэ раз.",
-    "purchaseMissingPurchaseToken": "Пакупка Google Play не ўключала purchase token."
+    "purchaseMissingPurchaseToken": "Пакупка Google Play не ўключала purchase token.",
+    "shareReferral": "Падзяліцца рэфералам"
   },
   "consent": {
     "kilo": "Kilo",

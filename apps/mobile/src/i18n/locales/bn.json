@@ -3298,7 +3298,8 @@
     "couldNotConnectToPlay": "Google Play-তে সংযোগ করা যায়নি। আপনার সংযোগ পরীক্ষা করুন এবং আবার চেষ্টা করুন।",
     "productsUnavailablePlay": "Google Play পণ্য অনুপলব্ধ",
     "purchaseDifferentAccountPlay": "এই Google Play ক্রয় আপনার Kilo অ্যাকাউন্টের সাথে সংযুক্ত নয়। ক্রয়ের জন্য ব্যবহৃত Google অ্যাকাউন্টে সাইন ইন করুন, তারপর আবার চেষ্টা করুন।",
-    "purchaseMissingPurchaseToken": "Google Play ক্রয়ে একটি ক্রয় টোকেন অন্তর্ভুক্ত ছিল না।"
+    "purchaseMissingPurchaseToken": "Google Play ক্রয়ে একটি ক্রয় টোকেন অন্তর্ভুক্ত ছিল না।",
+    "shareReferral": "রেফারেল শেয়ার করুন"
   },
   "consent": {
     "kilo": "Kilo",

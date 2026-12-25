@@ -22,6 +22,12 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
+export const TURN_PERIOD = { start: '2026-12-08T00:00:00.000Z', end: '2026-12-09T00:00:00.000Z' };
+export const CONTINUATION_PERIOD = {
+  start: '2026-12-05T00:00:00.000Z',
+  end: '2026-12-06T00:00:00.000Z',
+};
+
 export const ROUTE = 'test.turnRowSource';
 export const PERIOD = {
   start: '2026-12-07T00:00:00.000Z',
@@ -231,6 +237,47 @@ export function aggregatedRows(node: PlanNode): number {
     input = child;
   }
   return (input['Actual Rows'] ?? 0) * (input['Actual Loops'] ?? 0);
+}
+
+export async function turnWithEarlyContinuation() {
+  await closeTurn({
+    sessionId: 's1',
+    turnMessageId: 'msg_c',
+    closedAt: '2026-12-05T10:00:00.000Z',
+    auto: false,
+  });
+  await closeTurn({
+    sessionId: 's1',
+    turnMessageId: 'msg_t',
+    closedAt: '2026-12-08T05:00:00.000Z',
+    auto: false,
+    continuationMessageIds: ['msg_c'],
+  });
+}
+
+export async function deepAndShallowShortenedTurns(kiloUserId = userId) {
+  // Both windows are shortened by the cap (2026-12-01): msg_deep's uncapped start is
+  // 2026-09-18T10:00, msg_shallow's 2026-11-19T10:00, so the check starts at the deeper one.
+  for (const [turn, continuation, closedAt] of [
+    ['msg_deep', 'msg_deep_c', '2026-09-19T10:00:00.000Z'],
+    ['msg_shallow', 'msg_shallow_c', '2026-11-20T10:00:00.000Z'],
+  ]) {
+    await closeTurn({
+      sessionId: 's_cut',
+      turnMessageId: continuation,
+      kiloUserId,
+      closedAt,
+      auto: false,
+    });
+    await closeTurn({
+      sessionId: 's_cut',
+      turnMessageId: turn,
+      kiloUserId,
+      closedAt: '2026-12-08T06:00:00.000Z',
+      auto: false,
+      continuationMessageIds: [continuation],
+    });
+  }
 }
 
 beforeEach(async () => {

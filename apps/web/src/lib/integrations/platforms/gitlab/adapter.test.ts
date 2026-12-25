@@ -182,6 +182,30 @@ function createGitLabProjectDiscoveryResponse() {
   ];
 }
 
+function gitLabProjectListPage(ids: number[], headers: Record<string, string> = {}) {
+  return {
+    ok: true,
+    status: 200,
+    json: async () =>
+      ids.map(id => ({
+        id,
+        name: `project-${id}`,
+        path_with_namespace: `group/project-${id}`,
+        visibility: 'private',
+        archived: false,
+      })),
+    headers: {
+      get: (name: string) => headers[name] ?? null,
+    },
+  };
+}
+
+async function flushGitLabProjectRequests(expectedCalls: number) {
+  for (let i = 0; i < 50 && mockFetch.mock.calls.length < expectedCalls; i++) {
+    await Promise.resolve();
+  }
+}
+
 const LISTING_PAGE_ITEM_PADDING_CHARS = 60_000;
 
 /**
@@ -527,6 +551,107 @@ describe('fetchGitLabProjects', () => {
       'https://gitlab.com/api/v4/projects?membership=true&per_page=100&page=2&archived=false',
       expect.anything()
     );
+  });
+
+  it('fetches remaining project pages concurrently while preserving page order', async () => {
+    const gates = new Map<number, { promise: Promise<unknown>; resolve: () => void }>();
+    for (const page of [2, 3, 4, 5, 6, 7]) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      gates.set(page, {
+        promise: promise.then(() => gitLabProjectListPage([page])),
+        resolve,
+      });
+    }
+    const requestedPages: number[] = [];
+    mockFetch.mockImplementation((url: string) => {
+      const page = Number(new URL(url).searchParams.get('page'));
+      requestedPages.push(page);
+      if (page === 1) {
+        return Promise.resolve(
+          gitLabProjectListPage([1], { 'x-next-page': '2', 'x-total-pages': '7' })
+        );
+      }
+      return gates.get(page)!.promise;
+    });
+
+    const read = fetchGitLabProjects('test-token');
+    await flushGitLabProjectRequests(6);
+    expect(requestedPages).toEqual([1, 2, 3, 4, 5, 6]);
+
+    gates.get(4)!.resolve();
+    await flushGitLabProjectRequests(7);
+    expect(requestedPages).toEqual([1, 2, 3, 4, 5, 6, 7]);
+
+    for (const page of [7, 5, 3, 6, 2]) {
+      gates.get(page)!.resolve();
+    }
+    const projects = await read;
+    expect(projects.map(project => project.id)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('falls back to x-next-page when x-total-pages is not a valid integer', async () => {
+    mockFetch.mockImplementation((url: string) => {
+      const page = Number(new URL(url).searchParams.get('page'));
+      if (page === 1) {
+        return Promise.resolve(
+          gitLabProjectListPage([1], { 'x-next-page': '2', 'x-total-pages': 'not-a-number' })
+        );
+      }
+      if (page === 2) {
+        return Promise.resolve(
+          gitLabProjectListPage([2], { 'x-next-page': '3', 'x-total-pages': 'not-a-number' })
+        );
+      }
+      return Promise.resolve(gitLabProjectListPage([3]));
+    });
+
+    const projects = await fetchGitLabProjects('test-token');
+    expect(projects.map(project => project.id)).toEqual([1, 2, 3]);
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports an error when x-total-pages exceeds the page cap before fetching more pages', async () => {
+    mockFetch.mockImplementation(() =>
+      Promise.resolve(gitLabProjectListPage([1], { 'x-next-page': '2', 'x-total-pages': '999999' }))
+    );
+
+    await expect(fetchGitLabProjects('test-token')).rejects.toThrow(
+      'GitLab pagination limit exceeded: project listing returned more than 100 pages'
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts other in-flight project page requests when one page fails', async () => {
+    const page2 = Promise.withResolvers<unknown>();
+    let page3Signal: AbortSignal | undefined;
+    mockFetch.mockImplementation((url: string, init?: RequestInit) => {
+      const page = Number(new URL(url).searchParams.get('page'));
+      if (page === 1) {
+        return Promise.resolve(
+          gitLabProjectListPage([1], { 'x-next-page': '2', 'x-total-pages': '3' })
+        );
+      }
+      if (page === 2) {
+        return page2.promise;
+      }
+      page3Signal = init?.signal as AbortSignal;
+      return new Promise((_resolve, reject) => {
+        if (page3Signal?.aborted) {
+          reject(page3Signal.reason);
+          return;
+        }
+        page3Signal?.addEventListener('abort', () => reject(page3Signal!.reason), { once: true });
+      });
+    });
+
+    const read = fetchGitLabProjects('test-token');
+    await flushGitLabProjectRequests(3);
+    expect(page3Signal).toBeDefined();
+
+    page2.resolve({ ok: false, status: 500, headers: { get: () => null } });
+    await expect(read).rejects.toThrow('GitLab projects fetch failed: 500');
+    expect(page3Signal!.aborted).toBe(true);
+    expect((page3Signal!.reason as Error).message).toBe('GitLab projects fetch failed: 500');
   });
 
   it('treats a missing x-next-page on a full page as the last page', async () => {

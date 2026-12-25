@@ -8,11 +8,11 @@ import {
   hashTargetProductionVars,
   loadAndValidateManifest,
   reconcileRemoteTargets,
+  selectRemoteTargets,
+  selectWorkerTargets,
   syncTrackedFiles,
 } from './reconcile';
-import type { RepoVisibility } from './schema';
-
-type RemoteKind = 'github-repo' | 'github-env' | 'vercel' | 'eas';
+import { isRemoteTargetKind, type RemoteTargetKind, type RepoVisibility } from './schema';
 
 type ParsedArgs = {
   command: string;
@@ -23,20 +23,12 @@ type ParsedArgs = {
   enforcedVisibility?: RepoVisibility;
   targets: string[];
   targetFlagProvided: boolean;
-  kinds: RemoteKind[];
+  kinds: RemoteTargetKind[];
   kindFlagProvided: boolean;
   allowEasPrune: boolean;
   allowMissing: boolean;
   failOnDiff: boolean;
   json: boolean;
-};
-
-const VALID_REMOTE_KINDS: Record<string, RemoteKind> = {
-  github: 'github-repo',
-  'github-repo': 'github-repo',
-  'github-env': 'github-env',
-  vercel: 'vercel',
-  eas: 'eas',
 };
 
 function parseArgs(argv: readonly string[]): ParsedArgs {
@@ -48,7 +40,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   let enforcedVisibility: RepoVisibility | undefined;
   const targets: string[] = [];
   let targetFlagProvided = false;
-  const kinds: RemoteKind[] = [];
+  const kinds: RemoteTargetKind[] = [];
   let kindFlagProvided = false;
   let allowEasPrune = false;
   let allowMissing = false;
@@ -99,11 +91,10 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
           kinds.push('github-repo', 'github-env');
           continue;
         }
-        const mapped = VALID_REMOTE_KINDS[item];
-        if (!mapped) {
+        if (!isRemoteTargetKind(item)) {
           throw new Error(`Unknown --kind '${item}' (expected github, vercel, or eas)`);
         }
-        kinds.push(mapped);
+        kinds.push(item);
       }
     } else if (arg === '--allow-eas-prune') {
       allowEasPrune = true;
@@ -252,14 +243,9 @@ export async function runCli(
       io.stderr(`--kind is only supported for remote commands (plan/apply), not '${args.command}'`);
       return 1;
     }
-    if (targetFilter) {
-      const matchedWorker = [...targetFilter].some(
-        id => manifest.targets.get(id)?.definition.kind === 'worker'
-      );
-      if (!matchedWorker) {
-        io.stderr('No worker target matched --target filter');
-        return 1;
-      }
+    if (targetFilter && selectWorkerTargets(manifest, { targetFilter }).length === 0) {
+      io.stderr('No worker target matched --target filter');
+      return 1;
     }
     const write = args.command === 'sync-files';
     const changes = syncTrackedFiles({
@@ -341,14 +327,7 @@ export async function runCli(
   }
 
   if (args.command === 'has-targets') {
-    let matched = 0;
-    for (const target of manifest.targets.values()) {
-      const { kind } = target.definition;
-      if (kind === 'worker' || kind === 'local') continue;
-      if (targetFilter && !targetFilter.has(target.id)) continue;
-      if (kindFilter && !kindFilter.has(kind)) continue;
-      matched++;
-    }
+    const matched = selectRemoteTargets(manifest, { targetFilter, kindFilter }).length;
     if (args.targetFlagProvided && matched === 0) {
       io.stderr('No remote target matched the provided --target / --kind filter');
       return 1;

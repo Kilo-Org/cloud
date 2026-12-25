@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** Runs OpenTofu with private temporary output and prints a sanitized plan/apply report. */
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -15,6 +16,9 @@ import {
 const CATEGORIES = ['import', 'create', 'update', 'delete', 'replace', 'forget', 'move'];
 // Exit code 2 means "the plan has changes" and nothing else, so failures must never use it.
 const USAGE_EXIT = 64;
+// Only `tofu plan` and `tofu apply` call the provider APIs, so no other command receives a token.
+const PROVIDER_TOKENS = ['CLOUDFLARE_API_TOKEN', 'VERCEL_API_TOKEN'];
+const PROVIDER_COMMANDS = ['plan', 'apply'];
 // Provider text can imitate any shape, so a permission also needs a known Google Cloud service.
 const PERMISSION =
   '((?:artifactregistry|bigquery|cloudkms|cloudscheduler|compute|iam|logging|monitoring|pubsub|resourcemanager|run|secretmanager|serviceusage|storage)\\.[A-Za-z]+\\.[A-Za-z]+)';
@@ -54,8 +58,9 @@ function runTofu(root, args, logDir, name, stdoutPath = join(logDir, `${name}.st
     const env = { ...process.env };
     delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
     delete env.ACTIONS_ID_TOKEN_REQUEST_URL;
-    // Colored output prefixes every line, which would hide the failing address from the report.
     const [command, ...rest] = args;
+    if (!PROVIDER_COMMANDS.includes(command)) for (const name of PROVIDER_TOKENS) delete env[name];
+    // Colored output prefixes every line, which would hide the failing address from the report.
     result = spawnSync(process.env.TOFU_BIN || 'tofu', [command, '-no-color', ...rest], {
       cwd: root,
       env,
@@ -87,7 +92,49 @@ function isDeclared(address, keys) {
     .every(part => part === 'module' || part === 'data' || keys.has(part));
 }
 
+/**
+ * The Vercel provider prints a denied request as `forbidden - <message>` without the HTTP status,
+ * and prints the status only when the response has no error code.
+ */
+const VERCEL_FAILURE =
+  /\b(?:(?:unexpected error|unable to get [a-z ]{1,40}|error getting [a-z-]{1,40}): forbidden - |error performing API request: ([45]\d\d) |error unmarshaling response for status code ([45]\d\d): )/;
+
+/** The Vercel provider refuses to import a feature that the API response does not show as enabled. */
+const VERCEL_DISABLED = {
+  'Cannot import disabled Web Analytics': 'vercel_project_web_analytics',
+  'Cannot import disabled Project Speed Insights': 'vercel_project_speed_insights',
+};
+
+/** Prints no text of an unknown title. The hash confirms a guess, such as a fixed title in the provider source. */
+function unknownFailure(stage, title) {
+  if (!title) return `${stage}_failed`;
+  return `${stage}_failed title=${createHash('sha256').update(title).digest('hex').slice(0, 12)}`;
+}
+
+/** A failed Vercel import has no address, so name the resource type and the ID from the root's code. */
+function vercelFailure(output, text, keys) {
+  const failure = VERCEL_FAILURE.exec(text);
+  if (!failure) return null;
+  const status = Number(failure[1] ?? failure[2] ?? 403);
+  const provider = /^[ \t]*on \S+ line \d+, in provider "(\w+)":$/m.exec(output)?.[1];
+  if (provider && keys.has(provider)) return { status, address: `provider.${provider}` };
+  const title = /^Error: Error (?:importing|reading) ([A-Za-z ]+)$/m.exec(output)?.[1] ?? '';
+  const name = title
+    .replace(/ configuration$/, '')
+    .toLowerCase()
+    .replaceAll(' ', '_');
+  const type = [`vercel_${name}`, `vercel_${name}_config`].find(value => keys.has(value));
+  const id = text
+    .slice(0, failure.index)
+    .split(/[ ,]+/)
+    .find(word => /^(?:(?:prj|store)_\w+|[\w-]+(?:\.[\w-]+)+)$/.test(word) && keys.has(word));
+  return { status, address: type ? (id ? `${type} (${id})` : type) : null };
+}
+
 function classifyFailure(stage, output, keys) {
+  const title = /^Error: (.+)$/m.exec(output)?.[1].trim();
+  const disabled = VERCEL_DISABLED[title];
+  if (disabled && keys.has(disabled)) return { address: disabled, error: 'not_enabled' };
   const block = /^[ \t]*on \S+ line \d+, in (resource|data) "(\w+)" "([\w-]+)":$/m.exec(output);
   const blockAddress = block && `${block[1] === 'data' ? 'data.' : ''}${block[2]}.${block[3]}`;
   const line = /^[ \t]*with (.+),$/m.exec(output)?.[1] ?? null;
@@ -95,19 +142,22 @@ function classifyFailure(stage, output, keys) {
   const text = output.replace(/\s+/g, ' ');
   const candidate =
     line && /^(module\.\w+\.)*(data\.)?\w+\.[\w-]+(\[[^\]]*\])?$/.test(line) ? line : null;
-  const address = [candidate, blockAddress].find(value => value && isDeclared(value, keys));
+  const vercel = vercelFailure(output, text, keys);
+  const address =
+    [candidate, blockAddress].find(value => value && isDeclared(value, keys)) ?? vercel?.address;
   const statusMatch =
     /\bError ([45]\d\d)\b/.exec(text) ??
     /\bHTTP ([45]\d\d)\b/.exec(text) ??
     /\bstatus code: ([45]\d\d)\b/.exec(text) ??
     /: ([45]\d\d) (?:Forbidden|Unauthorized|Not Found|Too Many Requests)\b/.exec(text);
-  const status = statusMatch ? Number(statusMatch[1]) : null;
+  // The response body follows the Vercel status and can contain another number.
+  const status = vercel?.status ?? (statusMatch ? Number(statusMatch[1]) : null);
   const permission = PERMISSION_PATTERNS.map(pattern => pattern.exec(text)?.[1]).find(Boolean);
   let error = status
     ? `http_${status}`
     : permission
       ? `permission=${permission}`
-      : `${stage}_failed`;
+      : unknownFailure(stage, title);
   if (status === 403 && permission) error = `http_403 permission=${permission}`;
   return { address: address ? sanitizeAddress(address, keys) : null, error };
 }

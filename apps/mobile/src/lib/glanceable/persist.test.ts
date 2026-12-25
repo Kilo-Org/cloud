@@ -123,6 +123,41 @@ afterEach(async () => {
 });
 
 describe('restorePersistedGlanceable', () => {
+  it('starts the snapshot, signed-in scope, and Home-widget reads concurrently', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    store.set(HOME_WIDGET_DATA_KEY, JSON.stringify({ snapshot: stored, details }));
+
+    const tracked = new Set([
+      SNAPSHOT_KEY,
+      ACTIVE_USER_ID_KEY,
+      ORGANIZATION_STORAGE_KEY,
+      HOME_WIDGET_DATA_KEY,
+    ]);
+    const started = new Set<string>();
+    let releaseReads: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => {
+      releaseReads = resolve;
+    });
+    secureStoreMock.getItemAsync.mockImplementation(async (key: string) => {
+      if (tracked.has(key)) {
+        started.add(key);
+        await gate;
+      }
+      return store.get(key) ?? null;
+    });
+
+    const restore = restorePersistedGlanceable();
+    // Every independent read is issued before any of them can resolve.
+    const startedBeforeRelease = [...started].sort();
+    releaseReads();
+    await restore;
+
+    expect(startedBeforeRelease).toEqual([...tracked].sort());
+    expect(getLastHomeWidgetData()).toMatchObject({ snapshot: { scopeKey: stored.scopeKey } });
+  });
+
   it('does not clobber a snapshot written after the restore read started', async () => {
     const stale = snapshotFor([]);
     const staleRaw = JSON.stringify(stale);
@@ -614,6 +649,152 @@ describe('restorePersistedGlanceable', () => {
     await restoreHomeWidgetData(stored.scopeKey);
 
     expect(getLastHomeWidgetData()).toBeNull();
+  });
+
+  it('skips keychain reads after a restore settled on a matching record', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+
+    await restorePersistedGlanceable();
+    expect(getLocalScopeKey()).toBe(stored.scopeKey);
+    secureStoreMock.getItemAsync.mockClear();
+
+    await restorePersistedGlanceable();
+
+    expect(secureStoreMock.getItemAsync).not.toHaveBeenCalled();
+    expect(getLastGlanceableSnapshot()).toEqual(stored);
+  });
+
+  it('skips keychain reads after a restore settled on a mismatched record', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u2');
+
+    await restorePersistedGlanceable();
+    expect(getLocalScopeKey()).toBeNull();
+    secureStoreMock.getItemAsync.mockClear();
+
+    await restorePersistedGlanceable();
+
+    expect(secureStoreMock.getItemAsync).not.toHaveBeenCalled();
+  });
+
+  it('retries a restore whose identity was unresolved', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    secureStoreMock.getItemAsync.mockImplementation(key =>
+      key === ACTIVE_USER_ID_KEY
+        ? Promise.reject(new Error('keychain locked'))
+        : Promise.resolve(store.get(key) ?? null)
+    );
+
+    await restorePersistedGlanceable();
+    expect(getLastGlanceableSnapshot()).toEqual(stored);
+    expect(getLocalScopeKey()).toBeNull();
+
+    secureStoreMock.getItemAsync.mockImplementation(defaultGetItem);
+    await restorePersistedGlanceable();
+
+    expect(getLocalScopeKey()).toBe(stored.scopeKey);
+    const identityReads = secureStoreMock.getItemAsync.mock.calls.filter(
+      ([key]) => key === ACTIVE_USER_ID_KEY
+    );
+    expect(identityReads).toHaveLength(2);
+  });
+
+  it('coalesces concurrent restores into one set of keychain reads', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    const gate = deferred();
+    secureStoreMock.getItemAsync.mockImplementation(async (key: string) => {
+      if (key === SNAPSHOT_KEY || key === ACTIVE_USER_ID_KEY) {
+        await gate.promise;
+      }
+      return store.get(key) ?? null;
+    });
+
+    const first = restorePersistedGlanceable();
+    const second = restorePersistedGlanceable();
+    expect(second).toBe(first);
+    expect(isGlanceableRestoreSettled()).toBe(false);
+
+    gate.resolve();
+    await Promise.all([first, second]);
+
+    expect(
+      secureStoreMock.getItemAsync.mock.calls.filter(([key]) => key === SNAPSHOT_KEY)
+    ).toHaveLength(1);
+    expect(isGlanceableRestoreSettled()).toBe(true);
+    expect(getLastGlanceableSnapshot()).toEqual(stored);
+  });
+
+  it('coalesces a concurrent retry after an unavailable read with a restored snapshot', async () => {
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    await restorePersistedGlanceable();
+    // The snapshot and resolved scope are already in memory, but the last read
+    // was flagged unavailable, so the next restore must retry.
+    _setGlanceableRestoreUnavailableForTests(true);
+
+    const gate = deferred();
+    secureStoreMock.getItemAsync.mockImplementation(async (key: string) => {
+      if (key === SNAPSHOT_KEY) {
+        await gate.promise;
+      }
+      return store.get(key) ?? null;
+    });
+    secureStoreMock.getItemAsync.mockClear();
+
+    const first = restorePersistedGlanceable();
+    const second = restorePersistedGlanceable();
+
+    expect(second).toBe(first);
+    expect(isGlanceableRestoreSettled()).toBe(false);
+
+    gate.resolve();
+    await Promise.all([first, second]);
+
+    expect(isGlanceableRestoreSettled()).toBe(true);
+    expect(
+      secureStoreMock.getItemAsync.mock.calls.filter(([key]) => key === SNAPSHOT_KEY)
+    ).toHaveLength(1);
+  });
+
+  it('starts a fresh read when a waiter retries immediately after an unsettled restore', async () => {
+    const gate = deferred();
+    secureStoreMock.getItemAsync.mockImplementationOnce(async () => {
+      await gate.promise;
+      return null;
+    });
+
+    const restore = restorePersistedGlanceable();
+    let retry: Promise<void> = restore;
+    const waiting = (async () => {
+      await whenGlanceableRestoresSettle();
+      retry = restorePersistedGlanceable();
+    })();
+
+    // The settled read saw an empty mirror; the next read sees a record.
+    const stored = snapshotFor([{ status: 'busy' }]);
+    store.set(SNAPSHOT_KEY, JSON.stringify(stored));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    secureStoreMock.getItemAsync.mockClear();
+
+    gate.resolve();
+    await restore;
+    await waiting;
+
+    expect(retry).not.toBe(restore);
+    await retry;
+
+    expect(
+      secureStoreMock.getItemAsync.mock.calls.filter(([key]) => key === SNAPSHOT_KEY)
+    ).toHaveLength(1);
+    expect(getLastGlanceableSnapshot()).toEqual(stored);
   });
 });
 

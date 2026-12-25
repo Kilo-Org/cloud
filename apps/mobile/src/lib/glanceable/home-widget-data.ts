@@ -24,6 +24,7 @@ let lastData: HomeWidgetData | null = null;
 let details: HomeWidgetDetails = emptyHomeWidgetDetails();
 let confirmedAt: number | null = null;
 let epoch = 0;
+let version = 0;
 // True once this process wrote or cleared the record itself, so a stale
 // persisted mirror cannot resurrect private details afterwards.
 let writtenInProcess = false;
@@ -62,6 +63,12 @@ export function setHomeWidgetDetails(
 ): void {
   details = next;
   confirmedAt = checkedAt;
+  version += 1;
+}
+
+/** Monotonic counter over every in-memory Home widget data mutation. */
+export function getHomeWidgetDataVersion(): number {
+  return version;
 }
 
 export function getLastHomeWidgetData(): HomeWidgetData | null {
@@ -78,6 +85,7 @@ export function subscribeHomeWidgetData(listener: () => void): () => void {
 export function clearHomeWidgetData(): void {
   writtenInProcess = true;
   epoch += 1;
+  version += 1;
   lastData = null;
   details = emptyHomeWidgetDetails();
   confirmedAt = null;
@@ -91,6 +99,7 @@ export function rememberHomeWidgetData(data: HomeWidgetData): boolean {
   if (isTerminalGlanceableStatus(snapshot.status)) {
     writtenInProcess = true;
     epoch += 1;
+    version += 1;
     details = emptyHomeWidgetDetails();
     lastData = { snapshot, details };
     mirror(lastData);
@@ -108,6 +117,7 @@ export function rememberHomeWidgetData(data: HomeWidgetData): boolean {
   }
   writtenInProcess = true;
   epoch += 1;
+  version += 1;
   lastData = data;
   details = data.details;
   mirror(data);
@@ -172,22 +182,45 @@ function parseStoredHomeWidgetData(raw: string): HomeWidgetData | null {
   }
 }
 
-/** A scope fence and live-write epoch prevent restores from resurrecting private data. */
-export async function restoreHomeWidgetData(scopeKey: string | null): Promise<void> {
-  if (
+function canRestoreHomeWidgetData(scopeKey: string | null): boolean {
+  return !(
     writtenInProcess ||
     scopeKey === null ||
     scopeKey.startsWith('terminal:') ||
     lastData !== null
-  ) {
+  );
+}
+
+export type HomeWidgetDataRestore = {
+  readonly startedAtEpoch: number;
+  readonly read: ReturnType<typeof readGatedValueForUpdate>;
+};
+
+/**
+ * Start the persisted Home-widget read, capturing the live-write epoch first.
+ * Callers that run other reads at the same time pass the result to
+ * `applyHomeWidgetDataRestore` once the scope and snapshot fences are known.
+ */
+export function readHomeWidgetDataForRestore(): HomeWidgetDataRestore {
+  return {
+    startedAtEpoch: epoch,
+    // A device that has not been unlocked since boot, and a read that failed,
+    // both read as unreadable rather than as no record: the Home surface draws
+    // from memory until a confirmed fetch mirrors a new one.
+    read: readGatedValueForUpdate(store, HOME_WIDGET_DATA_KEY),
+  };
+}
+
+/** A scope fence and live-write epoch prevent restores from resurrecting private data. */
+export async function applyHomeWidgetDataRestore(
+  scopeKey: string | null,
+  restore: HomeWidgetDataRestore
+): Promise<void> {
+  if (!canRestoreHomeWidgetData(scopeKey)) {
     return;
   }
-  const startedAtEpoch = epoch;
-  // A device that has not been unlocked since boot, and a read that failed, both
-  // read as unreadable rather than as no record: the Home surface draws from
-  // memory until a confirmed fetch mirrors a new one.
-  const read = await readGatedValueForUpdate(store, HOME_WIDGET_DATA_KEY);
-  if (read.status === 'unreadable' || read.value === null || epoch !== startedAtEpoch) {
+  const read = await restore.read;
+  if (read.status === 'unreadable' || read.value === null || epoch !== restore.startedAtEpoch) {
     return;
   }
   const stored = parseStoredHomeWidgetData(read.value);
@@ -202,7 +235,16 @@ export async function restoreHomeWidgetData(scopeKey: string | null): Promise<vo
   }
   lastData = stored;
   details = stored.details;
+  version += 1;
   changed();
+}
+
+/** A scope fence and live-write epoch prevent restores from resurrecting private data. */
+export async function restoreHomeWidgetData(scopeKey: string | null): Promise<void> {
+  if (!canRestoreHomeWidgetData(scopeKey)) {
+    return;
+  }
+  await applyHomeWidgetDataRestore(scopeKey, readHomeWidgetDataForRestore());
 }
 
 export function hasSameHomeWidgetDetails(a: HomeWidgetDetails, b: HomeWidgetDetails): boolean {
@@ -232,6 +274,7 @@ export async function _flushHomeWidgetMirrorForTests(): Promise<void> {
 
 export function _resetHomeWidgetDataForTests(): void {
   epoch += 1;
+  version += 1;
   writtenInProcess = false;
   lastData = null;
   details = emptyHomeWidgetDetails();

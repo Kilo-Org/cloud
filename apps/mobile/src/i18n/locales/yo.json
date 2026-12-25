@@ -3247,7 +3247,8 @@
     "couldNotConnectToPlay": "A ko le sopọ si Google Play. Ṣayẹwo asopọ rẹ ki o gbiyanju lẹẹkansi.",
     "productsUnavailablePlay": "Awọn ọja Google Play ko si",
     "purchaseDifferentAccountPlay": "Rírà Google Play yìí kò ní ìsopọ̀ sí àkọọ́lẹ̀ Kilo rẹ. Wọlé sí Google àkọọ́lẹ̀ tí a lò fún rírà náà, kí o sì gbìyànjú lẹ́ẹ̀kan sí i.",
-    "purchaseMissingPurchaseToken": "Rírà Google Play kò ní purchase token."
+    "purchaseMissingPurchaseToken": "Rírà Google Play kò ní purchase token.",
+    "shareReferral": "Pín ìtọ́ka"
   },
   "consent": {
     "kilo": "Kilo",

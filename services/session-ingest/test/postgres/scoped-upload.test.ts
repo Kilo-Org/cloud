@@ -44,6 +44,11 @@ beforeAll(async () => {
       organization_id uuid NOT NULL,
       kilo_user_id text NOT NULL,
       role text NOT NULL
+    );
+    CREATE TEMP TABLE organization_service_accounts (
+      kilo_user_id text NOT NULL,
+      status text NOT NULL,
+      deleted_at timestamptz
     )
   `);
 });
@@ -55,7 +60,8 @@ afterAll(async () => {
 beforeEach(async () => {
   await client.db.execute(sql`
     TRUNCATE pg_temp.kilocode_users, pg_temp.cli_sessions_v2,
-      pg_temp.organizations, pg_temp.organization_memberships
+      pg_temp.organizations, pg_temp.organization_memberships,
+      pg_temp.organization_service_accounts
   `);
   await client.db.execute(sql`
     INSERT INTO pg_temp.kilocode_users (id) VALUES (${user})
@@ -136,6 +142,39 @@ describe('scoped upload access lock PostgreSQL queries', () => {
     await expect(lockSessionUploadAccess(client.db, user, sessionId)).resolves.toBe(false);
   });
 
+  it('denies direct and inherited access for a suspended or deleted service account', async () => {
+    await insertSession(childOrg);
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organization_memberships (organization_id, kilo_user_id, role)
+      VALUES (${childOrg}::uuid, ${user}, 'member'), (${parentOrg}::uuid, ${user}, 'owner')
+    `);
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organization_service_accounts (kilo_user_id, status)
+      VALUES (${user}, 'suspended')
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toBe(false);
+    await expect(lockSessionUploadAccess(client.db, user, sessionId)).resolves.toBe(false);
+
+    await client.db.execute(sql`
+      UPDATE pg_temp.organization_service_accounts
+      SET status = 'active', deleted_at = now()
+      WHERE kilo_user_id = ${user}
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toBe(false);
+    await expect(lockSessionUploadAccess(client.db, user, sessionId)).resolves.toBe(false);
+
+    await client.db.execute(sql`
+      UPDATE pg_temp.organization_service_accounts
+      SET deleted_at = NULL
+      WHERE kilo_user_id = ${user}
+    `);
+    await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toEqual({
+      organizationId: childOrg,
+      revision: 'rev-1',
+      personalDiffEligible: false,
+    });
+  });
+
   it('rejects a blocked account and a missing membership', async () => {
     await insertSession(childOrg);
     await client.db.execute(sql`
@@ -197,6 +236,11 @@ describe('scoped upload retirement read inside the lock transaction', () => {
         organization_id uuid NOT NULL,
         kilo_user_id text NOT NULL,
         role text NOT NULL
+      );
+      CREATE TABLE organization_service_accounts (
+        kilo_user_id text NOT NULL,
+        status text NOT NULL,
+        deleted_at timestamptz
       );
       CREATE TABLE cli_session_retirements (
         kilo_user_id text NOT NULL,

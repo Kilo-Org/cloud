@@ -59,6 +59,9 @@ function assertInteractionPending(result: { success: boolean } | undefined): voi
 
 type SessionWithRuntimeState =
   inferRouterOutputs<MobileRouter>['cliSessionsV2']['getWithRuntimeState'];
+type CatalogSession = inferRouterOutputs<MobileRouter>['cliSessionsV2']['get'];
+
+const SESSION_METADATA_TTL_MS = 30_000;
 
 /** Flat 1s cadence — same budget as the session-detail route's spawned retry. */
 const FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS = 1000;
@@ -305,23 +308,158 @@ export function createMobileAgentSessionManager({
   // a UUID, and an invalid value would fail them all with a permanent
   // `BAD_REQUEST` that no retry can fix.
   let organizationId = parseOrganizationScope(initialOrganizationId);
+  // The manager's read scope: aborted by `destroy`, so a cloned-session first
+  // page that is still waiting between re-reads stops instead of spending its
+  // remaining delay and request budget for a caller that has already moved on,
+  // and late metadata settlements cannot repopulate caches after teardown.
+  const readScope = new AbortController();
   // Last successful `fetchSession` metadata, memoized so `resolveSession` can
   // read `cloud_agent_session_id` without a duplicate serial
-  // `cliSessionsV2.get`. It is only consulted when the id matches; any other
-  // resolve keeps the defensive query.
+  // `cliSessionsV2.get`. It is only consulted when the id matches and is
+  // consumed by that resolve; any other resolve keeps the defensive query.
   let fetchedMetadata: {
     sessionId: KiloSessionId;
     cloudAgentSessionId: CloudAgentSessionId | null;
+    expiresAt: number;
   } | null = null;
+  // The catalog row `resolveSession` just read, so the following `fetchSession`
+  // for the same cold open can build its metadata without a second serial
+  // `getWithRuntimeState` query. Bounded to one entry, TTL-expiring, consumed
+  // once by `fetchSession`.
+  let catalogCache: {
+    sessionId: KiloSessionId;
+    row: CatalogSession;
+    expiresAt: number;
+  } | null = null;
+  // Catalog evidence that a session has no cloud-agent id, retained so the
+  // read-only upgrade watcher's repeated `resolveSession` calls do not
+  // re-query `cliSessionsV2.get` or surface a transient catalog failure.
+  // Bounded to one entry and TTL-expiring, and still consults
+  // `activeSessions.list` on each resolve so a live upgrade is not missed.
+  // The row feeds a following `fetchSession` fast path after a cached resolve.
+  let resolvedReadOnly: {
+    sessionId: KiloSessionId;
+    row: CatalogSession | null;
+    expiresAt: number;
+  } | null = null;
+  // In-flight `cliSessionsV2.get` queries per session id, so concurrent
+  // resolution/loading share one request. Rejected queries are never cached.
+  const inFlightCatalog = new Map<KiloSessionId, Promise<CatalogSession>>();
+  const readCatalogSession = (sessionId: KiloSessionId): Promise<CatalogSession> => {
+    const pending = inFlightCatalog.get(sessionId);
+    if (pending) {
+      return pending;
+    }
+    const query = trpcClient.cliSessionsV2.get.query({ session_id: sessionId });
+    inFlightCatalog.set(sessionId, query);
+    const clear = () => {
+      if (inFlightCatalog.get(sessionId) === query) {
+        inFlightCatalog.delete(sessionId);
+      }
+    };
+    const trackCatalogQuery = async () => {
+      try {
+        const row = await query;
+        clear();
+        if (!readScope.signal.aborted) {
+          catalogCache = {
+            sessionId,
+            row,
+            expiresAt: Date.now() + SESSION_METADATA_TTL_MS,
+          };
+        }
+      } catch {
+        clear();
+      }
+    };
+    void trackCatalogQuery();
+    return query;
+  };
+  const takeCatalogSession = (sessionId: KiloSessionId): CatalogSession | null => {
+    if (catalogCache?.sessionId !== sessionId) {
+      return null;
+    }
+    const entry = catalogCache;
+    catalogCache = null;
+    return entry.expiresAt > Date.now() ? entry.row : null;
+  };
+  const peekCatalogSession = (sessionId: KiloSessionId): CatalogSession | null => {
+    if (catalogCache?.sessionId !== sessionId) {
+      return null;
+    }
+    if (catalogCache.expiresAt <= Date.now()) {
+      catalogCache = null;
+      return null;
+    }
+    return catalogCache.row;
+  };
+  const rememberResolvedReadOnly = (sessionId: KiloSessionId, row: CatalogSession | null): void => {
+    if (readScope.signal.aborted) {
+      return;
+    }
+    // Keep an unexpired entry's original deadline so the fetch fast path
+    // feeding a cached row back cannot slide the TTL forward on every reopen.
+    const existing = resolvedReadOnly;
+    const expiresAt =
+      existing?.sessionId === sessionId && existing.expiresAt > Date.now()
+        ? existing.expiresAt
+        : Date.now() + SESSION_METADATA_TTL_MS;
+    resolvedReadOnly = { sessionId, row, expiresAt };
+  };
+  const clearResolvedReadOnly = (sessionId: KiloSessionId): void => {
+    if (resolvedReadOnly?.sessionId === sessionId) {
+      resolvedReadOnly = null;
+    }
+  };
+  const rememberFetchedMetadata = (
+    sessionId: KiloSessionId,
+    cloudAgentSessionId: CloudAgentSessionId | null
+  ): void => {
+    if (!readScope.signal.aborted) {
+      fetchedMetadata = {
+        sessionId,
+        cloudAgentSessionId,
+        expiresAt: Date.now() + SESSION_METADATA_TTL_MS,
+      };
+      if (cloudAgentSessionId === null) {
+        rememberResolvedReadOnly(sessionId, null);
+      } else {
+        clearResolvedReadOnly(sessionId);
+      }
+    }
+  };
+  const isReusableCatalogRow = (row: CatalogSession): boolean => {
+    const record = row as Record<string, unknown>;
+    const cloudAgentSessionId = parseCloudAgentSessionId(record.cloud_agent_session_id);
+    if (cloudAgentSessionId?.startsWith('workspace_')) {
+      return false;
+    }
+    if (record.cloud_agent_worktree_id !== null && record.cloud_agent_worktree_id !== undefined) {
+      return false;
+    }
+    if (record.pr_url != null && record.pr_link_verified_at != null) {
+      return false;
+    }
+    return (
+      record.session_id !== undefined &&
+      record.title !== undefined &&
+      record.cloud_agent_session_id !== undefined &&
+      record.cloud_agent_worktree_id !== undefined &&
+      record.profile_id !== undefined &&
+      record.organization_id !== undefined &&
+      record.git_url !== undefined &&
+      record.git_branch !== undefined &&
+      record.created_on_platform !== undefined &&
+      record.total_cost_microdollars !== undefined &&
+      record.pr_url !== undefined &&
+      record.pr_link_verified_at !== undefined
+    );
+  };
   // The auth epoch this manager was created under. A resolved-delivery-failure
   // write captured before a sign-out/sign-in must not land in the previous
   // account's scope, so the write path re-checks this epoch. An empty owner
   // skips the memory entirely.
   const resolvedDeliveryOwner = { userId: userId ?? '', authEpoch: currentAuthEpoch() };
-  // The manager's read scope: aborted by `destroy`, so a cloned-session first
-  // page that is still waiting between re-reads stops instead of spending its
-  // remaining delay and request budget for a caller that has already moved on.
-  const readScope = new AbortController();
   const manager = createSessionManager({
     store,
     websocketBaseUrl: CLOUD_AGENT_WS_URL,
@@ -384,12 +522,44 @@ export function createMobileAgentSessionManager({
       // of being silently misclassified as read-only.
       const memo = fetchedMetadata;
       let cloudAgentSessionId: CloudAgentSessionId | null = null;
+      let fromMemo = false;
       if (memo?.sessionId === kiloSessionId) {
-        cloudAgentSessionId = memo.cloudAgentSessionId;
-      } else {
-        const session = await trpcClient.cliSessionsV2.get.query({ session_id: kiloSessionId });
-        organizationId ??= parseOrganizationScope(session.organization_id);
-        cloudAgentSessionId = parseCloudAgentSessionId(session.cloud_agent_session_id);
+        fetchedMetadata = null;
+        if (memo.expiresAt > Date.now()) {
+          cloudAgentSessionId = memo.cloudAgentSessionId;
+          fromMemo = true;
+          if (cloudAgentSessionId === null) {
+            rememberResolvedReadOnly(kiloSessionId, null);
+          } else {
+            clearResolvedReadOnly(kiloSessionId);
+          }
+        }
+      }
+      if (!fromMemo) {
+        const cachedReadOnly = resolvedReadOnly;
+        if (cachedReadOnly?.sessionId === kiloSessionId && cachedReadOnly.expiresAt > Date.now()) {
+          cloudAgentSessionId = null;
+          if (cachedReadOnly.row !== null) {
+            organizationId ??= parseOrganizationScope(cachedReadOnly.row.organization_id);
+            // Keep the following fetchSession on the catalog fast path instead
+            // of falling back to the runtime query.
+            catalogCache = {
+              sessionId: kiloSessionId,
+              row: cachedReadOnly.row,
+              expiresAt: cachedReadOnly.expiresAt,
+            };
+          }
+        } else {
+          const session =
+            peekCatalogSession(kiloSessionId) ?? (await readCatalogSession(kiloSessionId));
+          organizationId ??= parseOrganizationScope(session.organization_id);
+          cloudAgentSessionId = parseCloudAgentSessionId(session.cloud_agent_session_id);
+          if (cloudAgentSessionId === null) {
+            rememberResolvedReadOnly(kiloSessionId, session);
+          } else {
+            clearResolvedReadOnly(kiloSessionId);
+          }
+        }
       }
       if (cloudAgentSessionId) {
         return {
@@ -398,7 +568,7 @@ export function createMobileAgentSessionManager({
           cloudAgentSessionId,
         };
       }
-      const active = await trpcClient.activeSessions.list.query();
+      const active = await trpcClient.activeSessions.list.query({ sessionId: kiloSessionId });
       const activeSession = active.sessions.find(s => s.id === kiloSessionId);
       if (!activeSession) {
         return { type: 'read-only', kiloSessionId };
@@ -634,6 +804,53 @@ export function createMobileAgentSessionManager({
     // oxlint-disable-next-line no-empty-function -- the SDK's status indicator owns the failed-send surface
     onSendFailed: () => {},
     fetchSession: async (kiloSessionId: KiloSessionId): Promise<FetchedSessionData> => {
+      let catalogRow = takeCatalogSession(kiloSessionId);
+      if (catalogRow === null) {
+        const pending = inFlightCatalog.get(kiloSessionId);
+        if (pending) {
+          try {
+            catalogRow = await pending;
+          } catch {
+            // Fall through to the retrying read so a transient startup miss
+            // still gets its full NOT_FOUND budget.
+            catalogRow = null;
+          }
+          // The in-flight settlement stored the row; fetching consumes it.
+          if (catalogCache?.sessionId === kiloSessionId) {
+            catalogCache = null;
+          }
+        }
+      }
+      if (catalogRow?.session_id === kiloSessionId && isReusableCatalogRow(catalogRow)) {
+        const cloudAgentSessionId = parseCloudAgentSessionId(catalogRow.cloud_agent_session_id);
+        const organizationScope = parseOrganizationScope(catalogRow.organization_id);
+        organizationId ??= organizationScope;
+        if (cloudAgentSessionId === null) {
+          rememberResolvedReadOnly(kiloSessionId, catalogRow);
+        } else {
+          clearResolvedReadOnly(kiloSessionId);
+        }
+        return {
+          kiloSessionId,
+          cloudAgentSessionId,
+          title: catalogRow.title,
+          organizationId: organizationScope ?? null,
+          profileId: catalogRow.profile_id,
+          gitUrl: catalogRow.git_url,
+          gitBranch: catalogRow.git_branch,
+          mode: null,
+          model: null,
+          variant: null,
+          repository: null,
+          isInitiated: false,
+          isPreparingAsync: false,
+          prompt: null,
+          initialMessageId: null,
+          associatedPr: null,
+          totalCostMicrodollars: catalogRow.total_cost_microdollars,
+          createdOnPlatform: catalogRow.created_on_platform,
+        };
+      }
       const sessionResult = await fetchSessionWithNotFoundRetry(kiloSessionId);
       // The route mounted before its metadata read could settle (offline or
       // stalled): adopt the organization this read resolves so org-scoped
@@ -641,7 +858,7 @@ export function createMobileAgentSessionManager({
       organizationId ??= parseOrganizationScope(sessionResult.organization_id);
       const cloudAgentSessionId = parseCloudAgentSessionId(sessionResult.cloud_agent_session_id);
       // Memoize the metadata `resolveSession` needs so it never re-reads the row.
-      fetchedMetadata = { sessionId: kiloSessionId, cloudAgentSessionId };
+      rememberFetchedMetadata(kiloSessionId, cloudAgentSessionId);
       const rs = sessionResult.runtimeState;
       return {
         kiloSessionId,
@@ -673,6 +890,10 @@ export function createMobileAgentSessionManager({
     ...manager,
     destroy: () => {
       readScope.abort();
+      catalogCache = null;
+      resolvedReadOnly = null;
+      fetchedMetadata = null;
+      inFlightCatalog.clear();
       manager.destroy();
     },
   };

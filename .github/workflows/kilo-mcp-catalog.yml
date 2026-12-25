@@ -47,7 +47,7 @@ on:
 # New commits to the same PR supersede in-progress runs; a main push must not
 # be cancelled mid-Vectorize-upsert.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -288,7 +288,7 @@ jobs:
     name: catalog (PR)
     needs: [catalog-detect, catalog-pr]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -574,6 +574,10 @@ jobs:
     needs: catalog-merge
     if: needs.catalog-merge.outputs.catalog == 'true'
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    concurrency:
+      group: ${{ github.workflow }}-index-${{ github.ref }}
+      cancel-in-progress: false
+      queue: max
     timeout-minutes: 10
     # The policy binds this GitHub environment, which admits main only.
     environment: production
@@ -591,7 +595,57 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
+      # The index inputs are catalog.json (read by embed-catalog.ts), the embed
+      # script itself, and src/embedding.ts (its only repo-local runtime import;
+      # the uts-contracts import is type-only). Most main pushes change none of
+      # them, and the STS policy caps mints per hour, so decide before minting:
+      # unchanged inputs or a catalog main has already moved past skip both the
+      # STS mint and the upsert. An unusable push base fails closed (upsert).
+      - name: Decide whether the Vectorize index needs an upsert
+        id: index_gate
+        env:
+          BASE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          emit() {
+            echo "::notice::$1"
+            echo "needs_upsert=$2" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          base="${BASE_SHA:-}"
+          if [ -z "$base" ]; then
+            emit "No usable push base SHA; failing closed and upserting the catalog index." true
+          fi
+          case "$base" in
+            *[!0]*) ;;
+            *) emit "Push base SHA is all zeros; failing closed and upserting the catalog index." true ;;
+          esac
+          if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
+            git fetch --no-tags --filter=blob:none origin "$base" > /dev/null 2>&1 \
+              || emit "Could not fetch push base $base; failing closed and upserting the catalog index." true
+            git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1 \
+              || emit "Push base $base is unreachable; failing closed and upserting the catalog index." true
+          fi
+          inputs=(services/kilo-mcp/catalog.json services/kilo-mcp/scripts/embed-catalog.ts services/kilo-mcp/src/embedding.ts)
+          if ! changed="$(git diff --name-only "$base" HEAD -- "${inputs[@]}")"; then
+            emit "Could not diff index inputs against $base; failing closed and upserting the catalog index." true
+          fi
+          if [ -z "$changed" ]; then
+            emit "Index inputs unchanged since $base; skipping STS mint and Vectorize upsert." false
+          fi
+          if git fetch --no-tags --filter=blob:none origin main > /dev/null 2>&1; then
+            latest="$(git rev-parse FETCH_HEAD:services/kilo-mcp/catalog.json)"
+            current="$(git rev-parse HEAD:services/kilo-mcp/catalog.json)"
+            if [ "$latest" != "$current" ]; then
+              emit "main moved past this run's services/kilo-mcp/catalog.json; skipping STS mint and stale Vectorize upsert because the newer push owns the latest catalog." false
+            fi
+          else
+            echo "::warning::Could not fetch main for the stale-catalog check; failing closed and upserting."
+          fi
+          emit "Index inputs changed and the catalog is latest on main; upserting the catalog index." true
+
       - name: Setup Node
+        if: steps.index_gate.outputs.needs_upsert == 'true'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
@@ -604,6 +658,7 @@ jobs:
       # Deleting an id the index never had is a no-op.
       - name: Collect every id the index was ever built from
         id: prune_ids
+        if: steps.index_gate.outputs.needs_upsert == 'true'
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/catalog-ever-ids.txt"
@@ -699,17 +754,20 @@ jobs:
       # no stored-token fallback.
       - name: Get a deploy token from STS
         id: sts
+        if: steps.index_gate.outputs.needs_upsert == 'true'
         env:
           STS_ENVIRONMENT: production
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       - name: Wait for Workers AI authentication
+        if: steps.index_gate.outputs.needs_upsert == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
         run: bash scripts/ci/check-catalog-workers-ai.sh
 
       - name: Upsert Vectorize index and prune removed procedures
+        if: steps.index_gate.outputs.needs_upsert == 'true'
         run: node services/kilo-mcp/scripts/embed-catalog.ts upsert
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}

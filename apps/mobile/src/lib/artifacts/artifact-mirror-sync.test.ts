@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- one cohesive suite for the sync engine: gating, single-flight, crawl convergence, the byte budget, and the sign-out fence share one harness */
+/* eslint-disable max-classes-per-file -- one file/directory hierarchy mirrors the expo-file-system entries the sync code inspects */
 /* eslint-disable require-await, @typescript-eslint/require-await -- the fake list, page, KV, and download seams resolve immediately, so they settle without await */
 import { Directory, File } from 'expo-file-system';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,7 @@ import {
   type ArtifactMirrorSyncDeps,
   MAX_ARTIFACT_ATTEMPTS,
   MAX_ARTIFACTS_PER_RUN,
+  MAX_CONCURRENT_ARTIFACT_DOWNLOADS,
   MAX_SESSIONS_PER_RUN,
   MIRROR_BYTE_BUDGET,
   MIRROR_SESSION_LIMIT,
@@ -28,13 +30,17 @@ import { readCacheScope } from '@/lib/persist/cache-scope';
 // on the instance that called it.
 const fakeFs = vi.hoisted(() => {
   type Tracked = { created: boolean; deleted: boolean; path: string; size: number };
+  type EntryKind = 'file' | 'directory';
   const entries: Tracked[] = [];
   const createdPaths = new Set<string>();
+  const createdKinds = new Map<string, EntryKind>();
   const deletedPaths = new Set<string>();
+  const stats = { directoryListCalls: 0, fileExistsChecks: 0 };
 
   class EntryMock {
     created = false;
     deleted = false;
+    kind: EntryKind = 'file';
     path: string;
     size = 0;
     writes = 0;
@@ -53,6 +59,10 @@ const fakeFs = vi.hoisted(() => {
       entries.push(this);
     }
 
+    get name(): string {
+      return this.path.slice(this.path.lastIndexOf('/') + 1);
+    }
+
     // Path-based, like the real filesystem: a reader that builds a fresh entry
     // for a path sees what an earlier entry wrote there.
     get exists(): boolean {
@@ -62,6 +72,8 @@ const fakeFs = vi.hoisted(() => {
     create(): void {
       this.created = true;
       createdPaths.add(this.path);
+      createdKinds.set(this.path, this.kind);
+      deletedPaths.delete(this.path);
     }
 
     // A `data:` URL writes its decoded payload through this; the sync suite
@@ -80,12 +92,67 @@ const fakeFs = vi.hoisted(() => {
       deletedPaths.add(this.path);
       destination.created = true;
       createdPaths.add(destination.path);
+      createdKinds.set(destination.path, destination.kind);
+      deletedPaths.delete(destination.path);
+    }
+  }
+
+  class FileMock extends EntryMock {
+    constructor(...parts: unknown[]) {
+      super(...parts);
+      this.kind = 'file';
+    }
+
+    override get exists(): boolean {
+      stats.fileExistsChecks += 1;
+      return createdPaths.has(this.path) && !deletedPaths.has(this.path);
+    }
+  }
+
+  class DirectoryMock extends EntryMock {
+    constructor(...parts: unknown[]) {
+      super(...parts);
+      this.kind = 'directory';
+    }
+
+    override get exists(): boolean {
+      if (deletedPaths.has(this.path)) {
+        return false;
+      }
+      if (createdPaths.has(this.path)) {
+        return true;
+      }
+      const prefix = `${this.path}/`;
+      for (const path of createdPaths) {
+        if (!deletedPaths.has(path) && path.startsWith(prefix)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    list(): EntryMock[] {
+      stats.directoryListCalls += 1;
+      const prefix = `${this.path}/`;
+      const children: EntryMock[] = [];
+      for (const [path, kind] of createdKinds) {
+        const name =
+          path.startsWith(prefix) && !deletedPaths.has(path) ? path.slice(prefix.length) : '';
+        if (name !== '' && !name.includes('/')) {
+          children.push(
+            kind === 'directory'
+              ? new DirectoryMock(this.path, name)
+              : new FileMock(this.path, name)
+          );
+        }
+      }
+      return children;
     }
   }
 
   return {
-    Directory: EntryMock,
-    File: EntryMock,
+    Directory: DirectoryMock,
+    File: FileMock,
     created: (path: string) => createdPaths.has(path),
     deleted: (path: string) => deletedPaths.has(path),
     /** Removes bytes the way the device does: outside the sync's own writes. */
@@ -93,10 +160,14 @@ const fakeFs = vi.hoisted(() => {
       deletedPaths.add(path);
     },
     entries,
+    stats,
     reset: () => {
       entries.length = 0;
       createdPaths.clear();
+      createdKinds.clear();
       deletedPaths.clear();
+      stats.directoryListCalls = 0;
+      stats.fileExistsChecks = 0;
     },
   };
 });
@@ -247,7 +318,6 @@ function harness(overrides: Partial<ArtifactMirrorSyncDeps> = {}) {
     notify,
     now: () => now,
     presignAttachmentDownload: vi.fn(async () => ({ signedUrl: `${STORAGE_ORIGIN}/signed` })),
-    probeContentLength: vi.fn(async () => null),
     readState: async (scope, key) => store.get(`${scope}/${key}`) ?? null,
     // The index on disk is whatever the last applied snapshot set it to: the
     // mirror writes exactly the bytes it was handed, so a second run sees the
@@ -923,6 +993,149 @@ describe('syncArtifactMirror crawling', () => {
   });
 });
 
+describe('syncArtifactMirror concurrent materialization', () => {
+  it('downloads a page with bounded concurrency instead of serially', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    const files = Array.from({ length: MAX_CONCURRENT_ARTIFACT_DOWNLOADS + 2 }, (_, index) => ({
+      id: `f${index}`,
+      size: 10,
+      url: `${STORAGE_ORIGIN}/f${index}`,
+    }));
+    setFiles(h, 's1', files);
+    let inFlight = 0;
+    let peak = 0;
+    h.deps.downloadFile = vi.fn(async (_url: string) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+      inFlight -= 1;
+      return downloaded(10);
+    });
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: files.length,
+    });
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(MAX_CONCURRENT_ARTIFACT_DOWNLOADS);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(files.map(file => file.id));
+  });
+
+  it('keeps manifest order when page downloads finish out of order', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [
+      { id: 'f0', size: 10, url: `${STORAGE_ORIGIN}/f0` },
+      { id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` },
+      { id: 'f2', size: 10, url: `${STORAGE_ORIGIN}/f2` },
+    ]);
+    const delayById: Record<string, number> = { f0: 20, f1: 10, f2: 0 };
+    h.deps.downloadFile = vi.fn(async (url: string) => {
+      const id = url.slice(url.lastIndexOf('/') + 1);
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, delayById[id] ?? 0);
+      });
+      return downloaded(10);
+    });
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({ status: 'synced' });
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f0', 'f1', 'f2']);
+  });
+
+  it('deletes completed but unpromoted staging files when sign-out lands mid-page', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [
+      { id: 'f0', size: 10, url: `${STORAGE_ORIGIN}/f0` },
+      { id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` },
+      { id: 'f2', size: 10, url: `${STORAGE_ORIGIN}/f2` },
+    ]);
+    const targets: { deleted: boolean }[] = [];
+    h.deps.downloadFile = vi.fn(async (url: string, target: File) => {
+      const id = url.slice(url.lastIndexOf('/') + 1);
+      targets.push(target as unknown as { deleted: boolean });
+      if (id !== 'f0') {
+        await new Promise<void>(resolve => {
+          setTimeout(resolve, 0);
+        });
+        if (id === 'f1') {
+          setSignOutActive(true);
+        }
+      }
+      return downloaded(10);
+    });
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toEqual({ status: 'discarded' });
+    expect(targets.length).toBeGreaterThan(0);
+    expect(targets.every(target => target.deleted)).toBe(true);
+    expect(fakeFs.created('file:///mirror/sessions/f0')).toBe(false);
+    expect(fakeFs.created('file:///mirror/sessions/f1')).toBe(false);
+    expect(h.applied).toHaveLength(0);
+    expect(h.store.size).toBe(0);
+  });
+
+  it('deduplicates repeated artifact ids in a page before worker dispatch', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [
+      { id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` },
+      { id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` },
+      { id: 'f2', size: 10, url: `${STORAGE_ORIGIN}/f2` },
+    ]);
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: 2,
+      failed: 0,
+    });
+    expect(h.downloadFile).toHaveBeenCalledTimes(2);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f1', 'f2']);
+  });
+
+  it('waits for an in-flight reservation before deferring a pending small artifact', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    const files = [
+      ...Array.from({ length: 6 }, (_, index) => ({
+        id: `full${index}`,
+        size: MAX_ARTIFACT_BYTES,
+        url: `${STORAGE_ORIGIN}/full${index}`,
+      })),
+      ...Array.from({ length: 4 }, (_, index) => ({
+        id: `small${index}`,
+        size: 1,
+        url: `${STORAGE_ORIGIN}/small${index}`,
+      })),
+      { id: 'tail', size: 1, url: `${STORAGE_ORIGIN}/tail` },
+    ];
+    setFiles(h, 's1', files);
+    const downloadFile = vi.fn(async (url: string) => {
+      if (url.includes('/small')) {
+        await new Promise<void>(resolve => {
+          setTimeout(resolve, 0);
+        });
+      }
+      const file = files.find(entry => entry.url === url);
+      if (file === undefined) {
+        throw new Error(`unexpected download: ${url}`);
+      }
+      return downloaded(file.size);
+    });
+    h.deps.downloadFile = downloadFile;
+
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: files.length,
+      failed: 0,
+    });
+    expect(downloadFile).toHaveBeenCalledTimes(files.length);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(files.map(file => file.id));
+  });
+});
+
 describe('syncArtifactMirror terminal outcomes', () => {
   const SANDBOX_URL =
     'file:///tmp/attachments/s1/user-1/2f5f0f4e-1f1a-4f0b-9d4f-3b1e5c7a9d21/shot.png';
@@ -977,31 +1190,28 @@ describe('syncArtifactMirror terminal outcomes', () => {
     expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f2']);
   });
 
-  it('probes an over-cap artifact once and never again, even after the session restarts', async () => {
-    const probeContentLength = vi.fn(async () => MAX_ARTIFACT_BYTES + 1);
-    const h = harness({ probeContentLength });
+  it('records an over-cap artifact once and never retries it, even after the session restarts', async () => {
+    const h = harness();
     h.sessions.push({ id: 's1', updatedAt: T1 });
-    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+    setFiles(h, 's1', [{ id: 'f1', size: MAX_ARTIFACT_BYTES + 1, url: `${STORAGE_ORIGIN}/f1` }]);
 
     expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
       status: 'synced',
       failed: 1,
       files: 0,
     });
-    expect(probeContentLength).toHaveBeenCalledTimes(1);
-    expect(h.downloadFile).not.toHaveBeenCalled();
+    expect(h.downloadFile).toHaveBeenCalledTimes(1);
     expect(storedSession(h.store, 's1').terminal).toEqual({ f1: 'too-large' });
 
     // The session changes: the crawl restarts from page one. The size is a fact
-    // about the artifact, not about the revision, so it is not re-probed.
+    // about the artifact, not about the revision, so it is not re-downloaded.
     h.sessions[0] = { id: 's1', updatedAt: T2 };
     expect(await syncArtifactMirror({ force: true, deps: h.deps })).toMatchObject({
       status: 'synced',
       files: 0,
     });
     expect(h.getSessionMessagesPage).toHaveBeenCalledTimes(2);
-    expect(probeContentLength).toHaveBeenCalledTimes(1);
-    expect(h.downloadFile).not.toHaveBeenCalled();
+    expect(h.downloadFile).toHaveBeenCalledTimes(1);
     expect(sessionFiles(h.lastManifest(), 's1')).toEqual([]);
     expect(storedSession(h.store, 's1').terminal).toEqual({ f1: 'too-large' });
   });
@@ -1265,6 +1475,123 @@ describe('syncArtifactMirror safe path segments', () => {
           entry.path.includes('..') || entry.path.includes('a/b') || entry.path.includes('%2e')
       )
     ).toBe(false);
+  });
+});
+
+describe('syncArtifactMirror disk reconciliation', () => {
+  it('lists each session directory once and never checks stored files for existence', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [
+      { id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` },
+      { id: 'f2', size: 20, url: `${STORAGE_ORIGIN}/f2` },
+      { id: 'f3', size: 30, url: `${STORAGE_ORIGIN}/f3` },
+    ]);
+    await syncArtifactMirror({ deps: h.deps });
+
+    fakeFs.stats.directoryListCalls = 0;
+    fakeFs.stats.fileExistsChecks = 0;
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS);
+    expect(await syncArtifactMirror({ deps: h.deps })).toMatchObject({
+      status: 'synced',
+      files: 0,
+    });
+
+    expect(fakeFs.stats.directoryListCalls).toBe(1);
+    expect(fakeFs.stats.fileExistsChecks).toBe(0);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f1', 'f2', 'f3']);
+  });
+
+  it('restarts a session whose folder was deleted without listing it', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+    h.pages.set('s1', { messages: [messageOf(['f1'])], nextCursor: 'c1' });
+    await syncArtifactMirror({ deps: h.deps });
+    expect(storedSession(h.store, 's1').cursor).toBe('c1');
+
+    fakeFs.remove('file:///mirror/sessions');
+    fakeFs.stats.directoryListCalls = 0;
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS);
+    await syncArtifactMirror({ deps: h.deps });
+
+    expect(fakeFs.stats.directoryListCalls).toBe(0);
+    expect(h.getSessionMessagesPage).toHaveBeenLastCalledWith({ session_id: 's1' });
+    expect(h.downloadFile).toHaveBeenCalledTimes(2);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f1']);
+  });
+
+  it('does not count a subdirectory sharing an artifact id as a file', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+    await syncArtifactMirror({ deps: h.deps });
+
+    fakeFs.remove('file:///mirror/sessions/f1');
+    new Directory('file:///mirror/sessions', 'f1').create();
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS);
+    await syncArtifactMirror({ deps: h.deps });
+
+    expect(h.downloadFile).toHaveBeenCalledTimes(2);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f1']);
+  });
+
+  it('keeps stored files when listing fails and keeps reconciling other sessions', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 }, { id: 's2', updatedAt: T1 });
+    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+    setFiles(h, 's2', [{ id: 'f2', size: 10, url: `${STORAGE_ORIGIN}/f2` }]);
+    await syncArtifactMirror({ deps: h.deps });
+
+    fakeFs.remove('file:///mirror/sessions/f1');
+    fakeFs.remove('file:///mirror/sessions/f2');
+    const root = new Directory('file:///mirror/sessions');
+    const unreadable = new Directory('file:///mirror/sessions');
+    vi.spyOn(unreadable, 'list').mockImplementation(() => {
+      throw new Error('the folder could not be listed');
+    });
+    h.deps.mirrorSessionDir = (sessionId: string) => (sessionId === 's2' ? unreadable : root);
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS);
+    await syncArtifactMirror({ deps: h.deps });
+
+    expect(
+      h.downloadFile.mock.calls.filter(([url]) => url === `${STORAGE_ORIGIN}/f1`)
+    ).toHaveLength(2);
+    expect(
+      h.downloadFile.mock.calls.filter(([url]) => url === `${STORAGE_ORIGIN}/f2`)
+    ).toHaveLength(1);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual(['f1']);
+    expect(sessionFiles(h.lastManifest(), 's2')).toEqual(['f2']);
+  });
+
+  it('skips filesystem inspection when a session has no safe stored files', async () => {
+    const mirrorSessionDir = vi.fn(() => new Directory('file:///mirror/sessions'));
+    const h = harness({ mirrorSessionDir });
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    h.store.set(
+      SYNC_STATE_KEY,
+      JSON.stringify({
+        lastRunAt: null,
+        sessions: {
+          s1: {
+            attempts: {},
+            cursor: null,
+            done: true,
+            files: [{ id: '../outside', mime: 'text/plain', size: 1 }],
+            lastAdvancedAt: null,
+            terminal: {},
+            updatedAt: T1,
+          },
+        },
+      })
+    );
+
+    await syncArtifactMirror({ deps: h.deps });
+
+    expect(mirrorSessionDir).not.toHaveBeenCalled();
+    expect(fakeFs.stats.directoryListCalls).toBe(0);
+    expect(fakeFs.stats.fileExistsChecks).toBe(0);
+    expect(sessionFiles(h.lastManifest(), 's1')).toEqual([]);
   });
 });
 

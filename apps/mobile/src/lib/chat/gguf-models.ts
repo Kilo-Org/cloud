@@ -1,8 +1,9 @@
+/* eslint-disable max-lines -- the store bootstrap, scoped subscription selectors, and model helpers share one module instance */
 import { requireNativeModule } from 'expo';
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 import { Directory, File, Paths } from 'expo-file-system';
 import { initLlama } from 'llama.rn';
-import { useSyncExternalStore } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 import { AppState, Platform } from 'react-native';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
@@ -12,6 +13,8 @@ import { localTargetId } from './backend-target';
 import { ggufModelClient, projectorReadsImages } from './gguf-client';
 import { ggufDownloads } from './gguf-downloads';
 import {
+  type GgufDownload,
+  type GgufDownloadProblem,
   type GgufDownloadSource,
   type GgufDownloadsSnapshot,
   type GgufModelRecord,
@@ -250,8 +253,112 @@ export async function ggufUrlSource(url: string, name: string): Promise<GgufDown
 const subscribe = (listener: () => void) => ggufStore().subscribe(listener);
 const current = () => ggufStore().snapshot();
 
-export function useGgufModels(): GgufDownloadsSnapshot {
-  return useSyncExternalStore(subscribe, current, current);
+function useGgufSelector<T>(
+  select: (snapshot: GgufDownloadsSnapshot) => T,
+  equal: (previous: T, next: T) => boolean
+): T {
+  const selectRef = useRef(select);
+  selectRef.current = select;
+  const equalRef = useRef(equal);
+  equalRef.current = equal;
+  const cacheRef = useRef<
+    { snapshot: GgufDownloadsSnapshot; select: typeof select; value: T } | undefined
+  >(undefined);
+  const getSelection = useCallback(() => {
+    const snapshot = current();
+    const selectNow = selectRef.current;
+    const cache = cacheRef.current;
+    // A selector that changed (for example a row's fileId changed) must run again
+    // even when the store has not published a new snapshot.
+    if (cache?.snapshot === snapshot && cache.select === selectNow) {
+      return cache.value;
+    }
+    const next = selectNow(snapshot);
+    if (cache !== undefined && equalRef.current(cache.value, next)) {
+      cache.snapshot = snapshot;
+      cache.select = selectNow;
+      return cache.value;
+    }
+    cacheRef.current = { snapshot, select: selectNow, value: next };
+    return next;
+  }, []);
+  return useSyncExternalStore(subscribe, getSelection, getSelection);
+}
+
+const currentModelRecords = () => ggufStore().snapshot().models;
+const currentDownloading = () => ggufStore().snapshot().download !== null;
+
+/** Downloaded models only, stable across download progress ticks. */
+export function useGgufModelRecords(): readonly GgufModelRecord[] {
+  return useSyncExternalStore(subscribe, currentModelRecords, currentModelRecords);
+}
+
+/** Whether any download exists, changing only when one starts or ends. */
+export function useGgufIsDownloading(): boolean {
+  return useSyncExternalStore(subscribe, currentDownloading, currentDownloading);
+}
+
+export type GgufFileState = {
+  readonly record: GgufModelRecord | undefined;
+  readonly download: GgufDownload | undefined;
+  readonly failure: { readonly fileId: string; readonly problem: GgufDownloadProblem } | undefined;
+  readonly downloading: boolean;
+  readonly loadFailed: boolean;
+};
+
+const selectFileState = (fileId: string, snapshot: GgufDownloadsSnapshot): GgufFileState => ({
+  record: snapshot.models.find(entry => entry.fileId === fileId),
+  download: snapshot.download?.fileId === fileId ? snapshot.download : undefined,
+  failure: snapshot.failure?.fileId === fileId ? snapshot.failure : undefined,
+  downloading: snapshot.download !== null,
+  loadFailed: snapshot.loadFailed,
+});
+
+const sameFileState = (previous: GgufFileState, next: GgufFileState): boolean =>
+  previous.record === next.record &&
+  previous.download === next.download &&
+  previous.failure === next.failure &&
+  previous.downloading === next.downloading &&
+  previous.loadFailed === next.loadFailed;
+
+/** One file's store fields, cached field-wise so unrelated progress ticks do not re-render it. */
+export function useGgufFileState(fileId: string): GgufFileState {
+  const select = useCallback(
+    (snapshot: GgufDownloadsSnapshot) => selectFileState(fileId, snapshot),
+    [fileId]
+  );
+  return useGgufSelector(select, sameFileState);
+}
+
+type GgufModelSectionState = {
+  readonly models: readonly GgufModelRecord[];
+  readonly downloadFileId: string | undefined;
+  readonly downloadName: string | undefined;
+  readonly failureFileId: string | undefined;
+  readonly failureProblem: GgufDownloadProblem | undefined;
+  readonly loadFailed: boolean;
+};
+
+const selectSectionState = (snapshot: GgufDownloadsSnapshot): GgufModelSectionState => ({
+  models: snapshot.models,
+  downloadFileId: snapshot.download?.fileId,
+  downloadName: snapshot.download?.name,
+  failureFileId: snapshot.failure?.fileId,
+  failureProblem: snapshot.failure?.problem,
+  loadFailed: snapshot.loadFailed,
+});
+
+const sameSectionState = (previous: GgufModelSectionState, next: GgufModelSectionState): boolean =>
+  previous.models === next.models &&
+  previous.downloadFileId === next.downloadFileId &&
+  previous.downloadName === next.downloadName &&
+  previous.failureFileId === next.failureFileId &&
+  previous.failureProblem === next.failureProblem &&
+  previous.loadFailed === next.loadFailed;
+
+/** What the GGUF section shows, stable across progress ticks of the active download. */
+export function useGgufModelSectionState(): GgufModelSectionState {
+  return useGgufSelector(selectSectionState, sameSectionState);
 }
 
 function parseUrl(url: string): URL | null {

@@ -16,9 +16,12 @@ import { logger } from './util/logger';
 // Synthetic fixture values only. Each source holds a different value, so a read that used the
 // wrong source, or fell back to it, returns a value the test refuses.
 const STORE_VALUE = 'store-fixture-0123456789abcdef';
+const LEGACY_CALLBACK_VALUE = 'bundle-callback-fixture-0123456789abcdef';
+const CODE_REVIEW_CALLBACK_VALUE = 'bundle-code-review-callback-fixture-0123456789abcdef';
 const BUNDLE_VALUES = {
   INTERNAL_API_SECRET: 'bundle-internal-fixture-0123456789abcdef',
-  CALLBACK_TOKEN_SECRET: 'bundle-callback-fixture-0123456789abcdef',
+  CALLBACK_TOKEN_SECRET: LEGACY_CALLBACK_VALUE,
+  CODE_REVIEW_CALLBACK_TOKEN_SECRET: CODE_REVIEW_CALLBACK_VALUE,
   NEXTAUTH_SECRET: 'bundle-nextauth-fixture-0123456789abcdef',
 };
 
@@ -109,9 +112,7 @@ describe('readSecret', () => {
     const { env, getBundle, storeGet } = sourceEnv('production');
 
     expect(await readSecret(env, 'INTERNAL_API_SECRET')).toBe(BUNDLE_VALUES.INTERNAL_API_SECRET);
-    expect(await readSecret(env, 'CALLBACK_TOKEN_SECRET')).toBe(
-      BUNDLE_VALUES.CALLBACK_TOKEN_SECRET
-    );
+    expect(await readSecret(env, 'CALLBACK_TOKEN_SECRET')).toBe(CODE_REVIEW_CALLBACK_VALUE);
     expect(await readSecret(env, 'NEXTAUTH_SECRET')).toBe(BUNDLE_VALUES.NEXTAUTH_SECRET);
     expect(getBundle).toHaveBeenCalledOnce();
     expect(storeGet).not.toHaveBeenCalled();
@@ -123,6 +124,69 @@ describe('readSecret', () => {
 
     expect(await readSecret(env, 'NEXTAUTH_SECRET')).toBe('');
   });
+
+  it.each([
+    ['not granted', okBundle({ CALLBACK_TOKEN_SECRET: LEGACY_CALLBACK_VALUE })],
+    [
+      'granted but missing',
+      okBundle({ CALLBACK_TOKEN_SECRET: LEGACY_CALLBACK_VALUE }, [
+        'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+      ]),
+    ],
+  ])(
+    'falls back to the legacy callback secret when the canonical row is %s',
+    async (_case, bundle) => {
+      const { env, getBundle, storeGet } = sourceEnv('production', bundle);
+
+      expect(await readSecret(env, 'CALLBACK_TOKEN_SECRET')).toBe(LEGACY_CALLBACK_VALUE);
+      expect(getBundle).toHaveBeenCalledOnce();
+      expect(storeGet).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not fall back to the legacy callback secret when the bundle read is denied', async () => {
+    const { env } = sourceEnv('production', { status: 'denied', reason: 'unknown_workload' });
+
+    await expect(readSecret(env, 'CALLBACK_TOKEN_SECRET')).rejects.toMatchObject({
+      reason: 'denied',
+    });
+  });
+
+  it.each<[string, BundleResult, string]>([
+    [
+      'the canonical callback row is granted but missing and the legacy row is not granted',
+      okBundle({}, ['CODE_REVIEW_CALLBACK_TOKEN_SECRET']),
+      'missing',
+    ],
+    [
+      'both callback rows are granted but missing',
+      okBundle({}, ['CODE_REVIEW_CALLBACK_TOKEN_SECRET', 'CALLBACK_TOKEN_SECRET']),
+      'missing',
+    ],
+    ['neither callback row is granted', okBundle({}), 'not_granted'],
+  ])(
+    'throws a fixed callback error when %s, logs fixed fields only, and never falls back',
+    async (_case, bundle, reason) => {
+      const log = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+      const { env, getBundle, storeGet } = sourceEnv('production', bundle);
+
+      const read = readSecret(env, 'CALLBACK_TOKEN_SECRET');
+
+      await expect(read).rejects.toBeInstanceOf(SecretSourceUnavailableError);
+      await expect(read).rejects.toMatchObject({
+        message: 'Webhook credentials are temporarily unavailable',
+        secret: 'CALLBACK_TOKEN_SECRET',
+        reason,
+      });
+      expect(log).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalledWith('Webhook secret unavailable', {
+        secret: 'CALLBACK_TOKEN_SECRET',
+        reason,
+      });
+      expect(getBundle).toHaveBeenCalledOnce();
+      expect(storeGet).not.toHaveBeenCalled();
+    }
+  );
 
   it.each<[string, string | undefined, BundleResult | 'no-binding', string]>([
     ['the policy grants no name', 'production', okBundle({}), 'not_granted'],
@@ -204,9 +268,7 @@ describe('STS success log', () => {
     const { env } = sourceEnv('production');
 
     expect(await readSecret(env, 'INTERNAL_API_SECRET')).toBe(BUNDLE_VALUES.INTERNAL_API_SECRET);
-    expect(await readSecret(env, 'CALLBACK_TOKEN_SECRET')).toBe(
-      BUNDLE_VALUES.CALLBACK_TOKEN_SECRET
-    );
+    expect(await readSecret(env, 'CALLBACK_TOKEN_SECRET')).toBe(CODE_REVIEW_CALLBACK_VALUE);
     expect(await readSecret(env, 'NEXTAUTH_SECRET')).toBe(BUNDLE_VALUES.NEXTAUTH_SECRET);
     expect(info).toHaveBeenCalledOnce();
   });
@@ -238,7 +300,7 @@ describe('STS success log', () => {
     expect(await expectedSecret(env, 'CALLBACK_TOKEN_SECRET', 'presented')).toEqual({
       status: 'read',
       source: 'sts',
-      secret: BUNDLE_VALUES.CALLBACK_TOKEN_SECRET,
+      secret: CODE_REVIEW_CALLBACK_VALUE,
     });
     expect(info).toHaveBeenCalledOnce();
   });
@@ -285,13 +347,54 @@ describe('expectedSecret', () => {
     }
   );
 
-  it('returns the bundle value for a request that presents a credential in production', async () => {
-    const { env, storeGet } = sourceEnv('production');
+  it('prefers the canonical callback secret for a presented credential in production', async () => {
+    const { env, getBundle, storeGet } = sourceEnv('production');
 
     expect(await expectedSecret(env, 'CALLBACK_TOKEN_SECRET', 'presented')).toEqual({
       status: 'read',
       source: 'sts',
-      secret: BUNDLE_VALUES.CALLBACK_TOKEN_SECRET,
+      secret: CODE_REVIEW_CALLBACK_VALUE,
+    });
+    expect(getBundle).toHaveBeenCalledOnce();
+    expect(storeGet).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['not granted', okBundle({ CALLBACK_TOKEN_SECRET: LEGACY_CALLBACK_VALUE })],
+    [
+      'granted but missing',
+      okBundle({ CALLBACK_TOKEN_SECRET: LEGACY_CALLBACK_VALUE }, [
+        'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+      ]),
+    ],
+  ])(
+    'falls back to the legacy callback secret for a presented credential when the canonical row is %s',
+    async (_case, bundle) => {
+      const { env, getBundle, storeGet } = sourceEnv('production', bundle);
+
+      expect(await expectedSecret(env, 'CALLBACK_TOKEN_SECRET', 'presented')).toEqual({
+        status: 'read',
+        source: 'sts',
+        secret: LEGACY_CALLBACK_VALUE,
+      });
+      expect(getBundle).toHaveBeenCalledOnce();
+      expect(storeGet).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each<[string, BundleResult, string]>([
+    [
+      'the canonical callback row is granted but missing and the legacy row is not granted',
+      okBundle({}, ['CODE_REVIEW_CALLBACK_TOKEN_SECRET']),
+      'missing',
+    ],
+    ['neither callback row is granted', okBundle({}), 'not_granted'],
+  ])('refuses a callback read with a fixed reason when %s', async (_case, bundle, reason) => {
+    const { env, storeGet } = sourceEnv('production', bundle);
+
+    expect(await expectedSecret(env, 'CALLBACK_TOKEN_SECRET', 'presented')).toEqual({
+      status: 'refused',
+      reason,
     });
     expect(storeGet).not.toHaveBeenCalled();
   });

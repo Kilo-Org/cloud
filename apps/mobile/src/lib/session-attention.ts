@@ -221,16 +221,20 @@ function serializeEntries(): string {
   return JSON.stringify(entries);
 }
 
-async function writeEntriesSafely(serialized: string): Promise<void> {
+type WriteOutcome = 'written' | 'skipped' | 'failed';
+
+async function writeEntriesSafely(serialized: string): Promise<WriteOutcome> {
   const kv = await loadKv();
   if (!kv) {
-    return;
+    return 'skipped';
   }
   try {
     await kv.setItem(SESSION_ATTENTION_KEY, SESSION_ATTENTION_ENTRY_KEY, serialized);
+    return 'written';
   } catch {
-    // Swallow: a failed write keeps the in-memory store authoritative and
-    // retries on the next bump.
+    // Swallow: a failed write keeps the in-memory store authoritative; the
+    // caller retries once immediately and the next bump retries again.
+    return 'failed';
   }
 }
 
@@ -238,14 +242,45 @@ async function writeEntriesSafely(serialized: string): Promise<void> {
 // each write is fire-and-forget and never rejects.
 let lastWrite: Promise<void> | null = null;
 
+// Token for the queued write that has not begun serializing yet. Mutations
+// arriving before that task takes its snapshot fold into the same serialized
+// blob instead of queueing another full-state write. Sign-out clears the token
+// so a write queued before it cannot land after the clear.
+let pendingPersist: object | null = null;
+
+// Read through a function: the write task awaits between clearing the token
+// and checking for a follow-up, so the check must see mutations that queued
+// during that await rather than a narrowed value from before it.
+function hasPendingPersist(): boolean {
+  return pendingPersist !== null;
+}
+
 function persistEntries(): void {
+  if (hasPendingPersist()) {
+    return;
+  }
+  const token = {};
+  pendingPersist = token;
   lastWrite = chainSave(SESSION_ATTENTION_KEY, async () => {
     // Serialize only after hydration settles. A write that lands during the
     // hydration window must not overwrite the persisted blob before the
     // hydrated entries are applied, or it erases other sessions' acks.
     await hydrationPromise;
+    if (pendingPersist !== token) {
+      return;
+    }
+    // Claiming the token before serializing lets a mutation that arrives while
+    // the async write is in flight schedule a follow-up write.
+    pendingPersist = null;
     const serialized = serializeEntries();
-    await writeEntriesSafely(serialized);
+    const outcome = await writeEntriesSafely(serialized);
+    // A coalesced write covers every mutation committed before it took its
+    // snapshot, so losing it loses all of them. Retry the current state once
+    // when no newer mutation has already queued a follow-up write; a later
+    // commit retries on its own.
+    if (outcome === 'failed' && !hasPendingPersist()) {
+      await writeEntriesSafely(serializeEntries());
+    }
   });
 }
 
@@ -407,9 +442,35 @@ function bumpRevision(): void {
   }
 }
 
+let batchDepth = 0;
+let batchDirty = false;
+
 function commit(): void {
+  if (batchDepth > 0) {
+    batchDirty = true;
+    return;
+  }
   bumpRevision();
   persistEntries();
+}
+
+/**
+ * Coalesce the commits of a multi-session reconciliation pass into one
+ * revision bump, one subscriber sweep, and one persisted write. Nested calls
+ * commit only when the outermost batch exits; a throw still commits mutations
+ * already applied so subscribers and the persisted blob stay consistent.
+ */
+export function batchSessionAttention(run: () => void): void {
+  batchDepth += 1;
+  try {
+    run();
+  } finally {
+    batchDepth -= 1;
+    if (batchDepth === 0 && batchDirty) {
+      batchDirty = false;
+      commit();
+    }
+  }
 }
 
 export function subscribe(listener: () => void): () => void {
@@ -560,12 +621,12 @@ export function reconcileSessionAttention(
   status: string | null | undefined,
   statusUpdatedAt: string | null | undefined
 ): void {
-  const existing = store.entries.get(sessionId);
-  if (
-    existing?.kind === 'acked' &&
-    existing.expiresAt !== null &&
-    existing.expiresAt <= Date.now()
-  ) {
+  const entry = store.entries.get(sessionId);
+  if (!entry) {
+    return;
+  }
+
+  if (entry.kind === 'acked' && entry.expiresAt !== null && entry.expiresAt <= Date.now()) {
     store.entries.delete(sessionId);
     commit();
     return;
@@ -579,10 +640,6 @@ export function reconcileSessionAttention(
   }
 
   const raiseId = statusUpdatedAt ?? status ?? null;
-  const entry = store.entries.get(sessionId);
-  if (!entry) {
-    return;
-  }
 
   if (entry.kind === 'cleared') {
     // Cleared ack (re-raise): keep tracking the current raise, still unacked.
@@ -650,6 +707,9 @@ export async function clearSessionAttentionForSignOut(): Promise<void> {
   // already is, the cleared entries are the change). Nothing re-runs hydrate for
   // this run, so the phase must never move back to `loading`.
   settleHydration('ready', true);
+  // Invalidate any coalesced write that has not serialized yet so it cannot
+  // re-persist the signed-out entries ahead of the clear.
+  pendingPersist = null;
   lastWrite = chainSave(SESSION_ATTENTION_KEY, async () => {
     const kv = await loadKv();
     if (!kv) {
@@ -658,7 +718,10 @@ export async function clearSessionAttentionForSignOut(): Promise<void> {
     try {
       await kv.clearScope(SESSION_ATTENTION_KEY);
     } catch {
-      // Swallow: sign-out must not abort because a clear failed.
+      // A failed scope clear must not leave the signed-out account's blob
+      // readable. Overwrite it with the empty state; a failure here is still
+      // swallowed because sign-out must not abort.
+      await writeEntriesSafely('[]');
     }
   });
   await lastWrite;
@@ -802,6 +865,9 @@ export function __resetSessionAttentionForTests(): void {
   store.hydration = 'loading';
   hydrationPromise = null;
   lastWrite = null;
+  pendingPersist = null;
+  batchDepth = 0;
+  batchDirty = false;
   for (const release of settledWaitReleases) {
     release();
   }

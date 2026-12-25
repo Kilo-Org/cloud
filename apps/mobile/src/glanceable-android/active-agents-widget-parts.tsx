@@ -4,7 +4,7 @@
 import { FlexWidget, type HexColor, TextWidget } from 'react-native-android-widget';
 
 import { type AndroidWidgetHomeCopy } from './home-copy';
-import { ascent, BASELINE, LATIN_LINE, lineBox, wideAdvance } from './script-metrics';
+import { BASELINE, LATIN_LINE, lineBox, lineMetrics, wideAdvance } from './script-metrics';
 import { type AndroidWidgetProps } from './widget-props';
 
 /**
@@ -80,17 +80,13 @@ export { lineBox };
  * box off its ink and leave the glyphs' descent outside the box.
  */
 export function boxTop(value: string, size: number, baseline: number): number {
-  return baseline - ascent(value, size);
+  return baseline - lineMetrics(value, size).ascent;
 }
 
 /** The baseline whose line box (Latin or taller script) ends exactly at `bottom`. */
 export function baselineAbove(value: string, size: number, bottom: number): number {
-  return bottom - lineBox(value, size) + ascent(value, size);
-}
-
-/** The baseline whose line box (Latin or taller script) starts exactly at `top`. */
-function baselineIn(value: string, size: number, top: number): number {
-  return top + ascent(value, size);
+  const { ascent, box } = lineMetrics(value, size);
+  return bottom - box + ascent;
 }
 
 /** Float noise below a twentieth of a dp is not an overflow; the design grid is in whole dp. */
@@ -117,17 +113,14 @@ type BandSpec = {
  * the band. Latin text, whose box is the design's own, keeps the baseline it
  * was given, to the tenth of a dp.
  */
-export function insideBand(spec: BandSpec): number {
-  const { value, size, baseline } = spec;
+function placeInBand(spec: BandSpec, metrics: ReturnType<typeof lineMetrics>): number {
+  const { ascent, box } = metrics;
   const lines = spec.lines ?? 1;
   // The lowest baseline whose box starts on the top edge, and the highest whose
   // box ends on the bottom one.
-  const floor = spec.top === undefined ? null : baselineIn(value, size, spec.top);
-  const ceiling =
-    spec.bottom === undefined
-      ? null
-      : baselineAbove(value, size, spec.bottom) - lineBox(value, size) * (lines - 1);
-  let placed = baseline;
+  const floor = spec.top === undefined ? null : spec.top + ascent;
+  const ceiling = spec.bottom === undefined ? null : spec.bottom - box + ascent - box * (lines - 1);
+  let placed = spec.baseline;
   if (floor !== null && floor - placed > BAND_SLACK) {
     placed = floor;
   }
@@ -141,6 +134,10 @@ export function insideBand(spec: BandSpec): number {
   return placed;
 }
 
+export function insideBand(spec: BandSpec): number {
+  return placeInBand(spec, lineMetrics(spec.value, spec.size));
+}
+
 /**
  * The baseline that centres `value`'s own line box on `cy`. The box runs from
  * `baseline - ascent` to that plus `lineBox`, so its centre is on `cy` when the
@@ -148,21 +145,22 @@ export function insideBand(spec: BandSpec): number {
  * `ceil(size * LATIN_LINE)`, so this is the number `centredBaseline` gives.
  */
 export function centredLineBaseline(value: string, size: number, cy: number): number {
-  return cy + ascent(value, size) - lineBox(value, size) / 2;
+  const { ascent, box } = lineMetrics(value, size);
+  return cy + ascent - box / 2;
 }
 
 /** The baseline that centres a shared row on `cy`: its box is its tallest part's. */
 export function centredRowBaseline(parts: readonly string[], size: number, cy: number): number {
-  let tallest = '';
   let height = 0;
+  let chosen = lineMetrics('', size);
   for (const part of parts) {
-    const box = lineBox(part, size);
-    if (box > height) {
-      tallest = part;
-      height = box;
+    const metrics = lineMetrics(part, size);
+    if (metrics.box > height) {
+      height = metrics.box;
+      chosen = metrics;
     }
   }
-  return centredLineBaseline(tallest, size, cy);
+  return cy + chosen.ascent - chosen.box / 2;
 }
 
 /**
@@ -268,11 +266,12 @@ export type LabelSpec = {
 /** One text, ellipsized at its width; `lines` only lets copy that must read whole wrap. */
 export function label(f: Frame, key: string, spec: LabelSpec) {
   const lines = spec.lines ?? 1;
+  const { ascent, box } = lineMetrics(spec.value, spec.size);
   const rect = {
     x: spec.x,
-    y: boxTop(spec.value, spec.size, spec.baseline),
+    y: spec.baseline - ascent,
     width: spec.width,
-    height: lineBox(spec.value, spec.size) * lines,
+    height: box * lines,
   };
   return (
     <TextWidget
@@ -340,12 +339,19 @@ export function textRow(
     top?: number;
   }
 ) {
-  const height = Math.max(...spec.parts.map(part => lineBox(part.value, spec.size)));
-  const tallest = spec.parts.find(part => lineBox(part.value, spec.size) === height)?.value ?? '';
+  let height = -Infinity;
+  let best = lineMetrics('', spec.size);
+  for (const part of spec.parts) {
+    const metrics = lineMetrics(part.value, spec.size);
+    if (metrics.box > height) {
+      height = metrics.box;
+      best = metrics;
+    }
+  }
   const baseline =
     spec.top === undefined
       ? spec.baseline
-      : insideBand({ value: tallest, size: spec.size, baseline: spec.baseline, top: spec.top });
+      : placeInBand({ value: '', size: spec.size, baseline: spec.baseline, top: spec.top }, best);
   const children = spec.parts.map((part, index) =>
     part.flex === true ? (
       flexText(f, `${key}-${index}`, { ...part, size: spec.size })
@@ -368,7 +374,7 @@ export function textRow(
   const row = { flexDirection: 'row', alignItems: 'center', flexGap: spec.gap } as const;
   const rect = place(f, {
     x: spec.x,
-    y: boxTop(tallest, spec.size, baseline),
+    y: baseline - best.ascent,
     width: spec.width,
     height,
   });

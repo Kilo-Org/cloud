@@ -49,6 +49,7 @@ const hoisted = vi.hoisted(() => {
     clearSessionScopedState: vi.fn<() => Promise<void>>(),
     clearToolSummaryTranslationPreference: vi.fn<() => void>(),
     clearGatewayTranscriptionPreference: vi.fn<() => void>(),
+    clearVoiceNetworkConsentCache: vi.fn<() => void>(),
     setMobileGrantRefusedHandler: vi.fn((handler: (epoch: number) => Promise<void>) => {
       state.refusedHandler = handler;
       return () => {
@@ -59,6 +60,10 @@ const hoisted = vi.hoisted(() => {
     }),
     clearSshSessions: vi.fn(() => Promise.resolve(undefined)),
     setActiveSshAccountUserId: vi.fn(),
+    getActiveSshAccountUserId: vi.fn<() => string | null>(() => null),
+    clearSshRowsForSignOut: vi.fn(() => Promise.resolve(undefined)),
+    claimLegacySshRowsForAccount: vi.fn(() => Promise.resolve(undefined)),
+    purgeLegacySshRowsForAccount: vi.fn(() => Promise.resolve(undefined)),
     flushLastPostHogEvent: vi.fn(() => Promise.resolve(undefined)),
     takeLaunchUrl: vi.fn<() => string | null>(),
     protectedData: {
@@ -191,6 +196,7 @@ vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   clearToolSummaryTranslationsForSignOut: vi.fn(() => Promise.resolve(undefined)),
 }));
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-runtime', () => ({
+  beginToolSummaryTranslationCleanupBarrier: vi.fn(() => vi.fn()),
   clearToolSummaryTranslationMemoryForSignOut: vi.fn(() => Promise.resolve(undefined)),
 }));
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-preference', () => ({
@@ -198,6 +204,9 @@ vi.mock('@/lib/tool-summary-translation/tool-summary-translation-preference', ()
 }));
 vi.mock('@/lib/voice-input/gateway/gateway-transcription-preference', () => ({
   clearGatewayTranscriptionPreference: hoisted.clearGatewayTranscriptionPreference,
+}));
+vi.mock('@/lib/voice-input/voice-network-consent', () => ({
+  clearVoiceNetworkConsentCache: hoisted.clearVoiceNetworkConsentCache,
 }));
 vi.mock('@/lib/session-attention', () => ({
   clearSessionAttentionForSignOut: vi.fn(() => Promise.resolve(undefined)),
@@ -207,6 +216,12 @@ vi.mock('@/lib/ssh/session/teardown', () => ({
 }));
 vi.mock('@/lib/ssh/session/owner', () => ({
   setActiveSshAccountUserId: hoisted.setActiveSshAccountUserId,
+  getActiveSshAccountUserId: hoisted.getActiveSshAccountUserId,
+}));
+vi.mock('@/lib/ssh/store', () => ({
+  clearSshRowsForSignOut: hoisted.clearSshRowsForSignOut,
+  claimLegacySshRowsForAccount: hoisted.claimLegacySshRowsForAccount,
+  purgeLegacySshRowsForAccount: hoisted.purgeLegacySshRowsForAccount,
 }));
 vi.mock('@/lib/telemetry/controller', () => ({ clearTelemetryDecision: vi.fn() }));
 vi.mock('@/lib/telemetry/deferred-event', () => ({
@@ -295,6 +310,36 @@ describe('AuthProvider protected-data restore', () => {
     expect(auth.utsUserId).toBe(session.subject.userId);
     expect(auth.restoreFailed).toBe(false);
     expect(hoisted.publishMobileGrant).toHaveBeenCalledExactlyOnceWith(session, expect.any(Number));
+  });
+
+  it('releases cold-start loading while persisting the restored identity hint', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+    const hintWrite = Promise.withResolvers<undefined>();
+    hoisted.setAccountMetadata.mockImplementation((key: string, value: string) => {
+      hoisted.metadata.set(key, value);
+      if (key === ACTIVE_USER_ID_KEY) {
+        return hintWrite.promise;
+      }
+      return Promise.resolve();
+    });
+
+    const ui = await renderWithProviders(createElement(Probe), { wrapper: AuthProvider });
+    mounted.push(ui);
+    await waitFor(() => {
+      if (captured === undefined) {
+        return false;
+      }
+      return !captured.isLoading && captured.hasSession;
+    });
+
+    expect(hoisted.setAccountMetadata).toHaveBeenCalledWith(
+      ACTIVE_USER_ID_KEY,
+      session.subject.userId
+    );
+    await act(async () => {
+      hintWrite.resolve(undefined);
+      await hintWrite.promise;
+    });
   });
 
   it('waits for protected data to unlock before restoring', async () => {
@@ -455,6 +500,7 @@ describe('AuthProvider organization-selection cleanup', () => {
     expect(hoisted.clearSshSessions).toHaveBeenCalledTimes(1);
     expect(hoisted.setActiveSshAccountUserId).toHaveBeenLastCalledWith(null);
     expect(hoisted.clearGatewayTranscriptionPreference).toHaveBeenCalledTimes(1);
+    expect(hoisted.clearVoiceNetworkConsentCache).toHaveBeenCalledTimes(1);
   });
 
   it('starts SSH session teardown before awaiting optional analytics flush on sign-out', async () => {
@@ -547,6 +593,7 @@ describe('AuthProvider account boundary', () => {
     expect(hoisted.metadata.has(LIVE_SESSION_FILTERS_KEY)).toBe(false);
     expect(hoisted.clearToolSummaryTranslationPreference).toHaveBeenCalledTimes(1);
     expect(hoisted.clearGatewayTranscriptionPreference).toHaveBeenCalledTimes(1);
+    expect(hoisted.clearVoiceNetworkConsentCache).toHaveBeenCalledTimes(1);
   });
 
   it('drops the previous account’s translated tool text before the new grant is stored', async () => {
@@ -726,6 +773,41 @@ describe('AuthProvider account boundary', () => {
     expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
   });
 
+  it('completes sign-in while persisting the identity hint is still pending', async () => {
+    const auth = await mount();
+    const hintWrite = Promise.withResolvers<undefined>();
+    hoisted.setAccountMetadata.mockImplementation((key: string, value: string) => {
+      hoisted.metadata.set(key, value);
+      if (key === ACTIVE_USER_ID_KEY) {
+        return hintWrite.promise;
+      }
+      return Promise.resolve();
+    });
+
+    const outcome = await Promise.race([
+      auth
+        .signInWithUtsSession(session, new AbortController().signal)
+        .then(() => 'signed-in' as const),
+      new Promise<'blocked'>(resolve => {
+        setTimeout(() => {
+          resolve('blocked');
+        }, 1000);
+      }),
+    ]);
+
+    expect(outcome).toBe('signed-in');
+    expect(hoisted.setAccountMetadata).toHaveBeenCalledWith(
+      ACTIVE_USER_ID_KEY,
+      session.subject.userId
+    );
+    expect(isSignOutActive()).toBe(false);
+
+    await act(async () => {
+      hintWrite.resolve(undefined);
+      await hintWrite.promise;
+    });
+  });
+
   it('blanks the glanceable surface while the leaving account can still be named', async () => {
     const auth = await mount();
     hoisted.metadata.set(ACTIVE_USER_ID_KEY, 'user-previous');
@@ -766,5 +848,193 @@ describe('AuthProvider account boundary', () => {
   it('blanks the glanceable surface again when the app starts signed out', async () => {
     await mount();
     expect(hoisted.writeSignedOutSnapshotAndEnd).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('AuthProvider SSH row cleanup', () => {
+  it('clears every SSH row on a positively signed-out cold launch', async () => {
+    await mount();
+    expect(hoisted.clearSshRowsForSignOut).toHaveBeenCalledExactlyOnceWith(null);
+    expect(hoisted.claimLegacySshRowsForAccount).not.toHaveBeenCalled();
+  });
+
+  it('claims legacy SSH rows when restoring an active session', async () => {
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(session);
+    await mount();
+    expect(hoisted.claimLegacySshRowsForAccount).toHaveBeenCalledExactlyOnceWith(
+      session.subject.userId
+    );
+    expect(hoisted.clearSshRowsForSignOut).not.toHaveBeenCalled();
+  });
+
+  it('clears the leaving account SSH rows on sign-out', async () => {
+    const auth = await mount();
+    hoisted.clearSshRowsForSignOut.mockClear();
+    hoisted.getActiveSshAccountUserId.mockReturnValueOnce('user-leaving');
+    await act(async () => {
+      await auth.signOut();
+    });
+    expect(hoisted.clearSshRowsForSignOut).toHaveBeenCalledExactlyOnceWith('user-leaving');
+  });
+
+  it('purges legacy SSH rows before persisting a fresh sign-in grant', async () => {
+    const auth = await mount();
+    hoisted.purgeLegacySshRowsForAccount.mockClear();
+    const events: string[] = [];
+    hoisted.purgeLegacySshRowsForAccount.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      events.push('purged');
+    });
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        events.push('persisted');
+      }
+    );
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+    expect(hoisted.purgeLegacySshRowsForAccount).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['purged', 'persisted']);
+  });
+
+  it('blocks a fresh sign-in grant when legacy SSH cleanup rejects, so a restart cannot claim the rows', async () => {
+    const auth = await mount();
+    hoisted.purgeLegacySshRowsForAccount.mockRejectedValueOnce(new Error('ssh rows not cleared'));
+    let storedSession: typeof session | null = null;
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        storedSession = session;
+      }
+    );
+
+    await act(async () => {
+      await expect(
+        auth.signInWithUtsSession(session, new AbortController().signal)
+      ).rejects.toThrow('ssh rows not cleared');
+    });
+
+    expect(storedSession).toBeNull();
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+
+    mounted.pop()?.unmount();
+    hoisted.claimLegacySshRowsForAccount.mockClear();
+    hoisted.clearSshRowsForSignOut.mockClear();
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(storedSession);
+    const restarted = await mount();
+
+    expect(restarted.hasSession).toBe(false);
+    expect(hoisted.claimLegacySshRowsForAccount).not.toHaveBeenCalled();
+    expect(hoisted.clearSshRowsForSignOut).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
+  it('blocks a direct account switch when clearing the leaving account SSH rows rejects', async () => {
+    const auth = await mount();
+    hoisted.clearSshRowsForSignOut.mockClear();
+    hoisted.clearSshRowsForSignOut.mockRejectedValueOnce(new Error('ssh wipe timed out'));
+    hoisted.getActiveSshAccountUserId.mockReturnValueOnce('user-leaving');
+    let storedSession: typeof session | null = null;
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        storedSession = session;
+      }
+    );
+
+    await act(async () => {
+      await expect(
+        auth.signInWithUtsSession(session, new AbortController().signal)
+      ).rejects.toThrow('ssh wipe timed out');
+    });
+
+    expect(hoisted.clearSshRowsForSignOut).toHaveBeenCalledExactlyOnceWith('user-leaving');
+    expect(storedSession).toBeNull();
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+
+    mounted.pop()?.unmount();
+    hoisted.claimLegacySshRowsForAccount.mockClear();
+    hoisted.clearSshRowsForSignOut.mockClear();
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(storedSession);
+    const restarted = await mount();
+
+    expect(restarted.hasSession).toBe(false);
+    expect(hoisted.claimLegacySshRowsForAccount).not.toHaveBeenCalled();
+    expect(hoisted.clearSshRowsForSignOut).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
+  it('keeps the active account SSH rows when the same account signs in again', async () => {
+    const auth = await mount();
+    hoisted.clearSshRowsForSignOut.mockClear();
+    hoisted.purgeLegacySshRowsForAccount.mockClear();
+    hoisted.getActiveSshAccountUserId.mockReturnValueOnce(session.subject.userId);
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(hoisted.clearSshRowsForSignOut).not.toHaveBeenCalled();
+    expect(hoisted.purgeLegacySshRowsForAccount).toHaveBeenCalledTimes(1);
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a newer sign-in untouched when the restored session claim finishes late', async () => {
+    const restoredSession = {
+      ...session,
+      subject: { userId: 'user-restored', grantId: 'grant-restored' },
+    };
+    const signedInSession = {
+      ...session,
+      subject: { userId: 'user-signed-in', grantId: 'grant-signed-in' },
+    };
+    hoisted.restoreMobileGrant.mockResolvedValueOnce(restoredSession);
+    const claimGate = Promise.withResolvers<undefined>();
+    hoisted.claimLegacySshRowsForAccount.mockImplementationOnce(() => claimGate.promise);
+
+    const ui = await renderWithProviders(createElement(Probe), { wrapper: AuthProvider });
+    mounted.push(ui);
+    await vi.waitFor(() => {
+      expect(hoisted.claimLegacySshRowsForAccount).toHaveBeenCalledWith(
+        restoredSession.subject.userId
+      );
+    });
+
+    await act(async () => {
+      await captured?.signInWithUtsSession(signedInSession, new AbortController().signal);
+    });
+    expect(captured?.utsUserId).toBe(signedInSession.subject.userId);
+
+    await act(async () => {
+      claimGate.resolve(undefined);
+      await Promise.resolve();
+    });
+    await waitFor(() => captured?.isLoading === false);
+
+    expect(captured?.utsUserId).toBe(signedInSession.subject.userId);
+    expect(hoisted.metadata.get(ACTIVE_USER_ID_KEY)).toBe(signedInSession.subject.userId);
+  });
+
+  it('leaves a newer sign-in untouched when the signed-out launch wipe finishes late', async () => {
+    const wipeGate = Promise.withResolvers<undefined>();
+    hoisted.clearSshRowsForSignOut.mockImplementationOnce(() => wipeGate.promise);
+
+    const ui = await renderWithProviders(createElement(Probe), { wrapper: AuthProvider });
+    mounted.push(ui);
+    await vi.waitFor(() => {
+      expect(hoisted.clearSshRowsForSignOut).toHaveBeenCalledWith(null);
+    });
+
+    await act(async () => {
+      await captured?.signInWithUtsSession(session, new AbortController().signal);
+    });
+    expect(captured?.utsUserId).toBe(session.subject.userId);
+
+    await act(async () => {
+      wipeGate.resolve(undefined);
+      await Promise.resolve();
+    });
+    await waitFor(() => captured?.isLoading === false);
+
+    expect(captured?.utsUserId).toBe(session.subject.userId);
   });
 });

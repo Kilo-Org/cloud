@@ -147,6 +147,7 @@ import {
 } from '@/lib/pending-share-navigation';
 import {
   consumeLastRouteForRepair,
+  flushLastRouteMirror,
   getLastRouteHydrationVersion,
   isLastRouteHydrated,
   noteRestoredRouteOpen,
@@ -1302,6 +1303,10 @@ function RootLayout() {
       scheduleCacheMaintenance(() => {
         reapTempFiles();
       });
+    } else if (wasActiveRef.current && !isActive) {
+      // Persist a recently navigated route before the OS may suspend or kill
+      // the process, without waiting for the trailing coalesce window.
+      flushLastRouteMirror();
     }
     wasActiveRef.current = isActive;
   }, [isActive]);

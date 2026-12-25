@@ -281,10 +281,12 @@ describe('useStartTodo start now', () => {
     expect(mounted().isStarting(todo.id)).toBe(false);
   });
 
-  it('keeps the row starting until the started session is linked and opened', async () => {
+  it('navigates to the started session before linking and cache refresh settle', async () => {
     state.startAgent.mockResolvedValue({ ok: true, sessionId: 'session-link', message: '' });
     const linking = Promise.withResolvers<undefined>();
+    const refreshing = Promise.withResolvers<undefined>();
     state.link.mockReturnValue(linking.promise);
+    state.invalidate.mockReturnValue(refreshing.promise);
 
     await act(async () => {
       void mounted().startNow(todo, list);
@@ -293,9 +295,11 @@ describe('useStartTodo start now', () => {
       await Promise.resolve();
     });
 
-    // The agent has answered, but the to-do's session link is still out: the row
-    // has no session yet, so its start is still running and stays admitted.
+    // The session opens immediately while the link and cache refresh are both
+    // still out, but the row stays admitted until both have settled.
     expect(state.link).toHaveBeenCalledOnce();
+    expect(state.invalidate).toHaveBeenCalledOnce();
+    expect(state.navigate).toHaveBeenCalledExactlyOnceWith('session-link', 'organization-1');
     expect(mounted().isStarting(todo.id)).toBe(true);
 
     await act(async () => {
@@ -309,8 +313,17 @@ describe('useStartTodo start now', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(mounted().isStarting(todo.id)).toBe(true);
+
+    await act(async () => {
+      refreshing.resolve(undefined);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
 
     expect(state.navigate).toHaveBeenCalledExactlyOnceWith('session-link', 'organization-1');
+    expect(state.toastError).not.toHaveBeenCalled();
     expect(mounted().isStarting(todo.id)).toBe(false);
   });
 

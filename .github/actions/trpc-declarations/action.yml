@@ -59,10 +59,10 @@ runs:
         set -euo pipefail
         rm -rf packages/trpc/dist
         cd packages/trpc
-        pnpm exec tsgo -p tsconfig.build.json
-        TRPC_ROLLUP_ENTRY=index pnpm exec rollup -c rollup.config.mjs &
+        ./node_modules/.bin/tsgo -p tsconfig.build.json
+        TRPC_ROLLUP_ENTRY=index ./node_modules/.bin/rollup -c rollup.config.mjs &
         index_pid=$!
-        TRPC_ROLLUP_ENTRY=mobile pnpm exec rollup -c rollup.config.mjs &
+        TRPC_ROLLUP_ENTRY=mobile ./node_modules/.bin/rollup -c rollup.config.mjs &
         mobile_pid=$!
         status=0
         wait "$index_pid" || status=1

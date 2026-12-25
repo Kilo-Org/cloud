@@ -189,22 +189,13 @@ describe('a Hugging Face model detail', () => {
   });
 
   it('offers nothing runnable when sharded files leave only an unlabeled draft', () => {
-    const detail = readModelDetail(info({ gguf: { total: 27_000_000_000 } }), [
+    const tree = [
       file('Model-27B-Q4_K_M-00001-of-00002.gguf', 9_000_000_000, '1'),
       file('Model-27B-Q4_K_M-00002-of-00002.gguf', 8_000_000_000, '2'),
       file('Big-27B-FastMTP-32K.gguf', 903_453_952, '3'),
-    ]);
-    expect(detail.quants).toEqual([]);
-    expect(
-      smallestDownloadBytes(
-        [
-          file('Model-27B-Q4_K_M-00001-of-00002.gguf', 9_000_000_000, '1'),
-          file('Model-27B-Q4_K_M-00002-of-00002.gguf', 8_000_000_000, '2'),
-          file('Big-27B-FastMTP-32K.gguf', 903_453_952, '3'),
-        ],
-        27_000_000_000
-      )
-    ).toBe(undefined);
+    ];
+    expect(readModelDetail(info({ gguf: { total: 27_000_000_000 } }), tree).quants).toEqual([]);
+    expect(smallestDownloadBytes(tree, 27_000_000_000)).toBe(undefined);
   });
 
   it('offers no quantization for a repository without GGUF files', () => {
@@ -272,45 +263,70 @@ describe('a Hugging Face model detail', () => {
 
 describe('the size a list entry is rated by', () => {
   it('is the smallest quantization, not a smaller draft model', () => {
-    expect(
-      smallestDownloadBytes(
-        [
-          file('Big-27B-FastMTP-32K.gguf', 903_453_952, '1'),
-          file('Big-27B-Q4_K_P.gguf', 17_923_393_664, '2'),
-          file('Big-27B-IQ2_M.gguf', 10_319_906_944, '3'),
-        ],
-        27_000_000_000
-      )
-    ).toBe(10_319_906_944);
+    const tree = [
+      file('Big-27B-FastMTP-32K.gguf', 903_453_952, '1'),
+      file('Big-27B-Q4_K_P.gguf', 17_923_393_664, '2'),
+      file('Big-27B-IQ2_M.gguf', 10_319_906_944, '3'),
+    ];
+    expect(smallestDownloadBytes(tree, 27_000_000_000)).toBe(10_319_906_944);
   });
 
   it('is unknown when every single file is auxiliary or implausibly small', () => {
-    expect(
-      smallestDownloadBytes(
-        [
-          file('Model-27B-Q4_K_M-00001-of-00002.gguf', 9_000_000_000, '1'),
-          file('Model-27B-Q4_K_M-00002-of-00002.gguf', 8_000_000_000, '2'),
-          file('mtp-Model-27B-Q4_0.gguf', 1_680_271_776, '3'),
-          file('Model-27B-Q8_0.gguf', 100_000_000, '4'),
-        ],
-        27_000_000_000
-      )
-    ).toBe(undefined);
+    const tree = [
+      file('Model-27B-Q4_K_M-00001-of-00002.gguf', 9_000_000_000, '1'),
+      file('Model-27B-Q4_K_M-00002-of-00002.gguf', 8_000_000_000, '2'),
+      file('mtp-Model-27B-Q4_0.gguf', 1_680_271_776, '3'),
+      file('Model-27B-Q8_0.gguf', 100_000_000, '4'),
+    ];
+    expect(smallestDownloadBytes(tree, 27_000_000_000)).toBe(undefined);
   });
 
   it('adds the projector the smallest quantization downloads with', () => {
-    expect(
-      smallestDownloadBytes([
-        file('Vis-Q4_K_M.gguf', 500, '1'),
-        file('mmproj-Vis-F16.gguf', 300, '2'),
-        file('mmproj-Vis-Q4_K_M.gguf', 100, '3'),
-      ])
-    ).toBe(600);
+    const tree = [
+      file('Vis-Q4_K_M.gguf', 500, '1'),
+      file('mmproj-Vis-F16.gguf', 300, '2'),
+      file('mmproj-Vis-Q4_K_M.gguf', 100, '3'),
+    ];
+    expect(smallestDownloadBytes(tree)).toBe(600);
+  });
+
+  it('finds the smallest model and matching projector in an unsorted tree', () => {
+    const tree = [
+      file('Big-Q8_0.gguf', 800, '1'),
+      file('mmproj-Big-Q4_K_M.gguf', 200, '2'),
+      file('Small-Q4_K_M.gguf', 300, '3'),
+      file('mmproj-Small-Q4_K_M.gguf', 100, '4'),
+    ];
+    expect(smallestDownloadBytes(tree)).toBe(400);
+  });
+
+  it('keeps the first equal-size model to choose the projector', () => {
+    const tree = [
+      file('Tiny-Q4_K_M.gguf', 500, '1'),
+      file('Tiny-Q8_0.gguf', 500, '2'),
+      file('mmproj-Tiny-Q4_K_M.gguf', 100, '3'),
+      file('mmproj-Tiny-Q8_0.gguf', 200, '4'),
+    ];
+    expect(smallestDownloadBytes(tree)).toBe(600);
   });
 
   it('is unknown for a repository with only split files', () => {
     expect(smallestDownloadBytes([file('Big-Q4_K_M-00001-of-00002.gguf', 500, '1')])).toBe(
       undefined
     );
+  });
+
+  it('still validates every runnable GGUF entry while skipping other tree entries', () => {
+    const tree = [
+      { type: 'directory', path: 'folder.gguf', size: 0 },
+      { type: 'file', path: 'README.md', size: 10, oid: 'x' },
+      { type: 'file', path: 'Invalid-Size.gguf', size: 1.5, lfs: { oid: sha('1') } },
+      { type: 'file', path: 'Invalid-Oid.gguf', size: 500, lfs: { oid: 'abc' } },
+      { type: 'file', path: 'Zero-Size.gguf', size: 0, lfs: { oid: sha('2') } },
+      file('Valid-Q4_K_M.gguf', 700, '3'),
+      file('Smaller-Q8_0.gguf', 600, '4'),
+    ];
+    expect(smallestDownloadBytes(tree)).toBe(600);
+    expect(() => smallestDownloadBytes({ type: 'file' })).toThrow();
   });
 });

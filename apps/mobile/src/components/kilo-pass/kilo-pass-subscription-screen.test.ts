@@ -8,6 +8,7 @@ import { i18n } from '@/i18n';
 import { type KiloPassSubscription } from '@/lib/kilo-pass/state';
 
 const mockRouter = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn(), back: vi.fn() }));
+const mockHandoff = vi.hoisted(() => ({ openAppShellHandoff: vi.fn() }));
 const mocks = vi.hoisted(() => ({
   state: {
     data: undefined as unknown,
@@ -70,7 +71,8 @@ vi.mock('@/components/empty-state', () => ({
 }));
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
-vi.mock('@/components/ui/icons', () => ({ Crown: 'Crown' }));
+vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
+vi.mock('@/components/ui/icons', () => ({ Crown: 'Crown', Share2: 'Share2' }));
 vi.mock('@/components/ui/kv-row', () => ({ KvRow: 'KvRow' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 // The row primitives notify a selection through the haptic bridge, which loads
@@ -93,6 +95,9 @@ vi.mock('@/components/kilo-pass/kilo-pass-history-sections', () => ({
 vi.mock('@/lib/hooks/use-kilo-pass-history', () => ({
   useKiloPassCreditHistory: () => mocks.ledgers.credit,
   useKiloPassBillingHistory: () => mocks.ledgers.billing,
+}));
+vi.mock('@/lib/app-shell-handoff', () => ({
+  openAppShellHandoff: mockHandoff.openAppShellHandoff,
 }));
 vi.mock('@/lib/form-sheet', () => ({
   modalSheetSurfaceClass: () => 'bg-background dark:bg-card',
@@ -183,6 +188,7 @@ describe('KiloPassSubscriptionScreen', () => {
     mocks.ledgers.billing.query.isPending = false;
     mockRouter.replace.mockClear();
     mockRouter.push.mockClear();
+    mockHandoff.openAppShellHandoff.mockClear();
   });
 
   it('shows the loading skeleton while the pass query is pending', async () => {
@@ -394,5 +400,57 @@ describe('KiloPassSubscriptionScreen', () => {
     });
     expect(mockRouter.back).toHaveBeenCalledTimes(1);
     renderer.unmount();
+  });
+
+  it('offers Share referral on an active pass and opens the app-shell referral page', async () => {
+    mocks.state.data = { subscription: stripeSubscription(), isEligibleForFirstMonthPromo: false };
+    const renderer = await renderScreen();
+    const row = nodesOfType(renderer, 'ConfigureRow');
+    expect(row).toHaveLength(1);
+    expect(row[0]?.props.icon).toBe('Share2');
+    expect(row[0]?.props.title).toBe(i18n.t('kiloPass.shareReferral'));
+    const onPress = row[0]?.props.onPress as (() => void) | undefined;
+    act(() => {
+      onPress?.();
+    });
+    expect(mockHandoff.openAppShellHandoff).toHaveBeenCalledWith(
+      { page: 'kilo-pass-refer' },
+      { label: i18n.t('kiloPass.shareReferral'), retryOnError: true }
+    );
+    renderer.unmount();
+  });
+
+  it('offers Share referral on an ended pass', async () => {
+    mocks.state.data = {
+      subscription: stripeSubscription({
+        status: 'canceled',
+        endedAt: '2026-11-08T04:05:06.000Z',
+      }),
+      isEligibleForFirstMonthPromo: false,
+    };
+    const renderer = await renderScreen();
+    expect(nodesOfType(renderer, 'ConfigureRow')).toHaveLength(1);
+    renderer.unmount();
+  });
+
+  it('offers Share referral when the account has no pass', async () => {
+    const renderer = await renderScreen();
+    const row = nodesOfType(renderer, 'ConfigureRow');
+    expect(row).toHaveLength(1);
+    expect(row[0]?.props.title).toBe(i18n.t('kiloPass.shareReferral'));
+    renderer.unmount();
+  });
+
+  it('offers no Share referral row while loading or after an error', async () => {
+    mocks.state.isPending = true;
+    const loading = await renderScreen();
+    expect(nodesOfType(loading, 'ConfigureRow')).toHaveLength(0);
+    loading.unmount();
+
+    mocks.state.isPending = false;
+    mocks.state.isError = true;
+    const error = await renderScreen();
+    expect(nodesOfType(error, 'ConfigureRow')).toHaveLength(0);
+    error.unmount();
   });
 });

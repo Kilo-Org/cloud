@@ -3487,7 +3487,8 @@
     "couldNotConnectToPlay": "Ma setax jikkonnettja ma' Google Play. Iċċekkja l-konnessjoni tiegħek u erġa' ipprova.",
     "productsUnavailablePlay": "Il-prodotti ta' Google Play mhux disponibbli",
     "purchaseDifferentAccountPlay": "Dan ix-xiri ta' Google Play mhux marbut mal-kont tiegħek ta' Kilo. Idħol fil-kont ta' Google użat għax-xiri, imbagħad erġa' ipprova.",
-    "purchaseMissingPurchaseToken": "Ix-xiri ta' Google Play ma kienx jinkludi token tax-xiri."
+    "purchaseMissingPurchaseToken": "Ix-xiri ta' Google Play ma kienx jinkludi token tax-xiri.",
+    "shareReferral": "Ixxerja r-referral"
   },
   "consent": {
     "kilo": "Kilo",

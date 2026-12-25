@@ -1,4 +1,5 @@
 import type { SessionLogEntry } from '@/lib/code-reviews/session-log';
+import type { CloudMessage } from '@/components/cloud-agent-next/legacy-session-types';
 import type { StoredMessage, TextPart } from '@/components/cloud-agent-next/types';
 import {
   applyWebhookRequestLogsCursor,
@@ -38,6 +39,10 @@ function log(messageText: string): SessionLogEntry {
   return { timestamp: '2026-01-01T00:00:00.000Z', eventType: 'info', message: messageText };
 }
 
+function legacyMessage(ts: number, text: string): CloudMessage {
+  return { ts, type: 'assistant', say: 'text', text };
+}
+
 function snapshot(
   messages: StoredMessage[],
   logs: SessionLogEntry[],
@@ -61,6 +66,10 @@ function firstCursor(messages: StoredMessage[], logs: SessionLogEntry[]): string
 function requireSnapshot(value: WebhookRequestLogsSnapshot | null): WebhookRequestLogsSnapshot {
   if (!value) throw new Error('Expected a merged snapshot');
   return value;
+}
+function loadedCursor(cached: WebhookRequestLogsSnapshot): string {
+  if (!cached.nextCursor) throw new Error('Expected a cursor');
+  return cached.nextCursor;
 }
 
 describe('webhook request logs cursor', () => {
@@ -133,6 +142,39 @@ describe('webhook request logs cursor', () => {
     expect(result).toMatchObject({ incremental: true, fromIndex: 1, logFromIndex: 2 });
     expect(result.transcript?.messages).toEqual([updatedTail]);
     expect(result.logs).toEqual([log('updated')]);
+  });
+
+  it('falls back to a full snapshot when only earlier logs are rewritten or shortened', () => {
+    const messages = [message('m1', 'one'), message('m2', 'two')];
+    const logs = [log('one'), log('two')];
+    const cursor = firstCursor(messages, logs);
+
+    const rewritten = applyWebhookRequestLogsCursor(
+      snapshot([...messages], [log('changed'), log('two')]),
+      cursor
+    );
+    expect(rewritten).toMatchObject({ incremental: false, fromIndex: 0, logFromIndex: 0 });
+    expect(rewritten.transcript?.messages).toEqual(messages);
+    expect(rewritten.logs).toEqual([log('changed'), log('two')]);
+
+    const cached = requireSnapshot(
+      mergeWebhookRequestLogs(undefined, applyWebhookRequestLogsCursor(snapshot(messages, logs)))
+    );
+    const replaced = requireSnapshot(mergeWebhookRequestLogs(cached, rewritten));
+    expect(replaced).toBe(rewritten);
+    expect(replaced.logs).toEqual([log('changed'), log('two')]);
+
+    const shortened = applyWebhookRequestLogsCursor(
+      snapshot([...messages], [log('one')]),
+      loadedCursor(cached)
+    );
+    expect(shortened).toMatchObject({ incremental: false, fromIndex: 0, logFromIndex: 0 });
+    expect(shortened.transcript?.messages).toEqual(messages);
+    expect(shortened.logs).toEqual([log('one')]);
+
+    const shortenedMerged = requireSnapshot(mergeWebhookRequestLogs(cached, shortened));
+    expect(shortenedMerged).toBe(shortened);
+    expect(shortenedMerged.logs).toEqual([log('one')]);
   });
 
   it('falls back to a full snapshot for malformed, earlier-rewritten, shortened, or version-switched cursors', () => {
@@ -237,6 +279,325 @@ describe('webhook request logs cursor', () => {
     expect(statusUpdated.processStatus).toBe('success');
     expect(statusUpdated.transcript).toBe(merged.transcript);
     expect(statusUpdated.logs).toBe(merged.logs);
+  });
+
+  it('replaces a populated cache when merging a non-incremental full snapshot', () => {
+    const staleMessages = [message('m1', 'one'), message('m2', 'two')];
+    const staleLogs = [log('one'), log('two')];
+    const cached = requireSnapshot(
+      mergeWebhookRequestLogs(
+        undefined,
+        applyWebhookRequestLogsCursor(snapshot(staleMessages, staleLogs))
+      )
+    );
+
+    const freshMessages = [message('m9', 'fresh')];
+    const freshLogs = [log('fresh')];
+    const full = applyWebhookRequestLogsCursor(snapshot(freshMessages, freshLogs));
+    expect(full.incremental).toBe(false);
+    const replaced = requireSnapshot(mergeWebhookRequestLogs(cached, full));
+    expect(replaced).toBe(full);
+    expect(replaced.transcript?.messages).toEqual(freshMessages);
+    expect(replaced.logs).toEqual(freshLogs);
+
+    const nextWithoutIncremental: WebhookRequestLogsSnapshot = {
+      logs: freshLogs,
+      transcript: { version: 'v2', messages: freshMessages },
+      processStatus: 'inprogress',
+      logsReady: true,
+    };
+    expect(mergeWebhookRequestLogs(cached, nextWithoutIncremental)).toBe(nextWithoutIncremental);
+
+    const cursor = loadedCursor(cached);
+    const rewritten = applyWebhookRequestLogsCursor(
+      snapshot([message('m1', 'changed'), message('m2', 'two')], [...staleLogs, log('three')]),
+      cursor
+    );
+    expect(rewritten.incremental).toBe(false);
+    const rewrittenMerged = requireSnapshot(mergeWebhookRequestLogs(cached, rewritten));
+    expect(rewrittenMerged).toBe(rewritten);
+    expect(rewrittenMerged.transcript?.messages).toEqual([
+      message('m1', 'changed'),
+      message('m2', 'two'),
+    ]);
+    expect(rewrittenMerged.logs).toHaveLength(3);
+
+    const shortened = applyWebhookRequestLogsCursor(
+      snapshot([staleMessages[0]], [staleLogs[0]]),
+      cursor
+    );
+    expect(shortened.incremental).toBe(false);
+    const shortenedMerged = requireSnapshot(mergeWebhookRequestLogs(cached, shortened));
+    expect(shortenedMerged).toBe(shortened);
+    expect(shortenedMerged.transcript?.messages).toEqual([staleMessages[0]]);
+    expect(shortenedMerged.logs).toEqual([staleLogs[0]]);
+
+    const versionSwitched = applyWebhookRequestLogsCursor(
+      {
+        logs: freshLogs,
+        transcript: {
+          version: 'v1',
+          messages: [{ ts: 1, type: 'assistant', say: 'text', text: 'legacy' }],
+        },
+        processStatus: 'inprogress',
+        logsReady: true,
+      },
+      cursor
+    );
+    expect(versionSwitched.incremental).toBe(false);
+    const switchedMerged = requireSnapshot(mergeWebhookRequestLogs(cached, versionSwitched));
+    expect(switchedMerged).toBe(versionSwitched);
+    expect(switchedMerged.transcript).toEqual({
+      version: 'v1',
+      messages: [{ ts: 1, type: 'assistant', say: 'text', text: 'legacy' }],
+    });
+    expect(switchedMerged.logs).toEqual(freshLogs);
+  });
+
+  it('preserves incompleteMessageCount on incremental v2 transcript deltas', () => {
+    const messages = [message('m1', 'one')];
+    const logs = [log('one')];
+    const cursor = firstCursor(messages, logs);
+    const appended = message('m2', 'two');
+
+    const positive = applyWebhookRequestLogsCursor(
+      snapshot([...messages, appended], [...logs, log('two')], {
+        transcript: { version: 'v2', messages: [...messages, appended], incompleteMessageCount: 2 },
+      }),
+      cursor
+    );
+    expect(positive).toMatchObject({ incremental: true, fromIndex: 1, logFromIndex: 1 });
+    expect(positive.transcript).toEqual({
+      version: 'v2',
+      messages: [appended],
+      incompleteMessageCount: 2,
+    });
+
+    const zero = applyWebhookRequestLogsCursor(
+      snapshot([...messages, appended], [...logs, log('two')], {
+        transcript: { version: 'v2', messages: [...messages, appended], incompleteMessageCount: 0 },
+      }),
+      cursor
+    );
+    expect(zero.transcript).toEqual({
+      version: 'v2',
+      messages: [appended],
+      incompleteMessageCount: 0,
+    });
+
+    const omitted = applyWebhookRequestLogsCursor(
+      snapshot([...messages, appended], [...logs, log('two')]),
+      cursor
+    );
+    expect(omitted.transcript).toEqual({ version: 'v2', messages: [appended] });
+    expect(omitted.transcript).not.toHaveProperty('incompleteMessageCount');
+  });
+
+  it('rebuilds v2 transcript metadata when incompleteMessageCount is introduced on an unchanged poll', () => {
+    const messages = [message('m1', 'one')];
+    const logs = [log('one')];
+    const initial = requireSnapshot(
+      mergeWebhookRequestLogs(undefined, applyWebhookRequestLogsCursor(snapshot(messages, logs)))
+    );
+    expect(initial.transcript).toEqual({ version: 'v2', messages });
+    expect(initial.transcript).not.toHaveProperty('incompleteMessageCount');
+
+    const raw = applyWebhookRequestLogsCursor(
+      snapshot([...messages], [...logs], {
+        transcript: { version: 'v2', messages: [...messages], incompleteMessageCount: 2 },
+      }),
+      loadedCursor(initial)
+    );
+    expect(raw).toMatchObject({ incremental: true, fromIndex: 1, logFromIndex: 1 });
+    expect(raw.transcript).toEqual({
+      version: 'v2',
+      messages: [],
+      incompleteMessageCount: 2,
+    });
+    expect(raw.logs).toEqual([]);
+
+    const merged = requireSnapshot(mergeWebhookRequestLogs(initial, raw));
+    expect(merged).not.toBe(initial);
+    expect(merged.transcript).toEqual({
+      version: 'v2',
+      messages,
+      incompleteMessageCount: 2,
+    });
+    expect(merged.transcript?.messages[0]).toBe(initial.transcript?.messages[0]);
+    expect(merged.logs).toBe(initial.logs);
+  });
+
+  it('preserves incompleteMessageCount across merged incremental deltas and clears when absent', () => {
+    const messages = [message('m1', 'one')];
+    const logs = [log('one')];
+    const initial = requireSnapshot(
+      mergeWebhookRequestLogs(
+        undefined,
+        applyWebhookRequestLogsCursor(
+          snapshot(messages, logs, {
+            transcript: { version: 'v2', messages, incompleteMessageCount: 2 },
+          })
+        )
+      )
+    );
+    expect(initial.transcript).toEqual({
+      version: 'v2',
+      messages,
+      incompleteMessageCount: 2,
+    });
+
+    const appended = message('m2', 'two');
+    const appendedRaw = applyWebhookRequestLogsCursor(
+      snapshot([...messages, appended], [...logs, log('two')], {
+        transcript: { version: 'v2', messages: [...messages, appended], incompleteMessageCount: 2 },
+      }),
+      initial.nextCursor
+    );
+    const appendedMerged = requireSnapshot(mergeWebhookRequestLogs(initial, appendedRaw));
+    expect(appendedMerged).not.toBe(initial);
+    expect(appendedMerged.transcript).toEqual({
+      version: 'v2',
+      messages: [...messages, appended],
+      incompleteMessageCount: 2,
+    });
+    expect(appendedMerged.transcript?.messages[0]).toBe(initial.transcript?.messages[0]);
+
+    const updatedTail = message('m2', 'two updated');
+    const tailRaw = applyWebhookRequestLogsCursor(
+      snapshot([...messages, updatedTail], [...logs, log('two updated')], {
+        transcript: {
+          version: 'v2',
+          messages: [...messages, updatedTail],
+          incompleteMessageCount: 1,
+        },
+      }),
+      appendedMerged.nextCursor
+    );
+    const tailMerged = requireSnapshot(mergeWebhookRequestLogs(appendedMerged, tailRaw));
+    expect(tailMerged).not.toBe(appendedMerged);
+    expect(tailMerged.transcript).toEqual({
+      version: 'v2',
+      messages: [...messages, updatedTail],
+      incompleteMessageCount: 1,
+    });
+    expect(tailMerged.transcript?.messages[0]).toBe(appendedMerged.transcript?.messages[0]);
+    expect(tailMerged.transcript?.messages[1]).toBe(updatedTail);
+
+    const unchangedRaw = applyWebhookRequestLogsCursor(
+      snapshot([...messages, updatedTail], [...logs, log('two updated')], {
+        transcript: {
+          version: 'v2',
+          messages: [...messages, updatedTail],
+          incompleteMessageCount: 1,
+        },
+      }),
+      tailMerged.nextCursor
+    );
+    expect(unchangedRaw.incremental).toBe(true);
+    expect(mergeWebhookRequestLogs(tailMerged, unchangedRaw)).toBe(tailMerged);
+
+    const zeroRaw = applyWebhookRequestLogsCursor(
+      snapshot([...messages, updatedTail], [...logs, log('two updated')], {
+        transcript: {
+          version: 'v2',
+          messages: [...messages, updatedTail],
+          incompleteMessageCount: 0,
+        },
+      }),
+      tailMerged.nextCursor
+    );
+    const zeroMerged = requireSnapshot(mergeWebhookRequestLogs(tailMerged, zeroRaw));
+    expect(zeroMerged).not.toBe(tailMerged);
+    expect(zeroMerged.transcript).toEqual({
+      version: 'v2',
+      messages: [...messages, updatedTail],
+      incompleteMessageCount: 0,
+    });
+    expect(zeroMerged.logs).toBe(tailMerged.logs);
+
+    const clearedRaw = applyWebhookRequestLogsCursor(
+      snapshot([...messages, updatedTail], [...logs, log('two updated')]),
+      zeroMerged.nextCursor
+    );
+    const clearedMerged = requireSnapshot(mergeWebhookRequestLogs(zeroMerged, clearedRaw));
+    expect(clearedMerged).not.toBe(zeroMerged);
+    expect(clearedMerged.transcript).toEqual({
+      version: 'v2',
+      messages: [...messages, updatedTail],
+    });
+    expect(clearedMerged.transcript).not.toHaveProperty('incompleteMessageCount');
+    expect(clearedMerged.logs).toBe(zeroMerged.logs);
+  });
+
+  it('slices and reconstructs legacy v1 transcripts across appended, updated, and unchanged polls', () => {
+    const first = legacyMessage(1, 'one');
+    const second = legacyMessage(2, 'two');
+    const legacySnapshot = (messages: CloudMessage[], logs: SessionLogEntry[]) => ({
+      logs,
+      transcript: { version: 'v1' as const, messages },
+      processStatus: 'inprogress' as const,
+      logsReady: true,
+    });
+
+    const initial = requireSnapshot(
+      mergeWebhookRequestLogs(
+        undefined,
+        applyWebhookRequestLogsCursor(legacySnapshot([first, second], [log('one'), log('two')]))
+      )
+    );
+    const previousMessages = initial.transcript!.messages;
+    const previousLogs = initial.logs;
+
+    const appended = legacyMessage(3, 'three');
+    const appendedRaw = applyWebhookRequestLogsCursor(
+      legacySnapshot([first, second, appended], [...previousLogs, log('three')]),
+      loadedCursor(initial)
+    );
+    expect(appendedRaw).toMatchObject({ incremental: true, fromIndex: 2, logFromIndex: 2 });
+    expect(appendedRaw.transcript).toEqual({ version: 'v1', messages: [appended] });
+    expect(appendedRaw.logs).toEqual([log('three')]);
+
+    const merged = requireSnapshot(mergeWebhookRequestLogs(initial, appendedRaw));
+    expect(merged.transcript).toEqual({
+      version: 'v1',
+      messages: [first, second, appended],
+    });
+    expect(merged.logs).toEqual([log('one'), log('two'), log('three')]);
+    expect(merged.transcript?.messages[0]).toBe(previousMessages[0]);
+    expect(merged.transcript?.messages[1]).toBe(previousMessages[1]);
+    expect(merged.logs[0]).toBe(previousLogs[0]);
+    expect(merged.logs[1]).toBe(previousLogs[1]);
+    expect(previousMessages).toHaveLength(2);
+    expect(previousLogs).toHaveLength(2);
+
+    const unchangedRaw = applyWebhookRequestLogsCursor(
+      legacySnapshot([first, second, appended], [...previousLogs, log('three')]),
+      loadedCursor(merged)
+    );
+    expect(unchangedRaw).toMatchObject({ incremental: true, fromIndex: 3, logFromIndex: 3 });
+    expect(unchangedRaw.transcript).toEqual({ version: 'v1', messages: [] });
+    expect(unchangedRaw.logs).toEqual([]);
+    expect(mergeWebhookRequestLogs(merged, unchangedRaw)).toBe(merged);
+
+    const updatedTail = legacyMessage(3, 'three updated');
+    const tailRaw = applyWebhookRequestLogsCursor(
+      legacySnapshot(
+        [first, second, updatedTail],
+        [...previousLogs, log('three'), log('tail updated')]
+      ),
+      loadedCursor(merged)
+    );
+    expect(tailRaw).toMatchObject({ incremental: true, fromIndex: 2, logFromIndex: 3 });
+    expect(tailRaw.transcript).toEqual({ version: 'v1', messages: [updatedTail] });
+    expect(tailRaw.logs).toEqual([log('tail updated')]);
+
+    const tailMerged = requireSnapshot(mergeWebhookRequestLogs(merged, tailRaw));
+    expect(tailMerged).not.toBe(merged);
+    expect(tailMerged.transcript?.messages[0]).toBe(merged.transcript?.messages[0]);
+    expect(tailMerged.transcript?.messages[1]).toBe(merged.transcript?.messages[1]);
+    expect(tailMerged.transcript?.messages[2]).toBe(updatedTail);
+    expect(tailMerged.logs[0]).toBe(merged.logs[0]);
+    expect(tailMerged.logs[1]).toBe(merged.logs[1]);
   });
 
   it('rejects incremental deltas that cannot be applied to the cached snapshot', () => {

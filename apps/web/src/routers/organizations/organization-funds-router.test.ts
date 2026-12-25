@@ -51,12 +51,22 @@ function balanceOf(org: { total_microdollars_acquired: number; microdollars_used
   return org.total_microdollars_acquired - org.microdollars_used;
 }
 
+function capturedQueryText(call: unknown[]) {
+  const first = call[0];
+  if (typeof first === 'string') return first;
+  if (first && typeof first === 'object' && 'text' in first) {
+    return String((first as { text?: unknown }).text ?? '');
+  }
+  return '';
+}
+
 async function measureQueryCount<T>(action: () => Promise<T>) {
   const querySpy = jest.spyOn(Client.prototype, 'query');
   try {
     querySpy.mockClear();
     const result = await action();
-    return { result, queryCount: querySpy.mock.calls.length };
+    const statements = (querySpy.mock.calls as unknown as unknown[][]).map(capturedQueryText);
+    return { result, queryCount: querySpy.mock.calls.length, statements };
   } finally {
     querySpy.mockRestore();
   }
@@ -567,6 +577,36 @@ describe('organization funds router', () => {
       expect(twoAllocations.result.childCount).toBe(2);
       expect(oneAllocation.queryCount).toBeGreaterThan(0);
       expect(twoAllocations.queryCount).toBe(oneAllocation.queryCount);
+    });
+
+    it('locks organizations and scans expiring lots once per distribution', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+
+      const { result, statements } = await measureQueryCount(() =>
+        caller.organizations.funds.distribute({
+          organizationId: parentOrg.id,
+          allocations: [
+            { childOrganizationId: childA.id, amountMicrodollars: 1_000_000 },
+            { childOrganizationId: childB.id, amountMicrodollars: 1_000_000 },
+          ],
+        })
+      );
+
+      expect(result.childCount).toBe(2);
+      const ownerLocks = statements.filter(
+        statement =>
+          /select\b/i.test(statement) &&
+          /from\s+"organizations"/i.test(statement) &&
+          /for no key update/i.test(statement)
+      );
+      expect(ownerLocks).toHaveLength(1);
+      const expiringLotScans = statements.filter(
+        statement =>
+          /from\s+"credit_transactions"/i.test(statement) &&
+          /"reconcile_expiration_closures"/i.test(statement) &&
+          /"credit_transactions"\."expiry_date"\s+is not null/i.test(statement)
+      );
+      expect(expiringLotScans).toHaveLength(1);
     });
   });
 

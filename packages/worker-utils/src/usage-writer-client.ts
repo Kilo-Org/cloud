@@ -1,7 +1,9 @@
 import {
   EnkryptUsageBatchWriteResponseSchema,
   EnkryptUsageWriteResponseSchema,
+  ExaUsageBatchWriteResponseSchema,
   ExaUsageWriteResponseSchema,
+  UsageRecordBatchResponseSchema,
   UsageRecordResponseSchema,
   USAGE_CLASS_LIMIT_HEADER,
   USAGE_WRITE_SOURCE_HEADER,
@@ -11,8 +13,10 @@ import {
   type EnkryptUsageBatchWriteResponse,
   type EnkryptUsageWrite,
   type EnkryptUsageWriteResponse,
+  type ExaUsageBatchWriteResponse,
   type ExaUsageRecord,
   type ExaUsageWriteResponse,
+  type UsageRecordBatchResponse,
   type UsageRecordRequest,
   type UsageRecordResponse,
   type UsageWriteSource,
@@ -59,6 +63,14 @@ export type EnkryptUsageBatchWriteOutcome =
   | AcknowledgedWrite<EnkryptUsageBatchWriteResponse>
   | UnavailableWrite;
 
+export type LlmUsageBatchWriteOutcome =
+  | AcknowledgedWrite<UsageRecordBatchResponse>
+  | UnavailableWrite;
+
+export type ExaUsageBatchWriteOutcome =
+  | { kind: 'recorded' | 'duplicate' | 'rejected'; result: ExaUsageBatchWriteResponse }
+  | UnavailableWrite;
+
 /**
  * `rejected` is a settled outcome: the writer resolved no payer and recorded nothing, so the
  * delivery is acknowledged and must not be resent.
@@ -76,7 +88,8 @@ type WriterRequest<Result, Status extends WriterStatus> = {
 
 // The existing writer allows 150 seconds for its database transaction.
 export const USAGE_WRITER_TIMEOUT_MS = 160_000;
-export const MAX_WRITER_RESPONSE_BYTES = 4096;
+// Sized for a full 32-record LLM batch response (per-record ids, timestamps and balances).
+export const MAX_WRITER_RESPONSE_BYTES = 16_384;
 
 /**
  * Only the error name is logged: transport, parse and stream messages can echo the writer URL or
@@ -257,6 +270,41 @@ export function recordEnkryptUsage(
   );
 }
 
+/** Posts a bounded LLM usage batch and requires one matching per-record response. */
+export function recordLlmUsageBatch(
+  payloads: UsageRecordRequest[],
+  config: UsageWriterConfig,
+  fetchWriter: typeof fetch = fetch
+): Promise<LlmUsageBatchWriteOutcome> {
+  return sendUsageWrite(
+    {
+      usageId: payloads[0].core.id,
+      body: { records: payloads.map(toUsageRecordWireBody) },
+      acknowledge(value) {
+        const parsed = UsageRecordBatchResponseSchema.safeParse(value);
+        if (!parsed.success || parsed.data.results.length !== payloads.length) return 'invalid';
+        for (let index = 0; index < payloads.length; index++) {
+          const result = parsed.data.results[index];
+          if (result.status === 'not_recorded') {
+            if (result.result !== null) return 'invalid';
+            continue;
+          }
+          if (result.result === null || result.result.usageId !== payloads[index].core.id)
+            return 'invalid';
+        }
+        const settled = parsed.data.results.filter(result => result.status !== 'not_recorded');
+        if (settled.length === 0) return 'not_recorded';
+        const kind = settled.every(result => result.status === 'duplicate')
+          ? 'duplicate'
+          : 'recorded';
+        return { kind, result: parsed.data };
+      },
+    },
+    config,
+    fetchWriter
+  );
+}
+
 /** Posts a bounded Enkrypt usage batch and requires one matching echo per record. */
 export function recordEnkryptUsageBatch(
   records: EnkryptUsageWrite[],
@@ -277,6 +325,36 @@ export function recordEnkryptUsageBatch(
         const kind = parsed.data.results.every(result => result.status === 'duplicate')
           ? 'duplicate'
           : 'recorded';
+        return { kind, result: parsed.data };
+      },
+    },
+    config,
+    fetchWriter
+  );
+}
+
+/** Posts a bounded Exa usage batch and requires one matching echo per record. */
+export function recordExaUsageBatch(
+  records: ExaUsageRecord[],
+  config: UsageWriterConfig,
+  fetchWriter: typeof fetch = fetch
+): Promise<ExaUsageBatchWriteOutcome> {
+  return sendUsageWrite(
+    {
+      usageId: records[0].id,
+      usageKind: 'exa_usage',
+      body: { records },
+      acknowledge(value) {
+        const parsed = ExaUsageBatchWriteResponseSchema.safeParse(value);
+        if (!parsed.success || parsed.data.results.length !== records.length) return 'invalid';
+        for (let index = 0; index < records.length; index++) {
+          if (parsed.data.results[index].usageId !== records[index].id) return 'invalid';
+        }
+        const kind = parsed.data.results.every(result => result.status === 'duplicate')
+          ? 'duplicate'
+          : parsed.data.results.every(result => result.status === 'rejected')
+            ? 'rejected'
+            : 'recorded';
         return { kind, result: parsed.data };
       },
     },

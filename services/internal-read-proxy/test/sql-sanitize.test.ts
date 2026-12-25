@@ -1,3 +1,4 @@
+import { INTERNAL_READ_PROXY_TOKEN_PREFIX } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { normalizeSingleStatementSql, redactSqlPreview } from '../src/db/sql-sanitize';
 
@@ -180,6 +181,12 @@ describe('sql-sanitize catalog backing-function denylist', () => {
       expect(redactSqlPreview(sql), prefix).toBe('[redacted credential in sql]');
       expect(normalizeSingleStatementSql(sql.toUpperCase()).ok, prefix).toBe(false);
     }
+  });
+
+  it('redacts tokens built from the shared read-proxy token prefix', () => {
+    const sql = `SELECT '${INTERNAL_READ_PROXY_TOKEN_PREFIX}db_abc123'`;
+    expect(normalizeSingleStatementSql(sql).ok).toBe(false);
+    expect(redactSqlPreview(sql)).toBe('[redacted credential in sql]');
   });
 
   it('rejects vertical-tab escape continuation smuggling, block comments in continuations, and pgsodium', () => {

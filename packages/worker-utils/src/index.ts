@@ -108,6 +108,8 @@ export {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_EFFECTIVE_SCOPES,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_PERMISSION_LABELS,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUIRED_SCOPE_LABELS,
   BITBUCKET_WORKSPACE_DISCONNECTING_KEY,
   BITBUCKET_WORKSPACE_GRANT_ID_KEY,
   BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY,
@@ -116,6 +118,7 @@ export {
   NonEmptyBitbucketMetadataStringSchema,
   buildBitbucketCodeReviewWebhookCallbackPath,
   buildBitbucketWorkspaceAccessTokenAad,
+  formatBitbucketWorkspaceAccessTokenRequiredPermissions,
   hasBitbucketAccessTokenFamilyPrefix,
   hasBitbucketWorkspaceDisconnectingMetadata,
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
@@ -331,6 +334,7 @@ export type {
 } from './security-finding-audit.js';
 
 export {
+  activeMembershipAccountCondition,
   activeOrganizationAccessSql,
   activeOrganizationJoinCondition,
   findEffectiveOrganizationMemberRole,

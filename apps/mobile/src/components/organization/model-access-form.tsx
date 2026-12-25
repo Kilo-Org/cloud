@@ -21,12 +21,13 @@ import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import {
   type AvailableModel,
   type CatalogModel,
-  catalogProviderSlugs,
   draftsEqual,
+  hasCatalogProviders,
   initialDraft,
   type ModelAccessDraft,
   modelAccessSave,
   modelRows,
+  prepareUsableModels,
   providerRows,
 } from '@/lib/organization/model-access';
 import { type SettingsSaveFailure, settingsSaveStatus } from '@/lib/organization/settings-save';
@@ -138,6 +139,10 @@ export function ModelAccessForm({
     const modelIds = rows.filter(row => !row.exempt).map(row => row.id);
     const exemptModelIds = new Set(rows.filter(row => row.exempt).map(row => row.id));
     const serverDraft = initialDraft(settings, providers, modelIds);
+    const allModels = [...catalog, ...models];
+    // Normalize the catalog once per catalog/settings change, so every form
+    // render reuses the policy check work instead of rescanning it.
+    const preparedModels = prepareUsableModels(allModels, exemptModelIds);
     // A partial catalog can hide an edited id. Its classification can change
     // even when all visible switches stay the same.
     const syncedKey = JSON.stringify([
@@ -146,19 +151,35 @@ export function ModelAccessForm({
       modelDenyList ?? [],
       disableNewModels ?? false,
     ]);
-    return { syncedKey, settings, providers, modelIds, exemptModelIds, serverDraft, rows };
+    return {
+      syncedKey,
+      settings,
+      providers,
+      modelIds,
+      exemptModelIds,
+      serverDraft,
+      rows,
+      allModels,
+      preparedModels,
+    };
   }, [catalog, models, providerAllowList, modelAllowList, modelDenyList, disableNewModels]);
-  const { syncedKey: serverKey, providers, modelIds, serverDraft, rows } = source;
-  // The providers the gateway catalog itself names: the phone's only provider
-  // evidence, so a saved slug is a value to keep, never proof the rest arrived.
-  const catalogProviders = catalogProviderSlugs(catalog);
+  const {
+    syncedKey: serverKey,
+    providers,
+    modelIds,
+    exemptModelIds,
+    serverDraft,
+    rows,
+    allModels,
+    preparedModels,
+  } = source;
   // Rows come from the catalog plus the saved list: an empty set is missing data.
   const providersEmpty = providers.length === 0;
   // The rows stand for the whole provider universe only when the catalog names a
   // provider itself: a saved slug holds one row, not the ones a policy filter
   // dropped. So the draft's provider list stays provisional and rebases on
   // arrival, and no save writes the rows as the organization's whole list.
-  const catalogProvidersEmpty = catalogProviders.length === 0;
+  const catalogProvidersEmpty = useMemo(() => !hasCatalogProviders(catalog), [catalog]);
   const providerRowsIncomplete = catalogUnavailable || catalogProvidersEmpty;
   const [form, setForm] = useState<FormState>(() => ({
     syncedKey: serverKey,
@@ -234,15 +255,28 @@ export function ModelAccessForm({
     // the next mount would restore exactly what they threw away.
     onDiscard: formDraft.clear,
   });
-  const savePayload = modelAccessSave({
-    savedAllowList: providerAllowList,
-    baseline,
-    draft,
-    // A provider list the rows cannot stand for is not a policy of no providers.
-    providerCatalogLoaded: !providerRowsIncomplete,
-    models: [...catalog, ...models],
-    exemptModelIds: source.exemptModelIds,
-  });
+  const savePayload = useMemo(
+    () =>
+      modelAccessSave({
+        savedAllowList: providerAllowList,
+        baseline,
+        draft,
+        // A provider list the rows cannot stand for is not a policy of no providers.
+        providerCatalogLoaded: !providerRowsIncomplete,
+        models: allModels,
+        exemptModelIds,
+        preparedModels,
+      }),
+    [
+      providerAllowList,
+      baseline,
+      draft,
+      providerRowsIncomplete,
+      allModels,
+      exemptModelIds,
+      preparedModels,
+    ]
+  );
   const blockingIssue =
     savePayload.kind === 'ready' ? null : t(BLOCKING_ISSUE_KEYS[savePayload.kind]);
   // A viewer who may not manage the organization cannot write, so Save is

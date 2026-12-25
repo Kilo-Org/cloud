@@ -17,6 +17,7 @@ import { useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
 import {
+  batchSessionAttention,
   isAttentionAcked,
   reconcileSessionAttention,
   shouldShowNeedsInput,
@@ -146,9 +147,11 @@ export default function TabsLayout() {
     if (!orgLoaded) {
       return;
     }
-    for (const session of activeSessions) {
-      reconcileSessionAttention(session.id, session.status, null);
-    }
+    batchSessionAttention(() => {
+      for (const session of activeSessions) {
+        reconcileSessionAttention(session.id, session.status, null);
+      }
+    });
   }, [activeSessions, orgLoaded, attentionRevision]);
   const needsInputRows = activeSessions.map(session => ({
     id: session.id,

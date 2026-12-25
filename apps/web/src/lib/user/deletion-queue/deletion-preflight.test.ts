@@ -18,6 +18,13 @@ import {
   resetOpenAiChatGptConnectorCacheForTest,
   writeOpenAiChatGptConnectorCache,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import {
+  cachedInferenceToken,
+  clearBotInferenceTokenCache,
+  inferenceBindingKey,
+  startInferenceExchange,
+  type InferenceBinding,
+} from '@/lib/bot/inference-token-cache';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
 import { DeletionHmacError } from './deletion-hmac';
 import { runDeletionPreflight } from '@/lib/user/deletion-queue/deletion-preflight';
@@ -60,6 +67,7 @@ describe('runDeletionPreflight ticket resolution', () => {
     resolveTicketEmailMock.mockReset();
     assertNoLiveSubscriptionsMock.mockClear();
     resetOpenAiChatGptConnectorCacheForTest();
+    clearBotInferenceTokenCache();
   });
 
   it('parks delete-ready missing as attention', async () => {
@@ -366,5 +374,49 @@ describe('runDeletionPreflight ticket resolution', () => {
 
     expect(result).toEqual({ kind: 'promoted', userId: user.id });
     expect(readOpenAiChatGptConnectorCache(user.id)).toBeNull();
+  });
+
+  it('evicts cached bot inference tokens for the promoted user after the deletion access commits', async () => {
+    const user = await insertTestUser({ google_user_email: 'preflight-tokens@example.com' });
+    const other = await insertTestUser({ google_user_email: 'preflight-other@example.com' });
+    resolveTicketEmailMock.mockResolvedValue({
+      kind: 'resolved',
+      email: 'preflight-tokens@example.com',
+    });
+    const requestId = await enqueueTicket();
+    const expiresAt = Math.floor(Date.now() / 1000) + 300;
+    const deletedBinding: InferenceBinding = {
+      platform: 'slack',
+      integrationId: '00000000-0000-4000-8000-000000000013',
+      providerAccountId: 'preflight-deleted-account',
+      subject: user.id,
+      organizationId: null,
+    };
+    const otherBinding: InferenceBinding = {
+      ...deletedBinding,
+      integrationId: '00000000-0000-4000-8000-000000000014',
+      providerAccountId: 'preflight-other-account',
+      subject: other.id,
+    };
+    const deletedKey = inferenceBindingKey(deletedBinding);
+    const otherKey = inferenceBindingKey(otherBinding);
+    await startInferenceExchange(deletedKey, deletedBinding, async () => ({
+      value: 'preflight-deleted-token',
+      expiresAt,
+      resource: 'https://example.com',
+    }));
+    await startInferenceExchange(otherKey, otherBinding, async () => ({
+      value: 'preflight-other-token',
+      expiresAt,
+      resource: 'https://example.com',
+    }));
+    expect(cachedInferenceToken(deletedKey)).toBeDefined();
+    expect(cachedInferenceToken(otherKey)).toBeDefined();
+
+    const result = await runDeletionPreflight(requestId);
+
+    expect(result).toEqual({ kind: 'promoted', userId: user.id });
+    expect(cachedInferenceToken(deletedKey)).toBeUndefined();
+    expect(cachedInferenceToken(otherKey)).toBeDefined();
   });
 });

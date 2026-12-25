@@ -46,16 +46,17 @@ async function readKey(key: string): Promise<string | null | undefined> {
  * as they are; only a keychain with neither a hint nor a grant ends them.
  */
 async function readStoredContext(): Promise<SessionRestoreScope> {
-  const userId = await readKey(ACTIVE_USER_ID_KEY);
+  const [userId, storedOrganization, grant] = await Promise.all([
+    readKey(ACTIVE_USER_ID_KEY),
+    readKey(ORGANIZATION_STORAGE_KEY),
+    hasStoredMobileGrant(),
+  ]);
   if (userId === undefined) {
     return { kind: 'unreadable' };
   }
   if (userId === null) {
-    return (await hasStoredMobileGrant()) === false
-      ? { kind: 'signedOut' }
-      : { kind: 'unreadable' };
+    return grant === false ? { kind: 'signedOut' } : { kind: 'unreadable' };
   }
-  const storedOrganization = await readKey(ORGANIZATION_STORAGE_KEY);
   if (storedOrganization === undefined) {
     // A read that failed proves nothing about the selection, so no card is out
     // of scope until the next read answers.
@@ -64,7 +65,6 @@ async function readStoredContext(): Promise<SessionRestoreScope> {
   const organizationId = organizationIdFromStoredSelection(storedOrganization);
   // Only a live grant can name the signed-in account: a `revoking` or removed grant means the
   // card belongs to a session this device no longer holds, so it is never adopted.
-  const grant = await hasStoredMobileGrant();
   if (grant === false) {
     return { kind: 'signedOut' };
   }

@@ -1258,4 +1258,27 @@ describe('InfisicalClient minting-folder containment', () => {
     expect(secretCall?.url.searchParams.get('secretPath')).toBe('/ci/minting');
     expect(secretCall?.url.searchParams.get('recursive')).toBe('false');
   });
+
+  it('treats minting values with leading or embedded reference syntax as missing', async () => {
+    const calls = standInStep(call => {
+      if (call.url.pathname === '/api/v4/secrets') {
+        return Response.json({
+          secrets: [
+            secret('LEADING', '/ci/minting', '${production.shared.KEY}'),
+            secret('EMBEDDED', '/ci/minting', 'prefix-${production.shared.KEY}'),
+            secret('LONE', '/ci/minting', 'plain $ and { value'),
+          ],
+        });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    await expect(client.readMintingSecret('LEADING')).resolves.toEqual({ status: 'missing' });
+    await expect(client.readMintingSecret('EMBEDDED')).resolves.toEqual({ status: 'missing' });
+    await expect(client.readMintingSecret('LONE')).resolves.toEqual({
+      status: 'ok',
+      value: 'plain $ and { value',
+    });
+    expect(calls.length).toBeGreaterThan(0);
+  });
 });

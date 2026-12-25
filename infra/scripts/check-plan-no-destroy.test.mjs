@@ -111,6 +111,34 @@ test('sanitizes addresses with quoted and identifier HCL keys and redacts others
   }
 });
 
+test('sanitizes a long hostile address in linear time', () => {
+  const start = performance.now();
+  assert.equal(sanitizeAddress(`x.y${'['.repeat(200_000)}`), '<redacted address>');
+  assert.equal(sanitizeAddress(`x.y${'["a'.repeat(200_000)}`), '<redacted address>');
+  // This takes milliseconds. The quadratic pattern needs about a minute, so the bound is wide
+  // enough for a loaded runner.
+  assert.ok(performance.now() - start < 10_000);
+});
+
+test('CLI refuses a resource change without actions in both modes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'guard-empty-'));
+  const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));
+  try {
+    const planPath = join(root, 'plan.json');
+    writeFileSync(
+      planPath,
+      JSON.stringify({ resource_changes: [{ address: 'x.y', change: { actions: [] } }] })
+    );
+    for (const args of [[], ['--import-only']]) {
+      const result = spawnSync(process.execPath, [script, planPath, ...args], { encoding: 'utf8' });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /^::error::Invalid plan JSON: /);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('CLI never quotes plan content when the plan is malformed', () => {
   const root = mkdtempSync(join(tmpdir(), 'guard-malformed-'));
   const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));

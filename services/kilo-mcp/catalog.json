@@ -32,6 +32,11 @@
         },
         "includeCloudAgentSessions": {
           "type": "boolean"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
         }
       }
     },
@@ -39,9 +44,10 @@
       "activesessions",
       "list",
       "organizationid",
-      "includecloudagentsessions"
+      "includecloudagentsessions",
+      "sessionid"
     ],
-    "searchBlob": "activeSessions.list List the user's currently active sessions, optionally scoped to a specific organization and optionally including cloud agent sessions. activesessions list organizationid includecloudagentsessions organizationId includeCloudAgentSessions"
+    "searchBlob": "activeSessions.list List the user's currently active sessions, optionally scoped to a specific organization and optionally including cloud agent sessions. activesessions list organizationid includecloudagentsessions sessionid organizationId includeCloudAgentSessions sessionId"
   },
   "activeSessions.listInstances": {
     "path": "activeSessions.listInstances",
@@ -12013,6 +12019,35 @@
       "sessionid"
     ],
     "searchBlob": "cliSessionsV2.refreshAssociatedPullRequest Refresh and return the pull request linked to a CLI session. Fetch the latest PR state, title, and review status from GitHub. clisessionsv2 refreshassociatedpullrequest sessionid sessionId"
+  },
+  "cliSessionsV2.refreshAssociatedPullRequests": {
+    "path": "cliSessionsV2.refreshAssociatedPullRequests",
+    "kind": "mutation",
+    "summary": "Refresh and verify the pull requests linked to several CLI sessions in one bounded batch. Returns each session's pull request or error independently.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "sessionIds": {
+          "minItems": 1,
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "sessionIds"
+      ]
+    },
+    "tags": [
+      "clisessionsv2",
+      "refreshassociatedpullrequests",
+      "sessionids"
+    ],
+    "searchBlob": "cliSessionsV2.refreshAssociatedPullRequests Refresh and verify the pull requests linked to several CLI sessions in one bounded batch. Returns each session's pull request or error independently. clisessionsv2 refreshassociatedpullrequests sessionids sessionIds"
   },
   "cliSessionsV2.rename": {
     "path": "cliSessionsV2.rename",
@@ -30395,6 +30430,120 @@
     ],
     "searchBlob": "organizations.creditTransactionsPage Get a page of credit transactions for an organization using cursor pagination. organizations credittransactionspage organizationid cursor organizationId cursor"
   },
+  "organizations.effectivePolicies.getBrowserPolicy": {
+    "path": "organizations.effectivePolicies.getBrowserPolicy",
+    "kind": "query",
+    "summary": "Read an organization's effective browser automation policy: whether browser tools are allowed, restricted to the bundled browser, or disabled, plus the allowed origins. Use to check what browser access an organization permits.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getbrowserpolicy",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getBrowserPolicy Read an organization's effective browser automation policy: whether browser tools are allowed, restricted to the bundled browser, or disabled, plus the allowed origins. Use to check what browser access an organization permits. organizations effectivepolicies getbrowserpolicy organizationid organizationId"
+  },
+  "organizations.effectivePolicies.getDefaults": {
+    "path": "organizations.effectivePolicies.getDefaults",
+    "kind": "query",
+    "summary": "Resolve the effective default model and free-tier model for an organization, or report that organization policy blocks all models. Use to see which models clients should default to.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getdefaults",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getDefaults Resolve the effective default model and free-tier model for an organization, or report that organization policy blocks all models. Use to see which models clients should default to. organizations effectivepolicies getdefaults organizationid organizationId"
+  },
+  "organizations.effectivePolicies.getGuardrails": {
+    "path": "organizations.effectivePolicies.getGuardrails",
+    "kind": "query",
+    "summary": "Read the effective AI guardrails policy a member's client must apply: input scanning, MCP enforcement and allowed servers, and skill guardrails. Use to check which tools or skills an organization permits.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getguardrails",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getGuardrails Read the effective AI guardrails policy a member's client must apply: input scanning, MCP enforcement and allowed servers, and skill guardrails. Use to check which tools or skills an organization permits. organizations effectivepolicies getguardrails organizationid organizationId"
+  },
+  "organizations.effectivePolicies.getPermissionPolicy": {
+    "path": "organizations.effectivePolicies.getPermissionPolicy",
+    "kind": "query",
+    "summary": "Read the calling member's effective permission policy snapshot for an organization, optionally for a specific execution OS. Use to see allowed agent permissions and client configuration.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "executionOs": {
+          "type": "string",
+          "enum": [
+            "linux",
+            "macos",
+            "windows",
+            "other"
+          ]
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "effectivepolicies",
+      "getpermissionpolicy",
+      "organizationid",
+      "executionos"
+    ],
+    "searchBlob": "organizations.effectivePolicies.getPermissionPolicy Read the calling member's effective permission policy snapshot for an organization, optionally for a specific execution OS. Use to see allowed agent permissions and client configuration. organizations effectivepolicies getpermissionpolicy organizationid executionos organizationId executionOs"
+  },
   "organizations.funds.childBalances": {
     "path": "organizations.funds.childBalances",
     "kind": "query",
@@ -40816,6 +40965,44 @@
     ],
     "searchBlob": "organizations.securityAgent.getFinding Get a single security finding by ID. organizations securityagent getfinding organizationid id organizationId id"
   },
+  "organizations.securityAgent.getFindingStatuses": {
+    "path": "organizations.securityAgent.getFindingStatuses",
+    "kind": "query",
+    "summary": "Get the statuses of multiple security findings, including analysis and remediation state.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "findingIds": {
+          "minItems": 1,
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        }
+      },
+      "required": [
+        "organizationId",
+        "findingIds"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "securityagent",
+      "getfindingstatuses",
+      "organizationid",
+      "findingids"
+    ],
+    "searchBlob": "organizations.securityAgent.getFindingStatuses Get the statuses of multiple security findings, including analysis and remediation state. organizations securityagent getfindingstatuses organizationid findingids organizationId findingIds"
+  },
   "organizations.securityAgent.getLastSyncTime": {
     "path": "organizations.securityAgent.getLastSyncTime",
     "kind": "query",
@@ -47486,6 +47673,36 @@
       "id"
     ],
     "searchBlob": "securityAgent.getFinding Fetch the full details of a single security finding by its ID. securityagent getfinding id id"
+  },
+  "securityAgent.getFindingStatuses": {
+    "path": "securityAgent.getFindingStatuses",
+    "kind": "query",
+    "summary": "Get the current status of multiple security findings, including analysis and remediation state.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "findingIds": {
+          "minItems": 1,
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        }
+      },
+      "required": [
+        "findingIds"
+      ]
+    },
+    "tags": [
+      "securityagent",
+      "getfindingstatuses",
+      "findingids"
+    ],
+    "searchBlob": "securityAgent.getFindingStatuses Get the current status of multiple security findings, including analysis and remediation state. securityagent getfindingstatuses findingids findingIds"
   },
   "securityAgent.getLastSyncTime": {
     "path": "securityAgent.getLastSyncTime",

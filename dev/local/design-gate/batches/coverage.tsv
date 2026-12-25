@@ -387,6 +387,8 @@ file	screen	source	platform	loading	empty	happy	retryable-error	non-retryable-er
 (auth)/compute-charges-fixture.tsx	(auth)/compute-charges-fixture	dev-fixture	ios	F:dev/compute-charges-fixture?state=loading	F:dev/compute-charges-fixture?state=empty	F:dev/compute-charges-fixture?state=happy ; F:dev/compute-charges-fixture?state=org	F:dev/compute-charges-fixture?state=error	n/a: no terminal branch	n/a: no permission read	n/a	none
 (auth)/design-system-fixture.tsx	(auth)/design-system-fixture	dev-fixture	android	n/a	n/a	Gauth kiloapp:///(auth)/design-system-fixture	n/a	n/a	n/a	n/a	none
 (auth)/design-system-fixture.tsx	(auth)/design-system-fixture	dev-fixture	ios	n/a	n/a	Gauth kiloapp:///(auth)/design-system-fixture	n/a	n/a	n/a	n/a	none
+(auth)/kilo-pass-fixture.tsx	(auth)/kilo-pass-fixture	dev-fixture	android	F:dev/kilo-pass-fixture/loading	F:dev/kilo-pass-fixture/empty	F:dev/kilo-pass-fixture/active ; F:dev/kilo-pass-fixture/ended	F:dev/kilo-pass-fixture/error	n/a: no terminal branch	n/a: no permission read	n/a	none
+(auth)/kilo-pass-fixture.tsx	(auth)/kilo-pass-fixture	dev-fixture	ios	F:dev/kilo-pass-fixture/loading	F:dev/kilo-pass-fixture/empty	F:dev/kilo-pass-fixture/active ; F:dev/kilo-pass-fixture/ended	F:dev/kilo-pass-fixture/error	n/a: no terminal branch	n/a: no permission read	n/a	none
 (auth)/language-picker.tsx	(auth)/language-picker	route	android	n/a	n/a	none	n/a	n/a	n/a	n/a	none
 (auth)/language-picker.tsx	(auth)/language-picker	route	ios	n/a	n/a	none	n/a	n/a	n/a	n/a	none
 (auth)/legal/[document].tsx	(auth)/legal/[document]	route	android	none	n/a	T2-auth01b kiloapp:///(auth)/legal/privacy	none	note: none (legal-document-screen.tsx:100)	n/a	none	B:T2-auth01b

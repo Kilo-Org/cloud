@@ -32,7 +32,7 @@ import {
   type BearerAuthStage,
   eventServiceUserGate,
 } from './auth';
-import { TICKET_MINT_BUDGET_MS } from './ticket-mint-budget';
+import { resolveTicketMintBudgetMs } from './ticket-mint-budget';
 import {
   logSecretUnavailable,
   readEventServiceSecret,
@@ -53,7 +53,10 @@ import { checkUtsSessionRevocation, setUtsSocketHeaders, type UtsSession } from 
 export { UserSessionDO } from './do/user-session-do';
 export { ConnectionTicketDO } from './do/connection-ticket-do';
 
-type Bindings = Env & { STS_ISSUER?: string } & Pick<BearerAuthEnv, 'UTS_FEED'>;
+type Bindings = Env & { STS_ISSUER?: string; TICKET_MINT_BUDGET_MS?: string } & Pick<
+    BearerAuthEnv,
+    'UTS_FEED'
+  >;
 
 const app = new Hono<{ Bindings: Bindings }>();
 const CONNECTION_TICKET_TTL_MS = 30_000;
@@ -448,58 +451,61 @@ async function authenticateAndMintTicket(
 ): Promise<TicketMintResult> {
   const progress: { stage: TicketMintStage } = { stage: 'bearer_gate' };
   try {
-    return await withDeadline(TICKET_MINT_BUDGET_MS, async signal => {
-      const auth = await authenticateBearer(token, env, {
-        ...(ctx !== undefined && { ctx }),
-        onStage(stage) {
-          progress.stage = stage;
-        },
-      });
-      if (auth.outcome === 'refused') {
+    return await withDeadline(
+      resolveTicketMintBudgetMs(env.TICKET_MINT_BUDGET_MS),
+      async signal => {
+        const auth = await authenticateBearer(token, env, {
+          ...(ctx !== undefined && { ctx }),
+          onStage(stage) {
+            progress.stage = stage;
+          },
+        });
+        if (auth.outcome === 'refused') {
+          return {
+            outcome: 'refused',
+            response: auth.response,
+            stage: progress.stage,
+          } satisfies TicketMintResult;
+        }
+        if (auth.outcome === 'unauthorized') {
+          return { outcome: 'unauthorized' } satisfies TicketMintResult;
+        }
+        if (auth.utsSession !== undefined && auth.utsSession.expiresAt * 1000 <= Date.now()) {
+          return { outcome: 'unauthorized' } satisfies TicketMintResult;
+        }
+        // Authentication can finish after the deadline settled the route as a timeout (a late
+        // secret recovery still lands in the client cache); never start a mint nobody receives.
+        if (signal.aborted) throw signal.reason;
+
+        progress.stage = 'do_mint';
+        const quota = await env.TICKET_MINT_RATE_LIMITER.limit({ key: auth.userId });
+        if (!quota.success) return { outcome: 'rate_limited' } satisfies TicketMintResult;
+        const minted = await mintConnectionTicket(
+          env,
+          auth.userId,
+          auth.deviceSessionId,
+          auth.utsSession,
+          ctx,
+          signal
+        );
+        if (minted.kind === 'unavailable') {
+          return {
+            outcome: 'mint_unavailable',
+            stage: progress.stage,
+            reason: minted.reason,
+          } satisfies TicketMintResult;
+        }
+        if (minted.kind === 'rejected') {
+          return { outcome: 'mint_rejected', stage: progress.stage } satisfies TicketMintResult;
+        }
+
         return {
-          outcome: 'refused',
-          response: auth.response,
-          stage: progress.stage,
+          outcome: 'ok',
+          ticket: minted.ticket,
+          userId: auth.userId,
         } satisfies TicketMintResult;
       }
-      if (auth.outcome === 'unauthorized') {
-        return { outcome: 'unauthorized' } satisfies TicketMintResult;
-      }
-      if (auth.utsSession !== undefined && auth.utsSession.expiresAt * 1000 <= Date.now()) {
-        return { outcome: 'unauthorized' } satisfies TicketMintResult;
-      }
-      // Authentication can finish after the deadline settled the route as a timeout (a late
-      // secret recovery still lands in the client cache); never start a mint nobody receives.
-      if (signal.aborted) throw signal.reason;
-
-      progress.stage = 'do_mint';
-      const quota = await env.TICKET_MINT_RATE_LIMITER.limit({ key: auth.userId });
-      if (!quota.success) return { outcome: 'rate_limited' } satisfies TicketMintResult;
-      const minted = await mintConnectionTicket(
-        env,
-        auth.userId,
-        auth.deviceSessionId,
-        auth.utsSession,
-        ctx,
-        signal
-      );
-      if (minted.kind === 'unavailable') {
-        return {
-          outcome: 'mint_unavailable',
-          stage: progress.stage,
-          reason: minted.reason,
-        } satisfies TicketMintResult;
-      }
-      if (minted.kind === 'rejected') {
-        return { outcome: 'mint_rejected', stage: progress.stage } satisfies TicketMintResult;
-      }
-
-      return {
-        outcome: 'ok',
-        ticket: minted.ticket,
-        userId: auth.userId,
-      } satisfies TicketMintResult;
-    });
+    );
   } catch (err) {
     if (err instanceof RequestDeadlineError) {
       return { outcome: 'timeout', stage: progress.stage, reason: 'deadline_exceeded' };

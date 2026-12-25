@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the chat-tools sheet and its store-backed model stay together. */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -10,6 +11,7 @@ import { SlidersHorizontal } from '@/components/ui/icons';
 import { PreferenceRow } from '@/components/ui/preference-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { Text } from '@/components/ui/text';
+import { useSheetHost } from '@/components/ui/use-sheet-host';
 import { kiloMcpState, watchKiloMcp } from '@/lib/chat/kilo-mcp';
 import { chatFlagBehind } from '@/lib/chat/chat-flag';
 import { refreshChatTools, retryChatFlag, retryKiloMcp, setChatFlag } from '@/lib/chat/registry';
@@ -193,12 +195,21 @@ type McpSettingsSheetProps = {
   webSearch: WebSearchSetting;
 };
 
-export function McpSettingsSheet({
+export function McpSettingsSheet(props: Readonly<McpSettingsSheetProps>) {
+  const { mounted, onDismiss } = useSheetHost(props.visible);
+  if (!mounted) {
+    return null;
+  }
+  return <McpSettingsSheetBody {...props} onDismiss={onDismiss} />;
+}
+
+function McpSettingsSheetBody({
   visible,
   onClose,
   settings,
   webSearch,
-}: Readonly<McpSettingsSheetProps>) {
+  onDismiss,
+}: Readonly<McpSettingsSheetProps & { onDismiss: () => void }>) {
   const { confirm, dialog } = useConfirmDialog();
   const { t } = useTranslation();
   const [form, setForm] = useState<McpServerFormTarget | null>(null);
@@ -276,7 +287,7 @@ export function McpSettingsSheet({
   );
 
   return (
-    <SessionPageSheet visible={visible} onClose={onClose} dismissible>
+    <SessionPageSheet visible={visible} onClose={onClose} onDismiss={onDismiss} dismissible>
       <SheetHeader
         title={t('modelChat.mcp.sheetTitle')}
         onDone={onClose}

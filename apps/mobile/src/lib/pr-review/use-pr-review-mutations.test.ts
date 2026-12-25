@@ -24,6 +24,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query';
+
+import type * as ReactQueryModule from '@tanstack/react-query';
 import type * as OperationKeyModule from '@/lib/operation-key';
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
 import type * as ProviderPrRefModule from '@/lib/pr-review/provider-pr-ref';
@@ -73,27 +76,51 @@ const providerSubmitReviewMutateMock = vi.fn();
 const invalidateQueriesMock = vi.fn();
 const toastErrorMock = vi.fn();
 
-vi.mock('@tanstack/react-query', () => ({
-  useMutation: (opts: MutationOptions) => {
-    lastCapturedOptions = opts;
-    return { mutateAsync: vi.fn(), mutate: vi.fn() };
-  },
-  useQueryClient: () => ({
-    invalidateQueries: (...args: unknown[]) => {
-      invalidateQueriesMock(...args);
+function createQueryClient() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const invalidate = queryClient.invalidateQueries.bind(queryClient);
+  queryClient.invalidateQueries = ((...args: Parameters<QueryClient['invalidateQueries']>) => {
+    invalidateQueriesMock(...args);
+    return invalidate(...args);
+  }) as QueryClient['invalidateQueries'];
+  return queryClient;
+}
+
+let currentQueryClient = createQueryClient();
+
+vi.mock('@tanstack/react-query', async importOriginal => {
+  const actual = await importOriginal<typeof ReactQueryModule>();
+  return {
+    ...actual,
+    useMutation: (opts: MutationOptions) => {
+      lastCapturedOptions = opts;
+      return { mutateAsync: vi.fn(), mutate: vi.fn() };
     },
-  }),
-}));
+    useQueryClient: () => currentQueryClient,
+  };
+});
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     githubPrReview: {
       getPullRequest: { queryKey: () => ['githubPrReview', 'getPullRequest'] },
-      listReviewThreads: { pathFilter: () => ['githubPrReview', 'listReviewThreads'] },
+      listReviewThreads: {
+        pathFilter: () => ({ queryKey: [['githubPrReview', 'listReviewThreads']] }),
+        infiniteQueryKey: (input: unknown) => [
+          ['githubPrReview', 'listReviewThreads'],
+          { input, type: 'infinite' },
+        ],
+      },
     },
     providerReview: {
       getPullRequest: { queryKey: () => ['providerReview', 'getPullRequest'] },
-      listDiscussions: { pathFilter: () => ['providerReview', 'listDiscussions'] },
+      listDiscussions: {
+        pathFilter: () => ({ queryKey: [['providerReview', 'listDiscussions']] }),
+        infiniteQueryKey: (input: unknown) => [
+          ['providerReview', 'listDiscussions'],
+          { input, type: 'infinite' },
+        ],
+      },
     },
   }),
   trpcClient: {
@@ -190,6 +217,7 @@ function resetMocks() {
   providerSubmitReviewMutateMock.mockReset();
   invalidateQueriesMock.mockReset();
   toastErrorMock.mockReset();
+  currentQueryClient = createQueryClient();
   hoistedKeys.getKey.mockClear();
   hoistedKeys.rotateKey.mockClear();
 }
@@ -291,7 +319,13 @@ describe('useCreateReviewCommentMutation (P1-A-08c wiring)', () => {
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'getPullRequest'],
     });
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['githubPrReview', 'listReviewThreads']);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads']],
+    });
   });
 });
 
@@ -426,7 +460,16 @@ describe('useCreateReviewCommentMutation (s6 gitlab arm)', () => {
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['providerReview', 'getPullRequest'],
     });
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['providerReview', 'listDiscussions']);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [
+        ['providerReview', 'listDiscussions'],
+        { input: GITLAB_IDENTITY, type: 'infinite' },
+      ],
+      refetchType: 'none',
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+      queryKey: [['providerReview', 'listDiscussions']],
+    });
   });
 });
 
@@ -479,6 +522,26 @@ describe('useCreateReviewCommentMutation (s6 bitbucket arm)', () => {
     expect(hoistedKeys.getKey).toHaveBeenCalledWith(
       '{"resource":["bitbucket","acme","widgets",77],"body":"inline nit","path":"src/a.ts","line":5,"side":"LEFT"}'
     );
+  });
+
+  it('onSettled reconciles the active bitbucket discussion cache only', async () => {
+    useCreateReviewCommentMutation(BITBUCKET_REF);
+
+    await lastCapturedOptions?.onSettled?.();
+
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['providerReview', 'getPullRequest'],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [
+        ['providerReview', 'listDiscussions'],
+        { input: BITBUCKET_IDENTITY, type: 'infinite' },
+      ],
+      refetchType: 'none',
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+      queryKey: [['providerReview', 'listDiscussions']],
+    });
   });
 });
 
@@ -570,7 +633,13 @@ describe('useSubmitReviewMutation (P1-A-08c wiring)', () => {
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'getPullRequest'],
     });
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(['githubPrReview', 'listReviewThreads']);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads']],
+    });
   });
 });
 
@@ -668,6 +737,149 @@ describe('useSubmitReviewMutation (s6 provider arms)', () => {
     expect(hoistedKeys.getKey).toHaveBeenCalledWith(
       '{"resource":["bitbucket","acme","widgets",77],"event":"request_changes","body":"Fix this"}'
     );
+  });
+});
+
+describe('review cache refresh work count (real QueryClient)', () => {
+  const GITHUB_THREADS_KEY = [
+    ['githubPrReview', 'listReviewThreads'],
+    { input: REF, type: 'infinite' },
+  ] as const;
+  const GITLAB_THREADS_KEY = [
+    ['providerReview', 'listDiscussions'],
+    { input: GITLAB_IDENTITY, type: 'infinite' },
+  ] as const;
+
+  type Page = { items: string[] };
+
+  function mountThreads(
+    queryKey: readonly unknown[],
+    onFetch: (pageParam: number) => void,
+    hold?: { active: boolean; release?: () => void }
+  ) {
+    const queryFn = async ({ pageParam }: { pageParam: number }): Promise<Page> => {
+      onFetch(pageParam);
+      if (hold?.active) {
+        await new Promise<void>(resolve => {
+          hold.release = resolve;
+        });
+      }
+      return { items: [`p${pageParam}`] };
+    };
+    const observer = new InfiniteQueryObserver(currentQueryClient, {
+      queryKey,
+      queryFn,
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage: Page, _pages: Page[], lastPageParam: number) =>
+        lastPageParam + 1,
+      maxPages: 5,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    return { observer, unsubscribe };
+  }
+
+  beforeEach(() => {
+    resetMocks();
+  });
+
+  afterEach(() => {
+    currentQueryClient.clear();
+  });
+
+  it('refreshes only page one of a mounted active GitHub PR with retained pages', async () => {
+    const calls: number[] = [];
+    const gate: { active: boolean; release?: () => void } = { active: false };
+    const active = mountThreads(
+      GITHUB_THREADS_KEY,
+      pageParam => {
+        calls.push(pageParam);
+      },
+      gate
+    );
+
+    await active.observer.refetch();
+    await active.observer.fetchNextPage();
+    await active.observer.fetchNextPage();
+    expect(active.observer.getCurrentResult().data?.pages).toHaveLength(3);
+    calls.length = 0;
+    gate.active = true;
+
+    useCreateReviewCommentMutation(REF);
+    const settled = lastCapturedOptions?.onSettled?.();
+    await vi.waitFor(() => {
+      expect(gate.release).toBeTypeOf('function');
+    });
+
+    expect(calls).toEqual([0]);
+    expect(active.observer.getCurrentResult().data?.pages).toHaveLength(3);
+
+    gate.active = false;
+    gate.release?.();
+    await settled;
+
+    expect(calls).toEqual([0]);
+    expect(active.observer.getCurrentResult().data).toEqual({
+      pages: [{ items: ['p0'] }],
+      pageParams: [0],
+    });
+    active.unsubscribe();
+  });
+
+  it('leaves unrelated mounted and cached PR discussion queries untouched', async () => {
+    const active = mountThreads(GITHUB_THREADS_KEY, () => undefined);
+    await active.observer.refetch();
+
+    const unrelatedKey = [
+      ['githubPrReview', 'listReviewThreads'],
+      { input: { owner: 'octocat', repo: 'hello', number: 2 }, type: 'infinite' },
+    ] as const;
+    const unrelatedCalls: number[] = [];
+    const unrelated = mountThreads(unrelatedKey, pageParam => {
+      unrelatedCalls.push(pageParam);
+    });
+    await unrelated.observer.refetch();
+    await unrelated.observer.fetchNextPage();
+    unrelatedCalls.length = 0;
+
+    const cachedOnlyKey = [
+      ['githubPrReview', 'listReviewThreads'],
+      { input: { owner: 'octocat', repo: 'hello', number: 3 }, type: 'infinite' },
+    ] as const;
+    const cachedOnly = mountThreads(cachedOnlyKey, () => undefined);
+    await cachedOnly.observer.refetch();
+    cachedOnly.unsubscribe();
+    expect(currentQueryClient.getQueryData(cachedOnlyKey)).toBeDefined();
+
+    useCreateReviewCommentMutation(REF);
+    await lastCapturedOptions?.onSettled?.();
+
+    expect(unrelatedCalls).toEqual([]);
+    expect(unrelated.observer.getCurrentResult().data?.pages).toHaveLength(2);
+    expect(currentQueryClient.getQueryState(cachedOnlyKey)?.isInvalidated).toBe(false);
+    expect(currentQueryClient.getQueryData(cachedOnlyKey)).toBeDefined();
+
+    unrelated.unsubscribe();
+    active.unsubscribe();
+  });
+
+  it('removes an unmounted active provider discussion query so its next mount loads page one', async () => {
+    scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
+    const numberOfFetches: number[] = [];
+    const observer = mountThreads(GITLAB_THREADS_KEY, pageParam => {
+      numberOfFetches.push(pageParam);
+    });
+    await observer.observer.refetch();
+    await observer.observer.fetchNextPage();
+    expect(observer.observer.getCurrentResult().data?.pages).toHaveLength(2);
+    observer.unsubscribe();
+    numberOfFetches.length = 0;
+
+    useSubmitReviewMutation(GITLAB_REF);
+    await lastCapturedOptions?.onSettled?.();
+
+    expect(numberOfFetches).toEqual([]);
+    expect(currentQueryClient.getQueryData(GITLAB_THREADS_KEY)).toBeUndefined();
+    expect(currentQueryClient.getQueryState(GITLAB_THREADS_KEY)).toBeUndefined();
   });
 });
 

@@ -8,9 +8,15 @@ import { readBoundedBody as readSharedBoundedBody } from '@kilocode/worker-utils
 import {
   INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
+  INTERNAL_READ_PROXY_TOKEN_PREFIX,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
+import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify';
 import { z } from 'zod';
+
+function escapeRegExpLiteral(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 /** Read-only upstream credentials the STS policy grants this Worker. */
 export type InternalReadProxySecretName =
@@ -1058,23 +1064,28 @@ function redactKeyValueEquals(text: string): string {
   return cursor === 0 ? text : out + text.slice(cursor);
 }
 
+const IRP_TOKEN_PREFIX_LITERAL = escapeRegExpLiteral(INTERNAL_READ_PROXY_TOKEN_PREFIX);
+const UTS_TOKEN_PREFIX_PATTERN = `(?:${escapeRegExpLiteral(PAT_PREFIX)}|${escapeRegExpLiteral(BOT_KEY_PREFIX)})`;
+
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
     guard: text =>
-      text.indexOf('kilo_irp_') !== -1 ||
+      text.indexOf(INTERNAL_READ_PROXY_TOKEN_PREFIX) !== -1 ||
       text.indexOf('xaat-') !== -1 ||
       text.indexOf('xapt-') !== -1 ||
       text.indexOf('sntry') !== -1 ||
       text.indexOf('phx_') !== -1,
-    pattern:
-      /kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_+/=-]+|phx_[A-Za-z0-9_-]+/g,
+    pattern: new RegExp(
+      `${IRP_TOKEN_PREFIX_LITERAL}[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_+/=-]+|phx_[A-Za-z0-9_-]+`,
+      'g'
+    ),
     replacement: SECRET,
   },
   {
-    // UTS PATs and org bot keys (`services/uts/src/pat/format.ts`): prefix + 43-char body +
-    // 6-char checksum. The prefix alone is distinctive enough to match partial forms.
-    guard: text => text.indexOf('kilo_pat_') !== -1 || text.indexOf('kilo_bot_') !== -1,
-    pattern: /kilo_(?:pat|bot)_[A-Za-z0-9_-]+/g,
+    // UTS PATs and org bot keys (`@kilocode/verify`): prefix + 43-char body + 6-char checksum.
+    // The prefix alone is distinctive enough to match partial forms.
+    guard: text => text.indexOf(PAT_PREFIX) !== -1 || text.indexOf(BOT_KEY_PREFIX) !== -1,
+    pattern: new RegExp(`${UTS_TOKEN_PREFIX_PATTERN}[A-Za-z0-9_-]+`, 'g'),
     replacement: SECRET,
   },
   {

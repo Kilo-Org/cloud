@@ -237,6 +237,35 @@ describe('CollapsibleSection controlled expanded state and class overrides', () 
     expect(animatedViewCount(renderer, BODY_CLASSES)).toBe(0);
   });
 
+  it('skips the entrance animation for an already-expanded body when asked', () => {
+    const renderer = mountSection({ expanded: true, animateInitialExpanded: false });
+    expect(animatedView(renderer, BODY_CLASSES).props.entering).toBeUndefined();
+
+    act(() => {
+      renderer.update(
+        <CollapsibleSection title="Source" expanded={false} animateInitialExpanded={false}>
+          {SECTION_BODY}
+        </CollapsibleSection>
+      );
+    });
+    act(() => {
+      renderer.update(
+        <CollapsibleSection title="Source" expanded animateInitialExpanded={false}>
+          {SECTION_BODY}
+        </CollapsibleSection>
+      );
+    });
+
+    // A later expansion is a user-visible change and fades in as before.
+    expect(animatedView(renderer, BODY_CLASSES).props.entering).toEqual({ __fadeIn: 150 });
+  });
+
+  it('fades an initially expanded body in by default', () => {
+    const renderer = mountSection({ expanded: true });
+
+    expect(animatedView(renderer, BODY_CLASSES).props.entering).toEqual({ __fadeIn: 150 });
+  });
+
   it('merges titleClassName and contentClassName through cn', () => {
     const renderer = mountSection({
       expanded: true,

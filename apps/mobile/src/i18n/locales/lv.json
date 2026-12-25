@@ -3361,7 +3361,8 @@
     "couldNotConnectToPlay": "Neizdevās savienoties ar Google Play. Pārbaudiet savienojumu un mēģiniet vēlreiz.",
     "productsUnavailablePlay": "Google Play produkti nav pieejami",
     "purchaseDifferentAccountPlay": "Šis Google Play pirkums nav saistīts ar jūsu Kilo kontu. Pierakstieties ar Google kontu, kas tika izmantots pirkumam, un mēģiniet vēlreiz.",
-    "purchaseMissingPurchaseToken": "Google Play pirkums neietvēra pirkuma marķieri."
+    "purchaseMissingPurchaseToken": "Google Play pirkums neietvēra pirkuma marķieri.",
+    "shareReferral": "Kopīgot ieteikumu"
   },
   "consent": {
     "kilo": "Kilo",

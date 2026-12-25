@@ -2127,17 +2127,36 @@ describe('cli-sessions-v2-router', () => {
       );
     });
 
-    it('surfaces unreadable stored diffs as a retryable server error', async () => {
+    it('maps retryable and invalid stored diff outcomes to typed errors', async () => {
       fetchSessionDiff
         .mockResolvedValueOnce({ kind: 'retryable_failure' })
         .mockResolvedValueOnce({ kind: 'invalid_data' });
       const caller = await createCallerForUser(regularUser.id);
 
-      for (let attempt = 0; attempt < 2; attempt++) {
-        await expect(
-          caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
-        ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
-      }
+      await expect(
+        caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session diff temporarily unavailable',
+      });
+      await expect(
+        caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
+      ).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Session diff read failed: invalid_data',
+      });
+    });
+
+    it('rejects a permanently missing stored diff as NOT_FOUND', async () => {
+      fetchSessionDiff.mockResolvedValueOnce({ kind: 'missing' });
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
+      ).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: 'Session diff not found',
+      });
     });
 
     it('maps a budget expiry to the retryable SERVICE_UNAVAILABLE', async () => {

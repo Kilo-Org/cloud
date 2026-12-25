@@ -81,9 +81,11 @@ export function toggleOrgGroupMembers(
   selected: boolean
 ): readonly string[] {
   if (!selected) {
-    return memberIds.filter(id => !visibleMemberIds.includes(id));
+    const visible = new Set(visibleMemberIds);
+    return memberIds.filter(id => !visible.has(id));
   }
-  const added = visibleMemberIds.filter(id => !memberIds.includes(id));
+  const selectedIds = new Set(memberIds);
+  const added = visibleMemberIds.filter(id => !selectedIds.has(id));
   return added.length === 0 ? memberIds : [...memberIds, ...added];
 }
 
@@ -129,12 +131,15 @@ export function isOrgGroupFormDirty(
       values.memberIds.length > 0
     );
   }
-  return (
+  if (
     values.name !== initial.name ||
     values.description !== initial.description ||
-    values.memberIds.length !== initial.memberIds.length ||
-    values.memberIds.some(id => !initial.memberIds.includes(id))
-  );
+    values.memberIds.length !== initial.memberIds.length
+  ) {
+    return true;
+  }
+  const initialMemberIds = new Set(initial.memberIds);
+  return values.memberIds.some(id => !initialMemberIds.has(id));
 }
 
 /** How a group form leaves to the Groups list. */

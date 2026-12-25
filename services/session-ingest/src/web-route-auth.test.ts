@@ -88,6 +88,17 @@ beforeAll(async () => {
 
 const dialect = new PgDialect();
 
+function makeUnionBranch(rows: object[], priority: 0 | 1) {
+  const unionRows = () => rows.map(row => ({ sourcePriority: priority, ...row }));
+  return {
+    unionRows,
+    then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+      Promise.resolve(rows).then(resolve, reject),
+    unionAll: (right: { unionRows: () => object[] }) =>
+      Promise.resolve([...unionRows(), ...right.unionRows()]),
+  };
+}
+
 beforeEach(() => {
   clearSecretCacheForTest();
   vi.clearAllMocks();
@@ -108,11 +119,10 @@ beforeEach(() => {
           const rows = [{ worktreeId: WORKTREE_ID }];
           const query = {
             leftJoin: () => query,
-            // The manifest-first access read chains `.limit(1)`; other reads await the rows.
-            where: () => ({
-              limit: async () => rows,
-              then: (resolve: (value: unknown) => unknown) => resolve(rows),
-            }),
+            where: () => query,
+            // The access read chains `.limit(1).unionAll(...)`; other reads await the rows.
+            limit: () => makeUnionBranch(rows, 0),
+            then: (resolve: (value: unknown) => unknown) => Promise.resolve(rows).then(resolve),
           };
           return query;
         }
@@ -127,8 +137,11 @@ beforeEach(() => {
             // The expected-tenant access query varies with the tenant being authorized.
             const { sql } = dialect.sqlToQuery(predicate);
             expect(sql).toContain('"cli_sessions_v2"');
-            return { limit: async () => authorizedSessions };
+            return query;
           },
+          limit: () => makeUnionBranch(authorizedSessions, 1),
+          then: (resolve: (value: unknown) => unknown) =>
+            Promise.resolve(authorizedSessions).then(resolve),
         };
         return query;
       },

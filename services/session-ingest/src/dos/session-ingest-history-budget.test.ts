@@ -211,8 +211,53 @@ describe('Kilo SDK history materialization budget', () => {
     expect(get).toHaveBeenCalledWith('current-new');
   });
 
-  it('returns a retryable failure when an R2-backed part still has no materialized object', async () => {
+  it('returns body_missing when an R2-backed part still has no materialized object', async () => {
     const resolveItem = vi.fn(() => ({ item_data: '{}', item_data_r2_key: 'missing-part' }));
+    const head = vi.fn(async () => null);
+    const get = vi.fn();
+    const bucket = { head, get } as unknown as R2Bucket;
+
+    await expect(
+      readKiloSdkHistoryCandidate(
+        2,
+        resolveItem,
+        bucket,
+        createKiloSdkHistoryReadBudget(4096),
+        'page_parts'
+      )
+    ).resolves.toEqual({ kind: 'body_missing' });
+    expect(resolveItem).toHaveBeenCalledTimes(2);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('returns a retryable failure when a missing R2-backed part moves to a new reference', async () => {
+    const resolveItem = vi
+      .fn<(_rowId: number) => { item_data: string; item_data_r2_key: string }>()
+      .mockReturnValueOnce({ item_data: '{}', item_data_r2_key: 'missing-old' })
+      .mockReturnValueOnce({ item_data: '{}', item_data_r2_key: 'missing-new' });
+    const head = vi.fn(async () => null);
+    const get = vi.fn();
+    const bucket = { head, get } as unknown as R2Bucket;
+
+    await expect(
+      readKiloSdkHistoryCandidate(
+        2,
+        resolveItem,
+        bucket,
+        createKiloSdkHistoryReadBudget(4096),
+        'page_parts'
+      )
+    ).resolves.toEqual({ kind: 'retryable_failure', phase: 'page_parts' });
+    expect(resolveItem).toHaveBeenCalledTimes(2);
+    expect(head).toHaveBeenCalledTimes(2);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('returns a retryable failure when a missing R2-backed part row disappears', async () => {
+    const resolveItem = vi
+      .fn<(_rowId: number) => { item_data: string; item_data_r2_key: string } | undefined>()
+      .mockReturnValueOnce({ item_data: '{}', item_data_r2_key: 'missing-part' })
+      .mockReturnValueOnce(undefined);
     const head = vi.fn(async () => null);
     const get = vi.fn();
     const bucket = { head, get } as unknown as R2Bucket;
@@ -933,6 +978,105 @@ describe('Kilo SDK page R2 prefetch', () => {
       });
       expect(r2.maxInFlight()).toBeGreaterThanOrEqual(2);
       expect([...r2.getCalls].sort()).toEqual(['mixed-current', 'mixed-prev', 'trigger-key']);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('omits a permanently missing R2-backed part in bounded and unbounded reads', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      seedSession(sqlite, [
+        {
+          id: 'msg_kept',
+          created: 100,
+          parts: [
+            { partId: 'prt_001', text: 'gone', r2Key: 'missing-part' },
+            { partId: 'prt_002', text: 'kept' },
+          ],
+        },
+      ]);
+      const expected = {
+        messages: [
+          {
+            info: messageInfo('msg_kept', 100),
+            parts: [partInfo('msg_kept', 'prt_002', 'kept')],
+          },
+        ],
+        nextCursor: null,
+        omittedItemCount: 1,
+      };
+      await expect(
+        readKiloSdkMessages(
+          asDrizzleDb(sqlite),
+          createR2Mock({ missing: new Set(['missing-part']) }).bucket,
+          {
+            limit: 10,
+          }
+        )
+      ).resolves.toEqual(expected);
+      await expect(
+        readKiloSdkMessages(
+          asDrizzleDb(sqlite),
+          createR2Mock({ missing: new Set(['missing-part']) }).bucket,
+          {}
+        )
+      ).resolves.toEqual(expected);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('omits a permanently missing R2-backed message and its parts in bounded, paginated, and unbounded reads', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      seedSession(sqlite, [
+        { id: 'msg_old', created: 100, parts: [] },
+        {
+          id: 'msg_gone',
+          created: 200,
+          infoR2Key: 'missing-info',
+          parts: [{ partId: 'prt_001', text: 'gone part' }],
+        },
+        { id: 'msg_new', created: 300, parts: [] },
+      ]);
+      const missing = () => createR2Mock({ missing: new Set(['missing-info']) }).bucket;
+      await expect(
+        readKiloSdkMessages(asDrizzleDb(sqlite), missing(), { limit: 10 })
+      ).resolves.toEqual({
+        messages: [
+          { info: messageInfo('msg_old', 100), parts: [] },
+          { info: messageInfo('msg_new', 300), parts: [] },
+        ],
+        nextCursor: null,
+        omittedItemCount: 2,
+      });
+      await expect(readKiloSdkMessages(asDrizzleDb(sqlite), missing(), {})).resolves.toEqual({
+        messages: [
+          { info: messageInfo('msg_old', 100), parts: [] },
+          { info: messageInfo('msg_new', 300), parts: [] },
+        ],
+        nextCursor: null,
+        omittedItemCount: 2,
+      });
+      const firstPage = await readKiloSdkMessages(asDrizzleDb(sqlite), missing(), { limit: 1 });
+      expect(firstPage).toMatchObject({
+        messages: [{ info: messageInfo('msg_new', 300), parts: [] }],
+        omittedItemCount: 0,
+      });
+      if (!firstPage || !('messages' in firstPage) || !firstPage.nextCursor) {
+        throw new Error('Expected a bounded page with a continuation cursor');
+      }
+      await expect(
+        readKiloSdkMessages(asDrizzleDb(sqlite), missing(), {
+          limit: 1,
+          before: firstPage.nextCursor,
+        })
+      ).resolves.toEqual({
+        messages: [{ info: messageInfo('msg_old', 100), parts: [] }],
+        nextCursor: null,
+        omittedItemCount: 2,
+      });
     } finally {
       sqlite.close();
     }

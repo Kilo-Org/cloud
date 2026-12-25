@@ -66,9 +66,9 @@ export function buildPrReviewFileListQueryOptions(
   return withInfiniteRetention(
     buildPrFilesQueryOptions(trpc, scope, enabled),
     // Cap at the server's page ceiling so we never request page 61.
-    // 60 pages × 100/page = 6,000 files, which is well above the
-    // 3,000 truncation banner so fetch-to-completion still has
-    // headroom to actually finish.
+    // 60 pages × 50/page = 3,000 files, the same boundary as the
+    // 3,000 truncation banner, so fetch-to-completion stops where
+    // the server stops listing files.
     PR_REVIEW_MAX_PAGES
   );
 }

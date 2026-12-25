@@ -3242,7 +3242,8 @@
     "couldNotConnectToPlay": "ไม่สามารถเชื่อมต่อกับ Google Play ได้ ตรวจสอบการเชื่อมต่อของคุณแล้วลองอีกครั้ง",
     "productsUnavailablePlay": "ผลิตภัณฑ์ Google Play ไม่พร้อมใช้งาน",
     "purchaseDifferentAccountPlay": "การซื้อใน Google Play นี้ไม่ได้เชื่อมโยงกับบัญชี Kilo ของคุณ ลงชื่อเข้า Google Account ที่ใช้สำหรับการซื้อ แล้วลองอีกครั้ง",
-    "purchaseMissingPurchaseToken": "การซื้อใน Google Play ไม่มี purchase token"
+    "purchaseMissingPurchaseToken": "การซื้อใน Google Play ไม่มี purchase token",
+    "shareReferral": "แชร์การแนะนำ"
   },
   "consent": {
     "kilo": "Kilo",

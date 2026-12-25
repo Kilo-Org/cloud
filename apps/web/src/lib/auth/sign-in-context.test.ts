@@ -428,6 +428,19 @@ describe('recordSignInContext', () => {
     expect(await rows(user.id)).toEqual([]);
   });
 
+  test('a check on an account blocked only by timestamp writes nothing', async () => {
+    const user = await insertTestUser();
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date().toISOString(), blocked_reason: null })
+      .where(eq(kilocode_users.id, user.id));
+
+    await expect(signIn(user.id, 'laptop', 'DE 127.0.0.1/32', start)).resolves.toEqual({
+      kind: 'account_inactive',
+    });
+    expect(await rows(user.id)).toEqual([]);
+  });
+
   test('a check for a missing user writes nothing', async () => {
     await expect(
       signIn(`missing-${crypto.randomUUID()}`, 'laptop', 'DE 203.0.0.0/16', start)

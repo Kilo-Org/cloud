@@ -138,12 +138,33 @@ function makeToolPart(tool: string, attachments: FilePart[]): ToolPart {
   };
 }
 
-function seedFileCache(): void {
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+async function flushCacheWrites(): Promise<void> {
+  await new Promise<void>(resolve => {
+    setTimeout(() => {
+      resolve();
+    }, 0);
+  });
+  await flushMicrotasks();
+}
+
+async function seedFileCache(): Promise<void> {
   cacheToolAttachment('part-1', {
     mime: 'application/pdf',
     dataUrl: 'data:application/pdf;base64,QUJD',
     filename: 'report.pdf',
   });
+  await flushCacheWrites();
 }
 
 beforeEach(() => {
@@ -218,8 +239,7 @@ async function pressShare(root: TestRenderer.ReactTestInstance): Promise<void> {
 describe('ToolCardFileAttachments mounted', () => {
   it('renders one chip for the first of two attachments and shares it once', async () => {
     await act(async () => {
-      await Promise.resolve();
-      seedFileCache();
+      await seedFileCache();
     });
     const renderer = await mount(makeToolPart('send_file', [reportPdf, notesTxt]));
     const root = renderer.root;
@@ -243,8 +263,7 @@ describe('ToolCardFileAttachments mounted', () => {
 
   it('keeps the share control at the platform touch size without widening the icon', async () => {
     await act(async () => {
-      await Promise.resolve();
-      seedFileCache();
+      await seedFileCache();
     });
     const renderer = await mount(makeToolPart('send_file', [reportPdf]));
     const root = renderer.root;
@@ -267,7 +286,7 @@ describe('ToolCardFileAttachments mounted', () => {
   it('reserves the share slot and reports busy while the cache write is pending', async () => {
     const write = Promise.withResolvers<undefined>();
     expoFileSystemMock.mockPendingWrite(() => write.promise);
-    seedFileCache();
+    await seedFileCache();
     const renderer = await mount(makeToolPart('send_file', [reportPdf]));
     const root = renderer.root;
 
@@ -296,8 +315,7 @@ describe('ToolCardFileAttachments mounted', () => {
 
     write.resolve(undefined);
     await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushMicrotasks();
     });
 
     expect(shareButtons(root)).toHaveLength(1);
@@ -345,8 +363,7 @@ describe('ToolCardFileAttachments mounted', () => {
     expect(texts(root)).toContain('File unavailable in this session.');
 
     await act(async () => {
-      await Promise.resolve();
-      seedFileCache();
+      await seedFileCache();
     });
 
     expect(texts(root)).not.toContain('File unavailable in this session.');
@@ -358,8 +375,7 @@ describe('ToolCardFileAttachments mounted', () => {
 
   it('toasts the typed share failure', async () => {
     await act(async () => {
-      await Promise.resolve();
-      seedFileCache();
+      await seedFileCache();
     });
     const renderer = await mount(makeToolPart('send_file', [reportPdf]));
     const root = renderer.root;
@@ -376,8 +392,7 @@ describe('ToolCardFileAttachments mounted', () => {
 
   it('toasts when sharing is unavailable on the device', async () => {
     await act(async () => {
-      await Promise.resolve();
-      seedFileCache();
+      await seedFileCache();
     });
     const renderer = await mount(makeToolPart('send_file', [reportPdf]));
     const root = renderer.root;
@@ -394,8 +409,7 @@ describe('ToolCardFileAttachments mounted', () => {
 
   it('toasts that the file is gone when the server says the document is unavailable', async () => {
     await act(async () => {
-      await Promise.resolve();
-      seedFileCache();
+      await seedFileCache();
     });
     const renderer = await mount(makeToolPart('send_file', [reportPdf]));
     const root = renderer.root;
@@ -412,8 +426,7 @@ describe('ToolCardFileAttachments mounted', () => {
 
   it('toasts a generic share failure', async () => {
     await act(async () => {
-      await Promise.resolve();
-      seedFileCache();
+      await seedFileCache();
     });
     const renderer = await mount(makeToolPart('send_file', [reportPdf]));
     const root = renderer.root;

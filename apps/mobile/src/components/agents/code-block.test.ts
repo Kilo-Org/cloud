@@ -14,6 +14,7 @@ import {
 import {
   CODE_CHUNK_MOUNT_BATCH,
   CODE_FIRST_PAINT_CHUNKS,
+  FENCE_PREFIX_FINGERPRINT_MAX_CHARS,
   tokenizeCodeLines,
 } from './code-block-model';
 import { type MonoScrollTextMode } from './mono-scroll-block-model';
@@ -452,6 +453,54 @@ describe('CodeBlock', () => {
       renderer.update(blockElement({ code: grown, language: 'typescript' }));
     });
     expect(codeLines(renderer.root).length).toBeGreaterThanOrEqual(mounted);
+    await unmount(renderer);
+  });
+
+  it('checks streamed fence continuity against a bounded prefix budget', async () => {
+    // Regression: the continuity check compared the whole accumulated fence
+    // text on every streamed delta (O(N) per delta, O(N^2) over a stream), so
+    // the mount state retained and rescanned the full prefix. The bounded
+    // fingerprint inspects at most its fixed character budget per delta.
+    const code = Array.from({ length: 400 }, (_, index) => `const value${index} = ${index};`).join(
+      '\n'
+    );
+    expect(code.length).toBeGreaterThan(FENCE_PREFIX_FINGERPRINT_MAX_CHARS * 10);
+    const renderer = mountFirstCommit(blockElement({ code, language: 'typescript' }));
+    await settleChunkMounts(renderer);
+    const mountedBefore = codeLines(renderer.root).length;
+    expect(mountedBefore).toBeGreaterThan(CODE_FIRST_PAINT_CHUNKS);
+
+    // Isolate the component's mount-progress check from the fence walk's
+    // cache-extension probe, which is a separate path.
+    clearFenceWalkCacheForTests();
+    const extended = `${code}\nconst appended = true;`;
+    let inspected = 0;
+    const original = Reflect.get(String.prototype, 'startsWith') as (
+      this: string,
+      search: string,
+      position?: number
+    ) => boolean;
+    const spy = vi
+      .spyOn(String.prototype, 'startsWith')
+      .mockImplementation(function trackedStartsWith(
+        this: string,
+        search: string,
+        position?: number
+      ) {
+        if (this === extended) {
+          inspected += search.length;
+        }
+        return original.call(this, search, position);
+      });
+    try {
+      updateFirstCommit(renderer, blockElement({ code: extended, language: 'typescript' }));
+    } finally {
+      spy.mockRestore();
+    }
+
+    // The append keeps its mounts rather than restarting at the first paint.
+    expect(codeLines(renderer.root).length).toBeGreaterThanOrEqual(mountedBefore);
+    expect(inspected).toBeLessThanOrEqual(FENCE_PREFIX_FINGERPRINT_MAX_CHARS);
     await unmount(renderer);
   });
 

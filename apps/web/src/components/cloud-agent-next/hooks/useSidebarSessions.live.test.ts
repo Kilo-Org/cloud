@@ -42,6 +42,7 @@ const mockTrpc = {
     listWorkspaces: mockProcedure('listWorkspaces'),
     workspaceSummaries: mockProcedure('workspaceSummaries'),
     refreshAssociatedPullRequest: mockProcedure('refreshAssociatedPullRequest'),
+    refreshAssociatedPullRequests: mockProcedure('refreshAssociatedPullRequests'),
   },
 };
 jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));

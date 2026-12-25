@@ -73,6 +73,20 @@ describe('app shell boundary', () => {
 
     expect(offenders).toEqual([]);
   });
+
+  test('the Kilo Pass referral page exposes no navigation or purchase surface', () => {
+    const pageSource = readFileSync(join(SHELL_PAGES_ROOT, 'kilo-pass-refer', 'page.tsx'), 'utf8');
+    const widgetSource = readFileSync(join(SHELL_COMPONENTS_ROOT, 'referral-widget.tsx'), 'utf8');
+
+    for (const source of [pageSource, widgetSource]) {
+      for (const { pattern } of NON_SHELL_LINK_PATTERNS) {
+        expect(pattern.test(source)).toBe(false);
+      }
+    }
+    expect(pageSource).toContain('requireAppShellUser()');
+    expect(widgetSource).toContain('Return to the Kilo App');
+    expect(widgetSource).toContain('window.close()');
+  });
 });
 
 /**

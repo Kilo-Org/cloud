@@ -5,6 +5,8 @@ import {
   DB_MIGRATION_LEASE_DENIAL_REASONS,
   DEPLOY_TOKEN_DENIAL_REASONS,
   DenialBuffer,
+  DenialSchema,
+  HIGH_CARDINALITY_DENIAL_REASONS,
   clearDenialBuffers,
   recordDenial,
   DenialCountsSchema,
@@ -17,9 +19,12 @@ import {
   OVERFLOW_KEY_PREFIX,
   TOKEN_DENIED_REASONS,
   collapsedOverflowDenial,
+  denialKey,
+  isHighCardinalityDenial,
   isOverflowKey,
   overflowBucketPrefix,
   overflowBucketRange,
+  overflowDenial,
   overflowKey,
   type Denial,
   type DenialCount,
@@ -201,6 +206,104 @@ describe('denial overflow key contract', () => {
         operation: 'create' as const,
       })
     ).toBe('overflow:http:db_migration_lease:create:identity_rejected:ci');
+  });
+
+  it('derives high-cardinality rules from the kind contract and rejects unknown kinds', () => {
+    expect(HIGH_CARDINALITY_DENIAL_REASONS).toEqual({
+      unknown_workload: true,
+      unknown_scope: true,
+      unknown_token: true,
+      unknown_lease: true,
+      not_owner: true,
+      other_run: true,
+    });
+    expect(isHighCardinalityDenial(replayed('refs/heads/main'))).toBe(false);
+    expect(
+      isHighCardinalityDenial({
+        channel: 'http',
+        reason: 'unknown_workload',
+        actor: 'x',
+        claims: {},
+      })
+    ).toBe(true);
+    expect(
+      isHighCardinalityDenial({
+        kind: 'token',
+        channel: 'http',
+        reason: 'unknown_scope',
+        actor: 'x',
+        claims: {},
+      })
+    ).toBe(true);
+    expect(
+      isHighCardinalityDenial({
+        kind: 'token',
+        channel: 'http',
+        reason: 'unknown_workload',
+        actor: 'x',
+        claims: {},
+      })
+    ).toBe(true);
+    expect(
+      isHighCardinalityDenial({
+        kind: 'deploy_token',
+        channel: 'http',
+        reason: 'not_owner',
+        actor: 'x',
+        claims: {},
+      })
+    ).toBe(true);
+    expect(
+      isHighCardinalityDenial({
+        kind: 'github_app_token',
+        channel: 'http',
+        reason: 'unknown_workload',
+        actor: 'x',
+        claims: {},
+      })
+    ).toBe(true);
+    expect(
+      isHighCardinalityDenial({
+        kind: 'github_app_token',
+        channel: 'http',
+        reason: GITHUB_APP_TOKEN_DENIAL_REASONS[0],
+        actor: 'x',
+        claims: {},
+      })
+    ).toBe(false);
+    expect(
+      isHighCardinalityDenial({
+        kind: 'db_migration_lease',
+        channel: 'http',
+        reason: 'unknown_lease',
+        actor: 'x',
+        claims: {},
+      })
+    ).toBe(true);
+
+    // Legacy bundle rows omit kind; CI rows may omit operation.
+    expect(DenialSchema.safeParse(replayed('refs/heads/main')).success).toBe(true);
+    const leaseRow = {
+      kind: 'db_migration_lease' as const,
+      channel: 'http' as const,
+      reason: DB_MIGRATION_LEASE_DENIAL_REASONS[0],
+      actor: 'x',
+      claims: {},
+    };
+    expect(DenialSchema.safeParse(leaseRow).success).toBe(true);
+
+    const unknown = {
+      kind: 'unknown_kind',
+      channel: 'http',
+      reason: 'unknown_workload',
+      actor: 'x',
+      claims: {},
+    } as unknown as Denial;
+    expect(DenialSchema.safeParse(unknown).success).toBe(false);
+    expect(() => denialKey(unknown)).toThrow(/unknown denial kind: unknown_kind/);
+    expect(() => overflowBucketPrefix(unknown)).toThrow(/unknown denial kind: unknown_kind/);
+    expect(() => overflowDenial(unknown)).toThrow(/unknown denial kind: unknown_kind/);
+    expect(() => isHighCardinalityDenial(unknown)).toThrow(/unknown denial kind: unknown_kind/);
   });
 });
 

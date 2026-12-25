@@ -9,6 +9,11 @@ const STORE_SOURCE = readFileSync(
   new URL('ios/HomeWidgetRefreshStore.swift', import.meta.url),
   'utf8'
 );
+const UTS_SOURCE = readFileSync(new URL('ios/HomeWidgetUts.swift', import.meta.url), 'utf8');
+const PROVIDER_SOURCE = readFileSync(
+  new URL('ios/WidgetExtension/HomeWidgetTimelineProvider.swift', import.meta.url),
+  'utf8'
+);
 
 /** The body of the braced block `declaration` opens in `source`, braces balanced. */
 function swiftBlock(source: string, declaration: string): string {
@@ -62,4 +67,64 @@ it('keeps the snapshot early exits inside refreshSnapshot', () => {
   );
   expect(refreshSnapshotBody).toContain('try await widgetToken(config, generation)');
   expect(refreshSnapshotBody).toContain('try await session.data(for: request)');
+});
+
+it('evaluates the timeline policy from one lock and one keychain read', () => {
+  const policyBody = swiftBlock(STORE_SOURCE, 'static func timelinePolicy(');
+  const timelineBody = swiftBlock(PROVIDER_SOURCE, 'func getTimeline(');
+
+  // One cross-process lock acquisition and at most one keychain context read per
+  // timeline evaluation; pending revocations reuse that same locked snapshot.
+  expect(policyBody.match(/\blocked\s*[({]/g) ?? []).toHaveLength(1);
+  expect(policyBody.match(/\bcontext\s*\(\s*\)/g) ?? []).toHaveLength(1);
+  expect(policyBody).toContain('hasPendingRevocationsLocked()');
+  expect(policyBody).not.toContain('hasPendingRevocations()');
+
+  // The timeline provider delegates entirely to timelinePolicy and never takes
+  // its own lock or reads Keychain state directly.
+  expect(timelineBody.match(/HomeWidgetRefreshStore\.timelinePolicy\(/g) ?? []).toHaveLength(1);
+  expect(timelineBody).not.toContain('HomeWidgetRefreshStore.refreshable()');
+  expect(timelineBody).not.toContain('HomeWidgetRefreshStore.hasPendingRevocations()');
+  expect(timelineBody).not.toContain('HomeWidgetRefreshStore.locked');
+  expect(timelineBody).not.toContain('HomeWidgetRefreshStore.context()');
+});
+
+it('removes the superseded timeline policy helpers', () => {
+  expect(STORE_SOURCE).not.toContain('static func refreshable()');
+  expect(STORE_SOURCE).not.toContain('static func hasPendingRevocations()');
+  expect(STORE_SOURCE).not.toContain('enum RefreshCredential');
+});
+
+it('hydrates and persists bounded DPoP nonces under the App Group lock', () => {
+  const noncesBody = swiftBlock(UTS_SOURCE, 'private final class ServerNonces:');
+
+  // Cold widget launches read and write the per-issuer nonce map through the
+  // bounded policy helpers instead of keeping an in-memory-only dictionary.
+  expect(noncesBody).toContain('HomeWidgetRefreshStore.dpopNoncesKey');
+  expect(noncesBody).toContain('HomeWidgetUtsPolicy.cachedDpopNonce');
+  expect(noncesBody).toContain('HomeWidgetUtsPolicy.updatedDpopNonces');
+  expect(noncesBody.match(/HomeWidgetRefreshStore\.locked/g) ?? []).toHaveLength(2);
+  expect(noncesBody).toContain('defaults.set(data, forKey: HomeWidgetRefreshStore.dpopNoncesKey)');
+
+  // Only nonce values and timestamps enter UserDefaults; credentials do not.
+  expect(noncesBody).not.toMatch(/refreshToken|access_token|grantId|authorization/i);
+
+  // A stale persisted nonce still takes the single `use_dpop_nonce` retry and
+  // an unreplaced refusal clears the stored value.
+  expect(UTS_SOURCE).toContain('HomeWidgetUtsPolicy.nonceRetry');
+  expect(UTS_SOURCE).toContain('serverNonces[target.issuer] = nil');
+});
+
+it('invalidates persisted DPoP nonces on clear, retirement and background disable', () => {
+  const clearWidgetData = swiftBlock(STORE_SOURCE, 'private static func clearWidgetDataLocked(');
+  const disableBackground = swiftBlock(STORE_SOURCE, 'static func disableBackground()');
+  const prepare = swiftBlock(STORE_SOURCE, 'static func prepareUtsGrant(');
+  const retire = swiftBlock(STORE_SOURCE, 'static func retireLocked(');
+
+  expect(STORE_SOURCE).toContain('static let dpopNoncesKey = "homeWidgetUtsDpopNonces"');
+  expect(clearWidgetData).toContain('HomeWidgetUts.clearServerNoncesLocked(defaults)');
+  expect(disableBackground).toContain('HomeWidgetUts.clearServerNoncesLocked(defaults)');
+  expect(prepare).toContain('clearLocked(defaults)');
+  expect(retire).toContain('clearWidgetDataLocked(defaults)');
+  expect(UTS_SOURCE).toContain('static func clearServerNoncesLocked(_ defaults: UserDefaults)');
 });

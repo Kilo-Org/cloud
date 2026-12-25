@@ -1,6 +1,7 @@
 import {
   type GatedReadStore,
   readGatedValueForUpdate,
+  WIDGET_STORE_CLASS_MARKER,
   widgetSecureStore,
 } from '@/lib/auth/secure-store-gated';
 import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
@@ -99,14 +100,30 @@ export type SignedInScope =
  * otherwise derive a personal scope for an organization account.
  */
 export async function readSignedInScope(keychain: ScopeKeychain): Promise<SignedInScope> {
-  const userId = await readGatedValueForUpdate(() => keychain, ACTIVE_USER_ID_KEY);
+  // Both hint reads verify a `null` through the class marker. Share one lookup
+  // within this call so two absent hints do not read the same marker twice.
+  let classMarkerRead: Promise<string | null> | null = null;
+  const perCallKeychain: GatedReadStore = {
+    getItemAsync(key, options) {
+      const read = () =>
+        options === undefined ? keychain.getItemAsync(key) : keychain.getItemAsync(key, options);
+      if (key !== WIDGET_STORE_CLASS_MARKER.key) {
+        return read();
+      }
+      classMarkerRead ??= Promise.resolve(read());
+      return classMarkerRead;
+    },
+  };
+  const [userId, organizationId] = await Promise.all([
+    readGatedValueForUpdate(() => perCallKeychain, ACTIVE_USER_ID_KEY),
+    readGatedValueForUpdate(() => perCallKeychain, ORGANIZATION_STORAGE_KEY),
+  ]);
   if (userId.status === 'unreadable') {
     return { status: 'unavailable' };
   }
   if (userId.value === null) {
     return { status: 'absent' };
   }
-  const organizationId = await readGatedValueForUpdate(() => keychain, ORGANIZATION_STORAGE_KEY);
   if (organizationId.status === 'unreadable') {
     return { status: 'unavailable' };
   }

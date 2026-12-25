@@ -1,12 +1,14 @@
 import * as Notifications from 'expo-notifications';
 
 import { clearFilePartCache } from '@/components/agents/file-part-cache';
+import { clearLiveSessionFilterCache } from '@/components/agents/live-session-filters';
 import { clearMarkdownImageConfirmMemory } from '@/components/agents/markdown-image-confirm';
 import { resetSelectedBranchOverrides } from '@/components/agents/new-session-repository-state';
 import { clearSessionAutoApprove } from '@/components/agents/session-auto-approve';
 import { clearUserSessionTitles } from '@/components/agents/session-detail-rename-state';
 import { clearSessionGoalCollapseState } from '@/components/agents/session-goal-collapse';
 import { clearSessionPreviewStore } from '@/components/agents/session-preview-state';
+import { clearCondenseTranscriptCache } from '@/components/agents/session-transcript';
 import { clearToolCardImageCache } from '@/components/agents/tool-card-image-cache';
 import { clearClipboardImages } from '@/lib/agent-attachments/clipboard-image';
 import { clearSessionCatalogBestEffort } from '@/lib/app-actions/session-catalog';
@@ -23,6 +25,7 @@ import {
 } from '@/lib/chat/settings-tools-switch';
 import { clearScopeNames, waitForScopeNamesClear } from '@/lib/code-reviewer-scope-name';
 import { clearFormDrafts } from '@/lib/form-draft';
+import { clearCouncilSaveSenders } from '@/lib/hooks/council-save-senders';
 import { clearRepoSelectionSenders } from '@/lib/hooks/repo-selection-senders';
 import { clearCodeReviewerAnalyticsFilters } from '@/lib/hooks/use-code-reviewer-analytics-filters';
 import {
@@ -39,6 +42,8 @@ import { clearNeedsInputPresentationState } from '@/lib/needs-input-presentation
 import { clearAllNeedsInputReplyDrafts } from '@/lib/needs-input-reply-draft';
 import { clearConversationRetention } from '@/lib/pr-review/discussion/conversation-retention';
 import { clearHighlightCache } from '@/lib/pr-review/diff/highlight';
+import { clearDiffFileSliceCache } from '@/lib/pr-review/diff/pr-diff-file-slice-cache';
+import { clearSideBySideRowCache } from '@/lib/pr-review/diff/side-by-side';
 import { clearAllMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-banner-store';
 import { clearMergeOperationKeys } from '@/lib/pr-review/merge/pr-merge-operation-key';
 import { clearPrLinkDraft } from '@/lib/pr-review/pr-link-draft';
@@ -49,6 +54,7 @@ import { clearAccountStagedShareNavigation } from '@/lib/share-navigation';
 import { clearAccountStagedSharePayloads } from '@/lib/share-payload';
 import { waitForSshClear } from '@/lib/ssh/session/native-teardown';
 import { clearSshSessionsBestEffort } from '@/lib/ssh/session/teardown';
+import { clearRecentPrsCollectionCache } from '@/lib/system-search-collect';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
@@ -132,6 +138,10 @@ export function clearSystemSearchIndexOnSignedOutLaunch(): void {
     // the surface it wrote before.
     clearPublishedLauncherSurfaces,
     clearRecentPrsBestEffort,
+    // The index collector holds an in-memory snapshot of the parsed recents;
+    // dropping it keeps the previous account's list out of the next collection
+    // even when the durable delete is behind a locked keychain.
+    clearRecentPrsCollectionCache,
     clearViewedFiles,
     // Native SSH connections can outlive a JavaScript runtime on Android via the
     // foreground service; a signed-out launch must disconnect any survivors.
@@ -169,16 +179,17 @@ async function clearRecentPrsBestEffort(): Promise<void> {
 /**
  * Clear the session-scoped local state that must not leak across an account
  * boundary: delivered OS notifications and in-memory needs-input presentation
- * tracking, trusted hosts, trusted image hosts, confirmed markdown images, media
- * caches, typed profile form drafts, per-session auto-approve and goal-disclosure
- * flags, the remote MCP
- * connection and the stored servers behind it, the app-settings-tools group
+ * tracking, cached condensed transcript prefixes, trusted hosts, trusted image
+ * hosts, confirmed markdown images, media caches, typed profile form drafts,
+ * per-session auto-approve and goal-disclosure flags, the remote MCP connection
+ * and the stored servers behind it, the app-settings-tools group
  * switch, the debounced repository-selection send state, the browsable
  * artifact mirror, app-owned temp copies, the stored PR recents and viewed files,
  * the retained PR discussion conversation, highlighted private PR diff text, the
  * typed PR link, the merge-result banners, inline needs-input reply drafts, the
  * open session preview, new-session repo/branch metadata and route picker slots,
- * the staged share deliveries, the phone's own search index, the OS launcher
+ * the staged share deliveries, the derived live-session search cache, the
+ * phone's own search index, the OS launcher
  * shortcuts and tile, the per-organization code reviewer analytics platform and
  * period selection, the durable last-opened-session and last-route records, the
  * remembered Code Reviewer scope names, and live SSH sessions, port forwards,
@@ -210,8 +221,16 @@ export async function clearSessionScopedState(): Promise<void> {
     durableClear(clearTrustedHosts, waitForTrustedHostsClear),
     durableClear(clearTrustedImageHosts, waitForTrustedImageHostsClear),
     clearMarkdownImageConfirmMemory,
+    // Derived per-session search haystacks and repository keys are keyed by
+    // session identity and active language, so they are dropped with the other
+    // account-scoped session state.
+    clearLiveSessionFilterCache,
     clearToolCardImageCache,
     clearFilePartCache,
+    // The condensed transcript prefix cache strongly retains the previous
+    // account's message and part graphs until dropped, so the boundary clears
+    // it with the other in-memory read caches.
+    clearCondenseTranscriptCache,
     clearClipboardImages,
     // Profile form drafts hold what someone typed, including a secret value, in
     // this process's memory, so the account boundary drops them with the other
@@ -228,8 +247,12 @@ export async function clearSessionScopedState(): Promise<void> {
     clearAllMergePartialSuccess,
     clearPrLinkDraft,
     // Highlighted private diff lines, typed replies, and the repository, branch
-    // and picker values a route holds are account-scoped memory.
+    // and picker values a route holds are account-scoped memory. Cached diff
+    // list slices and built side-by-side rows also hold private patch text and
+    // must not cross the boundary.
     clearHighlightCache,
+    clearDiffFileSliceCache,
+    clearSideBySideRowCache,
     clearAllNeedsInputReplyDrafts,
     resetSelectedBranchOverrides,
     clearAllRouteSlots,
@@ -243,6 +266,9 @@ export async function clearSessionScopedState(): Promise<void> {
     // the server baseline it diffs against, so the account boundary drops them
     // with the other account-scoped members.
     clearRepoSelectionSenders,
+    // The debounced council save keeps the same pending intent, timer, and
+    // server baseline, so the account boundary drops them too.
+    clearCouncilSaveSenders,
     clearUserSessionTitles,
     clearSessionGoalCollapseState,
     // The analytics platform and period are a per-organization choice held in
@@ -263,6 +289,10 @@ export async function clearSessionScopedState(): Promise<void> {
       reapTempFiles({ all: true });
     },
     clearRecentPrsBestEffort,
+    // The index collector holds an in-memory snapshot of the parsed recents;
+    // dropping it keeps the previous account's list out of the next collection
+    // even when the durable delete is behind a locked keychain.
+    clearRecentPrsCollectionCache,
     clearViewedFiles,
     // Cross-account separation for the retained PR discussion conversation: the
     // sign-in account switch and the sign-out clear it with the other

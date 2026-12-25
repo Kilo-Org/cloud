@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one form: the wrapper that owns the durable draft, the loading shape it gates a create on, and the body that seeds from it */
 import { type Href, useNavigation, useRouter } from 'expo-router';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -151,6 +151,7 @@ type GroupFormBodyProps = Readonly<{
  * `organizationAdminMutationProcedure` — and hands this form the group it resolves.
  */
 function GroupFormBody({ organizationId, canManageBilling, group, draft }: GroupFormBodyProps) {
+  const { save: saveDraft } = draft;
   const router = useRouter();
   const navigation = useNavigation<StackNavigation>();
   const popOnce = usePopOnce();
@@ -158,14 +159,17 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   const { t } = useTranslation();
   const mutations = useOrgGroupMutations(organizationId, canManageBilling);
   const orgWithMembers = useOrgWithMembers(organizationId);
-  const initial =
-    group === undefined
-      ? null
-      : {
-          name: group.name,
-          description: group.description ?? '',
-          memberIds: sortOrgGroupMemberIds(group.memberIds),
-        };
+  const initial = useMemo(
+    () =>
+      group === undefined
+        ? null
+        : {
+            name: group.name,
+            description: group.description ?? '',
+            memberIds: sortOrgGroupMemberIds(group.memberIds),
+          },
+    [group]
+  );
   // The best content this body already has: the restored draft, else the group
   // it edits, else an empty create form.
   const restored = draft.value;
@@ -179,6 +183,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   const descriptionRef = useRef(seed.description);
   const memberSearchRef = useRef(seed.memberQuery);
   const [memberIds, setMemberIds] = useState<readonly string[]>(seed.memberIds);
+  const memberIdsRef = useRef(memberIds);
   const [memberQuery, setMemberQuery] = useState(seed.memberQuery);
   const [nameError, setNameError] = useState<'required' | 'tooLong' | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -195,46 +200,56 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   const removing = mutations.remove.isPending;
   const busy = saving || removing;
   const guard = useMetadataLeaveGuard({ enabled: true, saving: busy, onDiscard: draft.clear });
+  const handleDirtyChange = guard.handleDirtyChange;
   const { confirm, dialog } = useConfirmDialog();
 
-  const syncDirty = (nextMemberIds: readonly string[] = memberIds) => {
-    const next = isOrgGroupFormDirty(
-      {
+  const syncDirty = useCallback(
+    (nextMemberIds: readonly string[] = memberIdsRef.current) => {
+      const next = isOrgGroupFormDirty(
+        {
+          name: nameRef.current,
+          description: descriptionRef.current,
+          memberIds: nextMemberIds,
+        },
+        initial
+      );
+      setDirty(next);
+      // Reported on every edit, not only on a change of this form's own verdict: a
+      // caller-driven leave whose pop the navigator dropped leaves the form mounted
+      // with `dirty` still true while the guard stands down, so a gated report would
+      // never re-arm it and a later Back would leave silently with the draft. The
+      // hook's `setState` bails out on an unchanged value, so repeating the verdict
+      // costs nothing.
+      handleDirtyChange(next);
+    },
+    [handleDirtyChange, initial]
+  );
+
+  /** The whole form into the durable draft, since a reload runs no cleanup. */
+  const saveDraftValues = useCallback(
+    (
+      nextMemberIds: readonly string[] = memberIdsRef.current,
+      nextMemberQuery: string = memberSearchRef.current
+    ) => {
+      touchedRef.current = true;
+      saveDraft({
         name: nameRef.current,
         description: descriptionRef.current,
         memberIds: nextMemberIds,
-      },
-      initial
-    );
-    setDirty(next);
-    // Reported on every edit, not only on a change of this form's own verdict: a
-    // caller-driven leave whose pop the navigator dropped leaves the form mounted
-    // with `dirty` still true while the guard stands down, so a gated report would
-    // never re-arm it and a later Back would leave silently with the draft. The
-    // hook's `setState` bails out on an unchanged value, so repeating the verdict
-    // costs nothing.
-    guard.handleDirtyChange(next);
-  };
-
-  /** The whole form into the durable draft, since a reload runs no cleanup. */
-  const saveDraftValues = (
-    nextMemberIds: readonly string[] = memberIds,
-    nextMemberQuery: string = memberQuery
-  ) => {
-    touchedRef.current = true;
-    draft.save({
-      name: nameRef.current,
-      description: descriptionRef.current,
-      memberIds: nextMemberIds,
-      memberQuery: nextMemberQuery,
-    });
-  };
+        memberQuery: nextMemberQuery,
+      });
+    },
+    [saveDraft]
+  );
 
   /** One edit of the saved fields: the guard's verdict, then the draft. */
-  const editValues = (nextMemberIds: readonly string[] = memberIds) => {
-    syncDirty(nextMemberIds);
-    saveDraftValues(nextMemberIds);
-  };
+  const editValues = useCallback(
+    (nextMemberIds: readonly string[] = memberIdsRef.current) => {
+      syncDirty(nextMemberIds);
+      saveDraftValues(nextMemberIds);
+    },
+    [saveDraftValues, syncDirty]
+  );
 
   // The guard arms from the mount, not from the first keystroke: a body that
   // opened on a restored draft (the reload this draft exists for) would
@@ -256,6 +271,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
     nameRef.current = arrived.name;
     descriptionRef.current = arrived.description;
     memberSearchRef.current = arrived.memberQuery;
+    memberIdsRef.current = arrivedMemberIds;
     setMemberIds(arrivedMemberIds);
     setMemberQuery(arrived.memberQuery);
     setApplyGeneration(generation => generation + 1);
@@ -307,21 +323,49 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
     leaveToList();
   };
 
-  const activeMembers: readonly ActiveOrgMember[] = (orgWithMembers.data?.members ?? []).filter(
-    member => isActiveOrgMember(member)
+  const activeMembers: readonly ActiveOrgMember[] = useMemo(
+    () => (orgWithMembers.data?.members ?? []).filter(member => isActiveOrgMember(member)),
+    [orgWithMembers.data]
   );
-  const visibleMembers = filterOrgGroupMembers(activeMembers, memberQuery);
-  const visibleMemberIds = visibleMembers.map(member => member.id);
-  const selectedVisibleCount = visibleMemberIds.filter(id => memberIds.includes(id)).length;
-  const allVisibleSelected =
-    visibleMembers.length > 0 && selectedVisibleCount === visibleMembers.length;
-  const memberPicker = selectOrgGroupMemberPickerState(
-    {
-      isPending: orgWithMembers.isPending,
-      isError: orgWithMembers.isError,
-      hasData: orgWithMembers.data !== undefined,
+  const visibleMembers = useMemo(
+    () => filterOrgGroupMembers(activeMembers, memberQuery),
+    [activeMembers, memberQuery]
+  );
+  const visibleMemberIds = useMemo(() => visibleMembers.map(member => member.id), [visibleMembers]);
+  const selectedMemberIds = useMemo(() => new Set(memberIds), [memberIds]);
+  const allVisibleSelected = useMemo(
+    () => visibleMembers.length > 0 && visibleMemberIds.every(id => selectedMemberIds.has(id)),
+    [selectedMemberIds, visibleMemberIds, visibleMembers.length]
+  );
+  const memberPicker = useMemo(
+    () =>
+      selectOrgGroupMemberPickerState(
+        {
+          isPending: orgWithMembers.isPending,
+          isError: orgWithMembers.isError,
+          hasData: orgWithMembers.data !== undefined,
+        },
+        visibleMembers.length
+      ),
+    [orgWithMembers.data, orgWithMembers.isError, orgWithMembers.isPending, visibleMembers.length]
+  );
+  const onToggleAll = useCallback(
+    (selected: boolean) => {
+      const toggled = toggleOrgGroupMembers(memberIdsRef.current, visibleMemberIds, selected);
+      memberIdsRef.current = toggled;
+      setMemberIds(toggled);
+      editValues(toggled);
     },
-    visibleMembers.length
+    [editValues, visibleMemberIds]
+  );
+  const onToggleMember = useCallback(
+    (memberId: string, selected: boolean) => {
+      const toggled = toggleOrgGroupMember(memberIdsRef.current, memberId, selected);
+      memberIdsRef.current = toggled;
+      setMemberIds(toggled);
+      editValues(toggled);
+    },
+    [editValues]
   );
   const save = () => {
     const name = nameRef.current.trim();
@@ -439,7 +483,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
                   // The search is not a saved field, so the guard's verdict stays
                   // the metadata's; the draft still records it, because a reload
                   // that lost the filter would look like a different list.
-                  saveDraftValues(memberIds, value);
+                  saveDraftValues(memberIdsRef.current, value);
                 }}
               />
               <GroupMemberPicker
@@ -451,16 +495,8 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
                 memberIds={memberIds}
                 allVisibleSelected={allVisibleSelected}
                 busy={busy}
-                onToggleAll={selected => {
-                  const toggled = toggleOrgGroupMembers(memberIds, visibleMemberIds, selected);
-                  setMemberIds(toggled);
-                  editValues(toggled);
-                }}
-                onToggleMember={(memberId, selected) => {
-                  const toggled = toggleOrgGroupMember(memberIds, memberId, selected);
-                  setMemberIds(toggled);
-                  editValues(toggled);
-                }}
+                onToggleAll={onToggleAll}
+                onToggleMember={onToggleMember}
               />
             </View>
           )}

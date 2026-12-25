@@ -1,5 +1,6 @@
 import { type SftpEntry } from '../../../../modules/kilo-ssh/src';
 import { type TFunction } from 'i18next';
+import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -14,12 +15,12 @@ import { type PreviewKind, previewKindOf } from '@/lib/ssh/files/paths';
 
 type FileRowProps = Readonly<{
   entry: SftpEntry;
-  onPress: () => void;
-  onLongPress: () => void;
+  onPress: (entry: SftpEntry) => void;
+  onLongPress: (entry: SftpEntry) => void;
 }>;
 
 /** One directory entry: what it is, its size and when it changed. */
-export function FileRow({ entry, onPress, onLongPress }: FileRowProps) {
+export const FileRow = memo(function FileRow({ entry, onPress, onLongPress }: FileRowProps) {
   const { t, i18n } = useTranslation();
   const directory = entry.kind === 'directory';
   const preview = previewKindOf(entry);
@@ -37,8 +38,12 @@ export function FileRow({ entry, onPress, onLongPress }: FileRowProps) {
       accessibilityLabel={[entry.name, meaning, ...details].join(', ')}
       accessibilityHint={directory ? t('ssh.files.openFolderHint') : t('ssh.files.openFileHint')}
       className="active:opacity-70"
-      onPress={onPress}
-      onLongPress={onLongPress}
+      onPress={() => {
+        onPress(entry);
+      }}
+      onLongPress={() => {
+        onLongPress(entry);
+      }}
     >
       <Card padding="none">
         <View className="flex-row items-center gap-3 px-3 py-2.5">
@@ -56,7 +61,7 @@ export function FileRow({ entry, onPress, onLongPress }: FileRowProps) {
       </Card>
     </Pressable>
   );
-}
+});
 
 function iconOf(directory: boolean, preview: PreviewKind | null) {
   if (directory) {

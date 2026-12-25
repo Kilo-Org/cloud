@@ -499,6 +499,127 @@ describe('discoverSessionCards', () => {
   });
 });
 
+describe('restore cleanup batching', () => {
+  const OUT_OF_SCOPE_USER = 'user-2';
+
+  function seededOutOfScopeCards(count: number): FakeActivity[] {
+    const cards: FakeActivity[] = [];
+    const records: Record<string, object> = {};
+    for (let index = 0; index < count; index += 1) {
+      const sessionId = `session-${index}`;
+      cards.push(fakeActivity(`native-${index}`, { sessionId, statusKind: 'running' }));
+      records[sessionId] = {
+        userId: OUT_OF_SCOPE_USER,
+        organizationId: CTX.organizationId,
+        revision: 1,
+      };
+    }
+    mocks.instances = cards;
+    storedScopes.set(SESSION_CARD_SCOPE_KEY, JSON.stringify({ version: 1, cards: records }));
+    return cards;
+  }
+
+  function countingStore(): {
+    reads: { count: number };
+    writes: { count: number };
+    store: typeof scopeStore;
+  } {
+    const reads = { count: 0 };
+    const writes = { count: 0 };
+    return {
+      reads,
+      writes,
+      store: {
+        getItemAsync: (key: string) => {
+          if (key === SESSION_CARD_SCOPE_KEY) {
+            reads.count += 1;
+          }
+          return scopeStore.getItemAsync(key);
+        },
+        setItemAsync: (key: string, value: string) => {
+          if (key === SESSION_CARD_SCOPE_KEY) {
+            writes.count += 1;
+          }
+          return scopeStore.setItemAsync(key, value);
+        },
+      },
+    };
+  }
+
+  it('ends many out-of-scope cards with one scope store read-modify-write', async () => {
+    const cards = seededOutOfScopeCards(6);
+    discoverSessionCards();
+    const listener = vi.fn<() => void>();
+    subscribeSessionFollows(listener);
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    await restoreFollowedSessionCards(storedScope({ kind: 'account', ctx: CTX }));
+    await _settleSessionCardScopeWritesForTests();
+
+    for (const card of cards) {
+      expect(card.end).toHaveBeenCalledWith('immediate', undefined, expect.any(Date), undefined);
+    }
+    for (let index = 0; index < cards.length; index += 1) {
+      expect(isSessionFollowed(`session-${index}`)).toBe(false);
+    }
+    expect(listener).toHaveBeenCalledTimes(1);
+    // The initial snapshot read plus one prune read-modify-write, not N+1.
+    expect(reads.count).toBe(2);
+    expect(writes.count).toBe(1);
+    const remaining = await readSessionCardScopes();
+    expect(remaining?.size).toBe(0);
+  });
+
+  it('batches out-of-scope record cleanup when ActivityKit is unreadable', async () => {
+    const cards = seededOutOfScopeCards(6);
+    // Known live cards from an earlier read, plus a record for a session this
+    // process never discovered.
+    discoverSessionCards();
+    const records = JSON.parse(storedScopes.get(SESSION_CARD_SCOPE_KEY) ?? '{}') as {
+      cards: Record<string, object>;
+    };
+    records.cards['session-undiscovered'] = {
+      userId: CTX.userId,
+      organizationId: CTX.organizationId,
+      revision: 2,
+    };
+    storedScopes.set(SESSION_CARD_SCOPE_KEY, JSON.stringify({ version: 1, cards: records.cards }));
+    mocks.getInstances.mockImplementation(() => {
+      throw new Error('ActivityKit unavailable');
+    });
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    await restoreFollowedSessionCards(storedScope({ kind: 'account', ctx: CTX }));
+    await _settleSessionCardScopeWritesForTests();
+
+    for (const card of cards) {
+      expect(card.end).toHaveBeenCalledWith('immediate', undefined, expect.any(Date), undefined);
+    }
+    // The initial snapshot read plus one forget read-modify-write, not N+1.
+    expect(reads.count).toBe(2);
+    expect(writes.count).toBe(1);
+    const stored = await readSessionCardScopes();
+    expect(stored?.has('session-undiscovered')).toBe(true);
+    expect(stored?.has('session-0')).toBe(false);
+  });
+
+  it('skips a prune pass when the snapshot has nothing to drop', async () => {
+    rememberSessionCardScope('session-1', CTX);
+    await _settleSessionCardScopeWritesForTests();
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+    const snapshot = new Map([['session-1', { ...CTX, revision: 1 }]]);
+
+    pruneSessionCardScopes(['session-1'], snapshot);
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(0);
+    expect(writes.count).toBe(0);
+  });
+});
+
 describe('syncFollowedSessionCards', () => {
   it('updates a card only when what it draws changes', () => {
     followSession(RUNNING, CTX, NOW);

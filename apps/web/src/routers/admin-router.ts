@@ -27,7 +27,6 @@ import { userCanManageCredits } from '@/lib/admin/credit-management';
 import { isEligibleForPlatformAdmin } from '@/lib/admin/platform-admin';
 import { CORPORATE_EMAIL_DOMAINS } from '@kilocode/web-shared/lib/auth/constants';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { adminSessionViewAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { insertKiloClawSubscriptionChangeLog, type KiloClawSubscription } from '@kilocode/db';
@@ -222,6 +221,7 @@ import {
   addAdminAuditMetadata,
   inputFieldTarget,
   recordAdminAction,
+  recordCoalescedAdminAction,
   redactEmailAddressesInAuditText,
   setAdminAuditFailureAction,
   setAdminAuditTarget,
@@ -663,47 +663,7 @@ const sessionViewReasonSchema = z
 // is not recorded again. The key names the stored session, so opening a second
 // session always records, and a view that carries a `reason` is never
 // coalesced: the admin stated a new justification.
-//
-// The window opens only after the row is durable. Two requests that overlap
-// therefore both audit, and a failed insert never leaves a window that would
-// suppress its own retry; a concurrent duplicate is far safer than a skipped
-// durable row. A Redis failure reads as "not coalesced", so the audit is
-// attempted.
 const SESSION_VIEW_AUDIT_WINDOW_MS = 60_000;
-
-async function sessionViewAuditWindowOpen(
-  ctx: AdminActionContext,
-  action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
-  sessionId: string
-): Promise<boolean> {
-  try {
-    const redis = await getRedisClient();
-    return (
-      (await redis.get(
-        adminSessionViewAuditRedisKey({ adminUserId: ctx.user.id, action, sessionId })
-      )) !== null
-    );
-  } catch {
-    return false;
-  }
-}
-
-async function openSessionViewAuditWindow(
-  ctx: AdminActionContext,
-  action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
-  sessionId: string
-): Promise<void> {
-  try {
-    const redis = await getRedisClient();
-    await redis.set(
-      adminSessionViewAuditRedisKey({ adminUserId: ctx.user.id, action, sessionId }),
-      '1',
-      { px: SESSION_VIEW_AUDIT_WINDOW_MS }
-    );
-  } catch {
-    // The row is durable already; a lost window only records the next view again.
-  }
-}
 
 // Viewing a session's conversation exposes customer content, so each content
 // view is recorded against the session owner. It records before the transcript
@@ -721,8 +681,7 @@ async function recordSessionContentView(
   }: { sessionId: string; ownerKiloUserId: string; reason?: string }
 ) {
   const reason = rawReason === undefined ? undefined : redactEmailAddressesInAuditText(rawReason);
-  if (reason === undefined && (await sessionViewAuditWindowOpen(ctx, action, sessionId))) return;
-  const persisted = await recordAdminAction(ctx, {
+  const entry = {
     action,
     target: userActionTarget(ownerKiloUserId),
     message:
@@ -730,8 +689,15 @@ async function recordSessionContentView(
         ? 'Viewed session messages'
         : 'Viewed session API conversation history',
     metadata: { sessionId, ...(reason === undefined ? {} : { reason }) },
+  };
+  if (reason !== undefined) {
+    await recordAdminAction(ctx, entry);
+    return;
+  }
+  await recordCoalescedAdminAction(ctx, entry, {
+    windowKey: adminSessionViewAuditRedisKey({ adminUserId: ctx.user.id, action, sessionId }),
+    windowMs: SESSION_VIEW_AUDIT_WINDOW_MS,
   });
-  if (persisted && reason === undefined) await openSessionViewAuditWindow(ctx, action, sessionId);
 }
 
 export const adminRouter = createTRPCRouter({

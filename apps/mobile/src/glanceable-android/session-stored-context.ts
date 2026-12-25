@@ -43,15 +43,22 @@ export async function readStoredContext(): Promise<StoredContext> {
   try {
     // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy native load
     const { getItemAsync } = require('@/lib/auth/secure-store') as SecureStoreModule;
-    const userId = await getItemAsync(ACTIVE_USER_ID_KEY);
-    if (userId === null) {
+    const [userResult, organizationResult] = await Promise.allSettled([
+      getItemAsync(ACTIVE_USER_ID_KEY),
+      getItemAsync(ORGANIZATION_STORAGE_KEY),
+    ]);
+    if (userResult.status === 'rejected') {
+      return 'unavailable';
+    }
+    if (userResult.value === null) {
       return null;
     }
+    if (organizationResult.status === 'rejected') {
+      return 'unavailable';
+    }
     return {
-      userId,
-      organizationId: organizationIdFromStoredSelection(
-        await getItemAsync(ORGANIZATION_STORAGE_KEY)
-      ),
+      userId: userResult.value,
+      organizationId: organizationIdFromStoredSelection(organizationResult.value),
     };
   } catch {
     // The next foreground or push reads it again.

@@ -11,6 +11,7 @@ describe('agentProfilesMobileRouter', () => {
   test.each([
     // read procedures
     'list',
+    'listMetadata',
     'listCombined',
     'get',
     'overview',

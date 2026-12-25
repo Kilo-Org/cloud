@@ -160,41 +160,51 @@ export function buildCreditHistoryItems(
   const printedGrantIds = new Set(
     deductions.flatMap(deduction => (deduction.purchase ? [deduction.purchase.id] : []))
   );
-  const items: CreditHistoryItem[] = [
-    ...purchases.map((entry): CreditHistoryItem => ({
-      kind: 'purchase',
-      key: `purchase:${entry.id}`,
-      entry,
-      sortDate: entry.date,
+  const sortable = [
+    ...purchases.map(entry => ({
+      item: {
+        kind: 'purchase',
+        key: `purchase:${entry.id}`,
+        entry,
+        sortDate: entry.date,
+      } satisfies CreditHistoryItem,
+      sortTime: sortTimeOf(entry.date),
     })),
     ...grants
       .filter(grant => !printedGrantIds.has(grant.id))
-      .map((grant): CreditHistoryItem => ({
-        kind: 'grant',
-        key: `grant:${grant.id}`,
-        grant,
-        sortDate: grant.date,
+      .map(grant => ({
+        item: {
+          kind: 'grant',
+          key: `grant:${grant.id}`,
+          grant,
+          sortDate: grant.date,
+        } satisfies CreditHistoryItem,
+        sortTime: sortTimeOf(grant.date),
       })),
-    ...deductions.map((deduction): CreditHistoryItem => {
+    ...deductions.map(deduction => {
       const grant = deduction.purchase;
+      const sortDate = grant?.date ?? deduction.date;
       return {
-        kind: 'ledger',
-        key: `ledger:${deduction.id}`,
-        deduction,
-        sortDate: grant?.date ?? deduction.date,
-        grantListed: grant != null && listedPurchaseIds.has(grant.id),
+        item: {
+          kind: 'ledger',
+          key: `ledger:${deduction.id}`,
+          deduction,
+          sortDate,
+          grantListed: grant != null && listedPurchaseIds.has(grant.id),
+        } satisfies CreditHistoryItem,
+        sortTime: sortTimeOf(sortDate),
       };
     }),
   ];
 
-  return items.sort((a, b) => {
-    const atA = sortTimeOf(a.sortDate);
-    const atB = sortTimeOf(b.sortDate);
-    if (atA !== atB) {
-      return atB - atA;
-    }
-    // A deterministic order for two rows that share a timestamp (or whose time
-    // does not parse), so a refetch cannot reshuffle them under the reader.
-    return a.key.localeCompare(b.key);
-  });
+  return sortable
+    .sort((a, b) => {
+      if (a.sortTime !== b.sortTime) {
+        return b.sortTime - a.sortTime;
+      }
+      // A deterministic order for two rows that share a timestamp (or whose time
+      // does not parse), so a refetch cannot reshuffle them under the reader.
+      return a.item.key.localeCompare(b.item.key);
+    })
+    .map(({ item }) => item);
 }

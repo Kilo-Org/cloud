@@ -117,17 +117,10 @@ export const codeIndexingAdminRouter = createTRPCRouter({
       const orgNameColumn = organizations.name.name;
       const userIdColumn = code_indexing_manifest.kilo_user_id.name;
 
-      const { rows: countRows } = await db.execute(sql`
-      SELECT COUNT(DISTINCT ${sql.identifier(orgIdColumn)})::int as total
-      FROM ${sql.identifier(manifestTableName)}
-      WHERE ${sql.identifier(userIdColumn)} IS NULL
-    `);
-      const total = Number(countRows[0]?.total || 0);
-
       const { rows } = await db.execute(sql`
-      WITH table_stats AS (
+      WITH table_stats AS MATERIALIZED (
           SELECT
-              ${sql.identifier(orgIdColumn)},
+              ${sql.identifier(orgIdColumn)} AS organization_id,
               SUM(chunk_count) as chunk_count,
               SUM(chunk_count) * 100.0 / SUM(SUM(chunk_count)) OVER () as percentage,
               COUNT(DISTINCT project_id) as project_count,
@@ -137,36 +130,56 @@ export const codeIndexingAdminRouter = createTRPCRouter({
           WHERE ${sql.identifier(userIdColumn)} IS NULL
           GROUP BY ${sql.identifier(orgIdColumn)}
       ),
-      total_chunks AS (
+      joined AS (
           SELECT
-              SUM(chunk_count) as total_chunks
-          FROM ${sql.identifier(manifestTableName)}
-          WHERE ${sql.identifier(userIdColumn)} IS NULL
+              ts.organization_id,
+              o.${sql.identifier(orgNameColumn)} as organization_name,
+              ts.chunk_count::int as chunk_count,
+              ts.project_count::int as project_count,
+              ts.branch_count::int as branch_count,
+              ROUND(ts.percentage, 2) as percentage_of_rows,
+              ${chunkCountToSizeKbSql(sql.raw('ts.chunk_count'))} as size_kb,
+              ts.last_modified
+          FROM table_stats ts
+          LEFT JOIN ${sql.identifier(orgTableName)} o ON ts.organization_id = o.id
+      ),
+      ranked AS (
+          SELECT
+              j.*,
+              ROW_NUMBER() OVER (ORDER BY ${sql.identifier(sortColumn)} ${sql.raw(sortOrder.toUpperCase())}) as row_num,
+              COUNT(*) OVER ()::int as total
+          FROM joined j
       )
       SELECT
-          ts.${sql.identifier(orgIdColumn)},
-          o.${sql.identifier(orgNameColumn)} as organization_name,
-          ts.chunk_count::int,
-          ts.project_count::int,
-          ts.branch_count::int,
-          ROUND(ts.percentage, 2) as percentage_of_rows,
-          ${chunkCountToSizeKbSql(sql.raw('ts.chunk_count'))} as size_kb,
-          ts.last_modified
-      FROM table_stats ts
-      CROSS JOIN total_chunks
-      LEFT JOIN ${sql.identifier(orgTableName)} o ON ts.${sql.identifier(orgIdColumn)} = o.id
-      ORDER BY ${sql.identifier(sortColumn)} ${sql.raw(sortOrder.toUpperCase())}
-      LIMIT ${pageSize}
-      OFFSET ${offset};
+          COALESCE(MAX(r.total), 0)::int as total,
+          COALESCE(
+              JSON_AGG(
+                  JSON_BUILD_OBJECT(
+                      'organization_id', r.organization_id,
+                      'organization_name', r.organization_name,
+                      'chunk_count', r.chunk_count,
+                      'project_count', r.project_count,
+                      'branch_count', r.branch_count,
+                      'percentage_of_rows', r.percentage_of_rows,
+                      'size_kb', r.size_kb,
+                      'last_modified', r.last_modified
+                  ) ORDER BY r.row_num
+              ) FILTER (WHERE r.row_num > ${offset} AND r.row_num <= ${offset + pageSize}),
+              '[]'::json
+          ) as items
+      FROM ranked r;
       `);
 
-      const items = rows.map(row => ({
-        ...row,
-        chunk_count: Number(row.chunk_count),
-        project_count: Number(row.project_count),
-        branch_count: Number(row.branch_count),
-        percentage_of_rows: Number(row.percentage_of_rows),
-        size_kb: Number(row.size_kb),
+      const resultRow = rows[0] as { total?: number; items?: unknown } | undefined;
+      const total = Number(resultRow?.total ?? 0);
+      const rawItems = Array.isArray(resultRow?.items) ? resultRow.items : [];
+      const items = rawItems.map(row => ({
+        ...(row as Record<string, unknown>),
+        chunk_count: Number((row as Record<string, unknown>).chunk_count),
+        project_count: Number((row as Record<string, unknown>).project_count),
+        branch_count: Number((row as Record<string, unknown>).branch_count),
+        percentage_of_rows: Number((row as Record<string, unknown>).percentage_of_rows),
+        size_kb: Number((row as Record<string, unknown>).size_kb),
       }));
 
       return IndexOperationalInfoSchema.parse({
@@ -200,17 +213,10 @@ export const codeIndexingAdminRouter = createTRPCRouter({
       const userIdColumn = code_indexing_manifest.kilo_user_id.name;
       const userEmailColumn = kilocode_users.google_user_email.name;
 
-      const { rows: countRows } = await db.execute(sql`
-      SELECT COUNT(DISTINCT ${sql.identifier(userIdColumn)})::int as total
-      FROM ${sql.identifier(manifestTableName)}
-      WHERE ${sql.identifier(userIdColumn)} IS NOT NULL
-    `);
-      const total = Number(countRows[0]?.total || 0);
-
       const { rows } = await db.execute(sql`
-      WITH table_stats AS (
+      WITH table_stats AS MATERIALIZED (
           SELECT
-              ${sql.identifier(userIdColumn)},
+              ${sql.identifier(userIdColumn)} AS kilo_user_id,
               SUM(chunk_count) as chunk_count,
               SUM(chunk_count) * 100.0 / SUM(SUM(chunk_count)) OVER () as percentage,
               COUNT(DISTINCT project_id) as project_count,
@@ -220,36 +226,56 @@ export const codeIndexingAdminRouter = createTRPCRouter({
           WHERE ${sql.identifier(userIdColumn)} IS NOT NULL
           GROUP BY ${sql.identifier(userIdColumn)}
       ),
-      total_chunks AS (
+      joined AS (
           SELECT
-              SUM(chunk_count) as total_chunks
-          FROM ${sql.identifier(manifestTableName)}
-          WHERE ${sql.identifier(userIdColumn)} IS NOT NULL
+              ts.kilo_user_id,
+              u.${sql.identifier(userEmailColumn)} as user_email,
+              ts.chunk_count::int as chunk_count,
+              ts.project_count::int as project_count,
+              ts.branch_count::int as branch_count,
+              ROUND(ts.percentage, 2) as percentage_of_rows,
+              ${chunkCountToSizeKbSql(sql.raw('ts.chunk_count'))} as size_kb,
+              ts.last_modified
+          FROM table_stats ts
+          LEFT JOIN ${sql.identifier(usersTableName)} u ON ts.kilo_user_id = u.id
+      ),
+      ranked AS (
+          SELECT
+              j.*,
+              ROW_NUMBER() OVER (ORDER BY ${sql.identifier(sortColumn)} ${sql.raw(sortOrder.toUpperCase())}) as row_num,
+              COUNT(*) OVER ()::int as total
+          FROM joined j
       )
       SELECT
-          ts.${sql.identifier(userIdColumn)},
-          u.${sql.identifier(userEmailColumn)} as user_email,
-          ts.chunk_count::int,
-          ts.project_count::int,
-          ts.branch_count::int,
-          ROUND(ts.percentage, 2) as percentage_of_rows,
-          ${chunkCountToSizeKbSql(sql.raw('ts.chunk_count'))} as size_kb,
-          ts.last_modified
-      FROM table_stats ts
-      CROSS JOIN total_chunks
-      LEFT JOIN ${sql.identifier(usersTableName)} u ON ts.${sql.identifier(userIdColumn)} = u.id
-      ORDER BY ${sql.identifier(sortColumn)} ${sql.raw(sortOrder.toUpperCase())}
-      LIMIT ${pageSize}
-      OFFSET ${offset};
+          COALESCE(MAX(r.total), 0)::int as total,
+          COALESCE(
+              JSON_AGG(
+                  JSON_BUILD_OBJECT(
+                      'kilo_user_id', r.kilo_user_id,
+                      'user_email', r.user_email,
+                      'chunk_count', r.chunk_count,
+                      'project_count', r.project_count,
+                      'branch_count', r.branch_count,
+                      'percentage_of_rows', r.percentage_of_rows,
+                      'size_kb', r.size_kb,
+                      'last_modified', r.last_modified
+                  ) ORDER BY r.row_num
+              ) FILTER (WHERE r.row_num > ${offset} AND r.row_num <= ${offset + pageSize}),
+              '[]'::json
+          ) as items
+      FROM ranked r;
       `);
 
-      const items = rows.map(row => ({
-        ...row,
-        chunk_count: Number(row.chunk_count),
-        project_count: Number(row.project_count),
-        branch_count: Number(row.branch_count),
-        percentage_of_rows: Number(row.percentage_of_rows),
-        size_kb: Number(row.size_kb),
+      const resultRow = rows[0] as { total?: number; items?: unknown } | undefined;
+      const total = Number(resultRow?.total ?? 0);
+      const rawItems = Array.isArray(resultRow?.items) ? resultRow.items : [];
+      const items = rawItems.map(row => ({
+        ...(row as Record<string, unknown>),
+        chunk_count: Number((row as Record<string, unknown>).chunk_count),
+        project_count: Number((row as Record<string, unknown>).project_count),
+        branch_count: Number((row as Record<string, unknown>).branch_count),
+        percentage_of_rows: Number((row as Record<string, unknown>).percentage_of_rows),
+        size_kb: Number((row as Record<string, unknown>).size_kb),
       }));
 
       return UserIndexOperationalInfoSchema.parse({

@@ -7,7 +7,6 @@ import { EmptyState, StateAction } from '@/components/empty-state';
 import { clearSavedCommandsDraft } from '@/components/profiles/profile-commands-draft';
 import {
   addCommand,
-  commandRowA11yLabel,
   MAX_SETUP_COMMANDS,
   moveCommand,
   nonBlankCommands,
@@ -16,10 +15,9 @@ import {
   sameCommands,
 } from '@/components/profiles/profile-commands-model';
 import { CommandsSkeleton } from '@/components/profiles/profile-commands-skeleton';
+import { ProfileCommandRow } from '@/components/profiles/profile-command-row';
 import { ProfileManageSlot } from '@/components/profiles/profile-manage-slot';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
-import { ReorderableItem, ReorderableItemActions } from '@/components/profiles/reorderable-item';
-import { SetupCommandField } from '@/components/profiles/setup-command-field';
 import { ProfileSectionHeader } from '@/components/profiles/profile-section-header';
 import { QueryError } from '@/components/query-error';
 import { TabScreenScrollView } from '@/components/tab-screen';
@@ -112,6 +110,8 @@ function ProfileCommandsScreenContent({
   // handler captured, because the field's last edit may not have re-rendered.
   const commandsRef = useRef(commands);
   commandsRef.current = commands;
+  const saveRef = useRef(save);
+  saveRef.current = save;
   const leavingRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -149,42 +149,64 @@ function ProfileCommandsScreenContent({
     }
   }
 
-  const commit = (index: number) => {
-    const value = commands[index]?.trim() ?? '';
-    if (value.length === 0) {
-      // A blank draft row is not a command: leave it local until it has text.
-      return;
-    }
-    if (sameCommands(nonBlankCommands(commands), persistedRef.current)) {
-      return;
-    }
-    void save(commands);
-  };
+  // Row callbacks read the rendered list and the newest save function through
+  // refs, so their identities stay stable and memoized rows only reconcile
+  // when their own props change.
+  const change = useCallback(
+    (index: number, value: string) => {
+      setCommands(current => replaceCommand(current, index, value));
+    },
+    [setCommands]
+  );
 
-  const move = (index: number, delta: number) => {
-    const next = moveCommand(commands, index, delta);
-    if (sameCommands(next, commands)) {
-      return;
-    }
-    setCommands(next);
-    setGeneration(current => current + 1);
-    void save(next);
-  };
+  const commit = useCallback(
+    (index: number) => {
+      const current = commandsRef.current;
+      const value = current[index]?.trim() ?? '';
+      if (value.length === 0) {
+        // A blank draft row is not a command: leave it local until it has text.
+        return;
+      }
+      if (sameCommands(nonBlankCommands(current), persistedRef.current)) {
+        return;
+      }
+      void saveRef.current(current);
+    },
+    [persistedRef]
+  );
 
-  const remove = (index: number) => {
-    const next = removeCommand(commands, index);
-    if (next.length === commands.length) {
-      return;
-    }
-    setCommands(next);
-    setGeneration(current => current + 1);
-    void save(next);
-  };
+  const move = useCallback(
+    (index: number, delta: number) => {
+      const current = commandsRef.current;
+      const next = moveCommand(current, index, delta);
+      if (sameCommands(next, current)) {
+        return;
+      }
+      setCommands(next);
+      setGeneration(count => count + 1);
+      void saveRef.current(next);
+    },
+    [setCommands, setGeneration]
+  );
 
-  const add = () => {
-    setCommands(addCommand(commands));
-    setGeneration(current => current + 1);
-  };
+  const remove = useCallback(
+    (index: number) => {
+      const current = commandsRef.current;
+      const next = removeCommand(current, index);
+      if (next.length === current.length) {
+        return;
+      }
+      setCommands(next);
+      setGeneration(count => count + 1);
+      void saveRef.current(next);
+    },
+    [setCommands, setGeneration]
+  );
+
+  const add = useCallback(() => {
+    setCommands(addCommand(commandsRef.current));
+    setGeneration(count => count + 1);
+  }, [setCommands, setGeneration]);
 
   /**
    * The screen has no save control, so every leave — the header arrow, the
@@ -235,70 +257,6 @@ function ProfileCommandsScreenContent({
     void leave(repeat);
   });
 
-  const renderCommandRow = (command: string, index: number) => {
-    const isFirst = index === 0;
-    const isLast = index === commands.length - 1;
-    // Every row is a command slot, so a blank draft row keeps the position it
-    // occupies in the list and its controls name that command, as the saved
-    // rows around it do.
-    const position = index + 1;
-    const upLabel = t('profiles.moveCommandUp', { position });
-    const downLabel = t('profiles.moveCommandDown', { position });
-    const deleteLabel = t('profiles.deleteCommand', { position });
-    // The field's label is also its accessible name, so it carries the same
-    // position the row's move and delete controls announce.
-    const commandLabel = t('profiles.commandLabelPosition', { position });
-    const rowHint = commandRowA11yLabel(index, commands.length);
-    return (
-      <ReorderableItem
-        key={`${generation}-${index}`}
-        actions={
-          canManage ? (
-            <ReorderableItemActions
-              moveUp={{
-                label: upLabel,
-                hint: rowHint,
-                disabled: isFirst,
-                onPress: () => {
-                  move(index, -1);
-                },
-              }}
-              moveDown={{
-                label: downLabel,
-                hint: rowHint,
-                disabled: isLast,
-                onPress: () => {
-                  move(index, 1);
-                },
-              }}
-              remove={{
-                label: deleteLabel,
-                hint: rowHint,
-                onPress: () => {
-                  remove(index);
-                },
-              }}
-            />
-          ) : undefined
-        }
-      >
-        <SetupCommandField
-          command={command}
-          label={commandLabel}
-          multiline
-          accessibilityHint={rowHint}
-          readOnly={!canManage}
-          onChangeText={value => {
-            setCommands(current => replaceCommand(current, index, value));
-          }}
-          onEndEditing={() => {
-            commit(index);
-          }}
-        />
-      </ReorderableItem>
-    );
-  };
-
   let content: ReactNode = null;
   if (commandsQuery.isPending) {
     content = <CommandsSkeleton />;
@@ -319,7 +277,21 @@ function ProfileCommandsScreenContent({
   } else {
     content = (
       <View className="gap-3">
-        <RowGroup>{commands.map((command, index) => renderCommandRow(command, index))}</RowGroup>
+        <RowGroup>
+          {commands.map((command, index) => (
+            <ProfileCommandRow
+              key={`${generation}-${index}`}
+              command={command}
+              index={index}
+              count={commands.length}
+              canManage={canManage}
+              onChange={change}
+              onCommit={commit}
+              onMove={move}
+              onRemove={remove}
+            />
+          ))}
+        </RowGroup>
         <ProfileManageSlot permission={permission}>
           {commands.length >= MAX_SETUP_COMMANDS ? (
             <AccessibleStatus

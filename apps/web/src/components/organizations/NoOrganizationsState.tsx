@@ -58,16 +58,16 @@ const EXAMPLE_ORGANIZATIONS: OrganizationCardOrg[] = [
 export function NoOrganizationsState() {
   return (
     <div className="flex min-w-0 flex-col gap-6">
-      <div className="text-center">
+      <div className="flex min-w-0 flex-col gap-2">
         <h2 className="type-heading text-foreground">
           You&apos;re not part of any organizations yet
         </h2>
-        <p className="type-body text-muted-foreground mt-2">
+        <p className="type-body text-muted-foreground">
           Take Kilo on a free 14-day test drive for your team
         </p>
       </div>
 
-      <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6">
+      <div className="flex w-full min-w-0 flex-col gap-6">
         <div className="flex min-w-0 flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2 px-1">
             <p className="text-muted-foreground text-sm">
@@ -83,7 +83,7 @@ export function NoOrganizationsState() {
         </div>
 
         <Card className="bg-surface-raised w-full min-w-0">
-          <CardContent className="p-6 text-center sm:p-8">
+          <CardContent className="p-6 sm:p-8">
             <h3 className="type-heading text-foreground mb-6">Scale with Kilo Code teams</h3>
 
             <div className="grid gap-4 text-left md:grid-cols-3">

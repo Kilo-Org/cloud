@@ -215,31 +215,55 @@ function quantLabel(path: string): string {
   return quantOf(path) ?? name.slice(0, -'.gguf'.length);
 }
 
-/** Smallest first. */
+/** Non-files, non-GGUF files, and split shards cannot be runnable quantizations. */
+function isRunnableGguf(entry: unknown): boolean {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face tree entries are untrusted JSON; this cheap guard skips Zod work for non-file entries
+  if (typeof entry !== 'object' || entry === null) {
+    return false;
+  }
+  if (!('type' in entry) || entry.type !== 'file' || !('path' in entry)) {
+    return false;
+  }
+  return (
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hugging Face tree entries are untrusted JSON; a non-string path cannot name a runnable GGUF file
+    typeof entry.path === 'string' && /\.gguf$/i.test(entry.path) && !SPLIT_FILE.test(entry.path)
+  );
+}
+
+/** In tree order. */
 function ggufFiles(tree: unknown): readonly HfFile[] {
   const files: HfFile[] = [];
   for (const entry of entries.parse(tree)) {
-    const file = treeEntry.safeParse(entry);
-    if (file.success && /\.gguf$/i.test(file.data.path) && !SPLIT_FILE.test(file.data.path)) {
-      files.push({ path: file.data.path, sizeBytes: file.data.size, sha256: file.data.lfs.oid });
+    if (isRunnableGguf(entry)) {
+      const file = treeEntry.safeParse(entry);
+      if (file.success) {
+        files.push({ path: file.data.path, sizeBytes: file.data.size, sha256: file.data.lfs.oid });
+      }
     }
   }
-  // eslint-disable-next-line unicorn/no-array-sort -- Hermes ships no Array.prototype.toSorted; the list is local
-  return files.sort((a, b) => a.sizeBytes - b.sizeBytes);
+  return files;
+}
+
+/** The first file of the smallest size, so equal sizes keep their order. */
+function smallestOf(files: readonly HfFile[]): HfFile | undefined {
+  let smallest: HfFile | undefined = files[0];
+  for (const file of files) {
+    if (smallest === undefined || file.sizeBytes < smallest.sizeBytes) {
+      smallest = file;
+    }
+  }
+  return smallest;
 }
 
 /** The projector with the model's own quantization, else the smallest one. */
 function projectorFor(label: string, projectors: readonly HfFile[]): HfFile | undefined {
-  return (
-    projectors.find(
-      projector =>
-        quantLabel(projector.path).localeCompare(label, 'en', { sensitivity: 'accent' }) === 0
-    ) ?? projectors[0]
-  );
+  const matches = (projector: HfFile) =>
+    quantLabel(projector.path).localeCompare(label, 'en', { sensitivity: 'accent' }) === 0;
+  return smallestOf(projectors.filter(projector => matches(projector))) ?? smallestOf(projectors);
 }
 
 /**
- * The model files, smallest first. Auxiliary weights (MTP, draft, adapter,
+ * The model files, in their given order. Auxiliary weights (MTP, draft, adapter,
  * importance matrix, embedding) are never the model, and neither is a file far
  * too small for the stated parameters at its quantization's bytes per weight.
  * The 0.65 factor leaves room for tied embeddings and a smaller vocabulary; a
@@ -271,7 +295,7 @@ function quantFiles(files: readonly HfFile[], parameters: number | undefined): r
  */
 export function smallestDownloadBytes(tree: unknown, parameters?: number): number | undefined {
   const files = ggufFiles(tree);
-  const [smallest] = quantFiles(files, parameters);
+  const smallest = smallestOf(quantFiles(files, parameters));
   if (smallest === undefined) {
     return undefined;
   }
@@ -297,7 +321,8 @@ export function hfModelName(id: string): string {
  * file the pinned catalog already offers keeps the catalog's identity.
  */
 export function readModelDetail(info: HfRepoInfo, tree: unknown): HfModelDetail {
-  const files = ggufFiles(tree);
+  // eslint-disable-next-line unicorn/no-array-sort -- Hermes ships no Array.prototype.toSorted; the list is local
+  const files = [...ggufFiles(tree)].sort((a, b) => a.sizeBytes - b.sizeBytes);
   const projectors = files.filter(file => PROJECTOR_FILE.test(file.path));
   const license = licenseOf(info.cardData);
   const name = hfModelName(info.id);

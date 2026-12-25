@@ -79,6 +79,7 @@ import {
   fetchSessionSnapshot,
   fetchSessionMessagesPage,
   fetchSessionDiff,
+  type FetchedSessionDiff,
   deleteSession as deleteSessionIngest,
   fetchSharedSession,
   shareSession as shareSessionIngest,
@@ -100,7 +101,6 @@ import {
   projectKnownCloudAgentPath,
   getSessionMessagesPageInputSchema,
   CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
-  type SessionDiffRead,
 } from '@kilocode/session-ingest-contracts';
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
 import { validatedRootManifestEntries } from './worktree-session-manifest';
@@ -337,6 +337,20 @@ const HOSTED_CANDIDATES_READ_BUDGET_MS = 5_000;
 const MAX_SESSION_SEARCH_OFFSET = 20 * RECENT_DAYS_LIMIT;
 /** Upper bound of PostgreSQL `integer`; a larger needle cannot be a `pr_number`. */
 const PG_MAX_INTEGER = 2_147_483_647;
+
+function isValidPostgresPrNumber(value: number | null): value is number {
+  return value !== null && Number.isInteger(value) && value > 0 && value <= PG_MAX_INTEGER;
+}
+
+function sessionPrNumberMatchesParsed(
+  session: Pick<CliSessionV2, 'pr_number'>,
+  parsedNumber: number
+): boolean {
+  return (
+    isValidPostgresPrNumber(parsedNumber) &&
+    (session.pr_number === null || session.pr_number === parsedNumber)
+  );
+}
 
 /**
  * If a refresh was performed within this window, the mutation short-circuits
@@ -1542,6 +1556,595 @@ function manifestChatStatus(
   };
 }
 
+const REFRESH_ASSOCIATED_PR_BATCH_LIMIT = 20;
+const REFRESH_ASSOCIATED_PR_BATCH_CONCURRENCY = 4;
+
+type AssociatedPrRefreshRow = AssociatedPrRow & {
+  session: CliSessionV2;
+  cache_updated_at: string | null;
+  cache_git_url?: string | null;
+  cache_git_branch?: string | null;
+};
+
+type AssociatedPrCacheRow = AssociatedPrRow & {
+  updated_at: string;
+  owned_by_organization_id?: string | null;
+  owned_by_user_id?: string | null;
+};
+
+type RefreshAssociatedPullRequestDeps = {
+  getIntegration: (
+    session: Pick<CliSessionV2, 'organization_id'>
+  ) => Promise<Awaited<ReturnType<typeof getIntegrationForOwner>>>;
+  loadFallbackCache: (
+    cacheIdentity: SQL,
+    identityKey: string
+  ) => Promise<AssociatedPrCacheRow | null>;
+};
+
+type RefreshAssociatedPullRequestResult = {
+  associatedPr: ReturnType<typeof formatAssociatedPr> | null;
+};
+
+function associatedPrCacheIdentityKey(
+  gitUrl: string,
+  prNumber: number,
+  organizationId: string | null | undefined,
+  userId: string
+): string {
+  return `${normalizeGitUrl(gitUrl)}\u0000${prNumber}\u0000${
+    organizationId ? `org:${organizationId}` : `user:${userId}`
+  }`;
+}
+
+function associatedPrCacheIdentity(
+  session: Pick<CliSessionV2, 'organization_id'>,
+  userId: string,
+  gitUrl: string,
+  prNumber: number
+): SQL {
+  return and(
+    eq(github_branch_pull_requests.git_url, normalizeGitUrl(gitUrl)),
+    eq(github_branch_pull_requests.pr_number, prNumber),
+    session.organization_id
+      ? and(
+          eq(github_branch_pull_requests.owned_by_organization_id, session.organization_id),
+          isNull(github_branch_pull_requests.owned_by_user_id)
+        )
+      : and(
+          eq(github_branch_pull_requests.owned_by_user_id, userId),
+          isNull(github_branch_pull_requests.owned_by_organization_id)
+        )
+  ) as SQL;
+}
+
+function batchRefreshError(error: unknown): { code: string; message: string } {
+  if (error instanceof TRPCError) return { code: error.code, message: error.message };
+  return { code: 'INTERNAL_SERVER_ERROR', message: 'Failed to refresh associated pull request' };
+}
+
+async function revokeSessionPrLinkVerification(sessionId: string, userId: string) {
+  await db
+    .update(cli_sessions_v2)
+    .set({ pr_link_verified_at: null })
+    .where(
+      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, userId))
+    );
+}
+
+async function refreshAssociatedPullRequestForSession(
+  ctx: TRPCContext,
+  row: AssociatedPrRefreshRow,
+  sessionId: string,
+  deps: RefreshAssociatedPullRequestDeps
+): Promise<RefreshAssociatedPullRequestResult> {
+  const { session } = row;
+
+  const sessionPr: SessionPrFields = {
+    platform: session.platform,
+    pr_url: session.pr_url,
+    pr_number: session.pr_number,
+    updated_at: session.updated_at,
+    git_url: session.git_url,
+    pr_link_verified_at: session.pr_link_verified_at,
+  };
+
+  let cacheRow: AssociatedPrRow = {
+    pr_url: row.pr_url,
+    pr_number: row.pr_number,
+    pr_state: row.pr_state,
+    pr_title: row.pr_title,
+    pr_head_sha: row.pr_head_sha,
+    pr_observations: row.pr_observations,
+    pr_last_synced_at: row.pr_last_synced_at,
+    pr_review_decision: row.pr_review_decision,
+    review_decision_pending: row.review_decision_pending,
+    pr_base_ref: row.pr_base_ref,
+    stack_number: row.stack_number,
+    stack_position: row.stack_position,
+    stack_size: row.stack_size,
+    pr_from_workspace: row.pr_from_workspace,
+  };
+  let cacheUpdatedAt = row.cache_updated_at;
+
+  // The PR of the session's Cloud Agent workspace (a PR on the branch the
+  // workspace has checked out) is refreshed by number. It needs no link of
+  // the session's own, so the session link is neither verified nor revoked.
+  const fromWorkspace = row.pr_from_workspace === true && row.pr_url !== null;
+
+  // Non-GitHub sessions never call GitHub. A verified link (if any) comes
+  // from the cache; an unverified one shows nothing.
+  if (session.platform !== 'github' && !fromWorkspace) {
+    return { associatedPr: formatAssociatedPr(sessionPr, cacheRow) };
+  }
+
+  const sessionPrUrl = fromWorkspace ? row.pr_url : session.pr_url;
+  const parsed = sessionPrUrl ? parseGitHubPrUrl(sessionPrUrl) : null;
+  const gitUrl = fromWorkspace ? row.cache_git_url : session.git_url;
+  const branch = fromWorkspace ? row.cache_git_branch : session.git_branch;
+
+  // No candidate without a stored link, a parseable PR URL, and the repo +
+  // branch identity the evidence contract requires.
+  if (!sessionPrUrl || !parsed || gitUrl == null || branch == null) {
+    return { associatedPr: formatAssociatedPr(sessionPr, cacheRow) };
+  }
+
+  // The stored link itself must name the session's repository. A link that
+  // names another repo is rejected without a GitHub call and its stale
+  // verification is revoked.
+  if (!fromWorkspace && !pullRequestUrlMatchesRepo(sessionPrUrl, gitUrl)) {
+    if (session.pr_link_verified_at !== null) {
+      await revokeSessionPrLinkVerification(sessionId, ctx.user.id);
+    }
+    return { associatedPr: null };
+  }
+
+  // A number outside PostgreSQL `integer` or disagreeing with the stored
+  // session link cannot be queried against `pr_number`. A non-workspace
+  // session link that cannot be trusted is revoked and hidden.
+  if (
+    !isValidPostgresPrNumber(parsed.number) ||
+    (!fromWorkspace && !sessionPrNumberMatchesParsed(session, parsed.number))
+  ) {
+    if (fromWorkspace) return { associatedPr: formatAssociatedPr(sessionPr, cacheRow) };
+    if (session.pr_link_verified_at !== null) {
+      await revokeSessionPrLinkVerification(sessionId, ctx.user.id);
+    }
+    return { associatedPr: null };
+  }
+
+  const cacheIdentity = associatedPrCacheIdentity(session, ctx.user.id, gitUrl, parsed.number);
+  // An unverified session is excluded from the join even if another session cached this PR.
+  if (cacheUpdatedAt === null) {
+    const existingCache = await deps.loadFallbackCache(
+      cacheIdentity,
+      associatedPrCacheIdentityKey(gitUrl, parsed.number, session.organization_id, ctx.user.id)
+    );
+    if (existingCache) {
+      cacheRow = existingCache;
+      cacheUpdatedAt = existingCache.updated_at;
+    }
+  }
+
+  // Throttle: skip the fetch only when the session's link is already
+  // verified and the matching cache row was synced recently.
+  if (
+    (fromWorkspace || session.pr_link_verified_at !== null) &&
+    cacheRow.pr_url !== null &&
+    samePullRequest(sessionPrUrl, cacheRow.pr_url) &&
+    cacheRow.pr_last_synced_at !== null
+  ) {
+    const lastSyncedMs = Date.parse(cacheRow.pr_last_synced_at);
+    if (Number.isFinite(lastSyncedMs) && Date.now() - lastSyncedMs < REFRESH_THROTTLE_MS) {
+      return { associatedPr: formatAssociatedPr(sessionPr, cacheRow) };
+    }
+  }
+
+  // Resolve the GitHub installation for this session's owner.
+  const integration = await deps.getIntegration(session);
+
+  if (!integration?.platform_installation_id) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'No GitHub integration configured for this session',
+      cause: { reason: 'no_integration' },
+    });
+  }
+
+  const installationId = Number(integration.platform_installation_id);
+  if (!Number.isFinite(installationId)) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'GitHub installation ID is malformed',
+      cause: { reason: 'malformed_installation' },
+    });
+  }
+  const appType = integration.github_app_type ?? 'standard';
+  const refreshBudget = await claimPrRefresh({
+    appType,
+    installationId: String(installationId),
+    owner: session.organization_id
+      ? { type: 'org', id: session.organization_id }
+      : { type: 'user', id: ctx.user.id },
+    repo: `${parsed.owner}/${parsed.repo}`,
+    number: parsed.number,
+  });
+  if (!refreshBudget.allowed) {
+    throw new TRPCError({
+      code: refreshBudget.reason === 'unavailable' ? 'SERVICE_UNAVAILABLE' : 'TOO_MANY_REQUESTS',
+      message:
+        refreshBudget.reason === 'unavailable'
+          ? 'PR refresh is temporarily unavailable. Cached PR data is unchanged.'
+          : refreshBudget.reason === 'rate_limited'
+            ? `GitHub rate limit reached; try again after ${refreshBudget.retryAt.toISOString()}`
+            : `PR refresh was already attempted; try again after ${refreshBudget.retryAt.toISOString()}`,
+      cause: {
+        reason: refreshBudget.reason,
+        retryAt: refreshBudget.retryAt.toISOString(),
+      },
+    });
+  }
+  const signal = AbortSignal.timeout(45_000);
+
+  // Fetch the PR by number from the stored link. When the session reported
+  // a head SHA that may not be the current PR head, also fetch the PR's
+  // commits so the SHA can be matched against them.
+  let fetched;
+  try {
+    fetched = await fetchPullRequestByNumber({
+      installationId,
+      owner: parsed.owner,
+      repo: parsed.repo,
+      number: parsed.number,
+      appType,
+      includeCommits: !fromWorkspace && session.pr_head_sha != null,
+      expectedHeadSha: fromWorkspace ? null : session.pr_head_sha,
+      signal,
+    });
+  } catch (error) {
+    const rateLimit = toGitHubRateLimitError(error);
+    if (rateLimit) {
+      await deferPrRefresh({
+        appType,
+        installationId: String(installationId),
+        resetAt: rateLimit.resetAt,
+      });
+      throw new TRPCError({
+        code: 'TOO_MANY_REQUESTS',
+        message: `GitHub rate limit reached; try again after ${rateLimit.resetAt.toISOString()}`,
+        cause: { reason: 'rate_limited', retryAt: rateLimit.resetAt.toISOString() },
+      });
+    }
+    if (isGitHubIpAllowListDenial(error)) {
+      logExceptInTest(
+        JSON.stringify({
+          event: 'github.pr_refresh_denied',
+          reason: GITHUB_IP_ALLOW_LIST_ERROR,
+        })
+      );
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message:
+          'The GitHub organization IP allow list blocks Kilo from refreshing this pull request. Ask a GitHub organization administrator to review the allow list.',
+      });
+    }
+    captureException(error, {
+      tags: {
+        source: 'cli-sessions-v2-router',
+        endpoint: 'refreshAssociatedPullRequest',
+      },
+      extra: { sessionId, owner: parsed.owner, repo: parsed.repo, number: parsed.number },
+    });
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to fetch pull request from GitHub',
+      cause: { reason: 'fetch_failed' },
+    });
+  }
+
+  // Hard evidence: the link is accepted only when GitHub agrees it is this
+  // session's PR. A wrong link is worse than no link.
+  const verification = !fetched
+    ? ({ verified: false } as const)
+    : fromWorkspace
+      ? {
+          verified:
+            fetched.headRef === branch &&
+            !!fetched.baseRepoFullName &&
+            fetched.baseRepoFullName.toLowerCase() ===
+              (fetched.headRepoFullName ?? '').toLowerCase(),
+        }
+      : verifySessionPullRequestLink({
+          sessionRepo: { gitUrl, gitBranch: branch },
+          link: {
+            prUrl: sessionPrUrl,
+            prNumber: session.pr_number,
+            headRef: session.pr_head_ref,
+            headSha: session.pr_head_sha,
+          },
+          pullRequest: {
+            number: fetched.number,
+            baseRepoFullName: fetched.baseRepoFullName,
+            headRepoFullName: fetched.headRepoFullName,
+            headRef: fetched.headRef,
+            headSha: fetched.headSha,
+            commitShas: fetched.commitShas,
+          },
+        });
+
+  if (!verification.verified || !fetched) {
+    // Revoke any stale verification; show nothing rather than a guess.
+    if (!fromWorkspace && session.pr_link_verified_at !== null) {
+      await revokeSessionPrLinkVerification(sessionId, ctx.user.id);
+    }
+    return { associatedPr: null };
+  }
+
+  const previousObservations = prObservationsSchema.safeParse(cacheRow.pr_observations);
+  let observations = previousObservations.success
+    ? previousObservations.data
+    : createEmptyPrObservations();
+  let reviewDecision: ReviewDecision | null = null;
+  let reviewDecisionFetched = false;
+  try {
+    ({ observations, reviewDecision, reviewDecisionFetched } = await fetchPullRequestObservations({
+      installationId: String(installationId),
+      integrationId: integration.id,
+      owner: parsed.owner,
+      repo: parsed.repo,
+      number: fetched.number,
+      appType,
+      pullRequest: fetched,
+      existing: cacheRow.pr_observations,
+      signal,
+    }));
+  } catch (error) {
+    const rateLimit = toGitHubRateLimitError(error);
+    if (rateLimit) {
+      await deferPrRefresh({
+        appType,
+        installationId: String(installationId),
+        resetAt: rateLimit.resetAt,
+      });
+      throw new TRPCError({
+        code: 'TOO_MANY_REQUESTS',
+        message: `GitHub rate limit reached; try again after ${rateLimit.resetAt.toISOString()}`,
+        cause: { reason: 'rate_limited', retryAt: rateLimit.resetAt.toISOString() },
+      });
+    }
+    observations = {
+      ...observations,
+      checksComplete: false,
+      threadsComplete: false,
+      mergeability: undefined,
+      unavailable: ['checks', 'statuses', 'reviews'],
+    };
+    captureException(error, {
+      tags: { source: 'cli-sessions-v2-router', endpoint: 'refreshPullRequestObservations' },
+      extra: { sessionId },
+    });
+  }
+
+  // On conflict: only overwrite pr_review_decision when the fetch
+  // succeeded. A transient GraphQL failure must not erase an existing
+  // approved/changes_requested badge.
+  const prReviewDecisionConflictSet = reviewDecisionFetched
+    ? sql`excluded.pr_review_decision`
+    : github_branch_pull_requests.pr_review_decision;
+
+  const normalizedGitUrl = normalizeGitUrl(gitUrl);
+
+  const ownerValues = session.organization_id
+    ? {
+        owned_by_organization_id: session.organization_id,
+        owned_by_user_id: null,
+      }
+    : { owned_by_organization_id: null, owned_by_user_id: ctx.user.id };
+
+  // Cache keyed by PR identity (git_url, pr_number, owner), never by branch.
+  const conflictTarget = session.organization_id
+    ? [
+        github_branch_pull_requests.git_url,
+        github_branch_pull_requests.pr_number,
+        github_branch_pull_requests.owned_by_organization_id,
+      ]
+    : [
+        github_branch_pull_requests.git_url,
+        github_branch_pull_requests.pr_number,
+        github_branch_pull_requests.owned_by_user_id,
+      ];
+
+  const conflictTargetWhere = sql`${github_branch_pull_requests.pr_number} IS NOT NULL`;
+
+  // A fresh refresh observes the live GitHub stack at the PR's GitHub
+  // `updated_at`, so its watermark orders against webhook deliveries on the
+  // same clock and cannot beat a stack change that happened after the fetch.
+  const stackObservedAt = normalizeStackObservedAt(fetched.updatedAt);
+  const stack = normalizeStackMetadata(
+    {
+      number: fetched.stackNumber,
+      position: fetched.stackPosition,
+      size: fetched.stackSize,
+    },
+    fetched.number
+  );
+  const stackConflictSet = buildStackCacheConflictSet({
+    stack,
+    observedAt: stackObservedAt,
+    incoming: {
+      number: sql`excluded.stack_number`,
+      position: sql`excluded.stack_position`,
+      size: sql`excluded.stack_size`,
+      baseRef: sql`excluded.pr_base_ref`,
+      observations: sql`excluded.pr_observations`,
+    },
+  });
+
+  const [persisted] = await db
+    .insert(github_branch_pull_requests)
+    .values({
+      git_url: normalizedGitUrl,
+      git_branch: branch,
+      ...ownerValues,
+      pr_url: fetched.htmlUrl,
+      pr_number: fetched.number,
+      pr_state: fetched.state,
+      pr_title: fetched.title,
+      pr_head_sha: fetched.headSha,
+      pr_observations: attachStackObservedAt(observations, stackObservedAt),
+      pr_review_decision: reviewDecision,
+      review_decision_pending: !reviewDecisionFetched,
+      review_decision_fetching_at: null,
+      pr_last_synced_at: sql`now()`,
+      pr_base_ref: fetched.baseRef ?? null,
+      stack_number: stack.number,
+      stack_position: stack.position,
+      stack_size: stack.size,
+    })
+    .onConflictDoUpdate({
+      target: conflictTarget,
+      targetWhere: conflictTargetWhere,
+      // Do not overwrite a webhook or observation accepted during the GitHub reads.
+      setWhere:
+        cacheUpdatedAt === null
+          ? sql`false`
+          : eq(github_branch_pull_requests.updated_at, cacheUpdatedAt),
+      set: {
+        pr_url: sql`excluded.pr_url`,
+        pr_number: sql`excluded.pr_number`,
+        pr_state: sql`excluded.pr_state`,
+        pr_title: sql`excluded.pr_title`,
+        pr_head_sha: sql`excluded.pr_head_sha`,
+        pr_observations: stackConflictSet.pr_observations,
+        pr_review_decision: prReviewDecisionConflictSet,
+        review_decision_pending: reviewDecisionFetched
+          ? false
+          : github_branch_pull_requests.review_decision_pending,
+        review_decision_fetching_at: reviewDecisionFetched
+          ? null
+          : github_branch_pull_requests.review_decision_fetching_at,
+        pr_last_synced_at: sql`now()`,
+        updated_at: sql`now()`,
+        pr_base_ref: stackConflictSet.pr_base_ref,
+        stack_number: stackConflictSet.stack_number,
+        stack_position: stackConflictSet.stack_position,
+        stack_size: stackConflictSet.stack_size,
+      },
+    })
+    .returning({
+      pr_url: github_branch_pull_requests.pr_url,
+      pr_number: github_branch_pull_requests.pr_number,
+      pr_state: github_branch_pull_requests.pr_state,
+      pr_title: github_branch_pull_requests.pr_title,
+      pr_head_sha: github_branch_pull_requests.pr_head_sha,
+      pr_observations: github_branch_pull_requests.pr_observations,
+      pr_last_synced_at: github_branch_pull_requests.pr_last_synced_at,
+      pr_review_decision: github_branch_pull_requests.pr_review_decision,
+      review_decision_pending: github_branch_pull_requests.review_decision_pending,
+      pr_base_ref: github_branch_pull_requests.pr_base_ref,
+      stack_number: github_branch_pull_requests.stack_number,
+      stack_position: github_branch_pull_requests.stack_position,
+      stack_size: github_branch_pull_requests.stack_size,
+    });
+
+  // The link passed verification; record it so the read path can show it.
+  if (!fromWorkspace)
+    await db
+      .update(cli_sessions_v2)
+      .set({ pr_link_verified_at: sql`now()` })
+      .where(
+        and(
+          eq(cli_sessions_v2.session_id, sessionId),
+          eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+          eq(cli_sessions_v2.pr_url, sessionPrUrl),
+          eq(cli_sessions_v2.git_url, gitUrl),
+          sql`${cli_sessions_v2.pr_head_sha} IS NOT DISTINCT FROM ${session.pr_head_sha}`,
+          sql`${cli_sessions_v2.pr_head_ref} IS NOT DISTINCT FROM ${session.pr_head_ref}`,
+          sql`${cli_sessions_v2.git_branch} IS NOT DISTINCT FROM ${session.git_branch}`
+        )
+      );
+
+  const verifiedSessionPr: SessionPrFields = {
+    ...sessionPr,
+    pr_link_verified_at: new Date().toISOString(),
+  };
+  const winningCache =
+    persisted ??
+    (await db.select().from(github_branch_pull_requests).where(cacheIdentity).limit(1))[0];
+  return {
+    associatedPr: formatAssociatedPr(verifiedSessionPr, {
+      ...(winningCache ?? cacheRow),
+      pr_from_workspace: fromWorkspace,
+    }),
+  };
+}
+
+async function loadBatchFallbackCaches(
+  ctx: TRPCContext,
+  rows: readonly AssociatedPrRefreshRow[]
+): Promise<Map<string, AssociatedPrCacheRow>> {
+  const identities = new Map<string, SQL>();
+  for (const row of rows) {
+    if (row.cache_updated_at !== null) continue;
+    const session = row.session;
+    if (session.platform !== 'github') continue;
+    if (!session.pr_url || session.git_url == null || session.git_branch == null) continue;
+    const parsed = parseGitHubPrUrl(session.pr_url);
+    if (!parsed || !isValidPostgresPrNumber(parsed.number)) continue;
+    if (!sessionPrNumberMatchesParsed(session, parsed.number)) continue;
+    if (!pullRequestUrlMatchesRepo(session.pr_url, session.git_url)) continue;
+    const key = associatedPrCacheIdentityKey(
+      session.git_url,
+      parsed.number,
+      session.organization_id,
+      ctx.user.id
+    );
+    if (!identities.has(key)) {
+      identities.set(
+        key,
+        associatedPrCacheIdentity(session, ctx.user.id, session.git_url, parsed.number)
+      );
+    }
+  }
+  if (identities.size === 0) return new Map();
+  const predicates = [...identities.values()];
+  const cacheRows = await db
+    .select()
+    .from(github_branch_pull_requests)
+    .where(predicates.length === 1 ? predicates[0] : or(...predicates))
+    .limit(predicates.length);
+  const rowsByKey = new Map<string, AssociatedPrCacheRow>();
+  for (const cacheRow of cacheRows) {
+    const key = associatedPrCacheIdentityKey(
+      cacheRow.git_url,
+      cacheRow.pr_number ?? -1,
+      cacheRow.owned_by_organization_id ?? null,
+      cacheRow.owned_by_user_id ?? ctx.user.id
+    );
+    rowsByKey.set(key, cacheRow as AssociatedPrCacheRow);
+  }
+  return rowsByKey;
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (true) {
+      const index = next++;
+      const item = items[index];
+      if (item === undefined) return;
+      results[index] = await fn(item, index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 /**
  * Router for cli_sessions_v2 table operations.
  * Used by cloud-agent-next for session storage and retrieval.
@@ -2678,9 +3281,10 @@ export const cliSessionsV2Router = createTRPCRouter({
   /**
    * The cumulative file diff for a V2 Kilo session, from session start to its
    * latest step, as stored by session ingest. File paths are workspace
-   * relative. A budget expiry surfaces as SERVICE_UNAVAILABLE and any other
-   * read failure as INTERNAL_SERVER_ERROR (both retryable on the client); an
-   * oversized diff is a typed `too_large` result.
+   * relative. A permanently missing stored diff surfaces as NOT_FOUND; a budget
+   * expiry or retryable read failure as SERVICE_UNAVAILABLE; any other read
+   * failure as INTERNAL_SERVER_ERROR; an oversized diff is a typed `too_large`
+   * result.
    */
   getSessionDiff: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
@@ -2688,7 +3292,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       await getSessionWithAccessCheck(input.session_id, ctx);
 
-      let diff: SessionDiffRead | null;
+      let diff: FetchedSessionDiff | null;
       try {
         diff = await fetchSessionDiff(input.session_id, ctx.user.id);
       } catch (error) {
@@ -2702,6 +3306,15 @@ export const cliSessionsV2Router = createTRPCRouter({
       }
       if (diff.kind === 'too_large') {
         return { kind: 'too_large' as const };
+      }
+      if (diff.kind === 'missing') {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Session diff not found' });
+      }
+      if (diff.kind === 'retryable_failure') {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Session diff temporarily unavailable',
+        });
       }
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
@@ -2840,471 +3453,148 @@ export const cliSessionsV2Router = createTRPCRouter({
         await ensureOrganizationAccess(ctx, session.organization_id);
       }
 
-      const sessionPr: SessionPrFields = {
-        platform: session.platform,
-        pr_url: session.pr_url,
-        pr_number: session.pr_number,
-        updated_at: session.updated_at,
-        git_url: session.git_url,
-        pr_link_verified_at: session.pr_link_verified_at,
-      };
-
-      let cacheRow: AssociatedPrRow = {
-        pr_url: row.pr_url,
-        pr_number: row.pr_number,
-        pr_state: row.pr_state,
-        pr_title: row.pr_title,
-        pr_head_sha: row.pr_head_sha,
-        pr_observations: row.pr_observations,
-        pr_last_synced_at: row.pr_last_synced_at,
-        pr_review_decision: row.pr_review_decision,
-        review_decision_pending: row.review_decision_pending,
-        pr_base_ref: row.pr_base_ref,
-        stack_number: row.stack_number,
-        stack_position: row.stack_position,
-        stack_size: row.stack_size,
-        pr_from_workspace: row.pr_from_workspace,
-      };
-      let cacheUpdatedAt = row.cache_updated_at;
-
-      // The PR of the session's Cloud Agent workspace (a PR on the branch the
-      // workspace has checked out) is refreshed by number. It needs no link of
-      // the session's own, so the session link is neither verified nor revoked.
-      const fromWorkspace = row.pr_from_workspace === true && row.pr_url !== null;
-
-      // Non-GitHub sessions never call GitHub. A verified link (if any) comes
-      // from the cache; an unverified one shows nothing.
-      if (session.platform !== 'github' && !fromWorkspace) {
-        return { associatedPr: formatAssociatedPr(sessionPr, cacheRow) };
-      }
-
-      const sessionPrUrl = fromWorkspace ? row.pr_url : session.pr_url;
-      const parsed = sessionPrUrl ? parseGitHubPrUrl(sessionPrUrl) : null;
-      const gitUrl = fromWorkspace ? row.cache_git_url : session.git_url;
-      const branch = fromWorkspace ? row.cache_git_branch : session.git_branch;
-
-      // No candidate without a stored link, a parseable PR URL, and the repo +
-      // branch identity the evidence contract requires.
-      if (!sessionPrUrl || !parsed || gitUrl == null || branch == null) {
-        return { associatedPr: formatAssociatedPr(sessionPr, cacheRow) };
-      }
-
-      // The stored link itself must name the session's repository. A link that
-      // names another repo is rejected without a GitHub call and its stale
-      // verification is revoked.
-      if (!fromWorkspace && !pullRequestUrlMatchesRepo(sessionPrUrl, gitUrl)) {
-        if (session.pr_link_verified_at !== null) {
-          await db
-            .update(cli_sessions_v2)
-            .set({ pr_link_verified_at: null })
-            .where(
-              and(
-                eq(cli_sessions_v2.session_id, sessionId),
-                eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
-              )
-            );
-        }
-        return { associatedPr: null };
-      }
-
-      const cacheIdentity = and(
-        eq(github_branch_pull_requests.git_url, normalizeGitUrl(gitUrl)),
-        eq(github_branch_pull_requests.pr_number, parsed.number),
-        session.organization_id
-          ? and(
-              eq(github_branch_pull_requests.owned_by_organization_id, session.organization_id),
-              isNull(github_branch_pull_requests.owned_by_user_id)
-            )
-          : and(
-              eq(github_branch_pull_requests.owned_by_user_id, ctx.user.id),
-              isNull(github_branch_pull_requests.owned_by_organization_id)
-            )
-      );
-      // An unverified session is excluded from the join even if another session cached this PR.
-      if (cacheUpdatedAt === null) {
-        const [existingCache] = await db
-          .select()
-          .from(github_branch_pull_requests)
-          .where(cacheIdentity)
-          .limit(1);
-        if (existingCache) {
-          cacheRow = existingCache;
-          cacheUpdatedAt = existingCache.updated_at;
-        }
-      }
-
-      // Throttle: skip the fetch only when the session's link is already
-      // verified and the matching cache row was synced recently.
-      if (
-        (fromWorkspace || session.pr_link_verified_at !== null) &&
-        cacheRow.pr_url !== null &&
-        samePullRequest(sessionPrUrl, cacheRow.pr_url) &&
-        cacheRow.pr_last_synced_at !== null
-      ) {
-        const lastSyncedMs = Date.parse(cacheRow.pr_last_synced_at);
-        if (Number.isFinite(lastSyncedMs) && Date.now() - lastSyncedMs < REFRESH_THROTTLE_MS) {
-          return { associatedPr: formatAssociatedPr(sessionPr, cacheRow) };
-        }
-      }
-
-      // Resolve the GitHub installation for this session's owner.
-      let integration;
-      if (session.organization_id) {
-        integration = await getIntegrationForOwner(
-          { type: 'org', id: session.organization_id },
-          PLATFORM.GITHUB
-        );
-      } else {
-        integration = await getIntegrationForOwner(
-          { type: 'user', id: ctx.user.id },
-          PLATFORM.GITHUB
-        );
-      }
-
-      if (!integration?.platform_installation_id) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'No GitHub integration configured for this session',
-          cause: { reason: 'no_integration' },
-        });
-      }
-
-      const installationId = Number(integration.platform_installation_id);
-      if (!Number.isFinite(installationId)) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'GitHub installation ID is malformed',
-          cause: { reason: 'malformed_installation' },
-        });
-      }
-      const appType = integration.github_app_type ?? 'standard';
-      const refreshBudget = await claimPrRefresh({
-        appType,
-        installationId: String(installationId),
-        owner: session.organization_id
-          ? { type: 'org', id: session.organization_id }
-          : { type: 'user', id: ctx.user.id },
-        repo: `${parsed.owner}/${parsed.repo}`,
-        number: parsed.number,
+      return refreshAssociatedPullRequestForSession(ctx, row, sessionId, {
+        getIntegration: session =>
+          session.organization_id
+            ? getIntegrationForOwner({ type: 'org', id: session.organization_id }, PLATFORM.GITHUB)
+            : getIntegrationForOwner({ type: 'user', id: ctx.user.id }, PLATFORM.GITHUB),
+        loadFallbackCache: async cacheIdentity => {
+          const [existingCache] = await db
+            .select()
+            .from(github_branch_pull_requests)
+            .where(cacheIdentity)
+            .limit(1);
+          return existingCache ?? null;
+        },
       });
-      if (!refreshBudget.allowed) {
-        throw new TRPCError({
-          code:
-            refreshBudget.reason === 'unavailable' ? 'SERVICE_UNAVAILABLE' : 'TOO_MANY_REQUESTS',
-          message:
-            refreshBudget.reason === 'unavailable'
-              ? 'PR refresh is temporarily unavailable. Cached PR data is unchanged.'
-              : refreshBudget.reason === 'rate_limited'
-                ? `GitHub rate limit reached; try again after ${refreshBudget.retryAt.toISOString()}`
-                : `PR refresh was already attempted; try again after ${refreshBudget.retryAt.toISOString()}`,
-          cause: {
-            reason: refreshBudget.reason,
-            retryAt: refreshBudget.retryAt.toISOString(),
-          },
-        });
-      }
-      const signal = AbortSignal.timeout(45_000);
+    }),
 
-      // Fetch the PR by number from the stored link. When the session reported
-      // a head SHA that may not be the current PR head, also fetch the PR's
-      // commits so the SHA can be matched against them.
-      let fetched;
-      try {
-        fetched = await fetchPullRequestByNumber({
-          installationId,
-          owner: parsed.owner,
-          repo: parsed.repo,
-          number: parsed.number,
-          appType,
-          includeCommits: !fromWorkspace && session.pr_head_sha != null,
-          expectedHeadSha: fromWorkspace ? null : session.pr_head_sha,
-          signal,
-        });
-      } catch (error) {
-        const rateLimit = toGitHubRateLimitError(error);
-        if (rateLimit) {
-          await deferPrRefresh({
-            appType,
-            installationId: String(installationId),
-            resetAt: rateLimit.resetAt,
-          });
-          throw new TRPCError({
-            code: 'TOO_MANY_REQUESTS',
-            message: `GitHub rate limit reached; try again after ${rateLimit.resetAt.toISOString()}`,
-            cause: { reason: 'rate_limited', retryAt: rateLimit.resetAt.toISOString() },
-          });
+  /**
+   * Batch variant of `refreshAssociatedPullRequest` used by the sidebar to
+   * verify several unverified sessions in one mutation round trip. Sessions are
+   * loaded in one query, organization access is checked once per unique
+   * organization, GitHub integrations are resolved once per unique owner, and
+   * fallback PR cache rows are batch-loaded. Each session's failure is isolated
+   * so one bad session cannot discard the other results.
+   */
+  refreshAssociatedPullRequests: baseProcedure
+    .input(
+      z.object({
+        sessionIds: z.array(z.string().min(1)).min(1).max(REFRESH_ASSOCIATED_PR_BATCH_LIMIT),
+      })
+    )
+    .output(
+      z.object({
+        results: z.array(
+          z.object({
+            sessionId: z.string(),
+            associatedPr: associatedPrSchema.nullable(),
+            error: z.object({ code: z.string(), message: z.string() }).nullable(),
+          })
+        ),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const sessionIds = [...new Set(input.sessionIds)];
+      const rows = (await db
+        .select({
+          session: cli_sessions_v2,
+          ...selectSessionAssociatedPrColumns(sessionAssociatedPrRefresh),
+          ...selectSessionAssociatedPrRefreshColumns(sessionAssociatedPrRefresh),
+        })
+        .from(cli_sessions_v2)
+        .leftJoinLateral(sessionAssociatedPrRefresh, sql`true`)
+        .where(
+          and(
+            inArray(cli_sessions_v2.session_id, sessionIds),
+            eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
+          )
+        )
+        .limit(sessionIds.length)) as AssociatedPrRefreshRow[];
+      const rowsById = new Map(rows.map(row => [row.session.session_id, row]));
+
+      const signedScopeErrors = new Map<string, unknown>();
+      const organizationIds = new Set<string>();
+      for (const row of rows) {
+        try {
+          assertSignedOrganizationScope(ctx, row.session.organization_id ?? undefined);
+        } catch (error) {
+          signedScopeErrors.set(row.session.session_id, error);
+          continue;
         }
-        if (isGitHubIpAllowListDenial(error)) {
-          logExceptInTest(
-            JSON.stringify({
-              event: 'github.pr_refresh_denied',
-              reason: GITHUB_IP_ALLOW_LIST_ERROR,
-            })
-          );
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message:
-              'The GitHub organization IP allow list blocks Kilo from refreshing this pull request. Ask a GitHub organization administrator to review the allow list.',
-          });
-        }
-        captureException(error, {
-          tags: {
-            source: 'cli-sessions-v2-router',
-            endpoint: 'refreshAssociatedPullRequest',
-          },
-          extra: { sessionId, owner: parsed.owner, repo: parsed.repo, number: parsed.number },
-        });
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to fetch pull request from GitHub',
-          cause: { reason: 'fetch_failed' },
-        });
+        if (row.session.organization_id) organizationIds.add(row.session.organization_id);
       }
 
-      // Hard evidence: the link is accepted only when GitHub agrees it is this
-      // session's PR. A wrong link is worse than no link.
-      const verification = !fetched
-        ? ({ verified: false } as const)
-        : fromWorkspace
-          ? {
-              verified:
-                fetched.headRef === branch &&
-                !!fetched.baseRepoFullName &&
-                fetched.baseRepoFullName.toLowerCase() ===
-                  (fetched.headRepoFullName ?? '').toLowerCase(),
-            }
-          : verifySessionPullRequestLink({
-              sessionRepo: { gitUrl, gitBranch: branch },
-              link: {
-                prUrl: sessionPrUrl,
-                prNumber: session.pr_number,
-                headRef: session.pr_head_ref,
-                headSha: session.pr_head_sha,
-              },
-              pullRequest: {
-                number: fetched.number,
-                baseRepoFullName: fetched.baseRepoFullName,
-                headRepoFullName: fetched.headRepoFullName,
-                headRef: fetched.headRef,
-                headSha: fetched.headSha,
-                commitShas: fetched.commitShas,
-              },
-            });
-
-      if (!verification.verified || !fetched) {
-        // Revoke any stale verification; show nothing rather than a guess.
-        if (!fromWorkspace && session.pr_link_verified_at !== null) {
-          await db
-            .update(cli_sessions_v2)
-            .set({ pr_link_verified_at: null })
-            .where(
-              and(
-                eq(cli_sessions_v2.session_id, sessionId),
-                eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
-              )
-            );
-        }
-        return { associatedPr: null };
-      }
-
-      const previousObservations = prObservationsSchema.safeParse(cacheRow.pr_observations);
-      let observations = previousObservations.success
-        ? previousObservations.data
-        : createEmptyPrObservations();
-      let reviewDecision: ReviewDecision | null = null;
-      let reviewDecisionFetched = false;
-      try {
-        ({ observations, reviewDecision, reviewDecisionFetched } =
-          await fetchPullRequestObservations({
-            installationId: String(installationId),
-            integrationId: integration.id,
-            owner: parsed.owner,
-            repo: parsed.repo,
-            number: fetched.number,
-            appType,
-            pullRequest: fetched,
-            existing: cacheRow.pr_observations,
-            signal,
-          }));
-      } catch (error) {
-        const rateLimit = toGitHubRateLimitError(error);
-        if (rateLimit) {
-          await deferPrRefresh({
-            appType,
-            installationId: String(installationId),
-            resetAt: rateLimit.resetAt,
-          });
-          throw new TRPCError({
-            code: 'TOO_MANY_REQUESTS',
-            message: `GitHub rate limit reached; try again after ${rateLimit.resetAt.toISOString()}`,
-            cause: { reason: 'rate_limited', retryAt: rateLimit.resetAt.toISOString() },
-          });
-        }
-        observations = {
-          ...observations,
-          checksComplete: false,
-          threadsComplete: false,
-          mergeability: undefined,
-          unavailable: ['checks', 'statuses', 'reviews'],
-        };
-        captureException(error, {
-          tags: { source: 'cli-sessions-v2-router', endpoint: 'refreshPullRequestObservations' },
-          extra: { sessionId },
-        });
-      }
-
-      // On conflict: only overwrite pr_review_decision when the fetch
-      // succeeded. A transient GraphQL failure must not erase an existing
-      // approved/changes_requested badge.
-      const prReviewDecisionConflictSet = reviewDecisionFetched
-        ? sql`excluded.pr_review_decision`
-        : github_branch_pull_requests.pr_review_decision;
-
-      const normalizedGitUrl = normalizeGitUrl(gitUrl);
-
-      const ownerValues = session.organization_id
-        ? {
-            owned_by_organization_id: session.organization_id,
-            owned_by_user_id: null,
+      const organizationAccessErrors = new Map<string, unknown>();
+      await Promise.all(
+        [...organizationIds].map(async organizationId => {
+          try {
+            await ensureOrganizationAccess(ctx, organizationId);
+          } catch (error) {
+            organizationAccessErrors.set(organizationId, error);
           }
-        : { owned_by_organization_id: null, owned_by_user_id: ctx.user.id };
-
-      // Cache keyed by PR identity (git_url, pr_number, owner), never by branch.
-      const conflictTarget = session.organization_id
-        ? [
-            github_branch_pull_requests.git_url,
-            github_branch_pull_requests.pr_number,
-            github_branch_pull_requests.owned_by_organization_id,
-          ]
-        : [
-            github_branch_pull_requests.git_url,
-            github_branch_pull_requests.pr_number,
-            github_branch_pull_requests.owned_by_user_id,
-          ];
-
-      const conflictTargetWhere = sql`${github_branch_pull_requests.pr_number} IS NOT NULL`;
-
-      // A fresh refresh observes the live GitHub stack at the PR's GitHub
-      // `updated_at`, so its watermark orders against webhook deliveries on the
-      // same clock and cannot beat a stack change that happened after the fetch.
-      const stackObservedAt = normalizeStackObservedAt(fetched.updatedAt);
-      const stack = normalizeStackMetadata(
-        {
-          number: fetched.stackNumber,
-          position: fetched.stackPosition,
-          size: fetched.stackSize,
-        },
-        fetched.number
+        })
       );
-      const stackConflictSet = buildStackCacheConflictSet({
-        stack,
-        observedAt: stackObservedAt,
-        incoming: {
-          number: sql`excluded.stack_number`,
-          position: sql`excluded.stack_position`,
-          size: sql`excluded.stack_size`,
-          baseRef: sql`excluded.pr_base_ref`,
-          observations: sql`excluded.pr_observations`,
-        },
+
+      const authorizedRows = rows.filter(row => {
+        if (signedScopeErrors.has(row.session.session_id)) return false;
+        const organizationId = row.session.organization_id;
+        return !(organizationId && organizationAccessErrors.has(organizationId));
       });
 
-      const [persisted] = await db
-        .insert(github_branch_pull_requests)
-        .values({
-          git_url: normalizedGitUrl,
-          git_branch: branch,
-          ...ownerValues,
-          pr_url: fetched.htmlUrl,
-          pr_number: fetched.number,
-          pr_state: fetched.state,
-          pr_title: fetched.title,
-          pr_head_sha: fetched.headSha,
-          pr_observations: attachStackObservedAt(observations, stackObservedAt),
-          pr_review_decision: reviewDecision,
-          review_decision_pending: !reviewDecisionFetched,
-          review_decision_fetching_at: null,
-          pr_last_synced_at: sql`now()`,
-          pr_base_ref: fetched.baseRef ?? null,
-          stack_number: stack.number,
-          stack_position: stack.position,
-          stack_size: stack.size,
-        })
-        .onConflictDoUpdate({
-          target: conflictTarget,
-          targetWhere: conflictTargetWhere,
-          // Do not overwrite a webhook or observation accepted during the GitHub reads.
-          setWhere:
-            cacheUpdatedAt === null
-              ? sql`false`
-              : eq(github_branch_pull_requests.updated_at, cacheUpdatedAt),
-          set: {
-            pr_url: sql`excluded.pr_url`,
-            pr_number: sql`excluded.pr_number`,
-            pr_state: sql`excluded.pr_state`,
-            pr_title: sql`excluded.pr_title`,
-            pr_head_sha: sql`excluded.pr_head_sha`,
-            pr_observations: stackConflictSet.pr_observations,
-            pr_review_decision: prReviewDecisionConflictSet,
-            review_decision_pending: reviewDecisionFetched
-              ? false
-              : github_branch_pull_requests.review_decision_pending,
-            review_decision_fetching_at: reviewDecisionFetched
-              ? null
-              : github_branch_pull_requests.review_decision_fetching_at,
-            pr_last_synced_at: sql`now()`,
-            updated_at: sql`now()`,
-            pr_base_ref: stackConflictSet.pr_base_ref,
-            stack_number: stackConflictSet.stack_number,
-            stack_position: stackConflictSet.stack_position,
-            stack_size: stackConflictSet.stack_size,
-          },
-        })
-        .returning({
-          pr_url: github_branch_pull_requests.pr_url,
-          pr_number: github_branch_pull_requests.pr_number,
-          pr_state: github_branch_pull_requests.pr_state,
-          pr_title: github_branch_pull_requests.pr_title,
-          pr_head_sha: github_branch_pull_requests.pr_head_sha,
-          pr_observations: github_branch_pull_requests.pr_observations,
-          pr_last_synced_at: github_branch_pull_requests.pr_last_synced_at,
-          pr_review_decision: github_branch_pull_requests.pr_review_decision,
-          review_decision_pending: github_branch_pull_requests.review_decision_pending,
-          pr_base_ref: github_branch_pull_requests.pr_base_ref,
-          stack_number: github_branch_pull_requests.stack_number,
-          stack_position: github_branch_pull_requests.stack_position,
-          stack_size: github_branch_pull_requests.stack_size,
-        });
+      const fallbackCaches = await loadBatchFallbackCaches(ctx, authorizedRows);
 
-      // The link passed verification; record it so the read path can show it.
-      if (!fromWorkspace)
-        await db
-          .update(cli_sessions_v2)
-          .set({ pr_link_verified_at: sql`now()` })
-          .where(
-            and(
-              eq(cli_sessions_v2.session_id, sessionId),
-              eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
-              eq(cli_sessions_v2.pr_url, sessionPrUrl),
-              eq(cli_sessions_v2.git_url, gitUrl),
-              sql`${cli_sessions_v2.pr_head_sha} IS NOT DISTINCT FROM ${session.pr_head_sha}`,
-              sql`${cli_sessions_v2.pr_head_ref} IS NOT DISTINCT FROM ${session.pr_head_ref}`,
-              sql`${cli_sessions_v2.git_branch} IS NOT DISTINCT FROM ${session.git_branch}`
-            )
-          );
+      const integrationRequests = new Map<string, ReturnType<typeof getIntegrationForOwner>>();
+      const getIntegration = (session: Pick<CliSessionV2, 'organization_id'>) => {
+        const owner = session.organization_id
+          ? ({ type: 'org', id: session.organization_id } as const)
+          : ({ type: 'user', id: ctx.user.id } as const);
+        const key = `${owner.type}:${owner.id}`;
+        let integration = integrationRequests.get(key);
+        if (!integration) {
+          integration = getIntegrationForOwner(owner, PLATFORM.GITHUB);
+          integrationRequests.set(key, integration);
+        }
+        return integration;
+      };
 
-      const verifiedSessionPr: SessionPrFields = {
-        ...sessionPr,
-        pr_link_verified_at: new Date().toISOString(),
-      };
-      const winningCache =
-        persisted ??
-        (await db.select().from(github_branch_pull_requests).where(cacheIdentity).limit(1))[0];
-      return {
-        associatedPr: formatAssociatedPr(verifiedSessionPr, {
-          ...(winningCache ?? cacheRow),
-          pr_from_workspace: fromWorkspace,
-        }),
-      };
+      const results = await mapWithConcurrency(
+        sessionIds,
+        REFRESH_ASSOCIATED_PR_BATCH_CONCURRENCY,
+        async sessionId => {
+          const row = rowsById.get(sessionId);
+          if (!row) {
+            return {
+              sessionId,
+              associatedPr: null,
+              error: { code: 'NOT_FOUND', message: 'Session not found' },
+            };
+          }
+          const signedError = signedScopeErrors.get(sessionId);
+          if (signedError) {
+            return { sessionId, associatedPr: null, error: batchRefreshError(signedError) };
+          }
+          const organizationId = row.session.organization_id;
+          const organizationError = organizationId
+            ? organizationAccessErrors.get(organizationId)
+            : undefined;
+          if (organizationError) {
+            return { sessionId, associatedPr: null, error: batchRefreshError(organizationError) };
+          }
+          try {
+            const result = await refreshAssociatedPullRequestForSession(ctx, row, sessionId, {
+              getIntegration,
+              loadFallbackCache: async (_cacheIdentity, identityKey) =>
+                fallbackCaches.get(identityKey) ?? null,
+            });
+            return { sessionId, associatedPr: result.associatedPr, error: null };
+          } catch (error) {
+            return { sessionId, associatedPr: null, error: batchRefreshError(error) };
+          }
+        }
+      );
+
+      return { results };
     }),
 
   delete: baseProcedure

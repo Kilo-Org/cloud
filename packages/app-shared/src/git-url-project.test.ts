@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatGitUrlProject } from './git-url-project';
+import { formatGitUrlProject, gitUrlRepositoryName } from './git-url-project';
 
 describe('formatGitUrlProject (percent-decoded segments)', () => {
   it('decodes an encoded CJK repository name in an https URL', () => {
@@ -102,5 +102,40 @@ describe('formatGitUrlProject (one project-path pipeline)', () => {
         formatGitUrlProject(`git@github.com:${path}`)
       );
     }
+  });
+});
+
+describe('gitUrlRepositoryName', () => {
+  it('extracts the repository from ssh URL forms', () => {
+    expect(gitUrlRepositoryName('ssh://git@github.com/org/repo.git')).toBe('repo');
+    expect(gitUrlRepositoryName('ssh://git@github.com:2222/org/repo.git')).toBe('repo');
+    expect(gitUrlRepositoryName('ssh://git@github.com/org/team/subteam/repo.git')).toBe('repo');
+  });
+
+  it('decodes a percent-encoded repository name', () => {
+    expect(gitUrlRepositoryName('https://github.com/org/%E5%B1%B1%E7%94%B0-API.git')).toBe(
+      '山田-API'
+    );
+  });
+
+  it('keeps control-producing and malformed escapes raw', () => {
+    expect(gitUrlRepositoryName('https://github.com/org/%00.git')).toBe('%00');
+    expect(gitUrlRepositoryName('https://github.com/org/100%-repo.git')).toBe('100%-repo');
+    expect(gitUrlRepositoryName('https://github.com/org/%E5%B1%B1%ZZ-repo.git')).toBe(
+      '%E5%B1%B1%ZZ-repo'
+    );
+  });
+
+  it('drops a trailing slash and stops at GitLab resource paths', () => {
+    expect(gitUrlRepositoryName('https://github.com/org/repo/')).toBe('repo');
+    expect(gitUrlRepositoryName('git@github.com:org/repo/')).toBe('repo');
+    expect(gitUrlRepositoryName('https://gitlab.com/org/repo/-/tree/main')).toBe('repo');
+  });
+
+  it('returns null when there is no URL, path or repository name', () => {
+    expect(gitUrlRepositoryName('')).toBeNull();
+    expect(gitUrlRepositoryName('repo')).toBeNull();
+    expect(gitUrlRepositoryName('https://github.com/')).toBeNull();
+    expect(gitUrlRepositoryName('https://github.com/org/.git')).toBeNull();
   });
 });

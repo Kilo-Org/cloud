@@ -86,6 +86,32 @@ describe('normalizeProjectId', () => {
     it('should handle deeply nested SSH repository paths', () => {
       expect(normalizeProjectId('git@github.com:org/team/subteam/project.git')).toBe('project');
     });
+
+    it('should extract the repository name from ssh:// URLs', () => {
+      expect(normalizeProjectId('ssh://git@github.com/org/repo.git')).toBe('repo');
+      expect(normalizeProjectId('ssh://git@github.com:2222/org/repo.git')).toBe('repo');
+      expect(normalizeProjectId('ssh://git@github.com/org/team/repo.git')).toBe('repo');
+    });
+
+    it('should decode a percent-encoded repository name once', () => {
+      expect(normalizeProjectId('https://github.com/org/%E5%B1%B1%E7%94%B0-API.git')).toBe(
+        '山田-API'
+      );
+    });
+
+    it('should keep control-producing and malformed escapes raw', () => {
+      expect(normalizeProjectId('https://github.com/org/%00.git')).toBe('%00');
+      expect(normalizeProjectId('https://github.com/org/100%-repo.git')).toBe('100%-repo');
+    });
+
+    it('should drop trailing slashes and GitLab resource suffixes', () => {
+      expect(normalizeProjectId('https://github.com/org/repo/')).toBe('repo');
+      expect(normalizeProjectId('https://gitlab.com/org/repo/-/tree/main')).toBe('repo');
+    });
+
+    it('should return a bare host URL unchanged', () => {
+      expect(normalizeProjectId('https://github.com/')).toBe('https://github.com/');
+    });
   });
 
   describe('plain project names', () => {

@@ -19,6 +19,36 @@ function projectPathSegments(path: string): string[] {
 }
 
 /**
+ * Split a git URL (scp or protocol form) into the segments of its project
+ * path. Returns `null` when the value is not a git URL. Protocol paths end at
+ * the first `?` or `#`; scp paths keep the whole value after the colon.
+ */
+function splitGitUrlProjectPath(gitUrl: string): string[] | null {
+  const sshMatch = /^git@[^:]+:(.+)$/.exec(gitUrl);
+  const sshPath = sshMatch?.[1];
+  if (sshPath) {
+    return projectPathSegments(sshPath);
+  }
+
+  const protocolIndex = gitUrl.indexOf('://');
+  if (protocolIndex === -1) {
+    return null;
+  }
+
+  const pathStart = gitUrl.indexOf('/', protocolIndex + 3);
+  if (pathStart === -1) {
+    return null;
+  }
+
+  // The query and the fragment are not part of the path, so the first `?` or
+  // `#` ends it.
+  const pathText = gitUrl.slice(pathStart + 1);
+  const pathEnd = pathText.search(/[?#]/);
+  const rawPath = pathEnd === -1 ? pathText : pathText.slice(0, pathEnd);
+  return projectPathSegments(rawPath);
+}
+
+/**
  * The `owner/repo` path `segments` name: decoded once, one `.git` stripped. Fewer
  * than two parts is not a project path, so it returns `fallback` instead.
  */
@@ -42,26 +72,37 @@ function formatProjectSegments(segments: readonly string[], fallback: string): s
  * two parts, is returned unchanged.
  */
 export function formatGitUrlProject(gitUrl: string): string {
-  const sshMatch = /^git@[^:]+:(.+)$/.exec(gitUrl);
-  const sshPath = sshMatch?.[1];
-  if (sshPath) {
-    return formatProjectSegments(projectPathSegments(sshPath), gitUrl);
-  }
-
-  const protocolIndex = gitUrl.indexOf('://');
-  if (protocolIndex === -1) {
+  const segments = splitGitUrlProjectPath(gitUrl);
+  if (!segments) {
     return gitUrl;
   }
+  return formatProjectSegments(segments, gitUrl);
+}
 
-  const pathStart = gitUrl.indexOf('/', protocolIndex + 3);
-  if (pathStart === -1) {
-    return gitUrl;
+/**
+ * Return the repository name a git URL points at: the last segment of its
+ * project path, with one case-insensitive `.git` suffix removed and the
+ * segment percent-decoded once. A segment that decodes to a control character
+ * (for example `%00`) keeps its raw spelling so no control character reaches a
+ * stored identifier; a malformed escape is likewise kept raw.
+ *
+ * Returns `null` when the value is not a git URL, has no project path, or has
+ * no repository name.
+ */
+export function gitUrlRepositoryName(gitUrl: string): string | null {
+  if (!gitUrl) {
+    return null;
   }
 
-  // The query and the fragment are not part of the path, so the first `?` or
-  // `#` ends it.
-  const pathText = gitUrl.slice(pathStart + 1);
-  const pathEnd = pathText.search(/[?#]/);
-  const rawPath = pathEnd === -1 ? pathText : pathText.slice(0, pathEnd);
-  return formatProjectSegments(projectPathSegments(rawPath), gitUrl);
+  const segments = splitGitUrlProjectPath(gitUrl);
+  const rawName = segments?.[segments.length - 1];
+  if (!rawName) {
+    return null;
+  }
+
+  const decoded = decodePercentEncodedSegments(rawName);
+  // eslint-disable-next-line no-control-regex
+  const name = /[\u0000-\u001f\u007f]/.test(decoded) ? rawName : decoded;
+  const withoutSuffix = name.toLowerCase().endsWith('.git') ? name.slice(0, -4) : name;
+  return withoutSuffix || null;
 }

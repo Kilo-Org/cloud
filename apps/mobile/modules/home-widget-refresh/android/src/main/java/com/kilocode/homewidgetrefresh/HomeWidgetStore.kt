@@ -85,25 +85,41 @@ internal object HomeWidgetStore {
 
   fun revokeRetired(context: Context): Boolean {
     val queue = synchronized(this) { readProtected(context, "protectedRevocations") } ?: return true
-    var succeeded = true
-    for (id in queue.keys()) {
-      val grant = queue.getJSONObject(id)
-      if (!runCatching { HomeWidgetUts.revoke(grant) }.getOrDefault(false)) {
-        succeeded = false
-        continue
-      }
+    if (queue.length() == 0) return true
+    val ids = queue.keys().asSequence().toList()
+    val result = HomeWidgetRevocationQueue.drain(ids) { id -> HomeWidgetUts.revoke(queue.getJSONObject(id)) }
+    // A pass with no successful revocation leaves the queue untouched and retries without a write.
+    if (HomeWidgetRevocationQueue.skipCommit(result.revoked, result.failed, result.interrupted)) return false
+    // An interrupted thread makes SharedPreferences commit() abort, so clear the flag around
+    // the batched commit and restore it afterwards.
+    val wasInterrupted = Thread.interrupted()
+    try {
+      var retry = result.failed || result.interrupted
       synchronized(this) {
-        val remaining = readProtected(context, "protectedRevocations") ?: return@synchronized
-        remaining.remove(id)
-        val edit = prefs(context).edit()
-        if (remaining.length() == 0) edit.remove("protectedRevocations")
-        else edit.putString("protectedRevocations", protect(remaining))
-        check(edit.commit())
+        val latest = readProtected(context, "protectedRevocations") ?: return@synchronized
+        val commit = HomeWidgetRevocationQueue.commit(
+          snapshot = latest.keys().asSequence().toSet(),
+          revoked = result.revoked,
+          failed = result.failed,
+          interrupted = result.interrupted,
+        )
+        if (commit.write) {
+          val edit = prefs(context).edit()
+          if (commit.remove) edit.remove("protectedRevocations")
+          else {
+            val remaining = JSONObject()
+            for (id in commit.remaining) remaining.put(id, latest.getJSONObject(id))
+            edit.putString("protectedRevocations", protect(remaining))
+          }
+          check(edit.commit())
+        }
+        retry = commit.retry
       }
+      // An entry enqueued while this drain ran remains in the batch and asks for another pass.
+      return !retry
+    } finally {
+      if (wasInterrupted) Thread.currentThread().interrupt()
     }
-    // An entry enqueued while this drain ran must schedule another pass, not be stranded.
-    val remaining = synchronized(this) { readProtected(context, "protectedRevocations") }
-    return succeeded && (remaining == null || remaining.length() == 0)
   }
 
   @Synchronized fun prepareUtsGrant(context: Context, key: String, scope: String): String {

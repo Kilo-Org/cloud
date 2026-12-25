@@ -1180,7 +1180,7 @@ jobs:
           # Warm VMs cap each slot at 21 GiB, and the tmpfs workspace counts
           # against that cap. On such a slot the web compiler peaks near
           # 20 GiB with 8 checkers and near 15.4 GiB with 4, in the same wall
-          # time, so every group runs 4 there. web and storybook run one large
+          # time, so web and storybook run 4 there. They run one large
           # compiler and get the larger soft limit. It stays under the cap
           # minus the workspace, so a heap that outgrows it makes the
           # collector work harder before the kernel kills the compiler. The

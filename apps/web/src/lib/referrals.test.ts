@@ -7,6 +7,8 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  formatReferralRedeemingBonusDescription,
+  formatReferralReferringBonusDescription,
   getReferralCodeForUser,
   getReferralCodeUsages,
   processReferralTopUp,
@@ -21,6 +23,22 @@ import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret'
 import { ImpactReferralProduct } from '@kilocode/db/schema-types';
 import { REFERRAL_BONUS_AMOUNT } from '@kilocode/web-shared/lib/constants';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+
+describe('referral bonus description formatters', () => {
+  it('keeps the persisted credit_transactions description formats stable', () => {
+    expect(formatReferralRedeemingBonusDescription('synthetic-code')).toBe(
+      'Referral bonus for redeeming code synthetic-code'
+    );
+    expect(
+      formatReferralReferringBonusDescription(
+        '00000000-0000-4000-8000-000000000001',
+        'synthetic-code'
+      )
+    ).toBe(
+      'Referral bonus for referring user 00000000-0000-4000-8000-000000000001 with code synthetic-code'
+    );
+  });
+});
 
 describe('referrals', () => {
   afterEach(async () => {

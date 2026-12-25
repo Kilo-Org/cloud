@@ -1,7 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import type * as FoldForSearchModule from '@/i18n/fold-for-search';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { filterNavigatorFiles } from './navigator-file-filter';
+import { foldForSearch } from '@/i18n/fold-for-search';
+import {
+  filterNavigatorFiles,
+  filterPreparedNavigatorFiles,
+  prepareNavigatorFiles,
+} from './navigator-file-filter';
 import { type PrReviewFile } from './pr-review-file-types';
+
+vi.mock('@/i18n/fold-for-search', async importOriginal => {
+  const actual = await importOriginal<typeof FoldForSearchModule>();
+  return { foldForSearch: vi.fn(actual.foldForSearch) };
+});
 
 function makeFile(path: string): PrReviewFile {
   return {
@@ -14,6 +25,12 @@ function makeFile(path: string): PrReviewFile {
     patchMissing: false,
   };
 }
+
+const foldMock = vi.mocked(foldForSearch);
+
+beforeEach(() => {
+  foldMock.mockClear();
+});
 
 describe('filterNavigatorFiles', () => {
   it('returns the input for an empty query', () => {
@@ -35,5 +52,55 @@ describe('filterNavigatorFiles', () => {
   it('returns [] when nothing matches', () => {
     const files = [makeFile('a.ts'), makeFile('b.ts')];
     expect(filterNavigatorFiles(files, 'zzz')).toEqual([]);
+  });
+});
+
+describe('prepareNavigatorFiles / filterPreparedNavigatorFiles', () => {
+  it('retains the original files array reference and folds each path once', () => {
+    const files = [makeFile('src/a.ts'), makeFile('src/b.ts')];
+    const prepared = prepareNavigatorFiles(files);
+
+    expect(prepared.files).toBe(files);
+    expect(foldMock).toHaveBeenCalledTimes(2);
+    expect(foldMock.mock.calls.map(([value]) => value)).toEqual(['src/a.ts', 'src/b.ts']);
+  });
+
+  it('returns the original files reference for empty, whitespace, and diacritic-only queries', () => {
+    const files = [makeFile('src/a.ts')];
+    const prepared = prepareNavigatorFiles(files);
+    foldMock.mockClear();
+
+    expect(filterPreparedNavigatorFiles(prepared, '')).toBe(files);
+    expect(filterPreparedNavigatorFiles(prepared, '   ')).toBe(files);
+    expect(filterPreparedNavigatorFiles(prepared, '\u0301\u0308')).toBe(files);
+    expect(foldMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('matches case-, diacritic-, and compatibility-insensitively in original order', () => {
+    const files = [
+      makeFile('src/Café/App.tsx'),
+      makeFile('src/other.ts'),
+      makeFile('src/cafeteria.ts'),
+      makeFile('src/ﬁle.ts'),
+    ];
+    const prepared = prepareNavigatorFiles(files);
+
+    expect(filterPreparedNavigatorFiles(prepared, 'CAFE')).toEqual([files[0], files[2]]);
+    expect(filterPreparedNavigatorFiles(prepared, '  src/café/app  ')).toEqual([files[0]]);
+    expect(filterPreparedNavigatorFiles(prepared, 'file')).toEqual([files[3]]);
+    expect(filterPreparedNavigatorFiles(prepared, 'missing')).toEqual([]);
+  });
+
+  it('does not re-fold file paths across repeated queries', () => {
+    const files = [makeFile('src/a.ts'), makeFile('src/b.ts'), makeFile('src/c.ts')];
+    const prepared = prepareNavigatorFiles(files);
+    foldMock.mockClear();
+
+    filterPreparedNavigatorFiles(prepared, 'a');
+    filterPreparedNavigatorFiles(prepared, 'b');
+    filterPreparedNavigatorFiles(prepared, 'src/c');
+
+    expect(foldMock).toHaveBeenCalledTimes(3);
+    expect(foldMock.mock.calls.map(([value]) => value)).toEqual(['a', 'b', 'src/c']);
   });
 });

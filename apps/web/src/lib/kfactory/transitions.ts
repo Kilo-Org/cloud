@@ -841,6 +841,7 @@ function buildNoFireResponse(input: {
   target: KFactoryConditionTarget;
   targetRead: KFactoryTargetRead;
   snapshot: KFactoryTaskSnapshot;
+  workflow: KFactoryWorkflowDefinition;
   unitVersion: number | null;
   reason: 'terminal' | 'requires_command' | 'waiting' | 'blocked';
 }): KFactoryTransitionResponse {
@@ -851,7 +852,7 @@ function buildNoFireResponse(input: {
     currentRevisionId: input.revisionId,
     target: input.target,
     state: input.targetRead.state,
-    taskState: input.snapshot.taskState,
+    taskState: resolveKFactoryTaskMachineState(input.snapshot.taskState, input.workflow),
     unitVersion: input.unitVersion,
     reason: input.reason,
     pendingEdges: input.targetRead.pendingEdges,
@@ -950,6 +951,7 @@ export async function advanceKFactoryTransition(
               target,
               targetRead,
               snapshot: current.snapshot,
+              workflow: locked.workflow,
               unitVersion: unit?.version ?? null,
               reason,
             });
@@ -965,6 +967,7 @@ export async function advanceKFactoryTransition(
               target,
               targetRead,
               snapshot: current.snapshot,
+              workflow: locked.workflow,
               unitVersion: unit?.version ?? null,
               reason: noFireReason(targetRead, conditionalEdges),
             });

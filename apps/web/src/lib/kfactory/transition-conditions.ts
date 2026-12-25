@@ -693,30 +693,28 @@ export async function readConsumerDrift(
   if (affected.length === 0) return [];
 
   const acknowledgedKeys = new Set<string>();
-  if (input.policy !== 'notify') {
-    const acknowledgments = await db
-      .select({
-        consumptionId: artifactAcknowledgments.consumptionId,
-        publicationId: artifactAcknowledgments.publicationId,
-      })
-      .from(artifactAcknowledgments)
-      .where(
-        and(
-          eq(artifactAcknowledgments.ownerId, input.ownerId),
-          eq(artifactAcknowledgments.taskId, input.taskId),
-          inArray(
-            artifactAcknowledgments.consumptionId,
-            affected.map(item => item.consumption.id)
-          ),
-          inArray(
-            artifactAcknowledgments.publicationId,
-            affected.map(item => item.latest.id)
-          )
+  const acknowledgments = await db
+    .select({
+      consumptionId: artifactAcknowledgments.consumptionId,
+      publicationId: artifactAcknowledgments.publicationId,
+    })
+    .from(artifactAcknowledgments)
+    .where(
+      and(
+        eq(artifactAcknowledgments.ownerId, input.ownerId),
+        eq(artifactAcknowledgments.taskId, input.taskId),
+        inArray(
+          artifactAcknowledgments.consumptionId,
+          affected.map(item => item.consumption.id)
+        ),
+        inArray(
+          artifactAcknowledgments.publicationId,
+          affected.map(item => item.latest.id)
         )
-      );
-    for (const acknowledgment of acknowledgments) {
-      acknowledgedKeys.add(`${acknowledgment.consumptionId}:${acknowledgment.publicationId}`);
-    }
+      )
+    );
+  for (const acknowledgment of acknowledgments) {
+    acknowledgedKeys.add(`${acknowledgment.consumptionId}:${acknowledgment.publicationId}`);
   }
 
   return affected.map(({ consumption, latest }) => {

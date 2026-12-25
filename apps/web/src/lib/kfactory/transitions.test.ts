@@ -1523,6 +1523,16 @@ describe('KFactory transitions and assertions with real PostgreSQL', () => {
         'C',
         revised.response.currentRevision.id
       );
+      if (policy === 'notify') {
+        const acknowledged = await acknowledgeKFactoryArtifactConsumption(db, {
+          ownerId,
+          taskId: task.id,
+          consumptionId: consumption.id,
+          idempotencyKey: `notify-ack-${randomUUID()}`,
+          input: { publicationId: publicationV2.id, expectedConsumptionVersion: 1 },
+        });
+        expect(acknowledged.status).toBe('applied');
+      }
 
       const read = await transitionsOrThrow(db, ownerId, task.id);
       const unit = read.units[0]!;
@@ -1530,7 +1540,9 @@ describe('KFactory transitions and assertions with real PostgreSQL', () => {
       if (policy === 'notify') {
         expect(unit.drift).toEqual([
           expect.objectContaining({
+            acknowledged: true,
             blocking: false,
+            reason: null,
             requiredAction: 'notify',
             pinnedPublicationId: publicationV1.id,
             latestPublicationId: publicationV2.id,
@@ -2274,6 +2286,16 @@ describe('KFactory transitions and assertions with real PostgreSQL', () => {
     expect(readTransitions.task).toMatchObject({
       state: 'queued',
       commandEdges: ['complete'],
+    });
+    const noFire = await appliedAdvance(db, ownerId, task.id, {
+      target: { kind: 'task' },
+      expectedVersion: 1,
+    });
+    expect(noFire).toMatchObject({
+      fired: false,
+      reason: 'requires_command',
+      state: 'queued',
+      taskState: 'queued',
     });
     const fired = await appliedAdvance(db, ownerId, task.id, {
       target: { kind: 'task' },

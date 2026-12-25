@@ -1,6 +1,10 @@
 import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  readServerSecret,
+  secretUnavailableResponse,
+} from '@kilocode/web-shared/lib/server-secret';
+import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { captureException } from '@sentry/nextjs';
 import { parseDatabaseMetrics, type DatabaseMetrics } from '@/lib/supabase-pool-metrics';
@@ -68,7 +72,21 @@ export async function GET(request: Request) {
   const refusal = await cronAuthorizationRefusal(request);
   if (refusal) return refusal;
 
-  const serviceRoleKey = await readServerSecret('SUPABASE_SERVICE_ROLE_KEY').catch(() => '');
+  let serviceRoleKey: string;
+  try {
+    serviceRoleKey = await readServerSecret('SUPABASE_SERVICE_ROLE_KEY');
+  } catch (error) {
+    const reason = stsSecretReadFailureReason(error);
+    console.error(JSON.stringify({ type: 'db_pool_metrics_secret_read_failed', reason }));
+    captureException(error, {
+      tags: {
+        route: '/api/cron/db-pool-metrics',
+        operation: 'read_supabase_service_role_key',
+        reason,
+      },
+    });
+    return secretUnavailableResponse();
+  }
   if (!serviceRoleKey) {
     return NextResponse.json(
       { error: 'SUPABASE_SERVICE_ROLE_KEY not configured' },

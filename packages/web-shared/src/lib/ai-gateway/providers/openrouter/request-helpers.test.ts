@@ -152,6 +152,106 @@ describe('addCacheBreakpoints', () => {
     expect(blocks[0]).not.toHaveProperty('cache_control');
   });
 
+  test('handles null content items in chat_completions', () => {
+    const request = {
+      kind: 'chat_completions',
+      body: {
+        model: 'meta/muse-spark-1.3',
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'text', text: 'hello' }, null, { type: 'text', text: 'world' }],
+          },
+        ],
+      },
+    } as unknown as Extract<GatewayRequest, { kind: 'chat_completions' }>;
+
+    addCacheBreakpoints(request);
+
+    const content = request.body.messages[0].content as unknown as Array<Record<string, unknown>>;
+    expect(content[1]).toBeNull();
+    expect(content[0]).not.toHaveProperty('cache_control');
+    expect(content[2]).toHaveProperty('cache_control');
+  });
+
+  test('handles null content items in responses', () => {
+    const request = responsesRequest({
+      input: [
+        {
+          type: 'message',
+          role: 'user',
+          content: [
+            { type: 'input_text', text: 'hello' },
+            null,
+            { type: 'input_text', text: 'world' },
+          ],
+        },
+      ] as unknown as Extract<GatewayRequest, { kind: 'responses' }>['body']['input'],
+    });
+
+    addCacheBreakpoints(request);
+
+    const input = request.body.input as unknown as Array<Record<string, unknown>>;
+    const content = input[0].content as Array<Record<string, unknown>>;
+    expect(content[1]).toBeNull();
+    expect(content[0]).not.toHaveProperty('prompt_cache_breakpoint');
+    expect(content[2]).toHaveProperty('prompt_cache_breakpoint');
+  });
+
+  test('handles null content items in messages', () => {
+    const request = messagesRequest([{ type: 'text', text: 'hello' }, null] as unknown as Extract<
+      GatewayRequest,
+      { kind: 'messages' }
+    >['body']['messages'][number]['content']);
+
+    addCacheBreakpoints(request);
+
+    const blocks = lastMessageContent(request) as unknown as Array<Record<string, unknown> | null>;
+    expect(blocks[1]).toBeNull();
+    expect(blocks[0]).toHaveProperty('cache_control');
+  });
+
+  test('handles a null block before environment details in messages', () => {
+    const request = messagesRequest([
+      { type: 'text', text: 'hello' },
+      null,
+      { type: 'text', text: '<environment_details>x</environment_details>' },
+      { type: 'text', text: 'after' },
+    ] as unknown as Extract<
+      GatewayRequest,
+      { kind: 'messages' }
+    >['body']['messages'][number]['content']);
+
+    addCacheBreakpoints(request);
+
+    const blocks = lastMessageContent(request) as unknown as Array<Record<string, unknown> | null>;
+    expect(blocks[1]).toBeNull();
+    expect(blocks[0]).not.toHaveProperty('cache_control');
+    expect(blocks[2]).not.toHaveProperty('cache_control');
+    expect(blocks[3]).toHaveProperty('cache_control');
+  });
+
+  test('skips a messages request whose last message has only null content', () => {
+    const request = {
+      kind: 'messages',
+      body: {
+        model: 'anthropic/claude-sonnet-5.5',
+        max_tokens: 1024,
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+          { role: 'user', content: [null] },
+        ],
+      },
+    } as unknown as Extract<GatewayRequest, { kind: 'messages' }>;
+
+    addCacheBreakpoints(request);
+
+    const first = request.body.messages[0].content as unknown as Array<Record<string, unknown>>;
+    const last = request.body.messages[1].content as unknown as Array<unknown>;
+    expect(first[0]).toHaveProperty('cache_control');
+    expect(last).toEqual([null]);
+  });
+
   function chatRequestWithAssistantField(assistantField: Record<string, unknown>) {
     return {
       kind: 'chat_completions',

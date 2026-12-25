@@ -35,6 +35,7 @@ export default function OrganizationUsageRoute() {
   useRepairOrganizationRouteStack({ self });
   // Usage keeps accruing off-screen, so a returning screen asks again.
   useRouteForegroundRefresh([
+    [['usageAnalytics', 'getDashboard']],
     [['usageAnalytics', 'getSummary']],
     [['usageAnalytics', 'getTimeseries']],
     [['usageAnalytics', 'getBreakdown']],

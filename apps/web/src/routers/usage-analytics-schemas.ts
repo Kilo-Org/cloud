@@ -276,6 +276,22 @@ export const BreakdownOutputSchema = z.object({
   effectiveGranularity: GranularitySchema,
 });
 
+/** The dashboard reads the summary, three series and top model/feature leaders in one request. */
+export const DashboardInputSchema = UsageAnalyticsFiltersSchema;
+
+export const DashboardOutputSchema = z.object({
+  summary: SummaryOutputSchema,
+  timeseries: z.object({
+    cost: z.array(TimeseriesPointSchema),
+    requests: z.array(TimeseriesPointSchema),
+    tokens: z.array(TimeseriesPointSchema),
+  }),
+  models: z.array(BreakdownItemSchema),
+  features: z.array(BreakdownItemSchema),
+  effectiveGranularity: GranularitySchema,
+});
+export type DashboardOutput = z.infer<typeof DashboardOutputSchema>;
+
 export const TableInputSchema = UsageAnalyticsFiltersSchema.extend({
   groupBy: z.array(DimensionSchema).max(3),
   limit: z.number().int().min(1).max(10_000).default(1000),

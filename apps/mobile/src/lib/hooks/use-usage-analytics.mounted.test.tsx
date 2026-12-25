@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- the window, coverage and dimension-filter contracts share one mounted hook suite */
 import { createElement } from 'react';
-import { onlineManager, type QueryClient } from '@tanstack/react-query';
+import { onlineManager, type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -16,10 +16,10 @@ import {
 import { renderWithProviders } from '@/test/render-with-providers';
 import { act } from '@/test/renderer';
 
-// The window's end is the moment the hook measured, and it is part of every
-// query key, so a window rebuilt on a foreground resume would empty the cache
-// and swap the dashboard for its skeleton. These tests pin that contract: a
-// resume moves the window only when the UTC day changed.
+// The window is bucketed to the current UTC day and is part of the dashboard
+// query key, so a remount, a sibling hook or a foreground resume on the same
+// UTC day reuses the cached dashboard instead of starting another read. These
+// tests pin that contract: the window moves only when the UTC day changed.
 
 type BreakdownInput = { dimension?: string } & Record<string, unknown>;
 
@@ -38,13 +38,14 @@ const state = vi.hoisted(() => {
   const appStateListeners = new Set<(nextState: string) => void>();
   return {
     appStateListeners,
-    requests: { summary: 0, timeseries: 0, models: 0, features: 0, table: 0 },
+    requests: { dashboard: 0, summary: 0, timeseries: 0, models: 0, features: 0, table: 0 },
     coverage: {
       mode: 'answer' as 'answer' | 'fail',
       value: noCoverage(),
       inputs: [] as unknown[],
     },
     inputs: {
+      dashboard: [] as Record<string, unknown>[],
       summary: [] as Record<string, unknown>[],
       timeseries: [] as Record<string, unknown>[],
       models: [] as BreakdownInput[],
@@ -69,14 +70,26 @@ vi.mock('react-native', () => ({
 }));
 
 vi.mock('@/lib/trpc', () => {
+  const summaryAnswer = () => ({
+    costMicrodollars: 0,
+    requestCount: 0,
+    totalTokens: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    costPerRequest: 0,
+  });
   const answer = {
-    summary: () => ({
-      costMicrodollars: 0,
-      requestCount: 0,
-      totalTokens: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      costPerRequest: 0,
+    summary: summaryAnswer,
+    dashboard: () => ({
+      summary: summaryAnswer(),
+      timeseries: {
+        cost: [{ datetime: '2026-11-12', value: 12 }],
+        requests: [{ datetime: '2026-11-12', value: 34 }],
+        tokens: [{ datetime: '2026-11-12', value: 56 }],
+      },
+      models: [],
+      features: [],
+      effectiveGranularity: 'day',
     }),
     timeseries: () => ({ timeseries: [] }),
     breakdown: () => ({ breakdown: [] }),
@@ -99,6 +112,16 @@ vi.mock('@/lib/trpc', () => {
   return {
     useTRPC: () => ({
       usageAnalytics: {
+        getDashboard: {
+          queryOptions: (input: Record<string, unknown>) => ({
+            queryKey: ['usageAnalytics', 'getDashboard', input],
+            queryFn: () => {
+              state.requests.dashboard += 1;
+              state.inputs.dashboard.push(input);
+              return Promise.resolve(answer.dashboard());
+            },
+          }),
+        },
         getSummary: procedure('summary', 'getSummary'),
         getTimeseries: procedure('timeseries', 'getTimeseries'),
         getCoverage: {
@@ -188,6 +211,21 @@ function Probe({ holder }: { holder: { current: ProbeState | undefined } }) {
   return null;
 }
 
+function MetricProbe({
+  holder,
+  metric,
+}: {
+  holder: { current: { days?: string[]; values?: number[] } | undefined };
+  metric: 'cost' | 'requests' | 'tokens';
+}) {
+  const usage = useUsageAnalytics(probeScope.current, '7d', metric);
+  holder.current = {
+    days: usage.points?.map(point => point.datetime),
+    values: usage.points?.map(point => point.value),
+  };
+  return null;
+}
+
 type Mounted = {
   holder: { current: ProbeState | undefined };
   queryClient: QueryClient;
@@ -228,12 +266,13 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-11-12T15:30:00.000Z'));
-  state.requests = { summary: 0, timeseries: 0, models: 0, features: 0, table: 0 };
+  state.requests = { dashboard: 0, summary: 0, timeseries: 0, models: 0, features: 0, table: 0 };
   onlineManager.setOnline(true);
   state.coverage.mode = 'answer';
   state.coverage.value = noCoverage();
   state.coverage.inputs = [];
   probeScope.current = { kind: 'personal' };
+  state.inputs.dashboard = [];
   state.inputs.summary = [];
   state.inputs.timeseries = [];
   state.inputs.models = [];
@@ -249,17 +288,87 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('useUsageAnalytics window across a foreground resume', () => {
-  it('ends the window at the moment the screen mounted', async () => {
+describe('useUsageAnalytics window and dashboard cache', () => {
+  it('requests the dashboard once with the UTC-day-bucketed window', async () => {
     const { holder } = await mountProbe();
-    expect(state.inputs.summary.map(input => input.endDate)).toEqual(['2026-11-12T15:30:00.000Z']);
-    expect(state.inputs.summary[0]?.startDate).toBe('2026-11-06T00:00:00.000Z');
+    expect(state.requests.dashboard).toBe(1);
+    expect(state.requests.summary).toBe(0);
+    expect(state.requests.timeseries).toBe(0);
+    expect(state.requests.features).toBe(0);
+    expect(state.inputs.dashboard.map(input => input.endDate)).toEqual([
+      '2026-11-12T23:59:59.999Z',
+    ]);
+    expect(state.inputs.dashboard[0]?.startDate).toBe('2026-11-06T00:00:00.000Z');
     expect(holder.current?.summary).toBeDefined();
+  });
+
+  it('reuses the cached dashboard for a sibling mount later the same UTC day', async () => {
+    const first = await mountProbe();
+    expect(state.requests.dashboard).toBe(1);
+
+    vi.setSystemTime(new Date('2026-11-12T18:05:00.000Z'));
+    const secondHolder: { current: ProbeState | undefined } = { current: undefined };
+    const second = await renderWithProviders(createElement(Probe, { holder: secondHolder }), {
+      queryClient: first.queryClient,
+    });
+    mountedRenderers.push({ unmount: second.unmount });
+    await settle();
+
+    expect(state.requests.dashboard).toBe(1);
+    expect(state.inputs.dashboard.map(input => input.endDate)).toEqual([
+      '2026-11-12T23:59:59.999Z',
+    ]);
+    expect(first.holder.current?.summary).toBeDefined();
+    expect(secondHolder.current?.summary).toBeDefined();
+  });
+
+  it('switches chart metrics on the same mounted hook without another request', async () => {
+    state.coverage.value = {
+      startDate: '2026-10-01T00:00:00.000Z',
+      endDate: '2026-11-12T15:30:00.000Z',
+      historyIncomplete: true,
+    };
+    const holder: { current: { days?: string[]; values?: number[] } | undefined } = {
+      current: undefined,
+    };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(MetricProbe, { holder, metric: 'cost' })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(state.requests.dashboard).toBe(1);
+    expect(holder.current?.values?.at(-1)).toBe(12);
+
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(MetricProbe, { holder, metric: 'requests' })
+        )
+      );
+    });
+    await settle();
+    expect(state.requests.dashboard).toBe(1);
+    expect(holder.current?.values?.at(-1)).toBe(34);
+
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(MetricProbe, { holder, metric: 'tokens' })
+        )
+      );
+    });
+    await settle();
+    expect(state.requests.dashboard).toBe(1);
+    expect(holder.current?.values?.at(-1)).toBe(56);
   });
 
   it('keeps the window, and with it the cached dashboard, when the resume stays on the same UTC day', async () => {
     const { holder, queryClient } = await mountProbe();
-    expect(state.requests.summary).toBe(1);
+    expect(state.requests.dashboard).toBe(1);
 
     vi.setSystemTime(new Date('2026-11-12T18:05:00.000Z'));
     resume();
@@ -267,8 +376,10 @@ describe('useUsageAnalytics window across a foreground resume', () => {
 
     // The key did not move, so nothing refetched it and the screen kept the
     // numbers it already had.
-    expect(state.inputs.summary.map(input => input.endDate)).toEqual(['2026-11-12T15:30:00.000Z']);
-    expect(state.requests.summary).toBe(1);
+    expect(state.inputs.dashboard.map(input => input.endDate)).toEqual([
+      '2026-11-12T23:59:59.999Z',
+    ]);
+    expect(state.requests.dashboard).toBe(1);
     expect(holder.current?.summary).toBeDefined();
 
     // The route's own foreground refresh refetches those keys in place on the
@@ -278,10 +389,10 @@ describe('useUsageAnalytics window across a foreground resume', () => {
     });
     await settle();
 
-    expect(state.requests.summary).toBe(2);
-    expect(state.inputs.summary.map(input => input.endDate)).toEqual([
-      '2026-11-12T15:30:00.000Z',
-      '2026-11-12T15:30:00.000Z',
+    expect(state.requests.dashboard).toBe(2);
+    expect(state.inputs.dashboard.map(input => input.endDate)).toEqual([
+      '2026-11-12T23:59:59.999Z',
+      '2026-11-12T23:59:59.999Z',
     ]);
     expect(holder.current?.summary).toBeDefined();
     expect(holder.current?.isFetching).toBe(false);
@@ -294,11 +405,11 @@ describe('useUsageAnalytics window across a foreground resume', () => {
     resume();
     await settle();
 
-    expect(state.inputs.summary.map(input => input.endDate)).toEqual([
-      '2026-11-12T15:30:00.000Z',
-      '2026-11-13T00:05:00.000Z',
+    expect(state.inputs.dashboard.map(input => input.endDate)).toEqual([
+      '2026-11-12T23:59:59.999Z',
+      '2026-11-13T23:59:59.999Z',
     ]);
-    expect(state.inputs.summary[1]?.startDate).toBe('2026-11-07T00:00:00.000Z');
+    expect(state.inputs.dashboard[1]?.startDate).toBe('2026-11-07T00:00:00.000Z');
   });
 
   it('moves the window from the midnight timer, without a resume', async () => {
@@ -310,13 +421,13 @@ describe('useUsageAnalytics window across a foreground resume', () => {
     });
     await settle();
 
-    expect(state.inputs.summary[1]?.startDate).toBe('2026-11-07T00:00:00.000Z');
-    expect(String(state.inputs.summary[1]?.endDate)).toMatch(/^2026-11-13T00:00:/);
+    expect(state.inputs.dashboard[1]?.startDate).toBe('2026-11-07T00:00:00.000Z');
+    expect(state.inputs.dashboard[1]?.endDate).toBe('2026-11-13T23:59:59.999Z');
   });
 });
 
 describe('useUsageAnalytics active dimension filters', () => {
-  it('forwards include and exclude filters to the summary, timeseries and both breakdowns', async () => {
+  it('forwards include and exclude filters to the dashboard request', async () => {
     const filters = addUsageFilter(
       addUsageFilter(clearUsageFilters(), 'model', 'include', 'acme/model'),
       'feature',
@@ -327,23 +438,16 @@ describe('useUsageAnalytics active dimension filters', () => {
     mountedRenderers.push({ unmount });
     await settle();
 
-    for (const inputs of [
-      state.inputs.summary,
-      state.inputs.timeseries,
-      state.inputs.models,
-      state.inputs.features,
-    ]) {
-      expect(inputs).toHaveLength(1);
-      const input = inputs[0];
-      expect(input?.models).toEqual(['acme/model']);
-      expect(input?.excludedFeatures).toEqual(['code-review']);
-    }
+    expect(state.inputs.dashboard).toHaveLength(1);
+    const input = state.inputs.dashboard[0];
+    expect(input?.models).toEqual(['acme/model']);
+    expect(input?.excludedFeatures).toEqual(['code-review']);
   });
 
   it('keeps the fourth filters argument optional', async () => {
     await mountProbe();
-    expect(state.inputs.summary[0]?.models).toBeUndefined();
-    expect(state.inputs.summary[0]?.excludedFeatures).toBeUndefined();
+    expect(state.inputs.dashboard[0]?.models).toBeUndefined();
+    expect(state.inputs.dashboard[0]?.excludedFeatures).toBeUndefined();
   });
 });
 
@@ -370,7 +474,7 @@ describe('useUsageTable', () => {
       granularity: 'day',
       allowPartialHistory: true,
       startDate: '2026-11-06T00:00:00.000Z',
-      endDate: '2026-11-12T15:30:00.000Z',
+      endDate: '2026-11-12T23:59:59.999Z',
       models: ['acme/model'],
       groupBy: ['model'],
       limit: 10_000,

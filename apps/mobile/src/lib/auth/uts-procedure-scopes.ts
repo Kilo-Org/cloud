@@ -109,6 +109,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'kiloPass.getState': KILO_API_UTS_SCOPES.billingRead,
   'usageAnalytics.getBreakdown': KILO_API_UTS_SCOPES.billingRead,
   'usageAnalytics.getCoverage': KILO_API_UTS_SCOPES.billingRead,
+  'usageAnalytics.getDashboard': KILO_API_UTS_SCOPES.billingRead,
   'usageAnalytics.getSummary': KILO_API_UTS_SCOPES.billingRead,
   'usageAnalytics.getTable': KILO_API_UTS_SCOPES.billingRead,
   'usageAnalytics.getTimeseries': KILO_API_UTS_SCOPES.billingRead,

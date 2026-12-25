@@ -1067,3 +1067,212 @@ export function groupedUsageSql<D extends string>({
     ${limit === undefined ? sql`` : sql`LIMIT ${limit}`}
   `;
 }
+
+export type DashboardUsageOptions = {
+  source: UsageSource;
+  costSource: CostSource;
+  granularity?: Granularity;
+  bots?: readonly number[];
+  modelLimit?: number;
+  featureLimit?: number;
+};
+
+/**
+ * The usage dashboard's summary, daily (or requested-granularity) series for
+ * cost, requests and tokens, and top model and feature breakdowns in one
+ * statement. The materialized `agg` CTE scans the source once with GROUPING
+ * SETS, then each section reads that single grouped snapshot rather than
+ * rescanning the usage rows.
+ *
+ * Rows are returned as `(section, bucket, name, value, sort)` entries:
+ * `summary` names are the measure columns summaryFromRow reads,
+ * `timeseries` names are `cost`/`requests`/`tokens` per bucket, and `model` /
+ * `feature` names are the breakdown keys ranked by cost.
+ */
+export function dashboardUsageSql({
+  source,
+  costSource,
+  granularity = 'day',
+  bots = [],
+  modelLimit = 10,
+  featureLimit = 20,
+}: DashboardUsageOptions): SQL {
+  const unit = TRUNC_UNIT[granularity];
+  const format = granularity === 'hour' ? 'YYYY-MM-DD HH24:MI:SS' : 'YYYY-MM-DD';
+  const modelColumns = aggColumns(USAGE_DIMENSIONS.model, source.mode);
+  const requestedModelColumns = aggColumns(requestedModelDimension, source.mode);
+  const featureColumns = aggColumns(USAGE_DIMENSIONS.feature, source.mode);
+  const modelAliases = [
+    aggIdColumn(USAGE_DIMENSIONS.model),
+    ...(source.mode === 'mixed' && hasLiveText(USAGE_DIMENSIONS.model)
+      ? [aggTextColumn(USAGE_DIMENSIONS.model)]
+      : []),
+    aggIdColumn(requestedModelDimension),
+    ...(source.mode === 'mixed' && hasLiveText(requestedModelDimension)
+      ? [aggTextColumn(requestedModelDimension)]
+      : []),
+  ];
+  const featureAliases = [aggIdColumn(USAGE_DIMENSIONS.feature)];
+  const dimensionAliases = [...modelAliases, ...featureAliases];
+
+  const summaryValues: SQL[] = (
+    [
+      ['cost', sql`agg.cost`],
+      ['request_count', sql`agg.request_count`],
+      ['error_count', sql`agg.error_count`],
+      ['cancelled_count', sql`agg.cancelled_count`],
+      ['input_tokens', sql`agg.input_tokens`],
+      ['output_tokens', sql`agg.output_tokens`],
+      ['cache_write_tokens', sql`agg.cache_write_tokens`],
+      ['cache_hit_tokens', sql`agg.cache_hit_tokens`],
+      ['latency_ms_sum', sql`agg.latency_ms_sum`],
+      ['latency_count', sql`agg.latency_count`],
+      ['generation_time_ms_sum', sql`agg.generation_time_ms_sum`],
+      ['generation_time_count', sql`agg.generation_time_count`],
+      ['free_request_count', sql`agg.free_request_count`],
+      ['byok_request_count', sql`agg.byok_request_count`],
+      ['distinct_users', sql`agg.distinct_users`],
+      ['distinct_bots', sql`agg.distinct_bots`],
+    ] satisfies [string, SQL][]
+  ).map(([name, value]) => sql`(${name}::text, ${value}::float8)`);
+
+  const modelLabel = labelSql(USAGE_DIMENSIONS.model, source.mode);
+  const featureLabel = labelSql(USAGE_DIMENSIONS.feature, source.mode);
+
+  return sql`
+    WITH base AS (
+      SELECT
+        date_trunc('${sql.raw(unit)}', u.hour, 'UTC') AS bucket,
+        ${sql.join([...modelColumns, ...requestedModelColumns, ...featureColumns], sql`, `)},
+        ${costColumn(costSource)} AS source_cost,
+        u.request_count,
+        u.error_count,
+        u.cancelled_count,
+        u.input_tokens,
+        u.output_tokens,
+        u.cache_write_tokens,
+        u.cache_hit_tokens,
+        u.latency_ms_sum,
+        u.latency_count,
+        u.generation_time_ms_sum,
+        u.generation_time_count,
+        u.is_free,
+        u.is_user_byok,
+        u.user_numeric_id
+      FROM ${source.from}
+    ),
+    agg AS MATERIALIZED (
+      SELECT
+        ${sql.join(dimensionAliases, sql`, `)},
+        bucket,
+        GROUPING(bucket) AS g_bucket,
+        GROUPING(${sql.join(modelAliases, sql`, `)}) AS g_model,
+        GROUPING(${sql.join(featureAliases, sql`, `)}) AS g_feature,
+        COALESCE(SUM(source_cost), 0) AS cost,
+        COALESCE(SUM(request_count), 0) AS request_count,
+        COALESCE(SUM(error_count), 0) AS error_count,
+        COALESCE(SUM(cancelled_count), 0) AS cancelled_count,
+        COALESCE(SUM(input_tokens), 0) AS input_tokens,
+        COALESCE(SUM(output_tokens), 0) AS output_tokens,
+        COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+        COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+        COALESCE(SUM(latency_ms_sum), 0) AS latency_ms_sum,
+        COALESCE(SUM(latency_count), 0) AS latency_count,
+        COALESCE(SUM(generation_time_ms_sum), 0) AS generation_time_ms_sum,
+        COALESCE(SUM(generation_time_count), 0) AS generation_time_count,
+        COALESCE(SUM(request_count) FILTER (WHERE is_free), 0) AS free_request_count,
+        COALESCE(SUM(request_count) FILTER (WHERE is_user_byok), 0) AS byok_request_count,
+        COUNT(DISTINCT user_numeric_id) AS distinct_users,
+        COUNT(DISTINCT user_numeric_id) FILTER (
+          WHERE user_numeric_id = ANY(${sql.param([...bots])}::int[])
+        ) AS distinct_bots
+      FROM base
+      GROUP BY GROUPING SETS (
+        (),
+        (bucket),
+        (${sql.join(modelAliases, sql`, `)}),
+        (${sql.join(featureAliases, sql`, `)})
+      )
+    ),
+    summary_rows AS (
+      SELECT
+        'summary'::text AS section,
+        NULL::text AS bucket,
+        m.name AS name,
+        m.value AS value,
+        0::int AS sort
+      FROM agg
+      CROSS JOIN LATERAL (VALUES ${sql.join(summaryValues, sql`, `)}) AS m(name, value)
+      WHERE agg.g_bucket <> 0 AND agg.g_model <> 0 AND agg.g_feature <> 0
+    ),
+    timeseries_rows AS (
+      SELECT
+        'timeseries'::text AS section,
+        to_char(agg.bucket AT TIME ZONE 'UTC', '${sql.raw(format)}') AS bucket,
+        m.name AS name,
+        m.value AS value,
+        0::int AS sort
+      FROM agg
+      CROSS JOIN LATERAL (
+        VALUES
+          ('cost'::text, agg.cost::float8),
+          ('requests'::text, agg.request_count::float8),
+          ('tokens'::text, (agg.input_tokens + agg.output_tokens)::float8)
+      ) AS m(name, value)
+      WHERE agg.g_bucket = 0 AND agg.g_model <> 0 AND agg.g_feature <> 0
+    ),
+    model_labeled AS (
+      SELECT ${modelLabel} AS label, COALESCE(SUM(agg.cost), 0)::float8 AS value
+      FROM agg
+      ${lookupJoin(USAGE_DIMENSIONS.model, source.mode)}
+      ${lookupJoin(requestedModelDimension, source.mode)}
+      WHERE agg.g_bucket <> 0 AND agg.g_model = 0 AND agg.g_feature <> 0
+      GROUP BY 1
+    ),
+    model_ranked AS (
+      SELECT label, value, ROW_NUMBER() OVER (ORDER BY value DESC, label ASC) AS rn
+      FROM model_labeled
+    ),
+    model_rows AS (
+      SELECT 'model'::text AS section, NULL::text AS bucket, label AS name, value, rn::int AS sort
+      FROM model_ranked
+      WHERE rn <= ${modelLimit}
+    ),
+    feature_labeled AS (
+      SELECT ${featureLabel} AS label, COALESCE(SUM(agg.cost), 0)::float8 AS value
+      FROM agg
+      ${lookupJoin(USAGE_DIMENSIONS.feature, source.mode)}
+      WHERE agg.g_bucket <> 0 AND agg.g_model <> 0 AND agg.g_feature = 0
+      GROUP BY 1
+    ),
+    feature_ranked AS (
+      SELECT label, value, ROW_NUMBER() OVER (ORDER BY value DESC, label ASC) AS rn
+      FROM feature_labeled
+    ),
+    feature_rows AS (
+      SELECT 'feature'::text AS section, NULL::text AS bucket, label AS name, value, rn::int AS sort
+      FROM feature_ranked
+      WHERE rn <= ${featureLimit}
+    )
+    SELECT section, bucket, name, value
+    FROM (
+      SELECT section, bucket, name, value, sort FROM summary_rows
+      UNION ALL
+      SELECT section, bucket, name, value, sort FROM timeseries_rows
+      UNION ALL
+      SELECT section, bucket, name, value, sort FROM model_rows
+      UNION ALL
+      SELECT section, bucket, name, value, sort FROM feature_rows
+    ) combined
+    ORDER BY
+      CASE section
+        WHEN 'summary' THEN 0
+        WHEN 'timeseries' THEN 1
+        WHEN 'model' THEN 2
+        ELSE 3
+      END,
+      sort,
+      bucket NULLS LAST,
+      name
+  `;
+}

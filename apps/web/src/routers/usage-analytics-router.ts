@@ -32,6 +32,7 @@ import {
   parentOrganizationsTable,
 } from '@kilocode/worker-utils/organization-membership';
 import {
+  dashboardUsageSql,
   dimensionColumn,
   groupedUsageSql,
   liveUsageCoverage,
@@ -57,6 +58,8 @@ import {
   BenchmarkChargesOutputSchema,
   CoverageInputSchema,
   CoverageOutputSchema,
+  DashboardInputSchema,
+  DashboardOutputSchema,
   MAX_BENCHMARK_MODELS_PER_POOL,
   MAX_SCOPE_ORGANIZATION_IDS,
   SummaryOutputSchema,
@@ -66,6 +69,7 @@ import {
   TimeseriesOutputSchema,
   UsageAnalyticsFiltersSchema,
   type CoverageOutput,
+  type DashboardOutput,
   type Dimension,
   type SummaryOutput,
   type UsageAnalyticsFilters,
@@ -82,6 +86,8 @@ export {
   CostSourceSchema,
   CoverageInputSchema,
   CoverageOutputSchema,
+  DashboardInputSchema,
+  DashboardOutputSchema,
   DimensionSchema,
   GranularitySchema,
   MAX_BENCHMARK_MODELS_PER_POOL,
@@ -103,6 +109,7 @@ export type {
   BreakdownDimension,
   CostSource,
   CoverageOutput,
+  DashboardOutput,
   Dimension,
   Granularity,
   Metric,
@@ -117,6 +124,71 @@ export type {
 function ratioSafe(numerator: number, denominator: number): number {
   if (denominator === 0) return 0;
   return numerator / denominator;
+}
+
+const DASHBOARD_MODEL_LIMIT = 10;
+const DASHBOARD_FEATURE_LIMIT = 20;
+
+function emptyDashboard(input: UsageAnalyticsFilters): DashboardOutput {
+  return {
+    summary: summaryFromRow(undefined, input),
+    timeseries: { cost: [], requests: [], tokens: [] },
+    models: [],
+    features: [],
+    effectiveGranularity: input.granularity,
+  };
+}
+
+function dashboardBreakdown(
+  rows: Record<string, unknown>[],
+  section: 'model' | 'feature'
+): DashboardOutput['models'] {
+  const values = rows
+    .filter(row => stringValue(row.section) === section)
+    .map(row => ({ key: stringValue(row.name), value: toSafeNumber(row.value) }));
+  const totalValue = values.reduce((sum, row) => sum + row.value, 0);
+  return values.map(row => ({
+    key: row.key,
+    label: row.key,
+    value: row.value,
+    percentage: totalValue > 0 ? (row.value / totalValue) * 100 : 0,
+  }));
+}
+
+function dashboardFromRows(
+  rows: Record<string, unknown>[],
+  input: UsageAnalyticsFilters
+): DashboardOutput {
+  const summaryRow: Record<string, unknown> = {};
+  const seriesByBucket = new Map<string, { cost: number; requests: number; tokens: number }>();
+  for (const row of rows) {
+    const section = stringValue(row.section);
+    if (section === 'summary') {
+      summaryRow[stringValue(row.name)] = row.value;
+    } else if (section === 'timeseries') {
+      const bucket = stringValue(row.bucket);
+      const metric = stringValue(row.name);
+      if (metric !== 'cost' && metric !== 'requests' && metric !== 'tokens') continue;
+      const entry = seriesByBucket.get(bucket) ?? { cost: 0, requests: 0, tokens: 0 };
+      entry[metric] = toSafeNumber(row.value);
+      seriesByBucket.set(bucket, entry);
+    }
+  }
+  const series = [...seriesByBucket.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const points = (metric: 'cost' | 'requests' | 'tokens') =>
+    series.map(([datetime, values]) => ({ datetime, value: values[metric] }));
+
+  return {
+    summary: summaryFromRow(summaryRow, input),
+    timeseries: {
+      cost: points('cost'),
+      requests: points('requests'),
+      tokens: points('tokens'),
+    },
+    models: dashboardBreakdown(rows, 'model'),
+    features: dashboardBreakdown(rows, 'feature'),
+    effectiveGranularity: input.granularity,
+  };
 }
 
 function summaryFromRow(
@@ -335,6 +407,44 @@ function legacyOAuthProviderKey(provider: AuthProviderId, providerAccountId: str
 // ---------------------------------------------------------------------------
 
 export const usageAnalyticsRouter = createTRPCRouter({
+  /**
+   * The whole mobile usage dashboard in one authorization check, snapshot
+   * transaction and materialized scan: summary KPIs, cost/requests/tokens
+   * series, top models and top features.
+   */
+  getDashboard: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(DashboardInputSchema)
+    .output(DashboardOutputSchema)
+    .query(async ({ input, ctx }): Promise<DashboardOutput> => {
+      const route = 'usageAnalytics.getDashboard';
+      const plan = await authorizeAndPlan(ctx, input, route);
+      if (!plan) return emptyDashboard(input);
+
+      const orgWide = (input.organizationIds?.length ?? 0) > 0 || input.viewAs === 'org-wide';
+      const rows = await queryUsage(
+        {
+          ctx,
+          filters: input,
+          plan,
+          route,
+          queryLabel: 'dashboard',
+          groupsByHour: input.granularity === 'hour',
+          resolveBots: orgWide,
+        },
+        (source, bots) =>
+          dashboardUsageSql({
+            source,
+            costSource: input.costSource,
+            granularity: input.granularity,
+            bots: orgWide ? bots : [],
+            modelLimit: DASHBOARD_MODEL_LIMIT,
+            featureLimit: DASHBOARD_FEATURE_LIMIT,
+          })
+      );
+      return dashboardFromRows(rows, input);
+    }),
+
   /**
    * The window of readable usage history: built history, then the hours not
    * built yet, which are read live, through the current hour. Every other

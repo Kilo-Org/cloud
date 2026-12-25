@@ -12,10 +12,24 @@ import {
 const NOW = new Date('2026-11-12T15:30:00.000Z');
 
 describe('usageRangeWindow', () => {
-  test('7 days is today plus the six before it, from UTC midnight', () => {
+  test('7 days is today plus the six before it, from UTC midnight to the UTC day end', () => {
     const window = usageRangeWindow('7d', NOW);
     expect(window.startDate).toBe('2026-11-06T00:00:00.000Z');
-    expect(window.endDate).toBe(NOW.toISOString());
+    expect(window.endDate).toBe('2026-11-12T23:59:59.999Z');
+  });
+
+  test('is identical for any two moments on the same UTC day', () => {
+    expect(usageRangeWindow('7d', new Date('2026-11-12T00:00:00.000Z'))).toEqual(
+      usageRangeWindow('7d', new Date('2026-11-12T23:59:59.999Z'))
+    );
+  });
+
+  test('moves to the next UTC day bucket across midnight', () => {
+    const today = usageRangeWindow('7d', new Date('2026-11-12T23:59:59.999Z'));
+    const tomorrow = usageRangeWindow('7d', new Date('2026-11-13T00:00:00.000Z'));
+    expect(tomorrow.startDate).toBe('2026-11-07T00:00:00.000Z');
+    expect(tomorrow.endDate).toBe('2026-11-13T23:59:59.999Z');
+    expect(tomorrow).not.toEqual(today);
   });
 
   test('30 days starts on the same weekday 29 days back', () => {

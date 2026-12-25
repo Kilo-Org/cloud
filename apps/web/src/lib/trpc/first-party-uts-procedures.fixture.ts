@@ -114,6 +114,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'kiloPass.getState',
       'usageAnalytics.getBreakdown',
       'usageAnalytics.getCoverage',
+      'usageAnalytics.getDashboard',
       'usageAnalytics.getSummary',
       'usageAnalytics.getTable',
       'usageAnalytics.getTimeseries',

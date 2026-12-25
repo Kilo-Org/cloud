@@ -6,6 +6,7 @@ export default function UsageRoute() {
   // so a returning screen asks for fresh numbers instead of showing the window
   // it opened with.
   useRouteForegroundRefresh([
+    [['usageAnalytics', 'getDashboard']],
     [['usageAnalytics', 'getSummary']],
     [['usageAnalytics', 'getTimeseries']],
     [['usageAnalytics', 'getBreakdown']],

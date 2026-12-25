@@ -9,6 +9,7 @@ import {
 } from '@kilocode/db';
 import { PRODUCT_BOT_TYPES, productBotUserId } from '@kilocode/uts-contracts';
 import {
+  dashboardUsageSql,
   planRollupSegments,
   resolveBotNumericIds,
   rollupReadCoverage,
@@ -228,6 +229,14 @@ function countMatches(text: string, pattern: RegExp): number {
   return text.match(pattern)?.length ?? 0;
 }
 
+function flattenParams(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value.flatMap(flattenParams);
+  if (value && typeof value === 'object' && 'value' in value) {
+    return flattenParams((value as { value: unknown }).value);
+  }
+  return [value];
+}
+
 describe('usageSourceSql column projections', () => {
   test('every hourly, daily, and live branch projects the canonical columns in order', () => {
     const rows: UsageRows = {
@@ -382,6 +391,105 @@ describe('scopeConditions account type', () => {
         ids
       )
     ).not.toBeNull();
+  });
+});
+
+describe('dashboardUsageSql', () => {
+  const sourceCases: [string, UsageRows, boolean][] = [
+    [
+      'rollup',
+      {
+        rollup: [
+          hourly('2026-11-10T00:00:00.000Z', '2026-11-11T00:00:00.000Z'),
+          daily('2026-11-11T00:00:00.000Z', '2026-11-12T00:00:00.000Z'),
+        ],
+        live: null,
+      },
+      true,
+    ],
+    [
+      'live',
+      {
+        rollup: [],
+        live: {
+          kind: 'sales-demo',
+          window: {
+            start: '2026-11-10T00:00:00.000Z',
+            end: '2026-11-12T00:00:00.000Z',
+          },
+          organizationIds: [ORG_A],
+        },
+      },
+      false,
+    ],
+    [
+      'mixed',
+      {
+        rollup: [hourly('2026-11-10T00:00:00.000Z', '2026-11-11T00:00:00.000Z')],
+        live: {
+          kind: 'unbuilt',
+          window: {
+            start: '2026-11-11T00:00:00.000Z',
+            end: '2026-11-12T00:00:00.000Z',
+          },
+          scope: { organizationIds: null, userId: 'user-1' },
+        },
+      },
+      true,
+    ],
+  ];
+
+  test.each(sourceCases)(
+    '%s sources compute summary, series, models and features in one materialized scan',
+    (_name, rows, joinsModelLookup) => {
+      const source = usageSourceSql(rows, () => []);
+      const rendered = new PgDialect().sqlToQuery(
+        dashboardUsageSql({
+          source,
+          costSource: 'cost',
+          granularity: 'day',
+          bots: [21, 22],
+          modelLimit: 10,
+          featureLimit: 20,
+        })
+      );
+
+      expect(countMatches(rendered.sql, /AS MATERIALIZED/g)).toBe(1);
+      expect(countMatches(rendered.sql, /GROUP BY GROUPING SETS/g)).toBe(1);
+      expect(rendered.sql).toContain("'summary'::text");
+      expect(rendered.sql).toContain("'timeseries'::text");
+      expect(rendered.sql).toContain("'model'::text");
+      expect(rendered.sql).toContain("'feature'::text");
+      expect(rendered.sql).toContain("to_char(agg.bucket AT TIME ZONE 'UTC', 'YYYY-MM-DD')");
+      expect(rendered.sql.includes('LEFT JOIN usage_model l_model_id')).toBe(joinsModelLookup);
+      expect(rendered.sql).toContain('LEFT JOIN feature l_feature_id');
+      expect(rendered.sql).toContain('CROSS JOIN LATERAL (VALUES');
+      expect(flattenParams(rendered.params)).toEqual(expect.arrayContaining([21, 22, 10, 20]));
+    }
+  );
+
+  test('honors hour granularity, market cost and custom leader limits', () => {
+    const source = usageSourceSql(
+      {
+        rollup: [hourly('2026-11-10T00:00:00.000Z', '2026-11-10T02:00:00.000Z')],
+        live: null,
+      },
+      () => []
+    );
+    const rendered = new PgDialect().sqlToQuery(
+      dashboardUsageSql({
+        source,
+        costSource: 'market',
+        granularity: 'hour',
+        modelLimit: 5,
+        featureLimit: 7,
+      })
+    );
+
+    expect(rendered.sql).toContain("date_trunc('hour', u.hour, 'UTC') AS bucket");
+    expect(rendered.sql).toContain('u.market_cost_microdollars AS source_cost');
+    expect(rendered.sql).toContain("'YYYY-MM-DD HH24:MI:SS'");
+    expect(flattenParams(rendered.params)).toEqual(expect.arrayContaining([5, 7]));
   });
 });
 

@@ -79,9 +79,9 @@ function coverageHistoryPartial(
 
 /**
  * The current time, refreshed when the UTC day rolls over and when the app
- * comes back to the foreground. The analytics window ends "now", so a screen
- * left mounted overnight would otherwise keep asking for yesterday's last
- * bucket.
+ * comes back to the foreground. The analytics window is bucketed to the
+ * current UTC day, so a screen left mounted overnight would otherwise keep
+ * asking for yesterday's last bucket.
  *
  * Both edges only move it on a new UTC day: the window is memoized on this
  * value, so a resume that kept the same day would rebuild it, change its
@@ -131,9 +131,9 @@ export function useUsageNow(): Date {
 }
 
 /**
- * One request set behind the usage screen: totals, the daily series for the
- * selected metric, and the cost leaders by model and by feature. Every call
- * shares the window and scope, so the screen presents them as one read.
+ * One dashboard request behind the usage screen: totals, the daily series for
+ * all three metrics, and the cost leaders by model and by feature come back in
+ * one response, so changing the chart metric only picks another series.
  *
  * `historyPartial` is true when usage before `coverageStart` (null when nothing
  * is built yet) is likely missing from the totals; the daily series then leaves
@@ -161,30 +161,8 @@ export function useUsageAnalytics(
     [scope, window, filterInput]
   );
 
-  const summary = useQuery({
-    ...trpc.usageAnalytics.getSummary.queryOptions(filters),
-    ...SETTLE_WHILE_OFFLINE,
-  });
-  const timeseries = useQuery({
-    ...trpc.usageAnalytics.getTimeseries.queryOptions({ ...filters, metric }),
-    ...SETTLE_WHILE_OFFLINE,
-  });
-  const models = useQuery({
-    ...trpc.usageAnalytics.getBreakdown.queryOptions({
-      ...filters,
-      dimension: 'model',
-      metric: 'cost',
-      limit: 10,
-    }),
-    ...SETTLE_WHILE_OFFLINE,
-  });
-  const features = useQuery({
-    ...trpc.usageAnalytics.getBreakdown.queryOptions({
-      ...filters,
-      dimension: 'feature',
-      metric: 'cost',
-      limit: 20,
-    }),
+  const dashboard = useQuery({
+    ...trpc.usageAnalytics.getDashboard.queryOptions(filters),
     ...SETTLE_WHILE_OFFLINE,
   });
 
@@ -198,7 +176,7 @@ export function useUsageAnalytics(
     staleTime: COVERAGE_STALE_MS,
   });
 
-  const queries = [summary, timeseries, models, features, coverage];
+  const queries = [dashboard, coverage];
 
   // A coverage read that has not answered, or failed, is unknown: the series
   // keeps the whole window and no notice shows, as before coverage existed.
@@ -208,19 +186,21 @@ export function useUsageAnalytics(
   const historyPartial = coverageHistoryPartial(window, coverage.data);
 
   return {
-    summary: summary.data,
-    // The chart, and the sum of the two lists' failures, each report on their
-    // own: a screen whose totals loaded can still say which section failed.
+    summary: dashboard.data?.summary,
+    // All metrics arrive together, so switching the chart metric reads the
+    // same cached dashboard instead of issuing another request.
     points:
-      timeseries.data &&
-      (coveredWindow === null ? [] : fillDailySeries(coveredWindow, timeseries.data.timeseries)),
+      dashboard.data &&
+      (coveredWindow === null
+        ? []
+        : fillDailySeries(coveredWindow, dashboard.data.timeseries[metric])),
     coverageStart,
     historyPartial,
-    models: models.data?.breakdown,
-    features: features.data?.breakdown,
-    summaryError: summary.error,
-    seriesError: timeseries.error,
-    breakdownError: models.error ?? features.error,
+    models: dashboard.data?.models,
+    features: dashboard.data?.features,
+    summaryError: dashboard.error,
+    seriesError: dashboard.error,
+    breakdownError: dashboard.error,
     isFetching: queries.some(query => query.isFetching),
     refetch: () => {
       for (const query of queries) {

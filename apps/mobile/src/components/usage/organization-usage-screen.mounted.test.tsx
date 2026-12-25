@@ -160,6 +160,7 @@ describe('organization usage route deep-linked organization', () => {
 
 describe('usage routes foreground refresh', () => {
   const KEYS = [
+    [['usageAnalytics', 'getDashboard']],
     [['usageAnalytics', 'getSummary']],
     [['usageAnalytics', 'getTimeseries']],
     [['usageAnalytics', 'getBreakdown']],

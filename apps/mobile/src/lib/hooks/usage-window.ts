@@ -11,14 +11,18 @@ export type UsageWindow = { startDate: string; endDate: string };
 
 /**
  * The window a range stands for: whole UTC days up to today, which is the day
- * bucketing the server uses. The last day stays partial, so a spend made a
- * minute ago is on the chart.
+ * bucketing the server uses. Both ends snap to their UTC day boundaries, so
+ * every call on the same UTC day returns the same window and the screen's
+ * query keys stay stable across remounts and sibling hooks. The last day stays
+ * the current (partial) day, so a spend made a minute ago is on the chart.
  */
 export function usageRangeWindow(range: UsageRange, now: Date = new Date()): UsageWindow {
   const start = new Date(now);
   start.setUTCDate(start.getUTCDate() - (RANGE_DAYS[range] - 1));
   start.setUTCHours(0, 0, 0, 0);
-  return { startDate: start.toISOString(), endDate: now.toISOString() };
+  const end = new Date(now);
+  end.setUTCHours(23, 59, 59, 999);
+  return { startDate: start.toISOString(), endDate: end.toISOString() };
 }
 
 /**

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   Boxes,
   Building2,
@@ -109,6 +109,12 @@ function CloudAgentSettings({
     initialSection === 'personal-profiles' && !organizationId ? 'profiles' : initialSection;
   const [section, setSection] = useState(resolvedInitialSection);
   const [visitedSections, setVisitedSections] = useState(() => new Set([resolvedInitialSection]));
+  useEffect(() => {
+    setSection(resolvedInitialSection);
+    setVisitedSections(visited =>
+      visited.has(resolvedInitialSection) ? visited : new Set([...visited, resolvedInitialSection])
+    );
+  }, [resolvedInitialSection]);
   const changeSection = (next: SettingsSection) => {
     setVisitedSections(visited => (visited.has(next) ? visited : new Set([...visited, next])));
     setSection(next);

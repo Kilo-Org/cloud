@@ -1,8 +1,29 @@
-import React from 'react';
+import React, { act } from 'react';
+import { createRequire } from 'node:module';
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import { CloudAgentSettingsButton } from './CloudAgentSettingsButton';
 
-(globalThis as typeof globalThis & { React: typeof React }).React = React;
+type LinkedomParseHtml = (html: string) => { window: typeof globalThis; document: Document };
+
+const requireFromHere = createRequire(__filename);
+const { parseHTML } = requireFromHere('linkedom') as { parseHTML: LinkedomParseHtml };
+const { window: domWindow, document: domDocument } = parseHTML(
+  '<!doctype html><html><body></body></html>'
+);
+
+Object.assign(globalThis, {
+  React,
+  document: domDocument,
+  HTMLElement: domWindow.HTMLElement,
+  Element: domWindow.Element,
+  Node: domWindow.Node,
+  Event: domWindow.Event,
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+const { createRoot } = require('react-dom/client') as { createRoot: typeof createReactRoot };
 
 type DialogProps = {
   open?: boolean;
@@ -34,8 +55,15 @@ jest.mock('next/navigation', () => ({
 jest.mock('lucide-react', () => ({ Settings: () => null }));
 
 jest.mock('@/components/ui/button', () => ({
-  Button: ({ children }: { children?: React.ReactNode }) =>
-    React.createElement('button', null, children),
+  Button: ({
+    children,
+    onClick,
+    'aria-label': ariaLabel,
+  }: {
+    children?: React.ReactNode;
+    onClick?: () => void;
+    'aria-label'?: string;
+  }) => React.createElement('button', { onClick, 'aria-label': ariaLabel }, children),
 }));
 
 jest.mock('@/components/ui/tooltip', () => ({
@@ -68,24 +96,29 @@ function setLocation(pathWithQueryAndHash: string): void {
 }
 
 function installWindowMock(): void {
-  Object.defineProperty(globalThis, 'window', {
+  const windowMock = Object.create(domWindow) as typeof domWindow;
+  Object.defineProperty(windowMock, 'document', {
+    configurable: true,
+    value: domDocument,
+  });
+  Object.defineProperty(windowMock, 'location', {
     configurable: true,
     value: {
-      get location() {
-        return {
-          get href() {
-            return mockLocationHref;
-          },
-        };
-      },
-      history: {
-        get state() {
-          return mockHistoryState;
-        },
-        replaceState: mockReplaceState,
+      get href() {
+        return mockLocationHref;
       },
     },
   });
+  Object.defineProperty(windowMock, 'history', {
+    configurable: true,
+    value: {
+      get state() {
+        return mockHistoryState;
+      },
+      replaceState: mockReplaceState,
+    },
+  });
+  Object.assign(globalThis, { window: windowMock });
 }
 
 describe('CloudAgentSettingsButton deep links', () => {
@@ -258,14 +291,94 @@ describe('CloudAgentSettingsButton deep links', () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  it('does not rewrite the URL when the dialog opens', () => {
-    setSearchParams('');
-    setLocation('/cloud');
+  it('writes settings=general when an open request arrives from a closed dialog', () => {
+    setSearchParams('?foo=bar');
+    setLocation('/cloud?foo=bar#section');
+    const props = renderButton();
+
+    props.onOpenChange?.(true);
+
+    expect(mockReplaceState).toHaveBeenCalledWith(
+      { navigation: 'state' },
+      '',
+      '/cloud?foo=bar&settings=general#section'
+    );
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it('does not rewrite the URL when an open request arrives for an open dialog', () => {
+    setSearchParams('?settings=environments');
+    setLocation('/cloud?settings=environments');
     const props = renderButton();
 
     props.onOpenChange?.(true);
 
     expect(mockReplaceState).not.toHaveBeenCalled();
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+});
+
+describe('CloudAgentSettingsButton mounted navigation', () => {
+  let root: Root;
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    mockReplace.mockReset();
+    mockReplaceState.mockClear();
+    mockPathname = '/cloud';
+    mockLocationHref = 'https://example.test/cloud';
+    mockHistoryState = { navigation: 'state' };
+    installWindowMock();
+    container = domDocument.createElement('div');
+    domDocument.body.appendChild(container);
+    act(() => {
+      root = createRoot(container);
+    });
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  function renderMounted(organizationId?: string): DialogProps {
+    act(() => {
+      root.render(React.createElement(CloudAgentSettingsButton, { organizationId }));
+    });
+    const props = mockDialogProps[mockDialogProps.length - 1];
+    if (!props) throw new Error('CloudAgentSettingsDialog was not rendered');
+    return props;
+  }
+
+  it('follows URL query changes after mount', () => {
+    setSearchParams('?foo=bar');
+    expect(renderMounted().open).toBe(false);
+
+    setSearchParams('?foo=bar&settings=environments');
+    const opened = renderMounted();
+    expect(opened.open).toBe(true);
+    expect(opened.initialSection).toBe('environments');
+
+    setSearchParams('?foo=bar');
+    const closed = renderMounted();
+    expect(closed.open).toBe(false);
+    expect(closed.initialSection).toBe('general');
+  });
+
+  it('writes settings=general when the settings button opens the dialog', () => {
+    setSearchParams('?foo=bar');
+    setLocation('/cloud?foo=bar#section');
+    renderMounted();
+    const button = container.querySelector('button');
+    if (!button) throw new Error('Cloud Agent settings button was not rendered');
+
+    act(() => button.click());
+
+    expect(mockReplaceState).toHaveBeenCalledWith(
+      { navigation: 'state' },
+      '',
+      '/cloud?foo=bar&settings=general#section'
+    );
     expect(mockReplace).not.toHaveBeenCalled();
   });
 });

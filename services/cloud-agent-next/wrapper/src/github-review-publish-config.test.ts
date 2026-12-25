@@ -120,6 +120,66 @@ const COMMENT_WRITE_COMMANDS: { label: string; command: string }[] = [
     label: 'graphql request after a shell prefix',
     command: `REVIEW=1 sh -c 'gh api graphql -f query="$(cat /tmp/q.graphql)"'`,
   },
+  {
+    label: 'comment create with a bundled short write flag after the endpoint',
+    command: 'gh api repos/acme/widgets/issues/42/comments -iX POST',
+  },
+  {
+    label: 'comment create with a bundled short write flag before the endpoint',
+    command: 'gh api -if body=reviewed repos/acme/widgets/issues/42/comments',
+  },
+  {
+    label: 'comment update with a bundled field flag',
+    command: 'gh api repos/acme/widgets/issues/comments/9 -sF body=@review.json',
+  },
+  {
+    label: 'comment create with a quoted method flag after the endpoint',
+    command: "gh api repos/acme/widgets/issues/42/comments '-X' PATCH",
+  },
+  {
+    label: 'comment create with a quoted field flag before the endpoint',
+    command: 'gh api "-f" body=reviewed repos/acme/widgets/issues/42/comments',
+  },
+  {
+    label: 'comment update with a backslash-escaped long flag',
+    command: 'gh api repos/acme/widgets/issues/comments/9 \\--method PATCH',
+  },
+  {
+    label: 'comment create with a backslash-escaped short flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments -\\X PATCH',
+  },
+  {
+    label: 'comment create with a backslash-escaped field flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments \\-f body=reviewed',
+  },
+  {
+    label: 'comment create with a quote-split input flag',
+    command: "gh api repos/acme/widgets/issues/42/comments --i'nput' -",
+  },
+  {
+    label: 'comment create with a double-quote-split input flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments --in"put" -',
+  },
+  {
+    label: 'comment create with a backslash-split input flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments --i\\nput -',
+  },
+  {
+    label: 'comment create with a tab before the method flag after the endpoint',
+    command: 'gh api\trepos/acme/widgets/issues/42/comments\t-X PATCH',
+  },
+  {
+    label: 'comment create with mixed whitespace before the field flag',
+    command: 'gh api \t-f body=reviewed repos/acme/widgets/issues/42/comments',
+  },
+  {
+    label: 'comment create with mixed whitespace before the input flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments \t--input -',
+  },
+  {
+    label: 'comment update with a tab before a bundled flag after a wrapper prefix',
+    command: 'env REVIEW_MODE=1 gh api\trepos/acme/widgets/issues/comments/9\t-sX PATCH',
+  },
 ];
 
 const ALLOWED_COMMANDS: { label: string; command: string }[] = [
@@ -171,6 +231,15 @@ const ALLOWED_COMMANDS: { label: string; command: string }[] = [
     label: 'paginated conversation read whose filter text carries the input flag token',
     command:
       'gh api repos/acme/widgets/issues/42/comments --paginate --jq \'.[] | select(.body | contains("--input"))\'',
+  },
+  {
+    label: 'paginated conversation read with a spaced jq expression',
+    command: "gh api repos/acme/widgets/issues/42/comments --paginate --jq '.[] | { id, body }'",
+  },
+  {
+    label: 'inline review write whose heredoc prose carries flag substrings',
+    command:
+      'gh api repos/acme/widgets/pulls/42/reviews --input - << \'EOF\'\n{"body":"notes about --input, -f, and --method are only prose"}\nEOF',
   },
   {
     label: 'pull request view',

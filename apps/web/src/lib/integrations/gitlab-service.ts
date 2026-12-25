@@ -262,7 +262,7 @@ export async function getGitLabInstallationStatus(
     : sql<number | null>`null`;
 
   const repositoriesPreview = includeRepositoriesPreview
-    ? sql<RepositoryRow>`case when jsonb_typeof(${platform_integrations.repositories}) = 'array' then coalesce((select jsonb_agg(element order by ordinality) from jsonb_array_elements(${platform_integrations.repositories}) with ordinality as preview(element, ordinality) where ordinality <= ${GITLAB_INSTALLATION_REPOSITORY_PREVIEW_LIMIT}), '[]'::jsonb) else null end`
+    ? sql<RepositoryRow>`case when jsonb_typeof(${platform_integrations.repositories}) = 'array' then coalesce((select jsonb_agg(element order by ordinality) from (select element, ordinality from jsonb_array_elements(${platform_integrations.repositories}) with ordinality as preview(element, ordinality) limit ${GITLAB_INSTALLATION_REPOSITORY_PREVIEW_LIMIT}) as bounded_preview), '[]'::jsonb) else null end`
     : sql<RepositoryRow>`null`;
 
   const [row] = await db

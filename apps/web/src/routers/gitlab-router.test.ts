@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { platform_integrations, type Organization, type User } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
   addUserToOrganization,
   createOrganization,
@@ -11,6 +11,48 @@ import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { GITLAB_PROJECT_NOT_IN_CACHE_MESSAGE } from '@/lib/integrations/platforms/gitlab/project-scope';
+import { GITLAB_INSTALLATION_REPOSITORY_PREVIEW_LIMIT } from '@/lib/integrations/gitlab-service';
+
+type CapturedQuery = { text: string; params: unknown[] };
+
+function readCapturedQuery(call: unknown[]): CapturedQuery {
+  const first = call[0];
+  let text = '';
+  if (typeof first === 'string') {
+    text = first;
+  } else if (first && typeof first === 'object' && 'text' in first) {
+    text = (first as { text?: string }).text ?? '';
+  }
+
+  const second = call[1];
+  if (second !== undefined) return { text, params: second as unknown[] };
+  if (first && typeof first === 'object' && 'values' in first) {
+    return { text, params: (first as { values?: unknown[] }).values ?? [] };
+  }
+  return { text, params: [] };
+}
+
+type PlanNode = {
+  'Node Type'?: string;
+  'Function Name'?: string;
+  'Actual Rows'?: number;
+  'Actual Loops'?: number;
+  'Rows Removed by Filter'?: number;
+  'Rows Removed by Index Recheck'?: number;
+  Plans?: PlanNode[];
+};
+
+function collectPlanNodes(node: PlanNode): PlanNode[] {
+  return [node, ...(node.Plans ?? []).flatMap(collectPlanNodes)];
+}
+
+function parsePlan(rows: { 'QUERY PLAN': unknown }[]): PlanNode {
+  const raw = rows[0]?.['QUERY PLAN'];
+  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const plan = (parsed as [{ Plan: PlanNode }] | undefined)?.[0]?.Plan;
+  if (!plan) throw new Error('Missing EXPLAIN plan');
+  return plan;
+}
 
 // @swc/jest only hoists `jest.mock` calls when `jest` is the GLOBAL binding, so
 // `jest` is not imported from '@jest/globals' here. Same pattern as
@@ -122,6 +164,99 @@ describe('gitlabRouter.getInstallation', () => {
     expect(result.installation?.repositories?.map(repo => repo.id)).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
     ]);
+  });
+
+  it('returns an empty preview and zero count for an empty repositories snapshot', async () => {
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+    const [row] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_organization_id: organization.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        platform_installation_id: crypto.randomUUID(),
+        platform_account_id: 'account-empty',
+        platform_account_login: 'group',
+        integration_status: 'active',
+        repository_access: 'all',
+        metadata: {
+          gitlab_instance_url: 'https://gitlab.example.com',
+          auth_type: 'oauth',
+        },
+        repositories: [],
+      })
+      .returning();
+    const caller = await createCallerForUser(member.id);
+
+    const result = await caller.gitlab.getInstallation({ organizationId: organization.id });
+
+    expect(result.installation).toMatchObject({
+      id: row.id,
+      repositories: [],
+      repositoryCount: 0,
+    });
+  });
+
+  it('stops scanning the repositories array once the preview limit is reached', async () => {
+    const overloadRepositories = Array.from({ length: 200 }, (_, index) => ({
+      id: index + 1,
+      name: `Repo ${index + 1}`,
+      full_name: `group/repo-${index + 1}`,
+      private: false,
+    }));
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      platform_installation_id: crypto.randomUUID(),
+      platform_account_id: 'account-large',
+      platform_account_login: 'group',
+      integration_status: 'active',
+      repository_access: 'all',
+      metadata: {
+        gitlab_instance_url: 'https://gitlab.example.com',
+        auth_type: 'oauth',
+      },
+      repositories: overloadRepositories,
+    });
+    const caller = await createCallerForUser(member.id);
+
+    const querySpy = jest.spyOn(pool, 'query');
+    let captured: CapturedQuery | undefined;
+    try {
+      await caller.gitlab.getInstallation({ organizationId: organization.id });
+      captured = (querySpy.mock.calls as unknown as unknown[][])
+        .map(readCapturedQuery)
+        .find(query => query.text.includes('jsonb_array_elements'));
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    if (!captured) throw new Error('getInstallation did not query the repositories preview');
+    const { rows } = await pool.query<{ 'QUERY PLAN': unknown }>(
+      `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${captured.text}`,
+      captured.params
+    );
+    const previewScans = collectPlanNodes(parsePlan(rows)).filter(
+      node => node['Function Name'] === 'jsonb_array_elements'
+    );
+    expect(previewScans.length).toBeGreaterThan(0);
+    const scannedElements = previewScans.reduce(
+      (total, node) =>
+        total +
+        ((node['Actual Rows'] ?? 0) +
+          (node['Rows Removed by Filter'] ?? 0) +
+          (node['Rows Removed by Index Recheck'] ?? 0)) *
+          (node['Actual Loops'] ?? 1),
+      0
+    );
+    expect(scannedElements).toBeGreaterThan(0);
+    expect(scannedElements).toBeLessThanOrEqual(GITLAB_INSTALLATION_REPOSITORY_PREVIEW_LIMIT);
   });
 
   it('omits the repository snapshot and count when the preview is not requested', async () => {

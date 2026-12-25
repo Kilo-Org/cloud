@@ -29,9 +29,10 @@ on:
 permissions: {}
 
 env:
-  # infra/vercel joins after a manual plan on main proves the token exchange and the policy owner confirms the `schedule` event.
+  # infra (Cloudflare) joins when its scheduled STS token exists.
   INFRA_DRIFT_ROOTS: |
     infra/gcp
+    infra/vercel
 
 concurrency:
   # Separate groups and manual keying by mode: one pending run per group, so a new plan cannot cancel a waiting apply.

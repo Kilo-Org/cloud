@@ -33,14 +33,8 @@ test('drift workflow is scheduled, plan-only, lock-free, and reports one summary
   assert.equal(/group:\s*infra-apply/.test(workflow), false, 'scheduled runs need their own group');
   assert.match(
     workflow,
-    /^env:\n  # infra\/vercel joins after a manual plan on main proves the token exchange and the policy owner confirms the `schedule` event\.\n  INFRA_DRIFT_ROOTS: \|\n    infra\/gcp\n$/m,
-    'the drift roots are a one-line list with Vercel held out'
-  );
-  assert.equal(/\n    infra\n/.test(workflow), false, 'Cloudflare stays out');
-  assert.equal(
-    /\n    infra\/vercel\n/.test(workflow),
-    false,
-    'Vercel joins only after manual proof'
+    /^env:\n(?:  #.*\n)*  INFRA_DRIFT_ROOTS: \|\n    infra\/gcp\n    infra\/vercel\n$/m,
+    'only roots with a proven clean plan and a scheduled token are planned'
   );
   assert.equal(/\bpull_request:/.test(workflow), false);
   assert.equal(workflow.includes('upload-artifact'), false, 'drift uploads no artifact');

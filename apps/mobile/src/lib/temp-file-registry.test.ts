@@ -4,6 +4,7 @@ import {
   __resetTempFileRegistryForTests,
   reapTempFiles,
   registerTempFile,
+  registerTempFiles,
   TEMP_FILE_TTL_MS,
 } from '@/lib/temp-file-registry';
 
@@ -13,6 +14,9 @@ const REGISTRY_URI = 'file:///cache/temp-file-registry.json';
 const fileStore = new Map<string, string>();
 
 const expoFileSystemMock = vi.hoisted(() => {
+  const writeSync = vi.fn((uri: string, content: string) => {
+    fileStore.set(uri, content);
+  });
   const File = vi.fn(function FileMock(_base: unknown, ...rest: unknown[]) {
     const uri =
       rest.length > 0 ? `${(_base as { uri: string }).uri}/${String(rest[0])}` : String(_base);
@@ -22,7 +26,7 @@ const expoFileSystemMock = vi.hoisted(() => {
         return fileStore.has(uri);
       },
       writeSync(content: string) {
-        fileStore.set(uri, content);
+        writeSync(uri, content);
       },
       textSync() {
         return fileStore.get(uri) ?? '';
@@ -34,6 +38,7 @@ const expoFileSystemMock = vi.hoisted(() => {
   });
   return {
     File,
+    writeSync,
     Paths: { cache: { uri: 'file:///cache' } },
   };
 });
@@ -86,6 +91,41 @@ describe('registerTempFile', () => {
 
     expect(fileStore.has('file:///cache/dup.txt')).toBe(true);
     expect(readRegistry()).toHaveLength(1);
+  });
+});
+
+describe('registerTempFiles', () => {
+  it('merges a multi-uri batch with one registry write', () => {
+    const stale = Date.now() - TEMP_FILE_TTL_MS - 1;
+    fileStore.set(REGISTRY_URI, JSON.stringify([{ uri: 'file:///cache/a.txt', createdAt: stale }]));
+
+    registerTempFiles([
+      'file:///cache/a.txt',
+      'file:///cache/b.txt',
+      'file:///cache/b.txt',
+      'file:///cache/c.txt',
+    ]);
+
+    expect(expoFileSystemMock.writeSync).toHaveBeenCalledTimes(1);
+    const registry = readRegistry();
+    expect(registry.map(entry => entry.uri)).toEqual([
+      'file:///cache/a.txt',
+      'file:///cache/b.txt',
+      'file:///cache/c.txt',
+    ]);
+    expect(registry[0]?.createdAt).toBeGreaterThan(stale);
+  });
+
+  it('does no disk reads or writes for an empty batch', () => {
+    fileStore.set(
+      REGISTRY_URI,
+      JSON.stringify([{ uri: 'file:///cache/a.txt', createdAt: Date.now() }])
+    );
+
+    registerTempFiles([]);
+
+    expect(expoFileSystemMock.File).not.toHaveBeenCalled();
+    expect(expoFileSystemMock.writeSync).not.toHaveBeenCalled();
   });
 });
 

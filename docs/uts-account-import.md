@@ -31,9 +31,9 @@ With `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` unset, UTS writes those snapshots throug
 Only the readiness check is missing: provider continuity admission and the mirror's own checks
 still run, including stale versions, prepared holds, mailbox conflicts, the SSO authority match and
 deletion revocation. Setting the receiver to `on` selects the bulk writer for every mirror import;
-that writer needs a parseable provider list and a fresh `web_authority_readiness` row before the
-statement, and after it only when the statement returns `imported` (an `already_imported` replay is
-not rechecked).
+that writer needs a parseable provider list and a fresh `web_authority_readiness` row both before
+and after reconciliation regardless of outcome, including `already_imported` replays. If readiness
+expires after reconciliation, it rolls back and returns `not_ready`.
 
 An unresolved provider receipt defers export from the primary. If its observation deadline passes
 without a usable assertion, import cannot reuse that method's older mailbox proof. When receipts

@@ -11,11 +11,13 @@ import {
 
 const store = new Map<string, string>();
 
+async function readSecureStore(key: string): Promise<string | null> {
+  await Promise.resolve();
+  return store.get(key) ?? null;
+}
+
 vi.mock('expo-secure-store', () => ({
-  getItemAsync: vi.fn(async (key: string) => {
-    await Promise.resolve();
-    return store.get(key) ?? null;
-  }),
+  getItemAsync: vi.fn(readSecureStore),
   setItemAsync: vi.fn(async (key: string, value: string) => {
     await Promise.resolve();
     store.set(key, value);
@@ -83,16 +85,13 @@ function getMockImplementation<T>(mock: { getMockImplementation: () => T | undef
 vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   store.clear();
   kvStore.clear();
   nextUpdatedAt = 1;
   resetViewedFilesCacheForTests();
 
-  vi.mocked(SecureStore.getItemAsync).mockImplementation(async key => {
-    await Promise.resolve();
-    return store.get(key) ?? null;
-  });
+  vi.mocked(SecureStore.getItemAsync).mockImplementation(readSecureStore);
   vi.mocked(SecureStore.setItemAsync).mockImplementation(async (key, value) => {
     await Promise.resolve();
     store.set(key, value);
@@ -529,23 +528,29 @@ describe('viewed-files', () => {
   });
 
   it('a late first read does not overwrite a write', async () => {
-    // Gate the first legacy read so it finishes after the write.
-    let releaseRead: (value: string | null) => void = undefined as unknown as (
-      value: string | null
-    ) => void;
-    const readGate = new Promise<string | null>(resolve => {
-      releaseRead = resolve;
+    // Gate the first legacy read so it finishes after the write, while
+    // delegating marker-key lookups to the store implementation.
+    const readEntered = Promise.withResolvers<undefined>();
+    const releaseRead = Promise.withResolvers<string | null>();
+    let gated = false;
+    vi.mocked(SecureStore.getItemAsync).mockImplementation(key => {
+      if (!gated && key === 'pr-review-viewed') {
+        gated = true;
+        readEntered.resolve(undefined);
+        return releaseRead.promise;
+      }
+      return readSecureStore(key);
     });
-    vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(readGate);
 
     // Start a first read while the cache and migration state are empty.
     const firstRead = getViewedFiles(REF, SHA1);
+    await readEntered.promise;
 
     // Write before the first read resolves.
     await toggleViewedFile({ ...REF, headSha: SHA1, path: 'src/index.ts' });
 
     // Release the stale first read (the store was empty when it started).
-    releaseRead(null);
+    releaseRead.resolve(null);
     await expect(firstRead).resolves.toEqual(['src/index.ts']);
 
     // The write must not be overwritten by the late read.
@@ -555,23 +560,29 @@ describe('viewed-files', () => {
   it('a late first read does not fill the cache after a clear', async () => {
     setStored({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['a.ts'] } });
 
-    // Gate the first legacy read so it finishes after the clear.
-    let releaseRead: (value: string | null) => void = undefined as unknown as (
-      value: string | null
-    ) => void;
-    const readGate = new Promise<string | null>(resolve => {
-      releaseRead = resolve;
+    // Gate the first legacy read so it finishes after the clear, while
+    // delegating marker-key lookups to the store implementation.
+    const readEntered = Promise.withResolvers<undefined>();
+    const releaseRead = Promise.withResolvers<string | null>();
+    let gated = false;
+    vi.mocked(SecureStore.getItemAsync).mockImplementation(key => {
+      if (!gated && key === 'pr-review-viewed') {
+        gated = true;
+        readEntered.resolve(undefined);
+        return releaseRead.promise;
+      }
+      return readSecureStore(key);
     });
-    vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(readGate);
 
     // Start a first read while the cache is empty but the store has content.
     const firstRead = getViewedFiles(REF, SHA1);
+    await readEntered.promise;
 
     // Sign-out clears the store and the cache.
     await clearViewedFiles();
 
     // Release the stale read with the pre-clear content.
-    releaseRead(
+    releaseRead.resolve(
       JSON.stringify({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['a.ts'] } })
     );
     await expect(firstRead).resolves.toEqual([]);
@@ -751,6 +762,96 @@ describe('viewed-files', () => {
         headSha: SHA2,
         viewedPaths: ['new.ts'],
       });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stays fail-closed after a clear fails until a later clear lands', async () => {
+    vi.useFakeTimers();
+    try {
+      setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts'] });
+      const clearScopeImpl = getMockImplementation(kvMock.clearScope);
+      kvMock.clearScope.mockRejectedValue(new Error('database locked'));
+
+      const [outcome] = await Promise.all([
+        clearViewedFiles().then(
+          () => null,
+          (error: unknown) => error
+        ),
+        vi.runAllTimersAsync(),
+      ]);
+      expect(outcome).toBeInstanceOf(Error);
+      expect(getKvShard('octocat/hello-world#42')).toEqual({
+        headSha: SHA1,
+        viewedPaths: ['a.ts'],
+      });
+
+      // The surviving shard must not be served or merged onto until a clear
+      // actually lands.
+      await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
+      await toggleViewedFile({ ...REF, headSha: SHA1, path: 'b.ts' });
+      expect(getKvShard('octocat/hello-world#42')).toEqual({
+        headSha: SHA1,
+        viewedPaths: ['a.ts'],
+      });
+
+      // The durable marker keeps a fresh process fail-closed too.
+      resetViewedFilesCacheForTests();
+      await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
+
+      // A later clear that succeeds releases the fence and clears the marker.
+      kvMock.clearScope.mockImplementation(clearScopeImpl);
+      await clearViewedFiles();
+      await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
+      await toggleViewedFile({ ...REF, headSha: SHA1, path: 'next.ts' });
+      await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['next.ts']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not replay a surviving legacy map after a failed clear on relaunch', async () => {
+    vi.useFakeTimers();
+    try {
+      setStored({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['old.ts'] } });
+      vi.mocked(SecureStore.deleteItemAsync).mockRejectedValue(new Error('keychain locked'));
+
+      const [outcome] = await Promise.all([
+        clearViewedFiles().then(
+          () => null,
+          (error: unknown) => error
+        ),
+        vi.runAllTimersAsync(),
+      ]);
+      expect(outcome).toBeInstanceOf(Error);
+      expect(store.has('pr-review-viewed')).toBe(true);
+
+      resetViewedFilesCacheForTests();
+      await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
+      expect(getKvShard('octocat/hello-world#42')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails closed when a refused legacy delete cannot record its consumed marker', async () => {
+    vi.useFakeTimers();
+    try {
+      setStored({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['old.ts'] } });
+      const setItemImpl = getMockImplementation(kvMock.setItem);
+      kvMock.setItem.mockImplementation((scope, k, v) => {
+        if (scope === 'pr-review-viewed:legacy-migration') {
+          throw new Error('marker unavailable');
+        }
+        return setItemImpl(scope, k, v);
+      });
+      vi.mocked(SecureStore.deleteItemAsync).mockRejectedValue(new Error('keychain locked'));
+      vi.mocked(SecureStore.setItemAsync).mockRejectedValue(new Error('keychain locked'));
+
+      const [result] = await Promise.all([getViewedFiles(REF, SHA1), vi.runAllTimersAsync()]);
+      expect(result).toEqual([]);
+      expect(store.has('pr-review-viewed')).toBe(true);
     } finally {
       vi.useRealTimers();
     }

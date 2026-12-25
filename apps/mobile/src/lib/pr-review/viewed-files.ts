@@ -5,13 +5,17 @@ import { type ProviderPrRef, providerPrRefKey } from '@kilocode/app-shared/provi
 
 import { writeAccountMetadata } from '@/lib/auth/account-metadata-write';
 import {
+  deletePendingClearMarker,
   deleteStoredValueWithRetry,
+  readPendingClearMarker,
   readStoredValueForUpdate,
+  writePendingClearMarker,
   writeStoredValueSafe,
 } from '@/lib/auth/secure-store-value';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { providerPrTriple } from '@/lib/pr-review/provider-pr-ref';
 import { PR_REVIEW_VIEWED_KEY } from '@/lib/storage-keys';
+import { captureTelemetry } from '@/lib/telemetry/error-sink';
 
 type ViewedFileEntry = {
   headSha: string;
@@ -32,6 +36,8 @@ const SHARD_READ_MAX_ATTEMPTS = 5;
 const KV_CLEAR_RETRY_DELAYS_MS = [250, 500, 1000] as const;
 const LEGACY_MIGRATION_SCOPE = `${PR_REVIEW_VIEWED_KEY}:legacy-migration`;
 const LEGACY_MIGRATION_MARKER_KEY = 'migrated';
+const DURABLE_LEGACY_MIGRATION_MARKER_KEY = `${PR_REVIEW_VIEWED_KEY}-legacy-migration-done`;
+const CLEAR_PENDING_MARKER_KEY = `${PR_REVIEW_VIEWED_KEY}-clear-pending`;
 
 /** The encrypted-KV calls this module uses, kept structural so the lazy import
  * never pulls the native SQLCipher chain into this module's types. */
@@ -95,6 +101,18 @@ let clearsInFlight = 0;
 type LegacyMigrationStatus = 'ok' | 'unreadable' | 'error';
 let legacyMigrationDone = false;
 let legacyMigrationPromise: Promise<LegacyMigrationStatus> | null = null;
+
+// Process-lifetime fail-closed latch for a clear that could not confirm both
+// durable deletions. While set, reads return empty and toggles abort, so a
+// failed account-boundary clear cannot leave the previous account's shards
+// readable or let the next account merge onto them. A later clear that lands
+// releases it.
+let clearBlocked = false;
+
+// Whether the durable clear-pending marker has been checked for this process
+// (or superseded by a successful clear). Absence is memoized so hot reads do
+// not hit the keychain; a later clear resets it.
+let clearMarkerChecked = false;
 
 type ViewedFilePrRef = {
   owner: string;
@@ -248,33 +266,84 @@ async function writeLegacyMapToKv(
   if (startClearEpoch !== clearEpoch) {
     return 'ok';
   }
-  legacyMigrationDone = true;
   try {
     await deleteStoredValueWithRetry(PR_REVIEW_VIEWED_KEY);
   } catch {
     // The shards landed; record a durable marker so a failed legacy-key delete
-    // cannot replay this map over newer shards on the next launch.
-    try {
-      await markLegacyMigration(kv);
-    } catch {
-      // The per-shard existence check above still skips newer shards.
+    // cannot replay this map over newer shards on the next launch. If neither
+    // marker store accepts it, fail closed instead of reporting success.
+    if (!(await markLegacyMigration(kv))) {
+      return 'error';
     }
   }
+  if (startClearEpoch !== clearEpoch) {
+    return 'ok';
+  }
+  legacyMigrationDone = true;
   return 'ok';
 }
 
-async function hasLegacyMigrationMarker(kv: ViewedFilesKv): Promise<boolean> {
+type LegacyMigrationMarkerStatus = 'present' | 'absent' | 'unreadable';
+
+async function readLegacyMigrationMarker(kv: ViewedFilesKv): Promise<LegacyMigrationMarkerStatus> {
+  const durable = await readPendingClearMarker(DURABLE_LEGACY_MIGRATION_MARKER_KEY);
+  if (durable.status === 'unreadable') {
+    // A marker that cannot be read cannot prove the legacy map was already
+    // consumed; fail closed instead of replaying it over newer state.
+    return 'unreadable';
+  }
+  if (durable.value !== null) {
+    return 'present';
+  }
   try {
-    return (await kv.getItem(LEGACY_MIGRATION_SCOPE, LEGACY_MIGRATION_MARKER_KEY)) !== null;
+    const fallback = await kv.getItem(LEGACY_MIGRATION_SCOPE, LEGACY_MIGRATION_MARKER_KEY);
+    return fallback !== null ? 'present' : 'absent';
   } catch {
-    // If the marker cannot be read, fall through to the per-shard check in
-    // writeLegacyMapToKv, which never overwrites an existing shard.
+    return 'unreadable';
+  }
+}
+
+async function markLegacyMigration(kv: ViewedFilesKv | null): Promise<boolean> {
+  if (await writePendingClearMarker(DURABLE_LEGACY_MIGRATION_MARKER_KEY)) {
+    return true;
+  }
+  if (!kv) {
+    return false;
+  }
+  try {
+    await kv.setItem(LEGACY_MIGRATION_SCOPE, LEGACY_MIGRATION_MARKER_KEY, '1');
+    return true;
+  } catch {
     return false;
   }
 }
 
-async function markLegacyMigration(kv: ViewedFilesKv): Promise<void> {
-  await kv.setItem(LEGACY_MIGRATION_SCOPE, LEGACY_MIGRATION_MARKER_KEY, '1');
+function isClearLatched(): boolean {
+  return clearBlocked;
+}
+
+async function isClearBlocked(startClearEpoch: number): Promise<boolean> {
+  if (clearBlocked) {
+    return true;
+  }
+  if (clearMarkerChecked) {
+    return false;
+  }
+  const marker = await readPendingClearMarker(CLEAR_PENDING_MARKER_KEY);
+  if (startClearEpoch !== clearEpoch) {
+    return true;
+  }
+  if (marker.status === 'unreadable') {
+    // The marker cannot prove the previous clear landed; fail closed and retry
+    // the read on a later call.
+    return true;
+  }
+  if (marker.value !== null) {
+    clearBlocked = true;
+    return true;
+  }
+  clearMarkerChecked = true;
+  return false;
 }
 
 // Reads the legacy monolithic map before taking the per-key write queue, so a
@@ -299,7 +368,14 @@ async function runLegacyMigrationForRead(
     legacyMigrationDone = true;
     return 'ok';
   }
-  if (await hasLegacyMigrationMarker(kv)) {
+  if (await isClearBlocked(startClearEpoch)) {
+    return 'error';
+  }
+  const marker = await readLegacyMigrationMarker(kv);
+  if (marker === 'unreadable') {
+    return 'error';
+  }
+  if (marker === 'present') {
     // A previous run migrated this map (and its legacy-key delete failed):
     // never replay the lingering legacy copy over newer shards.
     legacyMigrationDone = true;
@@ -367,7 +443,14 @@ async function migrateLegacyInChain(
     legacyMigrationDone = true;
     return 'ok';
   }
-  if (await hasLegacyMigrationMarker(kv)) {
+  if (await isClearBlocked(startClearEpoch)) {
+    return 'error';
+  }
+  const marker = await readLegacyMigrationMarker(kv);
+  if (marker === 'unreadable') {
+    return 'error';
+  }
+  if (marker === 'present') {
     legacyMigrationDone = true;
     return 'ok';
   }
@@ -378,7 +461,7 @@ async function migrateLegacyInChain(
 }
 
 export async function getViewedFiles(ref: ViewedFilesRef, headSha: string): Promise<string[]> {
-  if (clearsInFlight > 0) {
+  if (clearsInFlight > 0 || clearBlocked) {
     return [];
   }
   const startClearEpoch = clearEpoch;
@@ -392,6 +475,12 @@ export async function getViewedFiles(ref: ViewedFilesRef, headSha: string): Prom
   const key = viewedFilesKey(ref);
   const migration = await migrateLegacyForRead(kv, startClearEpoch);
   if (migration !== 'ok') {
+    return [];
+  }
+  if (startClearEpoch !== clearEpoch || clearsInFlight > 0) {
+    return [];
+  }
+  if (await isClearBlocked(startClearEpoch)) {
     return [];
   }
   if (startClearEpoch !== clearEpoch || clearsInFlight > 0) {
@@ -448,12 +537,15 @@ export async function toggleViewedFile(input: ToggleViewedFileInput): Promise<vo
   // this toggle makes it abort before it reads or writes anything.
   const startClearEpoch = clearEpoch;
   const { headSha, path } = input;
+  if (clearBlocked) {
+    return;
+  }
   await writeAccountMetadata(PR_REVIEW_VIEWED_KEY, async () => {
-    if (startClearEpoch !== clearEpoch) {
+    if (startClearEpoch !== clearEpoch || clearBlocked) {
       return;
     }
     const kv = await loadKv();
-    if (startClearEpoch !== clearEpoch) {
+    if (startClearEpoch !== clearEpoch || isClearLatched()) {
       return;
     }
     if (!kv) {
@@ -462,6 +554,12 @@ export async function toggleViewedFile(input: ToggleViewedFileInput): Promise<vo
     }
     const migration = await migrateLegacyInChain(kv, startClearEpoch);
     if (migration !== 'ok' || startClearEpoch !== clearEpoch) {
+      return;
+    }
+    if (await isClearBlocked(startClearEpoch)) {
+      return;
+    }
+    if (startClearEpoch !== clearEpoch) {
       return;
     }
     const key = viewedFilesKey(input);
@@ -525,7 +623,13 @@ async function getViewedFilesFromLegacyFallback(
   headSha: string,
   startClearEpoch: number
 ): Promise<string[]> {
-  if (startClearEpoch !== clearEpoch || clearsInFlight > 0) {
+  if (startClearEpoch !== clearEpoch || clearsInFlight > 0 || clearBlocked) {
+    return [];
+  }
+  if (await isClearBlocked(startClearEpoch)) {
+    return [];
+  }
+  if (startClearEpoch !== clearEpoch || clearsInFlight > 0 || isClearLatched()) {
     return [];
   }
   let map = legacyFallbackMap;
@@ -558,6 +662,12 @@ async function toggleViewedFileLegacyFallback(
   input: ToggleViewedFileInput,
   startClearEpoch: number
 ): Promise<void> {
+  if (clearBlocked || (await isClearBlocked(startClearEpoch))) {
+    return;
+  }
+  if (startClearEpoch !== clearEpoch) {
+    return;
+  }
   let map = legacyFallbackMap;
   if (map === null) {
     const read = await readStoredValueForUpdate(PR_REVIEW_VIEWED_KEY);
@@ -624,6 +734,7 @@ export async function clearViewedFiles(): Promise<void> {
   // deletion is in flight.
   clearsInFlight += 1;
   clearEpoch += 1;
+  clearMarkerChecked = false;
   shardCache.clear();
   legacyFallbackMap = {};
   legacyMigrationDone = true;
@@ -636,6 +747,7 @@ export async function clearViewedFiles(): Promise<void> {
       legacyFallbackMap = {};
       const kv = await loadKv();
       const failures: Error[] = [];
+      let legacyDeleteFailed = false;
       const recordFailure = (error: unknown): void => {
         failures.push(error instanceof Error ? error : new Error(String(error)));
       };
@@ -650,22 +762,35 @@ export async function clearViewedFiles(): Promise<void> {
         await deleteStoredValueWithRetry(PR_REVIEW_VIEWED_KEY);
       } catch (error) {
         recordFailure(error);
-        if (kv) {
-          // The legacy key survived; mark it consumed so a later launch cannot
-          // replay the cleared map into the wiped scope.
-          try {
-            await markLegacyMigration(kv);
-          } catch {
-            // Preserve the legacy delete failure surfaced below.
-          }
-        }
+        legacyDeleteFailed = true;
       }
       shardCache.clear();
       legacyFallbackMap = {};
       const failure = failures.at(0);
       if (failure !== undefined) {
+        // Fail closed in this process and persist the fence for the next
+        // launch: the surviving shards belong to the cleared account, and a
+        // surviving legacy map must never migrate into the cleared scope.
+        clearBlocked = true;
+        clearMarkerChecked = true;
+        const clearMarkerPersisted = await writePendingClearMarker(CLEAR_PENDING_MARKER_KEY);
+        if (legacyDeleteFailed && !clearMarkerPersisted) {
+          // The durable clear fence failed; record legacy consumption alone so
+          // a surviving legacy map still cannot migrate into the cleared scope.
+          await markLegacyMigration(kv);
+        }
+        captureTelemetry({
+          error: failure,
+          level: 'warning',
+          tags: { 'error.subsystem': 'pr-review-viewed-files', 'error.operation': 'clear' },
+        });
         throw failure;
       }
+      // Both durable deletions landed; release the fence and remove the
+      // durable marker so the next process trusts the cleared scope.
+      await deletePendingClearMarker(CLEAR_PENDING_MARKER_KEY);
+      clearBlocked = false;
+      clearMarkerChecked = true;
     });
   } finally {
     clearsInFlight -= 1;
@@ -682,6 +807,8 @@ export function resetViewedFilesCacheForTests(): void {
   legacyFallbackMap = null;
   legacyMigrationDone = false;
   legacyMigrationPromise = null;
+  clearBlocked = false;
+  clearMarkerChecked = false;
   clearEpoch += 1;
   writeEpoch += 1;
 }

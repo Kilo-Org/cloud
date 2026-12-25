@@ -17,6 +17,7 @@ import {
   workspaceTabImportLimits,
   workspaceTabSessionIdSchema as sessionIdSchema,
 } from './workspace-tab-contract';
+import { isBindableSessionValue } from './workspace-scope';
 import {
   legacySessionScopeSql,
   liveWorkspaceScopeSql,
@@ -89,6 +90,7 @@ function writableWorkspace(scope: WorkspaceTabScope, worktreeId?: string) {
 }
 
 function rootMembership(scope: WorkspaceTabScope, sessionId: string | SQL) {
+  if (typeof sessionId === 'string' && !isBindableSessionValue(sessionId)) return sql`false`;
   const manifestMember = sql`${
     scope.organizationId === null
       ? isNull(cloud_agent_worktrees.organization_id)
@@ -272,7 +274,7 @@ export async function importWorkspaceTabs(
 ) {
   const allIds = [
     ...new Set([...input.closedSessionIds, ...Object.values(input.sessionOrderByWorktree).flat()]),
-  ];
+  ].filter(isBindableSessionValue);
   if (allIds.length === 0) return { worktreeIds: [] };
   const membershipById = new Map<string, string>();
   const wantedIds = new Set(allIds);

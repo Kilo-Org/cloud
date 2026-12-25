@@ -110,6 +110,55 @@ describe('readManifestWorkspacesForSessions', () => {
       },
     ]);
   });
+
+  it('chunks large probe lists and deduplicates workspaces across batches', async () => {
+    const predicates: SQL[] = [];
+    const database = {
+      select: () => ({
+        from: () => ({
+          where: (where: SQL) => {
+            predicates.push(where);
+            return {
+              orderBy: async () => [
+                {
+                  worktreeId: 'worktree_22222222-2222-4222-8222-222222222222',
+                  gitUrl: GIT_URL,
+                  gitBranch: GIT_BRANCH,
+                  sessionManifest: [],
+                },
+                {
+                  worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+                  gitUrl: GIT_URL,
+                  gitBranch: GIT_BRANCH,
+                  sessionManifest: [],
+                },
+              ],
+            };
+          },
+        }),
+      }),
+    } as never;
+
+    const ids = Array.from(
+      { length: 401 },
+      (_, index) => `ses_${index.toString(16).padStart(26, '0')}`
+    );
+    const rows = await readManifestWorkspacesForSessions(
+      database,
+      { userId: USER_ID, organizationId: null },
+      ids
+    );
+
+    expect(predicates.length).toBeGreaterThan(1);
+    for (const predicate of predicates) {
+      const query = new PgDialect().sqlToQuery(predicate);
+      expect(query.sql.match(/@>/g)?.length ?? 0).toBeLessThanOrEqual(400);
+    }
+    expect(rows.map(row => row.worktreeId)).toEqual([
+      'worktree_11111111-1111-4111-8111-111111111111',
+      'worktree_22222222-2222-4222-8222-222222222222',
+    ]);
+  });
 });
 
 describe('shared workspace membership helpers', () => {
@@ -141,9 +190,15 @@ describe('shared workspace membership helpers', () => {
     expect(organization.params).toEqual(expect.arrayContaining([USER_ID, ORGANIZATION_ID]));
   });
 
-  it('excludes deleting workspaces from legacy fallbacks', () => {
+  it('excludes foreign or deleting workspaces from legacy fallbacks', () => {
     const { sql } = new PgDialect().sqlToQuery(legacySessionWorkspaceIsLiveSql());
     expect(sql).toContain('not exists');
+    expect(sql).toContain(
+      '"cloud_agent_worktrees"."kilo_user_id" is distinct from "cli_sessions_v2"."kilo_user_id"'
+    );
+    expect(sql).toContain(
+      '"cloud_agent_worktrees"."organization_id" is distinct from "cli_sessions_v2"."organization_id"'
+    );
     expect(sql).toContain('"deletion_started_at" is not null');
     expect(sql).toContain('"deletion_completed_at" is not null');
   });
@@ -255,7 +310,34 @@ describe('shared workspace membership helpers', () => {
     expect(calls).toHaveLength(2);
     const { sql } = new PgDialect().sqlToQuery(calls[1]);
     expect(sql).toContain('"cli_sessions_v2"."cloud_agent_session_id" =');
+    expect(sql).toContain(
+      '"cloud_agent_worktrees"."kilo_user_id" is distinct from "cli_sessions_v2"."kilo_user_id"'
+    );
+    expect(sql).toContain(
+      '"cloud_agent_worktrees"."organization_id" is distinct from "cli_sessions_v2"."organization_id"'
+    );
     expect(sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is not null');
+  });
+
+  it('returns null for malformed placement probes without querying', async () => {
+    const select = jest.fn();
+    const database = { select } as never;
+
+    await expect(
+      findWorkspaceSessionPlacement(
+        database,
+        { userId: USER_ID, organizationId: null },
+        { sessionId: 'bad\0id' }
+      )
+    ).resolves.toBeNull();
+    await expect(
+      findWorkspaceSessionPlacement(
+        database,
+        { userId: USER_ID, organizationId: null },
+        { cloudAgentSessionId: '\uD800' }
+      )
+    ).resolves.toBeNull();
+    expect(select).not.toHaveBeenCalled();
   });
 });
 

@@ -515,5 +515,7 @@ describe('workspace tab access boundaries', () => {
     const validId = 's'.repeat(workspaceTabSessionIdMaxLength);
     expect(workspaceTabSessionIdSchema.safeParse(validId).success).toBe(true);
     expect(workspaceTabSessionIdSchema.safeParse(`${validId}s`).success).toBe(false);
+    expect(workspaceTabSessionIdSchema.safeParse('bad\0id').success).toBe(false);
+    expect(workspaceTabSessionIdSchema.safeParse('\uD800').success).toBe(false);
   });
 });

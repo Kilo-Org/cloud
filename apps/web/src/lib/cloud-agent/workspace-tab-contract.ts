@@ -1,7 +1,12 @@
 import { z } from 'zod';
+import { isBindableSessionValue } from './workspace-scope';
 
 export const workspaceTabSessionIdMaxLength = 200;
-export const workspaceTabSessionIdSchema = z.string().min(1).max(workspaceTabSessionIdMaxLength);
+export const workspaceTabSessionIdSchema = z
+  .string()
+  .min(1)
+  .max(workspaceTabSessionIdMaxLength)
+  .refine(isBindableSessionValue, 'Session id contains invalid characters');
 
 export const workspaceTabImportLimits = {
   maxClosedSessionIds: 10_000,

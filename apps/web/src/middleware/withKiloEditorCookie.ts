@@ -5,7 +5,10 @@ import {
   NextResponse,
 } from 'next/server';
 import type { MiddlewareFactory } from '@/middleware/types';
-import { EDITOR_SOURCE_COOKIE_NAME } from '@/lib/editorSource.client';
+import {
+  getEditorSourceCookieOptions,
+  serializeEditorSourceCookie,
+} from '@/lib/editorSource.client';
 
 export const withKiloEditorCookie: MiddlewareFactory = (nextMiddleware: NextMiddleware) => {
   return async (request: NextRequest, nextFetchEvent: NextFetchEvent) => {
@@ -21,16 +24,13 @@ export const withKiloEditorCookie: MiddlewareFactory = (nextMiddleware: NextMidd
       pathname === '/api/auth/uts/reset-browser' ||
       pathname === '/api/auth/uts/reset-browser/';
     if (source && result && !isUtsAuthBoundary) {
-      // Wrap in NextResponse if needed so we can use the cookie API
+      // Wrap in NextResponse if needed so we can write the canonical cookie header
       const response =
         result instanceof NextResponse ? result : NextResponse.next({ headers: result.headers });
-      response.cookies.set({
-        name: EDITOR_SOURCE_COOKIE_NAME,
-        value: source,
-        httpOnly: false,
-        secure: process.env.NODE_ENV === 'production',
-        path: '/',
-      });
+      response.headers.append(
+        'set-cookie',
+        serializeEditorSourceCookie(source, getEditorSourceCookieOptions())
+      );
       return response;
     }
     return result;

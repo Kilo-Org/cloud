@@ -57,16 +57,23 @@ export type SessionCardRecord = SessionCardScope & { readonly revision: number }
 let lastIssuedRevision = 0;
 
 /**
+ * Move the revision high-water mark past every record the store holds, so a
+ * batch that deletes a record before re-following it still issues a newer one.
+ */
+function advanceLastIssuedRevision(scopes: Map<string, SessionCardRecord>): void {
+  for (const record of scopes.values()) {
+    lastIssuedRevision = Math.max(lastIssuedRevision, record.revision);
+  }
+}
+
+/**
  * A revision above every persisted record and every one issued here: unique
  * across restarts without a clock, so a restart or a clock correction cannot
  * repeat one.
  */
 function nextRevision(scopes: Map<string, SessionCardRecord>): number {
-  let highest = lastIssuedRevision;
-  for (const record of scopes.values()) {
-    highest = Math.max(highest, record.revision);
-  }
-  lastIssuedRevision = highest + 1;
+  advanceLastIssuedRevision(scopes);
+  lastIssuedRevision += 1;
   return lastIssuedRevision;
 }
 
@@ -93,23 +100,65 @@ function getSecureStore(): GatedSecureStore {
   return secureStoreForTests ?? widgetSecureStore();
 }
 
+type ScopeMutation = (scopes: Map<string, SessionCardRecord>) => boolean;
+
 // Every write is a read-modify-write of one key, so they run one at a time: a
 // follow that lands while a restore prunes must not be dropped by the prune.
+// Mutations queued before a read returns share that read and at most one write.
 let writes: Promise<void> = Promise.resolve();
+let pendingMutations: ScopeMutation[] = [];
+let flushing = false;
+let flushGeneration = 0;
 
-function enqueue(write: () => Promise<void>): void {
-  const previous = writes;
-  writes = (async (): Promise<void> => {
-    await previous;
-    try {
-      await write();
-    } catch {
-      // A gated write reports and resolves instead of rejecting, so this only
-      // keeps one unexpected rejection from poisoning the chain every later
-      // write awaits. A lost write costs the record, never the follow: the card
-      // stays, and the next follow or restore writes again.
+async function flushPendingMutations(generation: number): Promise<void> {
+  try {
+    while (pendingMutations.length > 0) {
+      if (generation !== flushGeneration) {
+        return;
+      }
+      // eslint-disable-next-line no-await-in-loop -- one read per coalesced batch, in order
+      const scopes = await readSessionCardScopes();
+      if (generation !== flushGeneration) {
+        return;
+      }
+      const batch = pendingMutations;
+      pendingMutations = [];
+      // An unreadable map drops this batch; retrying it would only burn the
+      // keychain. Mutations that arrive after it start a fresh batch.
+      if (scopes !== null) {
+        advanceLastIssuedRevision(scopes);
+        let changed = false;
+        for (const mutate of batch) {
+          changed = mutate(scopes) || changed;
+        }
+        if (changed) {
+          // eslint-disable-next-line no-await-in-loop -- one write per coalesced batch, in order
+          await writeStored(scopes);
+        }
+      }
     }
-  })();
+  } catch {
+    // An unexpected rejection drops the pending batch instead of poisoning
+    // the chain every later mutation would await.
+    if (generation === flushGeneration) {
+      pendingMutations = [];
+    }
+  } finally {
+    if (generation === flushGeneration) {
+      flushing = false;
+    }
+  }
+}
+
+function enqueue(mutate: ScopeMutation): void {
+  pendingMutations.push(mutate);
+  if (flushing) {
+    return;
+  }
+  flushing = true;
+  flushGeneration += 1;
+  const generation = flushGeneration;
+  writes = flushPendingMutations(generation);
 }
 
 /**
@@ -159,11 +208,7 @@ async function writeStored(scopes: Map<string, SessionCardRecord>): Promise<void
 
 /** Record the scope one session was followed under. */
 export function rememberSessionCardScope(sessionId: string, scope: SessionCardScope): void {
-  enqueue(async () => {
-    const scopes = await readSessionCardScopes();
-    if (scopes === null) {
-      return;
-    }
+  enqueue(scopes => {
     /* The revision is issued here, inside the serialized read-modify-write, so
        a re-follow of a session under the same account is a different write. */
     scopes.set(sessionId, {
@@ -171,7 +216,7 @@ export function rememberSessionCardScope(sessionId: string, scope: SessionCardSc
       organizationId: scope.organizationId,
       revision: nextRevision(scopes),
     });
-    await writeStored(scopes);
+    return true;
   });
 }
 
@@ -180,29 +225,23 @@ export function forgetSessionCardScopes(sessionIds: readonly string[]): void {
   if (sessionIds.length === 0) {
     return;
   }
-  enqueue(async () => {
-    const scopes = await readSessionCardScopes();
-    if (scopes === null) {
-      return;
-    }
+  enqueue(scopes => {
     let changed = false;
     for (const sessionId of sessionIds) {
       changed = scopes.delete(sessionId) || changed;
     }
-    if (changed) {
-      await writeStored(scopes);
-    }
+    return changed;
   });
 }
 
 /** Forget every record: a teardown ended every card. */
 export function clearSessionCardScopes(): void {
-  enqueue(async () => {
-    const scopes = await readSessionCardScopes();
-    if (scopes === null || scopes.size === 0) {
-      return;
+  enqueue(scopes => {
+    if (scopes.size === 0) {
+      return false;
     }
-    await writeStored(new Map());
+    scopes.clear();
+    return true;
   });
 }
 
@@ -227,11 +266,7 @@ export function pruneSessionCardScopes(
   if (!hasDroppable) {
     return;
   }
-  enqueue(async () => {
-    const scopes = await readSessionCardScopes();
-    if (scopes === null) {
-      return;
-    }
+  enqueue(scopes => {
     let changed = false;
     for (const [sessionId, scope] of scopes) {
       const seen = snapshot.get(sessionId);
@@ -242,9 +277,7 @@ export function pruneSessionCardScopes(
         changed = true;
       }
     }
-    if (changed) {
-      await writeStored(scopes);
-    }
+    return changed;
   });
 }
 
@@ -257,6 +290,9 @@ export function _setSessionCardScopeStoreForTests(store: GatedSecureStore | null
 export function _resetSessionCardScopeStoreForTests(): void {
   secureStoreForTests = null;
   writes = Promise.resolve();
+  pendingMutations = [];
+  flushing = false;
+  flushGeneration += 1;
   lastIssuedRevision = 0;
 }
 

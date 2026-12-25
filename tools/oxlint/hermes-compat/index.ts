@@ -5,6 +5,7 @@ const BANNED_ES2023_ARRAY_METHODS = new Set([
   'toSorted',
   'toReversed',
   'toSpliced',
+  'with',
   'findLast',
   'findLastIndex',
 ]);
@@ -47,7 +48,7 @@ const noEs2023ArrayMethodsRule = defineRule({
     },
     messages: {
       banned:
-        'Hermes does not implement Array.prototype.{{method}}. Use a copied array with sort()/reverse(), splice(), or a loop instead.',
+        'Hermes does not implement Array.prototype.{{method}}. Copy the array and use sort()/reverse(), splice(), or a loop instead.',
     },
   },
   createOnce(context) {

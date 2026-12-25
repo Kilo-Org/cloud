@@ -71,7 +71,7 @@ test('reports every Hermes-unsupported ES2023 array method call', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 9);
+  assert.equal(expected.length, 10);
   assert.equal(exitCode, 1);
 });
 

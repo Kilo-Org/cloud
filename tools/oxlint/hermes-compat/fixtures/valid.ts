@@ -1,5 +1,6 @@
 declare const values: number[];
 declare const maybeValues: number[] | undefined;
+declare const key: string;
 declare function toReversed(input: number[]): number[];
 declare function findLast(
   input: number[],
@@ -23,5 +24,6 @@ export const allowed = [
   maybeValues?.find(value => value > 0),
   values.findLast,
   maybeValues?.findLastIndex,
+  values.with,
   values[key],
 ];

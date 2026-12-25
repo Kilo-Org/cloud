@@ -23,6 +23,51 @@ const githubGrantLockKey = (githubUserId: string) =>
 /** Attempt ids with this prefix reserve a credential row across a GitHub disconnect. */
 export const GITHUB_DISCONNECT_RESERVATION_PREFIX = 'github-disconnect:';
 
+export const GITHUB_OAUTH_BASE_URL = 'https://github.com';
+export const GITHUB_API_BASE_URL = 'https://api.github.com';
+
+function stripTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') {
+    end -= 1;
+  }
+  return url.slice(0, end);
+}
+
+export function buildGitHubOAuthAccessTokenUrl(baseUrl: string = GITHUB_OAUTH_BASE_URL): string {
+  return `${stripTrailingSlashes(baseUrl)}/login/oauth/access_token`;
+}
+
+export function buildGitHubAppGrantRevocationUrl(
+  clientId: string,
+  apiBaseUrl: string = GITHUB_API_BASE_URL
+): string {
+  return `${stripTrailingSlashes(apiBaseUrl)}/applications/${encodeURIComponent(clientId)}/grant`;
+}
+
+/**
+ * The minimal access-token response used when only a user access token is needed.
+ * GitHub App user-token endpoints omit the rotating-token fields for apps without
+ * expiring user tokens enabled.
+ */
+export const GitHubOAuthAccessTokenResponseSchema = z.object({
+  access_token: z.string().min(1),
+});
+
+export type GitHubOAuthAccessTokenResponse = z.infer<typeof GitHubOAuthAccessTokenResponseSchema>;
+
+/**
+ * The GitHub App user-token response contract shared by web and worker flows.
+ */
+export const GitHubUserTokenResponseSchema = z.object({
+  access_token: z.string().min(1),
+  expires_in: z.number().positive(),
+  refresh_token: z.string().min(1),
+  refresh_token_expires_in: z.number().positive(),
+});
+
+export type GitHubUserTokenResponse = z.infer<typeof GitHubUserTokenResponseSchema>;
+
 /**
  * The authenticated GitHub user shared by every identity connection flow.
  * Unknown provider fields are ignored; the numeric provider id is normalized

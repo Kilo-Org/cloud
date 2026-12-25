@@ -9,7 +9,11 @@ import {
   type GcpKmsDekCache,
 } from '@kilocode/encryption';
 import {
+  buildGitHubAppGrantRevocationUrl,
+  buildGitHubOAuthAccessTokenUrl,
   GitHubIdentityConflictError,
+  GitHubUserTokenResponseSchema,
+  type GitHubUserTokenResponse,
   lockGitHubGrant,
   lockGitHubIdentity,
   lockGitHubIdentityWrites,
@@ -35,12 +39,6 @@ import {
 } from './lib/oauth-refresh-lease.js';
 
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
-const RefreshResponseSchema = z.object({
-  access_token: z.string().min(1),
-  expires_in: z.number().positive(),
-  refresh_token: z.string().min(1),
-  refresh_token_expires_in: z.number().positive(),
-});
 const RefreshErrorResponseSchema = z.object({ error: z.literal('bad_refresh_token') });
 
 const DEFAULT_GITHUB_KMS_DEK_CACHE_MAX_ENTRIES = 1000;
@@ -229,10 +227,9 @@ type AuthorizationRefreshInputs = {
 };
 
 type GitHubProviderRefreshResult =
-  | { status: 'available'; data: z.infer<typeof RefreshResponseSchema> }
+  | { status: 'available'; data: GitHubUserTokenResponse }
   | { status: 'terminal_rejection' }
   | { status: 'transient_failure' };
-const DEFAULT_GITHUB_OAUTH_BASE_URL = 'https://github.com';
 
 export class CredentialSelectionError extends Error {
   constructor(readonly reason: 'credential_unreadable' | 'credential_configuration_error') {
@@ -285,17 +282,8 @@ export class GitHubAppCredentialLifecycle {
     return isPersonalCommitSigningEnabledForUser(this.env, kiloUserId, db);
   }
 
-  protected getGitHubOAuthBaseUrl(): string {
-    const baseUrl = this.env.GITHUB_OAUTH_BASE_URL ?? DEFAULT_GITHUB_OAUTH_BASE_URL;
-    let end = baseUrl.length;
-    while (end > 0 && baseUrl[end - 1] === '/') {
-      end -= 1;
-    }
-    return baseUrl.slice(0, end);
-  }
-
   protected getGitHubOAuthAccessTokenUrl(): string {
-    return `${this.getGitHubOAuthBaseUrl()}/login/oauth/access_token`;
+    return buildGitHubOAuthAccessTokenUrl(this.env.GITHUB_OAUTH_BASE_URL);
   }
 
   private storedCiphertext(
@@ -733,7 +721,7 @@ export class GitHubAppCredentialLifecycle {
       return { status: 'terminal_rejection' };
     }
     if (!response.ok) return { status: 'transient_failure' };
-    const parsed = RefreshResponseSchema.safeParse(responseBody);
+    const parsed = GitHubUserTokenResponseSchema.safeParse(responseBody);
     return parsed.success
       ? { status: 'available', data: parsed.data }
       : { status: 'transient_failure' };
@@ -851,18 +839,21 @@ export class GitHubAppCredentialLifecycle {
   ): Promise<RevokeResult> {
     const { clientId, clientSecret } = credentials ?? (await this.requireGitHubAppCredentials());
     const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-    const response = await fetch(`https://api.github.com/applications/${clientId}/grant`, {
-      method: 'DELETE',
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Basic ${basicAuth}`,
-        'Content-Type': 'application/json',
-        'User-Agent': 'Kilo-Git-Token-Service',
-      },
-      body: JSON.stringify({ access_token: accessToken }),
-      // Bounded deadline for the provider revocation request.
-      signal: AbortSignal.timeout(GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS),
-    });
+    const response = await fetch(
+      buildGitHubAppGrantRevocationUrl(clientId, this.env.GITHUB_API_BASE_URL?.trim() || undefined),
+      {
+        method: 'DELETE',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Basic ${basicAuth}`,
+          'Content-Type': 'application/json',
+          'User-Agent': 'Kilo-Git-Token-Service',
+        },
+        body: JSON.stringify({ access_token: accessToken }),
+        // Bounded deadline for the provider revocation request.
+        signal: AbortSignal.timeout(GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS),
+      }
+    );
     if (response.ok || response.status === 404) return 'revoked';
     if (response.status === 401 || response.status === 403 || response.status === 422) {
       return 'token_invalid';

@@ -3,7 +3,6 @@ import 'server-only';
 import { Octokit } from '@octokit/rest';
 import { captureException } from '@sentry/nextjs';
 import { and, eq, sql } from 'drizzle-orm';
-import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -26,18 +25,14 @@ import { storeGitHubIdentity } from './identity-store';
 import { isGitHubUserSigningKeyEnabled } from './personal-commit-signing';
 import { enqueueGitHubSigningKeyCleanup } from './signing-key-cleanup';
 import {
+  buildGitHubAppGrantRevocationUrl,
+  buildGitHubOAuthAccessTokenUrl,
   GitHubAuthenticatedUserSchema,
   GitHubIdentityConflictError,
+  GitHubUserTokenResponseSchema,
   isExpiredProvidedToken,
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
-
-const GitHubUserTokenResponseSchema = z.object({
-  access_token: z.string().min(1),
-  expires_in: z.number().positive(),
-  refresh_token: z.string().min(1),
-  refresh_token_expires_in: z.number().positive(),
-});
 
 type DebugDetail = string | number | boolean;
 
@@ -91,7 +86,7 @@ async function exchangeGitHubUserAuthorizationCode(code: string, codeVerifier: s
 
   let response: Response;
   try {
-    response = await fetch('https://github.com/login/oauth/access_token', {
+    response = await fetch(buildGitHubOAuthAccessTokenUrl(), {
       method: 'POST',
       signal: AbortSignal.timeout(10_000),
       redirect: 'error',
@@ -186,19 +181,16 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
     // revoke a grant already owned by another Kilo user or a provided token.
     const credentials = await getGitHubAppCredentials('standard');
     if (credentials.clientId && credentials.clientSecret) {
-      const response = await fetch(
-        `https://api.github.com/applications/${credentials.clientId}/grant`,
-        {
-          method: 'DELETE',
-          signal: AbortSignal.timeout(10_000),
-          headers: {
-            Accept: 'application/vnd.github+json',
-            Authorization: `Basic ${Buffer.from(`${credentials.clientId}:${credentials.clientSecret}`).toString('base64')}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ access_token: tokens.access_token }),
-        }
-      );
+      const response = await fetch(buildGitHubAppGrantRevocationUrl(credentials.clientId), {
+        method: 'DELETE',
+        signal: AbortSignal.timeout(10_000),
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Basic ${Buffer.from(`${credentials.clientId}:${credentials.clientSecret}`).toString('base64')}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ access_token: tokens.access_token }),
+      });
       await response.body?.cancel().catch(() => undefined);
       if (!response.ok && ![401, 403, 404, 422].includes(response.status))
         throw new Error('GitHub authorization revocation failed');

@@ -28,6 +28,20 @@ const CLOUD_AGENT_READ_PATHS = [
   '/api/trpc/organizations.cloudAgentNext.getAgentBoard',
 ] as const;
 
+const HOT_TRPC_PATHS = [
+  '/api/trpc/codingPlans.listSubscriptions',
+  '/api/trpc/usageAnalytics.getSummary',
+  '/api/trpc/usageAnalytics.getTable',
+  '/api/trpc/activeSessions.createWebTicket',
+  '/api/trpc/kiloclaw.getStatus',
+  '/api/trpc/cliSessionsV2.getSessionDiff',
+  '/api/trpc/cliSessionsV2.list',
+  '/api/trpc/organizations.list',
+  '/api/trpc/user.getMe',
+  '/api/trpc/workspaceFolders.grantStatus',
+  '/api/trpc/byok.list',
+] as const;
+
 const HOT_NON_BROWSER_API_PATHS = [
   '/api/profile',
   '/api/profile/balance',
@@ -48,6 +62,7 @@ const HOT_NON_BROWSER_API_PATHS = [
   '/api/trpc/activeSessions.list',
   '/api/trpc/cliSessionsV2.getSessionMessagesPage',
   ...CLOUD_AGENT_READ_PATHS,
+  ...HOT_TRPC_PATHS,
 ] as const;
 
 const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
@@ -240,6 +255,15 @@ const MATCHER_CASES: ReadonlyArray<readonly [string, boolean]> = [
     [`/api/trpc/admin.users.list,${path.slice('/api/trpc/'.length)}`, true] as const,
     [path.replace(/\./g, '%2E'), true] as const,
   ]),
+  // Exact hot non-admin tRPC exclusions: batches, encoded spellings, and
+  // prefix-adjacent routes still run the proxy.
+  ...HOT_TRPC_PATHS.flatMap(path => [
+    [`${path},admin.users.list`, true] as const,
+    [`/api/trpc/admin.users.list,${path.slice('/api/trpc/'.length)}`, true] as const,
+    [path.replace(/\./g, '%2E'), true] as const,
+    [`${path}X`, true] as const,
+    [`${path}/extra`, true] as const,
+  ]),
   // Exact users/notifications exclusion: boundary and encoded routes still run.
   ['/api/users/notifications/extra', true],
   ['/api/users/notifications-other', true],
@@ -322,6 +346,7 @@ describe('proxy matcher', () => {
       'trpc/activeSessions\\.list/?$',
       'trpc/cliSessionsV2\\.getSessionMessagesPage/?$',
       'trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)/?$',
+      'trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table)|activeSessions\\.createWebTicket|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list)/?$',
     ]) {
       expect(apiEntry).toContain(fragment);
       expect(catchAllEntry).toContain(`api/${fragment}`);
@@ -332,7 +357,7 @@ describe('proxy matcher', () => {
     expect(catchAllEntry).toContain('site\\.webmanifest$');
     expect(PROXY_MATCHER[3]).toEqual({
       source:
-        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard))/?|site\\.webmanifest)$)',
+        '/((?:api/(?:profile(?:/balance)?|marketplace/(?:agents|mcps|modes|plugins|skills)|defaults|user|kilo-chat/(?:event-)?token|upload-cli-session-blob-v2|models/stats|users/notifications|cloud-agent-next/balance|trpc/kiloPass\\.getState|trpc/activeSessions\\.list|trpc/cliSessionsV2\\.getSessionMessagesPage|trpc/(?:organizations\\.)?cloudAgentNext\\.(?:getWorktreeChanges|getBackgroundActivity|getAgentBoard)|trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table)|activeSessions\\.createWebTicket|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list))/?|site\\.webmanifest)$)',
       has: [{ type: 'query', key: 'source' }],
     });
   });

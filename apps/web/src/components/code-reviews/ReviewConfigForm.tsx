@@ -709,13 +709,11 @@ export function ReviewConfigForm({
     [capabilities, isGitLab, organizationId, platform]
   );
 
-  const savedConfigSnapshot = useMemo(() => {
+  // Single normalization of the server review config consumed by both the dirty-check baseline
+  // and draft hydration, so the two paths cannot drift. Depends only on server config inputs, not
+  // on draft state or model options, preserving the hydration effect's dependency boundary.
+  const normalizedSavedConfig = useMemo(() => {
     if (!configData) return null;
-    const savedThinkingEffort = configData.thinkingEffort ?? null;
-    const normalizedThinkingEffort =
-      !isLoadingModels && savedThinkingEffort && !availableVariants.includes(savedThinkingEffort)
-        ? null
-        : savedThinkingEffort;
     const loadedCouncil = configData.council ?? null;
     const overridesMap = new Map<number, RepositoryModelOverrideValue>();
     for (const override of configData.repositoryModelOverrides ?? []) {
@@ -727,18 +725,17 @@ export function ReviewConfigForm({
         });
       }
     }
-    return serializeComparableConfig({
+    return {
       reviewStyle: configData.reviewStyle,
       focusAreas: configData.focusAreas,
       customInstructions: configData.customInstructions || '',
-      showCustomInstructions:
-        showCustomInstructions || Boolean(configData.customInstructions?.trim()),
+      hasSavedCustomInstructions: Boolean(configData.customInstructions?.trim()),
       selectedModel: configData.modelSlug,
-      thinkingEffort: normalizedThinkingEffort,
+      thinkingEffort: configData.thinkingEffort ?? null,
       gateThreshold: configData.gateThreshold ?? 'off',
       repositorySelectionMode: capabilities.selectionModePicker
         ? configData.repositorySelectionMode || 'all'
-        : 'selected',
+        : ('selected' as const),
       selectedRepositoryIds: savedCoverageSelectedRepositoryIds,
       repositoryModelOverrides: overridesMap,
       excludedBaseBranches: configData.excludedBaseBranches ?? [],
@@ -770,13 +767,26 @@ export function ReviewConfigForm({
       skipBotPullRequests: configData.skipBotPullRequests ?? true,
       autoResolveFixedThreads: configData.autoResolveFixedThreads ?? false,
       sandboxAllocation: configData.sandboxAllocation ?? null,
+    };
+  }, [capabilities, configData, savedCoverageSelectedRepositoryIds]);
+
+  const savedConfigSnapshot = useMemo(() => {
+    if (!normalizedSavedConfig) return null;
+    const savedThinkingEffort = normalizedSavedConfig.thinkingEffort;
+    const normalizedThinkingEffort =
+      !isLoadingModels && savedThinkingEffort && !availableVariants.includes(savedThinkingEffort)
+        ? null
+        : savedThinkingEffort;
+    const { hasSavedCustomInstructions, ...comparableConfig } = normalizedSavedConfig;
+    return serializeComparableConfig({
+      ...comparableConfig,
+      thinkingEffort: normalizedThinkingEffort,
+      showCustomInstructions: showCustomInstructions || hasSavedCustomInstructions,
     });
   }, [
     availableVariants,
-    capabilities,
-    configData,
     isLoadingModels,
-    savedCoverageSelectedRepositoryIds,
+    normalizedSavedConfig,
     serializeComparableConfig,
     showCustomInstructions,
   ]);
@@ -842,7 +852,7 @@ export function ReviewConfigForm({
 
   // Runs before the ref sync below so it sees whether the previous render had unsaved edits.
   useEffect(() => {
-    if (!configData) return;
+    if (!configData || !normalizedSavedConfig) return;
     const isNewHydrationContext = hydratedContextKeyRef.current !== hydrationContextKey;
     const hadUnsavedChanges = hasUnsavedChangesRef.current;
     hydratedContextKeyRef.current = hydrationContextKey;
@@ -872,66 +882,31 @@ export function ReviewConfigForm({
     }
     savedDraftSnapshotBeforeToggleRef.current = null;
     toggleFlowRefetchPendingRef.current = false;
-    setReviewStyle(configData.reviewStyle);
-    setFocusAreas(configData.focusAreas);
-    setCustomInstructions(configData.customInstructions || '');
-    if (configData.customInstructions?.trim()) {
+    setReviewStyle(normalizedSavedConfig.reviewStyle);
+    setFocusAreas(normalizedSavedConfig.focusAreas);
+    setCustomInstructions(normalizedSavedConfig.customInstructions);
+    if (normalizedSavedConfig.hasSavedCustomInstructions) {
       setShowCustomInstructions(true);
     }
-    setSelectedModel(configData.modelSlug);
-    setThinkingEffort(configData.thinkingEffort ?? null);
-    setGateThreshold(configData.gateThreshold ?? 'off');
-    // For GitLab, default to 'selected' mode since 'all' is not supported
-    const repoMode = configData.repositorySelectionMode || 'all';
-    setRepositorySelectionMode(capabilities.selectionModePicker ? repoMode : 'selected');
-    setSelectedRepositoryIds(savedCoverageSelectedRepositoryIds);
-    const overridesMap = new Map<number, RepositoryModelOverrideValue>();
-    for (const override of configData.repositoryModelOverrides ?? []) {
-      if (typeof override.repositoryId === 'number') {
-        overridesMap.set(override.repositoryId, {
-          repoFullName: override.repoFullName,
-          modelSlug: override.modelSlug,
-          thinkingEffort: override.thinkingEffort ?? null,
-        });
-      }
-    }
-    setRepositoryModelOverrides(overridesMap);
+    setSelectedModel(normalizedSavedConfig.selectedModel);
+    setThinkingEffort(normalizedSavedConfig.thinkingEffort);
+    setGateThreshold(normalizedSavedConfig.gateThreshold);
+    setRepositorySelectionMode(normalizedSavedConfig.repositorySelectionMode);
+    setSelectedRepositoryIds(normalizedSavedConfig.selectedRepositoryIds);
+    setRepositoryModelOverrides(normalizedSavedConfig.repositoryModelOverrides);
     setDraftRepositories(new Map());
-    setExcludedBaseBranches(configData.excludedBaseBranches ?? []);
-    setRepositoryExcludedBaseBranches(
-      (configData.repositoryExcludedBaseBranches ?? []).flatMap(entry =>
-        typeof entry.repositoryId === 'number'
-          ? [
-              {
-                repositoryId: entry.repositoryId,
-                repoFullName: entry.repoFullName,
-                branches: entry.branches,
-              },
-            ]
-          : []
-      )
-    );
-    const loadedCouncil = configData.council ?? null;
-    setCouncilAggregation(
-      loadedCouncil?.aggregation_strategy ?? DEFAULT_COUNCIL_AGGREGATION_STRATEGY
-    );
-    setCouncilSelections(
-      loadedCouncil ? councilSelectionsFromConfig(loadedCouncil) : defaultCouncilSelections()
-    );
-    setCouncilRequiredLabelsInput((loadedCouncil?.required_labels ?? []).join(', '));
-    setCouncilEnabledRepositoryIds(
-      new Set(
-        (configData.councilEnabledRepositoryIds ?? []).filter(
-          (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-        )
-      )
-    );
-    setUseReviewMd(!(configData.disableReviewMd ?? false));
-    setGuidelineSourcesInput((configData.reviewGuidelineSourceRepositories ?? []).join('\n'));
-    setSkipBotPullRequests(configData.skipBotPullRequests ?? true);
-    setAutoResolveFixedThreads(configData.autoResolveFixedThreads ?? false);
-    setSandboxAllocation(configData.sandboxAllocation ?? null);
-  }, [capabilities, configData, hydrationContextKey, savedCoverageSelectedRepositoryIds]);
+    setExcludedBaseBranches(normalizedSavedConfig.excludedBaseBranches);
+    setRepositoryExcludedBaseBranches(normalizedSavedConfig.repositoryExcludedBaseBranches);
+    setCouncilAggregation(normalizedSavedConfig.councilAggregation);
+    setCouncilSelections(normalizedSavedConfig.councilSelections);
+    setCouncilRequiredLabelsInput(normalizedSavedConfig.councilRequiredLabelsInput);
+    setCouncilEnabledRepositoryIds(normalizedSavedConfig.councilEnabledRepositoryIds);
+    setUseReviewMd(normalizedSavedConfig.useReviewMd);
+    setGuidelineSourcesInput(normalizedSavedConfig.guidelineSourcesInput);
+    setSkipBotPullRequests(normalizedSavedConfig.skipBotPullRequests);
+    setAutoResolveFixedThreads(normalizedSavedConfig.autoResolveFixedThreads);
+    setSandboxAllocation(normalizedSavedConfig.sandboxAllocation);
+  }, [configData, hydrationContextKey, normalizedSavedConfig]);
 
   useEffect(() => {
     hasUnsavedChangesRef.current = hasUnsavedChanges;

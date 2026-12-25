@@ -313,4 +313,18 @@ describe('the size a list entry is rated by', () => {
       undefined
     );
   });
+
+  it('still validates every runnable GGUF entry while skipping other tree entries', () => {
+    const tree = [
+      { type: 'directory', path: 'folder.gguf', size: 0 },
+      { type: 'file', path: 'README.md', size: 10, oid: 'x' },
+      { type: 'file', path: 'Invalid-Size.gguf', size: 1.5, lfs: { oid: sha('1') } },
+      { type: 'file', path: 'Invalid-Oid.gguf', size: 500, lfs: { oid: 'abc' } },
+      { type: 'file', path: 'Zero-Size.gguf', size: 0, lfs: { oid: sha('2') } },
+      file('Valid-Q4_K_M.gguf', 700, '3'),
+      file('Smaller-Q8_0.gguf', 600, '4'),
+    ];
+    expect(smallestDownloadBytes(tree)).toBe(600);
+    expect(() => smallestDownloadBytes({ type: 'file' })).toThrow();
+  });
 });

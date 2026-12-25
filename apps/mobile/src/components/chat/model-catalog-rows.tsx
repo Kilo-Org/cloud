@@ -16,7 +16,7 @@ import {
 import { type CatalogModel } from '@/lib/chat/gguf-catalog';
 import { useGgufModels } from '@/lib/chat/gguf-models';
 import { type HfListedModel, hfModelName } from '@/lib/chat/hf-catalog';
-import { useHfSmallestDownload } from '@/lib/chat/use-hf-catalog';
+import { smallestDownloadKey } from '@/lib/chat/hf-smallest-batch';
 import { useIsLargeFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { formatFileSize } from '@/lib/format';
 
@@ -119,18 +119,25 @@ export function ModelRow({
   model,
   budget,
   fitsOnly,
-}: Readonly<{ model: HfListedModel; budget: DeviceBudget; fitsOnly: boolean }>) {
+  smallest,
+}: Readonly<{
+  model: HfListedModel;
+  budget: DeviceBudget;
+  fitsOnly: boolean;
+  smallest: ReadonlyMap<string, number | undefined>;
+}>) {
   const { t, i18n } = useTranslation();
   const router = useRouter();
-  const smallest = useHfSmallestDownload(model.id, model.parameters);
+  const key = smallestDownloadKey(model.id, model.parameters);
+  const settled = smallest.has(key);
+  const sizeBytes = smallest.get(key);
   // The row title rule: one line, and a second one at a large font scale, where
   // a model name such as "HyperCLOVAX SEED Text Instruct 1.5B Q4_K_M" lost its
   // distinguishing tail.
   const nameLines = useIsLargeFontScale() ? 2 : 1;
-  const sizeBytes = smallest.data ?? undefined;
   const fit = sizeBytes === undefined ? undefined : deviceFit(sizeBytes, budget);
   if (fitsOnly) {
-    if (smallest.isPending) {
+    if (!settled) {
       return <ModelRowSkeleton />;
     }
     if (!fitsDevice(fit)) {
@@ -156,7 +163,7 @@ export function ModelRow({
           <Text className="min-w-0 shrink text-sm font-medium" numberOfLines={nameLines}>
             {name}
           </Text>
-          {smallest.isFetched && <FitBadge fit={fit} />}
+          {settled && <FitBadge fit={fit} />}
         </View>
         <Text variant="muted" className="text-xs" numberOfLines={1}>
           {owner}

@@ -7,7 +7,14 @@
  * the detail screen never disagree about what a trigger is.
  */
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type InfiniteData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import { useMemo } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
@@ -16,9 +23,19 @@ import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
+import { dedupeById } from '@/lib/query/dedupe-by-id';
+import { hasRetentionBudget, withInfiniteRetention } from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
 
 import { type CloudTriggerListRow } from './trigger-draft';
+
+/** Rows requested per page; the server accepts the page's probe row as well. */
+export const CLOUD_TRIGGERS_PAGE_SIZE = 30;
+
+/** Retained pages; the bound refuses the next page rather than dropping the newest. */
+export const CLOUD_TRIGGERS_MAX_PAGES = 10;
+
+type CloudTriggerListData = InfiniteData<CloudTriggerListRow[], number>;
 
 /** The procedures' scope input: an organization, or the caller's own triggers. */
 function triggerScope(organizationId: string | undefined): { organizationId?: string } {
@@ -36,14 +53,52 @@ function triggerListInput(organizationId: string | undefined) {
     ...triggerScope(organizationId),
     targetType: 'cloud_agent' as const,
     withEditability: true,
+    // One extra row beyond the page tells the list another page exists without
+    // a count query; the repeated row is dropped when pages are flattened.
+    limit: CLOUD_TRIGGERS_PAGE_SIZE + 1,
   };
+}
+
+/** The page-one offset; `useInfiniteQuery` supplies later offsets as `cursor`. */
+export const CLOUD_TRIGGERS_INITIAL_PAGE_PARAM = 0;
+
+export function buildCloudTriggersQueryOptions(
+  trpc: ReturnType<typeof useTRPC>,
+  organizationId: string | undefined,
+  enabled: boolean
+) {
+  return withInfiniteRetention(
+    trpc.webhookTriggers.list.infiniteQueryOptions(triggerListInput(organizationId), {
+      enabled,
+      // tRPC reserves `initialPageParam`; `initialCursor` becomes the first
+      // page param and is sent to the server as `cursor` on page one.
+      initialCursor: CLOUD_TRIGGERS_INITIAL_PAGE_PARAM,
+      getNextPageParam: (
+        lastPage: CloudTriggerListRow[],
+        pages: CloudTriggerListRow[][],
+        lastPageParam: number | null
+      ) =>
+        lastPage.length > CLOUD_TRIGGERS_PAGE_SIZE &&
+        hasRetentionBudget(pages.length, CLOUD_TRIGGERS_MAX_PAGES)
+          ? (lastPageParam ?? CLOUD_TRIGGERS_INITIAL_PAGE_PARAM) + CLOUD_TRIGGERS_PAGE_SIZE
+          : undefined,
+    }),
+    CLOUD_TRIGGERS_MAX_PAGES
+  );
+}
+
+/** Flatten retained pages into one list, first occurrence winning for repeated ids. */
+export function flattenCloudTriggers(
+  pages: readonly (readonly CloudTriggerListRow[])[] | undefined
+): CloudTriggerListRow[] {
+  return pages === undefined ? [] : dedupeById(pages.flat());
 }
 
 export function useCloudTriggers(organizationId: string | undefined, enabled: boolean) {
   const trpc = useTRPC();
-  return useQuery(
-    trpc.webhookTriggers.list.queryOptions(triggerListInput(organizationId), { enabled })
-  );
+  const query = useInfiniteQuery(buildCloudTriggersQueryOptions(trpc, organizationId, enabled));
+  const rows = useMemo(() => flattenCloudTriggers(query.data?.pages), [query.data?.pages]);
+  return { ...query, data: rows };
 }
 
 export function useCloudTrigger(
@@ -89,7 +144,7 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = triggerScope(organizationId);
-  const listKey = trpc.webhookTriggers.list.queryKey(triggerListInput(organizationId));
+  const listKey = trpc.webhookTriggers.list.infiniteQueryKey(triggerListInput(organizationId));
   // One key per list, so a rollback knows whether a newer toggle has landed since.
   const listGenerationKey = `webhook-triggers-list:${organizationId ?? 'personal'}`;
 
@@ -102,13 +157,20 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
       onMutate: async input => {
         await queryClient.cancelQueries({ queryKey: listKey });
         const generation = nextMutationGeneration(listGenerationKey);
-        const previous = queryClient.getQueryData<CloudTriggerListRow[]>(listKey);
-        queryClient.setQueryData<CloudTriggerListRow[]>(listKey, rows =>
-          rows?.map(row =>
-            row.triggerId === input.triggerId
-              ? { ...row, isActive: input.isActive ?? row.isActive }
-              : row
-          )
+        const previous = queryClient.getQueryData<CloudTriggerListData>(listKey);
+        queryClient.setQueryData<CloudTriggerListData>(listKey, data =>
+          data === undefined
+            ? data
+            : {
+                ...data,
+                pages: data.pages.map(page =>
+                  page.map(row =>
+                    row.triggerId === input.triggerId
+                      ? { ...row, isActive: input.isActive ?? row.isActive }
+                      : row
+                  )
+                ),
+              }
         );
         return { generation, previous };
       },

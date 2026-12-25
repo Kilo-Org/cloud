@@ -87,6 +87,9 @@ const mockDbUpdateSet = jest.fn();
 const mockDbDelete = jest.fn();
 const mockFindAdmin = jest.fn<() => Promise<Partial<User> | undefined>>();
 const mockSelectWhere = jest.fn<(condition?: SQL) => Promise<Array<Record<string, unknown>>>>();
+const mockSelectOrderBy = jest.fn<(conditions: unknown[]) => void>();
+const mockSelectLimit = jest.fn<(limit: number) => void>();
+const mockSelectOffset = jest.fn<(offset: number) => void>();
 const mockSelectV1Sessions = jest.fn<() => Promise<Array<Record<string, unknown>>>>(() =>
   Promise.resolve([])
 );
@@ -120,10 +123,24 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
             else if (table === cloud_agent_environment_vars) result = Promise.resolve([]);
             else result = mockSelectWhere(condition);
             const builder = {
-              limit: () => result,
+              limit: (value?: number) => {
+                if (typeof value === 'number') {
+                  mockSelectLimit(value);
+                }
+                return builder;
+              },
+              offset: (value?: number) => {
+                if (typeof value === 'number') {
+                  mockSelectOffset(value);
+                }
+                return builder;
+              },
               // `orderBy` keeps the chain: the owner/tenant-scoped manifest lookup orders before
               // it limits, and the suite must model that builder shape.
-              orderBy: () => builder,
+              orderBy: (...conditions: unknown[]) => {
+                mockSelectOrderBy(conditions);
+                return builder;
+              },
               then: result.then.bind(result),
             };
             return builder;
@@ -3013,6 +3030,40 @@ describe('webhook trigger list editability', () => {
     });
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+  });
+
+  it('pages in SQL and restricts editability reads to the returned page', async () => {
+    mockSelectOrderBy.mockClear();
+    mockSelectLimit.mockClear();
+    mockSelectOffset.mockClear();
+    mockGetOrgWorkerTriggerExecutionUserIds.mockClear();
+    mockSelectWhere.mockResolvedValue([
+      {
+        ...listRow,
+        id: '00000000-0000-4000-8000-000000000005',
+        triggerId: 'page-trigger',
+      },
+    ]);
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([['page-trigger', null]]),
+    });
+
+    const rows = await createCaller({ user }).list({
+      organizationId,
+      withEditability: true,
+      limit: 21,
+      cursor: 20,
+    });
+
+    expect(mockSelectOrderBy).toHaveBeenCalledTimes(1);
+    expect(mockSelectOrderBy.mock.calls[0]?.[0]).toHaveLength(2);
+    expect(mockSelectLimit).toHaveBeenCalledWith(21);
+    expect(mockSelectOffset).toHaveBeenCalledWith(20);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(organizationId, [
+      'page-trigger',
+    ]);
+    expect(rows).toHaveLength(1);
   });
 
   it('refuses every row for a role outside the write roles', async () => {

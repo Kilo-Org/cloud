@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the row contract and the virtualization/paging cases share one fixture and mock harness */
 /**
  * The triggers list row: what it offers, and only when it can be used.
  *
@@ -10,7 +11,7 @@
  * accessible node, and the press beside it opens the trigger's detail screen.
  */
 
-import { createElement, type ElementType } from 'react';
+import { createElement, type ElementType, Fragment, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -63,6 +64,13 @@ const setActive = vi.hoisted(() => ({
   variables: { triggerId: 'trigger-a' },
   mutate: vi.fn(),
 }));
+const fetchNextPage = vi.hoisted(() => vi.fn());
+const listPaging = vi.hoisted(() => ({
+  hasNextPage: false,
+  isFetchingNextPage: false,
+  isFetchNextPageError: false,
+  isError: false,
+}));
 
 vi.mock('react-native', () => ({
   Pressable: 'Pressable',
@@ -92,21 +100,63 @@ vi.mock('@/lib/cloud-triggers/copy-webhook-url', () => ({ copyWebhookUrl }));
 vi.mock('@/lib/cloud-triggers/use-cloud-triggers', () => ({
   useCloudTriggers: () => ({
     isPending: false,
-    isError: false,
+    // TanStack Query v5 reports a failed next page as both isError and
+    // isFetchNextPageError while keeping the previously loaded pages.
+    isError: listPaging.isError || listPaging.isFetchNextPageError,
     isFetching: false,
-    data: rows,
+    // A first-page failure has no loaded pages; a next-page failure keeps them.
+    data: listPaging.isError && !listPaging.isFetchNextPageError ? [] : rows,
     refetch: vi.fn(),
+    hasNextPage: listPaging.hasNextPage,
+    isFetchingNextPage: listPaging.isFetchingNextPage,
+    isFetchNextPageError: listPaging.isFetchNextPageError,
+    fetchNextPage,
   }),
   useTriggerMutations: () => ({
     setActive,
   }),
+}));
+vi.mock('@shopify/flash-list', () => ({
+  FlashList: ({
+    data,
+    renderItem,
+    keyExtractor,
+    ListHeaderComponent,
+    ListFooterComponent,
+    onEndReached,
+    onEndReachedThreshold,
+  }: {
+    data: readonly unknown[];
+    renderItem: (info: { item: unknown; index: number }) => ReactNode;
+    keyExtractor?: (item: unknown, index: number) => string;
+    ListHeaderComponent?: ReactNode;
+    ListFooterComponent?: ReactNode;
+    onEndReached?: () => void;
+    onEndReachedThreshold?: number;
+  }) =>
+    createElement(
+      'FlashList',
+      { onEndReached, onEndReachedThreshold },
+      ListHeaderComponent ?? null,
+      ...data.map((item, index) =>
+        createElement(
+          Fragment,
+          { key: keyExtractor?.(item, index) ?? String(index) },
+          renderItem({ item, index })
+        )
+      ),
+      ListFooterComponent ?? null
+    ),
 }));
 vi.mock('@/components/organization/organization-boundary', () => ({
   OrganizationBoundary: 'OrganizationBoundary',
 }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
-vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
+vi.mock('@/components/tab-screen', () => ({
+  TabScreenScrollView: 'ScrollView',
+  useTabBarBottomPadding: () => 0,
+}));
 vi.mock('@/components/empty-state', () => ({
   EmptyState: 'EmptyState',
   StateAction: 'StateAction',
@@ -123,7 +173,16 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/switch', () => ({ Switch: 'Switch' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
-vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+vi.mock('@/components/ui/row-group', () => ({
+  RowGroup: 'RowGroup',
+  RowGroupItem: 'RowGroupItem',
+  rowGroupPosition: ({ first, last }: { first: boolean; last: boolean }) => {
+    if (first) {
+      return last ? 'only' : 'first';
+    }
+    return last ? 'last' : 'middle';
+  },
+}));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/icon-tile', () => ({ IconTile: 'IconTile' }));
 vi.mock('@/components/ui/row-chevron', () => ({ RowChevron: 'RowChevron' }));
@@ -151,6 +210,11 @@ afterEach(() => {
   copyWebhookUrl.mockClear();
   router.push.mockClear();
   setActive.mutate.mockClear();
+  fetchNextPage.mockClear();
+  listPaging.hasNextPage = false;
+  listPaging.isFetchingNextPage = false;
+  listPaging.isFetchNextPageError = false;
+  listPaging.isError = false;
 });
 
 describe('TriggersListScreen rows', () => {
@@ -239,6 +303,58 @@ describe('TriggersListScreen rows', () => {
     });
 
     expect(router.push).toHaveBeenCalledWith(triggerDetailHref('trigger-a', undefined));
+  });
+
+  it('renders the populated trigger rows through a virtualized FlashList', async () => {
+    const root = await mount();
+
+    expect(root.findAll(node => String(node.type) === 'FlashList')).toHaveLength(1);
+  });
+
+  it('fetches the next page when the list reaches its end', async () => {
+    listPaging.hasNextPage = true;
+    const root = await mount();
+    const [list] = root.findAll(node => String(node.type) === 'FlashList');
+    if (!list) {
+      throw new Error('missing the triggers FlashList');
+    }
+
+    act(() => {
+      (list.props.onEndReached as () => void)();
+    });
+
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the footer retry after a next-page failure instead of auto-loading', async () => {
+    listPaging.hasNextPage = true;
+    listPaging.isFetchNextPageError = true;
+    const root = await mount();
+    const [list] = root.findAll(node => String(node.type) === 'FlashList');
+    if (!list) {
+      throw new Error('missing the triggers FlashList');
+    }
+
+    act(() => {
+      (list.props.onEndReached as () => void)();
+    });
+    expect(fetchNextPage).not.toHaveBeenCalled();
+
+    const retry = root.find(
+      node => String(node.type) === 'Button' && typeof node.props.onPress === 'function'
+    );
+    act(() => {
+      (retry.props.onPress as () => void)();
+    });
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('replaces the list with the whole-surface error only when no rows are loaded', async () => {
+    listPaging.isError = true;
+    const root = await mount();
+
+    expect(root.findAll(node => String(node.type) === 'QueryError')).toHaveLength(1);
+    expect(root.findAll(node => String(node.type) === 'FlashList')).toHaveLength(0);
   });
 
   it('names each switch after its trigger and sends its flip to the mutation', async () => {

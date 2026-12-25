@@ -36,7 +36,7 @@ import {
   type EnvironmentResponse,
 } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull, isNull } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -944,6 +944,13 @@ export const webhookTriggersRouter = createTRPCRouter({
         targetType: webhookTriggerTargetSchema.optional(),
         activationMode: z.enum(['webhook', 'scheduled']).optional(),
         withEditability: z.boolean().optional(),
+        /** Page size for callers that page the list. Omitted keeps the full list. */
+        limit: z.number().int().min(1).max(100).optional(),
+        /**
+         * Row offset for `useInfiniteQuery`. The tRPC TanStack integration injects
+         * the page param under `cursor`, so offset paging names it that.
+         */
+        cursor: z.number().int().min(0).optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -970,23 +977,39 @@ export const webhookTriggersRouter = createTRPCRouter({
         filters.push(eq(cloud_agent_webhook_triggers.activation_mode, input.activationMode));
       const whereClause = and(...filters);
 
-      const triggers = await db
-        .select({
-          id: cloud_agent_webhook_triggers.id,
-          triggerId: cloud_agent_webhook_triggers.trigger_id,
-          targetType: cloud_agent_webhook_triggers.target_type,
-          githubRepo: cloud_agent_webhook_triggers.github_repo,
-          kiloclawInstanceId: cloud_agent_webhook_triggers.kiloclaw_instance_id,
-          isActive: cloud_agent_webhook_triggers.is_active,
-          activationMode: cloud_agent_webhook_triggers.activation_mode,
-          cronExpression: cloud_agent_webhook_triggers.cron_expression,
-          cronTimezone: cloud_agent_webhook_triggers.cron_timezone,
-          createdAt: cloud_agent_webhook_triggers.created_at,
-          updatedAt: cloud_agent_webhook_triggers.updated_at,
-        })
-        .from(cloud_agent_webhook_triggers)
-        .where(whereClause)
-        .orderBy(cloud_agent_webhook_triggers.created_at);
+      const readTriggers = () => {
+        const query = db
+          .select({
+            id: cloud_agent_webhook_triggers.id,
+            triggerId: cloud_agent_webhook_triggers.trigger_id,
+            targetType: cloud_agent_webhook_triggers.target_type,
+            githubRepo: cloud_agent_webhook_triggers.github_repo,
+            kiloclawInstanceId: cloud_agent_webhook_triggers.kiloclaw_instance_id,
+            isActive: cloud_agent_webhook_triggers.is_active,
+            activationMode: cloud_agent_webhook_triggers.activation_mode,
+            cronExpression: cloud_agent_webhook_triggers.cron_expression,
+            cronTimezone: cloud_agent_webhook_triggers.cron_timezone,
+            createdAt: cloud_agent_webhook_triggers.created_at,
+            updatedAt: cloud_agent_webhook_triggers.updated_at,
+          })
+          .from(cloud_agent_webhook_triggers)
+          .where(whereClause)
+          .orderBy(
+            asc(cloud_agent_webhook_triggers.created_at),
+            asc(cloud_agent_webhook_triggers.id)
+          );
+        if (input.limit !== undefined && input.cursor !== undefined) {
+          return query.limit(input.limit).offset(input.cursor);
+        }
+        if (input.limit !== undefined) {
+          return query.limit(input.limit);
+        }
+        if (input.cursor !== undefined) {
+          return query.offset(input.cursor);
+        }
+        return query;
+      };
+      const triggers = await readTriggers();
 
       const rows = triggers.map(trigger => ({
         ...trigger,

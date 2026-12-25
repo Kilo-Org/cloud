@@ -444,7 +444,7 @@ export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID =
  * between the allowlist and the named-zone checks (`kiloapps.io` Custom Domains, `kilo-sts.dev`).
  * The canonical zone records live in `policy/cloudflare-catalog.json`:
  * - `kiloapps.ai`: cloud-agent-next's zone route; Igor, 2026-11-27
- * - `kilo-sts.dev`: dedicated STS zone; ci-deploy-sts only
+ * - `kilo-sts.dev`: dedicated STS zone; ci-deploy-sts deploy and pinned infra plan read only
  */
 export const CLOUDFLARE_PRODUCTION_ZONES = cloudflareCatalog.productionZones as Readonly<
   Record<keyof typeof cloudflareCatalog.productionZones, string>

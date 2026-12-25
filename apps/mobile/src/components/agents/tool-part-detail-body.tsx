@@ -8,6 +8,7 @@ import { SuggestToolCardBody } from './suggest-tool-card';
 import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { ToolCardFileAttachments } from './tool-card-file-attachments';
 import { ToolCardImageAttachments } from './tool-card-image-attachments';
+import { type ResultRowsModel } from './tool-list-model';
 import {
   BashToolCardBody,
   EditToolCardBody,
@@ -23,7 +24,7 @@ import {
   WriteToolCardBody,
 } from './tool-cards';
 
-function renderToolBody(part: ToolPart): React.ReactNode {
+function renderToolBody(part: ToolPart, resultRowsModel?: ResultRowsModel): React.ReactNode {
   switch (part.tool) {
     case 'read': {
       return <ReadToolCardBody part={part} />;
@@ -38,10 +39,10 @@ function renderToolBody(part: ToolPart): React.ReactNode {
       return <BashToolCardBody part={part} />;
     }
     case 'glob': {
-      return <GlobToolCardBody part={part} />;
+      return <GlobToolCardBody part={part} resultRowsModel={resultRowsModel} />;
     }
     case 'grep': {
-      return <GrepToolCardBody part={part} />;
+      return <GrepToolCardBody part={part} resultRowsModel={resultRowsModel} />;
     }
     case 'websearch':
     case 'codesearch':
@@ -49,7 +50,7 @@ function renderToolBody(part: ToolPart): React.ReactNode {
       return <WebSearchToolCardBody part={part} />;
     }
     case 'list': {
-      return <ListToolCardBody part={part} />;
+      return <ListToolCardBody part={part} resultRowsModel={resultRowsModel} />;
     }
     case 'patch':
     case 'apply_patch': {
@@ -75,7 +76,13 @@ export function ToolPartDetailBody({
   part,
   imageFailed,
   onImageError,
-}: Readonly<{ part: ToolPart; imageFailed?: boolean; onImageError?: (uri: string) => void }>) {
+  resultRowsModel,
+}: Readonly<{
+  part: ToolPart;
+  imageFailed?: boolean;
+  onImageError?: (uri: string) => void;
+  resultRowsModel?: ResultRowsModel;
+}>) {
   const { t } = useTranslation();
   const status = part.state.status;
 
@@ -95,7 +102,7 @@ export function ToolPartDetailBody({
         />
       ) : null}
       {getToolFileAttachments(part).length > 0 ? <ToolCardFileAttachments part={part} /> : null}
-      {renderToolBody(part)}
+      {renderToolBody(part, resultRowsModel)}
     </View>
   );
 }

@@ -22,6 +22,7 @@ import {
   shouldCenterPartDetail,
 } from './part-detail-model';
 import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
+import { buildResultRowsModel, type ResultRowsModel } from './tool-list-model';
 import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolPartDetailBody } from './tool-part-detail-body';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
@@ -86,7 +87,19 @@ export function PartDetailSheet({
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
   const untrusted = useIsUntrustedTranscript();
-  const detailTitle = part ? getPartDetailTitle(part) : null;
+  const resultRowsModel = useMemo<ResultRowsModel | undefined>(() => {
+    if (
+      part === null ||
+      !isToolPart(part) ||
+      part.state.status !== 'completed' ||
+      (part.tool !== 'glob' && part.tool !== 'grep' && part.tool !== 'list') ||
+      !part.state.output
+    ) {
+      return undefined;
+    }
+    return buildResultRowsModel(part.state.output, part.tool);
+  }, [part]);
+  const detailTitle = part ? getPartDetailTitle(part, resultRowsModel) : null;
   const shownText = useTranslatedToolSummary(
     detailTitle?.text ?? t('common.details'),
     (detailTitle?.translatable ?? false) && !untrusted,
@@ -122,13 +135,15 @@ export function PartDetailSheet({
   const imageFailed =
     failedImage !== null && failedImage.partId === part?.id && failedImage.uri === attachmentUri;
   const centered =
-    part !== null && shouldCenterPartDetail(part, attachmentUri !== undefined, imageFailed);
+    part !== null &&
+    shouldCenterPartDetail(part, attachmentUri !== undefined, imageFailed, resultRowsModel);
   const content =
     part === null ? null : (
       <MonoScrollSheetProvider value={sheetContext}>
         {isToolPart(part) ? (
           <ToolPartDetailBody
             part={part}
+            resultRowsModel={resultRowsModel}
             imageFailed={imageFailed}
             onImageError={uri => {
               setFailedImage({ partId: part.id, uri });

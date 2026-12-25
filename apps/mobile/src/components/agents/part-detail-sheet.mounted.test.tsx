@@ -22,12 +22,20 @@ import { PartDetailSheet } from './part-detail-sheet';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 import { useOpenPartDetail } from './open-part-detail-context';
 import { setConfig } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
+import type * as ToolListModel from './tool-list-model';
 
-const { requestMock, readMock, writeMock } = vi.hoisted(() => ({
+const { requestMock, readMock, writeMock, resultRowsModelMock } = vi.hoisted(() => ({
   requestMock: vi.fn(),
   readMock: vi.fn(),
   writeMock: vi.fn(),
+  resultRowsModelMock: vi.fn(),
 }));
+
+vi.mock('./tool-list-model', async importOriginal => {
+  const actual = await importOriginal<typeof ToolListModel>();
+  resultRowsModelMock.mockImplementation(actual.buildResultRowsModel);
+  return { ...actual, buildResultRowsModel: resultRowsModelMock };
+});
 
 vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => ({
   requestToolSummaryTranslations: requestMock,
@@ -786,6 +794,25 @@ function makeToolPartWithInput(id: string, tool: string, input: Record<string, u
   };
 }
 
+function makeResultToolPart(id: string, tool: 'glob' | 'grep' | 'list', output: string): ToolPart {
+  return {
+    id,
+    sessionID: 's1',
+    messageID: 'm1',
+    type: 'tool',
+    callID: `call-${id}`,
+    tool,
+    state: {
+      status: 'completed',
+      input: { pattern: 'needle' },
+      output,
+      title: tool,
+      metadata: {},
+      time: { start: 1, end: 2 },
+    },
+  };
+}
+
 /** Flush the dynamic client import and the queued request. */
 async function settleTranslation(): Promise<void> {
   await act(async () => {
@@ -797,6 +824,52 @@ async function settleTranslation(): Promise<void> {
     }
   });
 }
+
+describe('PartDetailSheet result-row projection', () => {
+  beforeEach(() => {
+    resultRowsModelMock.mockClear();
+    setConfig({ enabled: false, model: TRANSLATION_MODEL });
+  });
+
+  it('computes the shared result rows model once per part across rerenders', async () => {
+    const check = async (tool: 'glob' | 'grep' | 'list', output: string) => {
+      resultRowsModelMock.mockClear();
+      const part = makeResultToolPart(`${tool}-1`, tool, output);
+      const renderer = await mountSheet(part);
+      expect(resultRowsModelMock).toHaveBeenCalledTimes(1);
+      expect(resultRowsModelMock).toHaveBeenCalledWith(output, tool);
+
+      await act(async () => {
+        await Promise.resolve();
+        renderer.update(sheetElement(part));
+      });
+      expect(resultRowsModelMock).toHaveBeenCalledTimes(1);
+
+      await unmount(renderer);
+    };
+
+    await check('glob', 'a.ts\nb.ts');
+    await check('grep', 'a.ts:1:foo');
+    await check('list', 'a.ts');
+  });
+
+  it('recomputes when the part prop changes to updated output', async () => {
+    const first = makeResultToolPart('grep-2', 'grep', 'Found 1 match\na.ts:1:foo');
+    const renderer = await mountSheet(first);
+    expect(resultRowsModelMock).toHaveBeenCalledTimes(1);
+
+    const updatedOutput = 'Found 2 matches\na.ts:1:foo\nb.ts:2:bar';
+    const updated = makeResultToolPart('grep-2', 'grep', updatedOutput);
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(sheetElement(updated));
+    });
+    expect(resultRowsModelMock).toHaveBeenCalledTimes(2);
+    expect(resultRowsModelMock).toHaveBeenLastCalledWith(updatedOutput, 'grep');
+
+    await unmount(renderer);
+  });
+});
 
 describe('PartDetailSheet tool-summary translation gate', () => {
   beforeEach(() => {

@@ -65,6 +65,41 @@ function readBaseBlob(repoDir, baseSha, relPath) {
   return result.stdout;
 }
 
+const GENERATED_SNAPSHOT_DIR = 'packages/db/src/migrations/meta';
+const GENERATED_SNAPSHOT_PATH = /^packages\/db\/src\/migrations\/meta\/(\d+)_snapshot\.json$/u;
+const SNAPSHOT_FILE = /^(\d+)_snapshot\.json$/u;
+
+/**
+ * A generated Drizzle snapshot repeats the whole schema, so a brand-new
+ * snapshot file contains every finding already present in the previous
+ * snapshot. Use the newest snapshot that existed at base as the base content
+ * for the new path so only identifiers actually introduced by the range fail.
+ */
+function readPreviousGeneratedSnapshot(repoDir, baseSha, relPath) {
+  const match = GENERATED_SNAPSHOT_PATH.exec(relPath);
+  if (!match) return null;
+  const currentIdx = Number(match[1]);
+  const listing = spawnSync(
+    'git',
+    ['-C', repoDir, 'ls-tree', '--name-only', `${baseSha}:${GENERATED_SNAPSHOT_DIR}`],
+    { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }
+  );
+  if (listing.error || listing.signal != null || listing.status !== 0) return null;
+  let previousIdx = -1;
+  let previousName = '';
+  for (const line of listing.stdout.split('\n')) {
+    const name = line.trim();
+    const snapshot = SNAPSHOT_FILE.exec(name);
+    if (!snapshot) continue;
+    const idx = Number(snapshot[1]);
+    if (idx >= currentIdx || idx <= previousIdx) continue;
+    previousIdx = idx;
+    previousName = name;
+  }
+  if (!previousName) return null;
+  return readBaseBlob(repoDir, baseSha, `${GENERATED_SNAPSHOT_DIR}/${previousName}`);
+}
+
 function normalizeFindingPath(finding) {
   const relPath = finding?.SourceMetadata?.Data?.Filesystem?.file;
   if (typeof relPath !== 'string') return null;
@@ -121,7 +156,9 @@ function loadBaseFindings(args, baseSha, relPaths, cache) {
       const target = join(baseDir, relPath);
       if (!resolve(target).startsWith(`${resolvedBase}${sep}`)) continue;
       if (hasPathCollision(baseDir, relPath)) continue;
-      const content = readBaseBlob(args.repoDir, baseSha, relPath);
+      const content =
+        readBaseBlob(args.repoDir, baseSha, relPath) ??
+        readPreviousGeneratedSnapshot(args.repoDir, baseSha, relPath);
       if (content === null) continue;
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, content);

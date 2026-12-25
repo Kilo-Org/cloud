@@ -413,6 +413,84 @@ test('scanCommitRange keeps unverified findings absent from the base file', t =>
   );
 });
 
+test('scanCommitRange suppresses generated snapshot findings inherited from the previous base snapshot', t => {
+  const repo = makeRepo(t);
+  const snapshotDir = 'packages/db/src/migrations/meta';
+  const base = commitFile(
+    repo,
+    `${snapshotDir}/0568_snapshot.json`,
+    `{"id":"previous","table":"${SAMPLE_IDENT}"}\n`,
+    'add previous snapshot'
+  );
+  const head = commitFile(
+    repo,
+    `${snapshotDir}/0569_snapshot.json`,
+    `{"id":"next","prevId":"previous","table":"${SAMPLE_IDENT}","added":true}\n`,
+    'add next snapshot'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    0,
+    'a finding repeated from the previous generated snapshot is pre-existing'
+  );
+});
+
+test('scanCommitRange keeps generated snapshot findings absent from the previous base snapshot', t => {
+  const repo = makeRepo(t);
+  const snapshotDir = 'packages/db/src/migrations/meta';
+  const base = commitFile(
+    repo,
+    `${snapshotDir}/0568_snapshot.json`,
+    '{"id":"previous","table":"baseline"}\n',
+    'add previous snapshot'
+  );
+  const head = commitFile(
+    repo,
+    `${snapshotDir}/0569_snapshot.json`,
+    `{"id":"next","prevId":"previous","table":"${SAMPLE_IDENT}","added":true}\n`,
+    'add next snapshot'
+  );
+  const fakeBin = fakeContentScannerBin(t, {
+    patterns: [
+      {
+        require: [SAMPLE_IDENT],
+        raw: SAMPLE_IDENT,
+        rawV2: `${SAMPLE_IDENT}https://example.test`,
+      },
+    ],
+  });
+  assert.equal(
+    scanCommitRange({
+      repoDir: repo,
+      base,
+      head,
+      excludePaths: '',
+      results: 'verified,unknown',
+      noVerification: true,
+      trufflehogBin: fakeBin,
+    }),
+    183,
+    'a finding added by a generated snapshot must still fail the scan'
+  );
+});
+
 test('scanCommitRange keeps multi-part findings when Raw exists in base but RawV2 introduces a new value', t => {
   const repo = makeRepo(t);
   const keyId = ['KEY', 'ID', '00001'].join('_');

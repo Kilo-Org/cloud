@@ -636,6 +636,50 @@ describe('review identity', () => {
     expect(matchingReview?.id).toBe(reviewId);
   });
 
+  it('selects the oldest duplicate scope match deterministically', async () => {
+    const params = {
+      owner: { type: 'user' as const, id: firstUser.id, userId: firstUser.id },
+      platformIntegrationId: firstIntegrationId,
+      repoFullName: `${REPO}-oldest-duplicate`,
+      prNumber: 29,
+      prUrl: `https://github.com/${REPO}-oldest-duplicate/pull/29`,
+      prTitle: 'oldest duplicate identity',
+      prAuthor: 'octocat',
+      baseRef: 'main',
+      headRef: 'feature/oldest-duplicate',
+      headSha: sha('oldest-duplicate-head-sha'),
+      platform: 'github' as const,
+    };
+    const firstInsertedId = await createCodeReview(params);
+    createdReviewIds.push(firstInsertedId);
+    const secondInsertedId = await createCodeReview({
+      ...params,
+      platformIntegrationId: alternateFirstUserIntegrationId,
+    });
+    createdReviewIds.push(secondInsertedId);
+
+    await db
+      .update(cloud_agent_code_reviews)
+      .set({ created_at: '2026-01-01T00:00:02.000Z' })
+      .where(eq(cloud_agent_code_reviews.id, firstInsertedId));
+    await db
+      .update(cloud_agent_code_reviews)
+      .set({ created_at: '2026-01-01T00:00:01.000Z' })
+      .where(eq(cloud_agent_code_reviews.id, secondInsertedId));
+
+    const matchingReview = await findExistingReview(
+      {
+        owner: { type: 'user', id: firstUser.id, userId: firstUser.id },
+        platform: 'github',
+        repoFullName: `${REPO}-oldest-duplicate`,
+        prNumber: 29,
+      },
+      sha('oldest-duplicate-head-sha')
+    );
+
+    expect(matchingReview?.id).toBe(secondInsertedId);
+  });
+
   it('covers heads only for reviews that finished or are in flight in the same scope', async () => {
     const params = {
       owner: { type: 'user' as const, id: firstUser.id, userId: firstUser.id },

@@ -1059,6 +1059,17 @@ test('path-gated jobs run only when their changed inputs need them', () => {
   const guards = ciJobs['repo-guards'];
   assert.equal(guards.needs, undefined, 'plugin and inventory guards start beside path detection');
   assert.equal(guards.if, undefined);
+  const guardStep = guards.steps.find(step => step.name === 'Run plugin and inventory guards');
+  assert.match(
+    guardStep.run,
+    /scripts\/email-literal-guardrail\.test\.mjs/,
+    'the no-install guard covers support email literals on every PR, including apps/mobile/src'
+  );
+  assert.match(
+    guardStep.run,
+    /scripts\/spend-writer-audit\.test\.mjs/,
+    'the no-install guard covers credit-spend writers on every PR, including apps/mobile/src'
+  );
   const acl = ciJobs['browser-acl'];
   assert.equal(acl.needs, 'changes');
   assert.equal(
@@ -1870,6 +1881,28 @@ test('the extension changes job carries the dependency-input install gate', () =
 // install, and the shard count and the test step stay as they are.
 const webTestInstall =
   "pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo";
+
+test('web-test starts from a Jest test-only file, not any web test-only package', () => {
+  assert.equal(
+    ciJobs.changes.outputs.web_test_from_test_only,
+    '${{ steps.affected.outputs.web_test_from_test_only }}'
+  );
+  const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
+  assert.match(
+    affected.run,
+    /web_test_from_test_only=\$\(node scripts\/ci\/match-path-filters\.mjs --web-test-from-test-only <<< "\$affected"\)/,
+    'the affected step asks the filter helper whether test_only files hold a web Jest test'
+  );
+  assert.match(affected.run, /echo "web_test_from_test_only=false"/, 'reuse skips web-test');
+  assert.match(affected.run, /echo "web_test_from_test_only=\$web_test_from_test_only"/);
+  const condition = ciJobs['web-test'].if;
+  assert.match(condition, /needs\.changes\.outputs\.web_test_from_test_only == 'true'/);
+  assert.doesNotMatch(
+    condition,
+    /test_only_packages/,
+    'a non-Jest apps/web file must not fan out all 36 web-test shards'
+  );
+});
 
 test('the web-test shards install the closure their Jest suite reads', () => {
   const job = ciJobs['web-test'];

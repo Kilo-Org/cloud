@@ -37,6 +37,9 @@ outputs:
   COMMUNITY_CONTRIBUTIONS_CRON_SECRET:
     description: 'Shared secret of the community dashboard cron sync (Kilo-Org/community-contributions-dashboard cron-sync.yml, ci-community-dashboard-cron)'
     value: ${{ steps.bundle.outputs.COMMUNITY_CONTRIBUTIONS_CRON_SECRET }}
+  KWF_SLACK_ALERT_WEBHOOK_URL:
+    description: 'Slack alert webhook of the byok_lambda daily OpenTofu drift check (Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml, ci-infra-byok-apply)'
+    value: ${{ steps.bundle.outputs.KWF_SLACK_ALERT_WEBHOOK_URL }}
 runs:
   using: 'composite'
   steps:

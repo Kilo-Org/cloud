@@ -213,6 +213,22 @@ test('malformed summary lines are treated as unchecked', async () => {
   );
 });
 
+test('clean with a nonzero count and drift with only zero counts are unchecked', async () => {
+  await withServer(
+    (request, res) => reply(res, 200),
+    async (base, requests) => {
+      const text = summary(line('infra/gcp', 'clean', DRIFT), line('infra/vercel', 'drift', CLEAN));
+      const result = await run(webhookArgs(ROOTS, text), {
+        TEST_WEBHOOK: `${base}/services/hook`,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const message = slackText(requests);
+      assert.match(message, /^infra\/gcp: unchecked \(missing result\)$/m);
+      assert.match(message, /^infra\/vercel: unchecked \(missing result\)$/m);
+    }
+  );
+});
+
 test('cancelled or failed drift jobs post even when the summary says clean', async () => {
   await withServer(
     (request, res) => reply(res, 200),
@@ -247,100 +263,24 @@ test('failed Slack post exits red and never prints the webhook', async () => {
   );
 });
 
-test('STS webhook source accepts a configured workload and secret', async () => {
+test('Slack redirects are refused and the body is cancelled', async () => {
   await withServer(
     (request, res) => {
-      if (request.url.startsWith('/oidc')) return reply(res, 200, { value: 'oidc-jwt' });
-      if (request.url.startsWith('/services/')) return reply(res, 200, 'ok');
-      if (request.url === '/v1/bundle') {
-        return reply(res, 200, {
-          status: 'ok',
-          environment: 'production',
-          workload: 'ci-infra-byok-apply',
-          missing: [],
-          secrets: {
-            KWF_SLACK_ALERT_WEBHOOK_URL: {
-              version: 1,
-              value: `http://${request.headers.host}/services/hook`,
-            },
-          },
-        });
+      if (request.url === '/services/hook') {
+        res.writeHead(302, { Location: '/services/target' });
+        res.end();
+        return;
       }
-      return reply(res, 404);
+      reply(res, 200, 'ok');
     },
     async (base, requests) => {
-      const result = await run(
-        [
-          '--label',
-          'byok_lambda',
-          '--roots',
-          'infra',
-          '--summary',
-          line('infra', 'drift', DRIFT),
-          '--result',
-          'failure',
-          '--sts-workload',
-          'ci-infra-byok-apply',
-          '--sts-secret',
-          'KWF_SLACK_ALERT_WEBHOOK_URL',
-        ],
-        {
-          ACTIONS_ID_TOKEN_REQUEST_URL: `${base}/oidc`,
-          ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
-          STS_URL: base,
-        }
-      );
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(requests.length, 3);
-      assert.match(requests[0].url, /^\/oidc\?audience=/);
-      assert.equal(requests[1].url, '/v1/bundle');
-      assert.equal(requests[2].url, '/services/hook');
-      assert.match(slackText(requests), /^bot: byok_lambda infra drift$/m);
-    }
-  );
-});
-
-test('STS failure exits red without posting or printing the webhook', async () => {
-  await withServer(
-    (request, res) => {
-      if (request.url.startsWith('/oidc')) return reply(res, 200, { value: 'oidc-jwt' });
-      return reply(res, 200, {
-        status: 'ok',
-        environment: 'production',
-        workload: 'ci-infra-byok-apply',
-        missing: ['KWF_SLACK_ALERT_WEBHOOK_URL'],
-        secrets: {},
+      const text = summary(line('infra/gcp', 'drift', DRIFT));
+      const result = await run(webhookArgs('infra/gcp', text), {
+        TEST_WEBHOOK: `${base}/services/hook`,
       });
-    },
-    async (base, requests) => {
-      const result = await run(
-        [
-          '--label',
-          'byok_lambda',
-          '--roots',
-          'infra',
-          '--summary',
-          line('infra', 'drift', DRIFT),
-          '--result',
-          'failure',
-          '--sts-workload',
-          'ci-infra-byok-apply',
-          '--sts-secret',
-          'KWF_SLACK_ALERT_WEBHOOK_URL',
-        ],
-        {
-          ACTIONS_ID_TOKEN_REQUEST_URL: `${base}/oidc`,
-          ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
-          STS_URL: base,
-        }
-      );
       assert.equal(result.status, 1);
-      assert.match(result.stderr, /webhook_unprovisioned/);
-      assert.equal(requests.length, 2);
-      assert.equal(
-        `${result.stdout}${result.stderr}`.includes('KWF_SLACK_ALERT_WEBHOOK_URL=secret'),
-        false
-      );
+      assert.match(result.stderr, /slack_post_failed/);
+      assert.equal(requests.length, 1);
     }
   );
 });

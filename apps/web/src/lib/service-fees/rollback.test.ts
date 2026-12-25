@@ -572,6 +572,18 @@ describe('reconcileStaleServiceFeeRollbackClaims', () => {
     });
   });
 
+  test('processes a batch of five candidates', async () => {
+    const stripe = createFakeStripe();
+    for (let i = 0; i < 5; i++) {
+      await seedChargedFee({ kiloUserId: customerId, stripe });
+    }
+
+    const results = await runBatch(stripe, 5);
+
+    expect(results).toHaveLength(5);
+    expect(stripe.creates).toHaveLength(5);
+  });
+
   test('marks a stale pending claim failed when no refund exists so it can be retried', async () => {
     const stripe = createFakeStripe({ createError: () => new Error('timeout') });
     const seeded = await seedChargedFee({ kiloUserId: customerId, stripe });

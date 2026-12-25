@@ -18,10 +18,15 @@ type ListReconciliation = {
   token: number;
   authEpoch: number;
   touchedAt: number;
+  queryKey: readonly unknown[] | undefined;
   unsubscribe: (() => void) | undefined;
 };
 
-/** Bound the per-client map if a list is marked but never reconciles. */
+/**
+ * Bound the per-client map if a list is marked but never reconciles. New marks
+ * are refused at capacity instead of evicting an unresolved barrier and
+ * leaving its cached rows patchable.
+ */
 const MAX_RECONCILIATIONS_PER_CLIENT = 64;
 const RECONCILIATION_TTL_MS = 30 * 60_000;
 
@@ -34,6 +39,48 @@ function reconciliationsFor(queryClient: QueryClient): Map<string, ListReconcili
     reconciliationsByClient.set(queryClient, reconciliations);
   }
   return reconciliations;
+}
+
+function requestListRead(queryClient: QueryClient, queryKey: readonly unknown[]): void {
+  try {
+    const invalidated = queryClient.invalidateQueries({ queryKey });
+    void (async () => {
+      try {
+        await invalidated;
+      } catch {
+        // A failed invalidation does not settle a read; keep the mark and wait
+        // for the next fetch for this list to settle.
+      }
+    })();
+  } catch {
+    // A failed invalidation does not settle a read; keep the mark and wait for
+    // the next fetch for this list to settle.
+  }
+}
+
+/**
+ * Cancels an in-flight read before re-invalidating so the new fetch is
+ * dispatched with its own `fetch` cache event instead of joining the old one.
+ */
+function cancelListRead(queryClient: QueryClient, queryKey: readonly unknown[]): void {
+  try {
+    const fetchStatus = queryClient.getQueryState(queryKey)?.fetchStatus;
+    if (fetchStatus !== 'fetching' && fetchStatus !== 'paused') {
+      return;
+    }
+    const cancelled = queryClient.cancelQueries({ queryKey });
+    void (async () => {
+      try {
+        await cancelled;
+      } catch {
+        // A failed cancellation does not settle a read; the invalidation below
+        // still starts a fresh one.
+      }
+    })();
+  } catch {
+    // A failed cancellation does not settle a read; the invalidation still
+    // starts a fresh one.
+  }
 }
 
 function clearReconciliation(
@@ -49,33 +96,37 @@ function clearReconciliation(
   }
 }
 
-function pruneReconciliations(
+/**
+ * Expiring a barrier re-invalidates its list when the query key is known, but
+ * never clears the barrier itself: only a settled server read can prove the
+ * cached rows are current again.
+ */
+function refreshExpiredReconciliation(
+  queryClient: QueryClient,
+  state: ListReconciliation,
+  now: number
+): void {
+  if (now - state.touchedAt <= RECONCILIATION_TTL_MS || isSignOutActive()) {
+    return;
+  }
+  state.touchedAt = now;
+  if (state.queryKey) {
+    requestListRead(queryClient, state.queryKey);
+  }
+}
+
+function refreshReconciliations(
   queryClient: QueryClient,
   reconciliations: Map<string, ListReconciliation>
 ): void {
   const now = Date.now();
-  for (const [key, state] of reconciliations) {
-    if (now - state.touchedAt > RECONCILIATION_TTL_MS) {
-      clearReconciliation(queryClient, key, state);
+  const authEpoch = currentAuthEpoch();
+  for (const [listKeyHash, state] of reconciliations) {
+    if (state.authEpoch !== authEpoch) {
+      clearReconciliation(queryClient, listKeyHash, state);
+    } else {
+      refreshExpiredReconciliation(queryClient, state, now);
     }
-  }
-  while (reconciliations.size >= MAX_RECONCILIATIONS_PER_CLIENT) {
-    let oldestKey: string | undefined = undefined;
-    let oldestTouchedAt = Infinity;
-    for (const [key, state] of reconciliations) {
-      if (state.touchedAt < oldestTouchedAt) {
-        oldestTouchedAt = state.touchedAt;
-        oldestKey = key;
-      }
-    }
-    if (oldestKey === undefined) {
-      break;
-    }
-    const oldest = reconciliations.get(oldestKey);
-    if (!oldest) {
-      break;
-    }
-    clearReconciliation(queryClient, oldestKey, oldest);
   }
 }
 
@@ -89,14 +140,15 @@ export function isListReconciling(queryClient: QueryClient, listKeyHash: string)
   if (!state) {
     return false;
   }
-  if (
-    state.authEpoch !== currentAuthEpoch() ||
-    Date.now() - state.touchedAt > RECONCILIATION_TTL_MS
-  ) {
+  if (state.authEpoch !== currentAuthEpoch()) {
     clearReconciliation(queryClient, listKeyHash, state);
     return false;
   }
-  return state.needed && !isSignOutActive();
+  if (isSignOutActive()) {
+    return false;
+  }
+  refreshExpiredReconciliation(queryClient, state, Date.now());
+  return state.needed;
 }
 
 /** Marks the list as needing reconciliation until the next read settles. */
@@ -105,30 +157,39 @@ export function markListNeedsReconcile(queryClient: QueryClient, listKeyHash: st
   const now = Date.now();
   const authEpoch = currentAuthEpoch();
   const existing = reconciliations.get(listKeyHash);
-  if (existing?.authEpoch === authEpoch && now - existing.touchedAt <= RECONCILIATION_TTL_MS) {
+  if (existing?.authEpoch === authEpoch) {
+    const expired = now - existing.touchedAt > RECONCILIATION_TTL_MS;
     existing.needed = true;
     existing.touchedAt = now;
+    if (expired && existing.queryKey) {
+      requestListRead(queryClient, existing.queryKey);
+    }
     return;
   }
   if (existing) {
     clearReconciliation(queryClient, listKeyHash, existing);
   }
-  pruneReconciliations(queryClient, reconciliations);
+  refreshReconciliations(queryClient, reconciliations);
+  if (reconciliations.size >= MAX_RECONCILIATIONS_PER_CLIENT) {
+    return;
+  }
   reconciliations.set(listKeyHash, {
     needed: true,
     token: 0,
     authEpoch,
     touchedAt: now,
+    queryKey: undefined,
     unsubscribe: undefined,
   });
 }
 
 /**
  * Invalidates the list and keeps it marked as reconciling until a query fetch
- * for this list actually settles. Invalidation alone is not a read: it
- * resolves immediately when no observer is mounted and settles without a
- * result when cancelled, so only a query cache success/error event clears the
- * mark. Only the newest reconciliation's listener can clear it.
+ * observed after subscribing for this list actually settles. Invalidation
+ * alone is not a read: it resolves immediately when no observer is mounted and
+ * settles without a result when cancelled, so only a query cache success/error
+ * event after a new fetch clears the mark. Only the newest reconciliation's
+ * listener can clear it.
  */
 export function reconcileList(
   queryClient: QueryClient,
@@ -139,12 +200,18 @@ export function reconcileList(
   const reconciliations = reconciliationsFor(queryClient);
   const state = reconciliations.get(listKeyHash);
   if (!state) {
+    // The barrier map is full, so its mark was refused. The read still runs.
+    requestListRead(queryClient, queryKey);
     return;
   }
+  state.queryKey = queryKey;
   state.token += 1;
   const token = state.token;
   state.unsubscribe?.();
   state.unsubscribe = undefined;
+  // An expired mark may have triggered a read before this listener existed.
+  // Cancel it so the invalidation below emits a fetch this listener observes.
+  cancelListRead(queryClient, queryKey);
 
   let unsubscribe: (() => void) | undefined = undefined;
   const stop = () => {
@@ -168,6 +235,7 @@ export function reconcileList(
     }
   };
 
+  let sawFetch = false;
   const queryCache = queryClient.getQueryCache();
   unsubscribe = queryCache.subscribe(event => {
     if (state.authEpoch !== currentAuthEpoch()) {
@@ -182,6 +250,10 @@ export function reconcileList(
       return;
     }
     const action = event.action;
+    if (action.type === 'fetch') {
+      sawFetch = true;
+      return;
+    }
     if (action.type === 'success') {
       // A manual cache write is a local update, not a completed server read.
       if (action.manual) {
@@ -195,22 +267,15 @@ export function reconcileList(
     } else {
       return;
     }
+    // A read that started before this listener subscribed is not proof that
+    // the invalidated list was refreshed after the mutation.
+    if (!sawFetch) {
+      return;
+    }
+    sawFetch = false;
     settle();
   });
   state.unsubscribe = stop;
 
-  try {
-    const invalidated = queryClient.invalidateQueries({ queryKey });
-    void (async () => {
-      try {
-        await invalidated;
-      } catch {
-        // A failed invalidation does not settle a read; keep the mark and wait
-        // for the next fetch for this list to settle.
-      }
-    })();
-  } catch {
-    // A failed invalidation does not settle a read; keep the mark and wait for
-    // the next fetch for this list to settle.
-  }
+  requestListRead(queryClient, queryKey);
 }

@@ -1286,4 +1286,130 @@ describe('ProviderKeysScreen', () => {
       ['key-2b', false],
     ]);
   });
+
+  it('restores the confirmed row when an older toggle fails after a stale success', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const firstInput = { id: 'key-1', is_enabled: false };
+    const firstContext = await setEnabled.onMutate?.(firstInput);
+    expect(firstContext?.stale).toBe(false);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    state.fetchStatus = 'paused';
+    const secondInput = { id: 'key-1', is_enabled: true };
+    const secondContext = await setEnabled.onMutate?.(secondInput);
+    expect(secondContext?.stale).toBe(true);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    const authoritative: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (stale confirmation)',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    await act(async () => {
+      await setEnabled.onSuccess?.(authoritative, secondInput, secondContext);
+    });
+    expect(state.client.invalidateQueries).toHaveBeenCalledTimes(1);
+    expect(state.queryData.find(row => row.id === 'key-1')).toEqual(authoritative);
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('older toggle failed'), firstInput, firstContext);
+    });
+
+    expect(state.queryData.find(row => row.id === 'key-1')).toEqual(authoritative);
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+  });
+
+  it('restores the confirmed row when an older fresh toggle fails before a newer stale toggle succeeds', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const firstInput = { id: 'key-1', is_enabled: false };
+    const firstContext = await setEnabled.onMutate?.(firstInput);
+    expect(firstContext?.stale).toBe(false);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    state.fetchStatus = 'paused';
+    const secondInput = { id: 'key-1', is_enabled: true };
+    const secondContext = await setEnabled.onMutate?.(secondInput);
+    expect(secondContext?.stale).toBe(true);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('older toggle failed'), firstInput, firstContext);
+    });
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    const authoritative: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (stale confirmation)',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    await act(async () => {
+      await setEnabled.onSuccess?.(authoritative, secondInput, secondContext);
+    });
+
+    expect(state.queryData.find(row => row.id === 'key-1')).toEqual(authoritative);
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+  });
+
+  it('does not roll back a pending toggle when a server read confirms the optimistic row', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const input = { id: 'key-1', is_enabled: false };
+    const context = await setEnabled.onMutate?.(input);
+    const optimisticRow = state.queryData.find(row => row.id === 'key-1');
+    expect(optimisticRow?.is_enabled).toBe(false);
+
+    // Structural sharing keeps the exact optimistic row object when the
+    // authoritative read returns the same values.
+    emitListQueryAction('success');
+    expect(state.queryData.find(row => row.id === 'key-1')).toBe(optimisticRow);
+    state.client.setQueryData.mockClear();
+    state.fetchStatus = 'paused';
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('toggle failed'), input, context);
+    });
+
+    expect(state.queryData.find(row => row.id === 'key-1')).toBe(optimisticRow);
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+  });
+
+  it('does not overwrite a refetched row when a pending toggle fails stale', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const input = { id: 'key-1', is_enabled: false };
+    const context = await setEnabled.onMutate?.(input);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    // A retry/refetch settles with authoritative server rows that replace the
+    // optimistic snapshot while the mutation is still pending.
+    const refreshed: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (refetched)',
+      is_enabled: false,
+      management_source: 'user',
+    };
+    state.queryData = state.keys.map(row => (row.id === 'key-1' ? refreshed : { ...row }));
+    state.client.setQueryData.mockClear();
+    state.fetchStatus = 'paused';
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('toggle failed'), input, context);
+    });
+
+    expect(state.queryData[0]).toEqual(refreshed);
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+  });
 });

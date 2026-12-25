@@ -5,7 +5,7 @@
 //        node scripts/affected-workspaces.mjs --groups
 // Prints JSON: { base, base_valid, full, reasons, full_checks, dirs,
 // deploy_dirs, packages, test_only_dirs, test_only_packages, test_only_files,
-// own_test_only_dirs },
+// own_test_only_dirs, config_test_dirs },
 // where `base` is the
 // revision the selection was computed for and `base_valid` is false when the
 // checkout could not read it, so the selection widened to every workspace
@@ -19,7 +19,8 @@
 // are not committed yet. `own_test_only_dirs` names the workspaces whose own
 // change is test files alone and that no reader closure reached: a consumer that
 // builds those workspaces can skip them, while `dirs` still lists them for the
-// checks that run their tests.
+// checks that run their tests. `config_test_dirs` names readers an
+// unattributed test-runner config reference selected.
 // The diff runs with `--no-renames`, so both sides of a move count: a file
 // moved out of a workspace still changed that workspace.
 // With --groups it instead prints the CI matrix groups for the selection JSON on
@@ -1466,20 +1467,23 @@ export function selectAffected({
   const narrowedRefSelected = new Set();
   // Test files whose test-only reference reached a changed file.
   const conditionalTestFiles = new Map();
+  // Readers selected only by an unattributed test-only reference (a
+  // test-runner config naming no single reading test): consumers that fan
+  // out a reader's whole suite for attributed triggers can tell these apart
+  // from purely attributed ones without losing the check selection above.
+  const configTestDirs = new Set();
   const triggerCheck = ref => {
     if (full || ref.checkTriggered) return;
     ref.checkTriggered = true;
-    // A cross-workspace test-only reference with its reading test file named
-    // runs that test alone through `test_only_*` and does not select the
-    // reader's check rows. Same-workspace references attribute nothing: the
-    // reader's own change already selects it, and naming every own test file
-    // would inflate the selection document with files it runs anyway.
+    // Same-workspace references attribute nothing: the reader's own change
+    // already selects it, and naming every own test file would inflate the
+    // selection document with files it runs anyway.
     if (ref.testFile && ref.from !== ref.to) {
       const files = conditionalTestFiles.get(ref.from) ?? new Set();
       files.add(ref.testFile);
       conditionalTestFiles.set(ref.from, files);
-      return;
     }
+    if (ref.testOnly && !ref.testFile) configTestDirs.add(ref.from);
     if (ref.testOnly && testScripted.has(ref.from)) narrowedRefSelected.add(ref.from);
     else queue.push(ref.from);
   };
@@ -1595,6 +1599,7 @@ export function selectAffected({
     // closure reached: a consumer that builds the workspace, rather than
     // typechecking or linting it, can skip them.
     own_test_only_dirs: ownTestOnly.sort(),
+    config_test_dirs: [...configTestDirs].sort(),
   };
 }
 

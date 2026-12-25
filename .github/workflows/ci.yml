@@ -300,7 +300,7 @@ jobs:
           KWF_VERIFIED_SCOPES: ${{ steps.kwf_verified.outputs.scopes || '[]' }}
         run: |
           if [ "$SKIP_HEAVY" = "true" ]; then
-            empty='{"base":"","base_valid":true,"full":false,"reasons":[],"full_checks":[],"dirs":[],"deploy_dirs":[],"packages":[],"test_only_dirs":[],"test_only_packages":[],"test_only_files":[],"own_test_only_dirs":[]}'
+            empty='{"base":"","base_valid":true,"full":false,"reasons":[],"full_checks":[],"dirs":[],"deploy_dirs":[],"packages":[],"test_only_dirs":[],"test_only_packages":[],"test_only_files":[],"own_test_only_dirs":[],"config_test_dirs":[]}'
             {
               echo "affected=$empty"
               echo "full=false"
@@ -347,7 +347,7 @@ jobs:
             if ($targeted | length) > 0 then $targeted
             elif .full == true or $changed == "true" or (.deploy_dirs | index("services/cloud-agent-next")) then $all
             elif [.test_only_files[] | select(startswith("services/cloud-agent-next/") and (test("^services/cloud-agent-next/(src|scripts|test/unit)/.+\\.test\\.ts$") | not))] | length > 0 then $all
-            elif (.packages | index("cloud-agent-next")) then ["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8"]
+            elif ((.config_test_dirs // []) | index("services/cloud-agent-next")) then ["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8"]
             elif ([.test_only_files[] | select(startswith("services/cloud-agent-next/"))] | length) > 0 then ["unit-targeted"]
             else [] end' <<< "$affected")
           cloud_agent_next_targeted_files="$CLOUD_AGENT_NEXT_TARGETED_FILES"

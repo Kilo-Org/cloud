@@ -3920,18 +3920,20 @@ test('cloud-agent-next parts select all for non-unit test-only files before unit
       full: false,
       deploy_dirs: ['apps/web'],
       packages: ['web'],
+      config_test_dirs: [],
       test_only_files: [envTest],
     }),
     ['unit-targeted']
   );
 
-  // A config-level packages trigger with only unit test files attributed
-  // runs the full unit suite across shards, never a targeted subset.
+  // A config-level trigger with only unit test files attributed runs the
+  // full unit suite across shards, never a targeted subset.
   assert.deepEqual(
     partsFor({
       full: false,
       deploy_dirs: ['apps/web', 'packages/web-shared'],
       packages: ['cloud-agent-next', 'web'],
+      config_test_dirs: ['services/cloud-agent-next'],
       test_only_files: [envTest, reportTest],
     }),
     ['unit-1', 'unit-2', 'unit-3', 'unit-4', 'unit-5', 'unit-6', 'unit-7', 'unit-8']

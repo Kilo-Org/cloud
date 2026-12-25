@@ -53,6 +53,7 @@ const noTests = {
   test_only_packages: [],
   test_only_files: [],
   own_test_only_dirs: [],
+  config_test_dirs: [],
 };
 
 test('a leaf change selects only the leaf', () => {
@@ -844,6 +845,7 @@ test('a test that reads another workspace as data runs only its tests', () => {
     test_only_files: ['services/leaf/src/slash-commands.test.ts'],
     // apps/mobile changed a source file, so it is not a test-only workspace.
     own_test_only_dirs: [],
+    config_test_dirs: [],
   });
   // A change elsewhere in the read workspace leaves the data unchanged, so
   // the reading test does not run.
@@ -1297,7 +1299,7 @@ test('scoped relative references trigger only on their target closure', () => {
 
   const secret = graphSelect(['apps/web/src/production-secret-names.ts']);
   assert.ok(secret.dirs.includes('apps/web'));
-  assert.ok(!secret.dirs.includes('services/sts'));
+  assert.ok(secret.dirs.includes('services/sts'));
   assert.ok(secret.test_only_files.includes('services/sts/test/worker/policy.test.ts'));
   assert.ok(!secret.dirs.includes('services/uts'));
   assert.ok(!secret.dirs.includes('services/kilo-chat'));
@@ -1306,7 +1308,7 @@ test('scoped relative references trigger only on their target closure', () => {
 
   const utsSecret = graphSelect(['services/uts/src/secret-names.ts']);
   assert.ok(utsSecret.dirs.includes('services/uts'));
-  assert.ok(!utsSecret.dirs.includes('services/sts'));
+  assert.ok(utsSecret.dirs.includes('services/sts'));
   assert.ok(utsSecret.test_only_files.includes('services/sts/test/worker/uts-policy.test.ts'));
   assert.ok(!utsSecret.dirs.includes('services/kilo-chat'));
   assert.ok(!utsSecret.dirs.includes('services/session-sync'));
@@ -1314,7 +1316,7 @@ test('scoped relative references trigger only on their target closure', () => {
 
   const origins = graphSelect(['apps/web/src/lib/auth/webauthn-related-origins.ts']);
   assert.ok(origins.dirs.includes('apps/web'));
-  assert.ok(!origins.dirs.includes('services/uts'));
+  assert.ok(origins.dirs.includes('services/uts'));
   assert.ok(origins.test_only_files.includes('services/uts/test/repo/worker-configs.test.ts'));
   assert.ok(!origins.dirs.includes('services/sts'));
 });
@@ -1356,9 +1358,10 @@ test('an unrelated web edit does not reach cloud-agent-next while its active-ses
 
   // The active-sessions query itself reaches cloud-agent-next only through
   // the report-consumer test's own attributed reference: no config alias
-  // names it, so the reader runs that one test and no check row.
+  // names it, so no config-level trigger fires for the reader.
   const active = graphSelect(['apps/web/src/lib/active-sessions-list.ts']);
-  assert.deepEqual(active.dirs, ['apps/web']);
+  assert.ok(active.dirs.includes('services/cloud-agent-next'));
+  assert.ok(!active.config_test_dirs.includes('services/cloud-agent-next'));
   assert.deepEqual(active.deploy_dirs, ['apps/web']);
   assert.ok(
     active.test_only_files.includes(
@@ -1375,6 +1378,7 @@ test('an unrelated web edit does not reach cloud-agent-next while its active-ses
   // bounded-service-fetch alias has no reading test file of its own.
   const bounded = graphSelect(['apps/web/src/lib/bounded-service-fetch.ts']);
   assert.ok(bounded.dirs.includes('services/cloud-agent-next'));
+  assert.ok(bounded.config_test_dirs.includes('services/cloud-agent-next'));
   assert.ok(!bounded.deploy_dirs.includes('services/cloud-agent-next'));
   assert.ok(
     bounded.test_only_files.includes(
@@ -1384,7 +1388,8 @@ test('an unrelated web edit does not reach cloud-agent-next while its active-ses
 
   // A closure file with no config alias behaves like the query itself.
   const associated = graphSelect(['apps/web/src/lib/session-associated-pr.ts']);
-  assert.deepEqual(associated.dirs, ['apps/web']);
+  assert.ok(associated.dirs.includes('services/cloud-agent-next'));
+  assert.ok(!associated.config_test_dirs.includes('services/cloud-agent-next'));
   assert.ok(
     associated.test_only_files.includes(
       'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts'
@@ -1464,6 +1469,7 @@ test('a mixed web and web-shared diff attributes the transitive dep test', () =>
 
   const mixed = run(['apps/web/src/app/page.tsx', 'packages/web-shared/src/lib/sts-deployment.ts']);
   assert.ok(mixed.dirs.includes('services/cloud-agent-next'));
+  assert.ok(mixed.config_test_dirs.includes('services/cloud-agent-next'));
   assert.ok(!mixed.deploy_dirs.includes('services/cloud-agent-next'));
   assert.ok(
     mixed.test_only_files.includes(
@@ -1475,6 +1481,75 @@ test('a mixed web and web-shared diff attributes the transitive dep test', () =>
       'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts'
     )
   );
+});
+
+test('attributed cross-workspace test imports still select their readers', () => {
+  // Each case mirrors a production edge an attributed test-only reference
+  // carries: the reader must stay in dirs/packages (its check rows run) and
+  // name the reading test, with no config-level trigger.
+  const cases = [
+    {
+      label: 'session-ingest reads security-auto-analysis callbacks',
+      items: [
+        workspace('cloudflare-session-ingest', 'services/session-ingest'),
+        workspace('security-auto-analysis', 'services/security-auto-analysis'),
+      ],
+      readerDir: 'services/session-ingest',
+      readerName: 'cloudflare-session-ingest',
+      readerTest: 'services/session-ingest/src/callbacks.test.ts',
+      providerFile: 'services/security-auto-analysis/src/callbacks.ts',
+      providerTarget: 'services/security-auto-analysis/src/callbacks',
+    },
+    {
+      label: 'ai-gateway reads cloud-agent-next model validation',
+      items: [
+        workspace('ai-gateway', 'apps/ai-gateway'),
+        workspace('cloud-agent-next', 'services/cloud-agent-next'),
+      ],
+      readerDir: 'apps/ai-gateway',
+      readerName: 'ai-gateway',
+      readerTest: 'apps/ai-gateway/src/model-validation.test.ts',
+      providerFile: 'services/cloud-agent-next/src/model-validation.ts',
+      providerTarget: 'services/cloud-agent-next/src/model-validation',
+    },
+    {
+      label: 'sts reads web production secret names',
+      items: [workspace('cloudflare-sts', 'services/sts'), workspace('web', 'apps/web')],
+      readerDir: 'services/sts',
+      readerName: 'cloudflare-sts',
+      readerTest: 'services/sts/test/worker/policy.test.ts',
+      providerFile: 'apps/web/src/production-secret-names.ts',
+      providerTarget: 'apps/web/src/production-secret-names',
+    },
+    {
+      label: 'web reads git-token-service index',
+      items: [
+        workspace('web', 'apps/web'),
+        workspace('cloudflare-git-token-service', 'services/git-token-service'),
+      ],
+      readerDir: 'apps/web',
+      readerName: 'web',
+      readerTest: 'apps/web/src/git-token.test.ts',
+      providerFile: 'services/git-token-service/src/index.ts',
+      providerTarget: 'services/git-token-service/src/index',
+    },
+  ];
+  for (const testCase of cases) {
+    const { label, items, readerDir, readerName, readerTest, providerFile, providerTarget } =
+      testCase;
+    const result = selectAffected({
+      items,
+      changedFiles: [providerFile],
+      dependencyDirs: [],
+      references: [[readerTest, providerTarget, false]],
+      targetClosures: { [providerTarget]: closure([providerFile]) },
+    });
+    assert.ok(result.dirs.includes(readerDir), label);
+    assert.ok(result.packages.includes(readerName), label);
+    assert.ok(result.test_only_files.includes(readerTest), label);
+    assert.ok(!result.config_test_dirs.includes(readerDir), label);
+    assert.ok(!result.deploy_dirs.includes(readerDir), label);
+  }
 });
 
 test('a dependency workspace manifest or tsconfig change reaches reading tests', () => {
@@ -1856,7 +1931,7 @@ test('an unresolved test-only reference keeps its workspace narrow', () => {
     references: failReferences,
     targetClosures: { 'services/provider/src/entry': null },
   });
-  assert.deepEqual(result.dirs, ['services/provider']);
+  assert.deepEqual(result.dirs, ['services/provider', 'services/specs']);
   assert.deepEqual(result.deploy_dirs, ['services/provider']);
   assert.deepEqual(result.test_only_files, ['services/specs/src/dep.test.ts']);
   assert.ok(!result.dirs.includes('services/specs-reader'));
@@ -1900,9 +1975,7 @@ test('deleted files, manifests, and test-named closure files trigger scoped edge
       ]),
     },
   });
-  // The consumer reaches the provider fixture only through its attributed
-  // test reference, so only that test runs.
-  assert.deepEqual(fixtureResult.dirs, ['services/provider']);
+  assert.deepEqual(fixtureResult.dirs, ['services/consumer', 'services/provider']);
   assert.deepEqual(fixtureResult.test_only_files, ['services/consumer/src/a.test.ts']);
 });
 

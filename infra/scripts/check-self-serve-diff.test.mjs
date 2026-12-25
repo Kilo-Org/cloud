@@ -250,26 +250,25 @@ test('CLI refuses duplicate JSON keys', () => {
     writeFileSync(join(root, 'variables.tf'), VARIABLES_TF);
     writeFileSync(join(root, 'base.json'), '{}');
     const entry = '{"jurisdiction":null,"message_retention_seconds":60}';
-    const cases = [
-      [`{"queues":{"a":${entry}},"queues":{"b":${entry}}}`, '"queues"'],
-      [`{"queues":{"a":${entry},"a":${entry}}}`, '"a"'],
-      [
-        `{"queues":{"a":{"jurisdiction":null,"jurisdiction":null,"message_retention_seconds":60}}}`,
-        '"jurisdiction"',
-      ],
-    ];
-    for (const [text, key] of cases) {
+    const run = text => {
       const headPath = join(root, 'resources.auto.tfvars.json');
       writeFileSync(headPath, text);
-      const result = spawnSync(process.execPath, [script, join(root, 'base.json'), headPath], {
+      return spawnSync(process.execPath, [script, join(root, 'base.json'), headPath], {
         encoding: 'utf8',
       });
+    };
+    for (const text of [
+      `{"queues":{"a":${entry}},"queues":{"b":${entry}}}`,
+      `{"queues":{"a":${entry},"a":${entry}}}`,
+      `{"queues":{"a":{"jurisdiction":null,"jurisdiction":null,"message_retention_seconds":60}}}`,
+      `{"queues":{"a":${entry},"\\u0061":${entry}}}`,
+    ]) {
+      const result = run(text);
       assert.equal(result.status, 1, text);
-      assert.match(
-        result.stderr,
-        new RegExp(`Duplicate key ${key} in the head file: remove the repeated key`)
-      );
+      assert.match(result.stderr, /The request file has the same key twice/);
     }
+    const quoted = String.raw`{"queues":{"a":{"jurisdiction":"x\": \"a\":{","message_retention_seconds" : 60},"b":${entry}}}`;
+    assert.equal(run(quoted).status, 0, quoted);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

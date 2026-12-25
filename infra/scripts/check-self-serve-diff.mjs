@@ -98,38 +98,9 @@ export function checkSelfServeDiff({ base, head, declaredNames = new Set(), fiel
     ? { ok: false, additions: [], error: errors.join('; ') }
     : { ok: true, additions, error: null };
 }
-function duplicateKey(text) {
-  const stack = [];
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (char === '"') {
-      let end = i + 1;
-      while (end < text.length) {
-        if (text[end] === '\\') end += 2;
-        else if (text[end] === '"') break;
-        else end++;
-      }
-      let key;
-      try {
-        key = JSON.parse(text.slice(i, end + 1));
-      } catch {
-        return null;
-      }
-      const top = stack[stack.length - 1];
-      if (top?.keys && top.expectingKey) {
-        if (top.keys.has(key)) return key;
-        top.keys.add(key);
-        top.expectingKey = false;
-      }
-      i = end;
-    } else if (char === '{') stack.push({ keys: new Set(), expectingKey: true });
-    else if (char === '[') stack.push({ keys: null });
-    else if (char === '}' || char === ']') stack.pop();
-    else if (char === ',' && stack[stack.length - 1]?.keys)
-      stack[stack.length - 1].expectingKey = true;
-  }
-  return null;
-}
+// JSON.parse keeps the last of two equal keys, so a repeated key leaves fewer keys than the text has.
+const keyCount = text =>
+  (text.match(/"(?:\\.|[^"\\])*"\s*:?/g) ?? []).filter(token => token.endsWith(':')).length;
 function main() {
   const [basePath, headPath, ...rest] = process.argv.slice(2);
   if (!basePath || !headPath || rest.length) {
@@ -146,12 +117,10 @@ function main() {
       `::error::${String(error.message).replace(/[\r\n]+/g, ' ')}: fix the file path or JSON syntax and push again.`
     );
   }
-  const duplicate = duplicateKey(headText);
-  if (duplicate !== null) {
+  if (keyCount(headText) !== keyCount(JSON.stringify(head)))
     fail(
-      `::error::Duplicate key ${JSON.stringify(duplicate)} in the head file: remove the repeated key so each key appears once.`
+      '::error::The request file has the same key twice: each section, name and field must appear once.'
     );
-  }
   try {
     const text = readFileSync(join(dirname(resolve(headPath)), 'variables.tf'), 'utf8');
     fields = {};

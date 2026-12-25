@@ -83,9 +83,15 @@ import {
   BUNDLE_DELIVERED_EVENT_TYPE,
   bundleAuditStreamPrefix,
   bundleDeliveredEvent,
+  bundleDeliveredSource,
   stsSource,
 } from '../../src/audit/events';
 import { projectBundleDeliveredKeys } from '../../src/audit/log';
+import {
+  formatSharedRefSource,
+  parseSharedRefSource,
+  UNKNOWN_SECRET_SOURCE,
+} from '../../src/types';
 import {
   AUDIT_TABLE_SPECS,
   auditEvent,
@@ -1055,6 +1061,44 @@ describe('axiom delete gate', () => {
     );
     expect(relaySweepApl('development', 'audit-relay-local')).not.toContain(
       'audit-relay-development'
+    );
+  });
+
+  it('shares the canonical shared-reference and unknown-provenance encoding across producer, projection, and delete gate', () => {
+    const sharedRef = formatSharedRefSource('POSTGRES_URL');
+    expect(sharedRef).toBe('ref:/shared/POSTGRES_URL');
+    expect(parseSharedRefSource(sharedRef)).toBe('POSTGRES_URL');
+    expect(parseSharedRefSource('ref:/shared/')).toBe('');
+    expect(parseSharedRefSource('shared')).toBeUndefined();
+    expect(parseSharedRefSource(undefined)).toBeUndefined();
+    expect(bundleDeliveredSource({ sharedTarget: 'POSTGRES_URL' })).toBe(sharedRef);
+    expect(bundleDeliveredSource({})).toBe(UNKNOWN_SECRET_SOURCE);
+    expect(UNKNOWN_SECRET_SOURCE).toBe('unknown');
+
+    const event = bundleDeliveredEvent({
+      environment: 'production',
+      workload: 'fly-app',
+      etag: '"etag"',
+      stale: false,
+      secrets: [
+        { name: 'ALIAS_KEY', version: 1, sharedTarget: 'POSTGRES_URL' },
+        { name: 'LEGACY_KEY', version: 1 },
+      ],
+      missing: [],
+      run: null,
+    });
+    expect(event.data.attributes).toMatchObject({
+      sources: [sharedRef, UNKNOWN_SECRET_SOURCE],
+    });
+    expect(projectBundleDeliveredKeys(event)).toEqual(
+      expect.arrayContaining([
+        { key: 'ALIAS_KEY', ownFolder: 1 },
+        { key: 'POSTGRES_URL', ownFolder: 0 },
+        { key: 'LEGACY_KEY', ownFolder: 1 },
+      ])
+    );
+    expect(deleteGateApl('/shared', 'POSTGRES_URL', 'production')).toContain(
+      `tostring(named) == '${sharedRef}'`
     );
   });
 

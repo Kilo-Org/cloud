@@ -90,7 +90,7 @@ type OrganizationAccessMemoEntry = {
 };
 
 let organizationAccessMemoByRequest = new WeakMap<
-  Headers,
+  object,
   Map<string, OrganizationAccessMemoEntry>
 >();
 const fromDbScopeIds = new WeakMap<object, number>();
@@ -105,16 +105,23 @@ function fromDbScopeKey(fromDb: object): string {
   return `db:${id}`;
 }
 
+/** The cache key for a scope: its shared requestCache when present, else the scope itself. */
+function organizationAccessMemoKey(scope: object): object {
+  const requestCache = (scope as { requestCache?: unknown }).requestCache;
+  return typeof requestCache === 'object' && requestCache !== null ? requestCache : scope;
+}
+
 /**
- * Clears the request-scoped organization access memo. With a request Headers
- * instance only that request is cleared; without one every entry is dropped.
+ * Clears the request-scoped organization access memo. Pass the request context
+ * (or its shared requestCache) to clear only that request; omit it to drop every
+ * entry.
  */
-export function invalidateOrganizationAccessRequestCache(headersList?: Headers): void {
-  if (headersList === undefined) {
+export function invalidateOrganizationAccessRequestCache(scope?: object): void {
+  if (scope === undefined) {
     organizationAccessMemoByRequest = new WeakMap();
     return;
   }
-  organizationAccessMemoByRequest.delete(headersList);
+  organizationAccessMemoByRequest.delete(organizationAccessMemoKey(scope));
 }
 
 function organizationSsoProvenanceKey(
@@ -136,14 +143,14 @@ function organizationSsoProvenanceKey(
 }
 
 function memoizedOrganizationAccessRead<T>(
-  headersList: Headers,
+  scope: object,
   key: string,
   load: () => Promise<T>
 ): Promise<T> {
-  let entries = organizationAccessMemoByRequest.get(headersList);
+  let entries = organizationAccessMemoByRequest.get(scope);
   if (!entries) {
     entries = new Map();
-    organizationAccessMemoByRequest.set(headersList, entries);
+    organizationAccessMemoByRequest.set(scope, entries);
   }
   const requestEntries = entries;
   const now = Date.now();
@@ -256,6 +263,7 @@ export type OrganizationAccessContext = Pick<
   | 'utsInteractiveSso'
   | 'browserSso'
   | 'fromDb'
+  | 'requestCache'
 > & {
   auditSurface?: AdminAccessSurface;
   auditMethod?: string;
@@ -598,14 +606,14 @@ async function resolveAccess(
   // The credential's own tenant decides before the membership read or any staff admission, so a
   // credential bound elsewhere never reads or acts in this organization through any resolver.
   assertSignedOrganizationTarget(ctx, organizationId);
-  // A tRPC batch shares one request Headers object and user across its query
-  // procedures. Memoize the read-only membership and SSO reads for that
-  // request only; mutations and caller-supplied membership rows always read
-  // fresh, and SSO provenance is part of the key.
-  const memoHeaders =
-    ctx.trpcType === 'query' && !options.membershipRows && ctx.headersList instanceof Headers
-      ? ctx.headersList
-      : undefined;
+  // A tRPC batch shares one requestCache object across its query procedures.
+  // Memoize the read-only membership and SSO reads for that request only;
+  // mutations and caller-supplied membership rows always read fresh, and SSO
+  // provenance is part of the key. Without a requestCache (a direct call or
+  // test context), reads stay fresh so sequential calls never observe a stale
+  // entry.
+  const memoScope =
+    ctx.trpcType === 'query' && !options.membershipRows ? ctx.requestCache : undefined;
   const canonicalOrganizationId = organizationId.toLowerCase();
   const membershipKey = (dbScope: string) =>
     `membership:${canonicalOrganizationId}:${ctx.user.id}:${dbScope}`;
@@ -616,13 +624,13 @@ async function resolveAccess(
     const ssoLoad = () => assertOrganizationSso(ctx, organizationId);
     const [primaryRows, primarySso] = await Promise.all([
       settle(
-        memoHeaders
-          ? memoizedOrganizationAccessRead(memoHeaders, membershipKey('primary'), membershipLoad)
+        memoScope
+          ? memoizedOrganizationAccessRead(memoScope, membershipKey('primary'), membershipLoad)
           : membershipLoad()
       ),
       settle(
-        memoHeaders
-          ? memoizedOrganizationAccessRead(memoHeaders, ssoKey('primary'), ssoLoad)
+        memoScope
+          ? memoizedOrganizationAccessRead(memoScope, ssoKey('primary'), ssoLoad)
           : ssoLoad()
       ),
     ]);
@@ -644,17 +652,13 @@ async function resolveAccess(
     const replicaSsoLoad = () => assertOrganizationSso(ctx, organizationId, ctx.fromDb);
     const [replicaRows, replicaSso] = await Promise.all([
       settle(
-        memoHeaders
-          ? memoizedOrganizationAccessRead(
-              memoHeaders,
-              membershipKey(dbScope),
-              replicaMembershipLoad
-            )
+        memoScope
+          ? memoizedOrganizationAccessRead(memoScope, membershipKey(dbScope), replicaMembershipLoad)
           : replicaMembershipLoad()
       ),
       settle(
-        memoHeaders
-          ? memoizedOrganizationAccessRead(memoHeaders, ssoKey(dbScope), replicaSsoLoad)
+        memoScope
+          ? memoizedOrganizationAccessRead(memoScope, ssoKey(dbScope), replicaSsoLoad)
           : replicaSsoLoad()
       ),
     ]);
@@ -1208,7 +1212,7 @@ function createOrganizationProcedure(options: OrganizationProcedureOptions) {
     .input(OrganizationIdInputSchema)
     .use(async ({ ctx, next, input, type, path }) => {
       assertSignedOrganizationTarget(ctx, input.organizationId);
-      if (type !== 'query') invalidateOrganizationAccessRequestCache(ctx.headersList);
+      if (type !== 'query') invalidateOrganizationAccessRequestCache(ctx);
       const organizationAccess = await resolveOrganizationAccess(
         ctx,
         input.organizationId,
@@ -1274,7 +1278,7 @@ export const organizationMemberOnlyMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
-    invalidateOrganizationAccessRequestCache(ctx.headersList);
+    invalidateOrganizationAccessRequestCache(ctx);
     await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
     await assertOrganizationSso(ctx, input.organizationId);
     await requireActiveSubscriptionOrTrial(input.organizationId);
@@ -1285,7 +1289,7 @@ export const organizationBillingMemberProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input, type }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
-    if (type !== 'query') invalidateOrganizationAccessRequestCache(ctx.headersList);
+    if (type !== 'query') invalidateOrganizationAccessRequestCache(ctx);
     await ensureMemberOrganizationAccess(
       ctx.user,
       input.organizationId,
@@ -1299,7 +1303,7 @@ export const organizationBillingMemberMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
-    invalidateOrganizationAccessRequestCache(ctx.headersList);
+    invalidateOrganizationAccessRequestCache(ctx);
     await ensureMemberOrganizationAccess(
       ctx.user,
       input.organizationId,

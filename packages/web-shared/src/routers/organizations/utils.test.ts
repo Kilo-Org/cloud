@@ -2223,14 +2223,21 @@ describe('organization access request memoization', () => {
     return { user, organization };
   }
 
-  function ctxFor(user: User, headersList: Headers): TRPCContext {
-    return { user, authViaToken: false, tokenSource: null, ip: null, headersList };
+  function ctxFor(user: User, requestCache?: object): TRPCContext {
+    return {
+      user,
+      authViaToken: false,
+      tokenSource: null,
+      ip: null,
+      headersList: new Headers(),
+      ...(requestCache === undefined ? {} : { requestCache }),
+    };
   }
 
-  test('reuses one membership read across queries sharing a request Headers and user', async () => {
+  test('reuses one membership read across queries sharing a requestCache and user', async () => {
     const { user, organization } = await member();
-    const headersList = new Headers();
-    const caller = createCaller(ctxFor(user, headersList));
+    const requestCache = {};
+    const caller = createCaller(ctxFor(user, requestCache));
     const select = jest.spyOn(db, 'select');
 
     await expect(caller.ping({ organizationId: organization.id })).resolves.toBe(user.id);
@@ -2241,30 +2248,30 @@ describe('organization access request memoization', () => {
     expect(select).toHaveBeenCalledTimes(readsAfterFirst);
   });
 
-  test('never shares cached membership across different request Headers', async () => {
+  test('never shares cached membership across different requests', async () => {
     const { user, organization } = await member();
     const select = jest.spyOn(db, 'select');
 
-    await createCaller(ctxFor(user, new Headers())).ping({ organizationId: organization.id });
+    await createCaller(ctxFor(user, {})).ping({ organizationId: organization.id });
     const readsAfterFirst = select.mock.calls.length;
 
-    await createCaller(ctxFor(user, new Headers())).ping({ organizationId: organization.id });
+    await createCaller(ctxFor(user, {})).ping({ organizationId: organization.id });
     expect(select.mock.calls.length).toBeGreaterThan(readsAfterFirst);
   });
 
-  test('does not memoize mutations even on the same request Headers', async () => {
+  test('does not memoize mutations even on the same requestCache', async () => {
     const { user, organization } = await member();
-    const headersList = new Headers();
+    const requestCache = {};
     const select = jest.spyOn(db, 'select');
 
     await resolveOrganizationAccess(
-      { ...ctxFor(user, headersList), trpcType: 'mutation' },
+      { ...ctxFor(user, requestCache), trpcType: 'mutation' },
       organization.id
     );
     const readsAfterFirst = select.mock.calls.length;
 
     await resolveOrganizationAccess(
-      { ...ctxFor(user, headersList), trpcType: 'mutation' },
+      { ...ctxFor(user, requestCache), trpcType: 'mutation' },
       organization.id
     );
     expect(select.mock.calls.length).toBeGreaterThan(readsAfterFirst);
@@ -2272,8 +2279,8 @@ describe('organization access request memoization', () => {
 
   test('clears cached membership for a later query after a billing-member mutation', async () => {
     const { user, organization } = await member();
-    const headersList = new Headers();
-    const caller = createCaller(ctxFor(user, headersList));
+    const requestCache = {};
+    const caller = createCaller(ctxFor(user, requestCache));
     const select = jest.spyOn(db, 'select');
 
     await expect(caller.ping({ organizationId: organization.id })).resolves.toBe(user.id);
@@ -2286,10 +2293,27 @@ describe('organization access request memoization', () => {
     expect(select.mock.calls.length).toBeGreaterThan(readsAfterMutation);
   });
 
+  test('rechecks membership between calls that share no requestCache', async () => {
+    const { user, organization } = await member();
+    const caller = createCaller(ctxFor(user));
+    const select = jest.spyOn(db, 'select');
+
+    await expect(caller.ping({ organizationId: organization.id })).resolves.toBe(user.id);
+    const readsAfterFirst = select.mock.calls.length;
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, organization.id));
+
+    await expect(caller.ping({ organizationId: organization.id })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(select.mock.calls.length).toBeGreaterThan(readsAfterFirst);
+  });
+
   test('evicts a failed membership read and honors explicit invalidation', async () => {
     const { user, organization } = await member();
-    const headersList = new Headers();
-    const caller = createCaller(ctxFor(user, headersList));
+    const requestCache = {};
+    const caller = createCaller(ctxFor(user, requestCache));
     const originalSelect = db.select.bind(db);
     const select = jest.spyOn(db, 'select');
 
@@ -2303,7 +2327,7 @@ describe('organization access request memoization', () => {
     const readsAfterRecovery = select.mock.calls.length;
     expect(readsAfterRecovery).toBeGreaterThan(readsAfterFailure);
 
-    invalidateOrganizationAccessRequestCache(headersList);
+    invalidateOrganizationAccessRequestCache(requestCache);
     select.mockImplementation(originalSelect);
     await expect(caller.ping({ organizationId: organization.id })).resolves.toBe(user.id);
     expect(select.mock.calls.length).toBeGreaterThan(readsAfterRecovery);
@@ -2311,7 +2335,7 @@ describe('organization access request memoization', () => {
 
   test('bounds memo entries per request across many organizations', async () => {
     const user = await insertTestUser({ is_admin: false });
-    const headersList = new Headers();
+    const requestCache = {};
     const select = jest.spyOn(db, 'select');
     const createdOrganizations = await Promise.all(
       Array.from({ length: 34 }, (_, index) =>
@@ -2322,16 +2346,18 @@ describe('organization access request memoization', () => {
     const organizationIds = createdOrganizations.map(organization => organization.id);
     try {
       for (const organization of createdOrganizations) {
-        await createCaller(ctxFor(user, headersList)).ping({ organizationId: organization.id });
+        await createCaller(ctxFor(user, requestCache)).ping({
+          organizationId: organization.id,
+        });
       }
       const readsAfterFill = select.mock.calls.length;
       // The first organization was evicted by the bounded cache; the newest stays cached.
-      await createCaller(ctxFor(user, headersList)).ping({
+      await createCaller(ctxFor(user, requestCache)).ping({
         organizationId: createdOrganizations[0]!.id,
       });
       expect(select.mock.calls.length).toBeGreaterThan(readsAfterFill);
       const readsAfterEvictedRead = select.mock.calls.length;
-      await createCaller(ctxFor(user, headersList)).ping({
+      await createCaller(ctxFor(user, requestCache)).ping({
         organizationId: createdOrganizations[33]!.id,
       });
       expect(select.mock.calls.length).toBe(readsAfterEvictedRead);

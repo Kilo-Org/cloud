@@ -2548,7 +2548,7 @@ describe('SessionIngestDO integration', () => {
       await expect(stub.readKiloSdkMessages({})).resolves.toEqual({ kind: 'invalid_data' });
     });
 
-    it('returns a retryable failure instead of an empty missing R2-backed message', async () => {
+    it('omits a permanently missing R2-backed message on unbounded reads', async () => {
       const sessionId = 'ses_sdk_message_missing_000001';
       const stub = getStub(kiloUserId, sessionId);
       await stub.ingest(
@@ -2566,12 +2566,13 @@ describe('SessionIngestDO integration', () => {
       );
 
       expect(await stub.readKiloSdkMessages({})).toEqual({
-        kind: 'retryable_failure',
-        phase: 'message_scan',
+        messages: [],
+        nextCursor: null,
+        omittedItemCount: 1,
       });
     });
 
-    it('returns a retryable failure instead of an empty missing R2-backed selected part', async () => {
+    it('omits a permanently missing R2-backed selected part on bounded reads', async () => {
       const sessionId = 'ses_sdk_part_missing_00000001';
       const stub = getStub(kiloUserId, sessionId);
       await stub.ingest(
@@ -2597,9 +2598,16 @@ describe('SessionIngestDO integration', () => {
         { 'part/msg_user_01/prt_user_01': `items/${sessionId}/part/missing` }
       );
 
+      const messageData = {
+        id: 'msg_user_01',
+        sessionID: sessionId,
+        role: 'user',
+        time: { created: 100 },
+      };
       expect(await stub.readKiloSdkMessages({ limit: 1 })).toEqual({
-        kind: 'retryable_failure',
-        phase: 'page_parts',
+        messages: [{ info: messageData, parts: [] }],
+        nextCursor: null,
+        omittedItemCount: 1,
       });
     });
 
@@ -3208,6 +3216,34 @@ describe('SessionIngestDO integration', () => {
         { [`message/${missingInfo.id}`]: `items/${missingSessionId}/missing-message` }
       );
       await expect(missingStub.readKiloSdkMessages({ limit: 1 })).resolves.toEqual({
+        messages: [],
+        nextCursor: null,
+        omittedItemCount: 1,
+      });
+
+      const raceSessionId = 'ses_sdk_page_cinfo_race_0000001';
+      const raceStub = getStub(kiloUserId, raceSessionId);
+      const raceInfo = messageFor(raceSessionId, 'msg_cinfo_race', 100);
+      const raceMissingKey = `items/${raceSessionId}/missing-old-message`;
+      const raceCurrentKey = `items/${raceSessionId}/missing-new-message`;
+      await raceStub.ingest(
+        [{ type: 'message' as const, data: raceInfo }],
+        kiloUserId,
+        raceSessionId,
+        1,
+        1000,
+        { [`message/${raceInfo.id}`]: raceMissingKey }
+      );
+      const race = await readWithHeadHook(raceStub, 1, (state, key) => {
+        if (key !== raceMissingKey) throw new Error('Expected the stale R2 reference head');
+        state.storage.sql.exec(
+          'UPDATE ingest_items SET item_data_r2_key = ? WHERE item_id = ?',
+          raceCurrentKey,
+          `message/${raceInfo.id}`
+        );
+      });
+      expect(race.hooked).toBe(true);
+      expect(race.result).toEqual({
         kind: 'retryable_failure',
         phase: 'message_scan',
       });
@@ -3285,8 +3321,9 @@ describe('SessionIngestDO integration', () => {
       await expect(
         stub.readKiloSdkMessages({ limit: 2, before: latest.nextCursor })
       ).resolves.toEqual({
-        kind: 'retryable_failure',
-        phase: 'message_scan',
+        messages: [],
+        nextCursor: null,
+        omittedItemCount: 1,
       });
     });
 

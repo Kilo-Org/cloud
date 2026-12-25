@@ -1,4 +1,4 @@
-import { INTERNAL_READ_PROXY_TOKEN_PREFIX } from './internal-read-proxy-secret-patterns';
+export const INTERNAL_READ_PROXY_TOKEN_PREFIX = 'kilo_irp_';
 
 const internalReadProxyServices = [
   'db',
@@ -86,6 +86,7 @@ const internalReadProxyCliContract = {
       defaultGetLength: 65536,
       maxGetLength: 1048576,
       minListLimit: 1,
+      defaultListLimit: 1000,
       maxListLimit: 1000,
     },
     axiom: {

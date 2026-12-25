@@ -1,6 +1,7 @@
 import {
   AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
+  INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT,
   InternalReadProxyManageResultSchema,
   InternalReadProxyR2GetResultSchema,
   InternalReadProxyR2HeadResultSchema,
@@ -495,6 +496,44 @@ describe('R2 read proxy', () => {
       }
     }
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('defaults the list limit to the shared R2 contract bound', async () => {
+    const { token, summary } = await mint([RUNTIME]);
+    const fetchImpl = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      const { url } = signedRequest(
+        input,
+        'GET',
+        `${ACCOUNT}.r2.cloudflarestorage.com`,
+        `/${RUNTIME}`
+      );
+      expect(url.searchParams.get('list-type')).toBe('2');
+      expect(url.searchParams.get('max-keys')).toBe(
+        String(INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT)
+      );
+      return listResponse('<IsTruncated>false</IsTruncated>');
+    });
+    const response = await post(PATHS.r2List, { bucket: RUNTIME }, { token, fetchImpl });
+    expect(response.status).toBe(200);
+    expect(InternalReadProxyR2ListResultSchema.parse(response.body)).toMatchObject({
+      status: 'ok',
+      bucket: RUNTIME,
+    });
+    const events = await auditEvents(summary.tokenId);
+    const admitted = events.find(event => event.type.endsWith('.query.admitted'));
+    const auditPayload = JSON.stringify({
+      operation: 'list',
+      bucket: RUNTIME,
+      maxKeys: INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT,
+      hasPrefix: false,
+      hasCursor: false,
+    });
+    expect(admitted?.data.attributes).toMatchObject({
+      target: RUNTIME,
+      requestPreview: `r2.list bucket=${RUNTIME} maxKeys=${INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT}`,
+      requestLength: auditPayload.length,
+      requestSha256: await sha256Hex(auditPayload),
+    });
   });
 
   it('lists in the bound bucket and decodes fixed S3 XML fields and opaque cursors', async () => {

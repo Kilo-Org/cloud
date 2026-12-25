@@ -39,7 +39,9 @@ import {
 } from './internal-read-proxy-pylon';
 import {
   INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
+  INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT,
   INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH,
+  INTERNAL_READ_PROXY_R2_MAX_LIST_LIMIT,
 } from './internal-read-proxy-r2';
 import { PosthogFlagIdSchema, PosthogFlagsListRequestSchema } from './internal-read-proxy-posthog';
 
@@ -202,9 +204,14 @@ describe('internal-read-proxy CLI shared contract', () => {
   it('enforces the shared R2, Axiom, Analytics Engine, and DB schema bounds', () => {
     expect(INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH).toBe(bounds.r2.defaultGetLength);
     expect(INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH).toBe(bounds.r2.maxGetLength);
+    expect(INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT).toBe(bounds.r2.defaultListLimit);
+    expect(INTERNAL_READ_PROXY_R2_MAX_LIST_LIMIT).toBe(bounds.r2.maxListLimit);
+    expect(bounds.r2.defaultListLimit).toBeGreaterThanOrEqual(bounds.r2.minListLimit);
+    expect(bounds.r2.defaultListLimit).toBeLessThanOrEqual(bounds.r2.maxListLimit);
     expect(INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS).toBe(bounds.maxResultColumns);
     expect(INTERNAL_READ_PROXY_AE_MAX_COLUMNS).toBe(bounds.maxResultColumns);
 
+    expect(InternalReadProxyR2ListRequestSchema.safeParse({ bucket: BUCKET }).success).toBe(true);
     expect(
       InternalReadProxyR2ListRequestSchema.safeParse({
         bucket: BUCKET,

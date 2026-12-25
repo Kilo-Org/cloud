@@ -6,8 +6,9 @@
  * validation also applies its own exact-value patterns alongside both.
  */
 
-/** Prefix of every internal-read-proxy bearer token (`kilo_irp_<service>_<secret>`). */
-export const INTERNAL_READ_PROXY_TOKEN_PREFIX = 'kilo_irp_';
+import { INTERNAL_READ_PROXY_TOKEN_PREFIX } from './internal-read-proxy-cli';
+
+export { INTERNAL_READ_PROXY_TOKEN_PREFIX };
 
 /**
  * Regex sources for upstream vendor credential prefixes (Sentry auth tokens, xAI/Anthropic-style

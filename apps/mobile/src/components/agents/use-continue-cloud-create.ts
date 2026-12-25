@@ -82,8 +82,12 @@ export function useContinueCloudCreate(
           whenLoaded,
           authEpoch,
           // Cache invalidation is React Query's; the core owns when it runs.
-          invalidate: async () => {
-            await invalidateAgentSessionQueries(queryClient, trpc);
+          // Fire-and-forget so the clone navigation does not wait on the
+          // background cache refetch round trips, and swallow a rejection so
+          // it never leaks or reports the completed clone as failed.
+          invalidate: () => {
+            void invalidateAgentSessionQueries(queryClient, trpc).catch(() => undefined);
+            return Promise.resolve();
           },
         }
       );

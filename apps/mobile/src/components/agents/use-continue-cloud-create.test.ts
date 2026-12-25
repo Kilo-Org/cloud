@@ -13,7 +13,9 @@ const prepareSessionMutate = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
 const captureEventMock = vi.hoisted(() => vi.fn());
-const invalidateAgentSessionQueries = vi.hoisted(() => vi.fn(async () => undefined));
+const invalidateAgentSessionQueries = vi.hoisted(() =>
+  vi.fn(async (_queryClient: unknown, _trpc: unknown): Promise<void> => undefined)
+);
 
 const operationKeyMock = vi.hoisted(() => ({
   getKey: vi.fn((_fingerprint: string): string => 'op-key-1'),
@@ -378,6 +380,60 @@ describe('useContinueCloudCreate', () => {
     expect(onCreated).toHaveBeenCalledTimes(1);
     // The route arms its busy leave-lock bypass before the replace lands.
     expect(routerReplace).toHaveBeenCalledTimes(1);
+  });
+
+  it('navigates and cleans up without waiting for post-create cache invalidation to settle', async () => {
+    let settleInvalidation: () => void = () => undefined;
+    invalidateAgentSessionQueries.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          settleInvalidation = () => {
+            resolve();
+          };
+        })
+    );
+    const onCreated = vi.fn(() => undefined);
+    const run = mountContinue('org-1', onCreated);
+
+    await act(async () => {
+      await run(SOURCE_SESSION, DEST, 'code');
+    });
+
+    expect(invalidateAgentSessionQueries).toHaveBeenCalledTimes(1);
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(routerReplace).toHaveBeenCalledTimes(1);
+    expect(operationKeyMock.rotateKey).toHaveBeenCalledTimes(1);
+    expect(outboxMock.remove).toHaveBeenCalledTimes(1);
+
+    settleInvalidation();
+  });
+
+  it('swallows an async cache invalidation rejection without failing or blocking the clone', async () => {
+    invalidateAgentSessionQueries.mockRejectedValueOnce(new Error('invalidation failed'));
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    try {
+      const run = mountContinue('org-1');
+
+      await act(async () => {
+        await expect(run(SOURCE_SESSION, DEST, 'code')).resolves.toBeUndefined();
+      });
+      // Give the runtime a turn to flag an unhandled rejection if the hook
+      // ever leaks the invalidation promise's rejection.
+      await new Promise(resolve => {
+        setImmediate(resolve);
+      });
+
+      expect(invalidateAgentSessionQueries).toHaveBeenCalledTimes(1);
+      expect(routerReplace).toHaveBeenCalledTimes(1);
+      expect(unhandledRejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
   });
 
   it('stays silent when the auth epoch changes during the clone, staging no fork prefill or navigation', async () => {

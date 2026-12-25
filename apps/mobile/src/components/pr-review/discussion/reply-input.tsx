@@ -55,8 +55,15 @@ type TermsAcceptanceCacheEntry = { readonly expiresAt: number };
  */
 const termsAcceptanceCache = new Map<number, TermsAcceptanceCacheEntry>();
 
+// Monotonic cache generation, bumped on every invalidation. A request captures
+// it before querying and only writes its result when it is unchanged, so a
+// response that started before a forced refresh cannot repopulate the cache
+// with pre-refresh acceptance.
+let termsAcceptanceCacheGeneration = 0;
+
 /** Clears any cached Terms acceptance so the next check queries the server. */
 export function invalidateTermsAcceptanceCache(): void {
+  termsAcceptanceCacheGeneration += 1;
   termsAcceptanceCache.clear();
 }
 
@@ -72,7 +79,10 @@ function isTermsAcceptanceCached(epoch: number): boolean {
   return true;
 }
 
-function cacheConfirmedTermsAcceptance(epoch: number): void {
+function cacheConfirmedTermsAcceptance(epoch: number, generation: number): void {
+  if (generation !== termsAcceptanceCacheGeneration) {
+    return;
+  }
   if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
     return;
   }
@@ -99,19 +109,24 @@ export async function ensureTermsAcceptedOutcome(
   } else if (!isSignOutActive() && isCurrentAuthEpoch(epoch) && isTermsAcceptanceCached(epoch)) {
     return { kind: 'accepted' };
   }
+  const cacheGeneration = termsAcceptanceCacheGeneration;
   try {
     const status = await trpcClient.moderation.getTermsStatus.query();
     if (status.accepted) {
-      cacheConfirmedTermsAcceptance(epoch);
+      cacheConfirmedTermsAcceptance(epoch, cacheGeneration);
       return { kind: 'accepted' };
     }
-    return await promptTermsAcceptance(status.currentVersion, epoch);
+    return await promptTermsAcceptance(status.currentVersion, epoch, cacheGeneration);
   } catch {
     return { kind: 'unknown' };
   }
 }
 
-async function promptTermsAcceptance(version: string, epoch: number): Promise<TermsGateOutcome> {
+async function promptTermsAcceptance(
+  version: string,
+  epoch: number,
+  cacheGeneration: number
+): Promise<TermsGateOutcome> {
   const outcome = await new Promise<TermsGateOutcome>(resolve => {
     async function accept() {
       try {
@@ -119,7 +134,7 @@ async function promptTermsAcceptance(version: string, epoch: number): Promise<Te
           version,
           agePosture: UGC_AGE_POSTURE,
         });
-        cacheConfirmedTermsAcceptance(epoch);
+        cacheConfirmedTermsAcceptance(epoch, cacheGeneration);
         resolve({ kind: 'accepted' });
       } catch (error) {
         // A BAD_REQUEST reject is the server's stale-version marker: terminal.

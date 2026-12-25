@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the Terms gate's four alert outcomes, TTL cache, epoch fence and invalidation/generation fences all share one mock harness in this suite. */
 // Four-state coverage for the UGC Terms gate (`ensureTermsAcceptedOutcome`).
 //
 //   - happy:          accept succeeds → `accepted`.
@@ -258,15 +259,18 @@ describe('ensureTermsAcceptedOutcome', () => {
 
   it('expires cached acceptance after the TTL', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
-    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+    try {
+      getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
 
-    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
-    expect(getTermsStatusMock).toHaveBeenCalledTimes(1);
+      await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+      expect(getTermsStatusMock).toHaveBeenCalledTimes(1);
 
-    now.mockReturnValue(1_000_000 + 10 * 60 * 1000 + 1);
-    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
-    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
-    now.mockRestore();
+      now.mockReturnValue(1_000_000 + 10 * 60 * 1000 + 1);
+      await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
+      expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('does not cache non-accepted outcomes', async () => {
@@ -319,6 +323,73 @@ describe('ensureTermsAcceptedOutcome', () => {
     expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
   });
 
+  it('does not cache an in-flight status response from before a forced refresh', async () => {
+    const roundTrip = Promise.withResolvers<{ accepted: boolean; currentVersion: string }>();
+    getTermsStatusMock.mockReturnValueOnce(roundTrip.promise);
+    getTermsStatusMock.mockResolvedValue({ accepted: false, currentVersion: 'v2' });
+
+    const stale = ensureTermsAcceptedOutcome();
+    const refresh = ensureTermsAcceptedOutcome({ forceRefresh: true });
+    await flush();
+    pressButton('Cancel');
+    await flush();
+    await expect(refresh).resolves.toEqual({ kind: 'dismissed' });
+
+    roundTrip.resolve({ accepted: true, currentVersion: 'v1' });
+    await expect(stale).resolves.toEqual({ kind: 'accepted' });
+
+    const next = ensureTermsAcceptedOutcome();
+    await flush();
+    pressButton('Cancel');
+    await flush();
+    await expect(next).resolves.toEqual({ kind: 'dismissed' });
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not cache an in-flight accept response from before a forced refresh', async () => {
+    const acceptRoundTrip = Promise.withResolvers<unknown>();
+    getTermsStatusMock.mockResolvedValue({ accepted: false, currentVersion: 'v2' });
+    acceptTermsMock.mockReturnValueOnce(acceptRoundTrip.promise);
+
+    const stale = ensureTermsAcceptedOutcome();
+    await flush();
+    pressButton('Accept');
+    const refresh = ensureTermsAcceptedOutcome({ forceRefresh: true });
+    await flush();
+    pressButton('Cancel');
+    await flush();
+    await expect(refresh).resolves.toEqual({ kind: 'dismissed' });
+
+    acceptRoundTrip.resolve({ ok: true });
+    await expect(stale).resolves.toEqual({ kind: 'accepted' });
+
+    const next = ensureTermsAcceptedOutcome();
+    await flush();
+    pressButton('Cancel');
+    await flush();
+    await expect(next).resolves.toEqual({ kind: 'dismissed' });
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not let an in-flight status response repopulate the cache after an explicit clear', async () => {
+    const roundTrip = Promise.withResolvers<{ accepted: boolean; currentVersion: string }>();
+    getTermsStatusMock
+      .mockReturnValueOnce(roundTrip.promise)
+      .mockResolvedValue({ accepted: false, currentVersion: 'v1' });
+
+    const stale = ensureTermsAcceptedOutcome();
+    invalidateTermsAcceptanceCache();
+    roundTrip.resolve({ accepted: true, currentVersion: 'v1' });
+    await expect(stale).resolves.toEqual({ kind: 'accepted' });
+
+    const next = ensureTermsAcceptedOutcome();
+    await flush();
+    pressButton('Cancel');
+    await flush();
+    await expect(next).resolves.toEqual({ kind: 'dismissed' });
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
+  });
+
   it('does not cache an in-flight status response from before an auth epoch change', async () => {
     const roundTrip = Promise.withResolvers<{ accepted: boolean; currentVersion: string }>();
     getTermsStatusMock
@@ -327,6 +398,10 @@ describe('ensureTermsAcceptedOutcome', () => {
 
     const promise = ensureTermsAcceptedOutcome();
     bumpAuthEpoch();
+    // Populate the new epoch's cache before the stale response settles. A
+    // stale write under the old epoch would evict it (the cache holds one
+    // entry), forcing the follow-up check back to the server.
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
     roundTrip.resolve({ accepted: true, currentVersion: 'v1' });
     await expect(promise).resolves.toEqual({ kind: 'accepted' });
 
@@ -361,6 +436,9 @@ describe('ensureTermsAcceptedOutcome', () => {
     await flush();
     pressButton('Accept');
     bumpAuthEpoch();
+    // Populate the new epoch's cache before the stale accept settles; the
+    // stale write must not evict it.
+    await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'accepted' });
     acceptRoundTrip.resolve({ ok: true });
     await flush();
     await expect(promise).resolves.toEqual({ kind: 'accepted' });

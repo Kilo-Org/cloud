@@ -23,6 +23,14 @@ const feedbackMock = vi.hoisted(() => ({
   maybeAskAfterSuccessfulOutcome: vi.fn(async (): Promise<void> => undefined),
 }));
 
+const termsGateMock = vi.hoisted(() => ({
+  ensureTermsAcceptedOutcome: vi.fn(
+    async (): Promise<{ kind: 'accepted' | 'dismissed' | 'outdated' | 'unknown' }> => ({
+      kind: 'accepted',
+    })
+  ),
+}));
+
 vi.mock('@/lib/pr-review/use-pr-review-mutations', () => ({
   useSubmitReviewMutation: () => ({
     mutateAsync: submitMutationMock.mutateAsync,
@@ -75,7 +83,7 @@ vi.mock('@/lib/hooks/use-pr-review-footer-preference', () => ({
 }));
 
 vi.mock('@/components/pr-review/discussion/reply-input', () => ({
-  ensureTermsAcceptedOutcome: vi.fn(async () => ({ kind: 'accepted' as const })),
+  ensureTermsAcceptedOutcome: termsGateMock.ensureTermsAcceptedOutcome,
 }));
 
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
@@ -290,6 +298,8 @@ beforeEach(() => {
   submitMutationMock.error = null;
   feedbackMock.maybeAskAfterSuccessfulOutcome.mockReset();
   feedbackMock.maybeAskAfterSuccessfulOutcome.mockResolvedValue(undefined);
+  termsGateMock.ensureTermsAcceptedOutcome.mockReset();
+  termsGateMock.ensureTermsAcceptedOutcome.mockResolvedValue({ kind: 'accepted' });
   footerPreferenceMock.hasLoaded = true;
   footerPreferenceMock.prReviewFooter = false;
 });
@@ -498,6 +508,12 @@ function badRequestError(): Error {
   });
 }
 
+function termsRequiredError(): Error {
+  return Object.assign(new Error('terms_required'), {
+    data: { code: 'PRECONDITION_FAILED', message: 'terms_required' },
+  });
+}
+
 describe('PrReviewSubmit refused-submit wording (s6f)', () => {
   it('words a rejected provider submit after the merge-request noun', () => {
     submitMutationMock.error = badRequestError();
@@ -531,6 +547,14 @@ describe('PrReviewSubmit refused-submit wording (s6f)', () => {
           "This review can't be submitted as is. The PR may have changed, or you can't review your own pull request."
       )
     ).toBe(true);
+  });
+
+  it('force-refreshes the Terms gate when a submit is rejected as terms-required', async () => {
+    const renderer = mount();
+    await failSubmit(renderer, termsRequiredError());
+    await flush();
+
+    expect(termsGateMock.ensureTermsAcceptedOutcome).toHaveBeenCalledWith({ forceRefresh: true });
   });
 });
 

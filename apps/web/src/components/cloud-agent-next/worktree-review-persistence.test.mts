@@ -56,14 +56,14 @@ function createFakeDatabase(initial: Record<string, unknown> = {}) {
   return { valuesAtom, store, deleted, fakeDatabase, wasCleared: () => cleared };
 }
 
-function draftWithCanary(canary: string): PersistedWorktreeReviewDraft {
+function draftWithFixtureText(text: string): PersistedWorktreeReviewDraft {
   return {
     ...emptyDraft,
-    overall: `overall ${canary}`,
+    overall: `overall ${text}`,
     comments: [
       {
         id: 'comment-one',
-        text: `comment ${canary}`,
+        text: `comment ${text}`,
         anchor: {
           capture: {
             userId: 'user-one',
@@ -82,7 +82,7 @@ function draftWithCanary(canary: string): PersistedWorktreeReviewDraft {
           range: { side: 'additions', startLine: 1, endLine: 1 },
           quote: {
             source: 'saved-patch',
-            lines: [{ lineNumber: 1, kind: 'addition', text: canary }],
+            lines: [{ lineNumber: 1, kind: 'addition', text }],
           },
         },
       },
@@ -280,7 +280,7 @@ describe('worktree review IndexedDB persistence', () => {
       const { createWorktreeReviewPersistence, WORKTREE_REVIEW_DRAFT_RETENTION_MS } =
         persistenceModule();
       let now = 1_800_000_000_000;
-      const legacyDraft = draftWithCanary('legacy-canary-marker');
+      const legacyDraft = draftWithFixtureText('legacy draft body');
       const { valuesAtom, store, deleted, fakeDatabase } = createFakeDatabase({
         [scopeKey]: legacyDraft,
       });
@@ -315,7 +315,7 @@ describe('worktree review IndexedDB persistence', () => {
         createDb: () => fakeDatabase,
         now: () => now,
       });
-      const draft = draftWithCanary('saved-canary-marker');
+      const draft = draftWithFixtureText('saved draft body');
       await persistence.save(scopeKey, draft);
 
       assert.deepEqual(store.get(valuesAtom)[scopeKey], { ...draft, savedAt: now });
@@ -330,7 +330,7 @@ describe('worktree review IndexedDB persistence', () => {
       const { createWorktreeReviewPersistence, WORKTREE_REVIEW_DRAFT_RETENTION_MS } =
         persistenceModule();
       let now = 1_800_000_000_000;
-      const draft = draftWithCanary('load-expiry-canary-marker');
+      const draft = draftWithFixtureText('load expiry draft body');
       const { store, deleted, fakeDatabase } = createFakeDatabase({
         [scopeKey]: { ...draft, savedAt: now },
       });
@@ -348,15 +348,15 @@ describe('worktree review IndexedDB persistence', () => {
     });
   });
 
-  it('logs only the static message when the sweep delete rejects with canary content', async () => {
+  it('logs only the static message when the sweep delete rejects with draft content', async () => {
     await withBrowser(async () => {
-      const canary = 'synthetic-canary-review-draft-00000001';
+      const fixtureText = 'sweep failure draft body one';
       const { createWorktreeReviewPersistence, WORKTREE_REVIEW_DRAFT_RETENTION_MS } =
         persistenceModule();
       const now = 1_800_000_000_000;
       const valuesAtom = atom<Record<string, unknown>>({
         [scopeKey]: {
-          ...draftWithCanary(canary),
+          ...draftWithFixtureText(fixtureText),
           savedAt: now - WORKTREE_REVIEW_DRAFT_RETENTION_MS,
         },
       });
@@ -366,7 +366,7 @@ describe('worktree review IndexedDB persistence', () => {
         item: (key: string) => atom(get => get(valuesAtom)[key]),
         set: atom(null, () => {}),
         delete: atom(null, () => {
-          throw new Error(`delete rejected ${canary}`);
+          throw new Error(`delete rejected ${fixtureText}`);
         }),
         clear: atom(null, () => {}),
       } as unknown as MiniDb<PersistedWorktreeReviewDraft>;
@@ -387,7 +387,7 @@ describe('worktree review IndexedDB persistence', () => {
         assert.deepEqual(logged[0], [
           '[worktree-review] IndexedDB persistence unavailable; using in-memory drafts.',
         ]);
-        assert.equal(String(logged[0][0]).includes(canary), false);
+        assert.equal(String(logged[0][0]).includes(fixtureText), false);
       } finally {
         console.error = previousError;
       }
@@ -396,12 +396,12 @@ describe('worktree review IndexedDB persistence', () => {
 
   it('keeps persistence usable when one sweep cleanup fails', async () => {
     await withBrowser(async () => {
-      const canary = 'synthetic-canary-review-draft-00000002';
+      const fixtureText = 'cleanup failure draft body two';
       const { createWorktreeReviewPersistence, WORKTREE_REVIEW_DRAFT_RETENTION_MS } =
         persistenceModule();
       const now = 1_800_000_000_000;
       const otherKey = JSON.stringify(['user-one', null, 'worktree-two']);
-      const expiredBase = draftWithCanary(canary);
+      const expiredBase = draftWithFixtureText(fixtureText);
       const expiredDraft = {
         ...expiredBase,
         comments: expiredBase.comments.map(comment => ({
@@ -413,7 +413,7 @@ describe('worktree review IndexedDB persistence', () => {
         })),
         savedAt: now - WORKTREE_REVIEW_DRAFT_RETENTION_MS,
       };
-      const healthyDraft = draftWithCanary('healthy-canary-marker');
+      const healthyDraft = draftWithFixtureText('healthy draft body');
       const valuesAtom = atom<Record<string, unknown>>({
         [otherKey]: expiredDraft,
         [scopeKey]: { ...healthyDraft, savedAt: now },
@@ -426,7 +426,7 @@ describe('worktree review IndexedDB persistence', () => {
           set(valuesAtom, { ...get(valuesAtom), [key]: value });
         }),
         delete: atom(null, (get, set, key: string) => {
-          if (key === otherKey) throw new Error(`delete rejected ${canary}`);
+          if (key === otherKey) throw new Error(`delete rejected ${fixtureText}`);
           const next = { ...get(valuesAtom) };
           delete next[key];
           set(valuesAtom, next);
@@ -447,12 +447,12 @@ describe('worktree review IndexedDB persistence', () => {
         });
         assert.deepEqual(await persistence.load(scopeKey), healthyDraft);
 
-        const updatedDraft = draftWithCanary('updated-after-failed-sweep');
+        const updatedDraft = draftWithFixtureText('updated draft body');
         await persistence.save(scopeKey, updatedDraft);
         assert.deepEqual(store.get(valuesAtom)[scopeKey], { ...updatedDraft, savedAt: now });
         assert.deepEqual(await persistence.load(scopeKey), updatedDraft);
         assert.equal(logged.length, 1);
-        assert.equal(String(logged[0][0]).includes(canary), false);
+        assert.equal(String(logged[0][0]).includes(fixtureText), false);
       } finally {
         console.error = previousError;
       }
@@ -463,8 +463,8 @@ describe('worktree review IndexedDB persistence', () => {
     await withBrowser(async () => {
       const { createWorktreeReviewPersistence } = persistenceModule();
       const now = 1_800_000_000_000;
-      const badScopeKey = 'not-a-scope-key';
-      const mismatched = draftWithCanary('legacy-invalid-canary');
+      const badScopeKey = 'not a valid scope key';
+      const mismatched = draftWithFixtureText('invalid legacy draft body');
       const invalidLegacyDraft = {
         ...mismatched,
         comments: mismatched.comments.map(comment => ({
@@ -476,7 +476,7 @@ describe('worktree review IndexedDB persistence', () => {
         })),
       };
       const { valuesAtom, store, deleted, fakeDatabase } = createFakeDatabase({
-        [badScopeKey]: draftWithCanary('legacy-bad-scope-canary'),
+        [badScopeKey]: draftWithFixtureText('bad scope draft body'),
         [scopeKey]: invalidLegacyDraft,
       });
       const persistence = createWorktreeReviewPersistence({

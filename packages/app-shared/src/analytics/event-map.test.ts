@@ -59,6 +59,7 @@ import {
   UX_FAILURE_EVENT,
   analyticsCarveOutKeys,
   deriveDenyListCarveOuts,
+  prOperationSettledEvent,
   type AcceptedPhaseEventName,
   type AnalyticsEventMap,
   type TerminalOutcomeEventName,
@@ -653,6 +654,33 @@ describe('ux_failure and enriched purchase failure schemas', () => {
       false
     );
     expect(schema.safeParse({ duration_ms: -1 }).success).toBe(false);
+  });
+});
+
+describe('prOperationSettledEvent', () => {
+  it('builds a strict-schema payload and omits reconcile_result when absent', () => {
+    const schema = ANALYTICS_EVENT_SCHEMAS[PR_OPERATION_SETTLED_EVENT];
+    const startedAt = Date.now() - 10;
+
+    const withoutReconcile = prOperationSettledEvent({
+      distinctId: '00000000-0000-4000-8000-000000000001',
+      intent: 'merge',
+      outcome: 'completed',
+      startedAt,
+    });
+    expect(withoutReconcile.eventName).toBe(PR_OPERATION_SETTLED_EVENT);
+    expect(withoutReconcile.properties).not.toHaveProperty('reconcile_result');
+    expect(schema.safeParse(withoutReconcile.properties).success).toBe(true);
+
+    const withReconcile = prOperationSettledEvent({
+      distinctId: '00000000-0000-4000-8000-000000000001',
+      intent: 'merge',
+      outcome: 'failed',
+      reconcileResult: 'confirmed_absent',
+      startedAt,
+    });
+    expect(withReconcile.properties.reconcile_result).toBe('confirmed_absent');
+    expect(schema.safeParse(withReconcile.properties).success).toBe(true);
   });
 });
 

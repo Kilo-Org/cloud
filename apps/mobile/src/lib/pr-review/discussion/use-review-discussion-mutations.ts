@@ -62,7 +62,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
-import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
+import { prIntentFingerprint, providerPrFingerprintInput } from '@kilocode/app-shared/pr-review';
 import { type ProviderPrRef } from '@kilocode/app-shared/provider-review';
 
 import { i18n } from '@/i18n';
@@ -78,10 +78,7 @@ import {
   providerPrTriple,
   useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
-import {
-  providerFingerprintInput,
-  providerWriteIdentity,
-} from '@/lib/pr-review/provider-write-identity';
+import { providerWriteIdentity } from '@/lib/pr-review/provider-write-identity';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { useHoistedOperationKey } from '@/lib/operation-key';
 import {
@@ -258,7 +255,7 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
         const operationKey = getKey(
           prIntentFingerprint(
             'reply_comment',
-            providerFingerprintInput(scope.ref, { commentId, body: vars.body })
+            providerPrFingerprintInput(scope.ref, { commentId, body: vars.body })
           )
         );
         // One call per platform arm: a conditional spread inside a single
@@ -338,7 +335,7 @@ export function useAddPrCommentMutation(ref?: ProviderPrRef) {
               operationKey: getKey(
                 prIntentFingerprint(
                   'create_review_comment',
-                  providerFingerprintInput(scope.ref, { body: input.body })
+                  providerPrFingerprintInput(scope.ref, { body: input.body })
                 )
               ),
             }),
@@ -477,7 +474,7 @@ function providerResolveInput(
   const intent = resolve ? 'resolve_thread' : 'unresolve_thread';
   // The fingerprint rides the platform-narrowed identity: its gitlab/
   // bitbucket arms carry exactly the s1 ref fields the server hashes.
-  const fingerprint = providerFingerprintInput(identity, { threadId });
+  const fingerprint = providerPrFingerprintInput(identity, { threadId });
   if (identity.platform === 'gitlab') {
     return {
       ...identity,

@@ -1,7 +1,12 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { PR_OPERATION_SETTLED_EVENT, ANALYTICS_EVENT_SCHEMAS } from '../analytics/event-map';
-import { PR_INTENTS, prIntentFingerprint, type PrLedgerIntent } from './intent-fingerprint';
+import {
+  PR_INTENTS,
+  prIntentFingerprint,
+  providerPrFingerprintInput,
+  type PrLedgerIntent,
+} from './intent-fingerprint';
 
 const SHA = 'a'.repeat(40);
 
@@ -214,6 +219,31 @@ describe('prIntentFingerprint', () => {
         comments: [],
       })
     ).toBe(
+      '{"resource":["bitbucket","acme","api",7],"event":"APPROVE","body":"LGTM","commitSha":"' +
+        SHA +
+        '","comments":[]}'
+    );
+  });
+
+  it('builds provider fingerprint inputs with the server-fixed resource fields', () => {
+    const gitlab = providerPrFingerprintInput(
+      {
+        platform: 'gitlab',
+        projectPath: 'group/sub/repo',
+        mrIid: 42,
+        instanceHint: 'gitlab.example.com',
+      },
+      { method: 'squash', deleteBranch: true, expectedHeadSha: SHA }
+    );
+    expect(prIntentFingerprint('merge', gitlab)).toBe(
+      `{"resource":["gitlab","gitlab.example.com","group/sub/repo",42],"method":"squash","deleteBranch":true,"expectedHeadSha":"${SHA}"}`
+    );
+
+    const bitbucket = providerPrFingerprintInput(
+      { platform: 'bitbucket', workspace: 'acme', repoSlug: 'api', prId: 7 },
+      { event: 'APPROVE', body: 'LGTM', commitSha: SHA, comments: [] }
+    );
+    expect(prIntentFingerprint('submit_review', bitbucket)).toBe(
       '{"resource":["bitbucket","acme","api",7],"event":"APPROVE","body":"LGTM","commitSha":"' +
         SHA +
         '","comments":[]}'

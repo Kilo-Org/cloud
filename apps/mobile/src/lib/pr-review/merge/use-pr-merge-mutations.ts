@@ -29,7 +29,7 @@
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
-import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
+import { prIntentFingerprint, providerPrFingerprintInput } from '@kilocode/app-shared/pr-review';
 import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
@@ -43,10 +43,7 @@ import {
   type ProviderPrScope,
   providerPrTriple,
 } from '@/lib/pr-review/provider-pr-ref';
-import {
-  providerFingerprintInput,
-  providerWriteIdentity,
-} from '@/lib/pr-review/provider-write-identity';
+import { providerWriteIdentity } from '@/lib/pr-review/provider-write-identity';
 import { type ReviewWriteRef, useReviewWriteScope } from '@/lib/pr-review/use-pr-review-mutations';
 import {
   assertMergeResult,
@@ -162,14 +159,14 @@ function mergeIntentFingerprint(scope: ProviderPrScope, vars: MergeVars): string
   return prIntentFingerprint(
     'merge',
     identity.platform === 'gitlab'
-      ? providerFingerprintInput(identity, {
+      ? providerPrFingerprintInput(identity, {
           method: vars.squash ? 'squash' : 'merge',
           commitTitle: vars.commitTitle,
           commitMessage: vars.commitMessage,
           deleteBranch: vars.deleteBranch,
           expectedHeadSha: vars.expectedHeadSha,
         })
-      : providerFingerprintInput(identity, {
+      : providerPrFingerprintInput(identity, {
           method: 'merge',
           commitMessage: vars.commitMessage,
           deleteBranch: vars.deleteBranch,
@@ -366,7 +363,7 @@ export function useEnableAutoMergeMutation(ref: ReviewWriteRef) {
           operationKey: getKey(
             prIntentFingerprint(
               'enable_auto_merge',
-              providerFingerprintInput(scope.ref, {
+              providerPrFingerprintInput(scope.ref, {
                 expectedHeadSha: (vars as ProviderAutoMergeVars).expectedHeadSha,
               })
             )
@@ -421,7 +418,7 @@ export function useDisableAutoMergeMutation(ref: ReviewWriteRef) {
           operationKey: getKey(
             prIntentFingerprint(
               'disable_auto_merge',
-              providerFingerprintInput(scope.ref, {
+              providerPrFingerprintInput(scope.ref, {
                 expectedHeadSha: (vars as ProviderAutoMergeVars).expectedHeadSha,
               })
             )

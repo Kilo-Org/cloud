@@ -16,7 +16,7 @@ import { z } from 'zod';
 import type { SecurityCommandType } from '@kilocode/app-shared/security-agent';
 
 import { ORGANIZATION_ROLES } from '../organizations/roles';
-import { PR_INTENTS } from '../pr-review/intent-fingerprint';
+import { PR_INTENTS, type PrLedgerIntent } from '../pr-review/intent-fingerprint';
 import { isProhibitedPropertyKey, normalizePropertyKey } from './privacy';
 
 // ----- shared enums -------------------------------------------------------
@@ -603,3 +603,41 @@ export type TerminalOutcomeEventName = (typeof TERMINAL_PHASE_EVENTS)[number];
 
 /** Event names that deliver best-effort as accepted-phase metadata. */
 export type AcceptedPhaseEventName = Exclude<keyof AnalyticsEventMap, TerminalOutcomeEventName>;
+
+export type PrReconcileResult = (typeof PR_RECONCILE_RESULTS)[number];
+
+export type PrOperationSettledOutcome = 'completed' | 'failed' | 'ambiguous';
+
+export interface PrOperationSettledEventInput {
+  distinctId: string;
+  intent: PrLedgerIntent;
+  outcome: PrOperationSettledOutcome;
+  reconcileResult?: PrReconcileResult;
+  startedAt: number;
+}
+
+/**
+ * Builds the `pr_operation_settled` terminal outbox payload (DEC-05): no free
+ * text, no resource keys. Shared by the GitHub and provider review routers so
+ * the payload shape cannot drift between them.
+ */
+export function prOperationSettledEvent(params: PrOperationSettledEventInput): {
+  eventName: typeof PR_OPERATION_SETTLED_EVENT;
+  distinctId: string;
+  properties: AnalyticsEventMap['pr_operation_settled'];
+} {
+  const properties: AnalyticsEventMap['pr_operation_settled'] = {
+    source: 'web',
+    surface: 'pr',
+    phase: 'terminal',
+    intent: params.intent,
+    outcome: params.outcome,
+    ...(params.reconcileResult !== undefined ? { reconcile_result: params.reconcileResult } : {}),
+    duration_ms: Math.max(0, Date.now() - params.startedAt),
+  };
+  return {
+    eventName: PR_OPERATION_SETTLED_EVENT,
+    distinctId: params.distinctId,
+    properties,
+  };
+}

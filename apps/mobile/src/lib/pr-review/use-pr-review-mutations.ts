@@ -33,7 +33,11 @@
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
-import { prIntentFingerprint, type ReviewSide } from '@kilocode/app-shared/pr-review';
+import {
+  prIntentFingerprint,
+  providerPrFingerprintInput,
+  type ReviewSide,
+} from '@kilocode/app-shared/pr-review';
 import { type ProviderPrRef, type ProviderReviewEvent } from '@kilocode/app-shared/provider-review';
 import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
@@ -48,10 +52,7 @@ import {
   type ProviderPrTriple,
   useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
-import {
-  providerFingerprintInput,
-  providerWriteIdentity,
-} from '@/lib/pr-review/provider-write-identity';
+import { providerWriteIdentity } from '@/lib/pr-review/provider-write-identity';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import {
   isPrMutationRetryable,
@@ -210,7 +211,7 @@ export function useCreateReviewCommentMutation(ref: ReviewWriteRef) {
         // anchored comment dedupes and a moved position starts a fresh
         // intent. The anchor keys are exactly the fingerprint field names,
         // so the spread folds them FLAT the way the server's
-        // gitlabFingerprintInput / bitbucketFingerprintInput does. Hoisted
+        // providerPrFingerprintInput does. Hoisted
         // off the call so the extra fields compile against the router input
         // type the client is typed against (provider-review-router.ts).
         const addCommentInput = {
@@ -220,7 +221,7 @@ export function useCreateReviewCommentMutation(ref: ReviewWriteRef) {
           operationKey: getKey(
             prIntentFingerprint(
               'create_review_comment',
-              providerFingerprintInput(scope.ref, { body: vars.body, ...vars.anchor })
+              providerPrFingerprintInput(scope.ref, { body: vars.body, ...vars.anchor })
             )
           ),
         };
@@ -283,7 +284,11 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
           operationKey: getKey(
             prIntentFingerprint(
               'submit_review',
-              providerFingerprintInput(scope.ref, { event: vars.event, body: vars.body, comments })
+              providerPrFingerprintInput(scope.ref, {
+                event: vars.event,
+                body: vars.body,
+                comments,
+              })
             )
           ),
         };

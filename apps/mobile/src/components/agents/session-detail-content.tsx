@@ -289,6 +289,16 @@ export type RouteSessionMetadata = {
   refetch: () => Promise<SessionWithRuntimeState | undefined>;
 };
 
+async function ignoreRefetchFailure(
+  refetch: () => Promise<SessionWithRuntimeState | undefined>
+): Promise<void> {
+  try {
+    await refetch();
+  } catch {
+    // A failed follow-up keeps the current badge; the next focus refreshes it again.
+  }
+}
+
 type SessionDetailContentProps = {
   sessionId: KiloSessionId;
   displayScope: ContextDisplayScope;
@@ -1048,10 +1058,51 @@ export function SessionDetailContent({
   } | null>(null);
   const sharedFollowUpScheduledRef = useRef(false);
   const sharedFollowUpTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sharedRouteMetadataRef = useRef(routeMetadata);
+  sharedRouteMetadataRef.current = routeMetadata;
   const sharedRouteMetadataEnabled = routeMetadata !== undefined;
+  const isRouteFocused = useIsFocused();
+  const isRouteFocusedRef = useRef(isRouteFocused);
+  isRouteFocusedRef.current = isRouteFocused;
+  const clearSharedFollowUpTimeout = useCallback(() => {
+    if (sharedFollowUpTimeoutRef.current !== null) {
+      clearTimeout(sharedFollowUpTimeoutRef.current);
+      sharedFollowUpTimeoutRef.current = null;
+    }
+  }, []);
+  const cancelSharedFollowUp = useCallback(() => {
+    clearSharedFollowUpTimeout();
+    sharedFollowUpScheduledRef.current = false;
+  }, [clearSharedFollowUpTimeout]);
+  const scheduleSharedFollowUp = useCallback(() => {
+    if (sharedFollowUpScheduledRef.current || sharedRouteMetadataRef.current === undefined) {
+      return;
+    }
+    sharedFollowUpScheduledRef.current = true;
+    sharedFollowUpTimeoutRef.current = setTimeout(() => {
+      sharedFollowUpTimeoutRef.current = null;
+      const metadata = sharedRouteMetadataRef.current;
+      if (metadata === undefined || !isRouteFocusedRef.current) {
+        return;
+      }
+      void ignoreRefetchFailure(metadata.refetch);
+    }, 4000);
+  }, []);
+  // A cached route row from an earlier open must neither replace the manager's
+  // fresh read for this open nor suppress its pending-decision follow-up.
+  const routeMetadataIsFresh =
+    routeMetadata?.data !== undefined &&
+    (openStartedAt === undefined || routeMetadata.dataUpdatedAt >= openStartedAt);
+
   useEffect(() => {
+    if (!sharedRouteMetadataEnabled || !isRouteFocused) {
+      return;
+    }
     const metadata = routeMetadata;
-    if (metadata?.data === undefined) {
+    if (metadata.data === undefined) {
+      return;
+    }
+    if (!routeMetadataIsFresh) {
       return;
     }
     const data = metadata.data;
@@ -1062,31 +1113,49 @@ export function SessionDetailContent({
     sharedMetadataRef.current = { data, dataUpdatedAt: metadata.dataUpdatedAt };
     manager.updateFetchedAssociatedPr(data.associatedPr);
     if (!data.associatedPr?.reviewDecisionPending) {
-      if (sharedFollowUpTimeoutRef.current !== null) {
-        clearTimeout(sharedFollowUpTimeoutRef.current);
-        sharedFollowUpTimeoutRef.current = null;
-      }
-      sharedFollowUpScheduledRef.current = false;
+      cancelSharedFollowUp();
       return;
     }
-    if (sharedFollowUpScheduledRef.current) {
+    scheduleSharedFollowUp();
+  }, [
+    cancelSharedFollowUp,
+    isRouteFocused,
+    manager,
+    routeMetadata,
+    routeMetadataIsFresh,
+    scheduleSharedFollowUp,
+    sharedRouteMetadataEnabled,
+  ]);
+
+  // A cached route row can arrive while `switchSession` is still fetching
+  // fresher metadata for this open; schedule from the manager's fetched pending
+  // decision too, so a stale cached row cannot suppress the follow-up.
+  useEffect(() => {
+    if (!sharedRouteMetadataEnabled || !isRouteFocused) {
       return;
     }
-    sharedFollowUpScheduledRef.current = true;
-    sharedFollowUpTimeoutRef.current = setTimeout(() => {
-      sharedFollowUpTimeoutRef.current = null;
-      void metadata.refetch();
-    }, 4000);
-  }, [manager, routeMetadata]);
+    if (fetchedData?.kiloSessionId !== sessionId) {
+      return;
+    }
+    if (fetchedData.associatedPr?.reviewDecisionPending) {
+      scheduleSharedFollowUp();
+    }
+  }, [fetchedData, isRouteFocused, scheduleSharedFollowUp, sessionId, sharedRouteMetadataEnabled]);
+
+  // A background route refetch can settle while the screen is hidden; clear
+  // any armed follow-up so it never fires off-screen.
+  useEffect(() => {
+    if (isRouteFocused) {
+      return;
+    }
+    cancelSharedFollowUp();
+  }, [cancelSharedFollowUp, isRouteFocused]);
 
   useEffect(
     () => () => {
-      if (sharedFollowUpTimeoutRef.current !== null) {
-        clearTimeout(sharedFollowUpTimeoutRef.current);
-        sharedFollowUpTimeoutRef.current = null;
-      }
+      clearSharedFollowUpTimeout();
     },
-    []
+    [clearSharedFollowUpTimeout]
   );
 
   useFocusEffect(
@@ -1095,19 +1164,12 @@ export function SessionDetailContent({
         if (shouldRefetchOnFocus(seededSessionIdRef.current, sessionId)) {
           // Focus regains refresh the route query through
           // useRouteForegroundRefresh; its next result schedules at most one follow-up.
-          if (sharedFollowUpTimeoutRef.current !== null) {
-            clearTimeout(sharedFollowUpTimeoutRef.current);
-            sharedFollowUpTimeoutRef.current = null;
-          }
-          sharedFollowUpScheduledRef.current = false;
+          cancelSharedFollowUp();
         } else {
           seededSessionIdRef.current = sessionId;
         }
         return () => {
-          if (sharedFollowUpTimeoutRef.current !== null) {
-            clearTimeout(sharedFollowUpTimeoutRef.current);
-            sharedFollowUpTimeoutRef.current = null;
-          }
+          clearSharedFollowUpTimeout();
         };
       }
 
@@ -1183,7 +1245,14 @@ export function SessionDetailContent({
           clearTimeout(pendingTimeout);
         }
       };
-    }, [manager, sessionId, sharedRouteMetadataEnabled, store])
+    }, [
+      cancelSharedFollowUp,
+      clearSharedFollowUpTimeout,
+      manager,
+      sessionId,
+      sharedRouteMetadataEnabled,
+      store,
+    ])
   );
 
   useEffect(() => {

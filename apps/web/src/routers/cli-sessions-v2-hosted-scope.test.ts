@@ -36,6 +36,7 @@ import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/or
 import {
   cli_sessions_v2,
   cloud_agent_worktrees,
+  github_branch_pull_requests,
   organization_sso_domains,
   organizations,
   type Organization,
@@ -304,6 +305,98 @@ describe('hosted list and search tenant scope', () => {
     await expect(caller.cliSessionsV2.get({ session_id: ORG_SESSION })).resolves.toMatchObject({
       title: 'Session Sync org title',
     });
+  });
+
+  it('getWithRuntimeState falls back to the hosted Session Sync row when the legacy row is absent', async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, ORG_SESSION));
+    mockLookupSummary.mockImplementation(
+      async (scope: { userId: string }, identity: { sessionId?: string }) =>
+        identity.sessionId === ORG_SESSION && scope.userId === user.id
+          ? {
+              ok: true,
+              value: summary(
+                ORG_SESSION,
+                'agent_legacy_hosted',
+                {
+                  type: 'organization',
+                  id: organization.id,
+                },
+                'Session Sync hosted title'
+              ),
+            }
+          : { ok: true, value: null }
+    );
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.cliSessionsV2.getWithRuntimeState({ session_id: ORG_SESSION })
+    ).resolves.toMatchObject({
+      session_id: ORG_SESSION,
+      title: 'Session Sync hosted title',
+      organization_id: organization.id,
+      cloud_agent_session_id: 'agent_legacy_hosted',
+      runtimeState: null,
+      associatedPr: null,
+    });
+  });
+
+  it('keeps the legacy row PR association when the hosted Session Sync row wins', async () => {
+    const gitUrl = 'https://github.com/kilo/repo';
+    const prUrl = 'https://github.com/kilo/repo/pull/42';
+    await db
+      .update(cli_sessions_v2)
+      .set({
+        git_url: gitUrl,
+        git_branch: 'feature/x',
+        platform: 'github',
+        pr_url: prUrl,
+        pr_number: 42,
+        pr_head_ref: 'feature/x',
+        pr_head_sha: 'deadbeefcafe',
+        pr_link_verified_at: '2026-01-01T00:00:00.000Z',
+      })
+      .where(eq(cli_sessions_v2.session_id, ORG_SESSION));
+    await db.insert(github_branch_pull_requests).values({
+      git_url: gitUrl,
+      git_branch: 'feature/x',
+      owned_by_organization_id: organization.id,
+      pr_url: prUrl,
+      pr_number: 42,
+      pr_state: 'open',
+      pr_title: 'Add feature X',
+      pr_head_sha: 'deadbeefcafe',
+    });
+    mockLookupSummary.mockImplementation(
+      async (scope: { userId: string }, identity: { sessionId?: string }) =>
+        identity.sessionId === ORG_SESSION && scope.userId === user.id
+          ? {
+              ok: true,
+              value: summary(
+                ORG_SESSION,
+                'agent_legacy_hosted',
+                { type: 'organization', id: organization.id },
+                'Session Sync org title'
+              ),
+            }
+          : { ok: true, value: null }
+    );
+    try {
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.cliSessionsV2.getWithRuntimeState({
+        session_id: ORG_SESSION,
+      });
+      expect(result.title).toBe('Session Sync org title');
+      expect(result.associatedPr).toMatchObject({
+        url: prUrl,
+        number: 42,
+        state: 'open',
+        title: 'Add feature X',
+        headSha: 'deadbeefcafe',
+      });
+    } finally {
+      await db
+        .delete(github_branch_pull_requests)
+        .where(eq(github_branch_pull_requests.owned_by_organization_id, organization.id));
+    }
   });
 
   it('pages a merged list across both sources without a legacy row for the hosted chats', async () => {

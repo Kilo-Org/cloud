@@ -115,6 +115,7 @@ import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 const managerSlot = vi.hoisted(() => ({ current: null as SessionManager | null }));
 const getWithRuntimeStateQueryMock = vi.hoisted(() => vi.fn());
+const focusState = vi.hoisted(() => ({ focused: true }));
 // The open gate's verdict the list mock publishes. `true` is the settled open
 // these cases describe; a test that needs the still-measuring window sets it to
 // `false`, and `null` models a list that never reports.
@@ -243,7 +244,7 @@ vi.mock('@/lib/app-unlock-context', () => ({
 }));
 vi.mock('expo-router', () => ({
   useFocusEffect: vi.fn(),
-  useIsFocused: () => true,
+  useIsFocused: () => focusState.focused,
   useNavigationContainerRef: () => navigationContainer,
   usePreventRemove: vi.fn(),
   useNavigation: () => ({
@@ -1066,6 +1067,7 @@ beforeEach(() => {
   scopeReads.modes.length = 0;
   scopeReads.catalogModels = [];
   getWithRuntimeStateQueryMock.mockReset();
+  focusState.focused = true;
   _resetNeedsInputReplyDraftForTests();
   vi.mocked(createAndNavigateAgentSession).mockReset();
   vi.mocked(restartAgentSession).mockReset();
@@ -1093,6 +1095,8 @@ type MountDetailsOptions = {
   keepInstanceOnSwitch?: boolean;
   /** The route-level `getWithRuntimeState` result shared with the screen. */
   routeMetadata?: RouteSessionMetadata;
+  /** Epoch ms the route opened this session, as `[session-id].tsx` passes it. */
+  openStartedAt?: number;
 };
 
 async function mountDetails(
@@ -1224,12 +1228,21 @@ async function mountDetails(
           displayScope,
           ...(cachedTitle === undefined ? {} : { cachedTitle }),
           ...(at === undefined ? {} : { resumeAt: at }),
+          ...(options.openStartedAt === undefined ? {} : { openStartedAt: options.openStartedAt }),
           ...(currentRouteMetadata === undefined ? {} : { routeMetadata: currentRouteMetadata }),
         })
       )
     );
   const view = await renderWithProviders(element(ROOT_ID));
   onTestFinished(view.unmount);
+  const rerender = async () => {
+    await act(async () => {
+      view.renderer.update(
+        createElement(QueryClientProvider, { client: view.queryClient }, element(currentRootId))
+      );
+      await Promise.resolve();
+    });
+  };
   const requestFor = (id: KiloSessionId) => {
     const request = requests.findLast(candidate => candidate.id === id);
     if (!request) {
@@ -1287,14 +1300,10 @@ async function mountDetails(
       });
     },
     updateRouteMetadata: async (routeMetadata: RouteSessionMetadata) => {
-      await act(async () => {
-        currentRouteMetadata = routeMetadata;
-        view.renderer.update(
-          createElement(QueryClientProvider, { client: view.queryClient }, element(currentRootId))
-        );
-        await Promise.resolve();
-      });
+      currentRouteMetadata = routeMetadata;
+      await rerender();
     },
+    rerender,
   };
 }
 
@@ -5315,6 +5324,87 @@ describe('SessionDetailContent shared route metadata', () => {
         await vi.advanceTimersByTimeAsync(5000);
       });
       expect(refetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('schedules from the manager fetch when the cached route row predates the open', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const openStartedAt = Date.now();
+      const pendingPr: AssociatedPrData = { ...ASSOCIATED_PR, reviewDecisionPending: true };
+      associatedPrMountOption = pendingPr;
+      const refetch = vi.fn(() => Promise.resolve(metadataFor(pendingPr)));
+      await mountDetails([], {
+        openStartedAt,
+        routeMetadata: {
+          data: metadataFor(null),
+          dataUpdatedAt: openStartedAt - 60_000,
+          refetch,
+        },
+      });
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not arm the follow-up while the screen is blurred', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      focusState.focused = false;
+      const pendingPr: AssociatedPrData = { ...ASSOCIATED_PR, reviewDecisionPending: true };
+      const pendingMetadata = metadataFor(pendingPr);
+      const refetch = vi.fn(() => Promise.resolve(pendingMetadata));
+      const view = await mountDetails([], {
+        routeMetadata: { data: metadataFor(null), dataUpdatedAt: 1, refetch },
+      });
+
+      await view.updateRouteMetadata({
+        data: pendingMetadata,
+        dataUpdatedAt: 2,
+        refetch,
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refetch).not.toHaveBeenCalled();
+
+      focusState.focused = true;
+      await view.rerender();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores a failed shared follow-up refetch', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pendingMetadata = metadataFor({ ...ASSOCIATED_PR, reviewDecisionPending: true });
+      const refetch = vi.fn(() => Promise.reject(new Error('offline')));
+      await mountDetails([], {
+        routeMetadata: { data: pendingMetadata, dataUpdatedAt: 1, refetch },
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refetch).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await Promise.resolve();
+      });
     } finally {
       vi.useRealTimers();
     }

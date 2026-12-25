@@ -199,6 +199,7 @@ import {
   readHostedSessionCandidates,
   readHostedSessionRow,
   type HostedSessionCandidate,
+  type HostedSessionRow,
 } from '@/lib/cloud-agent/hosted-session-rows';
 import { mergeOrderedSessionPages } from '@/lib/cloud-agent/session-list-merge';
 import {
@@ -758,8 +759,8 @@ export async function loadCliSessionForPrefetch(
   return row ?? null;
 }
 
-export async function loadCliSessionWithMetadata(sessionId: string, userId: string) {
-  const [row] = await db
+async function loadCliSessionMetadataRows(sessionId: string) {
+  return db
     .select({
       session: cli_sessions_v2,
       ...latestRunFields,
@@ -767,14 +768,64 @@ export async function loadCliSessionWithMetadata(sessionId: string, userId: stri
     })
     .from(cli_sessions_v2)
     .leftJoinLateral(sessionAssociatedPr, sql`true`)
-    .where(and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, userId)))
-    .limit(1);
-  return row;
+    .where(eq(cli_sessions_v2.session_id, sessionId));
 }
 
-export type AuthorizedCliSessionRow = NonNullable<
-  Awaited<ReturnType<typeof loadCliSessionWithMetadata>>
->;
+export type AuthorizedCliSessionRow = {
+  session: CliSessionV2;
+  latest_run_status: CloudAgentSessionRunStatus | null;
+  latest_run_failure_kind: LatestRunFailureKind | null;
+  latest_run_terminal_at: string | null;
+} & AssociatedPrRow;
+
+function hostedSessionMetadataRow(
+  row: HostedSessionRow,
+  legacyRow?: AuthorizedCliSessionRow
+): AuthorizedCliSessionRow {
+  const hosted: AuthorizedCliSessionRow = {
+    session: row,
+    latest_run_status: row.latest_run_status,
+    latest_run_failure_kind: row.latest_run_failure_kind,
+    latest_run_terminal_at: row.latest_run_terminal_at,
+    pr_url: null,
+    pr_number: null,
+    pr_state: null,
+    pr_title: null,
+    pr_head_sha: null,
+    pr_observations: null,
+    pr_last_synced_at: null,
+    pr_review_decision: null,
+    review_decision_pending: null,
+    pr_base_ref: null,
+    stack_number: null,
+    stack_position: null,
+    stack_size: null,
+    pr_from_workspace: null,
+  };
+  if (legacyRow === undefined) {
+    return hosted;
+  }
+  // Session Sync does not carry the session's verified PR link; keep the
+  // legacy row's PR association when a dual-written row still exists.
+  return {
+    ...hosted,
+    ...legacyRow,
+    session: {
+      ...row,
+      git_url: row.git_url ?? legacyRow.session.git_url,
+      git_branch: row.git_branch ?? legacyRow.session.git_branch,
+      platform: legacyRow.session.platform,
+      pr_url: legacyRow.session.pr_url,
+      pr_number: legacyRow.session.pr_number,
+      pr_head_ref: legacyRow.session.pr_head_ref,
+      pr_head_sha: legacyRow.session.pr_head_sha,
+      pr_link_verified_at: legacyRow.session.pr_link_verified_at,
+    },
+    latest_run_status: row.latest_run_status,
+    latest_run_failure_kind: row.latest_run_failure_kind,
+    latest_run_terminal_at: row.latest_run_terminal_at,
+  };
+}
 
 function isReusablePreloadedSession(
   preloadedRow: PrefetchedCliSession | null | undefined,
@@ -2748,16 +2799,55 @@ export const cliSessionsV2Router = createTRPCRouter({
     .query(async ({ ctx, input, signal }) => {
       const { session_id } = input;
 
-      // 1. Fetch from DB with ownership check, LEFT JOINing the PR cache by PR
-      //    identity through the shared predicate. A session with no verified
-      //    stored link joins nothing and shows no PR.
-      const row = await loadCliSessionWithMetadata(session_id, ctx.user.id);
+      // 1. Fetch from the DB without the owner filter first, so a session that
+      //    exists but belongs to another account is distinguishable from one
+      //    that does not exist (the mobile route renders the two denials with
+      //    different copy). The read is bounded for the mobile procedure budget.
+      const sessions = await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Session details took too long to load. Try again.',
+        read: () => loadCliSessionMetadataRows(session_id),
+      });
+
+      const row = sessions.find(candidate => candidate.session.kilo_user_id === ctx.user.id);
+
+      // A hosted session is read from Session Sync first, matching `get`: the
+      // legacy row may be absent or retired while the Session Sync summary
+      // still carries the session.
+      if (
+        hostedSummariesConfigured() &&
+        (row === undefined || row.session.cloud_agent_session_id !== null)
+      ) {
+        const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId: session_id });
+        if (hosted !== null) {
+          await assertCliSessionTenant(ctx, hosted.organizationId);
+          throwIfCallerAborted(signal);
+          const runtimeState = await readCliSessionRuntimeState(ctx, hosted.row, signal);
+          return buildCliSessionWithRuntimeState(
+            hostedSessionMetadataRow(hosted.row, row),
+            runtimeState
+          );
+        }
+        if (row !== undefined && row.session.cloud_agent_session_id !== null) {
+          logHostedSummaryFallback('session_get', {
+            userId: ctx.user.id,
+            organizationId: row.session.organization_id,
+          });
+        }
+      }
 
       if (!row) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Session not found',
-        });
+        throw new TRPCError(
+          sessions.length > 0
+            ? {
+                code: 'UNAUTHORIZED',
+                message: 'You do not have access to this session',
+              }
+            : {
+                code: 'NOT_FOUND',
+                message: 'Session not found',
+              }
+        );
       }
 
       const { session } = row;

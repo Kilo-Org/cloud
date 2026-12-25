@@ -3478,7 +3478,24 @@ describe('cli-sessions-v2-router', () => {
       const caller = await createCallerForUser(otherUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      await expect(
+        caller.cliSessionsV2.getWithRuntimeState({ session_id: 'ses_unknown_session_id' })
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(mockGetSession).not.toHaveBeenCalled();
+    });
+
+    it('answers a spent mobile budget retryably instead of reading the session', async () => {
+      await insertWorkspaceSession();
+      const caller = await createCallerForUser(regularUser.id, {
+        controlPlaneStartedAt: performance.now() - 9_900,
+      });
+      await expect(
+        caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session details took too long to load. Try again.',
+      });
       expect(mockGetSession).not.toHaveBeenCalled();
     });
   });
@@ -3709,11 +3726,14 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
-    it('throws NOT_FOUND when the session is owned by another user', async () => {
+    it('throws UNAUTHORIZED when the session is owned by another user', async () => {
       const caller = await createCallerForUser(otherUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionWithPr })
-      ).rejects.toThrow('Session not found');
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this session',
+      });
     });
 
     it('rejects org-scoped reads for a user who is no longer an org member', async () => {

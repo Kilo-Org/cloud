@@ -191,16 +191,16 @@ describe('useSlashCommandAutocomplete derived state', () => {
     const onSelect = createSelectSpy();
     const hook = mountHook({ value: '/', slashCommands: COMMANDS, onSelect });
 
-    const up = keyDown('ArrowUp');
-    expect(up.handled).toBe(true);
-    expect(hook.current().selectedIndex).toBe(2);
+    const down = keyDown('ArrowDown');
+    expect(down.handled).toBe(true);
+    expect(hook.current().selectedIndex).toBe(1);
 
     hook.update({ value: '/github' });
     expect(hook.current().filteredCommands).toHaveLength(2);
     expect(hook.current().selectedIndex).toBe(0);
 
-    const down = keyDown('ArrowDown');
-    expect(down.handled).toBe(true);
+    const nextDown = keyDown('ArrowDown');
+    expect(nextDown.handled).toBe(true);
     expect(hook.current().selectedIndex).toBe(1);
 
     hook.update({ value: '/linear' });
@@ -254,6 +254,7 @@ describe('useSlashCommandAutocomplete derived state', () => {
     expect(tab.preventDefault).toHaveBeenCalled();
     expect(onSelect).toHaveBeenLastCalledWith(COMMANDS[0], false);
     expect(hook.current().showAutocomplete).toBe(false);
+    onSelect.mockClear();
 
     hook.update({ value: 'plain text' });
     hook.update({ value: '/github' });
@@ -261,7 +262,10 @@ describe('useSlashCommandAutocomplete derived state', () => {
 
     const shiftEnter = keyDown('Enter', { shiftKey: true });
     expect(shiftEnter.handled).toBe(true);
+    expect(shiftEnter.preventDefault).toHaveBeenCalled();
+    expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSelect).toHaveBeenLastCalledWith(COMMANDS[0], false);
+    expect(hook.current().showAutocomplete).toBe(false);
 
     hook.update({ value: 'plain text' });
     hook.update({ value: '/github' });

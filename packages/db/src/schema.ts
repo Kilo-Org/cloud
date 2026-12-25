@@ -8655,6 +8655,15 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.parent_session_id} IS NULL AND ${table.status} IN ('question', 'permission', 'busy', 'retry')`
       )
       .concurrently(),
+    // Supports repository usage aggregation for organization repository
+    // rankings. Partial so the index only covers top-level Cloud Agent sessions
+    // with a repository URL; built concurrently because the table is large.
+    index('IDX_cli_sessions_v2_user_org_repo_usage')
+      .on(table.kilo_user_id, table.organization_id, table.git_url, table.created_at)
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL AND ${table.git_url} IS NOT NULL`
+      )
+      .concurrently(),
     // Supports session lookups by repository and branch.
     index('cli_sessions_v2_git_url_branch_idx').on(table.git_url, table.git_branch),
     // Supports the webhook verified-link gate, which updates sessions by

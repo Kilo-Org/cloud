@@ -340,6 +340,25 @@ export async function validateGitLabRepoAccessForUser(
 }
 
 /**
+ * Resolve organization access to a specific GitLab project and the connected
+ * instance URL from one integration read.
+ * @param organizationId - The organization ID
+ * @param projectPath - GitLab project path (e.g., "group/project" or "group/subgroup/project")
+ */
+export async function resolveGitLabRepoAccessForOrganization(
+  organizationId: string,
+  actorUserId: string,
+  projectPath: string
+): Promise<{ allowed: boolean; instanceUrl: string }> {
+  const result = await fetchGitLabRepositoriesForOrganization(organizationId, actorUserId, false);
+  const instanceUrl = result.instanceUrl ?? DEFAULT_GITLAB_URL;
+  const allowed =
+    result.integrationInstalled &&
+    result.repositories.some(repo => repo.fullName.toLowerCase() === projectPath.toLowerCase());
+  return { allowed, instanceUrl };
+}
+
+/**
  * Validate that an organization has access to a specific GitLab project
  * @param organizationId - The organization ID
  * @param projectPath - GitLab project path (e.g., "group/project" or "group/subgroup/project")
@@ -349,15 +368,12 @@ export async function validateGitLabRepoAccessForOrganization(
   actorUserId: string,
   projectPath: string
 ): Promise<boolean> {
-  const result = await fetchGitLabRepositoriesForOrganization(organizationId, actorUserId, false);
-
-  if (!result.integrationInstalled || !result.repositories.length) {
-    return false;
-  }
-
-  return result.repositories.some(
-    repo => repo.fullName.toLowerCase() === projectPath.toLowerCase()
+  const { allowed } = await resolveGitLabRepoAccessForOrganization(
+    organizationId,
+    actorUserId,
+    projectPath
   );
+  return allowed;
 }
 
 /**

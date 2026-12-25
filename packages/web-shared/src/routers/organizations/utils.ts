@@ -81,6 +81,94 @@ import {
 
 const warnSupportLookupFailure = sentryLogger('support_access_lookup', 'error');
 
+const ORGANIZATION_ACCESS_MEMO_TTL_MS = 5_000;
+const ORGANIZATION_ACCESS_MEMO_MAX_ENTRIES = 64;
+
+type OrganizationAccessMemoEntry = {
+  expiresAt: number;
+  value: Promise<unknown>;
+};
+
+let organizationAccessMemoByRequest = new WeakMap<
+  Headers,
+  Map<string, OrganizationAccessMemoEntry>
+>();
+const fromDbScopeIds = new WeakMap<object, number>();
+let nextFromDbScopeId = 1;
+
+function fromDbScopeKey(fromDb: object): string {
+  let id = fromDbScopeIds.get(fromDb);
+  if (id === undefined) {
+    id = nextFromDbScopeId++;
+    fromDbScopeIds.set(fromDb, id);
+  }
+  return `db:${id}`;
+}
+
+/**
+ * Clears the request-scoped organization access memo. With a request Headers
+ * instance only that request is cleared; without one every entry is dropped.
+ */
+export function invalidateOrganizationAccessRequestCache(headersList?: Headers): void {
+  if (headersList === undefined) {
+    organizationAccessMemoByRequest = new WeakMap();
+    return;
+  }
+  organizationAccessMemoByRequest.delete(headersList);
+}
+
+function organizationSsoProvenanceKey(
+  ctx: Pick<
+    OrganizationAccessContext,
+    'userBearerFamily' | 'signedOrganizationId' | 'utsInteractiveSso' | 'browserSso'
+  >
+): string {
+  const uts = ctx.utsInteractiveSso;
+  const browser = ctx.browserSso;
+  return JSON.stringify([
+    ctx.userBearerFamily ?? null,
+    ctx.signedOrganizationId?.toLowerCase() ?? null,
+    uts === undefined ? null : [uts.amr ?? null, uts.ssoOrganizationId ?? null],
+    browser === undefined
+      ? null
+      : [browser.ssoOrganizationId ?? null, browser.workosOrganizationId ?? null],
+  ]);
+}
+
+function memoizedOrganizationAccessRead<T>(
+  headersList: Headers,
+  key: string,
+  load: () => Promise<T>
+): Promise<T> {
+  let entries = organizationAccessMemoByRequest.get(headersList);
+  if (!entries) {
+    entries = new Map();
+    organizationAccessMemoByRequest.set(headersList, entries);
+  }
+  const requestEntries = entries;
+  const now = Date.now();
+  const existing = requestEntries.get(key);
+  if (existing && existing.expiresAt > now) return existing.value as Promise<T>;
+  if (existing) requestEntries.delete(key);
+  for (const [entryKey, entry] of requestEntries) {
+    if (entry.expiresAt <= now) requestEntries.delete(entryKey);
+  }
+  while (requestEntries.size >= ORGANIZATION_ACCESS_MEMO_MAX_ENTRIES) {
+    const oldestKey = requestEntries.keys().next().value;
+    if (oldestKey === undefined) break;
+    requestEntries.delete(oldestKey);
+  }
+  const pending = load().catch(error => {
+    if (requestEntries.get(key)?.value === pending) requestEntries.delete(key);
+    throw error;
+  });
+  requestEntries.set(key, {
+    expiresAt: now + ORGANIZATION_ACCESS_MEMO_TTL_MS,
+    value: pending,
+  });
+  return pending;
+}
+
 export const OrganizationIdInputSchema = z.object({
   organizationId: z.uuid().toLowerCase(),
 });
@@ -510,6 +598,37 @@ async function resolveAccess(
   // The credential's own tenant decides before the membership read or any staff admission, so a
   // credential bound elsewhere never reads or acts in this organization through any resolver.
   assertSignedOrganizationTarget(ctx, organizationId);
+  // A tRPC batch shares one request Headers object and user across its query
+  // procedures. Memoize the read-only membership and SSO reads for that
+  // request only; mutations and caller-supplied membership rows always read
+  // fresh, and SSO provenance is part of the key.
+  const memoHeaders =
+    ctx.trpcType === 'query' && !options.membershipRows && ctx.headersList instanceof Headers
+      ? ctx.headersList
+      : undefined;
+  const canonicalOrganizationId = organizationId.toLowerCase();
+  const membershipKey = (dbScope: string) =>
+    `membership:${canonicalOrganizationId}:${ctx.user.id}:${dbScope}`;
+  const ssoKey = (dbScope: string) =>
+    `sso:${canonicalOrganizationId}:${ctx.user.id}:${dbScope}:${organizationSsoProvenanceKey(ctx)}`;
+  const readPrimary = async () => {
+    const membershipLoad = () => loadEffectiveMembershipRows(ctx.user.id, organizationId);
+    const ssoLoad = () => assertOrganizationSso(ctx, organizationId);
+    const [primaryRows, primarySso] = await Promise.all([
+      settle(
+        memoHeaders
+          ? memoizedOrganizationAccessRead(memoHeaders, membershipKey('primary'), membershipLoad)
+          : membershipLoad()
+      ),
+      settle(
+        memoHeaders
+          ? memoizedOrganizationAccessRead(memoHeaders, ssoKey('primary'), ssoLoad)
+          : ssoLoad()
+      ),
+    ]);
+    return { rows: membershipRowsOrThrow(primaryRows, ctx), sso: primarySso };
+  };
+
   let rows: { role: OrganizationRole }[];
   let sso: { ok: true; value: void } | { ok: false; error: unknown } | null = null;
   if (options.membershipRows) {
@@ -519,28 +638,38 @@ async function resolveAccess(
     // replica membership is trusted; an empty or failed read falls back to the
     // primary for both the membership and the SSO policy so lag cannot deny a
     // new member and primary membership is never paired with a replica policy.
+    const dbScope = fromDbScopeKey(ctx.fromDb);
+    const replicaMembershipLoad = () =>
+      loadEffectiveMembershipRows(ctx.user.id, organizationId, ctx.fromDb);
+    const replicaSsoLoad = () => assertOrganizationSso(ctx, organizationId, ctx.fromDb);
     const [replicaRows, replicaSso] = await Promise.all([
-      settle(loadEffectiveMembershipRows(ctx.user.id, organizationId, ctx.fromDb)),
-      settle(assertOrganizationSso(ctx, organizationId, ctx.fromDb)),
+      settle(
+        memoHeaders
+          ? memoizedOrganizationAccessRead(
+              memoHeaders,
+              membershipKey(dbScope),
+              replicaMembershipLoad
+            )
+          : replicaMembershipLoad()
+      ),
+      settle(
+        memoHeaders
+          ? memoizedOrganizationAccessRead(memoHeaders, ssoKey(dbScope), replicaSsoLoad)
+          : replicaSsoLoad()
+      ),
     ]);
     if (replicaRows.ok && effectiveMembershipRole(replicaRows.value, options.roles)) {
       rows = replicaRows.value;
       sso = replicaSso;
     } else {
-      const [primaryRows, primarySso] = await Promise.all([
-        settle(loadEffectiveMembershipRows(ctx.user.id, organizationId)),
-        settle(assertOrganizationSso(ctx, organizationId)),
-      ]);
-      rows = membershipRowsOrThrow(primaryRows, ctx);
-      sso = primarySso;
+      const primary = await readPrimary();
+      rows = primary.rows;
+      sso = primary.sso;
     }
   } else {
-    const [primaryRows, primarySso] = await Promise.all([
-      settle(loadEffectiveMembershipRows(ctx.user.id, organizationId)),
-      settle(assertOrganizationSso(ctx, organizationId)),
-    ]);
-    rows = membershipRowsOrThrow(primaryRows, ctx);
-    sso = primarySso;
+    const primary = await readPrimary();
+    rows = primary.rows;
+    sso = primary.sso;
   }
   const role = effectiveMembershipRole(rows, options.roles);
   if (role) {
@@ -1079,6 +1208,7 @@ function createOrganizationProcedure(options: OrganizationProcedureOptions) {
     .input(OrganizationIdInputSchema)
     .use(async ({ ctx, next, input, type, path }) => {
       assertSignedOrganizationTarget(ctx, input.organizationId);
+      if (type !== 'query') invalidateOrganizationAccessRequestCache(ctx.headersList);
       const organizationAccess = await resolveOrganizationAccess(
         ctx,
         input.organizationId,
@@ -1144,6 +1274,7 @@ export const organizationMemberOnlyMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
+    invalidateOrganizationAccessRequestCache(ctx.headersList);
     await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
     await assertOrganizationSso(ctx, input.organizationId);
     await requireActiveSubscriptionOrTrial(input.organizationId);
@@ -1167,6 +1298,7 @@ export const organizationBillingMemberMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
+    invalidateOrganizationAccessRequestCache(ctx.headersList);
     await ensureMemberOrganizationAccess(
       ctx.user,
       input.organizationId,

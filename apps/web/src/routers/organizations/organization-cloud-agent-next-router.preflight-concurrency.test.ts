@@ -116,6 +116,10 @@ jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
     syncedAt: null,
   })),
   getGitLabInstanceUrlForOrganization: jest.fn(async () => 'https://gitlab.com'),
+  resolveGitLabRepoAccessForOrganization: jest.fn(async () => ({
+    allowed: true,
+    instanceUrl: 'https://gitlab.com',
+  })),
   validateGitLabRepoAccessForOrganization: jest.fn(async () => true),
 }));
 
@@ -410,6 +414,29 @@ describe('organizationCloudAgentNextRouter preflight concurrency', () => {
       if (!outcome.ok) {
         expect(outcome.error).toBeInstanceOf(TRPCError);
         expect((outcome.error as TRPCError).code).toBe('FORBIDDEN');
+      }
+      expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+      expect(handler.method.mock.calls).toHaveLength(0);
+    });
+
+    it('keeps the ownership FORBIDDEN error when control-token minting rejects first', async () => {
+      const pendingOwnership = deferred<{ kiloSessionId: string } | null>();
+      mockVerifyOwnership.mockReturnValueOnce(pendingOwnership.promise);
+      mockCreateCloudAgentControlToken.mockRejectedValueOnce(new Error('token mint failed'));
+
+      const result = settle(handler.call(createCaller({ user, headersList: new Headers() })));
+      await flush();
+      expect(mockVerifyOwnership).toHaveBeenCalledTimes(1);
+      expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
+      expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+
+      pendingOwnership.resolve(null);
+      const outcome = await result;
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.error).toBeInstanceOf(TRPCError);
+        expect((outcome.error as TRPCError).code).toBe('FORBIDDEN');
+        expect((outcome.error as TRPCError).message).toBe('Organization does not own this session');
       }
       expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
       expect(handler.method.mock.calls).toHaveLength(0);

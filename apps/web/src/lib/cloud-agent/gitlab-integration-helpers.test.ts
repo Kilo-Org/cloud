@@ -518,6 +518,76 @@ describe('gitlab-integration-helpers', () => {
     });
   });
 
+  describe('resolveGitLabRepoAccessForOrganization', () => {
+    it('returns access and the instance URL from one organization integration read', async () => {
+      mockGetIntegrationForOrganization.mockResolvedValue(
+        buildGitLabIntegration({
+          metadata: { gitlab_instance_url: 'https://gitlab.example.test' },
+          repositories: [
+            { id: 1, name: 'project', full_name: 'org/project', private: false },
+            { id: 2, name: 'other', full_name: 'org/other', private: false },
+          ],
+        })
+      );
+
+      const { resolveGitLabRepoAccessForOrganization } =
+        await import('./gitlab-integration-helpers');
+      const result = await resolveGitLabRepoAccessForOrganization(
+        'org-123',
+        'actor-123',
+        'org/project'
+      );
+
+      expect(result).toEqual({
+        allowed: true,
+        instanceUrl: 'https://gitlab.example.test',
+      });
+      expect(mockGetIntegrationForOrganization).toHaveBeenCalledTimes(1);
+      expect(mockGetIntegrationForOrganization).toHaveBeenCalledWith('org-123', 'gitlab');
+    });
+
+    it('denies a project absent from the connection while keeping its instance URL', async () => {
+      mockGetIntegrationForOrganization.mockResolvedValue(
+        buildGitLabIntegration({
+          metadata: { gitlab_instance_url: 'https://gitlab.example.test' },
+          repositories: [{ id: 1, name: 'other', full_name: 'org/other', private: false }],
+        })
+      );
+
+      const { resolveGitLabRepoAccessForOrganization } =
+        await import('./gitlab-integration-helpers');
+      const result = await resolveGitLabRepoAccessForOrganization(
+        'org-123',
+        'actor-123',
+        'org/project'
+      );
+
+      expect(result).toEqual({
+        allowed: false,
+        instanceUrl: 'https://gitlab.example.test',
+      });
+      expect(mockGetIntegrationForOrganization).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers the default instance URL when no integration exists', async () => {
+      mockGetIntegrationForOrganization.mockResolvedValue(null);
+
+      const { resolveGitLabRepoAccessForOrganization } =
+        await import('./gitlab-integration-helpers');
+      const result = await resolveGitLabRepoAccessForOrganization(
+        'org-123',
+        'actor-123',
+        'org/project'
+      );
+
+      expect(result).toEqual({
+        allowed: false,
+        instanceUrl: 'https://gitlab.com',
+      });
+      expect(mockGetIntegrationForOrganization).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('fetchGitLabRepositoriesForUser', () => {
     const buildIntegration = (overrides: Partial<PlatformIntegration> = {}): PlatformIntegration =>
       ({

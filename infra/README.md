@@ -25,7 +25,7 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
 
 ## Vercel root (`infra/vercel`)
 
-The root declares five projects with their crons, deployment retention, rolling releases, analytics and domains, plus the team settings and Blob stores. `infra-apply.yml` signs in without a stored key: it exchanges the job's GitHub OIDC token through one Vercel OIDC policy.
+The root declares five projects with their crons, deployment retention, rolling releases, analytics and domains, plus the team settings. `infra-apply.yml` signs in without a stored key: it exchanges the job's GitHub OIDC token through one Vercel OIDC policy.
 
 These settings stay outside this public repository, whatever their live value:
 
@@ -37,6 +37,7 @@ These settings stay outside this public repository, whatever their live value:
 |Team default for deployment protection|Access rules are not public; the root ignores the field, so a plan neither changes nor reports it|
 |Protection bypasses|Secrets|
 |Log drains|Endpoints and headers are not public|
+|Blob stores|Vercel offers no read-only Blob permission for the token, and the sign-in used here gets a 403 for store settings|
 |Static IPs|Egress addresses are not public|
 
 ## Kilo-Org/cloud Infrastructure-to-OpenTofu Provider Map
@@ -46,7 +47,7 @@ Cross-matched against `config/env/targets.yaml`, `config/env/*.yaml`, `ENVIRONME
 |Platform|Provider `source`|Tier|Manage in OpenTofu|Keep outside OpenTofu|
 |---|---|---|---|---|
 |**Cloudflare** (35+ Workers, D1, R2, KV, Queues, DO, Hyperdrive, Vectorize, Pipelines, Turnstile, Logpush)|`cloudflare/cloudflare`|Partner (v5)|D1, R2, KV, Queues, Hyperdrive, DNS/Zones, Logpush, Access, Turnstile, Pipelines|Worker scripts/bindings (`wrangler.jsonc`), secrets (Infisical/STS), vars (`workers.yaml`)|
-|**Vercel** (`kilocode-app`, `kilocode-ai-gateway`, `kilocode-ai-gateway-secure-proxy`, Firewall, Blob)|`vercel/vercel`|Partner|Projects, custom domains, team settings, Blob stores|Env vars (`config/env/vercel.yaml`), secrets (Infisical/STS), and the settings listed in "Vercel root"|
+|**Vercel** (`kilocode-app`, `kilocode-ai-gateway`, `kilocode-ai-gateway-secure-proxy`, Firewall, Blob)|`vercel/vercel`|Partner|Projects, custom domains, team settings|Env vars (`config/env/vercel.yaml`), secrets (Infisical/STS), and the settings listed in "Vercel root"|
 |**GitHub** (`Kilo-Org/cloud`, BYOC environments, OIDC trust)|`integrations/github`|Partner|Repo settings, branch rulesets, environment protection rules, org/team membership, Actions permissions|Actions vars (`config/env/github.yaml`), secrets (Infisical), workflow YAML|
 |**GCP** (`kilocode` project `1000529458754`: WIF pools, SAs, GCS state, Pub/Sub RTDN)|`hashicorp/google`|Official|WIF pools/providers, service accounts + IAM bindings, GCS buckets, Pub/Sub topics/subscriptions|SA keys (use WIF only), ephemeral dev VMs|
 |**AWS (Kilo-owned)** (accounts `481448018896` BYOC release, `098250135336` egress CI bootstrap)|`hashicorp/aws`|Official|IAM roles/instance profiles, S3 release/staging buckets, KMS keys/grants, bake SG/subnet refs|Customer-delivered BYOC CloudFormation templates (shipped product)|

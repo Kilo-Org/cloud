@@ -1744,6 +1744,33 @@
       }
     ]
   },
+  "ci-infra-bouncer-drift.yaml": {
+    "workload": "ci-infra-bouncer-drift",
+    "environments": [
+      "infra-drift"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/bouncer",
+      "repositoryId": "1395255492",
+      "repositoryOwnerId": "201822503",
+      "environment": "infra-drift",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main"
+      ],
+      "requireRefProtected": true,
+      "directWorkflow": true,
+      "events": [
+        "schedule"
+      ]
+    },
+    "secrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL"
+    ]
+  },
   "ci-infra-cloud-apply.yaml": {
     "workload": "ci-infra-cloud-apply",
     "environments": [

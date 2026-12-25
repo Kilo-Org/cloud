@@ -1,0 +1,18 @@
+# Kilo-Org/bouncer's daily OpenTofu drift alert (infra-drift.yml on main). Schedule only: a
+# manual run reads no secret. The infra-drift environment has no reviewer, so scheduled runs
+# never wait; the identity below still pins repository, main ref, environment and workflow file.
+# The drift plan itself signs in to Google Cloud via WIF and needs no Cloudflare token.
+workload: ci-infra-bouncer-drift
+environments: [infra-drift]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/bouncer
+  repositoryId: '1395255492'
+  repositoryOwnerId: '201822503'
+  environment: infra-drift
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main]
+  requireRefProtected: true
+  directWorkflow: true
+  events: [schedule]
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]

@@ -15,6 +15,7 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/extension-store-release.yml` | `annotate-release` | `ci-cloud-extension-release` | `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml` | `sync` | `ci-community-dashboard-cron` | `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY`, `COMMUNITY_CONTRIBUTIONS_CRON_SECRET` |
 | `Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml` | `notify` | `ci-infra-byok-apply` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
+| `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` | `notify` | `ci-infra-bouncer-drift` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 
 Two callers are outside this repository, in Kilo-Org/community-contributions-dashboard and Kilo-Org/byok_lambda:
 
@@ -31,6 +32,11 @@ Two callers are outside this repository, in Kilo-Org/community-contributions-das
   `main` SHA in its `notify` job and requests `KWF_SLACK_ALERT_WEBHOOK_URL`. Its policy
   `ci-infra-byok-apply` pins `refs/heads/main`, the GitHub environment `production` and the
   `schedule` event only; it reads the webhook from `/shared` and grants no Cloudflare token.
+- `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` pins this action from `Kilo-Org/cloud` at a
+  `main` SHA in its `notify` job and requests `KWF_SLACK_ALERT_WEBHOOK_URL`. Its policy
+  `ci-infra-bouncer-drift` pins `refs/heads/main`, the GitHub environment `infra-drift` (no reviewer,
+  so scheduled runs never wait) and the `schedule` event only; it reads the webhook from `/shared`
+  and grants no Cloudflare token. The drift plan signs in to Google Cloud via WIF, not STS.
 
 Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/main`, the GitHub
 environment and events it runs on; values live in Infisical production under `/ci/<workload>`

@@ -186,6 +186,10 @@ export function ModelSelector({
   const colors = useThemeColors();
   const { t } = useTranslation();
   const selectionContext = useContext(ModelPickerSelectionScopeContext);
+  const pickerOptions = useMemo(
+    () => options.map(option => toSessionModelOption(option)),
+    [options]
+  );
 
   if (isLoading) {
     const loadingBar = (
@@ -232,7 +236,6 @@ export function ModelSelector({
     return loadingBar;
   }
 
-  const pickerOptions = options.map(option => toSessionModelOption(option));
   const selectedModel = pickerOptions.find(option => option.id === value);
   const providerAware = pickerOptions.some(
     option => option.modelRef !== undefined || !option.showGatewayMetadata

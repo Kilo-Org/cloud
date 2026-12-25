@@ -1,6 +1,6 @@
 // oxlint-disable max-lines
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { buildToolPatchModel, listPatchFilePaths } from './tool-patch-model';
 
@@ -589,5 +589,59 @@ ${ENVELOPE.close}`;
   it('strips \r from CRLF paths', () => {
     const patchText = '*** Begin Patch\r\n*** Add File: src/a.ts\r\n+x\r\n*** End Patch';
     expect(listPatchFilePaths(patchText)).toEqual(['src/a.ts']);
+  });
+
+  it('returns an empty list when headers have no End marker', () => {
+    const patchText = `${ENVELOPE.open}*** Add File: src/a.ts
++x`;
+    expect(listPatchFilePaths(patchText)).toEqual([]);
+  });
+
+  it('ignores an End marker that appears before Begin', () => {
+    const patchText = `*** End Patch
+${ENVELOPE.open}*** Update File: src/a.ts
+@@
+-old
++new
+${ENVELOPE.close}`;
+    expect(listPatchFilePaths(patchText)).toEqual(['src/a.ts']);
+  });
+
+  it('accepts padded envelope markers', () => {
+    const patchText = '  *** Begin Patch  \n*** Add File: src/a.ts\n+x\n  *** End Patch  ';
+    expect(listPatchFilePaths(patchText)).toEqual(['src/a.ts']);
+  });
+
+  it('does not close the envelope on a content line that looks like an End marker', () => {
+    const patchText = `${ENVELOPE.open}*** Add File: src/a.ts
++*** End Patch
+*** Add File: src/b.ts
++x
+${ENVELOPE.close}`;
+    expect(listPatchFilePaths(patchText)).toEqual(['src/a.ts', 'src/b.ts']);
+  });
+
+  it('lists clean paths from multi-file CRLF input', () => {
+    const patchText =
+      '*** Begin Patch\r\n*** Add File: src/a.ts\r\n+x\r\n*** Update File: src/b.ts\r\n@@\r\n-old\r\n+new\r\n*** End Patch';
+    expect(listPatchFilePaths(patchText)).toEqual(['src/a.ts', 'src/b.ts']);
+  });
+
+  it('does not split or replace all on the full patch text', () => {
+    const patchText = `${ENVELOPE.open}*** Add File: src/a.ts
++x
+${ENVELOPE.close}`;
+    const splitSpy = vi.spyOn(String.prototype, 'split');
+    const replaceAllSpy = vi.spyOn(String.prototype, 'replaceAll');
+    try {
+      expect(listPatchFilePaths(patchText)).toEqual(['src/a.ts']);
+      const receivesFullPatch = (spy: { mock: { contexts: unknown[] } }) =>
+        spy.mock.contexts.some(context => String(context) === patchText);
+      expect(receivesFullPatch(splitSpy)).toBe(false);
+      expect(receivesFullPatch(replaceAllSpy)).toBe(false);
+    } finally {
+      splitSpy.mockRestore();
+      replaceAllSpy.mockRestore();
+    }
   });
 });

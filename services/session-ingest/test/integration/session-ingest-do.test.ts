@@ -2274,14 +2274,63 @@ describe('SessionIngestDO integration', () => {
       });
     });
 
-    it('returns retryable_failure for a missing R2 diff object', async () => {
+    it('returns missing for a missing R2 diff object', async () => {
       const sessionId = 'ses_diff_read_missing_000000001';
       const stub = getStub(kiloUserId, sessionId);
       await stub.ingest([{ type: 'session_diff', data: [] }], kiloUserId, sessionId, 1, 1000, {
         session_diff: `items/${sessionId}/session_diff/missing`,
       });
 
-      expect(await stub.readSessionDiff()).toEqual({ kind: 'retryable_failure' });
+      expect(await stub.readSessionDiff()).toEqual({ kind: 'missing' });
+    });
+
+    it('returns missing for a proven personal diff whose R2 object is gone', async () => {
+      const sessionId = 'ses_diff_read_personal_missing_1';
+      const stub = getStub(kiloUserId, sessionId);
+      await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [] }],
+        kiloUserId,
+        sessionId,
+        1,
+        1000,
+        { session_diff: `items/${sessionId}/session_diff/missing` },
+        true
+      );
+
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'missing' });
+    });
+
+    it('retries when a newer diff replaces a missing R2 object during the read', async () => {
+      const sessionId = 'ses_diff_read_race_000000001';
+      const stub = getStub(kiloUserId, sessionId);
+      await stub.ingest([{ type: 'session_diff', data: [] }], kiloUserId, sessionId, 1, 1000, {
+        session_diff: `items/${sessionId}/session_diff/missing`,
+      });
+
+      await runInDurableObject(stub, async instance => {
+        const realHead = env.SESSION_INGEST_R2.head.bind(env.SESSION_INGEST_R2);
+        let replaced = false;
+        const spy = vi.spyOn(env.SESSION_INGEST_R2, 'head').mockImplementation(async key => {
+          if (replaced) return realHead(key);
+          replaced = true;
+          await instance.ingest(
+            [{ type: 'session_diff', data: [modifiedFile] }],
+            kiloUserId,
+            sessionId,
+            1,
+            1001
+          );
+          return null;
+        });
+        try {
+          expect(await instance.readSessionDiff()).toEqual({
+            kind: 'value',
+            files: [modifiedFile],
+          });
+        } finally {
+          spy.mockRestore();
+        }
+      });
     });
 
     it('returns invalid_data for a malformed stored diff', async () => {

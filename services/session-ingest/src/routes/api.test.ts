@@ -3094,6 +3094,33 @@ describe('api routes', () => {
     expect(getSessionIngestDO).not.toHaveBeenCalled();
   });
 
+  it('GET /session/:sessionId/diff returns 404 when the stored diff is missing', async () => {
+    const ingestStub = {
+      readSessionDiff: vi.fn(async () => ({ kind: 'missing' as const })),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const res = await makeApiApp().fetch(
+        new Request('http://local/session/ses_12345678901234567890123456/diff', { method: 'GET' }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ success: false, error: 'session_diff_missing' });
+      expect(log).toHaveBeenCalledWith({
+        event: 'session_diff_read',
+        sessionId: 'ses_12345678901234567890123456',
+        outcome: 'missing',
+        fileCount: 0,
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('GET /session/:sessionId/export passes an upToMessageId cut to the DO export', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);

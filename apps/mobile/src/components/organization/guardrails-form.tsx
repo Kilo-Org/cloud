@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -62,15 +62,19 @@ export function GuardrailsForm({
   const save = useSaveOrgGuardrails(organizationId, canManageBilling);
   const { feedback, begin, clearWhere } = useSurfaceFeedback<SettingsSaveFailure>();
   const { groups } = data;
-  const config: OrgGuardrailsConfig = {
-    enabled: data.enabled,
-    group_id: data.group_id,
-    detectors: data.detectors,
-  };
-  const serverKey = configKey(config);
+  const config = useMemo<OrgGuardrailsConfig>(
+    () => ({
+      enabled: data.enabled,
+      group_id: data.group_id,
+      detectors: data.detectors,
+    }),
+    [data.enabled, data.group_id, data.detectors]
+  );
+  const serverKey = useMemo(() => configKey(config), [config]);
   const [syncedKey, setSyncedKey] = useState(serverKey);
   const [baseline, setBaseline] = useState(() => toDraft(config));
   const [draft, setDraft] = useState(() => toDraft(config));
+  const dirty = useMemo(() => !draftsEqual(draft, baseline), [draft, baseline]);
   // An edit has to build on the latest draft, including one a refetch rebased,
   // rather than the one its render closed over, so both writers keep this ref in
   // step with the state they set.
@@ -132,7 +136,7 @@ export function GuardrailsForm({
   if (serverKey !== syncedKey) {
     setSyncedKey(serverKey);
     const next = toDraft(config);
-    const clean = draftsEqual(draft, baseline);
+    const clean = !dirty;
     setBaseline(next);
     if (clean) {
       replaceDraft(next);
@@ -141,7 +145,6 @@ export function GuardrailsForm({
   }
 
   const issues = guardrailsIssues(draft);
-  const dirty = !draftsEqual(draft, baseline);
   const firstIssue = issues[0];
   const editDraft = (update: (current: GuardrailsDraft) => GuardrailsDraft) => {
     clearWhere(() => true);

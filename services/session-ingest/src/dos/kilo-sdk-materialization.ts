@@ -1387,6 +1387,8 @@ function parseSessionDiffFiles(text: string): SessionDiffFile[] | null {
   return files;
 }
 
+export type StoredSessionDiffRead = SessionDiffRead | { kind: 'missing' };
+
 export function personalDiffVersion(
   ingestedAt: number,
   body: string,
@@ -1408,7 +1410,7 @@ export async function readProvenPersonalDiff(
   db: DrizzleSqliteDODatabase,
   r2: R2Bucket,
   provenVersion: string
-): Promise<SessionDiffRead | null> {
+): Promise<StoredSessionDiffRead | null> {
   const row = db
     .select({
       item_data: ingestItems.item_data,
@@ -1426,19 +1428,20 @@ export async function readProvenPersonalDiff(
   ) {
     return null;
   }
-  return (await readDiffReference(row, r2)) ?? { kind: 'retryable_failure' };
+  return (await readDiffReference(row, r2)) ?? { kind: 'missing' };
 }
 
 /**
  * Read the cumulative `session_diff` singleton (inline or R2-backed). A
  * session that never emitted a diff reads as an empty file list. A missing R2
  * object is retried once against the current row, because a newer diff can
- * replace the row (and its R2 object) between the select and the read.
+ * replace the row (and its R2 object) between the select and the read; the
+ * same unchanged row means the object is permanently gone.
  */
 export async function readSessionDiff(
   db: DrizzleSqliteDODatabase,
   r2: R2Bucket
-): Promise<SessionDiffRead> {
+): Promise<StoredSessionDiffRead> {
   const resolveDiff = () =>
     db
       .select({
@@ -1456,7 +1459,7 @@ export async function readSessionDiff(
     const result = await readDiffReference(ref, r2);
     if (result !== null) return result;
     const current = resolveDiff();
-    if (isSameItemReference(ref, current)) break;
+    if (isSameItemReference(ref, current)) return { kind: 'missing' };
     ref = current;
   }
   return { kind: 'retryable_failure' };

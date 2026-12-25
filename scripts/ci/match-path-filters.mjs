@@ -65,6 +65,8 @@ export const WEB_SOURCE_GUARD_TESTS = [
   'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.test.ts',
   'apps/web/src/routers/auto-routing-analytics-savings.test.ts',
   'apps/web/src/routers/privileged-inventory.test.ts',
+  'apps/web/src/routers/privileged-inventory-source-guards.test.ts',
+  'apps/web/src/routers/privileged-inventory-audit-sites.test.ts',
   'apps/web/src/routers/admin/support-access-router.test.ts',
   'apps/web/src/routers/trpc-parity-manifest.test.ts',
   'packages/web-shared/src/lib/ai-gateway/providers/provider-api-key-header.test.ts',

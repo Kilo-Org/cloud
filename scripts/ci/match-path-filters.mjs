@@ -282,8 +282,8 @@ export function evaluateFilters({
   // On PRs and merge-queue entries where every cloud-agent-next-relevant changed
   // file is a leaf cloud-agent-next test file (with any sibling files strictly in
   // graph-verified disjoint workspaces), run only those exact test files instead
-  // of fanning out all 39 shards. push: main, dependency inputs, and any other
-  // file (including workflow/dev/script/apps/web/packages files) fail closed to all 39 shards.
+  // of fanning out all parts. push: main, dependency inputs, and any other
+  // file (including workflow/dev/script/apps/web/packages files) fail closed to all parts.
   const canTestFiles = changedFiles.filter(file =>
     CAN_TARGETED_TEST_PATTERNS.some(pattern => pattern.test(file))
   );
@@ -301,7 +301,8 @@ export function evaluateFilters({
     if (canTestFiles.some(file => CAN_UNIT_TEST_RE.test(file))) parts.push('unit-targeted');
     if (canTestFiles.some(file => CAN_WORKERS_TEST_RE.test(file))) parts.push('workers-targeted');
     if (canTestFiles.some(file => CAN_WRAPPER_TEST_RE.test(file))) parts.push('wrapper-targeted');
-    if (canTestFiles.some(file => CAN_POSTGRES_TEST_RE.test(file))) parts.push('other-pg');
+    if (canTestFiles.some(file => CAN_POSTGRES_TEST_RE.test(file)))
+      parts.push('other-pg-1', 'other-pg-2', 'other-pg-3');
     outputs.cloud_agent_next_targeted_parts = JSON.stringify(parts);
     outputs.cloud_agent_next_targeted_files = JSON.stringify(canTestFiles);
   } else {

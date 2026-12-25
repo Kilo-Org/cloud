@@ -285,7 +285,10 @@ test('test-only cloud-agent-next PR and merge_group edits target only matching s
       baseValid: true,
       eventName,
     });
-    assert.equal(mixedTests.cloud_agent_next_targeted_parts, '["unit-targeted","other-pg"]');
+    assert.equal(
+      mixedTests.cloud_agent_next_targeted_parts,
+      '["unit-targeted","other-pg-1","other-pg-2","other-pg-3"]'
+    );
 
     const withSource = evaluateFilters({
       changedFiles: [

@@ -1925,13 +1925,17 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
   assert.match(
     affected.run,
-    /\["unit-1", "unit-2", "unit-3", "unit-4", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "workers-25", "workers-26", "workers-27", "workers-28", "workers-29", "workers-30", "workers-31", "workers-32", "workers-33", "workers-34", "workers-35", "workers-36", "workers-37", "workers-38", "workers-39", "workers-40", "workers-41", "workers-42", "workers-43", "workers-44", "workers-45", "workers-46", "workers-47", "workers-48", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg"\] as \$all/
+    /\["unit-1", "unit-2", "unit-3", "unit-4", "unit-5", "unit-6", "unit-7", "unit-8", "workers-1", "workers-2", "workers-3", "workers-4", "workers-5", "workers-6", "workers-7", "workers-8", "workers-9", "workers-10", "workers-11", "workers-12", "workers-13", "workers-14", "workers-15", "workers-16", "workers-17", "workers-18", "workers-19", "workers-20", "workers-21", "workers-22", "workers-23", "workers-24", "workers-25", "workers-26", "workers-27", "workers-28", "workers-29", "workers-30", "workers-31", "workers-32", "workers-33", "workers-34", "workers-35", "workers-36", "workers-37", "workers-38", "workers-39", "workers-40", "workers-41", "workers-42", "workers-43", "workers-44", "workers-45", "workers-46", "workers-47", "workers-48", "wrapper-process", "wrapper-other-1", "wrapper-other-2", "wrapper-other-3", "wrapper-other-4", "wrapper-other-5", "wrapper-other-6", "wrapper-other-7", "wrapper-other-8", "other", "other-pg-1", "other-pg-2", "other-pg-3"\] as \$all/
   );
   for (const part of [
     'unit-1',
     'unit-2',
     'unit-3',
     'unit-4',
+    'unit-5',
+    'unit-6',
+    'unit-7',
+    'unit-8',
     'wrapper-process',
     'wrapper-other-1',
     'wrapper-other-2',
@@ -1942,7 +1946,9 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     'wrapper-other-7',
     'wrapper-other-8',
     'other',
-    'other-pg',
+    'other-pg-1',
+    'other-pg-2',
+    'other-pg-3',
   ]) {
     assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
   }
@@ -1962,17 +1968,19 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     assert.match(affected.run, new RegExp(`"workers-${shard}"`), `workers-${shard} is selected`);
   }
   assert.doesNotMatch(affected.run, /"unit"/, 'the single unit part is gone');
+  assert.doesNotMatch(affected.run, /"other-pg"/, 'the unsharded other-pg part is gone');
   const workers = job.steps.find(step => step.name === 'Run cloud-agent-next Workers tests');
   assert.equal(workers.if, "startsWith(matrix.part, 'workers-')");
   assert.match(workers.run, /--shard="\$SHARD\/48"/);
   const unit = job.steps.find(step => step.name === 'Run cloud-agent-next unit tests');
   assert.equal(unit.if, "startsWith(matrix.part, 'unit-')");
-  assert.match(unit.run, /--shard="\$SHARD\/4"/);
+  assert.match(unit.run, /--shard="\$SHARD\/8"/);
   const pgStep = job.steps.find(step => step.name === 'Run Cloud Agent Postgres aggregate tests');
-  assert.equal(pgStep.if, "matrix.part == 'other-pg'");
+  assert.equal(pgStep.if, "startsWith(matrix.part, 'other-pg-')");
+  assert.match(pgStep.run, /--shard="\$SHARD\/3"/);
   assert.match(
     String(job.services?.postgres?.image ?? ''),
-    /matrix\.part == 'other-pg'/,
+    /startsWith\(matrix\.part, 'other-pg-'\)/,
     'Postgres service container matches the Postgres aggregate test part'
   );
   assert.equal(

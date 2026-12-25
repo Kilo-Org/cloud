@@ -1,7 +1,9 @@
+/* eslint-disable max-lines -- one suite covers reload handoff, stored forward adoption, and auth-epoch cancellation. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type ForwardInfo, type SessionInfo } from '../../../../modules/kilo-ssh/src';
 import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
+import { type SshForward } from '../forwards';
 import { type SshHost } from '../hosts';
 
 /**
@@ -35,6 +37,21 @@ const HOST: SshHost = {
   lastConnectedAt: null,
 };
 
+// Shares the first host's label and hostname, so only hostId tells the two apart.
+const HOST_2: SshHost = { ...HOST, id: 'host-2', port: 2200 };
+
+const storedForward = (id: string, hostId: string, bindPort: number): SshForward => ({
+  id,
+  hostId,
+  direction: 'local',
+  bindHost: 'bind.example.test',
+  bindPort,
+  destinationHost: 'target.example.test',
+  destinationPort: bindPort,
+  autoStart: true,
+  label: null,
+});
+
 const nativeSession = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
   sessionId: 'session-1',
   appSessionId: 'app-session-1',
@@ -51,6 +68,10 @@ const nativeSession = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
 const state = vi.hoisted(() => ({
   sessions: [] as SessionInfo[],
   forwards: [] as ForwardInfo[],
+  hosts: [] as SshHost[],
+  storedForwards: [] as SshForward[],
+  listStoredForwards: vi.fn(),
+  adoptForwards: vi.fn(),
   secureStore: new Map<string, string>(),
   listSessionsGate: null as Promise<SessionInfo[]> | null,
   dbGate: null as Promise<Record<string, never>> | null,
@@ -93,10 +114,15 @@ vi.mock('../store', () => ({
     return state.dbGate ?? Promise.resolve({});
   },
 }));
-vi.mock('../hosts', () => ({ listHosts: () => [HOST] }));
-vi.mock('../forwards', () => ({ listForwardsForHost: () => [] }));
+vi.mock('../hosts', () => ({ listHosts: () => state.hosts }));
+vi.mock('../forwards', () => ({
+  listForwards: () => {
+    state.listStoredForwards();
+    return state.storedForwards;
+  },
+}));
 vi.mock('../forwards-runtime', () => ({
-  adoptForwards: () => undefined,
+  adoptForwards: state.adoptForwards,
   resetSessionForwards: () => Promise.resolve(),
 }));
 vi.mock('./manager', () => ({ ensureSshEvents: () => Promise.resolve() }));
@@ -107,6 +133,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.sessions = [];
   state.forwards = [];
+  state.hosts = [HOST];
+  state.storedForwards = [];
+  state.listStoredForwards.mockClear();
+  state.adoptForwards.mockClear();
   state.secureStore.clear();
   state.listSessionsGate = null;
   state.dbGate = null;
@@ -304,6 +334,92 @@ describe('rehydrating after a reload', () => {
     expect(state.disconnect).toHaveBeenCalledWith('foreign-2');
     expect(store.sessionsRehydrated()).toBe(false);
     expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+  });
+
+  it('groups stored forwards once by hostId before matching them to sessions', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.hosts = [HOST, HOST_2];
+    // Both hosts store a forward on port 8080, and HOST_2 alone stores 9090:
+    // sessions must only see their own hostId's rows, so grouping by label,
+    // hostname, or port picks the wrong row or adopts another host's forward.
+    state.storedForwards = [
+      storedForward('stored-1', HOST.id, 8080),
+      storedForward('stored-2', HOST_2.id, 8080),
+      storedForward('stored-3', HOST.id, 8081),
+      storedForward('stored-4', HOST_2.id, 9090),
+    ];
+    state.sessions = [
+      nativeSession({
+        sessionId: 'session-1',
+        appSessionId: 'app-1',
+        forwardIds: ['native-1', 'native-4'],
+      }),
+      nativeSession({
+        sessionId: 'session-2',
+        appSessionId: 'app-2',
+        host: HOST_2.hostname,
+        port: HOST_2.port,
+        shellIds: ['shell-2'],
+        forwardIds: ['native-2'],
+      }),
+      nativeSession({ sessionId: 'session-3', appSessionId: 'app-3', forwardIds: ['native-3'] }),
+    ];
+    state.forwards = [
+      {
+        forwardId: 'native-1',
+        sessionId: 'session-1',
+        direction: 'local',
+        bindHost: 'bind.example.test',
+        bindPort: 8080,
+        port: 8080,
+      },
+      {
+        forwardId: 'native-2',
+        sessionId: 'session-2',
+        direction: 'local',
+        bindHost: 'bind.example.test',
+        bindPort: 8080,
+        port: 8080,
+      },
+      {
+        forwardId: 'native-3',
+        sessionId: 'session-3',
+        direction: 'local',
+        bindHost: 'bind.example.test',
+        bindPort: 8081,
+        port: 8081,
+      },
+      {
+        forwardId: 'native-4',
+        sessionId: 'session-1',
+        direction: 'local',
+        bindHost: 'bind.example.test',
+        bindPort: 9090,
+        port: 9090,
+      },
+    ];
+    const { rehydrateSshSessions } = await import('./rehydrate');
+
+    const result = await rehydrateSshSessions({ ownerUserId: 'user-a' });
+
+    expect(result.orphans).toBe(1);
+    expect(state.listStoredForwards).toHaveBeenCalledTimes(1);
+    expect(state.adoptForwards.mock.calls).toEqual([
+      ['app-1', 'session-1', [{ forwardId: 'stored-1', nativeForwardId: 'native-1', port: 8080 }]],
+      ['app-2', 'session-2', [{ forwardId: 'stored-2', nativeForwardId: 'native-2', port: 8080 }]],
+      ['app-3', 'session-3', [{ forwardId: 'stored-3', nativeForwardId: 'native-3', port: 8081 }]],
+    ]);
+    expect(state.stopForwardById.mock.calls).toEqual([['native-4']]);
+  });
+
+  it('skips stored forward lookup when the registry holds no forwards', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sessions = [nativeSession()];
+    const { rehydrateSshSessions } = await import('./rehydrate');
+
+    await rehydrateSshSessions({ ownerUserId: 'user-a' });
+
+    expect(state.listStoredForwards).not.toHaveBeenCalled();
   });
 
   it('aborts an in-flight rehydration without adopting when the auth epoch advances', async () => {

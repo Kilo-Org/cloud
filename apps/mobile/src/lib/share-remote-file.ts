@@ -7,7 +7,7 @@ import * as Sharing from 'expo-sharing';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
-import { registerTempFile } from './temp-file-registry';
+import { registerTempFile, replaceTempFile } from './temp-file-registry';
 import { isAbortError, isRequestDeadlineError } from './telemetry/abort-classification';
 import { isPublicHttpsUrl, resolveAllowedRedirectTarget } from './url-authority';
 import { truncateUtf8, utf8ByteLength } from './utf8-utils';
@@ -352,9 +352,10 @@ export async function downloadRemoteFile({
 
   try {
     await attempt.move(destination, { overwrite: true });
-    // The attempt's own entry names a file that no longer exists, so the copy a
-    // caller previews without sharing needs one of its own to be reaped.
-    registerTempFile(destination.uri);
+    // Re-key the attempt's entry: it names a file that no longer exists, and
+    // the copy a caller previews without sharing needs one of its own to be
+    // reaped without leaving a dead `.part-` entry behind.
+    replaceTempFile(attempt.uri, destination.uri);
   } catch (error) {
     // Local work, not the transport: the fetched bytes are useless if they
     // cannot be placed, and the destination keeps whatever it held.

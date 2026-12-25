@@ -121,6 +121,7 @@ const expoFetchMock = vi.hoisted(() => vi.fn());
 
 const tempFileRegistryMock = vi.hoisted(() => ({
   registerTempFile: vi.fn(),
+  replaceTempFile: vi.fn(),
 }));
 
 vi.mock('expo-file-system', () => ({
@@ -139,6 +140,7 @@ vi.mock('expo-sharing', () => ({
 
 vi.mock('@/lib/temp-file-registry', () => ({
   registerTempFile: tempFileRegistryMock.registerTempFile,
+  replaceTempFile: tempFileRegistryMock.replaceTempFile,
 }));
 
 function okResponse(bytes: Uint8Array<ArrayBuffer>): {
@@ -171,6 +173,11 @@ function survivingAttempts(): FileRecord[] {
   return [...fileSystem.records.values()].filter(
     record => record.uri.includes('.part-') && record.exists
   );
+}
+
+/** The attempt records, whether or not they still exist. */
+function survivingOrDeletedAttempts(): FileRecord[] {
+  return [...fileSystem.records.values()].filter(record => record.uri.includes('.part-'));
 }
 
 function shareInput() {
@@ -415,7 +422,7 @@ describe('downloadRemoteFile', () => {
     expect(fileSystem.recordFor('file:///cache/invoices/shared-a.pdf').exists).toBe(false);
   });
 
-  it('registers the attempt copy before the transfer and the destination after it', async () => {
+  it('registers the attempt copy before the transfer and re-keys it to the destination after it', async () => {
     // Snapshot the registry at the moment the request opens: the attempt's
     // registration is only observable as already done from inside the fetch,
     // not merely first in call order.
@@ -428,8 +435,6 @@ describe('downloadRemoteFile', () => {
     });
 
     const result = await downloadRemoteFile(downloadInput());
-    // Registered by the download itself: a preview never reaches the share step.
-    expect(tempFileRegistryMock.registerTempFile).toHaveBeenLastCalledWith(result.uri);
 
     const attemptUris = [...fileSystem.records.keys()].filter(uri => uri.includes('.part-'));
     expect(attemptUris).toHaveLength(1);
@@ -439,13 +444,19 @@ describe('downloadRemoteFile', () => {
     // before any of that can happen.
     expect(registeredWhenFetchStarted).toEqual([[attemptUri]]);
 
-    await shareMaterializedRemoteFile(result, async () => {
-      await Promise.resolve();
-    });
-
     // The completed copy was moved onto the destination name the share sheet is
     // handed, so the reap follows that uri and not the attempt's.
     expect(result.uri).toBe('file:///cache/invoices/shared-a.pdf');
+    expect(tempFileRegistryMock.replaceTempFile).toHaveBeenCalledTimes(1);
+    expect(tempFileRegistryMock.replaceTempFile).toHaveBeenCalledWith(attemptUri, result.uri);
+    // No dead attempt entry is left behind for the reaper, and the download
+    // itself never registers the destination alongside it.
+    expect(tempFileRegistryMock.registerTempFile).toHaveBeenCalledTimes(1);
+    expect(tempFileRegistryMock.registerTempFile).toHaveBeenCalledWith(attemptUri);
+
+    await shareMaterializedRemoteFile(result, async () => {
+      await Promise.resolve();
+    });
     expect(tempFileRegistryMock.registerTempFile).toHaveBeenCalledWith(result.uri);
   });
 
@@ -577,6 +588,12 @@ describe('downloadRemoteFile', () => {
     expect(destination.bytes).toEqual([9, 9, 9]);
     // The half-placed attempt copy is dropped rather than left on disk.
     expect(survivingAttempts()).toEqual([]);
+    // The attempt stays registered for the reaper, and the registry is not
+    // re-keyed to a destination the copy never reached.
+    const [attempt] = survivingOrDeletedAttempts();
+    expect(attempt).toBeDefined();
+    expect(tempFileRegistryMock.registerTempFile).toHaveBeenCalledWith(attempt?.uri);
+    expect(tempFileRegistryMock.replaceTempFile).not.toHaveBeenCalled();
   });
 
   it('keeps an existing copy when the transfer fails', async () => {

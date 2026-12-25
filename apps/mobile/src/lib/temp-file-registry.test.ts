@@ -5,6 +5,7 @@ import {
   reapTempFiles,
   registerTempFile,
   registerTempFiles,
+  replaceTempFile,
   TEMP_FILE_TTL_MS,
 } from '@/lib/temp-file-registry';
 
@@ -91,6 +92,78 @@ describe('registerTempFile', () => {
 
     expect(fileStore.has('file:///cache/dup.txt')).toBe(true);
     expect(readRegistry()).toHaveLength(1);
+  });
+});
+
+describe('replaceTempFile', () => {
+  it('updates the entry in place when only the previous uri is tracked', () => {
+    const stale = Date.now() - TEMP_FILE_TTL_MS - 1;
+    fileStore.set(
+      REGISTRY_URI,
+      JSON.stringify([{ uri: 'file:///cache/a.part-1', createdAt: stale }])
+    );
+
+    replaceTempFile('file:///cache/a.part-1', 'file:///cache/a.pdf');
+
+    expect(expoFileSystemMock.writeSync).toHaveBeenCalledTimes(1);
+    const registry = readRegistry();
+    expect(registry).toHaveLength(1);
+    expect(registry[0]?.uri).toBe('file:///cache/a.pdf');
+    expect(registry[0]?.createdAt).toBeGreaterThan(stale);
+  });
+
+  it('removes the previous uri and refreshes the next when both are tracked', () => {
+    const now = Date.now();
+    const stale = now - TEMP_FILE_TTL_MS;
+    fileStore.set(
+      REGISTRY_URI,
+      JSON.stringify([
+        { uri: 'file:///cache/a.part-1', createdAt: stale },
+        { uri: 'file:///cache/a.pdf', createdAt: stale },
+      ])
+    );
+
+    replaceTempFile('file:///cache/a.part-1', 'file:///cache/a.pdf');
+
+    expect(expoFileSystemMock.writeSync).toHaveBeenCalledTimes(1);
+    const registry = readRegistry();
+    expect(registry).toHaveLength(1);
+    expect(registry[0]?.uri).toBe('file:///cache/a.pdf');
+    expect(registry[0]?.createdAt).toBeGreaterThan(stale);
+  });
+
+  it('appends the next uri when neither is tracked', () => {
+    replaceTempFile('file:///cache/a.part-1', 'file:///cache/a.pdf');
+
+    expect(expoFileSystemMock.writeSync).toHaveBeenCalledTimes(1);
+    expect(readRegistry()).toHaveLength(1);
+    expect(readRegistry()[0]?.uri).toBe('file:///cache/a.pdf');
+  });
+
+  it('refreshes the next uri when only it is tracked', () => {
+    const stale = Date.now() - TEMP_FILE_TTL_MS - 1;
+    fileStore.set(REGISTRY_URI, JSON.stringify([{ uri: 'file:///cache/a.pdf', createdAt: stale }]));
+
+    replaceTempFile('file:///cache/a.part-1', 'file:///cache/a.pdf');
+
+    expect(expoFileSystemMock.writeSync).toHaveBeenCalledTimes(1);
+    const registry = readRegistry();
+    expect(registry).toHaveLength(1);
+    expect(registry[0]?.uri).toBe('file:///cache/a.pdf');
+    expect(registry[0]?.createdAt).toBeGreaterThan(stale);
+  });
+
+  it('refreshes createdAt without duplicating when both uris are the same', () => {
+    const stale = Date.now() - TEMP_FILE_TTL_MS - 1;
+    fileStore.set(REGISTRY_URI, JSON.stringify([{ uri: 'file:///cache/a.pdf', createdAt: stale }]));
+
+    replaceTempFile('file:///cache/a.pdf', 'file:///cache/a.pdf');
+
+    expect(expoFileSystemMock.writeSync).toHaveBeenCalledTimes(1);
+    const registry = readRegistry();
+    expect(registry).toHaveLength(1);
+    expect(registry[0]?.uri).toBe('file:///cache/a.pdf');
+    expect(registry[0]?.createdAt).toBeGreaterThan(stale);
   });
 });
 

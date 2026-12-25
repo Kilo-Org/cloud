@@ -14,7 +14,7 @@ import {
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
-import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   organizationMembershipJoinCondition,
@@ -39,12 +39,17 @@ export function ssoDomainClaimProjection() {
   };
 }
 
-/** Matches stored domains directly while excluding claims from soft-deleted organizations. */
+/**
+ * Matches stored domains directly while excluding claims from soft-deleted organizations.
+ * A query containing an A-label also reads stored non-ASCII rows so a legacy U-label claim
+ * for the same IDN is still found.
+ */
 export function liveSsoDomainClaimPredicate(domains: readonly string[]) {
-  return and(
-    inArray(organization_sso_domains.domain, [...domains]),
-    isNull(organizations.deleted_at)
-  );
+  const requested = inArray(organization_sso_domains.domain, [...domains]);
+  const match = domains.some(domain => domain.toLowerCase().includes('xn--'))
+    ? or(requested, sql`${organization_sso_domains.domain} ~ '[^[:ascii:]]'`)
+    : requested;
+  return and(match, isNull(organizations.deleted_at));
 }
 
 /**
@@ -57,11 +62,15 @@ export async function loadLiveDomainAuthorities(
 ): Promise<SsoAuthorityRow[]> {
   if (domains.length === 0) return [];
 
-  return db
+  const rows = await db
     .select(ssoDomainClaimProjection())
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(liveSsoDomainClaimPredicate(domains));
+  return rows.map(row => ({
+    ...row,
+    matchedDomain: normalizeSsoDomain(row.matchedDomain) ?? row.matchedDomain,
+  }));
 }
 
 export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
@@ -144,7 +153,9 @@ export function collectOrganizationSsoDomains(
       // The inline authority read matches stored domains, while the previous two-query
       // implementation matched JavaScript-normalized domains. A stored value whose
       // normalization changes it keeps the exact old lookup through the fallback.
-      if (domain !== rawDomain) edgeNormalizedDomains.add(domain);
+      // An A-label written inline matches only the exact stored value, so a legacy
+      // U-label row for the same IDN also needs the canonical fallback read.
+      if (domain !== rawDomain || domain.includes('xn--')) edgeNormalizedDomains.add(domain);
     }
   }
   return { normalizedDomains, edgeNormalizedDomains };
@@ -162,12 +173,13 @@ export function buildSsoAuthoritiesByDomain(
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
   const seenAuthorityDomains = new Set<string>();
   const addAuthority = (authority: SsoAuthorityRow) => {
-    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    const matchedDomain = normalizeSsoDomain(authority.matchedDomain) ?? authority.matchedDomain;
+    if (!normalizedDomains.has(matchedDomain)) return;
     if (seenAuthorityDomains.has(authority.domain)) return;
     seenAuthorityDomains.add(authority.domain);
-    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
+    const matches = authoritiesByDomain.get(matchedDomain) ?? [];
     matches.push(authority);
-    authoritiesByDomain.set(authority.matchedDomain, matches);
+    authoritiesByDomain.set(matchedDomain, matches);
   };
   for (const row of rows) {
     for (const authority of row.authorityRows ?? row.domainAuthorities ?? []) {

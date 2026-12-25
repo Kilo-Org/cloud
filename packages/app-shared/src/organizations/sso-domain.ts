@@ -17,16 +17,109 @@ export function isValidDomain(domain: string): boolean {
   return domain.split('.').every(label => label.length <= 63);
 }
 
+const ASCII_SSO_DOMAIN = /^[a-z0-9.-]+$/;
+
+function decodePunycodeDigit(code: number): number {
+  if (code >= 0x30 && code <= 0x39) return code - 0x16;
+  if (code >= 0x41 && code <= 0x5a) return code - 0x41;
+  if (code >= 0x61 && code <= 0x7a) return code - 0x61;
+  return -1;
+}
+
+function adaptPunycodeBias(delta: number, numPoints: number, firstTime: boolean): number {
+  delta = firstTime ? Math.floor(delta / 700) : delta >> 1;
+  delta += Math.floor(delta / numPoints);
+  let k = 0;
+  while (delta > 455) {
+    delta = Math.floor(delta / 35);
+    k += 36;
+  }
+  return k + Math.floor((36 * delta) / (delta + 38));
+}
+
+/** Decodes an RFC 3492 A-label body, returning null when it is malformed. */
+function decodePunycode(input: string): string | null {
+  if (input.length === 0) return null;
+  const output: number[] = [];
+  const delimiter = input.lastIndexOf('-');
+  const basicEnd = delimiter === -1 ? 0 : delimiter;
+  for (let i = 0; i < basicEnd; i += 1) {
+    const code = input.charCodeAt(i);
+    if (code >= 0x80) return null;
+    output.push(code);
+  }
+  let n = 128;
+  let bias = 72;
+  let i = 0;
+  for (let position = delimiter === -1 ? 0 : delimiter + 1; position < input.length;) {
+    const oldI = i;
+    let w = 1;
+    for (let k = 36; ; k += 36) {
+      if (position >= input.length) return null;
+      const digit = decodePunycodeDigit(input.charCodeAt(position));
+      position += 1;
+      if (digit < 0 || digit > Math.floor((0x7fffffff - i) / w)) return null;
+      i += digit * w;
+      const t = k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias;
+      if (digit < t) break;
+      if (w > Math.floor(0x7fffffff / (36 - t))) return null;
+      w *= 36 - t;
+    }
+    const outLength = output.length + 1;
+    bias = adaptPunycodeBias(i - oldI, outLength, oldI === 0);
+    const quotient = Math.floor(i / outLength);
+    if (quotient > 0x10ffff - n) return null;
+    n += quotient;
+    i %= outLength;
+    if (n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff)) return null;
+    output.splice(i, 0, n);
+    i += 1;
+  }
+  let result = '';
+  for (const codePoint of output) {
+    if (codePoint > 0x10ffff) return null;
+    result += String.fromCodePoint(codePoint);
+  }
+  return result;
+}
+
+function isValidPunycodeLabel(label: string): boolean {
+  if (!label.startsWith('xn--')) return true;
+  const decoded = decodePunycode(label.slice(4));
+  if (decoded === null) return false;
+  // A real A-label encodes at least one non-ASCII code point and no controls.
+  let hasNonAscii = false;
+  for (const char of decoded) {
+    const codePoint = char.codePointAt(0);
+    if (codePoint === undefined) continue;
+    if (codePoint >= 0x80) hasNonAscii = true;
+    if (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f)) return false;
+  }
+  return hasNonAscii;
+}
+
 /**
- * Normalizes an SSO domain: trims, lowercases, and validates it.
+ * Normalizes an SSO domain: trims, lowercases, and validates it, and canonicalizes
+ * IDNs to their ASCII Punycode (A-label) form.
  * Returns the normalized domain, or null if it is not a valid domain.
  *
  * Unlike `normalizeCompanyDomain`, this does NOT accept URLs: an SSO domain is
  * a bare domain (e.g. "acme.com"), and "https://acme.com" is rejected.
  */
 export function normalizeSsoDomain(domain: string): string | null {
-  const normalized = domain.trim().toLowerCase();
-  return isValidDomain(normalized) ? normalized : null;
+  const lowered = domain.trim().toLowerCase();
+  if (!isValidDomain(lowered)) return null;
+  if (ASCII_SSO_DOMAIN.test(lowered) && !lowered.includes('xn--')) return lowered;
+
+  let hostname: string;
+  try {
+    hostname = new URL(`https://${lowered}`).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (!isValidDomain(hostname)) return null;
+  if (!hostname.split('.').every(isValidPunycodeLabel)) return null;
+  return hostname;
 }
 
 /**

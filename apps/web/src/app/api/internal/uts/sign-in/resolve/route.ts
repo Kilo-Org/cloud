@@ -780,7 +780,8 @@ async function reconcileWorkosSignIn(
         const inlineSsoDomain =
           normalizedInputDomain !== null &&
           normalizedInputDomain === input.domain &&
-          ASCII_SSO_DOMAIN.test(normalizedInputDomain)
+          ASCII_SSO_DOMAIN.test(normalizedInputDomain) &&
+          !normalizedInputDomain.includes('xn--')
             ? normalizedInputDomain
             : null;
         const { rows: checkRows } = await tx.execute<{

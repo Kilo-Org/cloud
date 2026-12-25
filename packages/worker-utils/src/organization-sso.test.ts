@@ -292,6 +292,40 @@ describe('the shared organization SSO domain helpers', () => {
     ]);
   });
 
+  it('routes IDN A-labels through the canonical fallback and also selects stored U-label rows', () => {
+    const collected = collectOrganizationSsoDomains([
+      {
+        domains: ['münchen.de'],
+        parentDomains: ['xn--mnchen-3ya.de'],
+      },
+    ]);
+    const aLabel = 'xn--mnchen-3ya.de';
+    expect([...collected.normalizedDomains]).toEqual([aLabel]);
+    expect([...collected.edgeNormalizedDomains]).toEqual([aLabel]);
+
+    const asciiPredicate = compiledSql(liveSsoDomainClaimPredicate(['example.test'])!);
+    expect(asciiPredicate).not.toMatch(/ascii/i);
+
+    const idnPredicate = compiledSql(liveSsoDomainClaimPredicate([aLabel])!);
+    expect(idnPredicate).toMatch(/\[\^\[:ascii:\]\]/i);
+  });
+
+  it('canonicalizes matched legacy U-label authorities under the requested A-label', () => {
+    const legacy = {
+      id: 'id-legacy-unmatched',
+      domain: 'münchen.de',
+      matchedDomain: 'münchen.de',
+      parentOrganizationId: null,
+      workosOrganizationId: null,
+    };
+    const byDomain = buildSsoAuthoritiesByDomain(
+      [{ authorityRows: [legacy] }],
+      new Set(['xn--mnchen-3ya.de']),
+      []
+    );
+    expect(byDomain.get('xn--mnchen-3ya.de')).toEqual([legacy]);
+  });
+
   it('buckets inline and fallback authorities with deduplication', () => {
     const inline = authority('id-a', 'a.test');
     const duplicate = {

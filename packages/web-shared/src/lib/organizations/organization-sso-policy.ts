@@ -184,7 +184,7 @@ export async function resolveSsoAuthoritySnapshotForDomain(
   const claims: SsoAuthorityRow[] = rows.map(row => ({
     id: row.id,
     domain: row.domain,
-    matchedDomain: row.matchedDomain,
+    matchedDomain: normalizeSsoDomain(row.matchedDomain) ?? row.matchedDomain,
     parentOrganizationId: row.parentOrganizationId,
     workosOrganizationId: row.workosOrganizationId,
   }));

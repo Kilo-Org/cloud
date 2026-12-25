@@ -79,7 +79,7 @@ const expectedEdgeSnapshot = {
   organizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
   source: 'self',
   sourceOrganizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
-  domains: ['example.ος'],
+  domains: ['example.xn--0xag'],
   workosOrganizationId: EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
   orgName: 'Mixed Case Snapshot',
   organizationAuthorityVersion: 777,
@@ -733,7 +733,7 @@ describe('organization SSO policy', () => {
     const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ']);
     expect(authorities.get('Example.Οσ')).toEqual({
       status: 'required',
-      domain: 'example.οσ',
+      domain: 'example.xn--0xai',
       sourceOrganizationId: organization.id,
       workosOrganizationId: null,
     });
@@ -793,7 +793,7 @@ describe('organization SSO policy', () => {
         organizationId,
         source: 'self',
         sourceOrganizationId: organizationId,
-        domains: ['example.ος'],
+        domains: ['example.xn--0xag'],
         workosOrganizationId: 'org_sso_policy_mixed_case',
       });
       expect(select).toHaveBeenCalledTimes(2);

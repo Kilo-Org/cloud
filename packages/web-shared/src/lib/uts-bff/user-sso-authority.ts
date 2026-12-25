@@ -51,7 +51,13 @@ export function ssoAuthorityForUser(
   // Verify PostgreSQL's own `lower(substring(...))` matched the exact JS-normalized ASCII
   // domain (catches Unicode characters such as U+212A Kelvin `K` that JS lowercases to ASCII
   // `k` while PostgreSQL C collation leaves unchanged).
-  if (domain.trim() !== domain || !ASCII_SSO_DOMAIN.test(domain) || sqlDomain !== normalized)
+  if (
+    domain.trim() !== domain ||
+    !ASCII_SSO_DOMAIN.test(domain) ||
+    normalized !== domain ||
+    normalized.includes('xn--') ||
+    sqlDomain !== normalized
+  )
     return undefined;
   return domainAuthorityFromClaims(
     normalized,

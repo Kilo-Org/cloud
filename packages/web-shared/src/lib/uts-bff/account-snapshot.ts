@@ -848,6 +848,7 @@ async function readSnapshotRows(
       normalized !== null &&
       normalized === domain &&
       ASCII_SSO_DOMAIN.test(domain) &&
+      !normalized.includes('xn--') &&
       sqlDomainByUser.get(userId) === domain
     ) {
       const authority = domainAuthorityFromClaims(

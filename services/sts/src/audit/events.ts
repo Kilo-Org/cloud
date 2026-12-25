@@ -18,9 +18,12 @@ import type { GithubRun } from '../identity/verify';
 import type { GithubAppTokenCaller, GithubHttpCaller } from '../dos/common';
 import {
   denialOperation,
+  withDenialKind,
   type BundleDenial,
-  type Denial,
   type DbMigrationLeaseDenial,
+  type Denial,
+  type DenialByKind,
+  type DenialKind,
   type DeployTokenDenial,
   type GithubAppTokenDenial,
   type TokenDenial,
@@ -182,14 +185,6 @@ type DenialWindow = {
   overflow: boolean;
 };
 
-type DenialKinds = {
-  bundle: BundleDenial;
-  token: TokenDenial;
-  deploy_token: DeployTokenDenial;
-  github_app_token: GithubAppTokenDenial;
-  db_migration_lease: DbMigrationLeaseDenial;
-};
-
 /** What one denied-event type adds beyond the attributes every denial row carries. */
 type DeniedKind<D extends Denial> = {
   type: string;
@@ -256,7 +251,7 @@ const DENIED_KINDS = {
       return attributes;
     },
   },
-} satisfies { [K in keyof DenialKinds]: DeniedKind<DenialKinds[K]> };
+} satisfies { [K in DenialKind]: DeniedKind<DenialByKind[K]> };
 
 function denialClaims(denial: Denial): string[] {
   return Object.keys(denial.claims)
@@ -295,18 +290,13 @@ function deniedFor<D extends Denial>(
  * activity, actor kind and extra attributes, so every refusal audits through one shape.
  */
 export function deniedEvent(window: DenialWindow, denial: Denial): AuditEvent {
-  switch (denial.kind) {
-    case 'token':
-      return deniedFor(DENIED_KINDS.token, window, denial);
-    case 'deploy_token':
-      return deniedFor(DENIED_KINDS.deploy_token, window, denial);
-    case 'github_app_token':
-      return deniedFor(DENIED_KINDS.github_app_token, window, denial);
-    case 'db_migration_lease':
-      return deniedFor(DENIED_KINDS.db_migration_lease, window, denial);
-    default:
-      return deniedFor(DENIED_KINDS.bundle, window, denial);
-  }
+  return withDenialKind<AuditEvent>(denial, {
+    bundle: value => deniedFor(DENIED_KINDS.bundle, window, value),
+    token: value => deniedFor(DENIED_KINDS.token, window, value),
+    deploy_token: value => deniedFor(DENIED_KINDS.deploy_token, window, value),
+    github_app_token: value => deniedFor(DENIED_KINDS.github_app_token, window, value),
+    db_migration_lease: value => deniedFor(DENIED_KINDS.db_migration_lease, window, value),
+  });
 }
 
 /**

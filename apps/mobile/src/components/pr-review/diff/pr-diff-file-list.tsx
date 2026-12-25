@@ -58,8 +58,6 @@ import { usePrDiffPageGate } from '@/lib/pr-review/diff/use-pr-diff-page-gate';
 import { clearDiffSelection } from '@/lib/pr-review/diff-selection-bridge';
 import { useIsTablet } from '@/lib/hooks/use-is-tablet';
 
-export { PrDiffViewedCountHeader };
-
 type PrReviewFileListProps = {
   readonly owner: string;
   readonly repo: string;

@@ -269,4 +269,13 @@ describe('buildItems slice cache invalidation', () => {
       firstHeader
     );
   });
+
+  it('accepts a legacy viewed override without rebuilding slices', () => {
+    const a = patchFile('a.ts');
+    const expanded = { 'a.ts': true };
+    const first = buildItems(buildArgs({ files: [a], expanded }));
+    const firstHeader = itemFor(first, i => i.kind === 'file-header' && i.file === a);
+    const legacy = buildItems(buildArgs({ files: [a], expanded, viewed: () => true }));
+    expect(itemFor(legacy, i => i.kind === 'file-header' && i.file === a)).toBe(firstHeader);
+  });
 });

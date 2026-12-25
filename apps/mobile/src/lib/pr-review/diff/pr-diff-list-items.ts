@@ -298,6 +298,11 @@ export type BuildItemsArgs = {
   files: PrReviewFile[];
   expanded: Record<string, boolean>;
   expandedContext: Record<string, Record<number, ExpandSeparatorState>>;
+  /**
+   * Deprecated: rows subscribe to the viewed-files store directly, so the
+   * builder ignores this field. Kept optional for callers that still pass it.
+   */
+  viewed?: (path: string) => boolean;
   headSha: string;
   owner: string;
   repo: string;

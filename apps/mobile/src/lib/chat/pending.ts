@@ -1,6 +1,12 @@
 import { z } from 'zod';
 
-import { getItem, removeItem, removeItemIfValue, setItem } from '@/lib/persist/encrypted-kv';
+import {
+  getItem,
+  getItems,
+  removeItem,
+  removeItemIfValue,
+  setItem,
+} from '@/lib/persist/encrypted-kv';
 
 import { EFFORTS } from './effort';
 import { type ChatTarget, type Displaced, type Question } from './state';
@@ -168,11 +174,7 @@ export async function forgetAsked(sessionId: string): Promise<void> {
  * this, and one value nothing can read would otherwise leave the chat
  * unopenable for good.
  */
-export async function askedIn(sessionId: string): Promise<Asked | null> {
-  const stored = await getItem(SCOPE, sessionId);
-  if (stored === null) {
-    return null;
-  }
+async function decodeAsked(sessionId: string, stored: string): Promise<Asked | null> {
   let reason = 'it is not json';
   try {
     const read = askedSchema.safeParse(JSON.parse(stored));
@@ -199,13 +201,17 @@ export async function askedIn(sessionId: string): Promise<Asked | null> {
   return null;
 }
 
+export async function askedIn(sessionId: string): Promise<Asked | null> {
+  const stored = await getItem(SCOPE, sessionId);
+  return stored === null ? null : decodeAsked(sessionId, stored);
+}
+
 /** Writes the questions a later send took the slot from, in the order they were asked. */
 async function writeKept(sessionId: string, kept: readonly Displaced[]): Promise<void> {
   await setItem(KEPT_SCOPE, sessionId, JSON.stringify(kept));
 }
 
-export async function keptIn(sessionId: string): Promise<readonly Displaced[]> {
-  const kept = await getItem(KEPT_SCOPE, sessionId);
+function decodeKept(kept: string | null): readonly Displaced[] {
   if (kept === null) {
     return [];
   }
@@ -222,6 +228,10 @@ export async function keptIn(sessionId: string): Promise<readonly Displaced[]> {
   } catch {
     return [];
   }
+}
+
+export async function keptIn(sessionId: string): Promise<readonly Displaced[]> {
+  return decodeKept(await getItem(KEPT_SCOPE, sessionId));
 }
 
 /**
@@ -305,16 +315,30 @@ export async function moveQuestions(from: string, to: string): Promise<void> {
  * a long question is not a name.
  */
 export async function titledByAsked(chats: readonly ChatSummary[]): Promise<ChatSummary[]> {
+  if (chats.every(chat => chat.title !== '')) {
+    return [...chats];
+  }
+  const sessionIds = chats.filter(chat => chat.title === '').map(chat => chat.sessionId);
+  const rows = await getItems([NAME_SCOPE, KEPT_SCOPE, SCOPE], sessionIds);
+  const byScope = new Map<string, Map<string, string>>();
+  for (const row of rows) {
+    let values = byScope.get(row.scope);
+    if (values === undefined) {
+      values = new Map();
+      byScope.set(row.scope, values);
+    }
+    values.set(row.k, row.v);
+  }
   const titled = await Promise.all(
     chats.map(async chat => {
       if (chat.title !== '') {
         return chat;
       }
-      const [name, kept, asked] = await Promise.all([
-        firstQuestionIn(chat.sessionId),
-        keptIn(chat.sessionId),
-        askedIn(chat.sessionId),
-      ]);
+      const name = byScope.get(NAME_SCOPE)?.get(chat.sessionId) ?? null;
+      const kept = decodeKept(byScope.get(KEPT_SCOPE)?.get(chat.sessionId) ?? null);
+      const storedAsked = byScope.get(SCOPE)?.get(chat.sessionId);
+      const asked =
+        storedAsked === undefined ? null : await decodeAsked(chat.sessionId, storedAsked);
       return { ...chat, title: derivedChatText(name ?? kept[0]?.text ?? asked?.text ?? '') };
     })
   );

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the batching and per-chat title contracts share the pending-question store mock. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -15,8 +16,25 @@ import {
 import { DERIVED_CHAT_TEXT_MAX_LENGTH } from './title';
 
 const stored = vi.hoisted(() => new Map<string, string>());
+const kvCalls = vi.hoisted(() => ({ getItem: 0, getItems: 0 }));
 vi.mock('@/lib/persist/encrypted-kv', () => ({
-  getItem: (scope: string, key: string) => Promise.resolve(stored.get(`${scope}:${key}`) ?? null),
+  getItem: (scope: string, key: string) => {
+    kvCalls.getItem += 1;
+    return Promise.resolve(stored.get(`${scope}:${key}`) ?? null);
+  },
+  getItems: (scopes: readonly string[], keys: readonly string[]) => {
+    kvCalls.getItems += 1;
+    const values: { scope: string; k: string; v: string }[] = [];
+    for (const scope of scopes) {
+      for (const key of keys) {
+        const value = stored.get(`${scope}:${key}`);
+        if (value !== undefined) {
+          values.push({ scope, k: key, v: value });
+        }
+      }
+    }
+    return Promise.resolve(values);
+  },
   setItem: async (scope: string, key: string, value: string) => {
     await Promise.resolve();
     stored.set(`${scope}:${key}`, value);
@@ -40,6 +58,8 @@ const row = (sessionId: string, title: string) => ({
 
 beforeEach(() => {
   stored.clear();
+  kvCalls.getItem = 0;
+  kvCalls.getItems = 0;
 });
 
 describe('the reason a question failed', () => {
@@ -131,6 +151,8 @@ describe('a stored question nothing can read', () => {
   it('leaves a row it cannot name untitled instead of rejecting the listing', async () => {
     stored.set('chat-asked-target:unnamed', 'not json');
     expect(await titledByAsked([row('unnamed', '')])).toEqual([row('unnamed', '')]);
+    expect(stored.has('chat-asked-target:unnamed')).toBe(false);
+    expect(reported).toHaveLength(1);
   });
 
   it('is dropped without the legacy text that still upgrades the chat', async () => {
@@ -345,6 +367,56 @@ describe('titledByAsked', () => {
 
   it('leaves a chat with no question untitled', async () => {
     expect(await titledByAsked([row('fresh', '')])).toEqual([row('fresh', '')]);
+  });
+
+  it('batches every untitled chat lookup into one store call', async () => {
+    await rememberFirstQuestion('named', 'the opening question');
+    await replaceKept('kept', [
+      {
+        id: 'k1',
+        text: 'the kept question',
+        images: [],
+        model: 'kilo/one',
+        effort: null,
+        afterTurns: 0,
+        outcome: 'failed',
+      },
+    ]);
+    await rememberAsked('asked', {
+      text: 'the waiting question',
+      model: 'kilo/one',
+      effort: null,
+      images: [],
+    });
+
+    const chats = [
+      row('named', ''),
+      row('kept', ''),
+      row('asked', ''),
+      row('fresh', ''),
+      row('already', 'Already titled'),
+    ];
+    kvCalls.getItem = 0;
+    kvCalls.getItems = 0;
+
+    expect(await titledByAsked(chats)).toEqual([
+      row('named', 'the opening question'),
+      row('kept', 'the kept question'),
+      row('asked', 'the waiting question'),
+      row('fresh', ''),
+      row('already', 'Already titled'),
+    ]);
+    // One batched read replaces three per-chat queries for every untitled row.
+    expect(kvCalls.getItems).toBe(1);
+    expect(kvCalls.getItem).toBe(0);
+  });
+
+  it('reads nothing when every chat already has a title', async () => {
+    const chats = [row('one', 'One'), row('two', 'Two')];
+
+    expect(await titledByAsked(chats)).toEqual(chats);
+    expect(kvCalls.getItems).toBe(0);
+    expect(kvCalls.getItem).toBe(0);
   });
 
   it('reduces the waiting question to one short line instead of the whole message', async () => {

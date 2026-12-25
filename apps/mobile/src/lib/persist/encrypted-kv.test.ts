@@ -323,6 +323,7 @@ import {
   clearScope,
   clearScopePrefix,
   getItem,
+  getItems,
   isValidDbKey,
   listEntries,
   listEntryValues,
@@ -399,6 +400,17 @@ describe('scope and key validation', () => {
 
   it('validates before opening the database', async () => {
     await expect(getItem('', 'k')).rejects.toThrow(TypeError);
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
+  });
+
+  it('getItems validates scopes and keys and returns empty input without opening', async () => {
+    await expect(getItems([''], ['k'])).rejects.toThrow(TypeError);
+    await expect(getItems(['s'], [''])).rejects.toThrow(TypeError);
+    expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
+
+    await expect(getItems([], ['k'])).resolves.toEqual([]);
+    await expect(getItems(['s'], [])).resolves.toEqual([]);
+    await expect(getItems([], [])).resolves.toEqual([]);
     expect(SQLite.openDatabaseSync).not.toHaveBeenCalled();
   });
 
@@ -1712,6 +1724,47 @@ describe('kv behavior', () => {
 
   it('listEntries returns an empty array for an absent scope', async () => {
     await expect(listEntries('nope')).resolves.toEqual([]);
+  });
+
+  it('getItems reads matching scopes and keys in one statement', async () => {
+    await setItem('a', 'one', '1');
+    await setItem('a', 'two', '2');
+    await setItem('b', 'one', '3');
+    await setItem('b', 'three', '4');
+    await setItem('c', 'one', '5');
+    sqlLog.length = 0;
+
+    const rows = await getItems(['a', 'b'], ['one', 'two']);
+
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        { scope: 'a', k: 'one', v: '1' },
+        { scope: 'a', k: 'two', v: '2' },
+        { scope: 'b', k: 'one', v: '3' },
+      ])
+    );
+    expect(rows).toHaveLength(3);
+    expect(sqlLog).toHaveLength(1);
+  });
+
+  it('getItems chunks large key lists below the bind parameter limit', async () => {
+    await setItem('s', 'k0', 'first');
+    await setItem('s', 'k600', 'middle');
+    await setItem('s', 'k1199', 'last');
+    const keys = Array.from({ length: 1200 }, (_, index) => `k${index}`);
+    sqlLog.length = 0;
+
+    const rows = await getItems(['s'], keys);
+
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        { scope: 's', k: 'k0', v: 'first' },
+        { scope: 's', k: 'k600', v: 'middle' },
+        { scope: 's', k: 'k1199', v: 'last' },
+      ])
+    );
+    expect(rows).toHaveLength(3);
+    expect(sqlLog).toHaveLength(3);
   });
 
   it('listValues reads only the requested scope oldest-first with one statement', async () => {

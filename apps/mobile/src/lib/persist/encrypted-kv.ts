@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one encrypted store: the key, the open recovery, and every kv query share one module-level open */
 import * as Sentry from '@sentry/react-native';
-import { and, asc, eq, like, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, like, sql } from 'drizzle-orm';
 // The `drizzle-orm/expo-sqlite` barrel also pulls in `useLiveQuery`, which
 // imports expo-sqlite for change listeners this store never uses; the driver
 // subpath is the same `drizzle()` without that.
@@ -105,6 +105,13 @@ export type KVValuePair = {
   k: string;
   v: string;
   updatedAt: number;
+};
+
+/** One entry of {@link getItems}: its scope, key, and stored value. */
+export type KVScopedValuePair = {
+  scope: string;
+  k: string;
+  v: string;
 };
 
 // The empty check is load-bearing, not a type duplicate: an empty scope
@@ -809,6 +816,50 @@ export async function getItem(scope: string, k: string): Promise<string | null> 
     .where(and(eq(kv.scope, scope), eq(kv.k, k)))
     .get();
   return row?.v ?? null;
+}
+
+// Kept well below SQLite's 999 bind-parameter limit so a batch never fails on
+// an older engine build, even with several scopes in the same statement.
+const MAX_BIND_PARAMETERS = 500;
+
+/**
+ * Reads matching entries across several scopes and keys in batched `IN`
+ * queries on the `(scope, k)` primary key. Large key lists are chunked so the
+ * bound parameters stay below SQLite's limit. Empty inputs return without
+ * opening the database.
+ */
+export async function getItems(
+  scopes: readonly string[],
+  keys: readonly string[]
+): Promise<KVScopedValuePair[]> {
+  for (const scope of scopes) {
+    validateScope(scope);
+  }
+  for (const k of keys) {
+    if (k.length === 0) {
+      throw new TypeError('encrypted-kv: key must be a non-empty string');
+    }
+  }
+  if (scopes.length === 0 || keys.length === 0) {
+    return [];
+  }
+  const db = await openDatabase();
+  const rows: KVScopedValuePair[] = [];
+  for (let s = 0; s < scopes.length; s += MAX_BIND_PARAMETERS) {
+    const scopeChunk = scopes.slice(s, s + MAX_BIND_PARAMETERS);
+    const keysPerQuery = Math.max(1, MAX_BIND_PARAMETERS - scopeChunk.length);
+    for (let k = 0; k < keys.length; k += keysPerQuery) {
+      const keyChunk = keys.slice(k, k + keysPerQuery);
+      rows.push(
+        ...db
+          .select({ scope: kv.scope, k: kv.k, v: kv.v })
+          .from(kv)
+          .where(and(inArray(kv.scope, scopeChunk), inArray(kv.k, keyChunk)))
+          .all()
+      );
+    }
+  }
+  return rows;
 }
 
 type KvWrite = { readonly value: string; readonly signal?: AbortSignal };

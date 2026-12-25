@@ -954,8 +954,11 @@ describe('organization sub-organizations router', () => {
 
       await addUserToOrganization(parent.id, addedUser.id, 'member');
       await addUserToOrganization(childA.id, addedUser.id, 'member');
+      // A fresh request gets its own headers and membership memo, so the two
+      // measurements compare the same work with and without the added member.
+      const secondCaller = await createCallerForUser(owner.id);
       observer.reset();
-      await caller.organizations.subOrganizations.permissions({
+      await secondCaller.organizations.subOrganizations.permissions({
         organizationId: parent.id,
       });
 
@@ -987,6 +990,7 @@ describe('organization sub-organizations router', () => {
     'uses a fixed number of selects for %s',
     async procedure => {
       const caller = await createCallerForUser(owner.id);
+      const secondCaller = await createCallerForUser(owner.id);
       const selectSpy = jest.spyOn(db, 'select');
 
       try {
@@ -1003,7 +1007,7 @@ describe('organization sub-organizations router', () => {
           .set({ parent_organization_id: parent.id })
           .where(eq(organizations.id, childB.id));
         selectSpy.mockClear();
-        await caller.organizations.subOrganizations[procedure]({ organizationId: parent.id });
+        await secondCaller.organizations.subOrganizations[procedure]({ organizationId: parent.id });
 
         expect(selectSpy.mock.calls.length).toBe(oneChildSelectCount);
       } finally {
@@ -1018,6 +1022,7 @@ describe('organization sub-organizations router', () => {
 
   it('uses a fixed number of selects for one or many children', async () => {
     const caller = await createCallerForUser(owner.id);
+    const secondCaller = await createCallerForUser(owner.id);
     const selectSpy = jest.spyOn(db, 'select');
 
     try {
@@ -1034,7 +1039,7 @@ describe('organization sub-organizations router', () => {
         .set({ parent_organization_id: parent.id })
         .where(eq(organizations.id, childB.id));
       selectSpy.mockClear();
-      await caller.organizations.subOrganizations.overview({ organizationId: parent.id });
+      await secondCaller.organizations.subOrganizations.overview({ organizationId: parent.id });
       const twoChildSelectCount = selectSpy.mock.calls.length;
 
       expect(twoChildSelectCount).toBe(oneChildSelectCount);

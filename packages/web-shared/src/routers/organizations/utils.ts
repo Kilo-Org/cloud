@@ -1283,8 +1283,9 @@ export const organizationMemberOnlyMutationProcedure = baseProcedure
 
 export const organizationBillingMemberProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
+  .use(async ({ ctx, next, input, type }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
+    if (type !== 'query') invalidateOrganizationAccessRequestCache(ctx.headersList);
     await ensureMemberOrganizationAccess(
       ctx.user,
       input.organizationId,

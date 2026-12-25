@@ -280,6 +280,7 @@ describe('organization funds router', () => {
     it('keeps query count constant as due children grow', async () => {
       const past = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
       const caller = await createCallerForUser(ownerUser.id);
+      const secondCaller = await createCallerForUser(ownerUser.id);
       const prepareDueChildren = async (childIds: string[]) => {
         await setBalance(parentOrg.id, 5_000_000, 0);
         await setBalance(childA.id, 0, 0);
@@ -320,7 +321,7 @@ describe('organization funds router', () => {
 
       await prepareDueChildren([childA.id, childB.id]);
       const twoDueChildren = await measureQueryCount(() =>
-        caller.organizations.funds.childBalances({ organizationId: parentOrg.id })
+        secondCaller.organizations.funds.childBalances({ organizationId: parentOrg.id })
       );
 
       expect(

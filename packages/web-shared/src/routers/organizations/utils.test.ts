@@ -20,6 +20,7 @@ import {
   invalidateOrganizationAccessRequestCache,
   organizationAdminMutationProcedure,
   organizationAdminProcedure,
+  organizationBillingMemberProcedure,
   organizationBillingMutationProcedure,
   organizationBillingProcedure,
   organizationMemberMutationProcedure,
@@ -2200,6 +2201,7 @@ describe('organizationMemberProcedure replica membership read', () => {
 describe('organization access request memoization', () => {
   const router = createTRPCRouter({
     ping: organizationMemberProcedure.query(({ ctx }) => ctx.user.id),
+    billingWrite: organizationBillingMemberProcedure.mutation(({ ctx }) => ctx.user.id),
   });
   const createCaller = createCallerFactory(router);
 
@@ -2266,6 +2268,22 @@ describe('organization access request memoization', () => {
       organization.id
     );
     expect(select.mock.calls.length).toBeGreaterThan(readsAfterFirst);
+  });
+
+  test('clears cached membership for a later query after a billing-member mutation', async () => {
+    const { user, organization } = await member();
+    const headersList = new Headers();
+    const caller = createCaller(ctxFor(user, headersList));
+    const select = jest.spyOn(db, 'select');
+
+    await expect(caller.ping({ organizationId: organization.id })).resolves.toBe(user.id);
+    const readsAfterQuery = select.mock.calls.length;
+    await expect(caller.billingWrite({ organizationId: organization.id })).resolves.toBe(user.id);
+    const readsAfterMutation = select.mock.calls.length;
+    expect(readsAfterMutation).toBeGreaterThan(readsAfterQuery);
+
+    await expect(caller.ping({ organizationId: organization.id })).resolves.toBe(user.id);
+    expect(select.mock.calls.length).toBeGreaterThan(readsAfterMutation);
   });
 
   test('evicts a failed membership read and honors explicit invalidation', async () => {

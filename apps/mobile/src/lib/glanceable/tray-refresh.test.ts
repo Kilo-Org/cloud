@@ -102,13 +102,20 @@ function makeRecordingSink(overrides: Partial<GlanceableSink> = {}): {
   return { sink, frames };
 }
 
+function binding(permissionId: string, cloudAgentSessionId = 'agent_1') {
+  return { permissionId, cloudAgentSessionId };
+}
+
 /** A read the case settles by hand, with a signal for when the bind started. */
 function deferredRead(): {
-  read: () => Promise<string | null>;
+  read: () => Promise<{ permissionId: string; cloudAgentSessionId: string } | null>;
   started: Promise<undefined>;
   resolve: (permissionId: string | null) => void;
 } {
-  const pending = Promise.withResolvers<string | null>();
+  const pending = Promise.withResolvers<{
+    permissionId: string;
+    cloudAgentSessionId: string;
+  } | null>();
   const started = Promise.withResolvers<undefined>();
   return {
     read: async () => {
@@ -116,7 +123,9 @@ function deferredRead(): {
       return pending.promise;
     },
     started: started.promise,
-    resolve: pending.resolve,
+    resolve: permissionId => {
+      pending.resolve(permissionId === null ? null : binding(permissionId));
+    },
   };
 }
 
@@ -170,7 +179,11 @@ describe('publishTrayOnce', () => {
     if (first === undefined || second === undefined) {
       throw new Error('expected two frames');
     }
-    expect(second.ask).toMatchObject({ kiloSessionId: 'ses_1', boundPermissionId: 'perm_1' });
+    expect(second.ask).toMatchObject({
+      kiloSessionId: 'ses_1',
+      boundPermissionId: 'perm_1',
+      boundCloudAgentSessionId: 'agent_1',
+    });
     expect(second.snapshot.revision).toBeGreaterThan(first.snapshot.revision);
   });
 
@@ -179,7 +192,7 @@ describe('publishTrayOnce', () => {
     ['a non-cloud permission ask', NON_CLOUD_PERMISSION_ROW],
   ])('writes one frame for %s, which never binds', async (_label, row) => {
     queryActiveSessions.mockResolvedValue({ sessions: [row] });
-    const read = vi.fn(async () => 'perm_1');
+    const read = vi.fn(async () => binding('perm_1'));
     askBinding._setAskBindingForTests({ read });
     const { sink, frames } = makeRecordingSink();
     register(sink);
@@ -192,7 +205,7 @@ describe('publishTrayOnce', () => {
 
   it('writes one frame when the permission ask is already bound before the run', async () => {
     queryActiveSessions.mockResolvedValue({ sessions: [CLOUD_PERMISSION_ROW] });
-    const read = vi.fn(async () => 'perm_2');
+    const read = vi.fn(async () => binding('perm_2'));
     askBinding._setAskBindingForTests({ read });
     waitingAsk.recordWaitingAsk({
       kiloSessionId: 'ses_1',
@@ -204,6 +217,7 @@ describe('publishTrayOnce', () => {
       recordedAt: 1,
       statusUpdatedAt: ASK_TIME,
       boundPermissionId: 'perm_1',
+      boundCloudAgentSessionId: 'agent_1',
     });
     const { sink, frames } = makeRecordingSink();
     register(sink);
@@ -212,7 +226,10 @@ describe('publishTrayOnce', () => {
 
     expect(read).not.toHaveBeenCalled();
     expect(frames).toHaveLength(1);
-    expect(frames[0]?.ask?.boundPermissionId).toBe('perm_1');
+    expect(frames[0]?.ask).toMatchObject({
+      boundPermissionId: 'perm_1',
+      boundCloudAgentSessionId: 'agent_1',
+    });
   });
 
   it('writes one frame when the binding read fails', async () => {
@@ -307,7 +324,7 @@ describe('publishTrayOnce', () => {
     expect(askBinding._askBoundListenerCountForTests()).toBe(0);
 
     // A binding landing after the run must not redraw the finished run.
-    askBinding._setAskBindingForTests({ read: async () => 'perm_1' });
+    askBinding._setAskBindingForTests({ read: async () => binding('perm_1') });
     askBinding.recordSelectedAsk({
       kiloSessionId: 'ses_1',
       status: 'permission',

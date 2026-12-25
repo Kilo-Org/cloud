@@ -25,27 +25,34 @@ export const ASK_BIND_RETRY_MS = 30_000;
 
 type AskBindingInput = { kiloSessionId: string; organizationId: string | null };
 
-type ReadPermissionId = (input: AskBindingInput) => Promise<string | null>;
+type PermissionBinding = {
+  permissionId: string;
+  cloudAgentSessionId: string;
+};
+
+type ReadPermissionId = (input: AskBindingInput) => Promise<PermissionBinding | null>;
 
 /**
- * The pending permission id for one session, as the control plane projects it.
- * A null answer means nothing is pending: the ask is no longer answerable and
- * is treated like a failed read, because neither can bind.
+ * The pending permission id for one session, as the control plane projects it,
+ * together with the cloud-agent session id it was read for. A null answer means
+ * nothing is pending: the ask is no longer answerable and is treated like a
+ * failed read, because neither can bind.
  *
  * Both modules are required lazily: the trpc client and the native connection
  * lifecycle belong to the app and the headless action process, not to the pure
  * suites that wire this publisher.
  */
-async function readPermissionId(input: AskBindingInput): Promise<string | null> {
+async function readPermissionId(input: AskBindingInput): Promise<PermissionBinding | null> {
   // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy native load
   const session = require('./cloud-agent-session') as typeof CloudAgentSession;
   // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy native load
   const pending = require('./pending-permission') as typeof PendingPermission;
   const cloudAgentSessionId = await session.resolveCloudAgentSessionId(input.kiloSessionId);
-  return pending.resolveLeadingPendingPermissionId({
+  const permissionId = await pending.resolveLeadingPendingPermissionId({
     cloudAgentSessionId,
     organizationId: input.organizationId,
   });
+  return permissionId === null ? null : { permissionId, cloudAgentSessionId };
 }
 
 /**
@@ -131,16 +138,16 @@ export function subscribeAskBound(listener: () => void): () => void {
 }
 
 async function bind(ask: WaitingAsk, identity: string): Promise<void> {
-  let permissionId: string | null = null;
+  let binding: PermissionBinding | null = null;
   try {
-    permissionId = await (readForTests ?? readPermissionId)({
+    binding = await (readForTests ?? readPermissionId)({
       kiloSessionId: ask.kiloSessionId,
       organizationId: ask.organizationId,
     });
   } catch {
-    permissionId = null;
+    binding = null;
   }
-  if (permissionId === null) {
+  if (binding === null) {
     // Unbound, not cleared: the ask still waits, and the next select after the
     // cooldown reads again.
     noteFailedBind(identity, clock());
@@ -151,7 +158,11 @@ async function bind(ask: WaitingAsk, identity: string): Promise<void> {
     // The ask moved on while the read ran: its binding is the older surface's.
     return;
   }
-  recordWaitingAsk({ ...current, boundPermissionId: permissionId });
+  recordWaitingAsk({
+    ...current,
+    boundPermissionId: binding.permissionId,
+    boundCloudAgentSessionId: binding.cloudAgentSessionId,
+  });
   failedBinds.delete(identity);
   notifyBound();
 }
@@ -187,7 +198,11 @@ export function recordSelectedAsk(ask: WaitingAsk | null): void {
   const current = getWaitingAsk();
   const approvable = ask.status === 'permission' && ask.isCloudAgent;
   if (current !== null && askIdentity(current) === askIdentity(ask)) {
-    recordWaitingAsk({ ...ask, boundPermissionId: current.boundPermissionId });
+    recordWaitingAsk({
+      ...ask,
+      boundPermissionId: current.boundPermissionId,
+      boundCloudAgentSessionId: current.boundCloudAgentSessionId,
+    });
     // Carrying a binding forward is the whole point of the identity; carrying
     // an absent one forward would leave the ask unbound forever, so the select
     // retries the read, and the cooldown keeps that to one read per window.
@@ -196,7 +211,9 @@ export function recordSelectedAsk(ask: WaitingAsk | null): void {
     }
     return;
   }
-  recordWaitingAsk(ask);
+  // A different ask identity cannot inherit the previous binding's ids: they
+  // name a request and session the surface no longer shows.
+  recordWaitingAsk({ ...ask, boundPermissionId: null, boundCloudAgentSessionId: null });
   if (approvable) {
     kickBind(ask);
   }

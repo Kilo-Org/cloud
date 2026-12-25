@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react';
+/* eslint-disable max-lines -- streaming conversion, segment rendering, and stable handler wiring share one renderer */
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { View } from 'react-native';
 
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -23,6 +24,7 @@ import {
 import { MarkdownMermaid } from './markdown-mermaid';
 import { getPalette, type MarkdownPalette, type MarkdownVariant } from './markdown-palette';
 import { type CachedMarkdownHtmlSplit, markdownHtmlSplitCache } from './markdown-parse-cache';
+import { useLatestRef } from './use-latest-ref';
 
 /**
  * The tail of the conversion of `value` that starts its open region at `start`.
@@ -291,7 +293,7 @@ export type MarkdownTextProps = {
   onCopyCode?: MarkdownCopyCodeHandler;
 };
 
-export function MarkdownText({
+export const MarkdownText = memo(function MarkdownText({
   value,
   variant = 'assistant',
   documentDirection,
@@ -354,6 +356,38 @@ export function MarkdownText({
     return { segments: result.segments, seed: buildTailRecord(value, split) };
   }, [value]);
 
+  // Stable handler props keep the memoized segment and run boundaries from
+  // re-rendering on every streaming append when the caller passes fresh
+  // closures, while every invocation still reaches the latest callback.
+  const onPressLinkRef = useLatestRef(onPressLink);
+  const onLongPressLinkRef = useLatestRef(onLongPressLink);
+  const onCopyCodeRef = useLatestRef(onCopyCode);
+  const hasOnPressLink = onPressLink !== undefined;
+  const hasOnLongPressLink = onLongPressLink !== undefined;
+  const hasOnCopyCode = onCopyCode !== undefined;
+  const stablePressLink = useMemo<MarkdownLinkPressHandler | undefined>(() => {
+    if (!hasOnPressLink) {
+      return undefined;
+    }
+    return url => onPressLinkRef.current?.(url) ?? false;
+  }, [hasOnPressLink, onPressLinkRef]);
+  const stableLongPressLink = useMemo<MarkdownLinkLongPressHandler | undefined>(() => {
+    if (!hasOnLongPressLink) {
+      return undefined;
+    }
+    return (...args) => {
+      onLongPressLinkRef.current?.(...args);
+    };
+  }, [hasOnLongPressLink, onLongPressLinkRef]);
+  const stableCopyCode = useMemo<MarkdownCopyCodeHandler | undefined>(() => {
+    if (!hasOnCopyCode) {
+      return undefined;
+    }
+    return code => {
+      onCopyCodeRef.current?.(code);
+    };
+  }, [hasOnCopyCode, onCopyCodeRef]);
+
   // The record the next publish reuses is written after render, so a render
   // React discards never installs it, and the cache keeps completed values
   // across remounts. Both derive from the memoized result alone.
@@ -379,8 +413,8 @@ export function MarkdownText({
             palette={palette}
             documentDirection={documentDirection}
             selectable={selectable}
-            onLongPressLink={onLongPressLink}
-            onPressLink={onPressLink}
+            onLongPressLink={stableLongPressLink}
+            onPressLink={stablePressLink}
           />
         ) : (
           <MarkdownRun
@@ -389,15 +423,15 @@ export function MarkdownText({
             palette={palette}
             documentDirection={documentDirection}
             selectable={selectable}
-            onLongPressLink={onLongPressLink}
-            onPressLink={onPressLink}
-            onCopyCode={onCopyCode}
+            onLongPressLink={stableLongPressLink}
+            onPressLink={stablePressLink}
+            onCopyCode={stableCopyCode}
           />
         )
       )}
     </View>
   );
-}
+});
 
 type MarkdownRunProps = {
   raw: string;
@@ -416,7 +450,7 @@ type MarkdownRunProps = {
  * closed; while a streamed append is still open the source shows as code, as the
  * fence regex it replaces did.
  */
-function MarkdownRun({
+const MarkdownRun = memo(function MarkdownRun({
   raw,
   palette,
   documentDirection,
@@ -472,4 +506,4 @@ function MarkdownRun({
       })}
     </>
   );
-}
+});

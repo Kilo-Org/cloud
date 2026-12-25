@@ -1,5 +1,5 @@
 /* oxlint-disable max-lines -- cohesive HTML segmentation, sanitization, and image/link wiring share one renderer */
-import { useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { marked, type Token } from 'marked';
 import {
   type AccessibilityActionEvent,
@@ -745,7 +745,7 @@ type MarkdownHtmlProps = {
   onPressLink?: MarkdownLinkPressHandler;
 };
 
-export function MarkdownHtml({
+export const MarkdownHtml = memo(function MarkdownHtml({
   html,
   palette,
   documentDirection,
@@ -769,6 +769,7 @@ export function MarkdownHtml({
     );
   }, []);
   const source = useMemo(() => ({ html }), [html]);
+  const defaultTextProps = useMemo(() => ({ selectable }), [selectable]);
   const baseStyle = useMemo(
     () => ({
       color: palette.textColor,
@@ -901,7 +902,7 @@ export function MarkdownHtml({
         baseStyle={baseStyle}
         contentWidth={measuredWidth ?? windowWidth}
         customHTMLElementModels={HTML_ELEMENT_MODELS}
-        defaultTextProps={{ selectable }}
+        defaultTextProps={defaultTextProps}
         domVisitors={HTML_DOM_VISITORS}
         enableCSSInlineProcessing={false}
         ignoredDomTags={IGNORED_HTML_TAGS}
@@ -912,4 +913,4 @@ export function MarkdownHtml({
       />
     </View>
   );
-}
+});

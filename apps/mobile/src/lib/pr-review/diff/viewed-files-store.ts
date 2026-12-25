@@ -70,6 +70,18 @@ function publish(entry: ViewedFilesEntry, snapshot: ViewedFilesSnapshot): void {
   }
 }
 
+function pathsMatch(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Read one entry's durable set; a failed read renders as an empty viewed set. */
 async function readPaths(entry: ViewedFilesEntry): Promise<readonly string[]> {
   try {
@@ -95,6 +107,10 @@ async function loadViewedFiles(key: string, entry: ViewedFilesEntry): Promise<vo
      the person just ticked. The toggle's own revalidation publishes the durable
      truth once the write has settled. */
   if (entry.writes > 0) {
+    return;
+  }
+  const current = entry.snapshot;
+  if (!current.isLoading && pathsMatch(current.paths, paths)) {
     return;
   }
   publish(entry, Object.freeze({ paths: Object.freeze([...paths]), isLoading: false }));

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, setSystemTime } from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -211,6 +211,9 @@ describe('local worktree recovery', () => {
       patch: added(`deep/one/two/three/four/file-${index}.txt`, `value-${index}`),
     }));
     const lstat = countLstat();
+    // Freeze wall-clock time so cached ancestor checks cannot expire mid-test
+    // on a slow runner while git subprocesses are spawned.
+    setSystemTime(new Date('2030-01-01T00:00:00.000Z'));
     try {
       await exec('git', ['init', root]);
       const diff = await restoreWorktreeRecovery(
@@ -235,6 +238,7 @@ describe('local worktree recovery', () => {
       expect(lines.filter(line => line.startsWith('apply --reverse '))).toHaveLength(6);
       expect(lines.filter(line => line.startsWith('apply --whitespace=nowarn '))).toHaveLength(1);
     } finally {
+      setSystemTime();
       lstat.restore();
       await shim.cleanup();
       await fs.rm(root, { recursive: true, force: true });
@@ -302,6 +306,8 @@ describe('local worktree recovery', () => {
   it('flushes dependent paths and rechecks cached ancestors after a mutation', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'local-recovery-test-'));
     const lstat = countLstat();
+    // Freeze wall-clock time so cached ancestor checks cannot expire mid-test.
+    setSystemTime(new Date('2030-01-01T00:00:00.000Z'));
     try {
       await exec('git', ['init', root]);
       const diff = await restoreWorktreeRecovery(
@@ -320,6 +326,7 @@ describe('local worktree recovery', () => {
       expect(await fs.readFile(path.join(root, 'top/sub/a'), 'utf8')).toBe('a\n');
       expect(lstat.calls.filter(call => call === path.join(root, 'top/sub'))).toHaveLength(2);
     } finally {
+      setSystemTime();
       lstat.restore();
       await fs.rm(root, { recursive: true, force: true });
     }

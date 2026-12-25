@@ -174,6 +174,16 @@ export const GIT_PLATFORM = {
 } as const;
 
 /**
+ * Reasons a stored GitHub integration cannot serve repositories or workflows
+ */
+export const GITHUB_INTEGRATION_UNAVAILABLE_REASONS = [
+  'suspended',
+  'disconnected',
+  'reauth_required',
+  'not_configured',
+] as const;
+
+/**
  * Type guard to check if a string is a valid git platform
  */
 export function isGitPlatform(platform: string): platform is GitPlatform {
@@ -191,3 +201,5 @@ export type GitLabAction = (typeof GITLAB_ACTION)[keyof typeof GITLAB_ACTION];
 export type Platform = (typeof PLATFORM)[keyof typeof PLATFORM];
 export type GitPlatform = (typeof GIT_PLATFORM)[keyof typeof GIT_PLATFORM];
 export type RepositorySelection = (typeof REPOSITORY_SELECTION)[keyof typeof REPOSITORY_SELECTION];
+export type GitHubIntegrationUnavailableReason =
+  (typeof GITHUB_INTEGRATION_UNAVAILABLE_REASONS)[number];

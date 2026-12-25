@@ -1,6 +1,8 @@
 import { platform_integrations } from '@kilocode/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
-import { INTEGRATION_STATUS } from './constants';
+import { INTEGRATION_STATUS, type GitHubIntegrationUnavailableReason } from './constants';
+
+export type { GitHubIntegrationUnavailableReason };
 
 type PlatformIntegrationHealthState = {
   integration_status: string | null;
@@ -47,12 +49,6 @@ export function isPlatformIntegrationActive(
     !isPlatformIntegrationSuspended(integration)
   );
 }
-
-export type GitHubIntegrationUnavailableReason =
-  | 'suspended'
-  | 'disconnected'
-  | 'reauth_required'
-  | 'not_configured';
 
 export const GITHUB_INTEGRATION_UNAVAILABLE_REASON_MESSAGES: Record<
   GitHubIntegrationUnavailableReason,

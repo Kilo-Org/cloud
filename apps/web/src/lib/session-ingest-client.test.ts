@@ -836,6 +836,34 @@ describe('fetchSharedSessionMetadata', () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
+  it('bounds a stalled metadata response body by the upstream budget', async () => {
+    jest.useFakeTimers();
+    try {
+      const stalled = new ReadableStream<Uint8Array>({ start() {} }, { highWaterMark: 0 });
+      mockFetch.mockResolvedValueOnce(new Response(stalled, { status: 200 }));
+
+      const outcome = fetchSharedSessionMetadata('share.jwt.token').then(
+        () => null,
+        (error: unknown) => error
+      );
+      let settled = false;
+      void outcome.then(() => {
+        settled = true;
+      });
+
+      await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS - 1);
+      expect(settled).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+
+      const error = await outcome;
+      expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
+      expect((error as ServiceFetchTimeoutError).stage).toBe('response_body');
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('throws on an operational response without capturing the token', async () => {
     mockFetch.mockResolvedValue({
       ok: false,

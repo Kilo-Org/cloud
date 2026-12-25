@@ -834,7 +834,11 @@ export async function fetchSharedSessionMetadata(
   }
 
   const url = `${SESSION_INGEST_WORKER_URL}/session/${encodeURIComponent(shareToken)}/metadata`;
-  const response = await fetchSessionIngest(url, { cache: 'no-store' }, budgetMs);
+  // The metadata body shares the same upstream budget as the request: a
+  // stalled body must not hold cache revalidation past the caller's deadline.
+  const startedAt = Date.now();
+  const totalBudgetMs = budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  const response = await fetchSessionIngest(url, { cache: 'no-store' }, totalBudgetMs);
 
   if (response.status === 404) {
     return null;
@@ -851,9 +855,18 @@ export async function fetchSharedSessionMetadata(
     throw error;
   }
 
-  const parsed = SharedSessionMetadataResponseSchema.safeParse(
-    await response.json().catch(() => undefined)
-  );
+  let body: unknown;
+  try {
+    body = await readJsonWithinBudget(
+      response,
+      Math.max(0, totalBudgetMs - (Date.now() - startedAt)),
+      totalBudgetMs
+    );
+  } catch (error) {
+    if (error instanceof ServiceFetchTimeoutError) throw error;
+    body = undefined;
+  }
+  const parsed = SharedSessionMetadataResponseSchema.safeParse(body);
   if (!parsed.success) {
     const error = new Error('Session ingest metadata response was malformed');
     captureException(error, {

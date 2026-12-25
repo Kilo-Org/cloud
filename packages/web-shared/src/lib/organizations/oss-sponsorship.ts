@@ -9,7 +9,7 @@ export const OSS_SPONSORSHIP_TIER_CONFIG = {
 } as const satisfies Record<OssSponsorshipTier, { name: string; seats: number; seatValue: number }>;
 
 export function isOssSponsorshipTier(value: number): value is OssSponsorshipTier {
-  return value === 1 || value === 2 || value === 3;
+  return OSS_SPONSORSHIP_TIERS.some(tier => tier === value);
 }
 
 export function getOssSponsorshipTierName(tier: number | null): string | null {

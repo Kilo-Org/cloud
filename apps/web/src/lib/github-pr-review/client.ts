@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { Octokit } from '@octokit/rest';
+import { resolveGitHubApiBaseUrl } from '@kilocode/db/github-identity';
 
 /**
  * Env seam used to point the GitHub API client at a deterministic test
@@ -9,7 +10,7 @@ import { Octokit } from '@octokit/rest';
  * /graphql', …)`, which uses Octokit's `baseUrl` to derive the GraphQL URL —
  * so the same env value covers REST and GraphQL.
  */
-export const GITHUB_API_BASE_URL = process.env.GITHUB_API_BASE_URL ?? 'https://api.github.com';
+export const GITHUB_API_BASE_URL = resolveGitHubApiBaseUrl(process.env.GITHUB_API_BASE_URL);
 
 export function createGitHubPrReviewOctokit(token: string): Octokit {
   return new Octokit({

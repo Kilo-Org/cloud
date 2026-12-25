@@ -38,11 +38,22 @@ export function buildGitHubOAuthAccessTokenUrl(baseUrl: string = GITHUB_OAUTH_BA
   return `${stripTrailingSlashes(baseUrl)}/login/oauth/access_token`;
 }
 
+/**
+ * Resolves the GitHub REST API base URL from an optional configured override.
+ * Unset, empty, whitespace-only, and slash-only overrides fall back to the
+ * public API, and surrounding whitespace and trailing slashes are stripped so
+ * callers can append paths directly.
+ */
+export function resolveGitHubApiBaseUrl(configured?: string): string {
+  const trimmed = configured?.trim();
+  return (trimmed && stripTrailingSlashes(trimmed)) || GITHUB_API_BASE_URL;
+}
+
 export function buildGitHubAppGrantRevocationUrl(
   clientId: string,
   apiBaseUrl: string = GITHUB_API_BASE_URL
 ): string {
-  return `${stripTrailingSlashes(apiBaseUrl)}/applications/${encodeURIComponent(clientId)}/grant`;
+  return `${resolveGitHubApiBaseUrl(apiBaseUrl)}/applications/${encodeURIComponent(clientId)}/grant`;
 }
 
 /**

@@ -199,16 +199,26 @@ function reconcileEntry(queryClient: QueryClient, query: Query): Promise<void> |
  * The returned promise settles once the page-one fetches settle, so a caller
  * that needs the refresh finished (pull-to-refresh, foreground resume) can
  * await it.
+ *
+ * By default the prefix partial-matches cached keys, which refreshes every
+ * filter variant under one path. Pass `exact: true` when the key carries a
+ * filter object whose extra keys on a cached sibling must not be reconciled.
  */
 export async function reconcileFirstPage(
   queryClient: QueryClient,
-  queryKeyPrefix: readonly unknown[]
+  queryKeyPrefix: readonly unknown[],
+  options: { exact?: boolean } = {}
 ): Promise<void> {
-  const entries = queryClient.getQueryCache().findAll({ queryKey: queryKeyPrefix });
+  const { exact = false } = options;
+  const entries = queryClient.getQueryCache().findAll({ queryKey: queryKeyPrefix, exact });
   // Mark the prefix stale first: a page-one fetch that succeeds clears its own
   // entry's invalidation, so the rows it delivered are fresh, while an entry no
   // list is showing stays stale and refetches on its next mount.
-  await queryClient.invalidateQueries({ queryKey: queryKeyPrefix, refetchType: 'none' });
+  await queryClient.invalidateQueries({
+    queryKey: queryKeyPrefix,
+    ...(exact ? { exact: true } : {}),
+    refetchType: 'none',
+  });
   const refetches: Promise<void>[] = [];
 
   for (const query of entries) {

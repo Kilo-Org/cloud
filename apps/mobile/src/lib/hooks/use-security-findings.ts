@@ -95,7 +95,8 @@ export function useSecurityFindings(scope: string, filters: ListFindingsFilters)
 
 /**
  * Refresh only page one of this list through the shared reconcile path, keeping
- * the retained pages on screen until page one arrives.
+ * the retained pages on screen until page one arrives. Reconciles only this
+ * exact filter key so a retry cannot invalidate cached sibling filter variants.
  */
 export function useSecurityFindingsFirstPageRefetch(scope: string, filters: ListFindingsFilters) {
   const trpc = useTRPC();
@@ -104,7 +105,10 @@ export function useSecurityFindingsFirstPageRefetch(scope: string, filters: List
     () => buildSecurityFindingsQueryKey(trpc, scope, filters),
     [trpc, scope, filters]
   );
-  return useCallback(() => reconcileFirstPage(queryClient, queryKey), [queryClient, queryKey]);
+  return useCallback(
+    () => reconcileFirstPage(queryClient, queryKey, { exact: true }),
+    [queryClient, queryKey]
+  );
 }
 
 export function useSecurityFinding(scope: string, id: string) {

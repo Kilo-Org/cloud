@@ -687,6 +687,14 @@
       "rules": {
         "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }
+    },
+    {
+      // One mounted suite pins the list states and the focus refresh together
+      // over the shared renderer harness.
+      "files": ["src/components/agent-briefing/briefing-list-screen.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
     }
   ]
 }

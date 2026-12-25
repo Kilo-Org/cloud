@@ -604,6 +604,14 @@
       }
     },
     {
+      // The tour auto-open suite covers cold boot, consent gating, and account
+      // switches for the same component.
+      "files": ["src/components/tour/tour-auto-open.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 380, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The catalog owns the listing contract and the shared parsed-tree helpers
       // kept beside the detail and size computations that consume them.
       "files": ["src/lib/chat/hf-catalog.ts"],

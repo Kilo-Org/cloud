@@ -19,8 +19,9 @@ const state = vi.hoisted(() => ({
 const boot = vi.hoisted(() => ({ spent: false, attemptUserId: null as string | null }));
 
 // The account's gateway-usage read. `isLoaded` true means the server answered;
-// `hasUsage` is the account's answer once it did.
-const usage = vi.hoisted(() => ({ isLoaded: true, hasUsage: false }));
+// `hasUsage` is the account's answer once it did. `requests` counts renders
+// where the query was enabled for a signed-in account.
+const usage = vi.hoisted(() => ({ isLoaded: true, hasUsage: false, requests: 0 }));
 
 // The account's consent-gate state, standing in for the SecureStore record the
 // bootstrap gate reads. `accepted` by default: the pre-existing cases assume
@@ -93,7 +94,12 @@ vi.mock('@/lib/tour/tour-auto-open-boot', () => ({
 }));
 
 vi.mock('@/lib/tour/use-tour-gate-usage', () => ({
-  useTourGatewayUsage: () => ({ isLoaded: usage.isLoaded, hasUsage: usage.hasUsage }),
+  useTourGatewayUsage: (userId: string | undefined, enabled: boolean) => {
+    if (enabled && userId !== undefined) {
+      usage.requests += 1;
+    }
+    return { isLoaded: usage.isLoaded, hasUsage: usage.hasUsage };
+  },
 }));
 
 vi.mock('@/lib/consent-gate', () => ({
@@ -141,6 +147,7 @@ describe('TourAutoOpen', () => {
     boot.attemptUserId = null;
     usage.isLoaded = true;
     usage.hasUsage = false;
+    usage.requests = 0;
     state.userId = 'user-1';
     state.isLoaded = true;
     state.isCompleted = false;
@@ -317,7 +324,58 @@ describe('TourAutoOpen', () => {
     const renderer = mountAutoOpen();
     await flushConsentRead();
 
+    expect(usage.requests).toBe(0);
+
     rerender(renderer);
+    expect(usage.requests).toBe(0);
+    expect(routerPush).not.toHaveBeenCalled();
+
+    renderer.unmount();
+  });
+
+  it('does not enable the usage query while the consent gate is pending, then opens once accepted', async () => {
+    consentGate.status = 'needs-consent';
+    const renderer = mountAutoOpen();
+    await flushConsentRead();
+
+    expect(usage.requests).toBe(0);
+    expect(routerPush).not.toHaveBeenCalled();
+
+    consentGate.status = 'accepted';
+    consentGate.notify({ userId: 'user-1', hasAccepted: true, optional: false });
+    await flushConsentRead();
+
+    expect(usage.requests).toBeGreaterThan(0);
+    expect(routerPush).toHaveBeenCalledTimes(1);
+    expect(routerPush).toHaveBeenCalledWith('/(app)/tour');
+
+    renderer.unmount();
+  });
+
+  it('does not enable the usage query until the completion record has loaded', async () => {
+    state.isLoaded = false;
+    const renderer = mountAutoOpen();
+    await flushConsentRead();
+
+    expect(usage.requests).toBe(0);
+    expect(routerPush).not.toHaveBeenCalled();
+
+    state.isLoaded = true;
+    rerender(renderer);
+
+    expect(usage.requests).toBeGreaterThan(0);
+    expect(routerPush).toHaveBeenCalledTimes(1);
+    expect(routerPush).toHaveBeenCalledWith('/(app)/tour');
+
+    renderer.unmount();
+  });
+
+  it('does not enable the usage query when a cold launch is already on the tour route', async () => {
+    state.pathname = '/(app)/tour';
+    const renderer = mountAutoOpen();
+    await flushConsentRead();
+
+    expect(usage.requests).toBe(0);
     expect(routerPush).not.toHaveBeenCalled();
 
     renderer.unmount();

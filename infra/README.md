@@ -73,7 +73,7 @@ Engineer steps:
 1. Open a PR that edits `infra/self-serve/resources.auto.tfvars.json` only. Additions only: CI rejects a removed or changed entry, an unknown top-level key, a duplicate JSON key, a wrong or missing field, a duplicate KV name, and a new entry whose name is already used by any existing resource in `infra/*.tf` (names must be unique across all resource types).
 2. The `infra-plan.yml` validate job runs on pull requests, including forks, with no secrets or OIDC. Its self-serve steps compare the base and head file, list additions, run `tofu test` against a mocked Cloudflare provider, and write both results to the job summary.
 3. Wait for review. `/infra/` is owned by `@Kilo-Org/cloud-codeowners`; protected `main` requires their approval.
-4. After the merge, start `infra-self-serve-apply.yml` on `main`. The `plan` job lists the type and name of each resource that the run creates: every merged request that is not in the state. A reviewer of the `production-infra-apply` environment reads that list in the run summary and approves the `create` job.
+4. After the merge, start `infra-self-serve-apply.yml` on `main`. The `plan` job lists the type, name and requested settings (region and retention) of each resource that the run creates: every merged request that is not in the state. A reviewer of the `production-infra-apply` environment reads that list in the run summary and approves the `create` job.
 5. Add the binding to the worker's `wrangler.jsonc` in a second PR, only after step 4 succeeds: D1 `d1_databases[].database_id`, KV `kv_namespaces[].id`, R2 `r2_buckets[].bucket_name`, or Queue `queues.producers[].queue` / `queues.consumers[].queue`. Read the D1 and KV IDs locally with `wrangler d1 list` and `wrangler kv namespace list`. Never paste a provider ID, attribute or token into a public pull request or log.
 
 What a run does, in this order:
@@ -84,7 +84,7 @@ What a run does, in this order:
 4. It gets a 15-minute token from the STS policy `ci-cloud-self-serve-create`.
 5. It compares the SHA-256 of the saved plan with the digest of the checked plan, applies that saved plan, and revokes the token. OpenTofu also refuses the saved plan if the state changed after the plan.
 
- The run does not read Cloudflare. To compare the state with Cloudflare, run `infra-apply.yml` with root `infra/self-serve` and mode `plan`. The job summary lists only resource type and name; the workflow never prints provider values (IDs, attributes or tokens).
+ The run does not read Cloudflare. To compare the state with Cloudflare, run `infra-apply.yml` with root `infra/self-serve` and mode `plan`. The job summary lists only resource type, name and the settings from the request file (region and retention); the workflow never prints provider values (IDs, attributes or tokens).
 
 ### A resource exists but is not in the state
 

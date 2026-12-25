@@ -483,8 +483,20 @@ describe('bulk user credits router', () => {
   it('refreshes credit category stats cache after a partial-success bulk grant', async () => {
     const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
     const recipient = await insertTestUser();
+    const failingRecipient = await insertTestUser();
     const missingEmail = `missing-${crypto.randomUUID()}@example.com`;
     const caller = await createSessionCallerForUser(admin.id);
+    await db.insert(credit_transactions).values({
+      kilo_user_id: failingRecipient.id,
+      amount_microdollars: 1000,
+      is_free: true,
+      credit_category: 'admin-bulk-grant',
+      check_category_uniqueness: true,
+    });
+    mockedGetPromoCreditCategory.mockResolvedValue({
+      ...adminBulkGrantPromotion,
+      is_idempotent: true,
+    });
     const warmStats = [
       {
         credit_category: 'admin-bulk-grant',
@@ -514,11 +526,17 @@ describe('bulk user credits router', () => {
       await getCachedCreditCategoryStats(unrelatedCategory, warmLoaders.unrelated);
 
       const results = await caller.admin.bulkUserCredits.grantBulkCredits({
-        emails: [recipient.google_user_email, missingEmail],
+        emails: [recipient.google_user_email, failingRecipient.google_user_email, missingEmail],
         amountUsd: 8,
       });
       expect(results.filter(result => result.success)).toHaveLength(1);
-      expect(results.filter(result => !result.success)).toHaveLength(1);
+      expect(results.filter(result => !result.success)).toHaveLength(2);
+      expect(results[1]).toMatchObject({
+        email: failingRecipient.google_user_email,
+        userId: failingRecipient.id,
+        success: false,
+      });
+      expect(results[1]!.error).toContain('has already been applied');
 
       const refreshBulk = jest.fn(async () => freshStats);
       const refreshAggregate = jest.fn(async () => freshStats);

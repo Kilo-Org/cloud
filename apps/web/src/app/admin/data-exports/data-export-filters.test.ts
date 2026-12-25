@@ -182,11 +182,16 @@ describe('shared contract alignment', () => {
     );
   });
 
-  it('derives health filter options from the shared health filters in order', () => {
+  it('maps health filter options to exact labels in shared filter order', () => {
+    expect(HEALTH_FILTER_OPTIONS).toEqual([
+      { value: 'needs_attention', label: 'Needs attention' },
+      { value: 'active', label: 'Active' },
+      { value: 'terminal', label: 'Terminal' },
+      { value: 'all', label: 'All exports' },
+    ]);
     expect(HEALTH_FILTER_OPTIONS.map(option => option.value)).toEqual([
       ...USER_DATA_EXPORT_HEALTH_FILTERS,
     ]);
-    expect(HEALTH_FILTER_OPTIONS.every(option => option.label.length > 0)).toBe(true);
   });
 
   it('derives status filter options from the shared statuses with an any sentinel', () => {
@@ -199,11 +204,17 @@ describe('shared contract alignment', () => {
     ]);
   });
 
-  it('derives email status options from shared statuses with an any sentinel', () => {
+  it('maps email status options to exact labels with an any sentinel', () => {
+    expect(EMAIL_STATUS_FILTER_OPTIONS).toEqual([
+      { value: 'any', label: 'Any email status' },
+      { value: 'pending', label: 'Pending' },
+      { value: 'sending', label: 'Sending' },
+      { value: 'sent', label: 'Sent' },
+      { value: 'failed', label: 'Failed' },
+    ]);
     expect(EMAIL_STATUS_FILTER_OPTIONS.map(option => option.value)).toEqual([
       'any',
       ...USER_DATA_EXPORT_EMAIL_STATUSES,
     ]);
-    expect(EMAIL_STATUS_FILTER_OPTIONS.every(option => option.label.length > 0)).toBe(true);
   });
 });

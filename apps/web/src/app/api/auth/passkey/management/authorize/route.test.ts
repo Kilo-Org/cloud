@@ -17,11 +17,13 @@ jest.mock('@/lib/auth/native-admission', () => ({
   persistAttestedKey: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
+  captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/auth/magic-link-tokens', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/auth/magic-link-tokens') as object),
   commitSignInCode: jest.fn(),
+  releaseSignInCode: jest.fn(),
 }));
 jest.mock('@/lib/auth/passkey-management', () => ({
   ...(jest.requireActual('@/lib/auth/passkey-management') as object),
@@ -32,6 +34,7 @@ jest.mock('@/lib/auth/passkey', () => ({
   consumeSignInTicket: jest.fn(),
 }));
 
+import { captureException } from '@sentry/nextjs';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { findUserBySignInCodeEmail } from '@/lib/user';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
@@ -72,7 +75,9 @@ const mockFindUserBySignInCodeEmail = jest.mocked(findUserBySignInCodeEmail);
 const mockCheckDomainSignInEligibility = jest.mocked(checkDomainSignInEligibility);
 const mockVerifyAdmissionAsync = jest.mocked(verifyAdmissionAsync);
 const mockPersistAttestedKey = jest.mocked(persistAttestedKey);
+const mockCaptureException = jest.mocked(captureException);
 const mockCommitSignInCode = jest.mocked(commitSignInCode);
+const mockReleaseSignInCode = jest.mocked(releaseSignInCode);
 const mockConsumeSignInTicket = jest.mocked(consumeSignInTicket);
 const mockDiscardPasskeyManagementAuthorization = jest.mocked(
   discardPasskeyManagementAuthorization
@@ -81,6 +86,9 @@ const mockDiscardPasskeyManagementAuthorization = jest.mocked(
 const realCommitSignInCode = jest.requireActual<typeof MagicLinkTokensModule>(
   '@kilocode/web-shared/lib/auth/magic-link-tokens'
 ).commitSignInCode;
+const realReleaseSignInCode = jest.requireActual<typeof MagicLinkTokensModule>(
+  '@kilocode/web-shared/lib/auth/magic-link-tokens'
+).releaseSignInCode;
 
 const realPasskeyModule = jest.requireActual<typeof PasskeyModule>('@/lib/auth/passkey');
 const realPasskeyManagementModule = jest.requireActual<typeof PasskeyManagementModule>(
@@ -202,6 +210,7 @@ describe('POST /api/auth/passkey/management/authorize', () => {
     mockVerifyAdmissionAsync.mockResolvedValue({ ok: true } as never);
     mockPersistAttestedKey.mockImplementation(realNativeAdmissionModule.persistAttestedKey);
     mockCommitSignInCode.mockImplementation(realCommitSignInCode);
+    mockReleaseSignInCode.mockImplementation(realReleaseSignInCode);
     mockDiscardPasskeyManagementAuthorization.mockImplementation(
       realPasskeyManagementModule.discardPasskeyManagementAuthorization
     );
@@ -856,37 +865,192 @@ describe('POST /api/auth/passkey/management/authorize', () => {
     const { code, challengeId } = await createSignInCode(user.google_user_email);
     mockCommitSignInCode.mockResolvedValue(false);
     mockDiscardPasskeyManagementAuthorization.mockRejectedValue(new Error('discard down'));
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
 
-    const response = await POST(
-      createRequest({
-        proof: 'email',
-        operation: 'remove',
-        email: user.google_user_email,
-        code,
-        challengeId,
-        admission,
-      })
-    );
+    try {
+      const response = await POST(
+        createRequest({
+          proof: 'email',
+          operation: 'remove',
+          email: user.google_user_email,
+          code,
+          challengeId,
+          admission,
+        })
+      );
 
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'INVALID_CODE' });
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: 'INVALID_CODE' });
+      expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+        event: 'passkey_management_authorize.cleanup_failed',
+        route: '/api/auth/passkey/management/authorize',
+        operation: 'discard_authorization',
+        reason: 'email_commit_lapsed',
+        errorName: 'Error',
+      });
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error), {
+        tags: {
+          route: '/api/auth/passkey/management/authorize',
+          operation: 'discard_authorization',
+          reason: 'email_commit_lapsed',
+        },
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
-  it('refuses a ticket another request redeemed first', async () => {
+  it('reports both failed cleanups after an email settlement error without leaking proof secrets', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    mockFindUserBySignInCodeEmail.mockResolvedValue(user);
+    const { code, challengeId } = await createSignInCode(user.google_user_email);
+    const primaryError = new Error('settlement failed');
+    mockCommitSignInCode.mockRejectedValue(primaryError);
+    const releaseError = Object.assign(new Error('release failed'), {
+      name: 'DrizzleQueryError',
+      code: '40001',
+      query: `update sign_in_codes set code = '${code}' where email = '${user.google_user_email}' and challenge_id = '${challengeId}'`,
+      params: [code, user.google_user_email, challengeId],
+    });
+    mockReleaseSignInCode.mockRejectedValue(releaseError);
+    let mintedId: string | undefined;
+    mockDiscardPasskeyManagementAuthorization.mockImplementation(async (id: string) => {
+      mintedId = id;
+      throw new Error(`discard failed for ${id}`);
+    });
+
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(
+        POST(
+          createRequest({
+            proof: 'email',
+            operation: 'remove',
+            email: user.google_user_email,
+            code,
+            challengeId,
+            admission,
+          })
+        )
+      ).rejects.toBe(primaryError);
+
+      expect(mintedId).toBeDefined();
+      const logs = errorSpy.mock.calls.map(call => String(call[0]));
+      expect(logs).toHaveLength(2);
+      expect(JSON.parse(logs[0]!)).toEqual({
+        event: 'passkey_management_authorize.cleanup_failed',
+        route: '/api/auth/passkey/management/authorize',
+        operation: 'release_sign_in_code',
+        reason: 'email_settlement_error',
+        errorName: 'DrizzleQueryError',
+        code: '40001',
+      });
+      expect(JSON.parse(logs[1]!)).toEqual({
+        event: 'passkey_management_authorize.cleanup_failed',
+        route: '/api/auth/passkey/management/authorize',
+        operation: 'discard_authorization',
+        reason: 'email_settlement_error',
+        errorName: 'Error',
+      });
+      for (const log of logs) {
+        expect(log).not.toContain(code);
+        expect(log).not.toContain(user.google_user_email);
+        expect(log).not.toContain(challengeId);
+        expect(log).not.toContain(mintedId);
+      }
+      expect(mockCaptureException).toHaveBeenCalledTimes(2);
+      const [capturedError, context] = mockCaptureException.mock.calls[0]!;
+      const captured = capturedError as Error & { code?: string; params?: unknown[] };
+      expect(captured.message).not.toContain(code);
+      expect(captured.message).not.toContain(user.google_user_email);
+      expect(captured.message).not.toContain(challengeId);
+      expect(captured.message).toContain('[redacted]');
+      expect(captured.name).toBe('DrizzleQueryError');
+      expect(captured.code).toBe('40001');
+      expect(captured.params).toEqual(['[redacted]', '[redacted]', '[redacted]']);
+      expect(context).toEqual({
+        tags: {
+          route: '/api/auth/passkey/management/authorize',
+          operation: 'release_sign_in_code',
+          reason: 'email_settlement_error',
+        },
+      });
+      const [discardCapturedError, discardContext] = mockCaptureException.mock.calls[1]!;
+      const discardCaptured = discardCapturedError as Error;
+      expect(discardCaptured.message).not.toContain(mintedId);
+      expect(discardCaptured.message).toContain('[redacted]');
+      expect(discardContext).toEqual({
+        tags: {
+          route: '/api/auth/passkey/management/authorize',
+          operation: 'discard_authorization',
+          reason: 'email_settlement_error',
+        },
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('refuses a ticket another request redeemed first without reporting a successful discard', async () => {
     const user = await insertTestUser();
     const deviceSessionId = await insertNativeSession(user.id);
     authenticate(user, deviceSessionId);
     const ticket = await createSignInTicket(user.id);
     mockConsumeSignInTicket.mockResolvedValueOnce(null);
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
 
-    const response = await POST(
-      createRequest({ proof: 'passkey', operation: 'remove', ticket, admission })
-    );
+    try {
+      const response = await POST(
+        createRequest({ proof: 'passkey', operation: 'remove', ticket, admission })
+      );
 
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'INVALID_TICKET' });
-    expect(mockDiscardPasskeyManagementAuthorization).toHaveBeenCalledTimes(1);
-    await expect(grantCount(user.id)).resolves.toBe(0);
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: 'INVALID_TICKET' });
+      expect(mockDiscardPasskeyManagementAuthorization).toHaveBeenCalledTimes(1);
+      await expect(grantCount(user.id)).resolves.toBe(0);
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('reports a failed discard when the passkey ticket was redeemed first', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    const ticket = await createSignInTicket(user.id);
+    mockConsumeSignInTicket.mockResolvedValueOnce(null);
+    mockDiscardPasskeyManagementAuthorization.mockRejectedValue(new Error('discard down'));
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const response = await POST(
+        createRequest({ proof: 'passkey', operation: 'remove', ticket, admission })
+      );
+
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: 'INVALID_TICKET' });
+      expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+        event: 'passkey_management_authorize.cleanup_failed',
+        route: '/api/auth/passkey/management/authorize',
+        operation: 'discard_authorization',
+        reason: 'passkey_ticket_lost_race',
+        errorName: 'Error',
+      });
+      expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error), {
+        tags: {
+          route: '/api/auth/passkey/management/authorize',
+          operation: 'discard_authorization',
+          reason: 'passkey_ticket_lost_race',
+        },
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('drops the grant when redeeming the ticket throws', async () => {
@@ -903,6 +1067,40 @@ describe('POST /api/auth/passkey/management/authorize', () => {
     ).rejects.toThrow('ticket store down');
 
     await expect(grantCount(user.id)).resolves.toBe(0);
+  });
+
+  it('reports a failed discard when redeeming the passkey ticket throws', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    const ticket = await createSignInTicket(user.id);
+    const redemptionError = new Error('ticket store down');
+    mockConsumeSignInTicket.mockRejectedValueOnce(redemptionError);
+    mockDiscardPasskeyManagementAuthorization.mockRejectedValue(new Error('discard down'));
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(
+        POST(createRequest({ proof: 'passkey', operation: 'remove', ticket, admission }))
+      ).rejects.toBe(redemptionError);
+
+      expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+        event: 'passkey_management_authorize.cleanup_failed',
+        route: '/api/auth/passkey/management/authorize',
+        operation: 'discard_authorization',
+        reason: 'passkey_redemption_error',
+        errorName: 'Error',
+      });
+      expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error), {
+        tags: {
+          route: '/api/auth/passkey/management/authorize',
+          operation: 'discard_authorization',
+          reason: 'passkey_redemption_error',
+        },
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('authorizes a passkey_management email code and rejects account_deletion/account_link codes', async () => {

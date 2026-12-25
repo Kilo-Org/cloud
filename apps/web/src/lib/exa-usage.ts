@@ -252,17 +252,23 @@ function canonicalUsageTimestamp(value: string): string {
   return `${new Date(epochMs).toISOString().slice(0, 19)}.${String(micros).padStart(6, '0')}Z`;
 }
 
+function organizationKey(id: string): string {
+  return id.toLowerCase();
+}
+
 /**
- * Records a bounded batch of Exa usage in one transaction: payer resolution, one multi-row
+ * Records one chunk of Exa usage in a single transaction: payer resolution, one multi-row
  * ledger insert, aggregated monthly counters, and aggregated balance deductions. Duplicate ids
- * within the batch or a redelivery return `duplicate` without charging twice.
+ * within the chunk or a redelivery return `duplicate` without charging twice.
  */
-export async function recordExaUsageBatch(
+async function recordExaUsageChunk(
   records: ExaUsageRecord[],
   options: ExaUsageWriteOptions = {}
-): Promise<ExaUsageWriteResponse['status'][]> {
-  if (records.length === 0) return [];
-
+): Promise<{
+  statuses: ExaUsageWriteResponse['status'][];
+  rejectionReasons: Map<number, 'user_not_found' | 'organization_membership_missing'>;
+  organizationUsages: Map<string, OrganizationUsageMutationResult>;
+}> {
   const outcomes = new Map<number, ExaUsageWriteResponse['status']>();
   const rejectionReasons = new Map<number, 'user_not_found' | 'organization_membership_missing'>();
   const organizationUsages = new Map<string, OrganizationUsageMutationResult>();
@@ -291,7 +297,7 @@ export async function recordExaUsageBatch(
     }[] = [];
     for (let index = 0; index < records.length; index++) {
       const record = records[index];
-      const payerKey = `${record.organizationId ?? ''}\u0000${record.userId}`;
+      const payerKey = `${record.organizationId === null ? '' : organizationKey(record.organizationId)}\u0000${record.userId}`;
       let rejectionReason = payerCache.get(payerKey);
       if (rejectionReason === undefined) {
         rejectionReason = await unresolvablePayer(tx, {
@@ -435,7 +441,9 @@ export async function recordExaUsageBatch(
       };
       const counterGroups = new Map<string, CounterGroup>();
       for (const { record, month } of insertedEligible) {
-        const key = `${record.userId}\u0000${record.organizationId ?? ''}\u0000${month}`;
+        const organizationId =
+          record.organizationId === null ? null : organizationKey(record.organizationId);
+        const key = `${record.userId}\u0000${organizationId ?? ''}\u0000${month}`;
         const existing = counterGroups.get(key);
         if (existing) {
           existing.totalCost += record.costMicrodollars;
@@ -444,7 +452,7 @@ export async function recordExaUsageBatch(
         } else {
           counterGroups.set(key, {
             userId: record.userId,
-            organizationId: record.organizationId,
+            organizationId,
             month,
             totalCost: record.costMicrodollars,
             totalCharged: record.chargedToBalance ? record.costMicrodollars : 0,
@@ -577,7 +585,7 @@ export async function recordExaUsageBatch(
       for (const record of charged) {
         if (record.organizationId) {
           organizationCharges.push({
-            organizationId: record.organizationId,
+            organizationId: organizationKey(record.organizationId),
             userId: record.userId,
             amount: record.costMicrodollars,
             occurredAt: record.occurredAt,
@@ -651,18 +659,109 @@ export async function recordExaUsageBatch(
     }
   });
 
-  for (const [index, reason] of rejectionReasons) {
-    const record = records[index];
-    sentryLogger('exa-usage', 'warning')('usage record rejected: payer could not be resolved', {
-      usage_id: record.id,
-      reason,
-    });
-  }
-  for (const [organizationId, organizationUsage] of organizationUsages) {
-    scheduleOrganizationLowBalanceAlert(organizationId, organizationUsage);
+  return {
+    statuses: records.map((_, index) => outcomes.get(index) ?? 'duplicate'),
+    rejectionReasons,
+    organizationUsages,
+  };
+}
+
+function partitionExaUsageBatch(records: ExaUsageRecord[]): number[][] {
+  const chunks: number[][] = [];
+  const chunkById = new Map<string, number>();
+  const chunkOrgGroup = new Map<number, Map<string, string>>();
+  records.forEach((record, index) => {
+    const idKey = record.id.toLowerCase();
+    let chunk = chunkById.get(idKey) ?? 0;
+    if (record.organizationId !== null && record.chargedToBalance && record.costMicrodollars > 0) {
+      const orgKey = organizationKey(record.organizationId);
+      const group = `${record.userId}\u0000${canonicalUsageTimestamp(record.occurredAt).slice(0, 10)}`;
+      let claimed = chunkOrgGroup.get(chunk)?.get(orgKey);
+      while (claimed !== undefined && claimed !== group) {
+        chunk += 1;
+        claimed = chunkOrgGroup.get(chunk)?.get(orgKey);
+      }
+      let groups = chunkOrgGroup.get(chunk);
+      if (!groups) {
+        groups = new Map();
+        chunkOrgGroup.set(chunk, groups);
+      }
+      groups.set(orgKey, group);
+    }
+    if (!chunkById.has(idKey)) chunkById.set(idKey, chunk);
+    let indices = chunks[chunk];
+    if (!indices) {
+      indices = [];
+      chunks[chunk] = indices;
+    }
+    indices.push(index);
+  });
+  return chunks;
+}
+
+/**
+ * Records a bounded batch of Exa usage, one transaction per chunk. An organization charge
+ * locks the member's daily and monthly usage rows before the organization row, so a chunk keeps
+ * at most one member-day group per organization: a concurrent transaction holding a member row
+ * and then taking the organization row cannot deadlock against a chunk that already committed
+ * its other groups. Duplicate ids never land in an earlier chunk than their first occurrence,
+ * so the first occurrence wins the `(id, created_at)` conflict and later copies are duplicates.
+ * Each chunk passes only the caller's remaining deadline budget, and a failed chunk leaves
+ * earlier chunks committed. Low-balance alerts are scheduled once per organization in a
+ * `finally`, so a failed chunk cannot lose an earlier chunk's crossing.
+ */
+export async function recordExaUsageBatch(
+  records: ExaUsageRecord[],
+  options: ExaUsageWriteOptions = {}
+): Promise<ExaUsageWriteResponse['status'][]> {
+  if (records.length === 0) return [];
+
+  const results: ExaUsageWriteResponse['status'][] = records.map(() => 'duplicate');
+  const organizationUsages = new Map<string, OrganizationUsageMutationResult>();
+  const startedAt = Date.now();
+  try {
+    for (const chunk of partitionExaUsageBatch(records)) {
+      const deadlineMs =
+        options.deadlineMs !== undefined
+          ? Math.max(1_000, options.deadlineMs - (Date.now() - startedAt))
+          : undefined;
+      const outcome = await recordExaUsageChunk(
+        chunk.map(index => records[index]),
+        deadlineMs === undefined ? options : { ...options, deadlineMs }
+      );
+      chunk.forEach((inputIndex, chunkIndex) => {
+        results[inputIndex] = outcome.statuses[chunkIndex] ?? 'duplicate';
+      });
+      for (const [chunkIndex, reason] of outcome.rejectionReasons) {
+        const record = records[chunk[chunkIndex] ?? -1];
+        if (!record) continue;
+        sentryLogger('exa-usage', 'warning')('usage record rejected: payer could not be resolved', {
+          usage_id: record.id,
+          reason,
+        });
+      }
+      for (const [organizationId, organizationUsage] of outcome.organizationUsages) {
+        const previous = organizationUsages.get(organizationId);
+        organizationUsages.set(
+          organizationId,
+          previous ? mergeOrganizationUsage(previous, organizationUsage) : organizationUsage
+        );
+      }
+    }
+  } finally {
+    for (const [organizationId, organizationUsage] of organizationUsages) {
+      try {
+        scheduleOrganizationLowBalanceAlert(organizationId, organizationUsage);
+      } catch (error) {
+        console.warn('[exa-usage] low-balance alert scheduling failed', {
+          organizationId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   }
 
-  return records.map((_, index) => outcomes.get(index) ?? 'duplicate');
+  return results;
 }
 
 async function unresolvablePayer(

@@ -748,6 +748,32 @@ describe('iosSink end', () => {
     expect(subscriptions.size).toBe(0);
   });
 
+  it('keeps a card whose id read fails during an end and ends it once the handle recovers', async () => {
+    mockState.startedInfoFailures = 1;
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    expect(mockState.started).toHaveLength(1);
+
+    // Native discovery and the cached handle both fail during the dismissal.
+    mockState.instancesError = {
+      code: 'ERR_ACTIVITY_TRANSIENT',
+      message: 'native discovery failed',
+    };
+    mockState.startedInfoFailures = 1;
+    iosSink.publish(snapshotFor([], 1, 'privacy'));
+    expect(mockState.started[0]?.ended).toBe(false);
+
+    // The handle read recovers while discovery still fails: the retained
+    // handle is the only path left to release the card.
+    mockState.startedInfoFailures = 0;
+    iosSink.endImmediate();
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+
+    expect(mockState.ended).toHaveLength(1);
+    expect(mockState.ended[0]?.policy).toBe('immediate');
+  });
+
   it('ends with the wall-clock of the last publish, not the eligible start', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(NOW));

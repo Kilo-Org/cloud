@@ -497,6 +497,7 @@ function endNow(
 ): Promise<void> | null {
   cancelPendingStart();
   const targets = new Map<string, Activity>();
+  let discoveredAll = false;
   if (reachEnded) {
     try {
       // Privacy must include terminal content, even after JS state was discarded.
@@ -505,6 +506,7 @@ function endNow(
       for (const { instance, id } of instances) {
         targets.set(id, instance);
       }
+      discoveredAll = true;
     } catch (error) {
       if (isActivityKitUnavailable(error)) {
         activityKitDeniedState = true;
@@ -513,6 +515,7 @@ function endNow(
   } else if (refreshActivity() === null) {
     return null;
   }
+  let retainedLiveCard: LiveCard | null = null;
   if (liveCard !== null) {
     let liveId = liveCard.id;
     if (liveId === null) {
@@ -526,6 +529,12 @@ function endNow(
     }
     if (liveId !== null) {
       targets.set(liveId, liveCard.instance);
+    } else if (!discoveredAll) {
+      // Neither native discovery nor the cached handle resolved an id, so
+      // nothing above targets this card. Keep the handle so a later end can
+      // resolve the id and release the card instead of dropping it.
+      retainedLiveCard = liveCard;
+      getGlanceableDelivery().cleanupTokens('activity', readEndingToken(liveCard.instance));
     }
   }
   const currentId = liveCard?.id ?? undefined;
@@ -544,7 +553,7 @@ function endNow(
       });
     }
   }
-  liveCard = null;
+  liveCard = retainedLiveCard;
   const pending: Promise<void>[] = [];
   for (const ending of endingActivities.values()) {
     const submitted = ending.intent.dismissMs;

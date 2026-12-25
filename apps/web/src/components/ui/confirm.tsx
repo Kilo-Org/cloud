@@ -145,7 +145,12 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
             <AlertDialogCancel>{options?.cancelLabel ?? 'Cancel'}</AlertDialogCancel>
             <AlertDialogAction
               variant={options?.destructive ? 'destructive' : 'default'}
-              onClick={() => settle(true, activeId)}
+              onClick={event => {
+                // A double-click's second click can land on a promoted prompt's
+                // freshly mounted action button; require a fresh gesture for it.
+                if (event.detail > 1) return;
+                settle(true, activeId);
+              }}
             >
               {options?.confirmLabel ?? 'Confirm'}
             </AlertDialogAction>

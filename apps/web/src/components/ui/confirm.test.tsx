@@ -269,6 +269,47 @@ describe('ConfirmProvider', () => {
     expect(getTitle()).toBeUndefined();
   });
 
+  it('requires a fresh activation click when a double-click promotes the next queued prompt', async () => {
+    const confirm = await renderProvider();
+    const results: Record<string, boolean | undefined> = {};
+
+    await act(async () => {
+      void confirm({ title: 'Delete A?', destructive: true }).then(value => {
+        results.A = value;
+      });
+      void confirm({ title: 'Delete B?', queue: true, destructive: true }).then(value => {
+        results.B = value;
+      });
+    });
+    expect(getTitle()).toBe('Delete A?');
+
+    const firstClick = new Event('click', { bubbles: true, cancelable: true });
+    Object.assign(firstClick, { detail: 1 });
+    await act(async () => {
+      getConfirmButton().dispatchEvent(firstClick);
+    });
+    expect(results.A).toBe(true);
+    expect(getTitle()).toBe('Delete B?');
+    expect(results.B).toBeUndefined();
+
+    const promotedButton = getConfirmButton();
+    const secondClick = new Event('click', { bubbles: true, cancelable: true });
+    Object.assign(secondClick, { detail: 2 });
+    await act(async () => {
+      promotedButton.dispatchEvent(secondClick);
+    });
+    expect(results.B).toBeUndefined();
+    expect(getTitle()).toBe('Delete B?');
+
+    const freshClick = new Event('click', { bubbles: true, cancelable: true });
+    Object.assign(freshClick, { detail: 1 });
+    await act(async () => {
+      getConfirmButton().dispatchEvent(freshClick);
+    });
+    expect(results.B).toBe(true);
+    expect(getTitle()).toBeUndefined();
+  });
+
   it('promotes the next queued prompt before a synchronous replacement confirms', async () => {
     const confirm = await renderProvider();
     let aResult: boolean | undefined;

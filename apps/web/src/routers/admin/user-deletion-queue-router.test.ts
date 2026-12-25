@@ -21,6 +21,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   USER_DELETION_CATALOG_VERSION,
+  USER_DELETION_HISTORICAL_MAX_BATCH_SIZE,
+  USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH,
   USER_DELETION_ID_ONLY_CATALOG_VERSION,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
@@ -424,7 +426,7 @@ describe('adminUserDeletionQueueRouter', () => {
         const invalidIds = [
           '',
           '   ',
-          'x'.repeat(1025),
+          'x'.repeat(USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH + 1),
           '\nuser',
           'user\n',
           'user\r\nother',
@@ -439,7 +441,7 @@ describe('adminUserDeletionQueueRouter', () => {
         ];
         const invalidBatches = [
           [],
-          Array<string>(101).fill(user.id),
+          Array<string>(USER_DELETION_HISTORICAL_MAX_BATCH_SIZE + 1).fill(user.id),
           ...invalidIds.map(id => [user.id, id]),
         ];
         for (const userIds of invalidBatches) {
@@ -469,11 +471,25 @@ describe('adminUserDeletionQueueRouter', () => {
         expect(await queueState()).toEqual(before);
       });
 
-      it('accepts 100 input IDs and a 1024-character opaque ID', async () => {
+      it('accepts IDs at the shared batch and length limits', async () => {
+        const modulePath = '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+        const actualConstants =
+          jest.requireActual<
+            Record<
+              | 'USER_DELETION_HISTORICAL_MAX_BATCH_SIZE'
+              | 'USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH',
+              number
+            >
+          >(modulePath);
+        expect(actualConstants.USER_DELETION_HISTORICAL_MAX_BATCH_SIZE).toBe(100);
+        expect(actualConstants.USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH).toBe(1024);
+
         const caller = await createSessionCallerForUser(admin.id);
-        const userId = 'oauth/Provider/'.padEnd(1024, 'x');
+        const userId = 'oauth/Provider/'.padEnd(USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH, 'x');
         await expect(
-          caller.admin.userDeletionQueue[method]({ userIds: Array<string>(100).fill(userId) })
+          caller.admin.userDeletionQueue[method]({
+            userIds: Array<string>(USER_DELETION_HISTORICAL_MAX_BATCH_SIZE).fill(userId),
+          })
         ).resolves.toEqual([{ userId, status: 'refused', code: 'user_not_found' }]);
       });
     });

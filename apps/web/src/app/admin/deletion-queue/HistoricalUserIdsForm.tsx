@@ -7,6 +7,10 @@ import Link from 'next/link';
 import { toast } from 'sonner';
 import type { RootRouter } from '@/routers/root-router';
 import { useTRPC } from '@/lib/trpc/utils';
+import {
+  USER_DELETION_HISTORICAL_MAX_BATCH_SIZE,
+  USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH,
+} from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { DialogFooter } from '@/components/ui/dialog';
@@ -108,11 +112,12 @@ export function HistoricalUserIdsForm({
   const busy = preview.isPending || submit.isPending;
   const eligibleIds =
     results?.filter(result => result.status === 'eligible').map(result => result.userId) ?? [];
+  const maxUserIdLength = USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH.toLocaleString('en-US');
   const inputError =
-    userIds.length > 100
-      ? 'Paste no more than 100 unique user IDs at a time.'
-      : userIds.some(userId => userId.length > 1024)
-        ? 'Each user ID must be at most 1,024 characters.'
+    userIds.length > USER_DELETION_HISTORICAL_MAX_BATCH_SIZE
+      ? `Paste no more than ${USER_DELETION_HISTORICAL_MAX_BATCH_SIZE} unique user IDs at a time.`
+      : userIds.some(userId => userId.length > USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH)
+        ? `Each user ID must be at most ${maxUserIdLength} characters.`
         : null;
   const error = inputError ?? preview.error?.message ?? submit.error?.message;
   const canRetryPreview =
@@ -213,8 +218,8 @@ export function HistoricalUserIdsForm({
           placeholder="One user ID per line"
         />
         <p id="historical-deletion-help" className="text-muted-foreground text-xs">
-          Up to 100 IDs, checked automatically. Duplicate lines are ignored; IDs remain
-          case-sensitive.
+          Up to {USER_DELETION_HISTORICAL_MAX_BATCH_SIZE} IDs, checked automatically. Duplicate
+          lines are ignored; IDs remain case-sensitive.
         </p>
         <p id="historical-deletion-error" className="text-destructive text-sm" role="alert">
           {error}

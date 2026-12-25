@@ -1,7 +1,6 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { ai_gateway_request_logging_opt_ins, api_request_log_2 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { RequestLoggingOptInsSchema } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins.shared';
 import {
   apiRequestLogBlobKey,
   deleteApiRequestLogBlobs,
@@ -14,6 +13,12 @@ import {
   type DeletionHandler,
 } from '@/lib/user/deletion-queue/handlers/common';
 
+function isUserAccountOptIn(entry: unknown, userId: string): boolean {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return false;
+  const candidate = entry as { target_type?: unknown; target_id?: unknown };
+  return candidate.target_type === 'account' && candidate.target_id === userId;
+}
+
 async function removeUserRequestLoggingOptIns(userId: string): Promise<number> {
   return db.transaction(async tx => {
     const [row] = await tx
@@ -21,17 +26,14 @@ async function removeUserRequestLoggingOptIns(userId: string): Promise<number> {
       .from(ai_gateway_request_logging_opt_ins)
       .where(eq(ai_gateway_request_logging_opt_ins.id, 1))
       .for('update');
-    if (!row) return 0;
-    const optIns = RequestLoggingOptInsSchema.parse(row.optIns);
-    const remaining = optIns.filter(
-      entry => !(entry.target_type === 'account' && entry.target_id === userId)
-    );
-    if (remaining.length === optIns.length) return 0;
+    if (!row || !Array.isArray(row.optIns)) return 0;
+    const remaining = row.optIns.filter(entry => !isUserAccountOptIn(entry, userId));
+    if (remaining.length === row.optIns.length) return 0;
     await tx
       .update(ai_gateway_request_logging_opt_ins)
       .set({ opt_ins: remaining })
       .where(eq(ai_gateway_request_logging_opt_ins.id, 1));
-    return optIns.length - remaining.length;
+    return row.optIns.length - remaining.length;
   });
 }
 
@@ -45,18 +47,14 @@ export const handleApiRequestLog: DeletionHandler = async ({ request, step, cont
   if (stop) return stop;
 
   let progress = step.progress_json;
+  let optInCleanupFailed = false;
   try {
     const removedOptIns = await removeUserRequestLoggingOptIns(userId);
     if (removedOptIns > 0) {
       progress = incrementProcessed(progress, removedOptIns);
     }
   } catch {
-    return {
-      kind: 'retry',
-      errorCode: 'api_request_log_opt_in_cleanup_failed',
-      httpStatusClass: 'error',
-      progress,
-    };
+    optInCleanupFailed = true;
   }
   for (;;) {
     const lowTime = continueIfLowTime(context, progress);
@@ -112,6 +110,15 @@ export const handleApiRequestLog: DeletionHandler = async ({ request, step, cont
     }
 
     progress = incrementProcessed(progress, rows.length);
+  }
+
+  if (optInCleanupFailed) {
+    return {
+      kind: 'retry',
+      errorCode: 'api_request_log_opt_in_cleanup_failed',
+      httpStatusClass: 'error',
+      progress,
+    };
   }
 
   return (progress.processed_count ?? 0) > 0

@@ -279,9 +279,10 @@ API request log bucket (`R2_API_REQUEST_LOG_BUCKET_NAME`, the bodies of
 `api_request_log_2` rows) deletes objects **30 days** after upload. These R2
 lifecycle rules are Cloudflare configuration, not repository code.
 
-- Code never deletes these objects. The `cleanup-api-request-log` cron deletes
-  only `api_request_log_2` rows, and an object whose row insert failed is left
-  to the rule.
+- Code deletes these objects only through `deleteApiRequestLogBlobs`: the
+  `cleanup-api-request-log` cron deletes each expired row's object before the
+  row, and account deletion removes a user's objects before its rows. An object
+  whose row insert failed has no row and is left to the rule.
 - The cron's 30-day row retention matches the API request log bucket; change both together.
 - Readers must handle a missing object (`NoSuchKey`), since it may have expired.
 

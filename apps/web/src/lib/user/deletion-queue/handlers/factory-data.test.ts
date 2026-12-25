@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import pg from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type { UserDeletionRequest, UserDeletionStep } from '@kilocode/db/schema';
@@ -7,18 +9,16 @@ import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import type { KFactoryDatabase } from '@/lib/kfactory/database';
 import { applyKFactoryMigrations } from '@/lib/kfactory/migrate';
 import { kfactoryBlobStore } from '@/lib/kfactory/blob';
-import { kfactoryEnabled, withKFactoryDatabase } from '@/lib/kfactory/runtime';
+import { withKFactoryDeletionDatabase } from '@/lib/kfactory/runtime';
 import { handleFactoryData } from '@/lib/user/deletion-queue/handlers/factory-data';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
 
 jest.mock('@/lib/kfactory/runtime', () => ({
-  kfactoryEnabled: jest.fn(),
-  withKFactoryDatabase: jest.fn(),
+  withKFactoryDeletionDatabase: jest.fn(),
 }));
 jest.mock('@/lib/kfactory/blob', () => ({ kfactoryBlobStore: jest.fn() }));
 
-const mockedKfactoryEnabled = jest.mocked(kfactoryEnabled);
-const mockedWithKFactoryDatabase = jest.mocked(withKFactoryDatabase);
+const mockedWithKFactoryDeletionDatabase = jest.mocked(withKFactoryDeletionDatabase);
 const mockedKfactoryBlobStore = jest.mocked(kfactoryBlobStore);
 
 const CANARY = 'CANARY_FACTORY_CONTENT_5b1e9d';
@@ -83,9 +83,13 @@ function contextFor(remainingMs = 60_000): DeletionHandlerContext {
   };
 }
 
-function createStore(options?: { failDelete?: (key: string) => boolean }) {
+function createStore(options?: {
+  failDelete?: (key: string) => boolean;
+  onDelete?: (key: string) => void;
+}) {
   const objects = new Map<string, string>();
   const deletedKeys: string[] = [];
+  const deleteSignals: Array<AbortSignal | undefined> = [];
   const store: KFactoryBlobStore = {
     put: async (key, text) => {
       objects.set(key, text);
@@ -94,20 +98,24 @@ function createStore(options?: { failDelete?: (key: string) => boolean }) {
       const text = objects.get(key);
       return text === undefined ? null : new Response(text).body;
     },
-    delete: async key => {
+    delete: async (key, deleteOptions) => {
+      deleteSignals.push(deleteOptions?.signal);
+      options?.onDelete?.(key);
       if (options?.failDelete?.(key)) throw new Error('Blob delete failed');
       deletedKeys.push(key);
       objects.delete(key);
     },
   };
-  return { objects, deletedKeys, store };
+  return { objects, deletedKeys, deleteSignals, store };
 }
 
 const databaseName = `factory_deletion_test_${randomUUID().replaceAll('-', '')}`;
 let admin: pg.Client;
 let client: pg.Client;
 let pool: pg.Pool;
-let db: KFactoryDatabase;
+let deletionPool: pg.Pool;
+let deletionDb: KFactoryDatabase;
+let deletionRole = '';
 let created = false;
 let store: ReturnType<typeof createStore>;
 
@@ -124,6 +132,8 @@ async function seedOwnerGraph() {
     notes: syntheticUuid(9),
     skill: syntheticUuid(10),
     instruction: syntheticUuid(11),
+    unreferencedInstruction: syntheticUuid(12),
+    unreferencedInstruction2: syntheticUuid(13),
     configuration: syntheticUuid(20),
     configurationRevision: syntheticUuid(21),
     profile: syntheticUuid(22),
@@ -172,6 +182,13 @@ async function seedOwnerGraph() {
       [ids.instruction, OWNER_ID, `instructions/${ids.instruction}`, 'ready']
     );
     store.objects.set(`instructions/${ids.instruction}`, CANARY);
+    for (const instructionId of [ids.unreferencedInstruction, ids.unreferencedInstruction2]) {
+      await seedClient.query(
+        'INSERT INTO factory.instruction_versions (id, owner_id, object_key, state) VALUES ($1, $2, $3, $4)',
+        [instructionId, OWNER_ID, `instructions/${instructionId}`, 'ready']
+      );
+      store.objects.set(`instructions/${instructionId}`, CANARY);
+    }
     await seedClient.query('INSERT INTO factory.access_grants (user_id) VALUES ($1)', [OWNER_ID]);
     await seedClient.query(
       'INSERT INTO factory.journal (id, owner_id, actor, action, target, outcome) VALUES ($1, $2, $3, $4, $5, $6)',
@@ -378,17 +395,49 @@ beforeAll(async () => {
   client = new pg.Client({ ...config, database: databaseName });
   await client.connect();
   await applyKFactoryMigrations(client);
+
+  deletionRole = `factory_deletion_test_${randomUUID().replaceAll('-', '')}`;
+  const deletionPassword = `deletion_${randomUUID().replaceAll('-', '')}`;
+  await client.query(`CREATE ROLE ${deletionRole} LOGIN PASSWORD '${deletionPassword}'`);
+  const docs = readFileSync(
+    path.resolve(__dirname, '../../../../../../../docs/kfactory-operations.md'),
+    'utf8'
+  );
+  const grantBlock = [...docs.matchAll(/```sql\n([\s\S]*?)```/g)]
+    .map(match => match[1])
+    .find(candidate => candidate?.includes('TO factory_deletion'));
+  if (!grantBlock) throw new Error('KFactory factory_deletion grants SQL block is missing');
+  const statements = grantBlock
+    .split(';')
+    .map(statement => statement.trim())
+    .filter(Boolean)
+    .filter(statement => !statement.includes('DATABASE'))
+    .filter(statement => !statement.includes('SCHEMA public'))
+    .map(statement => statement.replaceAll('factory_deletion', deletionRole));
+  expect(statements.length).toBeGreaterThan(10);
+  for (const statement of statements) await client.query(statement);
+
   pool = new pg.Pool({ ...config, database: databaseName });
   pool.on('error', () => console.error('Idle factory deletion test connection failed'));
-  db = drizzle(pool) as KFactoryDatabase;
+  deletionPool = new pg.Pool({
+    host: config.host,
+    port: config.port,
+    database: databaseName,
+    user: deletionRole,
+    password: deletionPassword,
+  });
+  deletionPool.on('error', () => console.error('Idle factory deletion role connection failed'));
+  deletionDb = drizzle(deletionPool) as KFactoryDatabase;
 });
 
 afterAll(async () => {
+  await deletionPool?.end();
   await pool?.end();
   await client?.end();
   try {
     if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
   } finally {
+    if (deletionRole) await admin?.query(`DROP ROLE IF EXISTS ${deletionRole}`);
     await admin?.end();
   }
 });
@@ -398,10 +447,9 @@ beforeEach(async () => {
     `TRUNCATE TABLE ${ALL_FACTORY_TABLES.map(table => `factory.${table}`).join(', ')} RESTART IDENTITY CASCADE`
   );
   store = createStore();
-  mockedKfactoryEnabled.mockReturnValue(true);
   mockedKfactoryBlobStore.mockResolvedValue(store.store);
-  (mockedWithKFactoryDatabase as jest.Mock).mockImplementation(
-    async (operation: (database: KFactoryDatabase) => Promise<unknown>) => operation(db)
+  mockedWithKFactoryDeletionDatabase.mockImplementation(
+    async (operation: (database: KFactoryDatabase) => Promise<unknown>) => operation(deletionDb)
   );
 });
 
@@ -411,22 +459,29 @@ afterEach(() => {
 });
 
 describe('handleFactoryData', () => {
-  it('returns not_applicable when Factory is disabled without opening storage', async () => {
-    mockedKfactoryEnabled.mockReturnValue(false);
+  it('erases Factory records even when the runtime feature flag is off', async () => {
+    const previous = process.env.FACTORY_ENABLED;
+    process.env.FACTORY_ENABLED = 'false';
+    try {
+      await seedOwnerGraph();
 
-    const outcome = await handleFactoryData({
-      request: requestFor(),
-      step: stepFor(),
-      context: contextFor(),
-    });
+      const outcome = await handleFactoryData({
+        request: requestFor(),
+        step: stepFor(),
+        context: contextFor(),
+      });
 
-    expect(outcome).toEqual({ kind: 'not_applicable' });
-    expect(mockedWithKFactoryDatabase).not.toHaveBeenCalled();
-    expect(mockedKfactoryBlobStore).not.toHaveBeenCalled();
+      expect(outcome).toMatchObject({ kind: 'succeeded' });
+      expect(await countRows('tasks')).toBe(0);
+      expect(await countRows('journal')).toBe(1);
+    } finally {
+      if (previous === undefined) delete process.env.FACTORY_ENABLED;
+      else process.env.FACTORY_ENABLED = previous;
+    }
   });
 
-  it('needs attention when Factory database credentials are unavailable', async () => {
-    (mockedWithKFactoryDatabase as jest.Mock).mockRejectedValueOnce(new Error('missing secret'));
+  it('needs attention when deletion database credentials are unavailable', async () => {
+    mockedWithKFactoryDeletionDatabase.mockRejectedValueOnce(new Error('missing secret'));
 
     const outcome = await handleFactoryData({
       request: requestFor(),
@@ -462,27 +517,55 @@ describe('handleFactoryData', () => {
     expect(mockedKfactoryBlobStore).not.toHaveBeenCalled();
   });
 
-  it('erases every user-owned relational row and private blob without touching another owner', async () => {
+  it('applies the documented factory_deletion grants with least privilege', async () => {
+    await expect(
+      deletionPool.query("UPDATE factory.access_grants SET role = 'factory_user'")
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      deletionPool.query(
+        "INSERT INTO factory.access_grants (user_id, role) VALUES ('grant-owner', 'factory_user')"
+      )
+    ).rejects.toThrow(/permission denied/);
+    await expect(deletionPool.query('DELETE FROM factory.journal')).rejects.toThrow(
+      /permission denied/
+    );
+    await expect(
+      deletionPool.query(
+        "UPDATE factory.attempt_instructions SET attempt_id = 'changed' WHERE attempt_id = 'attempt-1'"
+      )
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      deletionPool.query('SELECT * FROM factory_migrations.__drizzle_migrations')
+    ).rejects.toThrow(/permission denied/);
+  });
+
+  it('erases user-owned relational rows and unreferenced blobs, preserving journal and pinned history', async () => {
     const ids = await seedOwnerGraph();
     const consoleSpies = (['log', 'warn', 'error', 'info', 'debug'] as const).map(method =>
       jest.spyOn(console, method).mockImplementation(() => undefined)
     );
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    const context = contextFor();
 
     const outcome = await handleFactoryData({
       request: requestFor(),
       step: stepFor(),
-      context: contextFor(),
+      context,
     });
 
     expect(outcome).toMatchObject({ kind: 'succeeded' });
     for (const table of ALL_FACTORY_TABLES) {
-      const expected =
+      let expected = 0;
+      if (
         table === 'access_grants' ||
         table === 'content_versions' ||
-        table === 'instruction_versions'
-          ? 1
-          : 0;
+        table === 'journal' ||
+        table === 'attempt_instructions'
+      ) {
+        expected = 1;
+      } else if (table === 'instruction_versions') {
+        expected = 2;
+      }
       expect({ table, count: await countRows(table) }).toEqual({ table, count: expected });
     }
     for (const contentId of [
@@ -499,9 +582,13 @@ describe('handleFactoryData', () => {
     ]) {
       expect(store.objects.has(`content/${contentId}`)).toBe(false);
     }
-    expect(store.objects.has(`instructions/${ids.instruction}`)).toBe(false);
+    expect(store.objects.has(`instructions/${ids.instruction}`)).toBe(true);
+    expect(store.objects.has(`instructions/${ids.unreferencedInstruction}`)).toBe(false);
+    expect(store.objects.has(`instructions/${ids.unreferencedInstruction2}`)).toBe(false);
     expect(store.objects.has(`content/${ids.otherContent}`)).toBe(true);
     expect(store.objects.has(`instructions/${ids.otherInstruction}`)).toBe(true);
+    expect(store.deleteSignals.length).toBeGreaterThan(0);
+    for (const signal of store.deleteSignals) expect(signal).toBe(context.signal);
     expect(fetchSpy).not.toHaveBeenCalled();
     for (const spy of consoleSpies) {
       expect(spy.mock.calls.flat().join(' ')).not.toContain(CANARY);
@@ -531,6 +618,10 @@ describe('handleFactoryData', () => {
       await seedClient.query(
         'INSERT INTO factory.configuration_profile_bindings (configuration_id, owner_id, profile_id, status) VALUES ($1, $2, $3, $4)',
         [configurationId, OTHER_OWNER_ID, profileId, 'connected']
+      );
+      await seedClient.query(
+        'INSERT INTO factory.configuration_profile_managed_items (configuration_id, kind, name, cloud_id) VALUES ($1, $2, $3, $4)',
+        [configurationId, 'instruction', 'other-owner-item', syntheticUuid(206)]
       );
       await seedClient.query(
         'INSERT INTO factory.configuration_profile_publications (configuration_id, owner_id, revision_id, status, confirmed_revision_id, confirmed_at) VALUES ($1, $2, $3, $4, $5, now())',
@@ -565,6 +656,103 @@ describe('handleFactoryData', () => {
     ).toHaveProperty('rowCount', 0);
     expect(await countRows('configurations')).toBe(1);
     expect(await countRows('configuration_profile_bindings')).toBe(1);
+    expect(await countRows('configuration_profile_managed_items')).toBe(1);
+  });
+
+  it('keeps another owner managed items and publications when only the binding owner matches', async () => {
+    const contentId = syntheticUuid(211);
+    const configurationId = syntheticUuid(212);
+    const revisionId = syntheticUuid(213);
+    const profileId = syntheticUuid(215);
+    const seedClient = await pool.connect();
+    try {
+      await seedClient.query('BEGIN');
+      await seedClient.query(
+        'INSERT INTO factory.content_versions (id, owner_id, object_key, state) VALUES ($1, $2, $3, $4)',
+        [contentId, OTHER_OWNER_ID, `content/${contentId}`, 'ready']
+      );
+      await seedClient.query(
+        'INSERT INTO factory.configurations (id, owner_id, version, current_revision_id) VALUES ($1, $2, 1, $3)',
+        [configurationId, OTHER_OWNER_ID, revisionId]
+      );
+      await seedClient.query(
+        'INSERT INTO factory.configuration_revisions (id, configuration_id, version, prompt_content_id, workflow) VALUES ($1, $2, 1, $3, NULL)',
+        [revisionId, configurationId, contentId]
+      );
+      await seedClient.query(
+        'INSERT INTO factory.configuration_profile_bindings (configuration_id, owner_id, profile_id, status) VALUES ($1, $2, $3, $4)',
+        [configurationId, OWNER_ID, profileId, 'connected']
+      );
+      await seedClient.query(
+        'INSERT INTO factory.configuration_profile_managed_items (configuration_id, kind, name, cloud_id) VALUES ($1, $2, $3, $4)',
+        [configurationId, 'instruction', 'other-owner-item', syntheticUuid(216)]
+      );
+      await seedClient.query(
+        'INSERT INTO factory.configuration_profile_publications (configuration_id, owner_id, revision_id, status, confirmed_revision_id, confirmed_at) VALUES ($1, $2, $3, $4, $5, now())',
+        [configurationId, OTHER_OWNER_ID, revisionId, 'confirmed', revisionId]
+      );
+      await seedClient.query('COMMIT');
+    } catch (error) {
+      await seedClient.query('ROLLBACK');
+      throw error;
+    } finally {
+      seedClient.release();
+    }
+
+    const outcome = await handleFactoryData({
+      request: requestFor(),
+      step: stepFor(),
+      context: contextFor(),
+    });
+
+    expect(outcome).toMatchObject({ kind: 'not_applicable' });
+    expect(await countRows('configurations')).toBe(1);
+    expect(await countRows('configuration_profile_bindings')).toBe(1);
+    expect(await countRows('configuration_profile_managed_items')).toBe(1);
+    expect(await countRows('configuration_profile_publications')).toBe(1);
+  });
+
+  it('retains content versions still referenced by another owner records', async () => {
+    const referencedContentId = syntheticUuid(221);
+    const unreferencedContentId = syntheticUuid(222);
+    const configurationId = syntheticUuid(223);
+    const revisionId = syntheticUuid(224);
+    const seedClient = await pool.connect();
+    try {
+      await seedClient.query('BEGIN');
+      for (const contentId of [referencedContentId, unreferencedContentId]) {
+        await seedClient.query(
+          'INSERT INTO factory.content_versions (id, owner_id, object_key, state) VALUES ($1, $2, $3, $4)',
+          [contentId, OWNER_ID, `content/${contentId}`, 'ready']
+        );
+        store.objects.set(`content/${contentId}`, CANARY);
+      }
+      await seedClient.query(
+        'INSERT INTO factory.configurations (id, owner_id, version, current_revision_id) VALUES ($1, $2, 1, $3)',
+        [configurationId, OTHER_OWNER_ID, revisionId]
+      );
+      await seedClient.query(
+        'INSERT INTO factory.configuration_revisions (id, configuration_id, version, prompt_content_id, workflow) VALUES ($1, $2, 1, $3, NULL)',
+        [revisionId, configurationId, referencedContentId]
+      );
+      await seedClient.query('COMMIT');
+    } catch (error) {
+      await seedClient.query('ROLLBACK');
+      throw error;
+    } finally {
+      seedClient.release();
+    }
+
+    const outcome = await handleFactoryData({
+      request: requestFor(),
+      step: stepFor(),
+      context: contextFor(),
+    });
+
+    expect(outcome).toMatchObject({ kind: 'succeeded', progress: { processed_count: 1 } });
+    expect(await countRows('content_versions')).toBe(1);
+    expect(store.objects.has(`content/${referencedContentId}`)).toBe(true);
+    expect(store.objects.has(`content/${unreferencedContentId}`)).toBe(false);
   });
 
   it('retries a blob failure and keeps version rows until storage deletion succeeds', async () => {
@@ -586,7 +774,7 @@ describe('handleFactoryData', () => {
 
     expect(first).toMatchObject({ kind: 'retry', errorCode: 'factory_data_blob_delete_failed' });
     expect(await countRows('content_versions')).toBe(11);
-    expect(await countRows('instruction_versions')).toBe(2);
+    expect(await countRows('instruction_versions')).toBe(4);
     expect(await countRows('tasks')).toBe(0);
 
     const second = await handleFactoryData({
@@ -597,7 +785,7 @@ describe('handleFactoryData', () => {
 
     expect(second).toMatchObject({ kind: 'succeeded' });
     expect(await countRows('content_versions')).toBe(1);
-    expect(await countRows('instruction_versions')).toBe(1);
+    expect(await countRows('instruction_versions')).toBe(2);
     expect(await countRows('tasks')).toBe(0);
   });
 
@@ -611,7 +799,63 @@ describe('handleFactoryData', () => {
     });
 
     expect(outcome.kind).toBe('continue');
-    expect(mockedWithKFactoryDatabase).not.toHaveBeenCalled();
+    expect(mockedWithKFactoryDeletionDatabase).not.toHaveBeenCalled();
     expect(await countRows('tasks')).toBe(1);
+  });
+
+  it('checks the deadline between blob deletes in a version batch', async () => {
+    await seedOwnerGraph();
+    let remaining = 60_000;
+    let blobDeleteCalls = 0;
+    store = createStore({
+      onDelete: () => {
+        blobDeleteCalls += 1;
+        if (blobDeleteCalls === 1) remaining = 5_000;
+      },
+    });
+    mockedKfactoryBlobStore.mockResolvedValue(store.store);
+    const controller = new AbortController();
+    const context = {
+      ...contextFor(),
+      remainingMs: () => remaining,
+      signal: controller.signal,
+    };
+
+    const outcome = await handleFactoryData({
+      request: requestFor(),
+      step: stepFor(),
+      context,
+    });
+
+    expect(outcome).toMatchObject({ kind: 'continue' });
+    expect(blobDeleteCalls).toBe(1);
+    expect(store.deleteSignals[0]).toBe(controller.signal);
+    expect(await countRows('tasks')).toBe(0);
+    expect(await countRows('instruction_versions')).toBe(4);
+  });
+
+  it('rolls back relational deletes and continues when the deadline is near', async () => {
+    await seedOwnerGraph();
+    let remainingChecks = 0;
+    const context = {
+      ...contextFor(),
+      remainingMs: () => {
+        remainingChecks += 1;
+        return remainingChecks >= 4 ? 5_000 : 60_000;
+      },
+    };
+
+    const outcome = await handleFactoryData({
+      request: requestFor(),
+      step: stepFor(),
+      context,
+    });
+
+    expect(outcome).toEqual({ kind: 'continue', progress: {} });
+    expect(await countRows('handoffs')).toBe(1);
+    expect(await countRows('handoff_revisions')).toBe(1);
+    expect(await countRows('handoff_revision_outputs')).toBe(1);
+    expect(await countRows('tasks')).toBe(1);
+    expect(await countRows('journal')).toBe(1);
   });
 });

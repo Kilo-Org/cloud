@@ -120,6 +120,36 @@ describe('handleApiRequestLog', () => {
     expect(mockedDeleteBlobs).not.toHaveBeenCalled();
   });
 
+  it('deletes request logs and the user opt-in even when the opt-in ledger has malformed entries', async () => {
+    await insertLogs(USER_ID, 1);
+    await db.insert(ai_gateway_request_logging_opt_ins).values({
+      opt_ins: [
+        { id: 'invalid' },
+        validOptIn(syntheticUuid(1), 'account', USER_ID),
+        validOptIn(syntheticUuid(2), 'account', OTHER_USER_ID),
+      ],
+    });
+    mockedDeleteBlobs.mockResolvedValue();
+
+    const outcome = await handleApiRequestLog({
+      request: requestFor(),
+      step: stepFor(),
+      context: contextFor(),
+    });
+
+    expect(outcome).toMatchObject({
+      kind: 'succeeded',
+      progress: { processed_count: 2 },
+    });
+    expect(await db.select().from(api_request_log_2)).toHaveLength(0);
+    const [optInsRow] = await db.select().from(ai_gateway_request_logging_opt_ins);
+    expect(optInsRow?.opt_ins).toEqual([
+      { id: 'invalid' },
+      expect.objectContaining({ target_type: 'account', target_id: OTHER_USER_ID }),
+    ]);
+    expect(mockedDeleteBlobs).toHaveBeenCalledTimes(1);
+  });
+
   it('deletes stored blobs before rows, preserves other users, and removes only account opt-ins', async () => {
     const rows = await insertLogs(USER_ID, 2);
     await insertLogs(OTHER_USER_ID, 1, 50);

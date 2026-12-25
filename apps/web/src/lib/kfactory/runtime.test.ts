@@ -127,6 +127,21 @@ it('recovers on the same instance after a rejected database credential is correc
   expect(corrected.end).not.toHaveBeenCalled();
 });
 
+it('opens the dedicated deletion database without the runtime feature flag', async () => {
+  delete process.env.FACTORY_ENABLED;
+  jest.mocked(readServerSecret).mockResolvedValue('deletion-credential');
+  const storage = mockKFactoryDatabase();
+  const { withKFactoryDeletionDatabase } = await import('./runtime');
+  const operation = jest.fn(async () => 'erased');
+
+  await expect(withKFactoryDeletionDatabase(operation)).resolves.toBe('erased');
+
+  expect(readServerSecret).toHaveBeenCalledWith('FACTORY_DELETION_DATABASE_URL');
+  expect(openKFactoryDatabase).toHaveBeenCalledWith('deletion-credential');
+  expect(operation).toHaveBeenCalledTimes(1);
+  expect(storage.query).not.toHaveBeenCalled();
+});
+
 it('lets in-flight database operations finish on the retired pool during rotation', async () => {
   enableKFactoryInProduction();
   const original = mockKFactoryDatabase();

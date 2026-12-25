@@ -68,36 +68,56 @@ type KFactoryDatabasePool = ReturnType<typeof openKFactoryDatabase> & {
   activeOperations: number;
 };
 
-let database: KFactoryDatabasePool | undefined;
+type KFactoryDatabasePoolSlot = { current: KFactoryDatabasePool | undefined };
 
-function closeRetiredPool(retired: KFactoryDatabasePool) {
-  if (retired === database || retired.activeOperations > 0) return;
+const runtimeDatabase: KFactoryDatabasePoolSlot = { current: undefined };
+const deletionDatabase: KFactoryDatabasePoolSlot = { current: undefined };
+
+function closeRetiredPool(slot: KFactoryDatabasePoolSlot, retired: KFactoryDatabasePool) {
+  if (retired === slot.current || retired.activeOperations > 0) return;
   void retired.pool
     .end()
     .catch(() => console.warn('Could not close retired KFactory database pool'));
+}
+
+async function withKFactoryPool<T>(
+  secretName: 'FACTORY_DATABASE_URL' | 'FACTORY_DELETION_DATABASE_URL',
+  slot: KFactoryDatabasePoolSlot,
+  operation: (db: KFactoryDatabase) => Promise<T>
+): Promise<T> {
+  const connectionString = await readServerSecret(secretName);
+  let current = slot.current;
+  if (current?.connectionString !== connectionString) {
+    const previous = current;
+    const { db, pool } = openKFactoryDatabase(connectionString);
+    if (process.env.VERCEL === '1') attachDatabasePool(pool);
+    current = { db, pool, connectionString, activeOperations: 0 };
+    slot.current = current;
+    if (previous) closeRetiredPool(slot, previous);
+  }
+
+  if (!current) throw new Error('KFactory database pool is unavailable');
+  current.activeOperations++;
+  try {
+    return await operation(current.db);
+  } finally {
+    current.activeOperations--;
+    closeRetiredPool(slot, current);
+  }
 }
 
 export async function withKFactoryDatabase<T>(
   operation: (db: KFactoryDatabase) => Promise<T>
 ): Promise<T> {
   if (!kfactoryEnabled()) throw new Error('KFactory is disabled');
-  const connectionString = await readServerSecret('FACTORY_DATABASE_URL');
-  if (database?.connectionString !== connectionString) {
-    const previous = database;
-    const { db, pool } = openKFactoryDatabase(connectionString);
-    if (process.env.VERCEL === '1') attachDatabasePool(pool);
-    database = { db, pool, connectionString, activeOperations: 0 };
-    if (previous) closeRetiredPool(previous);
-  }
+  return withKFactoryPool('FACTORY_DATABASE_URL', runtimeDatabase, operation);
+}
 
-  const current = database;
-  current.activeOperations++;
-  try {
-    return await operation(current.db);
-  } finally {
-    current.activeOperations--;
-    closeRetiredPool(current);
-  }
+/** Account-deletion access, independent of the KFactory runtime feature flag. */
+export function withKFactoryDeletionDatabase<T>(
+  operation: (db: KFactoryDatabase) => Promise<T>
+): Promise<T> {
+  return withKFactoryPool('FACTORY_DELETION_DATABASE_URL', deletionDatabase, operation);
 }
 
 export async function getKFactoryAccess(

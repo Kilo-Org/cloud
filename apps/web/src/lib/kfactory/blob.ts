@@ -33,8 +33,14 @@ export async function kfactoryBlobStore(): Promise<KFactoryBlobStore> {
       });
       return blob?.statusCode === 200 ? blob.stream : null;
     },
-    async delete(key) {
-      await del(key, { ...options, abortSignal: AbortSignal.timeout(10_000) });
+    async delete(key, deleteOptions) {
+      const timeout = AbortSignal.timeout(10_000);
+      await del(key, {
+        ...options,
+        abortSignal: deleteOptions?.signal
+          ? AbortSignal.any([timeout, deleteOptions.signal])
+          : timeout,
+      });
     },
   };
 }

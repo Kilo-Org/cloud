@@ -569,7 +569,7 @@ export const userExportsRouter = createTRPCRouter({
     .query(async ({ ctx }) => {
       requireSignedInSession(ctx);
       return {
-        enabled: await isCloudDataExportUIEnabled(ctx.user.google_user_email),
+        enabled: await isCloudDataExportUIEnabled(ctx.user.id),
         email: ctx.user.google_user_email,
       };
     }),

@@ -6,7 +6,7 @@ import { RequestDataDeletionCard } from './RequestDataDeletionCard';
 
 export default async function DataExportsPage() {
   const user = await getUserFromAuthOrRedirect('/users/sign_in?callbackPath=/data-exports');
-  const exportUIEnabled = (await isCloudDataExportUIEnabled(user.google_user_email)) === true;
+  const exportUIEnabled = (await isCloudDataExportUIEnabled(user.id)) === true;
 
   return (
     <PageLayout

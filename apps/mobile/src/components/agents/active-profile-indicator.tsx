@@ -56,7 +56,7 @@ export function ActiveProfileIndicator({
         className
       )}
       onPress={onPress}
-      hitSlop={8}
+      hitSlop={9}
       accessibilityRole="button"
       accessibilityLabel={accessibleLabel}
     >

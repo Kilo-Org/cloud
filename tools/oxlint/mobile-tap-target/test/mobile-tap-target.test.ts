@@ -71,16 +71,20 @@ test('reports Pressables with subminimum static height classes and no hitSlop', 
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 8);
+  assert.equal(expected.length, 24);
   assert.equal(exitCode, 1);
 
   const combined = report.diagnostics.find(diagnostic =>
     diagnostic.message.includes('h-11, min-h-12')
   );
   assert.ok(combined);
+
+  // A template token split by an interpolation (`h-1${step}`) is only a
+  // fragment; the standalone `h-11` beside it is what must be reported.
+  assert.ok(report.diagnostics.every(diagnostic => !/h-1(?!\d)/u.test(diagnostic.message)));
 });
 
-test('accepts non-Pressables, arbitrary sizes, larger scale steps, opaque classes, and hitSlop', async () => {
+test('accepts non-Pressables, sufficient sizes and hitSlop, opaque classes, and split templates', async () => {
   const { exitCode, stdout } = await runOxlint('valid.tsx');
   const report = JSON.parse(stdout) as OxlintOutput;
 

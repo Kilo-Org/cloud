@@ -1,9 +1,10 @@
 import { strFromU8, unzipSync } from 'fflate';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   CONFIG_ARCHIVE_FILE_NAME,
   configImportArchiveFromText,
+  configImportArchiveFromTextAsync,
   MAX_CONFIG_IMPORT_TEXT_LENGTH,
 } from '@/lib/config-import-archive';
 
@@ -42,5 +43,47 @@ describe('configImportArchiveFromText', () => {
   it('refuses text over the paste budget', () => {
     const oversized = 'x'.repeat(MAX_CONFIG_IMPORT_TEXT_LENGTH + 1);
     expect(configImportArchiveFromText(oversized)).toEqual({ ok: false, error: 'too-large' });
+  });
+});
+
+describe('configImportArchiveFromTextAsync', () => {
+  it('produces the same archive as the synchronous packager', async () => {
+    const text = '{"agent":{"review":{}}}\n';
+    await expect(configImportArchiveFromTextAsync(text)).resolves.toEqual(
+      configImportArchiveFromText(text)
+    );
+  });
+
+  it('refuses blank and oversized input', async () => {
+    await expect(configImportArchiveFromTextAsync('   ')).resolves.toEqual({
+      ok: false,
+      error: 'empty',
+    });
+    const oversized = 'x'.repeat(MAX_CONFIG_IMPORT_TEXT_LENGTH + 1);
+    await expect(configImportArchiveFromTextAsync(oversized)).resolves.toEqual({
+      ok: false,
+      error: 'too-large',
+    });
+  });
+
+  it('yields a macrotask before packaging', async () => {
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const pending = configImportArchiveFromTextAsync('{"agent":{}}');
+      // eslint-disable-next-line promise/prefer-await-to-then, promise/always-return
+      void pending.then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(settled).toBe(false);
+
+      await vi.runAllTimersAsync();
+      await expect(pending).resolves.toEqual(configImportArchiveFromText('{"agent":{}}'));
+      expect(settled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

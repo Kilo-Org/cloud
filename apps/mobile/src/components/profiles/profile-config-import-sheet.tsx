@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+/* eslint-disable max-lines -- the import sheet keeps paste, async preview, apply, and dismiss-guard state in one sheet */
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -29,7 +30,7 @@ import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { useSheetDismissGuard } from '@/components/ui/use-sheet-dismiss-guard';
-import { configImportArchiveFromText } from '@/lib/config-import-archive';
+import { configImportArchiveFromTextAsync } from '@/lib/config-import-archive';
 import { useConfigImportMutations } from '@/lib/hooks/use-config-import-mutations';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -41,6 +42,15 @@ type ProfileConfigImportSheetProps = Readonly<{
 }>;
 
 type Status = 'idle' | 'previewing' | 'applying';
+
+/**
+ * The mount flag, read through a call. A direct `mountedRef.current` read after
+ * an earlier guard in the same async body is narrowed by the compiler even
+ * though the sheet can unmount while the body awaits.
+ */
+function isStillMounted(ref: { readonly current: boolean }): boolean {
+  return ref.current;
+}
 
 /**
  * The mutation hooks report failures inline here: the sheet renders them above
@@ -73,6 +83,8 @@ export function ProfileConfigImportSheet({
 
   const textRef = useRef('');
   const archiveRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const previewingRef = useRef(false);
   // Remount token for the pasted-config field, which is uncontrolled.
   const [pasteToken, setPasteToken] = useState(0);
   const [views, setViews] = useState<readonly ImportCategoryView[]>([]);
@@ -86,6 +98,13 @@ export function ProfileConfigImportSheet({
   const [hasPreview, setHasPreview] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>('idle');
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const busy = status !== 'idle';
   const selectedCount = selectedImportCount(views, selection);
@@ -118,20 +137,32 @@ export function ProfileConfigImportSheet({
   };
 
   const runPreview = async () => {
-    setFailure(null);
-    const built = configImportArchiveFromText(textRef.current);
-    if (!built.ok) {
-      setFailure(
-        t(built.error === 'empty' ? 'profiles.importConfigEmpty' : 'profiles.importConfigTooLarge')
-      );
+    if (previewingRef.current) {
       return;
     }
+    previewingRef.current = true;
+    setFailure(null);
     setStatus('previewing');
     try {
+      const built = await configImportArchiveFromTextAsync(textRef.current);
+      if (!isStillMounted(mountedRef)) {
+        return;
+      }
+      if (!built.ok) {
+        setFailure(
+          t(
+            built.error === 'empty' ? 'profiles.importConfigEmpty' : 'profiles.importConfigTooLarge'
+          )
+        );
+        return;
+      }
       const result = await previewConfigImport.mutateAsync({
         profileId,
         archive: built.archive,
       });
+      if (!isStillMounted(mountedRef)) {
+        return;
+      }
       const categoryViews = importCategoryViews(result);
       archiveRef.current = built.archive;
       setViews(categoryViews);
@@ -139,8 +170,11 @@ export function ProfileConfigImportSheet({
       setIssues(importIssueViews(result));
       setHasPreview(true);
     } catch (error) {
-      setFailure(errorMessage(error) ?? t('profiles.importConfigPreviewFailed'));
+      if (isStillMounted(mountedRef)) {
+        setFailure(errorMessage(error) ?? t('profiles.importConfigPreviewFailed'));
+      }
     } finally {
+      previewingRef.current = false;
       setStatus('idle');
     }
   };

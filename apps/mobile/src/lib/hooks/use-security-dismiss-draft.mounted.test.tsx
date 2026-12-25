@@ -30,6 +30,9 @@ const kvMock = vi.hoisted(() => ({
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
   removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
+  listEntryValues: vi.fn(
+    async (_scope: string): Promise<{ k: string; v: string; updatedAt: number }[]> => []
+  ),
   countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
   listOldestKeys: vi.fn(
     async (_scope: string, _limit: number): Promise<{ k: string; updatedAt: number }[]> => []
@@ -98,6 +101,13 @@ beforeEach(() => {
       .toSorted((a, b) => a.updatedAt - b.updatedAt || (a.k < b.k ? -1 : Number(a.k > b.k)));
   kvMock.listEntries.mockImplementation(async scope =>
     rowsForScope(scope).map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
+  );
+  kvMock.listEntryValues.mockImplementation(async scope =>
+    rowsForScope(scope).map(entry => ({
+      k: entry.k,
+      v: entry.v,
+      updatedAt: entry.updatedAt,
+    }))
   );
   kvMock.countEntries.mockImplementation(async scope => rowsForScope(scope).length);
   kvMock.listOldestKeys.mockImplementation(async (scope, limit) =>
@@ -882,10 +892,10 @@ describe('useSecurityDismissFailures refresh', () => {
       'security-dismiss:personal:f2',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'u2 boom', retryable: true })
     );
-    const u1Entries = deferred<{ k: string; updatedAt: number }[]>();
-    const u2Entries = deferred<{ k: string; updatedAt: number }[]>();
-    kvMock.listEntries.mockImplementationOnce(() => u1Entries.promise);
-    kvMock.listEntries.mockImplementationOnce(() => u2Entries.promise);
+    const u1Entries = deferred<{ k: string; v: string; updatedAt: number }[]>();
+    const u2Entries = deferred<{ k: string; v: string; updatedAt: number }[]>();
+    kvMock.listEntryValues.mockImplementationOnce(() => u1Entries.promise);
+    kvMock.listEntryValues.mockImplementationOnce(() => u2Entries.promise);
 
     const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
     act(() => {
@@ -898,10 +908,32 @@ describe('useSecurityDismissFailures refresh', () => {
     });
     expect(latestFailures?.failures).toEqual([]);
 
-    await settleDeferred(u1Entries, [{ k: 'security-dismiss:personal:f1', updatedAt: 1 }]);
+    await settleDeferred(u1Entries, [
+      {
+        k: 'security-dismiss:personal:f1',
+        v: JSON.stringify({
+          reason: 'not_used',
+          comment: '',
+          lastError: 'u1 boom',
+          retryable: true,
+        }),
+        updatedAt: 1,
+      },
+    ]);
     expect(latestFailures?.failures).toEqual([]);
 
-    await settleDeferred(u2Entries, [{ k: 'security-dismiss:personal:f2', updatedAt: 2 }]);
+    await settleDeferred(u2Entries, [
+      {
+        k: 'security-dismiss:personal:f2',
+        v: JSON.stringify({
+          reason: 'not_used',
+          comment: '',
+          lastError: 'u2 boom',
+          retryable: true,
+        }),
+        updatedAt: 2,
+      },
+    ]);
     await waitFor(() => latestFailures?.failures[0]?.lastError === 'u2 boom');
     expect(latestFailures?.failures).toEqual([
       { findingId: 'f2', lastError: 'u2 boom', lastErrorKey: null, retryable: true },
@@ -922,10 +954,9 @@ describe('useSecurityDismissFailures refresh', () => {
       retryable: true,
     });
     seedStoredValue('draft:u1', 'security-dismiss:personal:f1', storedFailure);
-    kvMock.getItem.mockImplementation(() => Promise.resolve(storedFailure));
 
-    const firstEntries = deferred<{ k: string; updatedAt: number }[]>();
-    kvMock.listEntries.mockImplementationOnce(() => firstEntries.promise);
+    const firstEntries = deferred<{ k: string; v: string; updatedAt: number }[]>();
+    kvMock.listEntryValues.mockImplementationOnce(() => firstEntries.promise);
     const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
     act(() => {
       holder.current = TestRenderer.create(createElement(ProbeFailures, { scope: 'personal' }));
@@ -936,7 +967,9 @@ describe('useSecurityDismissFailures refresh', () => {
     });
     expect(latestFailures?.failures).toEqual([]);
 
-    await settleDeferred(firstEntries, [{ k: 'security-dismiss:personal:f1', updatedAt: 1 }]);
+    await settleDeferred(firstEntries, [
+      { k: 'security-dismiss:personal:f1', v: storedFailure, updatedAt: 1 },
+    ]);
     expect(latestFailures?.failures).toEqual([]);
   });
 
@@ -956,10 +989,10 @@ describe('useSecurityDismissFailures refresh', () => {
       'security-dismiss:org-1:f1',
       JSON.stringify({ reason: 'not_used', comment: '', lastError: 'org boom', retryable: true })
     );
-    const personalEntries = deferred<{ k: string; updatedAt: number }[]>();
-    const orgEntries = deferred<{ k: string; updatedAt: number }[]>();
-    kvMock.listEntries.mockImplementationOnce(() => personalEntries.promise);
-    kvMock.listEntries.mockImplementationOnce(() => orgEntries.promise);
+    const personalEntries = deferred<{ k: string; v: string; updatedAt: number }[]>();
+    const orgEntries = deferred<{ k: string; v: string; updatedAt: number }[]>();
+    kvMock.listEntryValues.mockImplementationOnce(() => personalEntries.promise);
+    kvMock.listEntryValues.mockImplementationOnce(() => orgEntries.promise);
 
     const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
     act(() => {
@@ -970,10 +1003,32 @@ describe('useSecurityDismissFailures refresh', () => {
     });
     expect(latestFailures?.failures).toEqual([]);
 
-    await settleDeferred(personalEntries, [{ k: 'security-dismiss:personal:f1', updatedAt: 1 }]);
+    await settleDeferred(personalEntries, [
+      {
+        k: 'security-dismiss:personal:f1',
+        v: JSON.stringify({
+          reason: 'not_used',
+          comment: '',
+          lastError: 'personal boom',
+          retryable: true,
+        }),
+        updatedAt: 1,
+      },
+    ]);
     expect(latestFailures?.failures).toEqual([]);
 
-    await settleDeferred(orgEntries, [{ k: 'security-dismiss:org-1:f1', updatedAt: 2 }]);
+    await settleDeferred(orgEntries, [
+      {
+        k: 'security-dismiss:org-1:f1',
+        v: JSON.stringify({
+          reason: 'not_used',
+          comment: '',
+          lastError: 'org boom',
+          retryable: true,
+        }),
+        updatedAt: 2,
+      },
+    ]);
     await waitFor(() => latestFailures?.failures[0]?.lastError === 'org boom');
     expect(latestFailures?.failures).toEqual([
       { findingId: 'f1', lastError: 'org boom', lastErrorKey: null, retryable: true },

@@ -1074,6 +1074,21 @@ export async function listOldestKeys(scope: string, limit: number): Promise<KVPa
 }
 
 /**
+ * Lists one scope's entries oldest-first (by `updated_at`, then key), each with
+ * its stored value and update time.
+ */
+export async function listEntryValues(scope: string): Promise<KVValuePair[]> {
+  validateScope(scope);
+  const db = await openDatabase();
+  return db
+    .select({ k: kv.k, v: kv.v, updatedAt: kv.updatedAt })
+    .from(kv)
+    .where(eq(kv.scope, scope))
+    .orderBy(asc(kv.updatedAt), asc(kv.k))
+    .all();
+}
+
+/**
  * Lists one scope's entries oldest-first (by `updated_at`), without values —
  * the eviction read path.
  */

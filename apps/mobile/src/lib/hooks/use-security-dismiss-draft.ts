@@ -7,6 +7,7 @@ import {
   clearDraft,
   draftScope,
   loadDraft,
+  parseStoredDraft,
   saveDraft,
   securityDismissDraftKey,
 } from '@/lib/persist/drafts';
@@ -213,12 +214,12 @@ export async function listSecurityDismissFailures(
   scope: string
 ): Promise<SecurityDismissFailure[]> {
   const prefix = `${SECURITY_DISMISS_KEY_PREFIX}${scope}:`;
-  const entries = await encryptedKv.listEntries(draftScope(userId));
+  const entries = await encryptedKv.listEntryValues(draftScope(userId));
   const inScope = entries.filter(entry => entry.k.startsWith(prefix));
   const loaded = await Promise.all(
     inScope.map(async entry => {
       const findingId = entry.k.slice(prefix.length);
-      const draft = await loadDraft(userId, entry.k, isSecurityDismissDraft);
+      const draft = await parseStoredDraft(userId, entry.k, entry.v, isSecurityDismissDraft);
       return { findingId, draft };
     })
   );

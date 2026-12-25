@@ -285,31 +285,24 @@ function reportDraftFailure(
 }
 
 /**
- * Loads one draft. Returns the parsed JSON value, or null when the key is
- * absent, the value is corrupt/unreadable, the value exceeds the 64 KB cap,
- * or the parsed value fails the caller's shape validator. The corrupt and
- * oversize cases report once and remove the entry so the next mount reads
- * nothing; the shape-mismatch case keeps the entry (another build may read it)
- * and reports at most once per process per key. The value shape is the
- * caller's contract: composer text stores a JSON string, and pending-review
- * stores a JSON `PendingReviewItem[]`.
+ * Parses and validates a draft value already read from storage. Shared by the
+ * single-key reader and the scope lister so both apply the same cap, report,
+ * shape-contract and cleanup rules. The corrupt and oversize cases report once
+ * and remove the entry so the next mount reads nothing; the shape-mismatch
+ * case keeps the entry (another build may read it) and reports at most once
+ * per process per key.
  */
-export async function loadDraft<T>(
+// oxlint-disable-next-line max-params -- the owner, entity key, raw value and shape validator are the four inputs shared by every stored draft reader
+export async function parseStoredDraft<T>(
   userId: string,
   entityKey: string,
+  raw: string,
   isValid: DraftShapeValidator<T>
 ): Promise<T | null> {
   if (!userId) {
     return null;
   }
-  // Held outside the try so a failure after the read can drop the exact entry
-  // it could not load; a failed read leaves nothing to drop.
-  let raw: string | null = null;
   try {
-    raw = await encryptedKv.getItem(draftScope(userId), entityKey);
-    if (raw === null) {
-      return null;
-    }
     if (utf8ByteLength(raw) > DRAFT_MAX_BYTES) {
       reportDraftFailure(
         new Error('stored draft exceeds the 64 KB cap'),
@@ -327,11 +320,37 @@ export async function loadDraft<T>(
     return parsed;
   } catch (error) {
     reportDraftFailure(error, 'read');
-    if (raw !== null) {
-      await clearDraftIfStill(userId, entityKey, raw);
-    }
+    await clearDraftIfStill(userId, entityKey, raw);
     return null;
   }
+}
+
+/**
+ * Loads one draft. Returns the parsed JSON value, or null when the key is
+ * absent, the value is corrupt/unreadable, the value exceeds the 64 KB cap,
+ * or the parsed value fails the caller's shape validator. The value shape is
+ * the caller's contract: composer text stores a JSON string, and pending-review
+ * stores a JSON `PendingReviewItem[]`.
+ */
+export async function loadDraft<T>(
+  userId: string,
+  entityKey: string,
+  isValid: DraftShapeValidator<T>
+): Promise<T | null> {
+  if (!userId) {
+    return null;
+  }
+  let raw: string | null = null;
+  try {
+    raw = await encryptedKv.getItem(draftScope(userId), entityKey);
+  } catch (error) {
+    reportDraftFailure(error, 'read');
+    return null;
+  }
+  if (raw === null) {
+    return null;
+  }
+  return parseStoredDraft(userId, entityKey, raw, isValid);
 }
 
 async function writeDraft({ epoch, userId, entityKey, value }: DraftWritePayload): Promise<void> {

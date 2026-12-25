@@ -329,6 +329,7 @@ import {
   isValidDbKey,
   listBlankStringCandidates,
   listEntries,
+  listEntryValues,
   listOldestKeys,
   listValues,
   MissingSQLCipherError,
@@ -391,6 +392,7 @@ describe('scope and key validation', () => {
     await expect(clearScope('')).rejects.toThrow(TypeError);
     await expect(clearScopePrefix('')).rejects.toThrow(TypeError);
     await expect(listEntries('')).rejects.toThrow(TypeError);
+    await expect(listEntryValues('')).rejects.toThrow(TypeError);
     await expect(listValues('')).rejects.toThrow(TypeError);
   });
 
@@ -1839,6 +1841,29 @@ describe('kv behavior', () => {
     await expect(listEntries('nope')).resolves.toEqual([]);
   });
 
+  it('listEntryValues returns k, v and updatedAt oldest-first by updated_at then key', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(2000);
+      await setItem('s', 'b', 'second');
+      await setItem('s', 'a', 'first');
+      vi.setSystemTime(1000);
+      await setItem('s', 'older', 'old');
+      await setItem('other', 'ignored', 'other');
+      sqlLog.length = 0;
+
+      await expect(listEntryValues('s')).resolves.toEqual([
+        { k: 'older', v: 'old', updatedAt: 1000 },
+        { k: 'a', v: 'first', updatedAt: 2000 },
+        { k: 'b', v: 'second', updatedAt: 2000 },
+      ]);
+      expect(sqlLog).toHaveLength(1);
+      await expect(listEntryValues('missing')).resolves.toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('listValues reads only the requested scope oldest-first with one statement', async () => {
     const clock = vi.spyOn(Date, 'now');
     try {
@@ -1994,6 +2019,22 @@ describe('kv behavior', () => {
     sqlLog.length = 0;
 
     await listEntries('s');
+
+    expect(sqlLog).toHaveLength(1);
+    const plan = currentHandle()
+      .prepare(`EXPLAIN QUERY PLAN ${sqlLog[0]}`)
+      .all('s')
+      .map(row => String((row as { detail: unknown }).detail));
+    expect(plan.some(line => line.includes('kv_scope_updated_at'))).toBe(true);
+    expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+  });
+
+  it('listEntryValues uses the covering index without a temporary sort', async () => {
+    await setItem('s', 'a', 'x');
+    await setItem('s', 'b', 'y');
+    sqlLog.length = 0;
+
+    await listEntryValues('s');
 
     expect(sqlLog).toHaveLength(1);
     const plan = currentHandle()

@@ -23,13 +23,23 @@ const HEAD = '<b>head</b> x< ';
 const TAIL = '<b>tail</b>';
 
 describe('convertHtmlToMarkdown generated fixtures', () => {
-  it('completes the large fixture within its processing budget', () => {
-    const value = `${HEAD}${'`a`b'.repeat(32_000)}${TAIL}`;
-    const start = performance.now();
-    const converted = convertHtmlToMarkdown(value);
-    const elapsed = performance.now() - start;
-    expect(elapsed).toBeLessThan(750);
-    expect(converted).toBe(`**head** x< ${'`a`b'.repeat(32_000)}${TAIL}`);
+  // This case also bounds deterministic work rather than wall clock; it is
+  // omitted from the four-case measurements below. Both fixtures stay below
+  // `MAX_CODE_SPANS` (4096) so the whole input is scanned rather than capped.
+  it('converts the large fixture in work linear in the input', () => {
+    const spans = 4_000;
+    const small = `${HEAD}${'`a`b'.repeat(spans / 4)}${TAIL}`;
+    const value = `${HEAD}${'`a`b'.repeat(spans)}${TAIL}`;
+    expect(scanMarkdownCode(value).some(range => range.unclosed)).toBe(false);
+    convertHtmlToMarkdown(`${HEAD}\`a\`b${TAIL}`);
+    const smallWork = countMarkdownWork(() => void convertHtmlToMarkdown(small));
+    let converted = '';
+    const largeWork = countMarkdownWork(() => {
+      converted = convertHtmlToMarkdown(value);
+    });
+    expect(largeWork.copiedUnits).toBeLessThan(smallWork.copiedUnits * 6 + value.length * 4);
+    expect(largeWork.readUnits).toBeLessThan(smallWork.readUnits * 6 + value.length * 4);
+    expect(converted).toBe(`**head** x< ${'`a`b'.repeat(spans)}**tail**`);
   });
 
   it('converts the short fixture exactly', () => {
@@ -44,13 +54,15 @@ describe('convertHtmlToMarkdown generated fixtures', () => {
   });
 
   // The four cases below bound deterministic work, not wall clock: a shared
-  // runner cannot separate the old shape from a busy machine. Measured on one
-  // VM, the earlier implementation ran the emphasis, root-break, root-sibling
-  // and image fixtures in 1259 ms, 3217 ms, 1537 ms and 1088 ms against 138 ms,
-  // 42 ms, 255 ms and 176 ms here. This branch's slowest case was therefore only
-  // 4.3x under the earlier implementation's fastest, and a suite-wide run on a
-  // loaded machine already pushed two of these fixtures past the clock twice, so
-  // no clock value both failed the old shape and passed this one.
+  // runner cannot separate the old shape from a busy machine. The large fixture
+  // case above uses the same approach but was not part of these measurements.
+  // Measured on one VM, the earlier implementation ran the emphasis, root-break,
+  // root-sibling and image fixtures in 1259 ms, 3217 ms, 1537 ms and 1088 ms
+  // against 138 ms, 42 ms, 255 ms and 176 ms here. This branch's slowest case
+  // was therefore only 4.3x under the earlier implementation's fastest, and a
+  // suite-wide run on a loaded machine already pushed two of these fixtures
+  // past the clock twice, so no clock value both failed the old shape and passed
+  // this one.
   //
   // Each case measures the same pass on a quarter of the value and on all of
   // it. A per-construct tail walk grows about 16x at 4x input, while one pass

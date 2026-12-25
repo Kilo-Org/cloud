@@ -296,8 +296,7 @@ export default function WorktreeFileRenderer({
     [file, parsed]
   );
   const canExpand = expansion?.status === 'available';
-  const requestedMode = getWorktreeFileViewMode(file, mode);
-  const viewMode = requestedMode === 'expanded' && !canExpand ? 'diff' : requestedMode;
+  const viewMode = getWorktreeFileViewMode(file, mode, canExpand);
   const expanded = viewMode === 'expanded';
   const [diffStyle, setDiffStyle] = useLocalStorage<WorktreeDiffStyle>(
     'cloud-agent:worktree-diff-style',
@@ -331,10 +330,6 @@ export default function WorktreeFileRenderer({
   }>();
   const highlighterResult: WorktreeFileHighlighterState =
     highlighter?.key === highlighterKey ? highlighter.result : { status: 'loading' };
-
-  useEffect(() => {
-    if (mode !== viewMode) onModeChange?.(viewMode);
-  }, [mode, viewMode, onModeChange]);
 
   useEffect(() => {
     if (!needsHighlighter) return;

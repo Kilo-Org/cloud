@@ -11,6 +11,7 @@ const readWorkspaceRegistryRows = jest.fn();
 const readManifestWorkspacesForSessions = jest.fn();
 const readWorkspacePullRequests = jest.fn();
 const readLatestSessionRuns = jest.fn();
+const findManifestWorkspaceForCloudAgentSession = jest.fn();
 
 jest.mock('./session-sync-summaries', () => ({
   listHostedSessionSummaries: (...args: Parameters<typeof listHostedSessionSummaries>) =>
@@ -33,6 +34,9 @@ jest.mock('./worktree-session-manifest', () => ({
     readWorkspacePullRequests(...args),
   readLatestSessionRuns: (...args: Parameters<typeof readLatestSessionRuns>) =>
     readLatestSessionRuns(...args),
+  findManifestWorkspaceForCloudAgentSession: (
+    ...args: Parameters<typeof findManifestWorkspaceForCloudAgentSession>
+  ) => findManifestWorkspaceForCloudAgentSession(...args),
   workspacePullRequestKey: (gitUrl: string | null, gitBranch: string | null) =>
     `${gitUrl ?? ''}\u0000${gitBranch ?? ''}`,
 }));
@@ -48,6 +52,51 @@ it('answers a missing session with one lookup for all tenants', async () => {
   ).resolves.toBeNull();
   expect(lookupHostedSessionSummary).toHaveBeenCalledTimes(1);
   expect(readAccessibleOrganizationIds).not.toHaveBeenCalled();
+});
+
+function selectChain(rows: unknown[]) {
+  const chain = {
+    from: () => chain,
+    where: () => chain,
+    orderBy: () => chain,
+    limit: () => Promise.resolve(rows),
+  };
+  return chain;
+}
+
+describe('readHostedSessionRow', () => {
+  it('reports the persisted cli_sessions_v2 version instead of synthesizing v2', async () => {
+    lookupHostedSessionSummary.mockResolvedValue({ ok: true, value: personalSummary });
+    findManifestWorkspaceForCloudAgentSession.mockResolvedValue(null);
+    const database = {
+      select: jest
+        .fn()
+        .mockReturnValueOnce(selectChain([]))
+        .mockReturnValueOnce(
+          selectChain([{ totalCostMicrodollars: null, title: 'Legacy title', version: 1 }])
+        ),
+    } as unknown as Parameters<typeof readHostedSessionRow>[0];
+
+    const result = await readHostedSessionRow(database, USER_ID, {
+      sessionId: PERSONAL_SESSION,
+    });
+
+    expect(result?.row.version).toBe(1);
+  });
+
+  it('reports unknown version 0 when the persisted row is gone', async () => {
+    lookupHostedSessionSummary.mockResolvedValue({ ok: true, value: personalSummary });
+    findManifestWorkspaceForCloudAgentSession.mockResolvedValue(null);
+    const database = {
+      select: jest.fn().mockReturnValueOnce(selectChain([])).mockReturnValueOnce(selectChain([])),
+    } as unknown as Parameters<typeof readHostedSessionRow>[0];
+
+    const result = await readHostedSessionRow(database, USER_ID, {
+      sessionId: PERSONAL_SESSION,
+    });
+
+    expect(result?.row.version).toBe(0);
+  });
 });
 
 const USER_ID = 'user-1';
@@ -110,6 +159,7 @@ beforeEach(() => {
   readAccessibleOrganizationIds.mockResolvedValue([ORGANIZATION_ID]);
   readWorkspacePullRequests.mockResolvedValue(new Map());
   readLatestSessionRuns.mockResolvedValue(new Map());
+  findManifestWorkspaceForCloudAgentSession.mockResolvedValue(null);
   readWorkspaceRegistryRows.mockImplementation(
     async (_database: unknown, scope: { organizationId: string | null }) =>
       scope.organizationId === null ? [] : [registryRow()]

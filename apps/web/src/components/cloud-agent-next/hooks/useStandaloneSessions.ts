@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -16,6 +16,7 @@ import {
   sidebarUserQueryKey,
   type sidebarListInput,
 } from './sidebar-queries';
+import { createPrChangeCoalescer } from './pr-change-coalescer';
 
 export const PR_LINK_ATTEMPT_HISTORY_LIMIT = 1000;
 
@@ -47,10 +48,9 @@ export function shouldRetryPrLinkVerification(failureCount: number, error: unkno
   );
 }
 
-export function nextPrLinkVerification(
-  sessions: readonly { session_id: string; prLinkVerificationKey?: string }[],
-  attempted: ReadonlyMap<string, string>
-) {
+export function nextPrLinkVerification<
+  T extends { session_id: string; prLinkVerificationKey?: string },
+>(sessions: readonly T[], attempted: ReadonlyMap<string, string>): T | undefined {
   return sessions.find(
     session =>
       session.prLinkVerificationKey !== undefined &&
@@ -108,7 +108,7 @@ export function useStandaloneSessions({
   listInput: ReturnType<typeof sidebarListInput>;
   searchInput: SidebarSearchInput;
   isSearchActive: boolean;
-  onPrChanged: () => void;
+  onPrChanged: (info: { hasWorkspace: boolean }) => void;
   userId?: string;
 }) {
   const trpc = useTRPC();
@@ -134,25 +134,63 @@ export function useStandaloneSessions({
     refetchInterval: query => getSessionActivityRefetchInterval(query.state.data?.results ?? []),
   });
   const attempted = useRef(new Map<string, string>());
-  const { mutate: verifyPrLink, isPending } = useMutation({
+  const prChanges = useRef<ReturnType<typeof createPrChangeCoalescer> | null>(null);
+  if (prChanges.current === null) prChanges.current = createPrChangeCoalescer();
+  const inFlight = useRef(false);
+  const candidateHasWorkspace = useRef(false);
+  const [settledVersion, setSettledVersion] = useState(0);
+  const mounted = useRef(true);
+  const onPrChangedRef = useRef(onPrChanged);
+  const flushPrChange = useCallback(() => {
+    const change = prChanges.current?.take();
+    if (change) onPrChangedRef.current(change);
+  }, []);
+  useEffect(() => {
+    if (onPrChangedRef.current === onPrChanged) return;
+    flushPrChange();
+    onPrChangedRef.current = onPrChanged;
+  }, [flushPrChange, onPrChanged]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      flushPrChange();
+    };
+  }, [flushPrChange]);
+  const { mutate: verifyPrLink } = useMutation({
     ...trpc.cliSessionsV2.refreshAssociatedPullRequest.mutationOptions(),
     retry: shouldRetryPrLinkVerification,
     onSuccess: result => {
-      if (result.associatedPr) onPrChanged();
+      if (!result.associatedPr) return;
+      prChanges.current?.recordChange(candidateHasWorkspace.current);
+      if (!mounted.current) flushPrChange();
+    },
+    onSettled: () => {
+      inFlight.current = false;
+      if (mounted.current) setSettledVersion(version => version + 1);
     },
   });
   const rows = isSearchActive ? search.data?.results : list.data?.cliSessions;
   useEffect(() => {
-    if (isPending || !rows) return;
+    if (inFlight.current) return;
+    if (!rows) {
+      flushPrChange();
+      return;
+    }
     const candidate = nextPrLinkVerification(rows, attempted.current);
-    if (!candidate?.prLinkVerificationKey) return;
+    if (!candidate?.prLinkVerificationKey) {
+      flushPrChange();
+      return;
+    }
+    inFlight.current = true;
+    candidateHasWorkspace.current = Boolean(candidate.cloud_agent_worktree_id);
     recordPrLinkVerificationAttempt(
       attempted.current,
       candidate.session_id,
       candidate.prLinkVerificationKey
     );
     verifyPrLink({ sessionId: candidate.session_id });
-  }, [isPending, rows, verifyPrLink]);
+  }, [flushPrChange, rows, settledVersion, verifyPrLink]);
   const standaloneSessions = useMemo(
     () =>
       list.data?.cliSessions.map(row => dbSessionToStoredSession(apiSessionToDbSession(row))) ?? [],

@@ -50,35 +50,50 @@ export function useSidebarSessions(options: UseSidebarSessionsOptions = {}) {
     [searchQuery, organizationId, createdOnPlatform, gitUrl]
   );
   const isSearchActive = Boolean(searchQuery.trim());
+  const invalidateSessions = useCallback(
+    (includeWorkspaces: boolean) => {
+      const scoped = (filter: { queryKey: readonly unknown[] }) =>
+        userId === undefined
+          ? filter
+          : { ...filter, queryKey: sidebarUserQueryKey(filter.queryKey, userId) };
+      void queryClient.invalidateQueries(scoped(trpc.cliSessionsV2.list.queryFilter(listInput)));
+      void queryClient.invalidateQueries(
+        scoped(trpc.cliSessionsV2.search.queryFilter(searchInput))
+      );
+      if (!includeWorkspaces) return;
+      void queryClient.invalidateQueries(
+        scoped(trpc.cliSessionsV2.listWorkspaces.infiniteQueryFilter(workspaceListInput))
+      );
+      const matchesScope = (queryKey: readonly unknown[]) => {
+        const input = sidebarQueryInput(queryKey);
+        return !!input && input.organizationId === organizationId && input.userId === userId;
+      };
+      void queryClient.invalidateQueries({
+        ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
+        predicate: query => matchesScope(query.queryKey),
+      });
+      void queryClient.invalidateQueries({
+        ...trpc.cliSessionsV2.workspaceChats.pathFilter(),
+        predicate: query => matchesScope(query.queryKey),
+      });
+    },
+    [listInput, organizationId, queryClient, searchInput, trpc, userId, workspaceListInput]
+  );
   const refetchSessions = useCallback(() => {
-    const scoped = (filter: { queryKey: readonly unknown[] }) =>
-      userId === undefined
-        ? filter
-        : { ...filter, queryKey: sidebarUserQueryKey(filter.queryKey, userId) };
-    void queryClient.invalidateQueries(scoped(trpc.cliSessionsV2.list.queryFilter(listInput)));
-    void queryClient.invalidateQueries(scoped(trpc.cliSessionsV2.search.queryFilter(searchInput)));
-    void queryClient.invalidateQueries(
-      scoped(trpc.cliSessionsV2.listWorkspaces.infiniteQueryFilter(workspaceListInput))
-    );
-    const matchesScope = (queryKey: readonly unknown[]) => {
-      const input = sidebarQueryInput(queryKey);
-      return !!input && input.organizationId === organizationId && input.userId === userId;
-    };
-    void queryClient.invalidateQueries({
-      ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
-      predicate: query => matchesScope(query.queryKey),
-    });
-    void queryClient.invalidateQueries({
-      ...trpc.cliSessionsV2.workspaceChats.pathFilter(),
-      predicate: query => matchesScope(query.queryKey),
-    });
-  }, [listInput, organizationId, queryClient, searchInput, trpc, userId, workspaceListInput]);
+    invalidateSessions(true);
+  }, [invalidateSessions]);
+  const handlePrChanged = useCallback(
+    ({ hasWorkspace }: { hasWorkspace: boolean }) => {
+      invalidateSessions(hasWorkspace);
+    },
+    [invalidateSessions]
+  );
   const workspaces = useWorkspaceSummaries(workspaceListInput, userId);
   const standalone = useStandaloneSessions({
     listInput,
     searchInput,
     isSearchActive,
-    onPrChanged: refetchSessions,
+    onPrChanged: handlePrChanged,
     userId,
   });
   useSidebarLiveUpdates({

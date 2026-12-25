@@ -8,6 +8,7 @@ import {
   getEffectiveOrganizationServiceFeeExemption,
   getOrganizationServiceFeeExemption,
   normalizeOrganizationServiceFeeExemptionReason,
+  OrganizationServiceFeeExemptionError,
   ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH,
   ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH,
   organizationServiceFeeExemptionLockKey,
@@ -87,11 +88,28 @@ describe('organization service fee exemptions', () => {
     expect(normalizeOrganizationServiceFeeExemptionReason('abc')).toBe('abc');
     expect(normalizeOrganizationServiceFeeExemptionReason('x'.repeat(500))).toBe('x'.repeat(500));
     expect(() => normalizeOrganizationServiceFeeExemptionReason('no')).toThrow(
+      OrganizationServiceFeeExemptionError
+    );
+    expect(() => normalizeOrganizationServiceFeeExemptionReason('no')).toThrow(
       'reason must be 3 to 500 characters after trimming'
+    );
+    expect(() => normalizeOrganizationServiceFeeExemptionReason('x'.repeat(501))).toThrow(
+      OrganizationServiceFeeExemptionError
     );
     expect(() => normalizeOrganizationServiceFeeExemptionReason('x'.repeat(501))).toThrow(
       'reason must be 3 to 500 characters after trimming'
     );
+    let invalidReasonError: unknown;
+    try {
+      normalizeOrganizationServiceFeeExemptionReason('no');
+    } catch (error) {
+      invalidReasonError = error;
+    }
+    expect(invalidReasonError).toBeInstanceOf(OrganizationServiceFeeExemptionError);
+    expect(invalidReasonError).toMatchObject({
+      code: 'invalid_reason',
+      message: 'reason must be 3 to 500 characters after trimming',
+    });
     expect(organizationServiceFeeExemptionLockKey(ORG_A)).toBe(`service-fee-exemption:${ORG_A}`);
   });
 

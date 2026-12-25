@@ -5,7 +5,7 @@
 //   - `replyToComment`        — NOT optimistic (per S7b contract):
 //                                the comment is appended only after the
 //                                server confirms, and page one of the
-//                                list is reconciled on success so the
+//                                list is reconciled on settle so the
 //                                next render includes the new comment.
 //                                The mutation hook toasts `onError` and
 //                                the inline reply input keeps its own
@@ -15,7 +15,7 @@
 //                                comment. Same non-optimistic contract
 //                                as replies: the comment is appended
 //                                only after the server confirms, and
-//                                the success reconcile of page one of
+//                                the settle reconcile of page one of
 //                                `listReviewThreads` (which fetches the
 //                                conversation comments) makes the
 //                                posted comment appear on the next
@@ -28,16 +28,17 @@
 //                                `listReviewThreads`, a provider's
 //                                `listDiscussions`), snapshots the
 //                                previous data in `onMutate`, and rolls
-//                                it back in `onError`. `onSuccess`
-//                                reconciles page one so a re-fetch
-//                                matches the server's eventual state.
+//                                it back in `onError`. Page one is
+//                                reconciled on settle so a re-fetch
+//                                matches the server's eventual state,
+//                                including after a lost response.
 //
 //   - `addReaction` /
 //     `removeReaction`        — OPTIMISTIC. Same pattern as resolve,
 //                                but the reducer walks into a specific
 //                                comment inside a specific thread to
 //                                flip `count` + `viewerHasReacted`.
-//                                Reconciles page one on success.
+//                                Reconciles page one on settle.
 //                                GitHub-only:
 //                                no provider exposes reactions through
 //                                the seam (the capability flag gates
@@ -206,6 +207,35 @@ function useDiscussionKeys(scope: ProviderPrScope) {
   };
 }
 
+/**
+ * The keys a conversation-comment reconcile runs against. Without an explicit
+ * or live ref, the GitHub fallback is the procedure-wide path filter, which is
+ * too broad for `reconcileFirstPage` (it drops unmounted PRs' retained pages).
+ * The comment input already carries the commented PR's identity, so GitHub
+ * scopes to that PR; provider arms carry their identity in the live scope.
+ */
+function discussionKeysForInput(params: {
+  trpc: ReturnType<typeof useTRPC>;
+  scope: ProviderPrScope;
+  keys: ReturnType<typeof useDiscussionKeys>;
+  input: { owner: string; repo: string; number: number };
+}): ReturnType<typeof useDiscussionKeys> {
+  const { trpc, scope, keys, input } = params;
+  if (scope.ref.platform !== 'github' || isScopedGithubRef(scope.ref)) {
+    return keys;
+  }
+  return {
+    threadsFilter: {
+      queryKey: trpc.githubPrReview.listReviewThreads.infiniteQueryKey({
+        owner: input.owner,
+        repo: input.repo,
+        number: input.number,
+      }),
+    },
+    generationKey: keys.generationKey,
+  };
+}
+
 // Fire-and-forget ON PURPOSE: v5 dispatches a mutation's terminal state only
 // after `onSuccess` resolves, and a blocked/offline network hangs the refetch
 // the invalidation triggers — an awaited reconcile would pin the composer/reply
@@ -326,6 +356,7 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
     },
     onError: (error: { message: string }) => {
       toast.error(discussionErrorToastMessage(error, 'reply'));
+      reconcileDiscussionCaches(queryClient, keys);
     },
     onSuccess: () => {
       reconcileDiscussionCaches(queryClient, keys);
@@ -355,6 +386,7 @@ const PR_COMMENT_UI_DEADLINE_MS = 15_000;
 
 export function useAddPrCommentMutation(ref?: ProviderPrRef) {
   const queryClient = useQueryClient();
+  const trpc = useTRPC();
   const scope = useDiscussionScope(ref);
   const keys = useDiscussionKeys(scope);
   const { getKey, rotateKey } = useHoistedOperationKey();
@@ -399,13 +431,16 @@ export function useAddPrCommentMutation(ref?: ProviderPrRef) {
         throw mapPrOperationError(error, 'pr-comment');
       }
     },
-    onSuccess: () => {
+    onSuccess: (_data, input: AddPrCommentInput) => {
       // Bare success announcement, mirroring useCreateReviewCommentMutation.
       announceForA11y(i18n.t('prReview.announce.commentPosted'));
-      reconcileDiscussionCaches(queryClient, keys);
+      reconcileDiscussionCaches(queryClient, discussionKeysForInput({ trpc, scope, keys, input }));
     },
-    onError: (error: { message: string }) => {
+    onError: (error: { message: string }, input: AddPrCommentInput) => {
       toast.error(discussionErrorToastMessage(error, 'pr-comment'));
+      // A UI-deadline/ambiguous failure may have posted the comment; reconcile
+      // the commented PR's page one without awaiting the refetch.
+      reconcileDiscussionCaches(queryClient, discussionKeysForInput({ trpc, scope, keys, input }));
     },
   });
 }
@@ -490,6 +525,7 @@ function useResolveToggleMutation(
       if (!(error instanceof AccountChangedError)) {
         toast.error(error.message);
       }
+      reconcileDiscussionCaches(queryClient, keys);
     },
     onSuccess: () => {
       reconcileDiscussionCaches(queryClient, keys);
@@ -578,6 +614,7 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
           }
         }
         toast.error(error.message);
+        reconcileDiscussionCaches(queryClient, keys);
       },
       onSuccess: () => {
         reconcileDiscussionCaches(queryClient, keys);
@@ -624,6 +661,7 @@ export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef)
           }
         }
         toast.error(error.message);
+        reconcileDiscussionCaches(queryClient, keys);
       },
       onSuccess: () => {
         reconcileDiscussionCaches(queryClient, keys);

@@ -4,7 +4,7 @@
 // `useMutation` options, and drive each callback directly. The hooks are
 // unledgered, so there is no operation-key assertion here; the tests pin the
 // optimistic reducer wiring, the rollback + classified toast, and the
-// success-only first-page reconcile.
+// first-page reconcile on both outcomes.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -225,10 +225,13 @@ describe('useUpdatePrCommentMutation', () => {
     });
   });
 
-  it('does not invalidate any thread cache when the edit fails', () => {
+  it('reconciles page one after rollback when the edit fails', () => {
     useUpdatePrCommentMutation();
     lastCapturedOptions?.onError?.(new Error('boom'), UPDATE_INPUT, undefined);
-    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: threadsKey(UPDATE_INPUT),
+      refetchType: 'none',
+    });
   });
 });
 
@@ -317,10 +320,13 @@ describe('useDeletePrCommentMutation', () => {
     });
   });
 
-  it('does not invalidate any thread cache when the delete fails', () => {
+  it('reconciles page one after rollback when the delete fails', () => {
     useDeletePrCommentMutation();
     lastCapturedOptions?.onError?.(new Error('boom'), DELETE_INPUT, undefined);
-    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: threadsKey(DELETE_INPUT),
+      refetchType: 'none',
+    });
   });
 });
 

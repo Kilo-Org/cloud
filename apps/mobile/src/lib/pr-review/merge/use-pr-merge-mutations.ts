@@ -2,7 +2,9 @@
 // S8 merge-side mutation hooks, s6: provider-aware through the
 // `providerReview` seam. Pattern mirrors the repo's existing
 // mutation hooks (useSessionMutations, useSecurityAgentMutations):
-//  - `onError` toasts the message
+//  - `onError` toasts the message and fire-and-forget refreshes the caches
+//    too, because a retryable/ambiguous failure (or a stale-head rejection)
+//    can leave the overview behind the server's state
 //  - `onSuccess` refreshes the overview and page one of the per-PR
 //    listFiles cache, and retires stale-head listChecks on GitHub
 //  - keeps the mutation hook thin and lets the sheet / section handle
@@ -149,7 +151,12 @@ async function invalidatePrCaches(
     reconcileFirstPage(queryClient, keys.files),
   ];
   if (keys.retireStaleChecks) {
-    queryClient.removeQueries({ queryKey: keys.checks, exact: true });
+    // Only unobserved entries are obsolete. A mounted overview still observes
+    // the current head's checks (the head SHA does not change on merge, and on
+    // update-branch the old observer stays mounted until the refreshed
+    // overview propagates the new SHA), so removing an active entry would drop
+    // a still-needed cache and force a rebuild/refetch.
+    queryClient.removeQueries({ queryKey: keys.checks, exact: true, type: 'inactive' });
   } else {
     refreshes.push(queryClient.invalidateQueries({ queryKey: keys.checks }));
   }
@@ -316,8 +323,12 @@ export function useMergePullRequestMutation(ref: ReviewWriteRef) {
       announceForA11y(message);
       await invalidatePrCaches(queryClient, buildPrMutationKeys(trpc, scope, vars.expectedHeadSha));
     },
-    onError: (error: { message: string }) => {
+    onError: (error: { message: string }, vars: MergeVars) => {
       announcingToast.error(prOperationToastMessage(error, 'merge'));
+      // A stale-head CONFLICT, `merged:false`, or an ambiguous timeout may
+      // have changed the PR (or merged it); refresh the overview and caches
+      // without pinning the mutation settle on the refetch.
+      void invalidatePrCaches(queryClient, buildPrMutationKeys(trpc, scope, vars.expectedHeadSha));
     },
   });
 }
@@ -334,8 +345,14 @@ export function useUpdateBranchMutation(ref: GitHubPrRef) {
 
   return useMutation(
     trpc.githubPrReview.updateBranch.mutationOptions({
-      onError: (error: { message: string }) => {
+      onError: (error: { message: string }, vars) => {
         announcingToast.error(error.message);
+        // A stale-head rejection still means the head moved; refresh the
+        // overview and retire obsolete checks without awaiting the refetch.
+        void invalidatePrCaches(
+          queryClient,
+          buildPrMutationKeys(trpc, scope, vars.expectedHeadSha)
+        );
       },
       onSuccess: async (_data, vars) => {
         await invalidatePrCaches(
@@ -399,6 +416,8 @@ export function useEnableAutoMergeMutation(ref: ReviewWriteRef) {
     },
     onError: (error: { message: string }) => {
       announcingToast.error(error.message);
+      // An ambiguous failure may have armed auto-merge on the server.
+      void queryClient.invalidateQueries({ queryKey: overviewKey });
     },
   });
 }
@@ -442,6 +461,8 @@ export function useDisableAutoMergeMutation(ref: ReviewWriteRef) {
     },
     onError: (error: { message: string }) => {
       announcingToast.error(error.message);
+      // An ambiguous failure may have cancelled auto-merge on the server.
+      void queryClient.invalidateQueries({ queryKey: overviewKey });
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: overviewKey });

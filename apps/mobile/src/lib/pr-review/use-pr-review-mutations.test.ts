@@ -311,10 +311,16 @@ describe('useCreateReviewCommentMutation (P1-A-08c wiring)', () => {
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
   });
 
-  it('does not refresh the PR review caches when the mutation fails', () => {
+  it('fire-and-forget refreshes the PR review caches when the mutation fails', () => {
     useCreateReviewCommentMutation(REF);
     lastCapturedOptions?.onError?.(new Error('boom'));
-    expect(invalidateQueriesMock).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
   });
 
   it('onSuccess invalidates the PR review caches (overview + threads)', async () => {
@@ -629,6 +635,14 @@ describe('useSubmitReviewMutation (P1-A-08c wiring)', () => {
     useSubmitReviewMutation(REF);
     lastCapturedOptions?.onError?.(new Error("Couldn't confirm — check the PR before retrying."));
     expect(toastErrorMock).toHaveBeenCalledWith("Couldn't confirm — check the PR before retrying.");
+    // The review may have been submitted before the response was lost.
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'getPullRequest'],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+      refetchType: 'none',
+    });
   });
 
   it('onSuccess invalidates the PR review caches (overview + threads)', async () => {

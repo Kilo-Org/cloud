@@ -16,8 +16,9 @@
 //     rides the input and `pr-operation-ledger.ts` is untouched.
 //
 //   - The reducer runs on `onMutate`, the snapshot is restored on `onError`,
-//     and `onSuccess` reconciles page one of the mutated PR's list so a
-//     re-fetch matches the server's eventual state.
+//     and page one of the mutated PR's list is reconciled after the outcome
+//     (fire-and-forget on failure) so a re-fetch matches the server's
+//     eventual state even when a response was lost.
 //
 // GitHub-only: the two procedures live on `githubPrReview` only (GitLab and
 // Bitbucket have no note-edit seam), so the UI slices withhold the affordance
@@ -128,7 +129,7 @@ function threadsQueryKey(
 /**
  * Edit a posted comment the viewer owns. Optimistic: the cached body is
  * replaced on `onMutate`, the snapshot restored on `onError`, and page one
- * of the mutated PR's list reconciled on success.
+ * of the mutated PR's list reconciled on success or after a failure rollback.
  */
 export function useUpdatePrCommentMutation() {
   const queryClient = useQueryClient();
@@ -158,10 +159,14 @@ export function useUpdatePrCommentMutation() {
       // would pin the success settle on that hang.
       void reconcileFirstPage(queryClient, threadsQueryKey(trpc, input));
     },
-    onError: (error, _input, context) => {
+    onError: (error, input, context) => {
       for (const [key, data] of context?.previous ?? []) {
         queryClient.setQueryData(key, data);
       }
+      // The rollback restores the snapshot and resets its freshness stamp; if
+      // the server applied the edit but the response was lost, page one must
+      // still reconcile with the server state.
+      void reconcileFirstPage(queryClient, threadsQueryKey(trpc, input));
       announcingToast.error(commentCrudFailure(error, 'edit').message);
     },
   });
@@ -171,7 +176,7 @@ export function useUpdatePrCommentMutation() {
  * Delete a posted comment the viewer owns. Optimistic: the row (or the whole
  * review thread, when the root comment goes) is removed on `onMutate`, the
  * snapshot restored on `onError`, and page one of the mutated PR's list
- * reconciled on success.
+ * reconciled on success or after a failure rollback.
  *
  * A retryable failure keeps the retry affordance the sheet's moderation
  * actions use: the native alert's Retry re-runs the same mutation. The replay
@@ -203,6 +208,9 @@ export function useDeletePrCommentMutation() {
       for (const [key, data] of context?.previous ?? []) {
         queryClient.setQueryData(key, data);
       }
+      // A lost delete response (or a server-side delete that now 404s) leaves
+      // the rollback stale; reconcile page one in the background either way.
+      void reconcileFirstPage(queryClient, threadsQueryKey(trpc, input));
       const failure = commentCrudFailure(error, 'delete');
       if (failure.kind === 'terminal') {
         announcingToast.error(failure.message);

@@ -6,6 +6,10 @@
 //     mutation could have changed (overview `getPullRequest` for
 //     `submitReview` because reviewDecision may flip; page one of the
 //     thread list for both because a new thread lands immediately)
+//   - `onError` fire-and-forget reconciles the same queries because a
+//     retryable/ambiguous failure may have committed the write on the
+//     server (the ledger cannot confirm it; the inline error asks the
+//     user to check the PR)
 //   - the sheet / composer ALSO renders inline errors because toasts
 //     paint behind formSheets on iOS
 //
@@ -243,6 +247,9 @@ export function useCreateReviewCommentMutation(ref: ReviewWriteRef) {
     },
     onError: (error: { message: string }) => {
       announcingToast.error(prOperationToastMessage(error, 'create-comment'));
+      // Fire-and-forget: a retryable/ambiguous failure can have landed on the
+      // server, and the inline error tells the user to check the PR.
+      void invalidateReviewCaches(queryClient, keys);
     },
   });
 }
@@ -303,6 +310,9 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
     },
     onError: (error: { message: string }) => {
       announcingToast.error(prOperationToastMessage(error, 'submit-review'));
+      // Fire-and-forget: a retryable/ambiguous failure can have submitted the
+      // review, so `reviewDecision` and the thread list must still refresh.
+      void invalidateReviewCaches(queryClient, keys);
     },
   });
 }

@@ -494,7 +494,7 @@ describe('useAddPrCommentMutation (regular PR conversation comment wiring)', () 
     // The key stays stable so the ledger dedupes the same-key retry.
     expect(hoistedKeys.rotateKey).not.toHaveBeenCalled();
 
-    lastCapturedOptions?.onError?.(thrown);
+    lastCapturedOptions?.onError?.(thrown, ADD_COMMENT_INPUT);
     expect(toastErrorMock).toHaveBeenCalledWith('Could not post comment.');
   });
 
@@ -552,13 +552,17 @@ describe('useAddPrCommentMutation (regular PR conversation comment wiring)', () 
     invalidateQueriesMock.mockReturnValue(new Promise(() => undefined));
     useAddPrCommentMutation();
 
-    const settled = lastCapturedOptions?.onSuccess?.();
+    const settled = lastCapturedOptions?.onSuccess?.(undefined, ADD_COMMENT_INPUT);
 
     // Returns synchronously — nothing for the mutation to await — while the
     // invalidation still fires in the background.
     expect(settled).toBeUndefined();
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['githubPrReview', 'listReviewThreads'],
+      queryKey: [
+        'githubPrReview',
+        'listReviewThreads',
+        { owner: 'octocat', repo: 'hello', number: 1 },
+      ],
       refetchType: 'none',
     });
   });
@@ -568,7 +572,7 @@ describe('useAddPrCommentMutation (regular PR conversation comment wiring)', () 
     useAddPrCommentMutation();
 
     await lastCapturedOptions?.mutationFn?.(ADD_COMMENT_INPUT);
-    await lastCapturedOptions?.onSuccess?.();
+    await lastCapturedOptions?.onSuccess?.(undefined, ADD_COMMENT_INPUT);
 
     expect(announceForA11y).toHaveBeenCalledWith('Comment posted');
   });
@@ -576,17 +580,37 @@ describe('useAddPrCommentMutation (regular PR conversation comment wiring)', () 
   it('toasts the retryable comment copy for a generic failure, never the raw provider message', () => {
     useAddPrCommentMutation();
     lastCapturedOptions?.onError?.(
-      new Error('You do not have access to this repository. Install the Kilo GitHub App.')
+      new Error('You do not have access to this repository. Install the Kilo GitHub App.'),
+      ADD_COMMENT_INPUT
     );
     expect(toastErrorMock).toHaveBeenCalledWith('Could not post comment.');
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: [
+        'githubPrReview',
+        'listReviewThreads',
+        { owner: 'octocat', repo: 'hello', number: 1 },
+      ],
+      refetchType: 'none',
+    });
   });
 
-  it('onSuccess reconciles the listReviewThreads cache (the conversation comments query)', async () => {
+  it('onSuccess reconciles the commented PR listReviewThreads cache', async () => {
     useAddPrCommentMutation();
 
-    await lastCapturedOptions?.onSuccess?.();
+    await lastCapturedOptions?.onSuccess?.(undefined, ADD_COMMENT_INPUT);
 
-    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+    const scopedKey = {
+      queryKey: [
+        'githubPrReview',
+        'listReviewThreads',
+        { owner: 'octocat', repo: 'hello', number: 1 },
+      ],
+      refetchType: 'none',
+    };
+    expect(invalidateQueriesMock).toHaveBeenCalledWith(scopedKey);
+    // Never the procedure-wide prefix: reconcileFirstPage drops every
+    // unmounted thread cache under that prefix (other PRs included).
+    expect(invalidateQueriesMock).not.toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'listReviewThreads'],
       refetchType: 'none',
     });
@@ -673,8 +697,21 @@ describe('useAddPrCommentMutation (s6 provider arms)', () => {
     scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
     useAddPrCommentMutation(GITLAB_REF);
 
-    await lastCapturedOptions?.onSuccess?.();
+    await lastCapturedOptions?.onSuccess?.(undefined, ADD_COMMENT_INPUT);
 
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['providerReview', 'listDiscussions', GITLAB_IDENTITY],
+      refetchType: 'none',
+    });
+  });
+
+  it('onError reconciles the provider discussions cache too', () => {
+    scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
+    useAddPrCommentMutation(GITLAB_REF);
+
+    lastCapturedOptions?.onError?.(new Error('boom'), ADD_COMMENT_INPUT);
+
+    expect(toastErrorMock).toHaveBeenCalledWith('Could not post comment.');
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['providerReview', 'listDiscussions', GITLAB_IDENTITY],
       refetchType: 'none',
@@ -687,7 +724,7 @@ describe('useAddPrCommentMutation (s6 provider arms)', () => {
     useAddPrCommentMutation(BITBUCKET_REF);
 
     await lastCapturedOptions?.mutationFn?.(ADD_COMMENT_INPUT);
-    await lastCapturedOptions?.onSuccess?.();
+    await lastCapturedOptions?.onSuccess?.(undefined, ADD_COMMENT_INPUT);
 
     expect(announceForA11y).toHaveBeenCalledWith('Comment posted');
   });
@@ -695,7 +732,7 @@ describe('useAddPrCommentMutation (s6 provider arms)', () => {
   it('toasts the retryable comment copy for a generic provider failure', () => {
     scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
     useAddPrCommentMutation(GITLAB_REF);
-    lastCapturedOptions?.onError?.(new Error('boom'));
+    lastCapturedOptions?.onError?.(new Error('boom'), ADD_COMMENT_INPUT);
     expect(toastErrorMock).toHaveBeenCalledWith('Could not post comment.');
   });
 });
@@ -792,6 +829,10 @@ describe('useResolveThreadMutation (generation guard + chainSave)', () => {
     opts.onError?.(new Error('boom'), { threadId: 't1' }, context);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'listReviewThreads'],
+      refetchType: 'none',
+    });
   });
 });
 
@@ -987,6 +1028,10 @@ describe('useAddReactionMutation (generation guard + scope.id)', () => {
     opts.onError?.(new Error('boom'), { commentNodeId: 'c1', content: 'THUMBS_UP' }, context);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'listReviewThreads'],
+      refetchType: 'none',
+    });
   });
 });
 
@@ -1014,6 +1059,10 @@ describe('useRemoveReactionMutation (generation guard + scope.id)', () => {
     opts.onError?.(new Error('boom'), { commentNodeId: 'c1', content: 'THUMBS_UP' }, context);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['githubPrReview', 'listReviewThreads'],
+      refetchType: 'none',
+    });
   });
 });
 
@@ -1114,7 +1163,7 @@ describe('discussion cache reconcile (real QueryClient)', () => {
     client.clear();
   });
 
-  it('does not refresh retained thread pages when the mutation fails', async () => {
+  it('reconciles only page one of retained thread pages when the mutation fails', async () => {
     const calls: number[] = [];
     const { client, observer, unsubscribe } = await mountRetainedThreads(calls);
     calls.length = 0;
@@ -1122,11 +1171,11 @@ describe('discussion cache reconcile (real QueryClient)', () => {
     const opts = captureOptions(() => useReplyToCommentMutation(GITHUB_REF));
     expect('onSettled' in opts).toBe(false);
     opts.onError?.(new Error('boom'));
-    await Promise.resolve();
 
-    expect(calls).toEqual([]);
-    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
-    expect(client.getQueryState(THREADS_KEY)?.isInvalidated).toBe(false);
+    await vi.waitFor(() => {
+      expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+    });
+    expect(calls).toEqual([0]);
 
     unsubscribe();
     client.clear();

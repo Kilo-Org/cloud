@@ -1177,8 +1177,12 @@ jobs:
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
           GROUP: ${{ matrix.group }}
-          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '14GiB' || 'off' }}
-          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
+          # Warm VMs cap each slot at 21g. web and storybook run one large
+          # compiler, so they can spend more of it; the packages groups keep
+          # the conservative budget for their concurrent workspace rows.
+          GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && (matrix.group == 'web' || matrix.group == 'storybook') && '19GiB' || startsWith(runner.name, 'kwf-spot-') && '14GiB' || 'off' }}
+          TSGO_CHECKERS: ${{ startsWith(runner.name, 'kwf-spot-') && (matrix.group == 'web' || matrix.group == 'storybook') && '8' || startsWith(runner.name, 'kwf-spot-') && '4' || '8' }}
+          TSGO_WEB_GOMAXPROCS: ${{ startsWith(runner.name, 'kwf-spot-') && (matrix.group == 'web' || matrix.group == 'storybook') && '12' || '8' }}
         run: scripts/typecheck-all.sh --group "$GROUP"
 
       - name: Write check cache marker

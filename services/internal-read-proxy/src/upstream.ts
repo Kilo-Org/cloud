@@ -7,7 +7,11 @@ import {
 import { readBoundedBody as readSharedBoundedBody } from '@kilocode/worker-utils';
 import {
   INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
+  INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_SPECS,
+  INTERNAL_READ_PROXY_EXACT_SECRET_SPECS,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
+  INTERNAL_READ_PROXY_URL_CREDENTIAL_SPECS,
+  type InternalReadProxyCredentialSpec,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
@@ -1058,30 +1062,38 @@ function redactKeyValueEquals(text: string): string {
   return cursor === 0 ? text : out + text.slice(cursor);
 }
 
+function createSubstringGuard(
+  specs: readonly InternalReadProxyCredentialSpec[]
+): (text: string) => boolean {
+  const guardTokens = specs.map(spec => spec.guardToken);
+  return text => guardTokens.some(token => text.indexOf(token) !== -1);
+}
+
+function createRedactionSpecTier(
+  specs: readonly InternalReadProxyCredentialSpec[],
+  flags = 'g'
+): PatternTier {
+  return {
+    guard: createSubstringGuard(specs),
+    pattern: new RegExp(specs.map(spec => spec.redactionSource).join('|'), flags),
+    replacement: SECRET,
+  };
+}
+
+const PROVIDER_API_KEY_TIER = createRedactionSpecTier(
+  INTERNAL_READ_PROXY_EXACT_SECRET_SPECS.filter(spec => spec.redactionGroup === 'provider-api-key')
+);
+const PROVIDER_GIT_TOKEN_TIER = createRedactionSpecTier(
+  INTERNAL_READ_PROXY_EXACT_SECRET_SPECS.filter(
+    spec => spec.redactionGroup === 'provider-git-token'
+  )
+);
+
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
-  {
-    guard: text =>
-      text.indexOf('kilo_irp_') !== -1 ||
-      text.indexOf('xaat-') !== -1 ||
-      text.indexOf('xapt-') !== -1 ||
-      text.indexOf('sntry') !== -1 ||
-      text.indexOf('phx_') !== -1,
-    pattern:
-      /kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_+/=-]+|phx_[A-Za-z0-9_-]+/g,
-    replacement: SECRET,
-  },
-  {
-    // UTS PATs and org bot keys (`services/uts/src/pat/format.ts`): prefix + 43-char body +
-    // 6-char checksum. The prefix alone is distinctive enough to match partial forms.
-    guard: text => text.indexOf('kilo_pat_') !== -1 || text.indexOf('kilo_bot_') !== -1,
-    pattern: /kilo_(?:pat|bot)_[A-Za-z0-9_-]+/g,
-    replacement: SECRET,
-  },
-  {
-    guard: text => text.indexOf('sk-') !== -1,
-    pattern: /sk-[A-Za-z0-9_-]{16,}/g,
-    replacement: SECRET,
-  },
+  // UTS PATs, org bot keys, and internal-read-proxy tokens; the prefix alone is distinctive
+  // enough to match partial forms. Guards and patterns come from the canonical contract specs.
+  createRedactionSpecTier(INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_SPECS),
+  PROVIDER_API_KEY_TIER,
   {
     // Quoted and escaped JSON credential fields (`"token":…`, `\"password\":…`, `'secret':…`),
     // unified with `SENSITIVE_FIELD_KEY_RE` across strings, primitives, and nested containers.
@@ -1117,22 +1129,14 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
     redact: redactBareSecretFields,
   },
-  {
-    guard: text => text.indexOf('ghp_') !== -1 || text.indexOf('github_pat_') !== -1,
-    pattern: /ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/g,
-    replacement: SECRET,
-  },
+  PROVIDER_GIT_TOKEN_TIER,
   {
     guard: text => text.length >= 7 && /(?:bearer|basic)\s/i.test(text),
     pattern: /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi,
     replacement: `$1 ${SECRET}`,
   },
-  {
-    guard: text => text.indexOf('://') !== -1,
-    // Connection strings and Sentry DSNs (`https://<public key>@<host>/<project id>`).
-    pattern: /postgres(?:ql)?:\/\/[^\s'"]+|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/gi,
-    replacement: SECRET,
-  },
+  // Connection strings and Sentry DSNs (public key in URL userinfo).
+  createRedactionSpecTier(INTERNAL_READ_PROXY_URL_CREDENTIAL_SPECS, 'gi'),
   {
     guard: text => text.indexOf('=') !== -1,
     redact: redactKeyValueEquals,

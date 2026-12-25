@@ -37,6 +37,7 @@ const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
 const LOCAL_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 export const SUPPORTED_SERVICES = [...internalReadProxyCliContract.services];
+const TOKEN_PREFIX = internalReadProxyCliContract.tokenPrefix;
 export const TOKEN_PATTERN = new RegExp(internalReadProxyCliContract.tokenPattern);
 
 export function validateService(service) {
@@ -63,14 +64,16 @@ export function tokenEnvVars(service, scope = 'prod') {
 
 /** Refuses any token that is not a well-formed `kilo_irp_<service>_` token for `service`. */
 function assertTokenForService(token, service, source) {
-  if (token.startsWith(`kilo_irp_${service}_`) && TOKEN_PATTERN.test(token)) return token;
-  const other = SUPPORTED_SERVICES.find(candidate => token.startsWith(`kilo_irp_${candidate}_`));
+  if (token.startsWith(`${TOKEN_PREFIX}${service}_`) && TOKEN_PATTERN.test(token)) return token;
+  const other = SUPPORTED_SERVICES.find(candidate =>
+    token.startsWith(`${TOKEN_PREFIX}${candidate}_`)
+  );
   if (other !== undefined && other !== service) {
     throw new Error(
       `${source} holds a "${other}" token, but this command needs a "${service}" token. Run "node scripts/kilo-read.mjs login --service ${service}".`
     );
   }
-  throw new Error(`${source} does not hold a valid kilo_irp_${service}_<token> token.`);
+  throw new Error(`${source} does not hold a valid ${TOKEN_PREFIX}${service}_<token> token.`);
 }
 
 export function validateOrigin(rawOrigin) {
@@ -190,7 +193,7 @@ export function saveToken(token, { service, origin = DEFAULT_ORIGIN } = {}) {
     const matched = TOKEN_PATTERN.exec(trimmedToken);
     if (!matched) {
       throw new Error(
-        'The pasted token does not match the expected kilo_irp_<service>_... format.'
+        `The pasted token does not match the expected ${TOKEN_PREFIX}<service>_... format.`
       );
     }
     safeService = matched[1];

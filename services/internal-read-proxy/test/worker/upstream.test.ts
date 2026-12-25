@@ -1,4 +1,14 @@
-import type { BundleResult, MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_AUDIT_EXACT_SECRET_PATTERN,
+  INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN,
+  INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
+  INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_SPECS,
+  INTERNAL_READ_PROXY_EXACT_SECRET_SPECS,
+  INTERNAL_READ_PROXY_URL_CREDENTIAL_SPECS,
+  type BundleResult,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchWebEligibility } from '../../src/auth';
@@ -129,6 +139,62 @@ describe('hasCredentialPrefix', () => {
   );
 });
 
+describe('canonical credential pattern parity', () => {
+  const joinParts = (...parts: readonly string[]): string => parts.join('');
+
+  it('covers every canonical credential-prefix spec and redacts it', () => {
+    const samples: Record<string, string> = {
+      [joinParts('kilo', '_irp_')]: joinParts('kilo', '_irp_axiom_', 'A'.repeat(43)),
+      [joinParts('kilo', '_pat_')]: joinParts('kilo', '_pat_', 'A'.repeat(43), 'Bcdefg'),
+      [joinParts('kilo', '_bot_')]: joinParts('kilo', '_bot_', 'A'.repeat(43), 'Bcdefg'),
+      [joinParts('xaa', 't-')]: joinParts('xaa', 't-', 'fixture123456'),
+      [joinParts('xap', 't-')]: joinParts('xap', 't-', 'fixture123456'),
+      [joinParts('snt', 'ry')]: joinParts('snt', 'ry', 's_', 'fixture123', '_abc='),
+      [joinParts('ph', 'x_')]: joinParts('ph', 'x_', 'fixture'),
+    };
+    expect(
+      new Set(INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_SPECS.map(spec => spec.guardToken))
+    ).toEqual(new Set(Object.keys(samples)));
+    for (const [guardToken, sample] of Object.entries(samples)) {
+      expect(hasCredentialPrefix(sample), guardToken).toBe(true);
+      expect(redactSensitive(`leaked ${sample} end`), guardToken).toBe('leaked [secret] end');
+    }
+  });
+
+  it('redacts canonical provider secrets and URL credentials with stateless guards', () => {
+    const expectedExactGuardTokens = [
+      String.fromCharCode(115, 107, 45),
+      String.fromCharCode(103, 104, 112, 95),
+      String.fromCharCode(103, 105, 116, 104, 117, 98, 95, 112, 97, 116, 95),
+    ];
+    expect(INTERNAL_READ_PROXY_EXACT_SECRET_SPECS.map(spec => spec.guardToken)).toEqual(
+      expectedExactGuardTokens
+    );
+    for (const spec of INTERNAL_READ_PROXY_EXACT_SECRET_SPECS) {
+      const sample = `${spec.guardToken}${'a'.repeat(48)}`;
+      expect(INTERNAL_READ_PROXY_AUDIT_EXACT_SECRET_PATTERN.test(sample), spec.guardToken).toBe(
+        true
+      );
+      expect(redactSensitive(`leaked ${sample} end`), spec.guardToken).toBe('leaked [secret] end');
+    }
+    expect(INTERNAL_READ_PROXY_URL_CREDENTIAL_SPECS).toHaveLength(2);
+    for (const sample of [
+      joinParts('postgres:', '//example.test/app'),
+      joinParts('https://', 'abcdef', String.fromCharCode(64), 'example.com/42'),
+    ]) {
+      expect(INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(sample)).toBe(true);
+      expect(redactSensitive(`leaked ${sample} end`)).toBe('leaked [secret] end');
+    }
+    for (const pattern of [
+      INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
+      INTERNAL_READ_PROXY_AUDIT_EXACT_SECRET_PATTERN,
+      INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN,
+    ]) {
+      expect(pattern.global).toBe(false);
+    }
+  });
+});
+
 describe('isSensitiveFieldKey', () => {
   it.each([
     'session_key',
@@ -161,6 +227,7 @@ describe('redactSensitive', () => {
     ['sntrys_eyJpYXQiOjE3MDB9_abc=', '[secret]'],
     ['sntrys_eyJpYXQiOjE3MDB9_ab+c/def==', '[secret]'],
     ['sntryu_0123456789abcdef', '[secret]'],
+    [['ph', 'x_', 'fixture'].join(''), '[secret]'],
     ['sntryu_0123456789ab+c/def', '[secret]'],
     ['sk-proj-0123456789abcdefABCD', '[secret]'],
     [`ghp_${'a'.repeat(36)}`, '[secret]'],

@@ -151,7 +151,7 @@ export const INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS = 512;
 export const INTERNAL_READ_PROXY_MAX_RESULT_ROWS =
   internalReadProxyCliContract.bounds.maxResultRows;
 
-export const INTERNAL_READ_PROXY_TOKEN_PREFIX = 'kilo_irp_';
+export const INTERNAL_READ_PROXY_TOKEN_PREFIX = internalReadProxyCliContract.tokenPrefix;
 /** `kilo_irp_<service>_<43 base64url chars from 32 random bytes>`. */
 export const INTERNAL_READ_PROXY_TOKEN_PATTERN = new RegExp(
   internalReadProxyCliContract.tokenPattern

@@ -1,3 +1,5 @@
+const internalReadProxyTokenPrefix = ['kilo', '_irp_'].join('');
+
 const internalReadProxyServices = [
   'db',
   'axiom',
@@ -52,7 +54,8 @@ const internalReadProxyCliContract = {
   services: internalReadProxyServices,
   pylonTimeFields: ['created_at', 'updated_at'],
   posthogActiveValues: ['true', 'false', 'STALE'],
-  tokenPattern: `^kilo_irp_(${internalReadProxyServices.join('|')})_[A-Za-z0-9_-]{43}$`,
+  tokenPrefix: internalReadProxyTokenPrefix,
+  tokenPattern: `^${internalReadProxyTokenPrefix}(${internalReadProxyServices.join('|')})_[A-Za-z0-9_-]{43}$`,
   bounds: {
     maxResultRows: 1000,
     maxResultColumns: 200,

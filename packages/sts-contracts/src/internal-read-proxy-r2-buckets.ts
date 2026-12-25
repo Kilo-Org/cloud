@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  INTERNAL_READ_PROXY_AUDIT_EXACT_SECRET_PATTERN,
   INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN,
   INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
 } from './internal-read-proxy-secret-patterns';
@@ -82,20 +83,16 @@ const INVALID_PREFIX_CHAR = /[\u0000-\u0020\u007f\ud800-\udfff\\]/u;
 
 /**
  * Credential-like values the audit allowlist (`isInternalReadProxyAuditEvent` in
- * `internal-read-proxy.ts`) rejects in any attribute. The shared prefix and Authorization-header
- * patterns live in the leaf `./internal-read-proxy-secret-patterns` module so the Worker guards
- * and this contract check use one definition; a prefix that would poison the `token.issued` audit
- * event is refused at mint-schema parse instead of inside the ledger transaction.
+ * `internal-read-proxy.ts`) rejects in any attribute. The shared patterns live in the leaf
+ * `./internal-read-proxy-secret-patterns` module so the Worker guards and this contract check use
+ * one definition; a prefix that would poison the `token.issued` audit event is refused at
+ * mint-schema parse instead of inside the ledger transaction.
  */
-// Case-sensitive: avoids false positives on lowercase `task-…` or `surveyj.users.id` identifiers
-// in SQL previews while keeping provider key prefixes and `eyJ` JWT headers strict.
-const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =
-  /(?<![A-Za-z])sk-[A-Za-z0-9_-]{16,}|(?<![A-Za-z])ghp_[A-Za-z0-9]{20,}|(?<![A-Za-z])github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\./;
 export function containsForbiddenSecretValue(value: unknown): boolean {
   if (typeof value === 'string') {
     return (
       INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(value) ||
-      SAFE_ATTR_VALUE_FORBIDDEN_EXACT.test(value) ||
+      INTERNAL_READ_PROXY_AUDIT_EXACT_SECRET_PATTERN.test(value) ||
       INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN.test(value)
     );
   }

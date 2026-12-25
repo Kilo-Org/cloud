@@ -31,8 +31,17 @@ import {
   MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS,
   MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES,
   MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET,
+  containsForbiddenSecretValue,
   internalReadProxyR2GrantSpecsJsonBytes,
 } from './internal-read-proxy-r2-buckets';
+import {
+  INTERNAL_READ_PROXY_AUDIT_EXACT_SECRET_PATTERN,
+  INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN,
+  INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
+  INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_SPECS,
+  INTERNAL_READ_PROXY_EXACT_SECRET_SPECS,
+  INTERNAL_READ_PROXY_URL_CREDENTIAL_SPECS,
+} from './internal-read-proxy-secret-patterns';
 
 function sampleEvent(overrides: Partial<AuditEvent> = {}): AuditEvent {
   return {
@@ -713,6 +722,7 @@ describe('internal-read-proxy contracts', () => {
       'xapt-0123456789abcdef',
       'sntrys_eyJpYXQiOjE3MDAwMDAwMDB9',
       'sntryu_0123456789abcdef',
+      ['ph', 'x_0123456789abcdef'].join(''),
       `eyJ${'a'.repeat(12)}.${'b'.repeat(12)}.signature`,
       ['sk', '-proj-', 'a'.repeat(20)].join(''),
       ['gh', 'p_', 'a'.repeat(36)].join(''),
@@ -731,6 +741,76 @@ describe('internal-read-proxy contracts', () => {
           })
         )
       ).toBe(false);
+    }
+  });
+
+  it('derives admission and audit guards from the canonical credential specs', () => {
+    const joinParts = (...parts: readonly string[]): string => parts.join('');
+    const prefixSamples: Record<string, string> = {
+      [joinParts('kilo', '_irp_')]: joinParts('kilo', '_irp_db_', 'A'.repeat(43)),
+      [joinParts('kilo', '_pat_')]: joinParts('kilo', '_pat_', 'A'.repeat(43)),
+      [joinParts('kilo', '_bot_')]: joinParts('kilo', '_bot_', 'A'.repeat(43)),
+      [joinParts('xaa', 't-')]: joinParts('xaa', 't-', 'fixture123456'),
+      [joinParts('xap', 't-')]: joinParts('xap', 't-', 'fixture123456'),
+      [joinParts('snt', 'ry')]: joinParts('snt', 'ry', 's_', 'fixture123', '_abc='),
+      [joinParts('ph', 'x_')]: joinParts('ph', 'x_', 'fixture'),
+    };
+    expect(
+      new Set(INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_SPECS.map(spec => spec.guardToken))
+    ).toEqual(new Set(Object.keys(prefixSamples)));
+    for (const [guardToken, sample] of Object.entries(prefixSamples)) {
+      expect(INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(sample), guardToken).toBe(true);
+      expect(containsForbiddenSecretValue(sample), guardToken).toBe(true);
+      expect(
+        isInternalReadProxyAuditEvent(
+          eventWith('ai.kilo.internal_read_proxy.query.admitted', {
+            ...AXIOM_REQUEST_ATTRS,
+            requestPreview: `['logs'] | where token == '${sample}'`,
+          })
+        ),
+        guardToken
+      ).toBe(false);
+    }
+
+    expect(INTERNAL_READ_PROXY_URL_CREDENTIAL_SPECS).toHaveLength(2);
+    for (const sample of [
+      joinParts('postgresql', '://example.test/app'),
+      joinParts('https://', 'abcdef', String.fromCharCode(64), 'example.com/42'),
+    ]) {
+      expect(INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(sample)).toBe(true);
+      expect(containsForbiddenSecretValue(sample)).toBe(true);
+      expect(
+        isInternalReadProxyAuditEvent(
+          eventWith('ai.kilo.internal_read_proxy.query.admitted', {
+            ...AXIOM_REQUEST_ATTRS,
+            requestPreview: `['logs'] | where connection == '${sample}'`,
+          })
+        )
+      ).toBe(false);
+    }
+
+    const expectedExactGuardTokens = [
+      String.fromCharCode(115, 107, 45),
+      String.fromCharCode(103, 104, 112, 95),
+      String.fromCharCode(103, 105, 116, 104, 117, 98, 95, 112, 97, 116, 95),
+    ];
+    expect(INTERNAL_READ_PROXY_EXACT_SECRET_SPECS.map(spec => spec.guardToken)).toEqual(
+      expectedExactGuardTokens
+    );
+    for (const spec of INTERNAL_READ_PROXY_EXACT_SECRET_SPECS) {
+      const sample = `${spec.guardToken}${'a'.repeat(48)}`;
+      expect(INTERNAL_READ_PROXY_AUDIT_EXACT_SECRET_PATTERN.test(sample), spec.guardToken).toBe(
+        true
+      );
+      expect(containsForbiddenSecretValue(sample), spec.guardToken).toBe(true);
+    }
+
+    for (const pattern of [
+      INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
+      INTERNAL_READ_PROXY_AUDIT_EXACT_SECRET_PATTERN,
+      INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN,
+    ]) {
+      expect(pattern.global).toBe(false);
     }
   });
 

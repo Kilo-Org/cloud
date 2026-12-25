@@ -1,6 +1,7 @@
 import {
   INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN,
   INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS,
+  INTERNAL_READ_PROXY_TOKEN_PREFIX,
 } from '@kilocode/sts-contracts';
 import { hasCredentialPrefix } from '../upstream';
 
@@ -57,8 +58,10 @@ const FORBIDDEN_META_KEYWORDS = new Set([
 const FORBIDDEN_IDENT_PATTERN =
   /^(?:current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|crosstab|connectby$|xpath_table$|ts_stat$|ts_rewrite$|set_config$|has_[a-z_]+_privilege$|reg(?:class|namespace|role|type|proc|procedure|oper|operator|collation|config|dictionary)$|to_reg(?:class|namespace|oper|operator|proc|procedure|role|type|collation)$)/;
 const SAFE_QUOTED_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/;
-const FULL_TOKEN_OR_DSN =
-  /kilo_irp_[A-Za-z0-9_]+(?:\s*-\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\s*:\s*\/\s*\/\s*[^\s,;)]+(?:\s*[:/@._-]\s*[^\s,;)]+)*/gi;
+const FULL_TOKEN_OR_DSN = new RegExp(
+  `${INTERNAL_READ_PROXY_TOKEN_PREFIX}[A-Za-z0-9_]+(?:\\s*-\\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\\s*:\\s*\\/\\s*\\/\\s*[^\\s,;)]+(?:\\s*[:/@._-]\\s*[^\\s,;)]+)*`,
+  'gi'
+);
 
 type SqlToken =
   | { kind: 'word'; text: string; lower: string; start: number; end: number }

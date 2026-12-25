@@ -103,8 +103,9 @@ describe('internal-read-proxy CLI shared contract', () => {
     expect(PylonTimeFieldSchema.safeParse('closed_at').success).toBe(false);
     expect(PosthogFlagsListRequestSchema.safeParse({ active: 'STALE' }).success).toBe(true);
     expect(PosthogFlagsListRequestSchema.safeParse({ active: 'yes' }).success).toBe(false);
+    expect(internalReadProxyCliContract.tokenPrefix).toBe(['kilo', '_irp_'].join(''));
     expect(internalReadProxyCliContract.tokenPattern).toBe(
-      `^kilo_irp_(${internalReadProxyCliContract.services.join('|')})_[A-Za-z0-9_-]{43}$`
+      `^${internalReadProxyCliContract.tokenPrefix}(${internalReadProxyCliContract.services.join('|')})_[A-Za-z0-9_-]{43}$`
     );
   });
 

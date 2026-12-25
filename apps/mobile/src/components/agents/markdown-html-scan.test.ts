@@ -2,6 +2,7 @@ import { type TFunction } from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
 
 import { convertHtmlToMarkdown } from './markdown-html-convert';
+import { scanMarkdownCode } from './markdown-html-scan';
 import { findMarkdownImages, gateMarkdownImages } from './markdown-image-gate';
 import { countMarkdownWork } from './markdown-work-counter.test-helpers';
 
@@ -62,8 +63,7 @@ describe('convertHtmlToMarkdown generated fixtures', () => {
   // measurement.
   //
   // For the three convert cases the counter proves the conversion pass, not the
-  // tokenizer: the shared `scanMarkdownCode` is quadratic on every revision, so
-  // these cases compare copied work rather than characters read.
+  // tokenizer: these cases compare copied work rather than characters read.
   it('joins many sibling emphasis tags in work linear in the input', () => {
     const siblings = 24_000;
     const small = `<p>${'<b>t</b>'.repeat(siblings / 4)}</p>`;
@@ -133,5 +133,40 @@ describe('convertHtmlToMarkdown generated fixtures', () => {
     expect(largeWork).toBeLessThan(smallWork * 6 + value.length * 4);
     expect(gated).not.toContain('![');
     expect(gated.match(/kilo-image-load:/g)).toHaveLength(count);
+  });
+});
+
+describe('scanMarkdownCode', () => {
+  it('scans each inline-run backtick run at most once', () => {
+    const build = (runs: number): string => {
+      const gap = 'g'.repeat(runs);
+      let value = '';
+      for (let length = 1; length <= runs; length += 1) {
+        value += `${'`'.repeat(length)}${gap}`;
+      }
+      return `${value}\n\n<b>tail</b>`;
+    };
+    const small = build(120);
+    const value = build(240);
+    scanMarkdownCode('`x``y');
+    const smallWork = countMarkdownWork(() => void scanMarkdownCode(small)).readUnits;
+    let ranges: ReturnType<typeof scanMarkdownCode> = [];
+    const largeWork = countMarkdownWork(() => {
+      ranges = scanMarkdownCode(value);
+    }).readUnits;
+    expect(largeWork).toBeLessThan(smallWork * 6 + value.length * 4);
+    expect(ranges).toEqual([]);
+  });
+
+  it('preserves mid-run escapes and comment-skipped backticks', () => {
+    expect(scanMarkdownCode('\\``x`<b>')).toEqual([{ start: 2, end: 5 }]);
+    expect(scanMarkdownCode('<!-- `x` -->`a`')).toEqual([
+      { start: 0, end: 12 },
+      { start: 12, end: 15 },
+    ]);
+    expect(scanMarkdownCode('`a\\`<b>`')).toEqual([
+      { start: 0, end: 4 },
+      { start: 7, end: 8, unclosed: true },
+    ]);
   });
 });

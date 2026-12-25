@@ -43,6 +43,7 @@ const mockSubmitRemediationCancellation = jest.fn() as jest.MockedFunction<
   typeof manualRemediationClientModule.submitRemediationCancellation
 >;
 const mockGetSecurityFindingById = jest.fn<() => Promise<unknown>>();
+const mockGetSecurityFindingStatuses = jest.fn<(params: unknown) => Promise<unknown>>();
 const mockListSecurityFindings = jest.fn<() => Promise<unknown>>();
 const mockCanStartAnalysis = jest.fn<(owner: unknown) => Promise<unknown>>();
 const mockTryReserveAnalysisStartSlot = jest.fn<(...args: unknown[]) => Promise<unknown>>();
@@ -161,6 +162,7 @@ jest.mock('../db/security-config', () => ({
 jest.mock('../db/security-findings', () => ({
   listSecurityFindings: mockListSecurityFindings,
   getSecurityFindingById: mockGetSecurityFindingById,
+  getSecurityFindingStatuses: mockGetSecurityFindingStatuses,
   getSecurityFindingsSummary: jest.fn(),
   getLastSyncTime: jest.fn(),
   getOrphanedRepositoriesWithFindingCounts: mockGetOrphanedRepositoriesWithFindingCounts,
@@ -1218,6 +1220,38 @@ describe('foreign findings', () => {
       expect.objectContaining({ code: 'NOT_FOUND', message: 'Security finding not found' }),
       expect.objectContaining({ code: 'NOT_FOUND', message: 'Security finding not found' }),
     ]);
+  });
+});
+
+describe('getFindingStatuses', () => {
+  it('delegates the requested ids to the owner-scoped status projection', async () => {
+    const findingIds = [
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    ];
+    const statuses = [
+      {
+        id: findingIds[0],
+        status: 'open',
+        analysisStatus: 'running',
+        remediationStatus: null,
+      },
+      {
+        id: findingIds[1],
+        status: 'fixed',
+        analysisStatus: 'completed',
+        remediationStatus: 'running',
+      },
+    ];
+    mockGetSecurityFindingStatuses.mockResolvedValue(statuses);
+
+    await expect(
+      createHandlers().getFindingStatuses.handler({ ctx: context, input: { findingIds } })
+    ).resolves.toEqual(statuses);
+    expect(mockGetSecurityFindingStatuses).toHaveBeenCalledWith({
+      owner: { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+      findingIds,
+    });
   });
 });
 
@@ -3118,6 +3152,27 @@ describe('findings list DTO narrowing', () => {
     // remediationSummary stays fully intact, including latestAttempt.
     expect(row.remediationSummary).toEqual(decoratedFinding.remediationSummary);
     expect(row.remediationSummary?.latestAttempt).toBeDefined();
+  });
+
+  it('returns the active analysis finding ids with the capacity counters', async () => {
+    const decoratedFinding = makeFullDecoratedFinding();
+    mockListSecurityFindings.mockResolvedValue({ findings: [decoratedFinding], totalCount: 1 });
+    mockDecorateFindingsWithRemediation.mockResolvedValue([decoratedFinding]);
+    mockCanStartAnalysis.mockResolvedValue({
+      allowed: true,
+      currentCount: 1,
+      limit: 3,
+      activeAnalysisFindingIds: [decoratedFinding.id],
+    });
+
+    const result = await createHandlers().listFindings.handler({
+      ctx: context,
+      input: { sortBy: 'severity_desc', limit: 10, offset: 0 },
+    });
+
+    expect(result.runningCount).toBe(1);
+    expect(result.concurrencyLimit).toBe(3);
+    expect(result.activeAnalysisFindingIds).toEqual([decoratedFinding.id]);
   });
 
   it('fails closed when the list query returns a finding owned by another organization', async () => {

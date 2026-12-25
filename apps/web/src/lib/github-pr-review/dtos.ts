@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { ReviewSideSchema } from '@kilocode/app-shared/pr-review';
+import { FILES_MAX_PAGES, FILES_PAGE_SIZE, ReviewSideSchema } from '@kilocode/app-shared/pr-review';
 import { z } from 'zod';
 
 export const GitHubPrReviewAuthorSchema = z
@@ -260,8 +260,7 @@ export type GitHubPrReviewInboxResult = z.infer<typeof GitHubPrReviewInboxResult
 
 export const INBOX_PAGE_SIZE = 25;
 
-export const FILES_PAGE_SIZE = 50;
-export const FILES_MAX_PAGES = 60;
+export { FILES_MAX_PAGES, FILES_PAGE_SIZE };
 export const FILE_LINES_MAX = 500;
 /**
  * Byte ceiling for one file read behind the PR-review line procedures. GitHub's

@@ -23,6 +23,7 @@ import {
   admitsSsoPolicy,
   browserSsoProof,
   decideDomainAuthority,
+  type BrowserSsoContext,
   decideOrganizationSsoPolicy,
   type EffectiveOrganizationSsoPolicy,
   type OrganizationSsoInput,
@@ -535,7 +536,7 @@ export type InteractiveOrganizationSsoContext = {
    * organization the session signed through; `workosOrganizationId` is the
    * WorkOS organization a UTS browser session attests.
    */
-  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
+  browserSso?: BrowserSsoContext;
 };
 
 /**

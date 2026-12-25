@@ -1,5 +1,7 @@
+import { FlashList } from '@shopify/flash-list';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, View } from 'react-native';
+import { View, type ViewStyle } from 'react-native';
 
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -10,6 +12,20 @@ import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { PREVIEW_TOO_LARGE, transferErrorMessage } from '@/lib/ssh/files/error-copy';
+import { chunkPreviewText } from '@/lib/ssh/files/preview-chunks';
+
+const listStyle = { flex: 1 } satisfies ViewStyle;
+const listContentStyle = { paddingBottom: 16 } satisfies ViewStyle;
+
+/**
+ * Chunks keep their trailing line ending so they concatenate back to the file
+ * text, but each chunk is its own text block: the boundary line ending would
+ * lay out an extra blank line before the next cell, so drop it at render time.
+ * Strip the whole CRLF pair; leaving the `\r` still renders a line break.
+ */
+function renderChunkText(chunk: string): string {
+  return chunk.replace(/\r?\n$/, '');
+}
 
 export type FilePreview = Readonly<{
   name: string;
@@ -35,6 +51,9 @@ type FilePreviewSheetProps = Readonly<{
  */
 export function FilePreviewSheet({ preview, onClose, onShare, onRetry }: FilePreviewSheetProps) {
   const { t } = useTranslation();
+  const text = preview?.text ?? null;
+  const chunks = useMemo(() => (text === null ? [] : chunkPreviewText(text)), [text]);
+
   if (preview === null) {
     return null;
   }
@@ -82,11 +101,17 @@ export function FilePreviewSheet({ preview, onClose, onShare, onRetry }: FilePre
           </View>
         ) : null}
         {!preview.loading && preview.code === null ? (
-          <ScrollView className="flex-1" contentContainerClassName="pb-4">
-            <Text selectable className="font-mono text-xs leading-[1rem] text-foreground">
-              {preview.text ?? ''}
-            </Text>
-          </ScrollView>
+          <FlashList
+            style={listStyle}
+            contentContainerStyle={listContentStyle}
+            data={chunks}
+            keyExtractor={(_, index) => String(index)}
+            renderItem={({ item }) => (
+              <Text selectable className="font-mono text-xs leading-[1rem] text-foreground">
+                {renderChunkText(item)}
+              </Text>
+            )}
+          />
         ) : null}
       </View>
     </Sheet>

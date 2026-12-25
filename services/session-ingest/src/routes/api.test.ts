@@ -356,6 +356,20 @@ function makeDbFakes() {
     where: vi.fn((_condition: unknown) => select),
     orderBy: vi.fn(() => select),
     limit: vi.fn(() => select),
+    unionAll: vi.fn(async () => {
+      const manifestRows = await selectResult();
+      const legacyRows = await selectResult();
+      return [
+        ...manifestRows.map(row => ({
+          sourcePriority: 0,
+          ...(row as Record<string, unknown>),
+        })),
+        ...legacyRows.map(row => ({
+          sourcePriority: 1,
+          ...(row as Record<string, unknown>),
+        })),
+      ];
+    }),
     for: vi.fn(() => select),
     then: vi.fn((resolve: (v: unknown) => unknown) =>
       resolve(selectedTable === cli_session_retirements ? retirementResult() : selectResult())

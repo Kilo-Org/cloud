@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
-import { PolicySchema } from '../../src/policy/schema';
+import { effectivePolicy, PolicySchema } from '../../src/policy/schema';
 import { repoRoot, shippedPolicyDocuments } from './repo';
 import { parseWorkerConfig, workerConfigPaths, type WorkerConfig } from './worker-configs';
 
@@ -39,6 +39,9 @@ const BINDINGS_MAPS = [
   /^(?:export )?const SECRETS_STORE_BINDINGS = \{/m,
 ];
 
+/** The optional map from a reader's lookup name to the canonical STS name it prefers. */
+const CANONICAL_STS_MAP = /^(?:export )?const CANONICAL_STS_NAMES(?::[^=]+)? = \{/m;
+
 /** The map's entries of a source file, or null when it declares no such map. */
 function bindingEntries(source: string): Array<[stsName: string, binding: string]> | null {
   for (const start of BINDINGS_MAPS) {
@@ -54,6 +57,20 @@ function bindingEntries(source: string): Array<[stsName: string, binding: string
     ]);
   }
   return null;
+}
+
+/** The canonical lookup entries of a source file, or null when it maps no canonical names. */
+function canonicalEntries(source: string): Array<[name: string, canonicalName: string]> | null {
+  const found = CANONICAL_STS_MAP.exec(source);
+  if (found === null) return null;
+  const end = source.indexOf('};', found.index);
+  if (end === -1)
+    throw new Error(`a map matching ${String(CANONICAL_STS_MAP)} without a \`};\` end`);
+  const body = source.slice(found.index, end);
+  return [...body.matchAll(/^\s*([A-Z][A-Z0-9_]*): '([A-Z][A-Z0-9_]*)',/gm)].map(match => [
+    match[1],
+    match[2],
+  ]);
 }
 
 /**
@@ -110,11 +127,15 @@ function configs(): { byDir: Map<string, WorkerConfig>; dirOf: Map<string, strin
 describe('policy secrets match the reader that serves them', () => {
   const { byDir, dirOf } = configs();
   const readerOf = new Map<string, Array<[string, string]>>();
+  const canonicalOf = new Map<string, Array<[string, string]>>();
   for (const [workload, dir] of dirOf) {
     const file = join(dir, 'src/secrets.ts');
     if (!existsSync(join(repoRoot, file))) continue;
-    const entries = bindingEntries(readFileSync(join(repoRoot, file), 'utf8'));
+    const source = readFileSync(join(repoRoot, file), 'utf8');
+    const entries = bindingEntries(source);
     if (entries !== null) readerOf.set(workload, entries);
+    const canonical = canonicalEntries(source);
+    if (canonical !== null) canonicalOf.set(workload, canonical);
   }
 
   const policies = shippedPolicyDocuments()
@@ -125,16 +146,41 @@ describe('policy secrets match the reader that serves them', () => {
     expect(readerOf.size).toBeGreaterThan(0);
   });
 
+  it('reads at least one canonical lookup, so a parse change cannot make the check vacuous', () => {
+    expect(canonicalOf.size).toBeGreaterThan(0);
+  });
+
   for (const { file, policy } of policies) {
     const reader = readerOf.get(policy.workload);
+    const canonical = canonicalOf.get(policy.workload);
     // No map in either shape: the reader names its secrets one per binding, so its own suite is
     // the only place that can pin them.
-    if (reader === undefined) continue;
+    if (reader === undefined) {
+      if (canonical === undefined) continue;
+      it(`${file} grants ${policy.workload}'s canonical lookup names in production`, () => {
+        const production = effectivePolicy(policy, 'production');
+        const missing = canonical
+          .map(([, canonicalName]) => canonicalName)
+          .filter(name => !production.secrets.includes(name));
+        expect(missing).toEqual([]);
+      });
+      continue;
+    }
     it(`${file} grants exactly the names ${policy.workload} reads`, () => {
       const names = reader
         .map(([stsName]) => stsName)
         .filter(name => !(LOCAL_ONLY_READER_NAMES[policy.workload] ?? []).includes(name));
-      expect(names.sort()).toEqual([...policy.secrets].sort());
+      const canonicalNames = (canonical ?? []).map(([, canonicalName]) => canonicalName);
+      const granted =
+        canonical === undefined ? policy.secrets : effectivePolicy(policy, 'production').secrets;
+      expect([...names, ...canonicalNames].sort()).toEqual([...granted].sort());
+    });
+    if (canonical === undefined) continue;
+    it(`${policy.workload} maps canonical names only for declared lookups`, () => {
+      const unknown = canonical
+        .map(([name]) => name)
+        .filter(name => !reader.some(([declared]) => declared === name));
+      expect(unknown).toEqual([]);
     });
   }
 

@@ -4,6 +4,7 @@ import {
   GLANCEABLE_STALE_MS,
   type GlanceableAgentsSnapshot,
   type GlanceableStatusKind,
+  isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildHomeWidgetData,
@@ -413,7 +414,7 @@ export function widgetTimelineFrames(
   translate: (key: string) => string,
   homeData?: HomeWidgetData
 ): { date: Date; props: Partial<GlanceableViewProps> }[] | null {
-  if (snapshot.status === 'signed_out' || snapshot.status === 'privacy') {
+  if (isTerminalGlanceableStatus(snapshot.status)) {
     return null;
   }
   const data = homeData ?? { snapshot, details: emptyHomeWidgetDetails() };

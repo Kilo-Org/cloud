@@ -780,6 +780,83 @@ wait
     }
   });
 
+  it('waits for surviving process-group descendants before reporting changes', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      changesTimeoutMs: 60_000,
+      send: frame => frames.push(frame),
+    });
+    const pids = path.join(root, 'descendant-git.pids');
+    const bin = path.join(root, 'descendant-git-bin');
+    const metadata = await fakeGitMetadata();
+    await writeFakeGit(
+      bin,
+      `${fakeGitMetadataScript(metadata)}sleep 2 >/dev/null 2>&1 &
+echo $! >> '${pids}'
+echo $$ >> '${pids}'
+`
+    );
+    const repository = path.join(workspace, 'repo');
+    await fs.mkdir(repository, { recursive: true });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ''}`;
+    const realKill = process.kill.bind(process);
+    const killSpy = spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 'SIGKILL' && typeof pid === 'number' && pid < 0) {
+        const error = new Error('operation not permitted') as NodeJS.ErrnoException;
+        error.code = 'EPERM';
+        throw error;
+      }
+      return realKill(pid, signal);
+    });
+    try {
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-descendant',
+        spec: {
+          ...spec(),
+          mode: 'environment',
+          roots: [
+            {
+              directory: repository,
+              repoFullName: 'o/r',
+              branch: 'main',
+              git: { url: 'https://example.com/o/r.git', platform: 'github' },
+            },
+          ],
+        },
+      });
+      await waitFor(() => frames.length === 1);
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-descendant' });
+      await waitFor(() => frames.length === 2, 4_000);
+      expect(frames.at(-1)).toMatchObject({
+        requestId: 'changes-descendant',
+        ok: true,
+        result: { files: 0, truncated: false },
+      });
+      const recorded = await waitForRecordedPids(pids, 4, 1_000);
+      expect(recorded.filter(pid => processExists(pid))).toEqual([]);
+    } finally {
+      restorePath(previousPath);
+      killSpy.mockRestore();
+      await killRecordedProcesses(pids);
+      await runtime.shutdown();
+    }
+  });
+
   it('aborts and awaits in-flight changes during shutdown', async () => {
     const frames: ControlPlaneWrapperFrame[] = [];
     const preparation = {

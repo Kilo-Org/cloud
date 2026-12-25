@@ -16,6 +16,7 @@ import {
   webAuthorityEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { revokeUserSessions } from '../session-revocation';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 
 export function accountDeletedAuthorityEvent(actorId: string | null) {
   return {
@@ -80,5 +81,6 @@ export async function disableUserAccessForDeletion(
   return () => {
     for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
     invalidateOpenAiChatGptConnectorCache(params.userId);
+    evictBotInferenceTokens({ subject: params.userId });
   };
 }

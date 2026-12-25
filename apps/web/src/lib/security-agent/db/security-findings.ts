@@ -1,6 +1,11 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getSecurityAgentRepositorySyncState } from '@kilocode/db';
-import { security_findings, agent_configs } from '@kilocode/db/schema';
+import {
+  security_findings,
+  security_remediation_attempts,
+  security_remediations,
+  agent_configs,
+} from '@kilocode/db/schema';
 import { eq, and, desc, count, sql, max, inArray, getTableColumns, type SQL } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { SecurityFinding } from '@kilocode/db/schema';
@@ -328,6 +333,52 @@ export async function upsertSecurityFinding(
     captureException(error, {
       tags: { operation: 'upsertSecurityFinding' },
       extra: { params },
+    });
+    throw error;
+  }
+}
+
+export type SecurityFindingStatusSnapshot = {
+  id: string;
+  status: SecurityFinding['status'];
+  analysisStatus: SecurityFinding['analysis_status'];
+  remediationStatus: string | null;
+};
+
+/**
+ * Lightweight owner-scoped status projection for a bounded set of visible
+ * finding ids. Joins only by primary/unique keys and returns no finding bodies.
+ */
+export async function getSecurityFindingStatuses(params: {
+  owner: SecurityReviewOwner;
+  findingIds: string[];
+}): Promise<SecurityFindingStatusSnapshot[]> {
+  if (params.findingIds.length === 0) return [];
+
+  try {
+    const ownerConverted = toOwner(params.owner);
+    return await db
+      .select({
+        id: security_findings.id,
+        status: security_findings.status,
+        analysisStatus: security_findings.analysis_status,
+        remediationStatus: sql<
+          string | null
+        >`COALESCE(${security_remediation_attempts.status}, ${security_remediations.status})`,
+      })
+      .from(security_findings)
+      .leftJoin(security_remediations, eq(security_remediations.finding_id, security_findings.id))
+      .leftJoin(
+        security_remediation_attempts,
+        eq(security_remediation_attempts.id, security_remediations.latest_attempt_id)
+      )
+      .where(
+        and(ownerFindingPredicate(ownerConverted), inArray(security_findings.id, params.findingIds))
+      );
+  } catch (error) {
+    captureException(error, {
+      tags: { operation: 'getSecurityFindingStatuses' },
+      extra: { findingIds: params.findingIds },
     });
     throw error;
   }

@@ -8,7 +8,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const COLLECTIONS = ['d1_databases', 'r2_buckets', 'kv_namespaces', 'queues'];
+const COLLECTIONS = ['d1_databases', 'r2_buckets', 'kv_namespaces', 'queues'];
 const RESOURCE_TYPES = {
   d1_databases: 'cloudflare_d1_database',
   r2_buckets: 'cloudflare_r2_bucket',
@@ -34,126 +34,65 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function parseJsonStrict(text, label = 'JSON') {
-  let index = 0;
+function assertNoDuplicateKeys(text, label) {
   const fail = message => {
     throw new Error(`${label}: ${message}`);
   };
-  const skipWhitespace = () => {
-    while (index < text.length && ' \t\r\n'.includes(text[index])) index += 1;
-  };
-  const parseString = () => {
+  const stack = [];
+  let index = 0;
+  const readString = () => {
     const start = index;
-    if (text[index] !== '"') fail(`expected string at offset ${index}`);
     index += 1;
     while (index < text.length) {
       const char = text[index];
-      if (char === '\\') {
-        index += 2;
-        continue;
-      }
-      if (char === '"') {
-        index += 1;
-        const raw = text.slice(start, index);
-        try {
-          return JSON.parse(raw);
-        } catch {
-          return fail(`invalid string at offset ${start}`);
-        }
-      }
-      if (char.charCodeAt(0) < 0x20) fail(`control character in string at offset ${index}`);
       index += 1;
+      if (char === '\\') index += 1;
+      else if (char === '"') break;
     }
-    return fail('unterminated string');
-  };
-  const parseNumber = () => {
-    const match = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(index));
-    if (!match) fail(`invalid number at offset ${index}`);
-    index += match[0].length;
-    const value = Number(match[0]);
-    if (!Number.isFinite(value)) fail(`number is not finite at offset ${index}`);
-    return value;
-  };
-  const parseObject = () => {
-    index += 1;
-    const result = {};
-    skipWhitespace();
-    if (text[index] === '}') {
-      index += 1;
-      return result;
-    }
-    while (true) {
-      skipWhitespace();
-      const key = parseString();
-      if (Object.prototype.hasOwnProperty.call(result, key)) {
-        fail(`duplicate key ${JSON.stringify(key)}`);
-      }
-      skipWhitespace();
-      if (text[index] !== ':') fail(`expected ':' at offset ${index}`);
-      index += 1;
-      Object.defineProperty(result, key, {
-        value: parseValue(),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-      skipWhitespace();
-      if (text[index] === ',') {
-        index += 1;
-        continue;
-      }
-      if (text[index] === '}') {
-        index += 1;
-        return result;
-      }
-      fail(`expected ',' or '}' at offset ${index}`);
+    try {
+      return JSON.parse(text.slice(start, index));
+    } catch {
+      return fail(`invalid string at offset ${start}`);
     }
   };
-  const parseArray = () => {
-    index += 1;
-    const result = [];
-    skipWhitespace();
-    if (text[index] === ']') {
-      index += 1;
-      return result;
-    }
-    while (true) {
-      result.push(parseValue());
-      skipWhitespace();
-      if (text[index] === ',') {
-        index += 1;
-        continue;
-      }
-      if (text[index] === ']') {
-        index += 1;
-        return result;
-      }
-      fail(`expected ',' or ']' at offset ${index}`);
-    }
-  };
-  function parseValue() {
-    skipWhitespace();
+  while (index < text.length) {
     const char = text[index];
-    if (char === '{') return parseObject();
-    if (char === '[') return parseArray();
-    if (char === '"') return parseString();
-    if (char === '-' || (char >= '0' && char <= '9')) return parseNumber();
-    for (const [word, value] of [
-      ['true', true],
-      ['false', false],
-      ['null', null],
-    ]) {
-      if (text.startsWith(word, index)) {
-        index += word.length;
-        return value;
+    const top = stack[stack.length - 1];
+    if (char === '"') {
+      const value = readString();
+      if (top?.object && top.expectingKey) {
+        if (top.keys.has(value)) fail(`duplicate key ${JSON.stringify(value)}`);
+        top.keys.add(value);
+        top.expectingKey = false;
       }
+    } else if (char === '{') {
+      stack.push({ object: true, keys: new Set(), expectingKey: true });
+      index += 1;
+    } else if (char === '}') {
+      stack.pop();
+      index += 1;
+    } else if (char === '[') {
+      stack.push({ object: false });
+      index += 1;
+    } else if (char === ']') {
+      stack.pop();
+      index += 1;
+    } else if (char === ',' && top?.object) {
+      top.expectingKey = true;
+      index += 1;
+    } else {
+      index += 1;
     }
-    return fail(`invalid JSON at offset ${index}`);
   }
-  const value = parseValue();
-  skipWhitespace();
-  if (index !== text.length) fail(`unexpected data at offset ${index}`);
-  return value;
+}
+
+export function parseJsonStrict(text, label = 'JSON') {
+  assertNoDuplicateKeys(text, label);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${label}: invalid JSON`);
+  }
 }
 
 function validateName(name, collection) {

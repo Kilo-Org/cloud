@@ -24,7 +24,7 @@ import { parseBotKey, parsePat } from '@kilocode/verify';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { findEffectiveOrganizationSsoStatus } from '@kilocode/worker-utils/organization-sso';
 import { z } from 'zod';
-import { NEXTAUTH_URL, SANDBOX_V1_ENABLED_IDS } from '@kilocode/web-shared/lib/config.server';
+import { SANDBOX_V1_ENABLED_IDS } from '@kilocode/web-shared/lib/config.server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   loadEffectiveMembershipNames,
@@ -42,6 +42,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   isLiveRequestSession,
+  isSecureBrowserAuthority,
   type RequestSessionMintSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { AccountTokenTarget } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
@@ -66,7 +67,6 @@ const ErrorSchema = z.object({
   error: z.string(),
   error_description: z.string().optional(),
 });
-const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
 type Target = { kind: 'pat' } | { kind: 'bot'; orgId: string };
 type Operation = { action: 'list' | 'create' } | { action: 'revoke' | 'keep'; id: string };
@@ -350,7 +350,10 @@ async function verifiedCardSession(
 }
 
 async function stillCurrent(session: VerifiedCardSession): Promise<Response | null> {
-  const current = await readBrowserAuthority(session.cookieHeader, SECURE_BROWSER);
+  const current = await readBrowserAuthority(
+    session.cookieHeader,
+    isSecureBrowserAuthority(session.setup)
+  );
   if (current.kind === 'unavailable') return unavailable();
   if (!isLiveRequestSession(session.session)) return staleSession();
   if (

@@ -10,6 +10,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { SecurityReviewOwner } from '../core/types';
 import {
+  canStartAnalysis,
   releaseAnalysisStartReservation,
   tryAcquireAnalysisStartLease,
   tryReserveAnalysisRestartSlot,
@@ -164,6 +165,23 @@ describe('tryReserveAnalysisStartSlot', () => {
     const reservation = await tryReserveAnalysisStartSlot(owner, findingId);
 
     expect(reservation).toEqual({ reserved: true });
+  });
+});
+
+describe('canStartAnalysis', () => {
+  it('returns the active finding ids alongside the running count', async () => {
+    const pending = await insertFinding({ analysisStatus: 'pending' });
+    const running = await insertFinding({ analysisStatus: 'running' });
+    const completed = await insertFinding({ analysisStatus: 'completed' });
+    const untouched = await insertFinding({});
+
+    const result = await canStartAnalysis(owner);
+
+    expect(result.currentCount).toBe(2);
+    expect(result.limit).toBe(SECURITY_ANALYSIS_OWNER_CAP);
+    expect([...result.activeAnalysisFindingIds].sort()).toEqual([pending, running].sort());
+    expect(result.activeAnalysisFindingIds).not.toContain(completed);
+    expect(result.activeAnalysisFindingIds).not.toContain(untouched);
   });
 });
 

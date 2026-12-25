@@ -42,6 +42,32 @@ export type NativeAdmissionOutcome =
   | { ok: true; verification: VerifyAdmissionOk }
   | { ok: false; response: NextResponse };
 
+/**
+ * The canonical native device-admission HTTP 403 refusal response.
+ *
+ * Every gate branch and native credential route builds its refusal here so
+ * the status code, default error code, optional recovery hint, and OTP
+ * `{ success: false, ... }` envelope stay one contract.
+ */
+export function nativeAdmissionRefusalResponse({
+  errorCode = ADMISSION_REQUIRED,
+  recovery,
+  includeSuccess = false,
+}: {
+  errorCode?: string;
+  recovery?: AdmissionRecoveryHint;
+  includeSuccess?: boolean;
+} = {}): NextResponse {
+  return NextResponse.json(
+    {
+      ...(includeSuccess ? { success: false } : {}),
+      error: errorCode,
+      ...(recovery ? { recovery } : {}),
+    },
+    { status: 403 }
+  );
+}
+
 export type NativeAdmissionGateOptions = {
   /** Mobile admission telemetry; only the native token route records it. */
   telemetry?: Pick<
@@ -159,13 +185,10 @@ export async function verifyNativeAdmissionOrRefuse(
   if (evaluation.kind === 'refused') {
     return {
       ok: false,
-      response: NextResponse.json(
-        {
-          error: evaluation.errorCode,
-          ...(recovery && evaluation.recovery ? { recovery: evaluation.recovery } : {}),
-        },
-        { status: 403 }
-      ),
+      response: nativeAdmissionRefusalResponse({
+        errorCode: evaluation.errorCode,
+        recovery: recovery ? evaluation.recovery : undefined,
+      }),
     };
   }
   if (evaluation.kind === 'rate_limited') {
@@ -200,7 +223,7 @@ export async function verifyNativeAdmissionOrRefuse(
   }
   return {
     ok: false,
-    response: NextResponse.json({ error: ADMISSION_REQUIRED }, { status: 403 }),
+    response: nativeAdmissionRefusalResponse(),
   };
 }
 
@@ -218,7 +241,7 @@ export async function persistVerifiedNativeAdmission(
   if (verification.existingKeyUserId && verification.existingKeyUserId !== userId) {
     return {
       ok: false,
-      response: NextResponse.json({ error: ADMISSION_REQUIRED }, { status: 403 }),
+      response: nativeAdmissionRefusalResponse(),
     };
   }
   if (verification.assertionPersisted && verification.existingKeyUserId === userId) {
@@ -231,7 +254,7 @@ export async function persistVerifiedNativeAdmission(
       reportAttestedKeyCollision();
       return {
         ok: false,
-        response: NextResponse.json({ error: ADMISSION_REQUIRED }, { status: 403 }),
+        response: nativeAdmissionRefusalResponse(),
       };
     }
     captureMessage('native_admission_unavailable');

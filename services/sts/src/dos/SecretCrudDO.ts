@@ -21,13 +21,10 @@ import { AUDIT_TABLE_SPECS } from '../db/audit-tables';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { policyIndex } from '../policy';
 import type { PolicyIndex } from '../policy/load';
-import {
-  checkLiteralWriteTarget,
-  checkProductionWriteTarget,
-  checkZeroPolicyRefs,
-} from '../secret-crud/gates';
+import { checkLiteralWriteTarget, gateForOperation } from '../secret-crud/gates';
 import { doCapabilityRefused } from './capability-auth';
 import { AlarmRuns, errorName } from './common';
+import { secretCrudObjectName } from './stubs';
 import {
   applyApproval,
   applyClaimDelete,
@@ -299,7 +296,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       this.env,
       'SecretCrudDO',
       method,
-      `secret-crud:${this.#config.environment}`,
+      secretCrudObjectName(this.#config),
       capability
     );
   }
@@ -1092,10 +1089,8 @@ export class SecretCrudDO extends DurableObject<Env> {
       // Re-run the production write gate against this object's compiled policies at claim
       // time: a stale HTTP isolate serving an older policy view cannot claim a write to a
       // target the current policy no longer declares.
-      const writeGate = checkProductionWriteTarget(this.#policies(), row.folder, row.key);
-      if (!writeGate.ok) return { ok: false, reason: writeGate.reason };
-      const literalGate = checkLiteralWriteTarget(this.#policies(), row.folder, row.key);
-      if (!literalGate.ok) return { ok: false, reason: literalGate.reason };
+      const policyReason = this.#targetPolicyRefusal(row);
+      if (policyReason !== null) return { ok: false, reason: policyReason };
       // The claim and its audit row commit atomically BEFORE the Worker may call
       // Infisical, so a mid-flight crash still leaves an attributable attempt. Neither
       // the slot token nor its hash ever enters the record. Protocol-v2 claims record the
@@ -1145,8 +1140,8 @@ export class SecretCrudDO extends DurableObject<Env> {
       if (!result.ok) return result;
       // Same claim-time policy re-check for deletes: a key the current compiled policy again
       // references cannot be claimed for deletion by a stale isolate.
-      const deleteGate = checkZeroPolicyRefs(this.#policies(), row.folder, row.key);
-      if (!deleteGate.ok) return { ok: false, reason: deleteGate.reason };
+      const policyReason = this.#targetPolicyRefusal(row);
+      if (policyReason !== null) return { ok: false, reason: policyReason };
       await this.#commitAudit(
         [this.#rowRecord('production_delete_claimed', params.requesterSub, result.row, 'success')],
         // Protocol-v2 delete claims record their attempt id as the settlement authorization
@@ -1202,13 +1197,14 @@ export class SecretCrudDO extends DurableObject<Env> {
     const staff = this.#staffRefusal(row.requesterSub);
     if (staff !== null) return staff;
     if (!approversStillAllowed(row, this.#superAdmins())) return 'approver_revoked';
+    return this.#targetPolicyRefusal(row);
+  }
+
+  #targetPolicyRefusal(row: SecretChangeRow): SecretCrudRefusalReason | null {
     const policies = this.#policies();
-    if (row.operation === 'delete') {
-      const refs = checkZeroPolicyRefs(policies, row.folder, row.key);
-      return refs.ok ? null : refs.reason;
-    }
-    const write = checkProductionWriteTarget(policies, row.folder, row.key);
-    if (!write.ok) return write.reason;
+    const target = gateForOperation(policies, row.operation, row.folder, row.key);
+    if (!target.ok) return target.reason;
+    if (row.operation === 'delete') return null;
     const literal = checkLiteralWriteTarget(policies, row.folder, row.key);
     return literal.ok ? null : literal.reason;
   }

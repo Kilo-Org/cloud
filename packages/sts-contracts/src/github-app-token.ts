@@ -25,6 +25,9 @@ export const GITHUB_APP_JWT_LIFETIME_SECONDS = 9 * 60;
 /** Workload name STS uses when signing its own service token for `services/github-app-relay`. */
 export const STS_INTERNAL_WORKLOAD = 'sts';
 
+/** Carries the STS service token to `services/github-app-relay`; `Authorization` stays GitHub's. */
+export const GITHUB_RELAY_AUTHORIZATION_HEADER = 'kilo-relay-authorization';
+
 /** Response header set by `services/github-app-relay` on relay-originated refusals on `/sts-github-app`. */
 export const GITHUB_RELAY_ERROR_HEADER = 'x-kilo-relay-error';
 
@@ -223,6 +226,231 @@ export function isOrganizationOnlyGithubAppPermissions(
 
 export const GITHUB_APP_PERMISSION_LEVELS = ['read', 'write'] as const;
 export type GithubAppPermissionLevel = (typeof GITHUB_APP_PERMISSION_LEVELS)[number];
+
+const GITHUB_ACCESS_TOKEN_VALUE = /^[A-Za-z0-9._~+/-]+=*$/;
+const GITHUB_ACCESS_TOKEN_MAX_LENGTH = 2048;
+const ISO_UTC_DATETIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
+
+export type AccessTokenValidationFailureCheck =
+  | 'invalid_json'
+  | 'installation_unmapped'
+  | 'not_object'
+  | 'missing_token'
+  | 'invalid_expiry'
+  | 'selection_not_selected'
+  | 'repositories_missing'
+  | 'repositories_mismatch'
+  | 'permissions_invalid'
+  | 'extra_permission'
+  | 'permission_level_mismatch'
+  | 'missing_permission';
+
+export type UpstreamRepositorySelection = 'selected' | 'all' | 'absent' | 'other';
+
+/** Non-secret diagnostic summary for an unverified GitHub access-token reply. */
+export type AccessTokenValidationDetail = {
+  check: AccessTokenValidationFailureCheck;
+  selection: UpstreamRepositorySelection;
+  reposCount: number | null;
+  hasMetadataRead: boolean;
+  permissionCount: number | null;
+};
+
+export type GithubAccessTokenReplyShape = Omit<AccessTokenValidationDetail, 'check'>;
+
+export function summarizeGithubAccessTokenReplyShape(value: unknown): GithubAccessTokenReplyShape {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return {
+      selection: 'absent',
+      reposCount: null,
+      hasMetadataRead: false,
+      permissionCount: null,
+    };
+  }
+  const rawSelection: unknown = Reflect.get(value, 'repository_selection');
+  const selection: UpstreamRepositorySelection =
+    rawSelection === 'selected'
+      ? 'selected'
+      : rawSelection === 'all'
+        ? 'all'
+        : rawSelection === undefined
+          ? 'absent'
+          : 'other';
+  const rawRepos: unknown = Reflect.get(value, 'repositories');
+  const reposCount = Array.isArray(rawRepos) ? rawRepos.length : null;
+  const rawPermissions: unknown = Reflect.get(value, 'permissions');
+  const permsObj =
+    typeof rawPermissions === 'object' && rawPermissions !== null && !Array.isArray(rawPermissions)
+      ? rawPermissions
+      : null;
+  const hasMetadataRead =
+    permsObj !== null &&
+    Object.hasOwn(permsObj, 'metadata') &&
+    Reflect.get(permsObj, 'metadata') === 'read';
+  const permissionCount = permsObj === null ? null : Object.keys(permsObj).length;
+  return { selection, reposCount, hasMetadataRead, permissionCount };
+}
+
+export function extractUnverifiedGithubAccessToken(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const token: unknown = Reflect.get(value, 'token');
+  if (
+    typeof token !== 'string' ||
+    token.length === 0 ||
+    token.length > GITHUB_ACCESS_TOKEN_MAX_LENGTH
+  ) {
+    return null;
+  }
+  return GITHUB_ACCESS_TOKEN_VALUE.test(token) ? token : null;
+}
+
+export type ValidatedGithubAccessTokenReply = {
+  token: string;
+  expires_at: string;
+  permissions: Record<string, GithubAppPermissionLevel>;
+  repositories?: { full_name: string }[];
+  repository_selection: 'selected' | 'all';
+};
+
+export type GithubAccessTokenReplyValidation =
+  | { ok: true; reply: ValidatedGithubAccessTokenReply }
+  | { ok: false; unverifiedToken: string | null; detail: AccessTokenValidationDetail };
+
+const MAX_GITHUB_ACCESS_TOKEN_EXPIRY_MS =
+  (GITHUB_APP_TOKEN_MAX_TTL_SECONDS + GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS) * 1000;
+
+/**
+ * Validates GitHub's `POST /app/installations/{id}/access_tokens` reply against the exact
+ * repositories (full `owner/name` names) and permissions that were requested.
+ */
+export function validateGithubAccessTokenReply(
+  value: unknown,
+  expected: {
+    repositories: readonly string[];
+    permissions: Readonly<Record<string, GithubAppPermissionLevel>>;
+    now: number;
+  }
+): GithubAccessTokenReplyValidation {
+  const { repositories: requestedRepos, permissions: requestedPermissions, now } = expected;
+  const shape = summarizeGithubAccessTokenReplyShape(value);
+  const unverifiedToken = extractUnverifiedGithubAccessToken(value);
+  const fail = (check: AccessTokenValidationFailureCheck) => ({
+    ok: false as const,
+    unverifiedToken,
+    detail: { check, ...shape },
+  });
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return fail('not_object');
+  }
+  if (unverifiedToken === null) {
+    return fail('missing_token');
+  }
+  const expiresAtRaw: unknown = Reflect.get(value, 'expires_at');
+  const selection: unknown = Reflect.get(value, 'repository_selection');
+  const rawRepos: unknown = Reflect.get(value, 'repositories');
+  const rawPermissions: unknown = Reflect.get(value, 'permissions');
+  if (typeof expiresAtRaw !== 'string' || !ISO_UTC_DATETIME.test(expiresAtRaw)) {
+    return fail('invalid_expiry');
+  }
+  const expiresAt = Date.parse(expiresAtRaw);
+  if (
+    !Number.isFinite(expiresAt) ||
+    expiresAt <= now ||
+    expiresAt > now + MAX_GITHUB_ACCESS_TOKEN_EXPIRY_MS
+  ) {
+    return fail('invalid_expiry');
+  }
+  if (new Date(expiresAt).toISOString().slice(0, 19) !== expiresAtRaw.slice(0, 19)) {
+    return fail('invalid_expiry');
+  }
+  if (
+    typeof rawPermissions !== 'object' ||
+    rawPermissions === null ||
+    Array.isArray(rawPermissions)
+  ) {
+    return fail('permissions_invalid');
+  }
+
+  const orgOnly = isOrganizationOnlyGithubAppPermissions(requestedPermissions);
+  const hasReturnedRepos = Array.isArray(rawRepos) && rawRepos.length > 0;
+  // GitHub omits `repositories` and grants no implicit `metadata: read` when only organization
+  // permissions are requested. Any repository permission (including `metadata: read`) remains
+  // forbidden when `repositories` is absent or empty.
+  const isOrgOnlyUnscoped = orgOnly && !hasReturnedRepos;
+
+  const permissions: Record<string, GithubAppPermissionLevel> = {};
+  for (const name of Object.keys(rawPermissions)) {
+    const level: unknown = Reflect.get(rawPermissions, name);
+    if (level !== 'read' && level !== 'write') return fail('permissions_invalid');
+    if (!isOrgOnlyUnscoped && name === 'metadata' && level === 'read') {
+      permissions[name] = level;
+      continue;
+    }
+    if (!Object.hasOwn(requestedPermissions, name)) return fail('extra_permission');
+    if (requestedPermissions[name] !== level) return fail('permission_level_mismatch');
+    permissions[name] = level;
+  }
+  for (const [name, level] of Object.entries(requestedPermissions)) {
+    if (!Object.hasOwn(permissions, name) || permissions[name] !== level) {
+      return fail('missing_permission');
+    }
+  }
+
+  if (isOrgOnlyUnscoped) {
+    if (rawRepos !== undefined && !Array.isArray(rawRepos)) {
+      return fail('repositories_mismatch');
+    }
+    if (selection !== 'selected' && selection !== 'all') {
+      return fail('selection_not_selected');
+    }
+    return {
+      ok: true,
+      reply: {
+        token: unverifiedToken,
+        expires_at: expiresAtRaw,
+        permissions,
+        ...(Array.isArray(rawRepos) ? { repositories: [] } : {}),
+        repository_selection: selection,
+      },
+    };
+  }
+
+  if (selection !== 'selected') {
+    return fail('selection_not_selected');
+  }
+  if (!Array.isArray(rawRepos)) {
+    return fail('repositories_missing');
+  }
+
+  const expectedRepos = new Set(requestedRepos.map(name => name.toLowerCase()));
+  const repositories: { full_name: string }[] = [];
+  const seenRepos = new Set<string>();
+  for (const entry of rawRepos) {
+    if (typeof entry !== 'object' || entry === null) return fail('repositories_mismatch');
+    const fullName: unknown = Reflect.get(entry, 'full_name');
+    if (typeof fullName !== 'string' || fullName.length === 0) {
+      return fail('repositories_mismatch');
+    }
+    const lower = fullName.toLowerCase();
+    if (!expectedRepos.has(lower) || seenRepos.has(lower)) {
+      return fail('repositories_mismatch');
+    }
+    seenRepos.add(lower);
+    repositories.push({ full_name: fullName });
+  }
+  if (repositories.length !== expectedRepos.size) return fail('repositories_mismatch');
+
+  return {
+    ok: true,
+    reply: {
+      token: unverifiedToken,
+      expires_at: expiresAtRaw,
+      permissions,
+      repositories,
+      repository_selection: 'selected',
+    },
+  };
+}
 
 /** The GitHub App permission Security Reviews requires to read alerts and dismiss findings. */
 export const SECURITY_REVIEW_GITHUB_PERMISSION = 'vulnerability_alerts' as const;

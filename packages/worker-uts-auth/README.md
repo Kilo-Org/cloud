@@ -56,8 +56,9 @@ challenge names it. When the same Worker also serves an STS metadata document at
 
 - Bearer classification (`userBearerFamily`) is shape-based and each credential reaches exactly
   one verifier, never retrying in the other family: a `kilo_pat_` PAT, a `kilo_bot_` org bot key,
-  or a compact JWS whose header has `alg: EdDSA` and `typ: at+jwt` is UTS-family; every other
-  bearer is legacy (legacy verifies HS256 only).
+  or a compact JWS whose protected header has `alg: EdDSA` or `alg: ML-DSA-87` and a `typ` of
+  `at+jwt` or `application/at+jwt` (matched case-insensitively) is UTS-family; every other bearer
+  is legacy (legacy verifies HS256 only).
 - `createUtsUserGate` has UTS issuer only, no PAT port: an STS token and a PAT get 401. The
   verifier runs with the deployment's environment, so a token whose `env` claim names another one,
   or none, gets 401. Each route requires a session explicitly; `org: 'forbidden'` refuses an

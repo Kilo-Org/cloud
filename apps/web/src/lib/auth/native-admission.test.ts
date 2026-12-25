@@ -77,6 +77,7 @@ import {
   type AdmissionPayload,
 } from './native-admission';
 import {
+  nativeAdmissionRefusalResponse,
   persistVerifiedNativeAdmission,
   verifyNativeAdmissionOrRefuse,
 } from './native-admission-gate';
@@ -2622,6 +2623,47 @@ describe('dev sentinel', () => {
     await verifyAdmissionAsync({ ...admission, payload: ANDROID_JWE });
     expect(mockVerifyPlayIntegrity).toHaveBeenCalledTimes(1);
     expect(mockVerifyPlayIntegrity).toHaveBeenCalledWith(ANDROID_JWE, 'ch123');
+  });
+});
+
+// ── Refusal response contract ──────────────────────────────────────────────
+
+describe('nativeAdmissionRefusalResponse', () => {
+  test('builds the bare 403 refusal body with no extra keys', async () => {
+    const response = nativeAdmissionRefusalResponse();
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
+  });
+
+  test('uses a custom error code while keeping the 403 status', async () => {
+    const response = nativeAdmissionRefusalResponse({ errorCode: 'IOS_ASSERTION_UNKNOWN_KEY' });
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'IOS_ASSERTION_UNKNOWN_KEY' });
+  });
+
+  test('includes a recovery hint only when one is provided', async () => {
+    const withRecovery = nativeAdmissionRefusalResponse({
+      recovery: 'IOS_ASSERTION_UNKNOWN_KEY',
+    });
+    const withoutRecovery = nativeAdmissionRefusalResponse({ recovery: undefined });
+
+    expect(await withRecovery.json()).toEqual({
+      error: 'ADMISSION_REQUIRED',
+      recovery: 'IOS_ASSERTION_UNKNOWN_KEY',
+    });
+    expect(await withoutRecovery.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
+  });
+
+  test('builds the OTP success:false envelope when requested', async () => {
+    const response = nativeAdmissionRefusalResponse({
+      errorCode: 'ADMISSION_REQUIRED',
+      includeSuccess: true,
+    });
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ success: false, error: 'ADMISSION_REQUIRED' });
   });
 });
 

@@ -146,7 +146,7 @@ test('rejects wrong or missing fields and wrong types', () => {
       /must match/,
     ],
     ['not json', /invalid JSON|expected|invalid number/],
-    ['{"kv_namespaces":["a"]} trailing', /unexpected data/],
+    ['{"kv_namespaces":["a"]} trailing', /invalid JSON/],
   ];
   for (const [head, pattern] of cases) {
     const result = check(EMPTY, head);

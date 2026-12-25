@@ -419,6 +419,116 @@ describe('SystemSearchIndexSync', () => {
     expect(bridge.applyUpdate).not.toHaveBeenCalled();
   });
 
+  it('ignores cache events from queries outside the indexed families', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const collect = vi.fn(async () => harness.collectSystemSearchDocuments(queryClient));
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect,
+      fingerprints: bridge.indexedSystemSearchFingerprints,
+      apply: async update => {
+        await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+      },
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: harness.isSystemSearchSyncEnabled,
+    });
+    const detach = sync.attach();
+
+    // Chat transcript and other unrelated queries stream cache writes all the
+    // time; they must never arm the sync timer or read the index ledger.
+    queryClient.setQueryData([['chat', 'messages'], { type: 'query' }], { messages: ['hi'] });
+    await vi.advanceTimersByTimeAsync(COALESCE_MS * 2);
+    await sync.getRunQueue();
+
+    expect(collect).not.toHaveBeenCalled();
+    expect(bridge.indexedFingerprints).not.toHaveBeenCalled();
+    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+    detach();
+  });
+
+  it('ignores non-data cache events on indexed families', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const collect = vi.fn(async () => harness.collectSystemSearchDocuments(queryClient));
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect,
+      fingerprints: bridge.indexedSystemSearchFingerprints,
+      apply: async update => {
+        await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+      },
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: harness.isSystemSearchSyncEnabled,
+    });
+    const detach = sync.attach();
+
+    const query = queryClient.getQueryCache().find({ queryKey: SESSION_LIST_KEY });
+    query?.invalidate();
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+
+    expect(collect).not.toHaveBeenCalled();
+    detach();
+  });
+
+  it('skips a pending scheduled run after an explicit sync already synced that state', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const { sync } = createSync(harness, bridge, queryClient);
+    const detach = sync.attach();
+
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    bridge.indexedFingerprints.mockClear();
+
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+
+    expect(bridge.indexedFingerprints).not.toHaveBeenCalled();
+    detach();
+  });
+
+  it('schedules a sync when the stored PR recents change', async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    const collect = vi.fn(async () => harness.collectSystemSearchDocuments(queryClient));
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect,
+      fingerprints: bridge.indexedSystemSearchFingerprints,
+      apply: async update => {
+        await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+      },
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: harness.isSystemSearchSyncEnabled,
+    });
+    const detach = sync.attach();
+
+    const recents = await import('@/lib/pr-review/recent-prs');
+    await recents.upsertRecentPr({
+      owner: 'octocat',
+      repo: 'hello-world',
+      number: 42,
+      title: 'Hello PR',
+      lastOpenedAt: 1_700_000_000_000,
+    });
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await sync.getRunQueue();
+
+    expect(collect).toHaveBeenCalledOnce();
+    detach();
+  });
+
   it('resolves failed instead of rejecting when a dependency throws', async () => {
     const bridge = createBridge();
     const harness = await loadHarness(bridge);

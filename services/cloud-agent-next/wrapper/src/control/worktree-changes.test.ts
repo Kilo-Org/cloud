@@ -853,4 +853,180 @@ describe('scoped worktree capture', () => {
       clock.mockRestore();
     }
   });
+
+  it('reuses reusable Pass-1 recovery diffs per file while collecting ambiguous paths', async () => {
+    await writeFile(join(directory, 'reuse.txt'), 'reuse base\n');
+    git('add', 'reuse.txt');
+    git('commit', '-qm', 'add reuse');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await commit('committed\n');
+    const mergeBase = git('rev-parse', 'refs/remotes/origin/main');
+    await writeFile(join(directory, 'same.txt'), 'working\n');
+    await writeFile(join(directory, 'reuse.txt'), 'reuse working\n');
+    const collectedPaths: string[] = [];
+    let patchCalls = 0;
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('--patch') && args.includes('--diff-filter=AMD')) {
+        patchCalls += 1;
+        const refs = args.slice(args.indexOf('-z') + 1, args.indexOf('--'));
+        const path = args[args.length - 1];
+        if (refs.length === 1 && refs[0] === mergeBase) collectedPaths.push(path);
+      }
+      return runGit(args, options);
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(patchCalls).toBe(4);
+    expect(collectedPaths).toEqual(['same.txt']);
+    expect(snapshot.recovery?.files).toHaveLength(2);
+    expect(snapshot.recovery?.files.find(file => file.path === 'same.txt')).toEqual({
+      path: 'same.txt',
+      status: 'modified',
+      patch: expect.stringContaining('-base\n+working\n'),
+    });
+    expect(snapshot.recovery?.files.find(file => file.path === 'reuse.txt')).toEqual({
+      path: 'reuse.txt',
+      status: 'modified',
+      patch: expect.stringContaining('-reuse base\n+reuse working\n'),
+    });
+  });
+
+  it('charges reused recovery patches that follow a path needing a second pass', async () => {
+    await writeFile(join(directory, 'a.txt'), 'a base\n');
+    await writeFile(join(directory, 'z.txt'), 'z base\n');
+    git('add', 'a.txt', 'z.txt');
+    git('commit', '-qm', 'add recovery files');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const mergeBase = git('rev-parse', 'HEAD');
+    await writeFile(join(directory, 'a.txt'), 'a committed\n');
+    git('add', 'a.txt');
+    git('commit', '-qm', 'change a');
+    await writeFile(join(directory, 'a.txt'), 'a working\n');
+    await writeFile(join(directory, 'z.txt'), 'z working\n');
+    const recoveryBudget =
+      MAX_WORKTREE_CHANGES_BYTES -
+      Buffer.byteLength(
+        JSON.stringify({
+          files: [
+            { path: 'a.txt', status: 'modified' },
+            { path: 'z.txt', status: 'modified' },
+          ],
+        })
+      );
+    const patchPrefixBytes = Buffer.byteLength(',"patch":');
+    const patchCost = (patch: string) =>
+      patchPrefixBytes + Buffer.byteLength(JSON.stringify(patch));
+    let reusedPatchCost: number | undefined;
+    const injectedGit: typeof runGit = async (args, options) => {
+      const path = args[args.length - 1];
+      const refs = args.slice(args.indexOf('-z') + 1, args.indexOf('--'));
+      const result = await runGit(args, options);
+      if (args.includes('--patch') && path === 'z.txt' && result.stdoutBytes) {
+        const bytes = Buffer.from(result.stdoutBytes);
+        const separator = bytes.indexOf('\0\0');
+        if (separator < 0) throw new Error('Expected raw header separator');
+        reusedPatchCost = patchCost(bytes.subarray(separator + 2).toString('utf8'));
+      }
+      if (
+        args.includes('--patch') &&
+        path === 'a.txt' &&
+        refs.length === 1 &&
+        refs[0] === mergeBase &&
+        result.stdoutBytes &&
+        reusedPatchCost !== undefined
+      ) {
+        const bytes = Buffer.from(result.stdoutBytes);
+        const separator = bytes.indexOf('\0\0');
+        if (separator < 0) throw new Error('Expected raw header separator');
+        const originalPatch = bytes.subarray(separator + 2).toString('utf8');
+        const addedLine = '+a working\n';
+        const addedLineIndex = originalPatch.indexOf(addedLine);
+        if (addedLineIndex < 0) throw new Error('Expected synthetic patch anchor');
+        const patchWithFiller = (filler: number) =>
+          `${originalPatch.slice(0, addedLineIndex)}+${'y'.repeat(filler)}\n${originalPatch.slice(addedLineIndex + addedLine.length)}`;
+        const targetCost = recoveryBudget - reusedPatchCost + 1;
+        const filler = targetCost - patchCost(patchWithFiller(0));
+        if (filler < 0) throw new Error('Synthetic recovery patch budget is too small');
+        const stdoutBytes = Buffer.concat([
+          bytes.subarray(0, separator + 2),
+          Buffer.from(patchWithFiller(filler)),
+        ]);
+        return { ...result, stdoutBytes };
+      }
+      return result;
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(reusedPatchCost).toBeDefined();
+    expect(snapshot.recovery?.files.find(file => file.path === 'a.txt')).toEqual({
+      path: 'a.txt',
+      status: 'modified',
+    });
+    expect(snapshot.recovery?.files.find(file => file.path === 'z.txt')).toEqual({
+      path: 'z.txt',
+      status: 'modified',
+      patch: expect.stringContaining('-z base\n+z working\n'),
+    });
+  });
+
+  it('stops recovery patch collection once the remaining recovery budget cannot fit a patch', async () => {
+    git('commit', '--allow-empty', '-qm', 'advance');
+    const head = git('rev-parse', 'HEAD');
+    await writeFile(join(directory, 'a.txt'), 'a\n');
+    await writeFile(join(directory, 'b.txt'), 'b\n');
+    const recoveryBudget =
+      MAX_WORKTREE_CHANGES_BYTES -
+      Buffer.byteLength(
+        JSON.stringify({
+          files: [
+            { path: 'a.txt', status: 'added' },
+            { path: 'b.txt', status: 'added' },
+          ],
+        })
+      );
+    const patchEncodingBudget = recoveryBudget - Buffer.byteLength(',"patch":') - 5;
+    function syntheticPatch(path: string, encodedLength: number): Buffer {
+      const prefix = `diff --git a/${path} b/${path}\n+x`;
+      const extra = encodedLength - (2 + prefix.length + 2);
+      if (extra < 0) throw new Error('Synthetic patch budget is too small');
+      return Buffer.from(`${prefix}${'x'.repeat(extra)}\n`);
+    }
+    let patchGenerationCalls = 0;
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('--raw') && args.includes('--numstat') && !args.includes('--patch')) {
+        const refs = args.slice(args.indexOf('-z') + 1, args.indexOf('--'));
+        if (refs.length === 1 && refs[0] === head) {
+          const paths = Array.from(
+            { length: 80 },
+            (_, index) => `uncommitted-${index}-${'x'.repeat(3900)}`
+          );
+          const stdout =
+            paths
+              .map(path => `:100644 100644 ${'0'.repeat(40)} ${'0'.repeat(40)} M\0${path}\0`)
+              .join('') + paths.map(path => `1\t1\t${path}\0`).join('');
+          return { stdout, stderr: '', exitCode: 0, stdoutBytes: Buffer.from(stdout) };
+        }
+      }
+      if (args.includes('--no-index')) {
+        patchGenerationCalls += 1;
+        const bytes =
+          patchGenerationCalls === 1
+            ? syntheticPatch('a.txt', patchEncodingBudget)
+            : Buffer.from('diff --git a/b.txt b/b.txt\n+y\n');
+        return { stdout: '', stderr: '', exitCode: 0, stdoutBytes: bytes };
+      }
+      return runGit(args, options);
+    };
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(snapshot.summary.truncated).toBe(true);
+    expect(patchGenerationCalls).toBe(1);
+    expect(snapshot.recovery?.files).toHaveLength(2);
+    expect(snapshot.recovery?.files[0]).toMatchObject({
+      path: 'a.txt',
+      status: 'added',
+      patch: expect.stringContaining('diff --git a/a.txt b/a.txt'),
+    });
+    expect(snapshot.recovery?.files[1]).toEqual({ path: 'b.txt', status: 'added' });
+  });
 });

@@ -6,6 +6,7 @@ import {
   retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { expiredDbscCookies } from '@kilocode/web-shared/lib/uts-bff/dbsc';
+import { isSecureBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { presentedBrowserAuthorityCookies } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
 /**
@@ -39,7 +40,7 @@ export async function POST(request: Request): Promise<Response> {
       appOrigin: setup.appOrigin,
     },
     setCookies: [
-      ...presentedBrowserAuthorityCookies(cookieHeader, setup.appOrigin.startsWith('https://')),
+      ...presentedBrowserAuthorityCookies(cookieHeader, isSecureBrowserAuthority(setup)),
       ...[...names].map(name => clearedCookie(setup, name)),
       ...retiredNextAuthSessionCookies(cookieHeader),
       ...expiredDbscCookies(cookieHeader),

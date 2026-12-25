@@ -45,10 +45,10 @@ describe('shipped landing policies', () => {
       path: `/workloads/${VERCEL_WORKLOAD}`,
     });
     expect(policy.secrets).toEqual([
-      'ENTERPRISE_WEBHOOK_URL',
       'IMPACT_AUTH_TOKEN',
-      'LAUNCH_PARTNER_WEBHOOK_URL',
       'PYLON_API_TOKEN',
+      'ENTERPRISE_WEBHOOK_URL',
+      'LAUNCH_PARTNER_WEBHOOK_URL',
     ]);
     expect(policy.audiences).toEqual([]);
     expect(policy.scopes).toEqual([]);

@@ -305,6 +305,52 @@ describe('chunkCodeLines streamed fence extension', () => {
     expect(totalCalls).toBeLessThan(finalLines.length + growth.length);
   });
 
+  it('matches a fresh walk across trailing newlines, dense lines, and shared-prefix edits', () => {
+    const dense = Array.from({ length: 700 }, (_, index) => `word${index}`).join(' ');
+    const head = 'const a = 1;\nconst b = 2;';
+    const sources = [
+      '',
+      'a',
+      'a\n',
+      'a\n\nb',
+      `${head}\nconst x = 1;`,
+      `${head}\nconst x = 2;`,
+      `head\n${dense}`,
+      `head\n${dense}\n`,
+    ];
+
+    for (const source of sources) {
+      const expected = chunkTokenLines(tokenizeCodeLines(source, 'typescript'));
+      const page = chunkCodeLines(source, 'typescript', CODE_FIRST_PAINT_CHUNKS);
+      expect(page.chunks).toEqual(expected.slice(0, CODE_FIRST_PAINT_CHUNKS));
+      expect(page.hasMore).toBe(expected.length > page.chunks.length);
+
+      const full = chunkCodeLines(source, 'typescript', Number.POSITIVE_INFINITY);
+      expect(full.chunks).toEqual(expected);
+      expect(full.hasMore).toBe(false);
+    }
+  });
+
+  it('does not scan every cached prefix when extending a streamed fence', () => {
+    // Regression: a streamed append probed every cached walk in the language
+    // with `code.startsWith(walk.source)` before checking lengths, so the
+    // number of probes grew quadratically with the streamed length. The head
+    // bucket and length-ordered probe check the previous longest prefix first.
+    const startsWith = vi.spyOn(String.prototype, 'startsWith');
+    try {
+      const lines = Array.from({ length: 24 }, (_, index) => `const streamed${index} = ${index};`);
+      let text = lines[0] ?? '';
+      chunkCodeLines(text, null, CODE_FIRST_PAINT_CHUNKS);
+      for (let index = 1; index < lines.length; index += 1) {
+        text = `${text}\n${lines[index]}`;
+        chunkCodeLines(text, null, CODE_FIRST_PAINT_CHUNKS);
+      }
+      expect(startsWith.mock.calls.length).toBeLessThan(lines.length * 2);
+    } finally {
+      startsWith.mockRestore();
+    }
+  });
+
   it('clones the extended walk instead of mutating the cached one', () => {
     // Two blocks can render the same fence at different lengths — a streamed
     // append while the shorter text is still on screen. Extending must clone

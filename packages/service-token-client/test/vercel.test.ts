@@ -707,7 +707,7 @@ describe('vercelExchange', () => {
       await vercelExchange(
         answering(new Response('{"error":"base.payload.sig"}', { status: 401 })).fetchFn
       )('b', STS, signal)
-    ).toEqual({ kind: 'failed', detail: 'the exchange answered 401' });
+    ).toEqual({ kind: 'failed', detail: 'the exchange answered 401', status: 401 });
     expect(await vercelExchange(answering(Response.json({})).fetchFn)('b', STS, signal)).toEqual({
       kind: 'failed',
       detail: 'the exchange answered no token',
@@ -726,6 +726,7 @@ describe('vercelExchange', () => {
     expect(await vercelExchange(fetchFn)('base', STS, signal)).toEqual({
       kind: 'failed',
       detail: 'the exchange answered 307',
+      status: 307,
     });
     expect(redirects).toEqual(['manual']);
   });

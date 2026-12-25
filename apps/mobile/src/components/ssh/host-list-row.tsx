@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -13,19 +14,28 @@ type HostListRowProps = Readonly<{
   host: SshHost;
   /** The stored host this one reaches through, or null when it connects directly. */
   jumpHost: SshHost | null;
-  onPress: () => void;
-  onLongPress: () => void;
+  onPress: (host: SshHost) => void;
+  onLongPress: (host: SshHost) => void;
 }>;
 
 /** One stored host: its label, the `user@host:port` it opens, and its jump. */
-export function HostListRow({ host, jumpHost, onPress, onLongPress }: HostListRowProps) {
+export const HostListRow = memo(function HostListRow({
+  host,
+  jumpHost,
+  onPress,
+  onLongPress,
+}: HostListRowProps) {
   const { t } = useTranslation();
   const target = hostTarget(host);
 
   return (
     <Pressable
-      onPress={onPress}
-      onLongPress={onLongPress}
+      onPress={() => {
+        onPress(host);
+      }}
+      onLongPress={() => {
+        onLongPress(host);
+      }}
       accessibilityRole="button"
       accessibilityLabel={t('ssh.hosts.rowActions', { label: host.label, target })}
       className="active:opacity-70"
@@ -50,4 +60,4 @@ export function HostListRow({ host, jumpHost, onPress, onLongPress }: HostListRo
       </Card>
     </Pressable>
   );
-}
+});

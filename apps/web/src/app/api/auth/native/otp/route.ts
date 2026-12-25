@@ -10,8 +10,11 @@ import {
   checkEmailSignInEligibility,
   isSendBudgetRefused,
 } from '@/lib/auth/email-signin-eligibility';
-import { ADMISSION_REQUIRED, countAdmissionCondition } from '@/lib/auth/native-admission';
-import { evaluateNativeAdmission } from '@/lib/auth/native-admission-gate';
+import { countAdmissionCondition } from '@/lib/auth/native-admission';
+import {
+  evaluateNativeAdmission,
+  nativeAdmissionRefusalResponse,
+} from '@/lib/auth/native-admission-gate';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
@@ -93,7 +96,10 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
   );
   if (admissionEvaluation.kind === 'refused') {
     await enforceResponseFloor(startTime);
-    return NextResponse.json({ success: false, error: ADMISSION_REQUIRED }, { status: 403 });
+    return nativeAdmissionRefusalResponse({
+      errorCode: admissionEvaluation.errorCode,
+      includeSuccess: true,
+    });
   }
   if (admissionEvaluation.kind === 'rate_limited') {
     await enforceResponseFloor(startTime);

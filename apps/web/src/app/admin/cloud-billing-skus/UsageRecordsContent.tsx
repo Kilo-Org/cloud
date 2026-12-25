@@ -381,6 +381,9 @@ export default function UsageRecordsContent() {
     summaryRequest && results.isSuccess && rows.length > 0
       ? { ...summaryRequest, intervalIds: rows.map(row => row.id) }
       : null;
+  // Reconciliation output and errors must match both the active summaryRequest and the
+  // currently displayed row intervalIds so stale results are suppressed across pagination,
+  // refetches, filter/URL navigation, and late-settling mutations.
   const reconciliationMatchesScope = sameReconciliationRequest(
     reconciliation.variables,
     reconciliationRequest

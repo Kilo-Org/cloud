@@ -75,6 +75,7 @@ export function groupAgentSessionsByDate<T extends SessionTimestamps>(
 
   const buckets = new Map<string, T[]>();
   const bucketOrder: string[] = [];
+  const weekdayLabels = new Map<number, string>();
 
   function addToBucket(label: string, session: T) {
     const existing = buckets.get(label);
@@ -86,7 +87,15 @@ export function groupAgentSessionsByDate<T extends SessionTimestamps>(
     }
   }
 
-  for (const { session, ms } of decorated) {
+  function labelFor(ms: number): string {
+    // A row past the weekday window cannot be Today or Yesterday, and an
+    // unreadable or future timestamp fails this comparison. Old rows skip the
+    // calendar-day work entirely; unreadable and future rows keep the path
+    // below so they land exactly where they did before.
+    if (nowMs - ms > WEEKDAY_WINDOW_MS) {
+      return olderLabel;
+    }
+
     const date = new Date(ms);
     const dayIndex = calendarDayIndex(date, timeZone);
 
@@ -96,14 +105,29 @@ export function groupAgentSessionsByDate<T extends SessionTimestamps>(
     // future row keeps its own weekday heading, and a row with no readable
     // date cannot be claimed as today's or yesterday's.
     if (dayIndex === todayIndex) {
-      addToBucket(todayLabel, session);
-    } else if (dayIndex === todayIndex - 1) {
-      addToBucket(yesterdayLabel, session);
-    } else if (nowMs - ms <= WEEKDAY_WINDOW_MS) {
-      addToBucket(getWeekdayName(date, timeZone), session);
-    } else {
-      addToBucket(olderLabel, session);
+      return todayLabel;
     }
+    if (dayIndex === todayIndex - 1) {
+      return yesterdayLabel;
+    }
+    if (!(nowMs - ms <= WEEKDAY_WINDOW_MS)) {
+      return olderLabel;
+    }
+    if (Number.isNaN(dayIndex)) {
+      return getWeekdayName(date, timeZone);
+    }
+
+    const cached = weekdayLabels.get(dayIndex);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const formatted = getWeekdayName(date, timeZone);
+    weekdayLabels.set(dayIndex, formatted);
+    return formatted;
+  }
+
+  for (const { session, ms } of decorated) {
+    addToBucket(labelFor(ms), session);
   }
 
   // Every bucket is filled in `decorated` order, which is already newest-first

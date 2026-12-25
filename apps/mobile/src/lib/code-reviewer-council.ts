@@ -2,8 +2,33 @@ import {
   COUNCIL_MAX_REQUIRED_LABELS,
   COUNCIL_MIN_SPECIALISTS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
+  COUNCIL_SPECIALIST_PRESETS,
   type CouncilAggregationStrategy,
+  DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
 } from '@kilocode/app-shared/code-review';
+
+import { type CouncilConfig } from '@/lib/code-reviewer-config';
+
+/**
+ * The council config a first visit edits: every preset enabled on the default
+ * governance mode, which is the web form's initial picker state. It is a draft,
+ * not an activation: the switch starts off because no council is stored, and
+ * the draft's `enabled` follows that until the user turns it on.
+ */
+export function defaultCouncilConfig(): CouncilConfig {
+  return {
+    enabled: false,
+    aggregation_strategy: DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
+    specialists: COUNCIL_SPECIALIST_PRESETS.map(preset => ({
+      id: preset.id,
+      role: preset.role,
+      name: preset.name,
+      enabled: true,
+      required: false,
+      lens: preset.lens,
+    })),
+  };
+}
 
 // Literal keys, never a template: the catalog check scans the source for the
 // keys a lookup passes on, and a computed key is invisible to it.

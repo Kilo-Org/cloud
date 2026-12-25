@@ -31,6 +31,7 @@ import {
   logAutomatedReviewAdmissionSkipped,
   readAutomatedReviewEntitlement,
 } from '@/lib/code-reviews/core/organization-admission';
+import { CODE_REVIEW_CANCELLATION_MESSAGES } from '@kilocode/app-shared/code-review';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { Owner } from '@/lib/code-reviews/core';
@@ -901,7 +902,7 @@ async function cancelReviewWorkersAndCheckRuns(args: {
         try {
           const response = await codeReviewWorkerClient.cancelReview(
             review.id,
-            'Superseded by new push',
+            CODE_REVIEW_CANCELLATION_MESSAGES.supersededByNewPush,
             review.latestActiveAttemptId ?? undefined,
             'superseded'
           );

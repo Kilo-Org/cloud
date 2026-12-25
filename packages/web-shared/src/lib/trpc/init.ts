@@ -2,6 +2,7 @@ import 'server-only';
 import { headers } from 'next/headers';
 import type { NextResponse } from 'next/server';
 import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
+import { browserSsoContextFromProvenance } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   freshStaffSessionRefusal,
   getUserFromAuth,
@@ -590,16 +591,11 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     ...(utsPersonalScopeOnly === true && { utsPersonalScopeOnly }),
     ...(utsInteractiveSso !== undefined && { utsInteractiveSso }),
     ...(webSessionId !== undefined &&
-      userBearerFamily !== 'uts' && {
-        browserSso: {
-          ...(ssoSourceOrganizationId !== undefined && {
-            ssoOrganizationId: ssoSourceOrganizationId,
-          }),
-          ...(browserSessionSsoOrganization !== undefined && {
-            workosOrganizationId: browserSessionSsoOrganization,
-          }),
-        },
-      }),
+      userBearerFamily !== 'uts' &&
+      browserSsoContextFromProvenance({
+        ssoSourceOrganizationId,
+        browserSessionSsoOrganization,
+      })),
     ...(userBearerSid !== undefined && { userBearerSid }),
     ...(userBearerClientId !== undefined && { userBearerClientId }),
     ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),

@@ -14,8 +14,7 @@ import {
   deriveGitLabProjectWebhookToken,
   readGitLabProjectWebhookSigningKey,
 } from './project-webhook-auth';
-
-const DEFAULT_GITLAB_URL = 'https://gitlab.com';
+import { DEFAULT_GITLAB_INSTANCE_URL } from './instance-url';
 
 /** Upper bound on concurrent GitLab webhook requests during one sync. */
 export const GITLAB_WEBHOOK_SYNC_CONCURRENCY = 5;
@@ -50,10 +49,74 @@ export const KILO_GITLAB_WEBHOOK_URL = encodeWebhookUrl(`${APP_URL}/api/webhooks
 
 export type ConfiguredWebhook = {
   hook_id: number;
-  created_at: string;
+  created_at?: string;
   updated_at?: string;
   signing_key_version?: string;
 };
+
+/**
+ * Validates a stored `configured_webhooks` map. Non-object values and malformed entries (non-numeric
+ * project keys, non-positive or non-integer hook IDs) are dropped so callers never issue provider
+ * requests for unusable records. Entries with a valid hook ID are retained even when optional
+ * metadata such as `created_at` is missing, so cleanup, rotation, and restore can still target
+ * the live provider hook.
+ */
+export function parseConfiguredGitLabWebhooks(value: unknown): Record<string, ConfiguredWebhook> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return {};
+  const result: Record<string, ConfiguredWebhook> = {};
+  for (const [projectKey, rawEntry] of Object.entries(value as Record<string, unknown>)) {
+    if (!/^[1-9][0-9]*$/.test(projectKey)) continue;
+    if (rawEntry === null || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+    const entry = rawEntry as Record<string, unknown>;
+    if (
+      typeof entry.hook_id !== 'number' ||
+      !Number.isInteger(entry.hook_id) ||
+      entry.hook_id <= 0
+    ) {
+      continue;
+    }
+    const parsed: ConfiguredWebhook = {
+      hook_id: entry.hook_id,
+    };
+    if (typeof entry.created_at === 'string') parsed.created_at = entry.created_at;
+    if (typeof entry.updated_at === 'string') parsed.updated_at = entry.updated_at;
+    if (typeof entry.signing_key_version === 'string') {
+      parsed.signing_key_version = entry.signing_key_version;
+    }
+    result[projectKey] = parsed;
+  }
+  return result;
+}
+
+export type ParsedGitLabWebhookMetadata = {
+  webhookSecret: string | undefined;
+  instanceUrl: string;
+  configuredWebhooks: Record<string, ConfiguredWebhook>;
+};
+
+/**
+ * Canonical parser for stored GitLab integration webhook metadata. Non-object metadata normalizes
+ * to empty defaults, and `gitlab_instance_url` falls back to gitlab.com when absent or empty.
+ */
+export function parseGitLabWebhookMetadata(metadata: unknown): ParsedGitLabWebhookMetadata {
+  const record =
+    metadata !== null && typeof metadata === 'object' && !Array.isArray(metadata)
+      ? (metadata as Record<string, unknown>)
+      : {};
+  const webhookSecret =
+    typeof record.webhook_secret === 'string' && record.webhook_secret.length > 0
+      ? record.webhook_secret
+      : undefined;
+  const instanceUrl =
+    typeof record.gitlab_instance_url === 'string' && record.gitlab_instance_url.length > 0
+      ? record.gitlab_instance_url
+      : DEFAULT_GITLAB_INSTANCE_URL;
+  return {
+    webhookSecret,
+    instanceUrl,
+    configuredWebhooks: parseConfiguredGitLabWebhooks(record.configured_webhooks),
+  };
+}
 
 export type WebhookSyncResult = {
   created: Array<{ projectId: number; hookId: number }>;
@@ -68,7 +131,7 @@ export async function syncWebhooksForRepositories(
   selectedRepositoryIds: number[],
   previousRepositoryIds: number[],
   configuredWebhooks: Record<string, ConfiguredWebhook>,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_INSTANCE_URL
 ): Promise<{
   result: WebhookSyncResult;
   updatedWebhooks: Record<string, ConfiguredWebhook>;
@@ -211,7 +274,7 @@ export async function syncWebhooksForRepositories(
                   kind: 'updated',
                   projectId,
                   hookId: updated.id,
-                  createdAt: recorded.created_at,
+                  createdAt: recorded.created_at ?? updated.created_at,
                   signingKeyVersion: activeSigning.version,
                 };
               } catch (error) {
@@ -342,7 +405,7 @@ export async function syncWebhooksForRepositories(
 export async function deleteAllWebhooks(
   accessToken: string,
   configuredWebhooks: Record<string, ConfiguredWebhook>,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_INSTANCE_URL
 ): Promise<WebhookSyncResult> {
   const projectIds = Object.keys(configuredWebhooks).map(id => parseInt(id, 10));
 

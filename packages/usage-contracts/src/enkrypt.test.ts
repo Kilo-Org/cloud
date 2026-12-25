@@ -4,6 +4,7 @@ import {
   ENKRYPT_DETECTOR_IDS,
   ENKRYPT_GUARDRAIL_DECISIONS,
   ENKRYPT_GUARDRAIL_DIRECTIONS,
+  ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
   ENKRYPT_USAGE_WRITE_PATH,
   EnkryptUsageBatchQueueMessageSchema,
   EnkryptUsageBatchWriteResponseSchema,
@@ -13,7 +14,15 @@ import {
   EnkryptUsageWriteSchema,
   MAX_ENKRYPT_CREDITS_PER_CALL,
   MAX_ENKRYPT_USAGE_BATCH_SIZE,
+  USAGE_DIMENSION_MAX_LENGTH,
 } from './index';
+
+describe('USAGE_DIMENSION_MAX_LENGTH', () => {
+  test('is the single source of truth for the requested model cap', () => {
+    expect(USAGE_DIMENSION_MAX_LENGTH).toBe(256);
+    expect(ENKRYPT_REQUESTED_MODEL_MAX_LENGTH).toBe(USAGE_DIMENSION_MAX_LENGTH);
+  });
+});
 
 function validWrite(): Record<string, unknown> {
   return {

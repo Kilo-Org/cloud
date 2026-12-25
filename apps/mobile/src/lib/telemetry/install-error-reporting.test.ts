@@ -344,7 +344,7 @@ describe('installErrorReporting', () => {
     const install = await loadInstallErrorReporting();
     install();
 
-    const { createNetworkErrorFetch, readTrpcResponseError } =
+    const { createNetworkErrorFetch, flushPendingNetworkErrorReports, readTrpcResponseError } =
       await import('@/lib/telemetry/network-errors');
     // A resolving fake fetch via `vi.fn`, the shape the sibling suite uses:
     // an inline `async () => new Response(...)` trips both `require-await`
@@ -360,6 +360,7 @@ describe('installErrorReporting', () => {
     await observedFetch('https://api.kilo.ai/api/trpc/activeSessions.list?batch=1', {
       method: 'POST',
     });
+    await flushPendingNetworkErrorReports();
 
     expect(sentryMock.captureException).toHaveBeenCalledTimes(1);
     expect(sentryMock.captureException).toHaveBeenCalledWith(

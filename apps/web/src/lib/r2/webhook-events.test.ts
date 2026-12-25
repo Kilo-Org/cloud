@@ -173,6 +173,29 @@ describe('webhook events R2 storage', () => {
 
       await expect(readCredentials()).rejects.toBe(outage);
     });
+
+    it.each(['missing', 'not_granted'])(
+      'reports a cause-wrapped key STS answers %s for as not configured',
+      async reason => {
+        const wrapped = new Error('wrapped secret read failure', {
+          cause: secretUnavailable(reason),
+        });
+        mockReadServerSecrets.mockRejectedValueOnce(wrapped);
+
+        const result = readCredentials();
+        await expect(result).rejects.toBeInstanceOf(NotConfiguredError);
+        await expect(result).rejects.toMatchObject({ cause: wrapped });
+      }
+    );
+
+    it('rethrows a cause-wrapped STS outage unchanged', async () => {
+      const wrapped = new Error('wrapped secret read failure', {
+        cause: secretUnavailable('unavailable'),
+      });
+      mockReadServerSecrets.mockRejectedValueOnce(wrapped);
+
+      await expect(readCredentials()).rejects.toBe(wrapped);
+    });
   });
 
   describe('putWebhookEventObject', () => {

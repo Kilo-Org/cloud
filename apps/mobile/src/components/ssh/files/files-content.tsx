@@ -1,4 +1,5 @@
 import { type SftpEntry } from '../../../../modules/kilo-ssh/src';
+import { memo, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -18,10 +19,12 @@ import {
   retryTransfer,
   type SshTransfer,
 } from '@/lib/ssh/files/transfers';
+import { useSessionTransfers } from '@/lib/ssh/files/use-file-actions';
 import { type SftpBrowserPhase } from '@/lib/ssh/files/use-sftp-browser';
 import { type SshSession } from '@/lib/ssh/session/types';
 
 type FilesContentViewProps = Readonly<{
+  sessionId: string;
   session: SshSession | null;
   connectionId: string | null;
   sftpId: string | null;
@@ -31,7 +34,6 @@ type FilesContentViewProps = Readonly<{
   entries: readonly SftpEntry[];
   loading: boolean;
   refreshing: boolean;
-  transfers: readonly SshTransfer[];
   onRefresh: () => void;
   onUpload: () => void;
   onOpen: (entry: SftpEntry) => void;
@@ -41,7 +43,8 @@ type FilesContentViewProps = Readonly<{
 }>;
 
 /** The path bar, the list and the transfers tray between the header and the overlays. */
-export function FilesContentView({
+export const FilesContentView = memo(function FilesContentView({
+  sessionId,
   session,
   connectionId,
   sftpId,
@@ -50,7 +53,6 @@ export function FilesContentView({
   entries,
   loading,
   refreshing,
-  transfers,
   onRefresh,
   onUpload,
   onOpen,
@@ -58,8 +60,6 @@ export function FilesContentView({
   onBackToHosts,
   onOpenPath,
 }: FilesContentViewProps) {
-  const { t } = useTranslation();
-
   return (
     <>
       {path === null ? null : <PathBar path={path} onOpenPath={onOpenPath} />}
@@ -81,38 +81,61 @@ export function FilesContentView({
         />
       </View>
 
-      <TransfersTray
-        transfers={transfers}
-        onCancel={cancelTransfer}
-        onRetry={id => {
-          if (sftpId !== null) {
-            retryTransfer(id, sftpId);
-          }
-        }}
-        onShare={transfer => {
-          const uri = downloadedFileUri(transfer);
-          if (uri !== null) {
-            void (async () => {
-              try {
-                await shareLocalFile(uri);
-              } catch {
-                toast.error(t('ssh.files.shareFailed'));
-              }
-            })();
-          }
-        }}
-        onClear={clearFinishedTransfers}
-      />
+      <SessionTransfersTray sessionId={sessionId} sftpId={sftpId} />
     </>
   );
-}
+});
 
-function PathBar({
+/** Isolates transfer-store subscriptions from the file list and path bar. */
+const SessionTransfersTray = memo(function SessionTransfersTray({
+  sessionId,
+  sftpId,
+}: Readonly<{ sessionId: string; sftpId: string | null }>) {
+  const { t } = useTranslation();
+  const transfers = useSessionTransfers(sessionId);
+  const retry = useCallback(
+    (id: string) => {
+      if (sftpId !== null) {
+        retryTransfer(id, sftpId);
+      }
+    },
+    [sftpId]
+  );
+  const share = useCallback(
+    (transfer: SshTransfer) => {
+      const uri = downloadedFileUri(transfer);
+      if (uri === null) {
+        return;
+      }
+      void (async () => {
+        try {
+          await shareLocalFile(uri);
+        } catch {
+          toast.error(t('ssh.files.shareFailed'));
+        }
+      })();
+    },
+    [t]
+  );
+
+  return (
+    <TransfersTray
+      transfers={transfers}
+      onCancel={cancelTransfer}
+      onRetry={retry}
+      onShare={share}
+      onClear={clearFinishedTransfers}
+    />
+  );
+});
+
+const PathBar = memo(function PathBar({
   path,
   onOpenPath,
 }: Readonly<{ path: string; onOpenPath: (path: string) => void }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
+  const trail = useMemo(() => breadcrumbTrail(path), [path]);
 
   return (
     <View className="flex-row items-center">
@@ -127,8 +150,8 @@ function PathBar({
         </IconButton>
       )}
       <View className="min-w-0 flex-1">
-        <BreadcrumbBar trail={breadcrumbTrail(path)} onOpen={onOpenPath} />
+        <BreadcrumbBar trail={trail} onOpen={onOpenPath} />
       </View>
     </View>
   );
-}
+});

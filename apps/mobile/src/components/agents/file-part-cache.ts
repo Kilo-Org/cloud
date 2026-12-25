@@ -6,6 +6,7 @@ import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
 import { type CloudAgentAttachmentRef, parseCloudAgentAttachmentUrl } from './file-part-preview';
 import { createPartSubscriptions } from './part-subscriptions';
+import { RenewableDeadlineQueue } from './renewable-deadline-queue';
 import { stripDataUrlBase64Prefix } from './tool-card-image-cache';
 
 const CACHE_DIR_NAME = 'session-file-parts';
@@ -33,6 +34,7 @@ export type FilePartCacheEntry = {
 
 /** Reactive map of partId → captured FilePart entry. First write wins. */
 const entriesByPartId = new Map<string, FilePartCacheEntry>();
+const renewableDeadlines = new RenewableDeadlineQueue();
 const subscriptions = createPartSubscriptions();
 /** Part ids whose `data:` body is still being written; keeps first write wins
  *  while the bytes land instead of publishing an entry with no file behind it. */
@@ -174,18 +176,32 @@ export function overwriteFilePartCacheEntry(
   });
 }
 
+function renewableDeadline(entry: FilePartCacheEntry): number {
+  const expiresAt = entry.urlExpiresAt;
+  return expiresAt !== undefined && Number.isFinite(expiresAt)
+    ? expiresAt
+    : Number.NEGATIVE_INFINITY;
+}
+
 function applyOverwrite(
   partId: string,
   payload: Readonly<{ url: string; mime: string; filename?: string; urlExpiresAt?: number }>,
   url: string
 ): void {
-  entriesByPartId.set(partId, {
+  const attachmentRef = entriesByPartId.get(partId)?.attachmentRef;
+  const entry: FilePartCacheEntry = {
     url,
     mime: payload.mime,
     ...(payload.filename ? { filename: payload.filename } : {}),
     ...(payload.urlExpiresAt !== undefined ? { urlExpiresAt: payload.urlExpiresAt } : {}),
-    attachmentRef: entriesByPartId.get(partId)?.attachmentRef,
-  });
+    attachmentRef,
+  };
+  entriesByPartId.set(partId, entry);
+  if (attachmentRef !== undefined) {
+    renewableDeadlines.set(partId, renewableDeadline(entry));
+  } else {
+    renewableDeadlines.delete(partId);
+  }
   emitChange(partId);
 }
 
@@ -252,6 +268,29 @@ export function listFilePartCacheEntries(): readonly {
   return Array.from(entriesByPartId, ([partId, entry]) => ({ partId, entry }));
 }
 
+/** Earliest renewal deadline across cached entries carrying both an attachment
+ *  ref and a URL, or `undefined` when nothing is renewable. Missing or
+ *  non-finite expiries are indexed as `-Infinity`. */
+export function getEarliestRenewableExpiresAt(): number | undefined {
+  return renewableDeadlines.peekDeadline();
+}
+
+/** Renewable entries whose expiry is at or before `cutoffMs`, in heap order.
+ *  Missing or non-finite expiries are always included. */
+export function listDueFilePartCacheEntries(cutoffMs: number): readonly {
+  partId: string;
+  entry: FilePartCacheEntry;
+}[] {
+  const due: { partId: string; entry: FilePartCacheEntry }[] = [];
+  for (const partId of renewableDeadlines.listAtOrBefore(cutoffMs)) {
+    const entry = entriesByPartId.get(partId);
+    if (entry !== undefined) {
+      due.push({ partId, entry });
+    }
+  }
+  return due;
+}
+
 /**
  * Reactive lookup of a captured FilePart entry. Returns `undefined` until a
  * write is recorded for `partId`. The snapshot is the entry object itself so
@@ -301,6 +340,7 @@ export function clearFilePartCache(): void {
   cacheGeneration += 1;
   pendingPartIds.clear();
   entriesByPartId.clear();
+  renewableDeadlines.clear();
   subscriptions.notifyAll();
 }
 
@@ -309,5 +349,6 @@ export function __resetFilePartCacheForTests(): void {
   cacheGeneration += 1;
   pendingPartIds.clear();
   entriesByPartId.clear();
+  renewableDeadlines.clear();
   subscriptions.notifyAll();
 }

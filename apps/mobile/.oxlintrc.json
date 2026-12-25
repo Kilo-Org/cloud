@@ -551,6 +551,18 @@
       }
     },
     {
+      // The streaming fence walk holds the incremental chunk buffer, the bounded
+      // walk cache, and its secondary lookup indexes together; the compact
+      // representation trades lines for quadratic clone avoidance.
+      "files": [
+        "src/components/agents/code-block-fence-walk.ts",
+        "src/components/agents/code-block-lazy-highlight.test.ts"
+      ],
+      "rules": {
+        "max-lines": ["error", { "max": 650, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The logout record is one persisted contract: its schema, the migration from the previous
       // shape and the three writers share the same invariants, so the file stays one module.
       "files": ["src/lib/auth/logout-cleanup.ts"],
@@ -572,6 +584,23 @@
       "files": ["src/lib/hooks/use-code-reviewer.ts"],
       "rules": {
         "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Favorite mutations span every cached preference scope and share one
+      // dirty-burst marker, so the optimistic, rollback, and settle fences stay
+      // together.
+      "files": ["src/lib/hooks/use-model-preferences.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The regression suite walks every account, sign-out, and burst
+      // interleaving of the same hook.
+      "files": ["src/lib/hooks/use-model-preferences.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {
@@ -612,6 +641,17 @@
       "files": ["src/lib/app-unlock-context.tsx"],
       "rules": {
         "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The file actions hook owns its lazy share-download subscription beside
+      // every other SFTP action, and its mounted suite shares one browser harness.
+      "files": [
+        "src/lib/ssh/files/use-file-actions.ts",
+        "src/lib/ssh/files/use-file-actions.mounted.test.tsx"
+      ],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }
     }
   ]

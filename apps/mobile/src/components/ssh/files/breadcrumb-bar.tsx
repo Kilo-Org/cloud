@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, ScrollView, type ScrollViewInstance } from 'react-native';
 
@@ -16,13 +16,14 @@ type BreadcrumbBarProps = Readonly<{
  * The path above the list, one pressable segment per directory. It scrolls
  * horizontally and keeps its end — the current directory — in view.
  */
-export function BreadcrumbBar({ trail, onOpen }: BreadcrumbBarProps) {
+export const BreadcrumbBar = memo(function BreadcrumbBar({ trail, onOpen }: BreadcrumbBarProps) {
   const { t } = useTranslation();
   const scroller = useRef<ScrollViewInstance | null>(null);
+  const currentPath = trail.at(-1)?.path ?? '';
 
   useEffect(() => {
     scroller.current?.scrollToEnd({ animated: false });
-  }, [trail]);
+  }, [currentPath]);
 
   return (
     <ScrollView
@@ -66,4 +67,4 @@ export function BreadcrumbBar({ trail, onOpen }: BreadcrumbBarProps) {
       })}
     </ScrollView>
   );
-}
+});

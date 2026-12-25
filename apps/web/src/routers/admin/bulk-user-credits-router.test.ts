@@ -237,6 +237,51 @@ describe('bulk user credits router', () => {
     expect(stored).not.toContain(missingEmail);
   });
 
+  it('refuses an account blocked only by timestamp without granting credits', async () => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    const blocked = await insertTestUser({
+      blocked_at: new Date().toISOString(),
+      blocked_reason: null,
+    });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    const results = await caller.admin.bulkUserCredits.grantBulkCredits({
+      emails: [blocked.google_user_email],
+      amountUsd: 3,
+    });
+
+    expect(results).toEqual([
+      {
+        email: blocked.google_user_email,
+        userId: blocked.id,
+        success: false,
+        error: 'User is blocked',
+      },
+    ]);
+
+    const rows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, admin.id));
+
+    expect(rows).toHaveLength(1);
+    expect(rows).toEqual([
+      expect.objectContaining({
+        action: 'credits.bulk_grant',
+        outcome: 'failure',
+        target_type: 'user',
+        target_id: blocked.id,
+        metadata: { amountUsd: 3, expirationDate: null, errorCode: 'user_blocked' },
+      }),
+    ]);
+
+    const transactions = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, blocked.id));
+    expect(transactions).toHaveLength(0);
+  });
+
   it('resolves the promotion once and grants eligible users in request order', async () => {
     const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
     const recipients = await Promise.all(Array.from({ length: 7 }, () => insertTestUser()));

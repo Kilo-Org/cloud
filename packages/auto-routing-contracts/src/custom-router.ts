@@ -954,6 +954,12 @@ export const CustomRouterListEntrySchema = z.object({
 });
 export type CustomRouterListEntry = z.infer<typeof CustomRouterListEntrySchema>;
 
+export const CustomRouterPausedBenchmarkSchema = z.object({
+  reason: z.string().nullable(),
+  pausedModels: z.array(ModelIdSchema),
+});
+export type CustomRouterPausedBenchmark = z.infer<typeof CustomRouterPausedBenchmarkSchema>;
+
 export const CustomRouterSummarySchema = z.object({
   id: RouterIdSchema,
   scope: OwnerTypeSchema,
@@ -965,6 +971,8 @@ export const CustomRouterSummarySchema = z.object({
   defaultEntryKey: EntryKeySchema,
   canEdit: z.boolean(),
   entries: z.array(CustomRouterListEntrySchema),
+  // Present only when the status service answered with a paused-benchmark summary.
+  pausedBenchmark: CustomRouterPausedBenchmarkSchema.nullable().optional(),
 });
 export type CustomRouterSummary = z.infer<typeof CustomRouterSummarySchema>;
 
@@ -1144,7 +1152,16 @@ export type CustomRouterBenchmarkContext = z.infer<typeof CustomRouterBenchmarkC
 // CustomRoutingTableResponseSchema: client candidates use customRouterCandidateModel, and rows
 // measured under an older engine identity carry `stale: true`.
 
+export const CustomRouterStatusRequestSchema = z
+  .object({
+    ...customRouterBenchmarkContextShape,
+    routerId: RouterIdSchema.optional(),
+  })
+  .superRefine(addClientEvalEntryKeyIssues);
+export type CustomRouterStatusRequest = z.infer<typeof CustomRouterStatusRequestSchema>;
+
 export const CustomRouterStatusResponseSchema = z.object({
+  pausedBenchmark: CustomRouterPausedBenchmarkSchema.nullable().optional(),
   entries: z.array(
     z.object({
       key: EntryKeySchema,
@@ -1167,7 +1184,7 @@ export type CustomRouterStatusResponse = z.infer<typeof CustomRouterStatusRespon
 
 export const CustomRouterStatusBatchRequestSchema = z.object({
   requests: z
-    .array(CustomRouterBenchmarkContextSchema)
+    .array(CustomRouterStatusRequestSchema)
     .min(1)
     .max(MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE),
 });

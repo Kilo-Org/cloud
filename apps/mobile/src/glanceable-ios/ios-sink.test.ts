@@ -1517,6 +1517,21 @@ describe('iosSink approve-failed notice', () => {
     });
   });
 
+  it('updates only the Live Activity without republishing Home widget snapshots or timelines', async () => {
+    recordWaitingAsk(recordedAsk());
+    _setLastGlanceableSnapshotForTests(stored());
+    iosSink.startOrUpdate(snapshotFor([{ status: 'permission' }], 0), CTX);
+    const snapshotsBefore = mockState.snapshots.length;
+    const timelineBefore = mockState.timeline;
+
+    setGlanceableActionNotice('failed');
+    await renderStoredSnapshotWithNotice({ skipRestore: true });
+
+    expect(mockState.updated.at(-1)).toMatchObject({ notice: 'failed', canApprove: true });
+    expect(mockState.snapshots).toHaveLength(snapshotsBefore);
+    expect(mockState.timeline).toBe(timelineBefore);
+  });
+
   it('renders nothing when no snapshot was ever published', async () => {
     recordWaitingAsk(recordedAsk());
     _setLastGlanceableSnapshotForTests(null);

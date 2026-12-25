@@ -7,6 +7,11 @@ import * as promoCategories from '@kilocode/web-shared/lib/promoCreditCategories
 import { PromoCreditKeyUnavailableError } from '@kilocode/web-shared/lib/promoCreditEncryption';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { eq } from 'drizzle-orm';
+import {
+  getCachedCreditCategoryStats,
+  invalidateCreditCategoryStatsCache,
+  type CreditCategoryAggregateStats,
+} from '@/lib/admin/credit-category-stats';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
@@ -16,6 +21,15 @@ jest.mock('@kilocode/web-shared/lib/promoCreditCategories', () => ({
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+
+function statsFor(stats: CreditCategoryAggregateStats[], category: string) {
+  return (
+    stats.find(stat => stat.credit_category === category) ?? {
+      credit_count: 0,
+      total_dollars: 0,
+    }
+  );
+}
 
 function request(body: object, force200 = false) {
   return new NextRequest(
@@ -686,6 +700,42 @@ describe('POST /admin/api/users/add-credit', () => {
     ]);
   });
 
+  it('refuses a recipient blocked only by blocked_at and records a failure row', async () => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    const recipient = await insertTestUser({
+      blocked_at: '2025-01-01T00:00:00.000Z',
+      blocked_reason: null,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+    const response = await POST(
+      request({ email: recipient.google_user_email, credit_category: 'custom', amount_usd: 7 })
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: `User with email ${recipient.google_user_email} is blocked`,
+    });
+    const creditRows = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, recipient.id));
+    expect(creditRows).toEqual([]);
+    const rows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, admin.id));
+    expect(rows).toEqual([
+      expect.objectContaining({
+        action: 'user.credit.grant',
+        outcome: 'failure',
+        target_type: 'user',
+        target_id: recipient.id,
+        metadata: { adjustment: 'user.credit.grant', errorCode: '400' },
+      }),
+    ]);
+  });
+
   it('records a debit failure row when a debit is refused with a 400', async () => {
     const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
     const recipient = await insertTestUser();
@@ -759,5 +809,68 @@ describe('POST /admin/api/users/add-credit', () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  describe('credit category stats cache invalidation', () => {
+    beforeEach(() => {
+      invalidateCreditCategoryStatsCache();
+    });
+
+    afterEach(() => {
+      invalidateCreditCategoryStatsCache();
+    });
+
+    it('reflects a successful grant in warmed category-specific and all-categories stats caches', async () => {
+      const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+      const recipient = await insertTestUser();
+      mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+      const category = 'custom';
+      const amountUsd = 10;
+
+      const beforeCategory = statsFor(await getCachedCreditCategoryStats(category), category);
+      const beforeAll = statsFor(await getCachedCreditCategoryStats(null), category);
+
+      const response = await POST(
+        request({
+          email: recipient.google_user_email,
+          credit_category: category,
+          amount_usd: amountUsd,
+        })
+      );
+
+      expect(response.status).toBe(200);
+      const afterCategory = statsFor(await getCachedCreditCategoryStats(category), category);
+      const afterAll = statsFor(await getCachedCreditCategoryStats(null), category);
+      expect(afterCategory.credit_count - beforeCategory.credit_count).toBe(1);
+      expect(afterCategory.total_dollars - beforeCategory.total_dollars).toBeCloseTo(amountUsd);
+      expect(afterAll.credit_count - beforeAll.credit_count).toBe(1);
+      expect(afterAll.total_dollars - beforeAll.total_dollars).toBeCloseTo(amountUsd);
+    });
+
+    it('reflects a successful debit in warmed category-specific and all-categories stats caches', async () => {
+      const recipient = await fundedRecipient();
+      const category = 'manual_decrement';
+      const amountUsd = -2;
+
+      const beforeCategory = statsFor(await getCachedCreditCategoryStats(category), category);
+      const beforeAll = statsFor(await getCachedCreditCategoryStats(null), category);
+
+      const response = await POST(
+        request({
+          email: recipient.google_user_email,
+          credit_category: category,
+          amount_usd: amountUsd,
+          description: 'Correction',
+        })
+      );
+
+      expect(response.status).toBe(200);
+      const afterCategory = statsFor(await getCachedCreditCategoryStats(category), category);
+      const afterAll = statsFor(await getCachedCreditCategoryStats(null), category);
+      expect(afterCategory.credit_count - beforeCategory.credit_count).toBe(1);
+      expect(afterCategory.total_dollars - beforeCategory.total_dollars).toBeCloseTo(amountUsd);
+      expect(afterAll.credit_count - beforeAll.credit_count).toBe(1);
+      expect(afterAll.total_dollars - beforeAll.total_dollars).toBeCloseTo(amountUsd);
+    });
   });
 });

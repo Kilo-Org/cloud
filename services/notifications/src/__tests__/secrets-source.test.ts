@@ -19,6 +19,7 @@ import { queue } from '../queue-consumer';
 import {
   readNotificationsSecret,
   secretsSource,
+  secretsSourceLabel,
   type NotificationsSecretName,
   type NotificationsSecretsEnv,
 } from '../secrets';
@@ -97,6 +98,41 @@ describe('secretsSource', () => {
       expect(secretsSource({ WORKER_ENV: workerEnv })).toBeUndefined();
     }
   );
+
+  it('fails closed for an unknown SECRETS_SOURCE in development', () => {
+    expect(secretsSource({ WORKER_ENV: 'development', SECRETS_SOURCE: 'legacy' })).toBeUndefined();
+    expect(secretsSourceLabel({ WORKER_ENV: 'development', SECRETS_SOURCE: 'legacy' })).toBe(
+      'invalid'
+    );
+  });
+
+  it('accepts valid SECRETS_SOURCE values in development', () => {
+    expect(secretsSource({ WORKER_ENV: 'development', SECRETS_SOURCE: 'secrets-store' })).toBe(
+      'secrets-store'
+    );
+    expect(secretsSource({ WORKER_ENV: 'development', SECRETS_SOURCE: 'sts' })).toBe('sts');
+  });
+
+  it('ignores SECRETS_SOURCE in production', () => {
+    expect(secretsSource({ WORKER_ENV: 'production', SECRETS_SOURCE: 'legacy' })).toBe('sts');
+    expect(secretsSourceLabel({ WORKER_ENV: 'production', SECRETS_SOURCE: 'secrets-store' })).toBe(
+      'sts'
+    );
+  });
+
+  it.each([
+    [undefined, 'sts'],
+    [undefined, 'secrets-store'],
+    ['staging', 'sts'],
+    ['', 'secrets-store'],
+  ] as const)('fails closed for WORKER_ENV %j with SECRETS_SOURCE %s', (workerEnv, selector) => {
+    expect(secretsSource({ WORKER_ENV: workerEnv, SECRETS_SOURCE: selector })).toBeUndefined();
+    expect(secretsSourceLabel({ WORKER_ENV: workerEnv, SECRETS_SOURCE: selector })).toBe('invalid');
+  });
+
+  it('labels a missing WORKER_ENV as invalid', () => {
+    expect(secretsSourceLabel({ WORKER_ENV: undefined })).toBe('invalid');
+  });
 });
 
 describe('readNotificationsSecret', () => {

@@ -10,10 +10,11 @@ import {
   clearFilePartRenewing,
   clearFilePartResolveFailed,
   type FilePartCacheEntry,
+  getEarliestRenewableExpiresAt,
   getFilePartCacheEntry,
   getFilePartCacheGeneration,
   isUsableFilePartUrl,
-  listFilePartCacheEntries,
+  listDueFilePartCacheEntries,
   markFilePartRenewing,
   markFilePartResolveFailed,
   overwriteFilePartCacheEntry,
@@ -39,6 +40,10 @@ const inFlight = new Map<string, () => boolean>();
 // One module-level sweeper serves every mounted subscriber across the app.
 let renewSubscribers = 0;
 let renewTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+// The earliest renewable deadline and cache generation the armed timer was
+// computed from; an unchanged pair makes a repeated schedule a no-op.
+let armedEarliestExpiresAt: number | undefined = undefined;
+let armedGeneration: number | undefined = undefined;
 
 export type ResolvedFilePartUrl = {
   status: 'ready' | 'resolving' | 'unavailable' | 'error';
@@ -136,19 +141,18 @@ function isRenewDue(entry: FilePartCacheEntry, now: number): boolean {
 /**
  * Delay until the earliest entry is due for a renew, floored at
  * RENEW_INTERVAL_MS, or null when no cached entry carries both an attachment
- * ref and a URL (nothing to renew). `renewDueInMs` never returns NaN, so one
- * malformed expiry cannot swallow a later entry's deadline or arm a ~1 ms
- * timeout that re-schedules the sweep forever.
+ * ref and a URL (nothing to renew). The indexed earliest deadline is read in
+ * O(1); a missing or non-finite expiry is indexed as `-Infinity` and due at
+ * once, so one malformed expiry cannot swallow a later entry's deadline or arm
+ * a ~1 ms timeout that re-schedules the sweep forever.
  */
 function nextRenewDelayMs(now: number): number | null {
-  let soonest: number | undefined = undefined;
-  for (const { entry } of listFilePartCacheEntries()) {
-    if (entry.attachmentRef !== undefined && entry.url !== undefined) {
-      const dueIn = renewDueInMs(entry, now);
-      soonest = soonest === undefined || dueIn < soonest ? dueIn : soonest;
-    }
+  const earliest = getEarliestRenewableExpiresAt();
+  if (earliest === undefined) {
+    return null;
   }
-  return soonest === undefined ? null : Math.max(RENEW_INTERVAL_MS, soonest);
+  const dueIn = Number.isFinite(earliest) ? earliest - now - RENEW_THRESHOLD_MS : 0;
+  return Math.max(RENEW_INTERVAL_MS, dueIn);
 }
 
 /** Re-presign every cached entry that is due now and return the in-flight
@@ -156,7 +160,7 @@ function nextRenewDelayMs(now: number): number | null {
 function renewDueEntries(): Promise<boolean>[] {
   const now = Date.now();
   const renewals: Promise<boolean>[] = [];
-  for (const { partId, entry } of listFilePartCacheEntries()) {
+  for (const { partId, entry } of listDueFilePartCacheEntries(now + RENEW_THRESHOLD_MS)) {
     const ref = entry.attachmentRef;
     if (ref !== undefined && isRenewDue(entry, now)) {
       renewals.push(presignAttachment(partId, { ...entry, attachmentRef: ref }, true));
@@ -177,25 +181,52 @@ async function runRenewSweep(): Promise<void> {
   scheduleRenewSweep();
 }
 
-/**
- * Arm the single shared timeout at the earliest due renew, replacing any armed
- * handle. No subscriber and no ref+URL entry both mean no timer at all.
- */
-function scheduleRenewSweep(): void {
+/** Disarm the shared timeout and forget the deadline it was armed for. */
+function stopRenewTimer(): void {
   if (renewTimer !== undefined) {
     clearTimeout(renewTimer);
     renewTimer = undefined;
   }
+  armedEarliestExpiresAt = undefined;
+  armedGeneration = undefined;
+}
+
+/**
+ * Arm the single shared timeout at the earliest due renew. A repeat call with
+ * the same earliest deadline and cache generation keeps the armed handle and
+ * does no work; an earlier deadline, an advanced deadline after renewal, a
+ * cache clear, or a fired timer replaces it. No subscriber and no ref+URL
+ * entry both mean no timer at all.
+ */
+function scheduleRenewSweep(): void {
   if (renewSubscribers === 0) {
+    stopRenewTimer();
+    return;
+  }
+  const generation = getFilePartCacheGeneration();
+  const earliest = getEarliestRenewableExpiresAt();
+  if (
+    renewTimer !== undefined &&
+    armedGeneration === generation &&
+    armedEarliestExpiresAt === earliest
+  ) {
+    return;
+  }
+  stopRenewTimer();
+  if (earliest === undefined) {
     return;
   }
   const delay = nextRenewDelayMs(Date.now());
   if (delay === null) {
     return;
   }
+  armedGeneration = generation;
+  armedEarliestExpiresAt = earliest;
   renewTimer = setTimeout(
     () => {
       renewTimer = undefined;
+      armedEarliestExpiresAt = undefined;
+      armedGeneration = undefined;
       void runRenewSweep();
     },
     Math.min(delay, MAX_TIMER_DELAY_MS)
@@ -204,13 +235,6 @@ function scheduleRenewSweep(): void {
 
 function startRenewTimer(): void {
   scheduleRenewSweep();
-}
-
-function stopRenewTimer(): void {
-  if (renewTimer !== undefined) {
-    clearTimeout(renewTimer);
-    renewTimer = undefined;
-  }
 }
 
 /**

@@ -1,3 +1,4 @@
+import { isTerminalGlanceableStatus } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { hashKey, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
@@ -209,11 +210,7 @@ export function GlanceablePublisherMount(): null {
     const context = { userId, organizationId };
     const sync = () => {
       const data = getLastHomeWidgetData();
-      if (
-        data !== null &&
-        data.snapshot.status !== 'signed_out' &&
-        data.snapshot.status !== 'privacy'
-      ) {
+      if (data !== null && !isTerminalGlanceableStatus(data.snapshot.status)) {
         void syncHomeWidgetRefresh(context);
       }
     };

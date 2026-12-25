@@ -9,7 +9,10 @@
  * 2. Review completion (status update API) to dispatch next in queue
  */
 
-import { REVIEW_SUMMARY_MARKER } from '@kilocode/app-shared/code-review';
+import {
+  CODE_REVIEW_CANCELLATION_MESSAGES,
+  REVIEW_SUMMARY_MARKER,
+} from '@kilocode/app-shared/code-review';
 import { gitLabPublicationMarker } from '../summary/gitlab-publication-marker';
 
 import crypto from 'crypto';
@@ -1042,7 +1045,9 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
         codeReviewId: review.id,
         attemptId: attempt.id,
         status: 'cancelled',
-        errorMessage: superseded ? 'Superseded by new push' : 'Review cancelled before dispatch',
+        errorMessage: superseded
+          ? CODE_REVIEW_CANCELLATION_MESSAGES.supersededByNewPush
+          : CODE_REVIEW_CANCELLATION_MESSAGES.cancelledBeforeDispatch,
         terminalReason: superseded ? 'superseded' : undefined,
         completedAt: new Date(),
       });

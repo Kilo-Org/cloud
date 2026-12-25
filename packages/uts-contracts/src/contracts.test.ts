@@ -15,6 +15,7 @@ import {
   NumericDateSchema as CanonicalNumericDateSchema,
   signerOfTokenKid as canonicalSignerOfTokenKid,
   StsEnvironmentSchema as CanonicalStsEnvironmentSchema,
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
   SESSION_SYNC_PRODUCTION_ORIGIN,
   StrictActorSchema as CanonicalStrictActorSchema,
   UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
@@ -69,7 +70,7 @@ import {
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
 } from './clients';
 import { AuthorizationServerMetadataSchema, OpenIdProviderMetadataSchema } from './metadata';
-import { UTS_REGISTRATION_PATH } from './oauth';
+import { UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER, UTS_REGISTRATION_PATH } from './oauth';
 import {
   emailStartAttestationChallengeInput,
   UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL,
@@ -316,6 +317,7 @@ import {
   UTS_BROWSER_READ_PROXY_MINT_PARAM,
   UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
+  UTS_CLIENT_ASSERTION_TYPE,
   UTS_DEVICE_LIST_MAX,
   UTS_DEVICE_LIST_PATH,
 } from './browser-sessions';
@@ -456,6 +458,13 @@ describe('UTS endpoints', () => {
 
   it('rejects the removed staging environment', () => {
     expect(UtsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+
+  it('aliases the private-key JWT client assertion type onto the canonical oauth URN', () => {
+    expect(UTS_CLIENT_ASSERTION_TYPE).toBe(UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER);
+    expect(UTS_CLIENT_ASSERTION_TYPE).toBe(
+      'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
+    );
   });
 });
 
@@ -627,6 +636,21 @@ describe('the session-sync resource origin', () => {
     expect(SESSION_SYNC_PRODUCTION_ORIGIN).toBe('https://session-sync.kiloapps.io');
     expect(UTS_RESOURCE_ORIGINS.production[SESSION_SYNC_PRODUCTION_ORIGIN]).toBe('session-sync');
     expect(resourceOriginOf('production', 'session-sync')).toBe('https://session-sync.kiloapps.io');
+  });
+});
+
+describe('the git-token-service resource origin', () => {
+  it('keys the git-token-service audience by the canonical production origin', () => {
+    expect(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN).toBe('https://git-token-service.kilosessions.ai');
+    expect(UTS_RESOURCE_ORIGINS.production[GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN]).toBe(
+      'git-token-service'
+    );
+    const developmentIssuer = new URL(UTS_ENDPOINTS.development.issuer);
+    const developmentOrigin = `${developmentIssuer.protocol}//${developmentIssuer.hostname}:8802`;
+    expect(UTS_RESOURCE_ORIGINS.development[developmentOrigin]).toBe('git-token-service');
+    expect(resourceOriginOf('production', 'git-token-service')).toBe(
+      'https://git-token-service.kilosessions.ai'
+    );
   });
 });
 

@@ -18,6 +18,7 @@ import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/us
 import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
+  isSecureBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   isSameOriginNavigation,
@@ -176,7 +177,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   const hint = requestedHint(params) ?? undefined;
   const mode =
     single(params, UTS_SIGNIN_MODE_PARAM) === UTS_SIGNIN_MODE_SIGNUP ? 'signup' : undefined;
-  const secure = setup.appOrigin.startsWith('https://');
+  const secure = isSecureBrowserAuthority(setup);
   const cookieHeader = request.headers.get('cookie');
   // An ordinary start must not replace a live session, and must not mint a transaction when
   // liveness cannot be checked. The full server auth decides, so a NextAuth, Web-pepper or UTS

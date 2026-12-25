@@ -7,6 +7,7 @@ import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/
 import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   admitsSsoPolicy,
+  browserSsoFromProvenance,
   browserSsoProof,
   interactiveSsoProof,
   NO_SSO_PROOF,
@@ -246,14 +247,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
       return refuse(400, 'invalid_code');
     }
     userId = grant.userId;
-    browserSso = {
-      ...(grant.ssoSourceOrganizationId === undefined
-        ? {}
-        : { ssoOrganizationId: grant.ssoSourceOrganizationId }),
-      ...(grant.browserSessionSsoOrganization === undefined
-        ? {}
-        : { workosOrganizationId: grant.browserSessionSsoOrganization }),
-    };
+    browserSso = browserSsoFromProvenance(grant);
   } else {
     const uts = await verifyPagesUtsToken(exchange.token, deployment);
     if (uts?.kind === 'invalid') return refuse(400, 'invalid_token');

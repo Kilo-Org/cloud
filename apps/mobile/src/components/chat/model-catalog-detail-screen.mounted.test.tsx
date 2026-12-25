@@ -15,9 +15,10 @@ vi.mock('@/lib/chat/use-hf-catalog', () => ({
   useDeviceBudget: () => ({ memoryBytes: 8_000_000_000, freeBytes: 4_000_000_000 }),
   useHfModelDetail: () => ({ data: detail.current, isError: false, isPending: false }),
 }));
+// The screen's shared catalog rows reach the download store, which loads native
+// crypto and file-system modules; only the action object needs to exist here.
 vi.mock('@/lib/chat/gguf-models', () => ({
-  ggufDownloadActions: () => [],
-  useGgufModels: () => ({}),
+  ggufDownloadActions: { start: vi.fn() },
 }));
 vi.mock('./gguf-model-section', () => ({ GgufDownloadControls: 'GgufDownloadControls' }));
 // The screen binds both Back exits to the catalog rule, which reads

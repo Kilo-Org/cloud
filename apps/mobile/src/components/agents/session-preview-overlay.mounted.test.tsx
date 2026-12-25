@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one cohesive mounted suite: menu, dialog, polling, and accessibility cases share the overlay harness */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -6,6 +7,7 @@ import { act } from '@/test/renderer';
 import {
   attentionPhase,
   BASE_TARGET,
+  liveRowRefetchInterval,
   mountOverlay,
   openPreview,
   pressByLabel,
@@ -211,6 +213,127 @@ describe('SessionPreviewOverlay', () => {
     openPreview(targetWith({ live: true, statusKind: 'running', needsInput: false }));
 
     expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(1);
+  });
+
+  it('refetches the transcript on row activity changes and stops on terminal', () => {
+    previewState.row.data = {
+      status: 'running',
+      status_updated_at: '2026-07-01T00:00:00.000Z',
+      last_activity_at: '2026-07-01T00:00:00.000Z',
+      total_cost_microdollars: null,
+    };
+    const renderer = mountOverlay();
+    openPreview(targetWith({ live: true }));
+
+    expect(renderer.root.findAllByType('MessageBubble')).toHaveLength(0);
+    expect(previewState.transcriptOptions).toMatchObject({
+      enabled: true,
+      refetchInterval: false,
+      refetchIntervalInBackground: false,
+    });
+    expect(previewState.rowOptions).toMatchObject({
+      enabled: true,
+      refetchIntervalInBackground: false,
+    });
+    expect(liveRowRefetchInterval()).toBe(2500);
+    // The transcript may be cached or race the row read, so the first observed
+    // row refetches it instead of trusting an unseen baseline.
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(1);
+
+    // An unchanged row poll has the same activity key, so no transcript read.
+    previewState.row.data = {
+      status: 'running',
+      status_updated_at: '2026-07-01T00:00:00.000Z',
+      last_activity_at: '2026-07-01T00:00:00.000Z',
+      total_cost_microdollars: null,
+    };
+    openPreview(targetWith({ live: true }));
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(1);
+
+    // New row activity refetches the transcript once.
+    previewState.row.data = {
+      status: 'running',
+      status_updated_at: '2026-07-01T00:00:00.000Z',
+      last_activity_at: '2026-07-01T00:00:01.000Z',
+      total_cost_microdollars: null,
+    };
+    openPreview(targetWith({ live: true }));
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(2);
+
+    // The transition to a terminal state still lands the final transcript page,
+    // then row polling stops.
+    previewState.row.data = {
+      status: 'completed',
+      status_updated_at: '2026-07-01T00:00:02.000Z',
+      last_activity_at: '2026-07-01T00:00:02.000Z',
+      total_cost_microdollars: null,
+    };
+    openPreview(targetWith({ live: true }));
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(3);
+    expect(liveRowRefetchInterval()).toBe(false);
+
+    // Later renders of the terminal row do not schedule another transcript read.
+    openPreview(targetWith({ live: true }));
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(3);
+    expect(liveRowRefetchInterval()).toBe(false);
+  });
+
+  it('refetches once when a preview opens on an already terminal live row', () => {
+    previewState.row.data = {
+      status: 'completed',
+      status_updated_at: '2026-07-01T00:00:02.000Z',
+      last_activity_at: '2026-07-01T00:00:02.000Z',
+      total_cost_microdollars: null,
+    };
+    const renderer = mountOverlay();
+    openPreview(targetWith({ live: true }));
+
+    expect(renderer.root.findAllByType('MessageBubble')).toHaveLength(0);
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(1);
+    expect(liveRowRefetchInterval()).toBe(false);
+
+    // Polling has stopped, so later renders cannot schedule another read.
+    openPreview(targetWith({ live: true }));
+    expect(previewState.transcript.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables preview polling while hidden behind the delete confirmation', () => {
+    previewState.row.data = {
+      status: 'running',
+      status_updated_at: '2026-07-01T00:00:00.000Z',
+      total_cost_microdollars: null,
+    };
+    const renderer = mountOverlay();
+    openPreview(targetWith({ live: true, onDelete: vi.fn<() => void>() }));
+    expect(liveRowRefetchInterval()).toBe(2500);
+
+    pressByLabel(renderer, i18n.t('agents.sessionRow.deleteSession'));
+
+    // The confirm keeps the overlay mounted while it is hidden.
+    expect(getSessionPreviewSnapshot().target).not.toBeNull();
+    expect(renderer.root.findAllByType('DestructiveConfirmDialog')).toHaveLength(1);
+    expect(previewState.rowOptions?.enabled).toBe(false);
+    expect(liveRowRefetchInterval()).toBe(false);
+    expect(previewState.transcriptOptions?.enabled).toBe(false);
+    expect(previewState.transcriptOptions?.refetchInterval).toBe(false);
+    expect(previewState.transcriptOptions?.refetchIntervalInBackground).toBe(false);
+  });
+
+  it('never enables or polls the live row for a non-live preview', () => {
+    previewState.row.data = {
+      status: 'running',
+      status_updated_at: '2026-07-01T00:00:00.000Z',
+      total_cost_microdollars: null,
+    };
+    const renderer = mountOverlay();
+    openPreview(targetWith({ live: false }));
+
+    expect(renderer.root.findAllByType('MessageBubble')).toHaveLength(0);
+    expect(previewState.rowOptions?.enabled).toBe(false);
+    expect(liveRowRefetchInterval()).toBe(false);
+    expect(previewState.transcriptOptions?.refetchInterval).toBe(false);
+    expect(previewState.transcriptOptions?.refetchIntervalInBackground).toBe(false);
+    expect(previewState.transcript.refetch).not.toHaveBeenCalled();
   });
 
   it('shows cost without a working state for a finished session', () => {

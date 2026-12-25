@@ -9,6 +9,7 @@ import {
   assertOrganizationSso,
   type InteractiveOrganizationSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { browserSsoFromProvenance } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
@@ -479,14 +480,7 @@ export function buildInteractiveOrganizationSsoContext(
       signedOrganizationId: auth.signedOrganizationId,
     }),
     ...(auth.userBearerFamily !== 'uts' && {
-      browserSso: {
-        ...(auth.ssoSourceOrganizationId !== undefined && {
-          ssoOrganizationId: auth.ssoSourceOrganizationId,
-        }),
-        ...(auth.browserSessionSsoOrganization !== undefined && {
-          workosOrganizationId: auth.browserSessionSsoOrganization,
-        }),
-      },
+      browserSso: browserSsoFromProvenance(auth),
     }),
   };
 }

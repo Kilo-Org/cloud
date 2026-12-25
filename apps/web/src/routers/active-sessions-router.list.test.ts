@@ -417,6 +417,40 @@ describe('active-sessions-router.list', () => {
     }
   });
 
+  it('skips the account-wide membership read when every session is attributed', async () => {
+    const sessionId = 'ses_active_attributed_membership_1234';
+    fetchSpy = mockWorkerSessions([
+      {
+        id: sessionId,
+        status: 'running',
+        title: 'attributed',
+        connectionId: 'conn-attributed',
+      },
+    ]);
+
+    const originalSelect = db.select.bind(db);
+    const isMembershipSelect = (fields: unknown): boolean =>
+      fields !== null &&
+      typeof fields === 'object' &&
+      'role' in fields &&
+      'organizationId' in fields;
+    let membershipSelects = 0;
+    const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
+      if (isMembershipSelect(fields)) membershipSelects++;
+      return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
+    });
+    try {
+      const caller = await createCallerForUser(regularUser.id);
+      const result = await caller.activeSessions.list();
+
+      expect(result.sessions).toHaveLength(1);
+      expect(result.sessions[0]).toHaveProperty('organizationId', null);
+      expect(membershipSelects).toBe(0);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
   it('returns unenriched sessions when the enrichment DB query fails', async () => {
     const sessionId = 'ses_active_enrich_db_fail_1234';
     fetchSpy = mockWorkerSessions([

@@ -120,22 +120,28 @@ private struct AppleModelCompletion: Sendable {
   }
 }
 
-// One call of the newest tool-call entry in a session transcript.
-private struct PendingToolCall: Sendable {
-  let id: String
-  let name: String
-  let arguments: String
-}
-
 // The tool calls of one model turn, from the moment the first one runs until
 // the session moves past them. Each call waits until `resume` supplies its result.
 private struct ToolRound {
   let token: UUID
   let entryID: String
   let calls: [PendingToolCall]
-  var claimed: Set<String> = []
+  let index: AppleModelToolCallIndex
   var results: [String: String]?
   var waiting: [String: CheckedContinuation<String, Error>] = [:]
+
+  init(token: UUID, entryID: String, calls: [PendingToolCall]) {
+    self.token = token
+    self.entryID = entryID
+    self.calls = calls
+    self.index = AppleModelToolCallIndex(calls: calls)
+  }
+}
+
+private struct AppleModelResponseLimit: Sendable {
+  let tokens: Int
+  let inputTokens: Int?
+  let inputEntryCount: Int
 }
 
 private struct ActiveRequest {
@@ -154,6 +160,7 @@ private actor AppleModelEngine {
   private var active: ActiveRequest?
   private var round: ToolRound?
   private var retry = AppleModelRetry()
+  private var toolCallCache = AppleModelNewestToolCallCache()
 
   func availability() -> [String: Any] {
     guard #available(iOS 26.0, *) else {
@@ -265,13 +272,30 @@ private actor AppleModelEngine {
     }
   }
 
+  /// The newest tool-call entry of the session, scanned incrementally so a
+  /// multi-call round inspects and serializes the transcript at most once.
+  @available(iOS 26.0, *)
+  private func newestCalls(in reference: SessionReference) -> AppleModelNewestToolCall? {
+    guard let session = reference.session else { return nil }
+    return toolCallCache.newest(in: session.transcript, history: reference.history) { entry in
+      guard case .toolCalls(let calls) = entry else { return nil }
+      return AppleModelNewestToolCall(
+        id: calls.id,
+        calls: calls.map {
+          PendingToolCall(id: $0.id, name: $0.toolName, arguments: $0.arguments.jsonString)
+        }
+      )
+    }
+  }
+
   /// One tool call from the model. The first call of a turn reports every call
   /// of that turn to JavaScript; each call then waits for its own result.
+  @available(iOS 26.0, *)
   fileprivate func answer(
     token: UUID,
     name: String,
     arguments: String,
-    entry: (id: String, calls: [PendingToolCall])?
+    reference: SessionReference
   ) async throws -> String {
     guard let current = active, current.token == token, !current.task.isCancelled else {
       throw CancellationError()
@@ -281,7 +305,9 @@ private actor AppleModelEngine {
     }
     // The session records the turn's calls before it runs them. A call that
     // is not in the newest entry cannot be named to JavaScript.
-    guard let entry else { throw AppleModelFailure(reason: "tool_call_unmatched") }
+    guard let entry = newestCalls(in: reference) else {
+      throw AppleModelFailure(reason: "tool_call_unmatched")
+    }
     if round?.token != token || round?.entryID != entry.id {
       round = ToolRound(token: token, entryID: entry.id, calls: entry.calls)
       current.emit([
@@ -289,14 +315,9 @@ private actor AppleModelEngine {
         "calls": entry.calls.map { ["id": $0.id, "name": $0.name, "arguments": $0.arguments] },
       ])
     }
-    guard var open = round,
-          let call = open.calls.first(where: {
-            !open.claimed.contains($0.id) && $0.name == name && $0.arguments == arguments
-          }) else {
+    guard let open = round, let call = open.index.claim(name: name, arguments: arguments) else {
       throw AppleModelFailure(reason: "tool_call_unmatched")
     }
-    open.claimed.insert(call.id)
-    round = open
     if let body = open.results?[call.id] { return body }
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
@@ -346,6 +367,7 @@ private actor AppleModelEngine {
     defer {
       abandonRound(token)
       retry = AppleModelRetry()
+      toolCallCache.reset()
     }
     try Task.checkCancellation()
     let reference = SessionReference()
@@ -359,8 +381,9 @@ private actor AppleModelEngine {
     )
     reference.history = session.transcript.count
     reference.session = session
+    toolCallCache.reset()
     var options = GenerationOptions()
-    options.maximumResponseTokens = responseLimit
+    options.maximumResponseTokens = responseLimit.tokens
     // validate guarantees the last message, and so the last entry, is the user's.
     let lastText = request.messages[request.messages.count - 1].text
     var prompt = Self.prompt(of: inputEntries[inputEntries.count - 1], text: lastText)
@@ -372,10 +395,9 @@ private actor AppleModelEngine {
           let next = snapshot.content
           // Compare UTF-8 rather than grapheme counts: a later snapshot may add a
           // combining mark to the previous snapshot's final displayed character.
-          guard next.utf8.starts(with: output.utf8) else {
+          guard let delta = AppleModelStreamDelta.appendOnlyDelta(from: output, to: next) else {
             throw AppleModelFailure(reason: "non_append_only_stream")
           }
-          let delta = String(decoding: next.utf8.dropFirst(output.utf8.count), as: UTF8.self)
           output = next
           if !delta.isEmpty { emit(["id": request.id, "kind": "delta", "text": delta]) }
         }
@@ -409,8 +431,11 @@ private actor AppleModelEngine {
           request, entries: restored + [questionEntry], extraBytes: context.utf8.count, model: model
         )
         session = LanguageModelSession(model: model, tools: [], transcript: Transcript(entries: restored))
+        reference.history = session.transcript.count
+        reference.session = session
+        toolCallCache.reset()
         prompt = Self.prompt(of: questionEntry, text: lastText + context)
-        options.maximumResponseTokens = responseLimit
+        options.maximumResponseTokens = responseLimit.tokens
       }
     }
     try Task.checkCancellation()
@@ -430,8 +455,17 @@ private actor AppleModelEngine {
       // before the answer, so tool calls and outputs of this request count too.
       var consumed = Array(session.transcript)
       while let last = consumed.last, case .response = last { consumed.removeLast() }
-      if let input = try? await model.tokenCount(for: consumed),
-         let generated = try? await model.tokenCount(for: Prompt(output)) {
+      let input: Int?
+      if let reused = AppleModelBudget.reusableInputTokens(
+        countedInputTokens: responseLimit.inputTokens,
+        countedEntries: responseLimit.inputEntryCount,
+        consumedEntries: consumed.count
+      ) {
+        input = reused
+      } else {
+        input = try? await model.tokenCount(for: consumed)
+      }
+      if let input, let generated = try? await model.tokenCount(for: Prompt(output)) {
         completion.inputTokens = input
         completion.outputTokens = generated
         completion.usageSource = "counted"
@@ -439,7 +473,7 @@ private actor AppleModelEngine {
     }
     try Task.checkCancellation()
     if completion.usageSource == "reported",
-              let outputTokens = completion.outputTokens, outputTokens >= responseLimit {
+              let outputTokens = completion.outputTokens, outputTokens >= responseLimit.tokens {
       completion.stop = "maxTokens"
     }
     // maximumResponseTokens silently ends the stream at its ceiling. There is
@@ -455,10 +489,14 @@ private actor AppleModelEngine {
     entries: [Transcript.Entry],
     extraBytes: Int = 0,
     model: SystemLanguageModel
-  ) async throws -> Int {
+  ) async throws -> AppleModelResponseLimit {
     let inputTokens: Int
+    let countedInputTokens: Int?
     if #available(iOS 26.4, *) {
-      inputTokens = try await model.tokenCount(for: entries)
+      let counted = try await model.tokenCount(for: entries)
+      inputTokens = counted
+      // Extra framing bytes are not represented by the transcript token count.
+      countedInputTokens = extraBytes == 0 ? counted : nil
     } else {
       // Before Apple's tokenizer API, one token per UTF-8 byte deliberately
       // overestimates text, schemas, and call arguments rather than overfills.
@@ -469,11 +507,14 @@ private actor AppleModelEngine {
       } + request.tools.reduce(0) { count, tool in
         count + tool.name.utf8.count + tool.description.utf8.count + tool.parameters.utf8.count + 16
       }
+      countedInputTokens = nil
     }
     guard let limit = AppleModelBudget.responseLimit(
       requested: request.maxTokens, contextSize: contextSize(model), inputTokens: inputTokens
     ) else { throw AppleModelFailure(reason: "context_window_exceeded") }
-    return limit
+    return AppleModelResponseLimit(
+      tokens: limit, inputTokens: countedInputTokens, inputEntryCount: entries.count
+    )
   }
 
   @available(iOS 26.0, *)
@@ -692,20 +733,6 @@ private final class SessionReference: @unchecked Sendable {
   weak var session: LanguageModelSession?
   /// How many entries the session started with: the history JavaScript sent.
   var history = 0
-
-  /// The calls of the newest tool-call entry this generation wrote: the turn
-  /// the model is in. Calls in the history were answered in earlier requests.
-  func newestCalls() -> (id: String, calls: [PendingToolCall])? {
-    guard let transcript = session?.transcript else { return nil }
-    for entry in transcript.dropFirst(history).reversed() {
-      if case .toolCalls(let calls) = entry {
-        return (calls.id, calls.map {
-          PendingToolCall(id: $0.id, name: $0.toolName, arguments: $0.arguments.jsonString)
-        })
-      }
-    }
-    return nil
-  }
 }
 
 // A harness tool as Foundation Models sees it. The session calls it; the call
@@ -722,7 +749,7 @@ private struct HarnessTool: Tool {
 
   func call(arguments: GeneratedContent) async throws -> String {
     try await engine.answer(
-      token: token, name: name, arguments: arguments.jsonString, entry: session.newestCalls()
+      token: token, name: name, arguments: arguments.jsonString, reference: session
     )
   }
 }

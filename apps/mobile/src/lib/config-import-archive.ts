@@ -31,12 +31,11 @@ export type ConfigImportArchiveResult =
   | { readonly ok: true; readonly archive: string }
   | { readonly ok: false; readonly error: ConfigImportArchiveError };
 
-/**
- * Package pasted config text as the base64 archive the import procedures take.
- * The pasted `kilo.json` becomes the archive's only member, which is the shape
- * the web uploader produces for a config directory holding one file.
- */
-export function configImportArchiveFromText(text: string): ConfigImportArchiveResult {
+type CheckedConfigImportText =
+  | { readonly ok: true; readonly trimmed: string }
+  | { readonly ok: false; readonly error: ConfigImportArchiveError };
+
+function checkConfigImportText(text: string): CheckedConfigImportText {
   const trimmed = text.trim();
   if (trimmed.length === 0) {
     return { ok: false, error: 'empty' };
@@ -44,6 +43,10 @@ export function configImportArchiveFromText(text: string): ConfigImportArchiveRe
   if (trimmed.length > MAX_CONFIG_IMPORT_TEXT_LENGTH) {
     return { ok: false, error: 'too-large' };
   }
+  return { ok: true, trimmed };
+}
+
+function packageConfigImportText(trimmed: string): ConfigImportArchiveResult {
   const archive = encodeBase64(
     zipSync({ [CONFIG_ARCHIVE_FILE_NAME]: strToU8(trimmed) }, { level: 0 })
   );
@@ -51,4 +54,36 @@ export function configImportArchiveFromText(text: string): ConfigImportArchiveRe
     return { ok: false, error: 'too-large' };
   }
   return { ok: true, archive };
+}
+
+/**
+ * Package pasted config text as the base64 archive the import procedures take.
+ * The pasted `kilo.json` becomes the archive's only member, which is the shape
+ * the web uploader produces for a config directory holding one file.
+ */
+export function configImportArchiveFromText(text: string): ConfigImportArchiveResult {
+  const checked = checkConfigImportText(text);
+  if (!checked.ok) {
+    return checked;
+  }
+  return packageConfigImportText(checked.trimmed);
+}
+
+/**
+ * Same packaging as `configImportArchiveFromText`, but yields a macrotask
+ * before compressing and encoding up to a megabyte of pasted config. The yield
+ * lets the caller paint its busy state before the packaging work occupies the
+ * JS thread.
+ */
+export async function configImportArchiveFromTextAsync(
+  text: string
+): Promise<ConfigImportArchiveResult> {
+  const checked = checkConfigImportText(text);
+  if (!checked.ok) {
+    return checked;
+  }
+  await new Promise<void>(resolve => {
+    setTimeout(resolve, 0);
+  });
+  return packageConfigImportText(checked.trimmed);
 }

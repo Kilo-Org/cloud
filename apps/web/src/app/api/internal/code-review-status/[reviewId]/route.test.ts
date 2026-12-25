@@ -9,12 +9,16 @@ import { gitLabPublicationMarker } from '@/lib/code-reviews/summary/gitlab-publi
 import type * as analyticsDbModule from '@/lib/code-reviews/analytics/db';
 import type * as platformIntegrationsModule from '@/lib/integrations/db/platform-integrations';
 import type * as gitlabAdapterModule from '@/lib/integrations/platforms/gitlab/adapter';
+import type { authorizeInternalServiceRequest as AuthorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 import type {
   CloudAgentCodeReview,
   CloudAgentCodeReviewAttempt,
   PlatformIntegration,
 } from '@kilocode/db/schema';
-import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
+import {
+  CODE_REVIEW_ATTEMPT_PROOF_HEADER,
+  deriveCallbackToken,
+} from '@kilocode/worker-utils/callback-token';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   CALLBACK_DELIVERY_ATTEMPT_HEADER,
@@ -69,6 +73,9 @@ const mockUpdateCodeReviewAttemptForCallback = jest.fn() as jest.MockedFunction<
 >;
 const mockGetLatestCodeReviewAttempt = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.getLatestCodeReviewAttempt
+>;
+const mockGetCodeReviewAttemptForReview = jest.fn() as jest.MockedFunction<
+  typeof codeReviewsDbModule.getCodeReviewAttemptForReview
 >;
 const mockListCodeReviewAttempts = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.listCodeReviewAttempts
@@ -174,6 +181,9 @@ const mockVerifyBitbucketReviewSummaryForCompletion = jest.fn<any>();
 const mockGetValidGitLabProjectAccessToken = jest.fn<(...args: unknown[]) => Promise<string>>();
 const mockLogExceptInTest = jest.fn();
 const mockWarnExceptInTest = jest.fn();
+const mockAuthState: { credential: { credential: 'sts'; scope: string } | null } = {
+  credential: null,
+};
 
 // --- Module mocks ---
 
@@ -218,6 +228,7 @@ jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   getSessionUsageFromBilling: mockGetSessionUsageFromBilling,
   updateCodeReviewAttemptForCallback: mockUpdateCodeReviewAttemptForCallback,
   getLatestCodeReviewAttempt: mockGetLatestCodeReviewAttempt,
+  getCodeReviewAttemptForReview: mockGetCodeReviewAttemptForReview,
   listCodeReviewAttempts: mockListCodeReviewAttempts,
   createInfraRetryAttemptIfMissing: mockCreateInfraRetryAttemptIfMissing,
   setCodeReviewCouncilResult: mockSetCodeReviewCouncilResult,
@@ -341,6 +352,21 @@ jest.mock('@/lib/code-reviews/summary/record-publication-outcome', () => ({
     mockRecordCodeReviewPublicationOutcome(...args),
 }));
 
+jest.mock('@/lib/internal-api-auth', () => {
+  const actual = jest.requireActual('@/lib/internal-api-auth') as {
+    authorizeInternalServiceRequest: typeof AuthorizeInternalServiceRequest;
+  };
+  return {
+    ...actual,
+    authorizeInternalServiceRequest: (
+      ...args: Parameters<typeof actual.authorizeInternalServiceRequest>
+    ) =>
+      mockAuthState.credential
+        ? Promise.resolve(mockAuthState.credential)
+        : actual.authorizeInternalServiceRequest(...args),
+  };
+});
+
 jest.mock('@/lib/code-reviews/code-review-ledger', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
     '@/lib/code-reviews/code-review-ledger'
@@ -402,10 +428,13 @@ function makeRequest(
   options: {
     callbackToken?: string | null;
     attemptId?: string;
+    reviewId?: string;
+    proof?: string;
     callbackDelivery?: { attempt: number; limit: number };
   } = {}
 ): NextRequest {
-  const url = new URL(`https://test.kilo.ai/api/internal/code-review-status/${REVIEW_ID}`);
+  const reviewId = options.reviewId ?? REVIEW_ID;
+  const url = new URL(`https://test.kilo.ai/api/internal/code-review-status/${reviewId}`);
   if (options.attemptId) {
     url.searchParams.set('attemptId', options.attemptId);
   }
@@ -414,6 +443,7 @@ function makeRequest(
   const callbackToken =
     options.callbackToken === undefined ? defaultCallbackToken : options.callbackToken;
   if (callbackToken !== null) headers.set('x-callback-token', callbackToken);
+  if (options.proof) headers.set(CODE_REVIEW_ATTEMPT_PROOF_HEADER, options.proof);
   if (options.callbackDelivery) {
     headers.set(CALLBACK_DELIVERY_ATTEMPT_HEADER, String(options.callbackDelivery.attempt));
     headers.set(CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER, String(options.callbackDelivery.limit));
@@ -601,6 +631,7 @@ let AUTOMATIC_RETRY_ATTEMPT_LIMIT: number;
 
 beforeEach(async () => {
   jest.clearAllMocks();
+  mockAuthState.credential = null;
   defaultCallbackToken = await deriveCallbackToken({
     secret: CALLBACK_SECRET,
     scope: 'code-review-status-callback',
@@ -617,6 +648,7 @@ beforeEach(async () => {
     })
   );
   mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt());
+  mockGetCodeReviewAttemptForReview.mockResolvedValue(null);
   mockListCodeReviewAttempts.mockResolvedValue([makeAttempt()]);
   mockCreateInfraRetryAttemptIfMissing.mockResolvedValue({
     outcome: 'existing-for-review',
@@ -2182,6 +2214,97 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         expect.objectContaining({
           sessionId: 'agent-current',
           cliSessionId: 'ses_current',
+        })
+      );
+    });
+
+    it('passes the latest attempt read as the verified attempt for its explicit callback', async () => {
+      const verifiedAttemptId = '00000000-0000-4000-8000-000000000515';
+      const latestAttempt = makeAttempt({ id: verifiedAttemptId, status: 'running' });
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(latestAttempt);
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
+        makeAttempt({ id: verifiedAttemptId, status: 'failed' })
+      );
+      const callbackToken = await deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-status-callback',
+        resourceParts: [REVIEW_ID, verifiedAttemptId],
+      });
+
+      const response = await POST(
+        makeRequest(
+          {
+            status: 'failed',
+            terminalReason: 'billing',
+            errorMessage: 'Insufficient credits',
+          },
+          { attemptId: verifiedAttemptId, callbackToken }
+        ),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attemptId: verifiedAttemptId,
+          verifiedAttempt: latestAttempt,
+        })
+      );
+    });
+
+    it('passes the STS proof attempt as the verified attempt when it is not the latest read', async () => {
+      const reviewId = '00000000-0000-4000-8000-000000000591';
+      const verifiedAttemptId = '00000000-0000-4000-8000-000000000592';
+      const proofAttempt = makeAttempt({
+        id: verifiedAttemptId,
+        code_review_id: reviewId,
+        status: 'running',
+      });
+      const laterAttempt = makeAttempt({
+        id: verifiedAttemptId,
+        code_review_id: reviewId,
+        status: 'failed',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ id: reviewId, status: 'running', session_id: 'agent-sts' })
+      );
+      mockGetLatestCodeReviewAttempt
+        .mockResolvedValueOnce(
+          makeAttempt({
+            id: '00000000-0000-4000-8000-000000000593',
+            code_review_id: reviewId,
+            status: 'running',
+          })
+        )
+        .mockResolvedValue(laterAttempt);
+      mockGetCodeReviewAttemptForReview.mockResolvedValue(proofAttempt);
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(laterAttempt);
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-attempt-proof',
+        resourceParts: [reviewId, verifiedAttemptId],
+      });
+
+      const response = await POST(
+        makeRequest(
+          {
+            status: 'failed',
+            terminalReason: 'billing',
+            errorMessage: 'Insufficient credits',
+          },
+          { reviewId, attemptId: verifiedAttemptId, callbackToken: null, proof }
+        ),
+        makeParams(reviewId)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockGetCodeReviewAttemptForReview).toHaveBeenCalledWith(reviewId, verifiedAttemptId);
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attemptId: verifiedAttemptId,
+          verifiedAttempt: proofAttempt,
         })
       );
     });
@@ -5593,6 +5716,97 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
     });
   });
 
+  describe('running callback gate check ownership', () => {
+    it('skips the GitHub in-progress check run for the sessionless first running callback', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+
+      const response = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ codeReviewId: REVIEW_ID, status: 'running' })
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'running',
+        expect.any(Object)
+      );
+      expect(mockGetIntegrationById).not.toHaveBeenCalled();
+      expect(mockUpdateCheckRun).not.toHaveBeenCalled();
+    });
+
+    it('updates the GitHub check run to in_progress when the running callback carries a session', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+
+      const response = await POST(
+        makeRequest({ status: 'running', sessionId: 'agent-current' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+        'inst-1',
+        'owner',
+        'repo',
+        12345,
+        expect.objectContaining({ status: 'in_progress', conclusion: undefined }),
+        'standard',
+        'int-1',
+        'workflow'
+      );
+    });
+
+    it('sends the terminal GitHub check run when a failure arrives before any session callback', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          errorMessage: 'Insufficient credits',
+          terminalReason: 'billing',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+        'inst-1',
+        'owner',
+        'repo',
+        12345,
+        expect.objectContaining({
+          status: 'completed',
+          conclusion: 'action_required',
+        }),
+        'standard',
+        'int-1',
+        'workflow'
+      );
+    });
+
+    it('still posts the GitLab running commit status for a sessionless callback', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+
+      const response = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockSetCommitStatus).toHaveBeenCalledWith(
+        'mock-token',
+        42,
+        'abc123',
+        'running',
+        expect.objectContaining({ description: 'Kilo Code Review in progress' }),
+        'https://gitlab.com'
+      );
+    });
+  });
+
   describe('GitHub check run billing messaging', () => {
     it('uses action_required conclusion for billing failures', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
@@ -5832,7 +6046,10 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
       mockGetIntegrationById.mockResolvedValue(makeIntegration({ github_app_type: 'lite' }));
 
-      await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+      await POST(
+        makeRequest({ status: 'running', sessionId: 'agent-current' }),
+        makeParams(REVIEW_ID)
+      );
 
       expect(mockUpdateCheckRun).toHaveBeenCalledWith(
         'inst-1',
@@ -8789,12 +9006,13 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGetIntegrationById.mockRejectedValue(new Error('integration lookup failed'));
 
       let responseSettled = false;
-      const responsePromise = POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID)).then(
-        response => {
-          responseSettled = true;
-          return response;
-        }
-      );
+      const responsePromise = POST(
+        makeRequest({ status: 'running', sessionId: 'agent-current' }),
+        makeParams(REVIEW_ID)
+      ).then(response => {
+        responseSettled = true;
+        return response;
+      });
       try {
         await settleStarted.promise;
         await flushImmediates();
@@ -8806,6 +9024,35 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       const response = await responsePromise;
       expect(response.status).toBe(500);
       expect(mockSettleCodeReviewLedgerRow).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts the integration lookup before the analytics ledger settlement resolves', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ analytics_enabled_at_dispatch: true })
+      );
+      const settleStarted = Promise.withResolvers<void>();
+      const settleRelease = Promise.withResolvers<void>();
+      mockSettleCodeReviewLedgerRow.mockImplementation(async () => {
+        settleStarted.resolve();
+        await settleRelease.promise;
+      });
+
+      const responsePromise = POST(
+        makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+        makeParams(REVIEW_ID)
+      );
+      try {
+        await settleStarted.promise;
+        await flushImmediates();
+        expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      } finally {
+        settleRelease.resolve();
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
     });
 
     it('waits for sibling effects before returning when the reaction rejects', async () => {

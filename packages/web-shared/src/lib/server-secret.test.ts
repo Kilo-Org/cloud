@@ -83,10 +83,20 @@ describe('secret unavailable classification', () => {
     expect(isRetryableSecretUnavailableError(new Error('unrelated'))).toBe(false);
   });
 
+  it('finds a secret error wrapped in seven cause links', () => {
+    let error: Error = secretError({ reason: 'unavailable', retryable: true });
+    for (let depth = 0; depth < 7; depth++) error = new Error('wrapper', { cause: error });
+    expect(isSecretUnavailableError(error)).toBe(true);
+    expect(getSecretUnavailableReason(error)).toBe('unavailable');
+    expect(isRetryableSecretUnavailableError(error)).toBe(true);
+  });
+
   it('does not walk more than eight cause links', () => {
     let error: Error = secretError({ reason: 'unavailable', retryable: true });
     for (let depth = 0; depth < 8; depth++) error = new Error('wrapper', { cause: error });
     expect(isSecretUnavailableError(error)).toBe(false);
+    expect(getSecretUnavailableReason(error)).toBeUndefined();
+    expect(isRetryableSecretUnavailableError(error)).toBe(false);
   });
 
   it.each([

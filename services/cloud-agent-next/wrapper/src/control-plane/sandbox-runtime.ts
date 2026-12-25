@@ -1,4 +1,4 @@
-import { fstatSync, opendirSync, readSync } from 'node:fs';
+import { existsSync, fstatSync, opendirSync, readSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -556,6 +556,8 @@ type RunningGitProcess = {
   terminate: () => void;
 };
 
+const HAS_PROC = process.platform === 'linux' && existsSync('/proc');
+
 function killProcessGroup(child: ReturnType<typeof Bun.spawn>): void {
   const pid = child.pid;
   if (Number.isInteger(pid) && pid > 0) {
@@ -571,6 +573,63 @@ function killProcessGroup(child: ReturnType<typeof Bun.spawn>): void {
   } catch {
     // The process has already exited.
   }
+}
+
+async function hasLiveProcessGroupMember(groupId: number): Promise<boolean> {
+  let entries: string[];
+  try {
+    entries = await fs.readdir('/proc');
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid === process.pid) continue;
+    let stat: string;
+    try {
+      stat = await fs.readFile(`/proc/${pid}/stat`, 'utf8');
+    } catch {
+      continue;
+    }
+    const close = stat.lastIndexOf(')');
+    if (close === -1) continue;
+    const fields = stat.slice(close + 2).split(' ');
+    const state = fields[0];
+    if (state === 'Z' || state === 'X') continue;
+    if (Number(fields[2]) === groupId) return true;
+  }
+  return false;
+}
+
+const PROCESS_GROUP_EXIT_TIMEOUT_MS = 5_000;
+const PROCESS_GROUP_EXIT_INITIAL_POLL_MS = 10;
+const PROCESS_GROUP_EXIT_MAX_POLL_MS = 100;
+
+async function waitForProcessGroupExit(groupId: number): Promise<void> {
+  if (!Number.isInteger(groupId) || groupId <= 1 || groupId === process.pid) return;
+  const deadline = Date.now() + PROCESS_GROUP_EXIT_TIMEOUT_MS;
+  let pollMs = PROCESS_GROUP_EXIT_INITIAL_POLL_MS;
+  for (;;) {
+    try {
+      process.kill(-groupId, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return;
+    }
+    if (HAS_PROC && !(await hasLiveProcessGroupMember(groupId))) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return;
+    await new Promise(resolve => setTimeout(resolve, Math.min(pollMs, remaining)));
+    pollMs = Math.min(pollMs * 2, PROCESS_GROUP_EXIT_MAX_POLL_MS);
+  }
+}
+
+async function waitForGitProcessExit(running: RunningGitProcess): Promise<void> {
+  const pid = running.child.pid;
+  await running.child.exited;
+  // SIGKILL reaches the whole group, but the leader's exit event can arrive before
+  // background descendants finish exiting; preparation must wait for every member.
+  if (Number.isInteger(pid)) await waitForProcessGroupExit(pid);
 }
 
 async function workspaceRoots(directory: string): Promise<string[]> {
@@ -883,7 +942,7 @@ async function workspaceChanges(
         } finally {
           probe.terminate();
           active.delete(probe);
-          await Promise.allSettled([probe.child.exited]);
+          await Promise.allSettled([waitForGitProcessExit(probe)]);
         }
         const probeLines = probeText.split(/\r?\n/);
         if (probeLines.length !== 4 || probeLines[3] !== '') throw new Error('git changes failed');
@@ -973,8 +1032,8 @@ async function workspaceChanges(
           active.delete(statusProcess);
         }
         await Promise.allSettled([
-          diffProcess?.child.exited ?? Promise.resolve(),
-          statusProcess?.child.exited ?? Promise.resolve(),
+          diffProcess === null ? Promise.resolve() : waitForGitProcessExit(diffProcess),
+          statusProcess === null ? Promise.resolve() : waitForGitProcessExit(statusProcess),
         ]);
         if (shadow !== null) await fs.rm(shadow, { recursive: true, force: true });
         pin.close();
@@ -989,7 +1048,7 @@ async function workspaceChanges(
     terminateAll();
     const remainingProcesses = [...active];
     active.clear();
-    await Promise.allSettled(remainingProcesses.map(running => running.child.exited));
+    await Promise.allSettled(remainingProcesses.map(waitForGitProcessExit));
   }
 }
 

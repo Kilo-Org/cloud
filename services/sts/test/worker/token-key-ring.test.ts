@@ -1,4 +1,4 @@
-import { TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
+import { ACCESS_TOKEN_ALGORITHM, TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   TOKEN_KEY_CURRENT_MS,
@@ -9,9 +9,11 @@ import {
   advanceKeyRing,
   keepLatestSignedExp,
   keyRingDueAt,
+  PublicTokenJwkSchema,
   publishedKeys,
   readStoredKeyRing,
   recordSignedExp,
+  TokenKeySchema,
   type GeneratedKey,
   type KeyRing,
 } from '../../src/tokens/key-ring';
@@ -300,5 +302,93 @@ describe('ML-DSA-87 (AKP) key-ring rollback floor', () => {
     const switched = await ringAt(ring, START + 30 * DAY_MS, keyFactory());
     const retiredMlDsa = switched.ring.keys.find(k => k.kid === kid(2));
     expect(retiredMlDsa).toMatchObject({ state: 'retired', priv: null });
+  });
+});
+
+describe('discriminated key lifecycle and shared JWK validation', () => {
+  const validX = 'A'.repeat(43);
+  const activeEd25519 = {
+    kid: kid(1),
+    pkcs8: 'pkcs8-1',
+    x: validX,
+    state: 'next' as const,
+    createdAt: START,
+    activatesAt: START,
+    retiredAt: null,
+    maxExp: 0,
+  };
+
+  it('rejects impossible lifecycle combinations', () => {
+    expect(TokenKeySchema.safeParse(activeEd25519).success).toBe(true);
+    // An active key cannot be retired or lack private material.
+    expect(TokenKeySchema.safeParse({ ...activeEd25519, retiredAt: START }).success).toBe(false);
+    expect(TokenKeySchema.safeParse({ ...activeEd25519, pkcs8: null }).success).toBe(false);
+    // A retired key must carry its retirement timestamp and no private material.
+    expect(
+      TokenKeySchema.safeParse({
+        ...activeEd25519,
+        state: 'retired',
+        retiredAt: null,
+        pkcs8: null,
+      }).success
+    ).toBe(false);
+    expect(
+      TokenKeySchema.safeParse({
+        ...activeEd25519,
+        state: 'retired',
+        retiredAt: START,
+        pkcs8: 'stale-private-material',
+      }).success
+    ).toBe(false);
+    expect(
+      TokenKeySchema.safeParse({
+        ...activeEd25519,
+        state: 'retired',
+        retiredAt: START,
+        pkcs8: null,
+      }).success
+    ).toBe(true);
+  });
+
+  it('validates Ed25519 public JWK x canonically and rejects extra private fields', () => {
+    const jwk = {
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: validX,
+      kid: 'key-1',
+      alg: ACCESS_TOKEN_ALGORITHM,
+      use: 'sig',
+    };
+    expect(PublicTokenJwkSchema.safeParse(jwk).success).toBe(true);
+    expect(PublicTokenJwkSchema.safeParse({ ...jwk, x: 'short' }).success).toBe(false);
+    expect(PublicTokenJwkSchema.safeParse({ ...jwk, x: 'A'.repeat(42) }).success).toBe(false);
+    expect(PublicTokenJwkSchema.safeParse({ ...jwk, d: 'private-material' }).success).toBe(false);
+  });
+
+  it('cleans legacy stored rings by scrubbing private material and defaulting retiredAt', () => {
+    const legacy = {
+      kid: kid(1),
+      pkcs8: 'legacy-private-key',
+      x: validX,
+      state: 'retired' as const,
+      createdAt: START - 60_000,
+      activatesAt: START - 60_000,
+      maxExp: 0,
+    };
+    const { ring, cleaned } = readStoredKeyRing({ keys: [legacy] });
+    expect(cleaned).toBe(true);
+    expect(ring.keys[0]).toEqual({
+      ...legacy,
+      retiredAt: START - 60_000,
+      pkcs8: null,
+    });
+
+    const nullRetiredAt = readStoredKeyRing({ keys: [{ ...legacy, retiredAt: null }] });
+    expect(nullRetiredAt.cleaned).toBe(true);
+    expect(nullRetiredAt.ring.keys[0]).toMatchObject({ retiredAt: START - 60_000, pkcs8: null });
+
+    expect(() =>
+      readStoredKeyRing({ keys: [{ ...activeEd25519, state: 'current', retiredAt: START }] })
+    ).toThrow();
   });
 });

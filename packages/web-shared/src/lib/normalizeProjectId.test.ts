@@ -1,3 +1,5 @@
+import { USAGE_DIMENSION_MAX_LENGTH } from '@kilocode/usage-contracts';
+
 import { normalizeProjectId } from './normalizeProjectId';
 
 describe('normalizeProjectId', () => {
@@ -111,11 +113,15 @@ describe('normalizeProjectId', () => {
   });
 
   describe('truncation to 256 characters', () => {
+    it('uses the shared usage dimension length cap', () => {
+      expect(USAGE_DIMENSION_MAX_LENGTH).toBe(256);
+    });
+
     it('should truncate very long plain project names to 256 characters', () => {
       const longName = 'a'.repeat(300);
       const result = normalizeProjectId(longName);
-      expect(result).toBe('a'.repeat(256));
-      expect(result?.length).toBe(256);
+      expect(result).toBe('a'.repeat(USAGE_DIMENSION_MAX_LENGTH));
+      expect(result?.length).toBe(USAGE_DIMENSION_MAX_LENGTH);
     });
 
     it('should truncate very long HTTPS URLs to 256 characters before processing', () => {

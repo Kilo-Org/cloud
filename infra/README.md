@@ -9,10 +9,11 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
 3. **CODEOWNERS + protected `main`:** `/infra/` is owned by `@Kilo-Org/cloud-codeowners`. `infra-apply.yml` runs only on `Kilo-Org/cloud` `refs/heads/main`.
 4. **Remote state:** Private, versioned GCS bucket `gs://kilo-cloud-opentofu-state` (`US-CENTRAL1`, uniform bucket-level access, public access prevented), authenticated via keyless GCP Workload Identity Federation (`opentofu-cloud-iac@kilocode.iam.gserviceaccount.com`).
 5. **Masked plan/apply output:** `infra/scripts/plan-report.mjs` captures `tofu init`, `tofu plan`, `tofu show` and `tofu apply` output in private `$RUNNER_TEMP` files removed at the end; raw output and values never print.
-   It prints `clean`, `drift` or `unchecked`, action counts, changed attribute names, and sanitized addresses; failures print only stage, strict-shape status/permission/address, and the real exit code.
+   It prints `clean`, `drift` or `unchecked`, action counts, changed attribute names, and sanitized addresses; failures print only stage, strict-shape status/permission/address, `not_enabled` for a Vercel feature that the API does not show as enabled, and the real exit code. Any other error prints `title=<hash>`, the first 12 characters of the SHA-256 of its title; compare it with the hashes of the titles in the provider source.
    A `for_each` key prints only when its literal appears in the root's `.tf` files (quoted or identifier before `=`); others print `["<redacted>"]`. `TF_LOG` set fails the script.
    Guards run directly on the saved plan; `infra-plan.yml` keeps normal `tofu init`/`tofu validate` output for PR contributors.
 6. **Provider tokens stay in plan and apply:** `infra-apply.yml` passes a provider token to its plan and apply steps only, and `plan-report.mjs` removes it from `tofu init` and `tofu show`.
+7. **Daily drift detection is read-only:** the scheduled `infra-apply.yml` run plans each root in `INFRA_DRIFT_ROOTS` with `-lock=false`, never applies, and never writes state. It reports drift without changing any provider or state.
 
 ## Ownership Boundaries (Single Source of Truth)
 
@@ -25,7 +26,7 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
 
 ## Vercel root (`infra/vercel`)
 
-The root declares five projects with their crons, deployment retention, rolling releases, analytics and domains, plus the team settings and Blob stores. `infra-apply.yml` signs in without a stored key: it exchanges the job's GitHub OIDC token through one Vercel OIDC policy.
+The root declares five projects with their crons, deployment retention, rolling releases, analytics and domains, plus the team settings. `infra-apply.yml` signs in without a stored key: it exchanges the job's GitHub OIDC token through one Vercel OIDC policy.
 
 These settings stay outside this public repository, whatever their live value:
 
@@ -37,7 +38,17 @@ These settings stay outside this public repository, whatever their live value:
 |Team default for deployment protection|Access rules are not public; the root ignores the field, so a plan neither changes nor reports it|
 |Protection bypasses|Secrets|
 |Log drains|Endpoints and headers are not public|
+|Blob stores|Vercel offers no read-only Blob permission for the token, and the sign-in used here gets a 403 for store settings|
 |Static IPs|Egress addresses are not public|
+
+## Daily drift detection
+
+Every day at 06:00 UTC, `infra-apply.yml` runs a plan-only schedule for each root in its one-line `INFRA_DRIFT_ROOTS` list (currently `infra/gcp`). `infra/vercel` joins after a manual plan on main proves the token exchange and the policy owner confirms the `schedule` event; `infra` (Cloudflare) stays out until its scheduled STS token exists. Add a root there only after it has a proven no-change plan and a scheduled token.
+
+The drift job signs in to GCP Workload Identity for state; when `infra/vercel` is listed it also exchanges a Vercel token only for that root, and only the plan step receives it. Each root runs `plan-report.mjs` into a private report printed to the job log, so the run log carries the full masked report, and writes one line in the job output `summary`: root, state (`clean`, `drift` or `unchecked`) and counts (`-` when unchecked). A missing root line counts as `unchecked`, and one failing root never stops the next. Manual plan dispatches are keyed by mode and run with `-lock=false`, so they cannot block or cancel an apply; an apply's own plan keeps the state lock.
+
+The schedule deliberately has no deduplication: while any root is not clean or the drift job did not succeed, the separate `notify` job posts one Slack message to the repository secret `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL`; a clean run posts nothing. The message has the repo label, the workflow run link, and one line per configured root; it contains no addresses and no artifacts are uploaded or downloaded. The notify job has no cloud credentials and only `contents: read`, and sharing `drift-notify.mjs` across repos uses `--label` and `--webhook-env`; `byok_lambda` obtains its webhook through the shared `.github/actions/sts-bundle` action. Pull requests, forks and manual runs never post or read the summary.
+
 
 ## Self-serve Cloudflare resources (`infra/self-serve`)
 
@@ -57,8 +68,8 @@ Engineers request a new D1 database, R2 bucket, KV namespace or Queue by editing
 Engineer steps:
 
 1. Open a PR that edits `infra/self-serve/resources.auto.tfvars.json` only. Additions only: CI rejects a removed or changed entry, a wrong or missing field, a duplicate name, a name already declared in `infra/*.tf`, and any plan that is not `create` or `no-op` on the four self-serve types.
-2. The `infra-plan.yml` job (`self-serve`) runs on pull requests, including forks, with no secrets or OIDC. It compares the base and head file, lists additions, runs `tofu test` against a mocked Cloudflare provider, and writes both results to the job summary.
-3. Wait for review. `/infra/` is owned by `@Kilo-Org/cloud-codeowners`; protected `main` requires their approval. Once creation is enabled, a second approval from the `infra-create` environment reviewers is required before anything is created.
+2. The `infra-plan.yml` validate job runs on pull requests, including forks, with no secrets or OIDC. Its self-serve steps compare the base and head file, list additions, run `tofu test` against a mocked Cloudflare provider, and write both results to the job summary.
+3. Wait for review. `/infra/` is owned by `@Kilo-Org/cloud-codeowners`; protected `main` requires their approval. Once creation is enabled, a second approval from the `infra-create` environment reviewers is required before creation.
 4. After merge, the main run plans and pauses for the `infra-create` approval, then creates the resources and prints the new D1 database and KV namespace IDs. Do not merge a second PR that binds the resource before this step succeeds.
 5. Add the binding to the worker's `wrangler.jsonc`: D1 `d1_databases[].database_id` (from step 4), KV `kv_namespaces[].id` (from step 4), R2 `r2_buckets[].bucket_name`, or Queue `queues.producers[].queue` / `queues.consumers[].queue`. D1 and KV require explicit IDs.
 
@@ -68,11 +79,10 @@ Write path still needed (awaits approval):
 - Deploy STS policy `ci-infra-cloud-create`: identity `Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main`, environment `infra-create`, event `push`; account permissions D1 Write, Workers R2 Storage Write, Workers KV Storage Write and Queues Write; `ttlSeconds: 900`, `maxActive: 1`. The Workers KV Storage Write group ID must be copied from the live Cloudflare account list into `services/sts/src/constants.ts`, `DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING` must rise from 100 to 110, and `pnpm --filter cloudflare-sts compile:policies` must regenerate the compiled file.
 - Create the GitHub `infra-create` environment: required reviewers, deployment branch `main` only, no admin bypass.
 - Allow the `infra-create` environment for `Kilo-Org/cloud` in the live Google WIF provider condition (`opentofu-cloud-iac/github-actions`) and its private-root HCL.
-- Extend `infra-apply.yml`: a `push` trigger for `infra/self-serve/**` on `main` runs the read-only plan plus `check-plan-no-destroy.mjs --create-only`; a `create` job in the `infra-create` environment mints the write token, plans again, stops unless the addresses equal the approved list, applies the saved plan, requires a clean follow-up plan, prints only new D1 and KV IDs, and revokes the token.
+- Extend `infra-apply.yml`: a `push` trigger for `infra/self-serve/**` on `main` runs the read-only plan plus `infra/scripts/check-self-serve-plan.mjs`; a `create` job in the `infra-create` environment mints the write token, plans again, stops unless the addresses equal the approved list, applies the saved plan, requires a clean follow-up plan, prints only new D1 and KV IDs, and revokes the token.
 - Remove the other creators before enabling: add `kilo-mcp`'s existing KV ID to `wrangler.jsonc` and pass `--experimental-provision=false` on production deploys, remove the create branch from `services/usage-ingest/scripts/provision-queues.mjs`, declare the E2E queue once through self-serve, replace the README and `wrangler.jsonc` create commands, and add `infra/scripts/check-worker-bindings.mjs` for D1/R2/queue declarations and explicit D1/KV IDs.
 
 Cloudflare issues no create-only token: the write token can delete a resource if both the guard and review fail. The short lifetime, `main`-only workflow, environment approval and pinned provider reduce that risk but do not remove it.
-
 ## Kilo-Org/cloud Infrastructure-to-OpenTofu Provider Map
 
 Cross-matched against `config/env/targets.yaml`, `config/env/*.yaml`, `ENVIRONMENT.md`, and `services/*/wrangler.jsonc`:
@@ -80,7 +90,7 @@ Cross-matched against `config/env/targets.yaml`, `config/env/*.yaml`, `ENVIRONME
 |Platform|Provider `source`|Tier|Manage in OpenTofu|Keep outside OpenTofu|
 |---|---|---|---|---|
 |**Cloudflare** (35+ Workers, D1, R2, KV, Queues, DO, Hyperdrive, Vectorize, Pipelines, Turnstile, Logpush)|`cloudflare/cloudflare`|Partner (v5)|D1, R2, KV, Queues, Hyperdrive, DNS/Zones, Logpush, Access, Turnstile, Pipelines|Worker scripts/bindings (`wrangler.jsonc`), secrets (Infisical/STS), vars (`workers.yaml`)|
-|**Vercel** (`kilocode-app`, `kilocode-ai-gateway`, `kilocode-ai-gateway-secure-proxy`, Firewall, Blob)|`vercel/vercel`|Partner|Projects, custom domains, team settings, Blob stores|Env vars (`config/env/vercel.yaml`), secrets (Infisical/STS), and the settings listed in "Vercel root"|
+|**Vercel** (`kilocode-app`, `kilocode-ai-gateway`, `kilocode-ai-gateway-secure-proxy`, Firewall, Blob)|`vercel/vercel`|Partner|Projects, custom domains, team settings|Env vars (`config/env/vercel.yaml`), secrets (Infisical/STS), and the settings listed in "Vercel root"|
 |**GitHub** (`Kilo-Org/cloud`, BYOC environments, OIDC trust)|`integrations/github`|Partner|Repo settings, branch rulesets, environment protection rules, org/team membership, Actions permissions|Actions vars (`config/env/github.yaml`), secrets (Infisical), workflow YAML|
 |**GCP** (`kilocode` project `1000529458754`: WIF pools, SAs, GCS state, Pub/Sub RTDN)|`hashicorp/google`|Official|WIF pools/providers, service accounts + IAM bindings, GCS buckets, Pub/Sub topics/subscriptions|SA keys (use WIF only), ephemeral dev VMs|
 |**AWS (Kilo-owned)** (accounts `481448018896` BYOC release, `098250135336` egress CI bootstrap)|`hashicorp/aws`|Official|IAM roles/instance profiles, S3 release/staging buckets, KMS keys/grants, bake SG/subnet refs|Customer-delivered BYOC CloudFormation templates (shipped product)|

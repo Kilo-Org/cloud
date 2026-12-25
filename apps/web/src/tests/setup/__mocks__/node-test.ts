@@ -8,4 +8,14 @@ export const test: TestFunction = (name, fn) => {
   return globalTest(name, fn);
 };
 
+export const it = test;
+
+export const describe: TestFunction = (name, fn) => {
+  const globalDescribe = (globalThis as { describe?: TestFunction }).describe;
+  if (!globalDescribe) {
+    throw new Error('Jest describe global is unavailable');
+  }
+  return globalDescribe(name, fn);
+};
+
 export default test;

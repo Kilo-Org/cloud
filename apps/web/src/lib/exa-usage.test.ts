@@ -17,11 +17,24 @@ import {
 import { and, eq, inArray, type SQL, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { getExaMonthlyUsage, getExaFreeAllowanceMicrodollars, recordExaUsage } from './exa-usage';
+import {
+  getExaMonthlyUsage,
+  getExaFreeAllowanceMicrodollars,
+  recordExaUsage,
+  recordExaUsageBatch,
+} from './exa-usage';
 import { EXA_MONTHLY_ALLOWANCE_MICRODOLLARS } from '@kilocode/web-shared/lib/constants';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { activatePaidAgreement, createPendingAgreement } from './kilo-pass-org/service';
+import * as organizationUsageScheduling from '@kilocode/web-shared/lib/organizations/organization-usage';
 import type { ExaUsageRecord } from '@kilocode/usage-contracts';
+
+jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/organizations/organization-usage'
+  ),
+  scheduleOrganizationLowBalanceAlert: jest.fn(),
+}));
 
 function usageIdentity() {
   return { id: crypto.randomUUID(), occurredAt: new Date().toISOString() };
@@ -1203,6 +1216,187 @@ describe('Exa Usage Tracking', () => {
           request_count: 2,
         });
       });
+    });
+  });
+
+  describe('recordExaUsageBatch', () => {
+    test('canonicalizes ids and sub-millisecond timestamps to the database conflict key', async () => {
+      const user = await insertTestUser({
+        microdollars_used: 0,
+        total_microdollars_acquired: 100_000_000,
+      });
+      const now = new Date();
+      const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 10, 12)).toISOString();
+      const firstOccurredAt = day.replace('.000Z', '.1239999Z');
+      const secondOccurredAt = day.replace('.000Z', '.124000Z');
+      const id = crypto.randomUUID();
+      const record: ExaUsageRecord = {
+        id,
+        occurredAt: firstOccurredAt,
+        userId: user.id,
+        organizationId: null,
+        path: '/search',
+        costMicrodollars: 7000,
+        chargedToBalance: true,
+        freeAllowanceMicrodollars: 10_000_000,
+      };
+
+      await expect(
+        recordExaUsageBatch([
+          record,
+          { ...record, id: id.toUpperCase(), occurredAt: secondOccurredAt },
+        ])
+      ).resolves.toEqual(['recorded', 'duplicate']);
+
+      const sourceRows = await db
+        .select()
+        .from(exa_usage_log)
+        .where(eq(exa_usage_log.kilo_user_id, user.id));
+      expect(sourceRows).toHaveLength(1);
+      const monthlyRows = await db
+        .select()
+        .from(exa_monthly_usage)
+        .where(eq(exa_monthly_usage.kilo_user_id, user.id));
+      expect(monthlyRows).toHaveLength(1);
+      expect(monthlyRows[0]).toMatchObject({
+        total_cost_microdollars: 7000,
+        total_charged_microdollars: 7000,
+        request_count: 1,
+      });
+      const [updated] = await db
+        .select({ microdollars_used: kilocode_users.microdollars_used })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id));
+      expect(updated.microdollars_used).toBe(7000);
+    });
+
+    test('attributes each organization charge to its own day', async () => {
+      // Monthly member usage rows are tracked for bot users only.
+      const user = await insertTestUser({ is_bot: true });
+      const organization = await createTestOrganization(
+        `exa-batch-org-${crypto.randomUUID()}`,
+        user.id,
+        50_000
+      );
+      passFixtureOrganizationIds.push(organization.id);
+      const now = new Date();
+      const occurredAtForDay = (day: number) =>
+        new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), day, 12)).toISOString();
+      const base: Omit<ExaUsageRecord, 'id' | 'occurredAt' | 'costMicrodollars'> = {
+        userId: user.id,
+        organizationId: organization.id,
+        path: '/contents',
+        chargedToBalance: true,
+        freeAllowanceMicrodollars: 10_000_000,
+      };
+
+      const records: ExaUsageRecord[] = [
+        {
+          ...base,
+          id: crypto.randomUUID(),
+          occurredAt: occurredAtForDay(2),
+          costMicrodollars: 4000,
+        },
+        {
+          ...base,
+          id: crypto.randomUUID(),
+          occurredAt: occurredAtForDay(3),
+          costMicrodollars: 6000,
+        },
+      ];
+
+      await expect(recordExaUsageBatch(records)).resolves.toEqual(['recorded', 'recorded']);
+
+      const [chargedOrganization] = await db
+        .select({ microdollars_used: organizations.microdollars_used })
+        .from(organizations)
+        .where(eq(organizations.id, organization.id));
+      expect(chargedOrganization.microdollars_used).toBe(10_000);
+
+      const dailyRows = await db
+        .select({
+          usageDate: organization_user_usage.usage_date,
+          microdollarUsage: organization_user_usage.microdollar_usage,
+        })
+        .from(organization_user_usage)
+        .where(
+          and(
+            eq(organization_user_usage.organization_id, organization.id),
+            eq(organization_user_usage.limit_type, 'daily')
+          )
+        );
+      expect(
+        dailyRows
+          .map(row => ({ date: String(row.usageDate), microdollars: Number(row.microdollarUsage) }))
+          .sort((left, right) => left.date.localeCompare(right.date))
+      ).toEqual(
+        records
+          .map(record => ({
+            date: `${record.occurredAt.slice(0, 10)}`,
+            microdollars: record.costMicrodollars,
+          }))
+          .sort((left, right) => left.date.localeCompare(right.date))
+      );
+
+      const [monthlyRow] = await db
+        .select({ microdollarUsage: organization_user_usage.microdollar_usage })
+        .from(organization_user_usage)
+        .where(
+          and(
+            eq(organization_user_usage.organization_id, organization.id),
+            eq(organization_user_usage.limit_type, 'monthly')
+          )
+        );
+      expect(monthlyRow?.microdollarUsage).toBe(10_000);
+    });
+
+    test('preserves a low-balance crossing when another user in the organization is charged next', async () => {
+      const owner = await insertTestUser({ id: `a-${crypto.randomUUID()}`, is_bot: true });
+      const member = await insertTestUser({ id: `b-${crypto.randomUUID()}`, is_bot: true });
+      const organization = await createTestOrganization(
+        `exa-batch-alert-${crypto.randomUUID()}`,
+        owner.id,
+        10_000,
+        {
+          minimum_balance: 0.008,
+          minimum_balance_alert_email: ['billing@example.com'],
+        }
+      );
+      passFixtureOrganizationIds.push(organization.id);
+      await db.insert(organization_memberships).values({
+        organization_id: organization.id,
+        kilo_user_id: member.id,
+        role: 'member',
+      });
+      const scheduleAlert = jest.mocked(
+        organizationUsageScheduling.scheduleOrganizationLowBalanceAlert
+      );
+      scheduleAlert.mockClear();
+      const occurredAt = new Date().toISOString();
+      const makeRecord = (userId: string, costMicrodollars: number): ExaUsageRecord => ({
+        id: crypto.randomUUID(),
+        occurredAt,
+        userId,
+        organizationId: organization.id,
+        path: '/search',
+        costMicrodollars,
+        chargedToBalance: true,
+        freeAllowanceMicrodollars: 10_000_000,
+      });
+
+      await expect(
+        recordExaUsageBatch([makeRecord(owner.id, 4_000), makeRecord(member.id, 1_000)])
+      ).resolves.toEqual(['recorded', 'recorded']);
+
+      expect(scheduleAlert).toHaveBeenCalledTimes(1);
+      expect(scheduleAlert).toHaveBeenCalledWith(
+        organization.id,
+        expect.objectContaining({
+          crossedMinimumBalance: true,
+          recipients: ['billing@example.com'],
+          minimumBalanceMicrodollars: 8_000,
+        })
+      );
     });
   });
 });

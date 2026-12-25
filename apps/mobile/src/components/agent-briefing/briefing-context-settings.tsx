@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -41,6 +41,9 @@ const SAFEGUARD_INPUT_FORMAT: Intl.NumberFormatOptions = {
   useGrouping: false,
 };
 
+/** Commit typed limits to the estimate query after this pause. */
+const ESTIMATE_DEBOUNCE_MS = 300;
+
 export function BriefingContextSettings({
   preference,
   defaultModel,
@@ -69,6 +72,15 @@ export function BriefingContextSettings({
     maxDurationSeconds: preference.maxDurationSeconds,
     maxSpendMicrodollars: preference.maxSpendMicrodollars,
   });
+  const [quotedLimits, setQuotedLimits] = useState(limits);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setQuotedLimits(limits);
+    }, ESTIMATE_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [limits]);
   const [problems, setProblems] = useState<readonly BriefingSafeguardField[]>([]);
   const valid = problems.length === 0;
   const contextName =
@@ -77,15 +89,16 @@ export function BriefingContextSettings({
     ...trpc.agentBriefing.estimateSummary.queryOptions({
       organizationId,
       model,
-      maxDurationSeconds: limits.maxDurationSeconds,
-      maxSpendMicrodollars: limits.maxSpendMicrodollars,
+      maxDurationSeconds: quotedLimits.maxDurationSeconds,
+      maxSpendMicrodollars: quotedLimits.maxSpendMicrodollars,
     }),
-    enabled: !offline && valid,
+    enabled: !offline && valid && limits === quotedLimits,
     staleTime: 0,
-    // The key carries the model and both limits, so a keystroke starts a new
-    // read. Keeping the previous quote on screen lets the line and the primary
-    // action stay on the last settled estimate while that read runs: without
-    // it, typing blanked the line into the skeleton and disabled the action.
+    // The key carries the model and both limits, committed after the typing
+    // pause above. Keeping the previous quote on screen lets the line and the
+    // primary action stay on the last settled estimate while the commit is
+    // pending or the new read runs: without it, a keystroke blanked the line
+    // into the skeleton and disabled the action.
     placeholderData: keepPreviousData,
   });
   // One phase per state of the quote line, so no flag pair can render two lines
@@ -154,7 +167,25 @@ export function BriefingContextSettings({
   const startEnable = (): void => {
     enableFlow.start({
       valid,
-      refetch: () => estimate.refetch(),
+      refetch: async () => {
+        if (limits !== quotedLimits) {
+          try {
+            const data = await client.fetchQuery({
+              ...trpc.agentBriefing.estimateSummary.queryOptions({
+                organizationId,
+                model,
+                maxDurationSeconds: limits.maxDurationSeconds,
+                maxSpendMicrodollars: limits.maxSpendMicrodollars,
+              }),
+              staleTime: 0,
+            });
+            return { data };
+          } catch {
+            return { data: undefined };
+          }
+        }
+        return estimate.refetch();
+      },
       contextName,
       confirm: estimateToken => {
         update.mutate({

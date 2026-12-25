@@ -46,7 +46,9 @@ export default function SidebarMenuList({
   return (
     <SidebarGroup>
       {label && (
-        <SidebarGroupLabel className="text-muted-foreground font-medium">{label}</SidebarGroupLabel>
+        <SidebarGroupLabel className="type-eyebrow text-muted-foreground">
+          {label}
+        </SidebarGroupLabel>
       )}
       <SidebarGroupContent>
         <SidebarMenu>

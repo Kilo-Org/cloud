@@ -88,6 +88,37 @@ describe('glanceable scope reads', () => {
 });
 
 describe('readSignedInScope', () => {
+  it('reads the user and organization hints concurrently', async () => {
+    const keys = new Set([ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY]);
+    const started = new Set<string>();
+    let releaseReads: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => {
+      releaseReads = resolve;
+    });
+    mocks.getItemAsync.mockImplementation(async (key: string) => {
+      if (keys.has(key)) {
+        started.add(key);
+        await gate;
+      }
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      return key === ACTIVE_USER_ID_KEY ? 'u1' : 'org-9';
+    });
+
+    const scope = readSignedInScope(keychain);
+    // Both hints are requested before either one can resolve.
+    const startedBeforeRelease = [...started].sort();
+    releaseReads();
+
+    await expect(scope).resolves.toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: 'org-9',
+    });
+    expect(startedBeforeRelease).toEqual([...keys].sort());
+  });
+
   it('reads both hints with the screen locked', async () => {
     setProtectedDataAvailable(false);
     answers({ [ACTIVE_USER_ID_KEY]: 'u1', [ORGANIZATION_STORAGE_KEY]: 'org-9' });

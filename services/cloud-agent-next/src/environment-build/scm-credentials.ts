@@ -262,6 +262,8 @@ export async function resolveBuildScmCredential(input: {
   url: string;
   outboundContainerId: string;
   now?: number;
+  /** The caller already validated `grant` against {@link buildScmGrantSchema}. */
+  grantValidated?: boolean;
 }): Promise<{ grant: BuildScmGrant; credential: string } | null> {
   return resolveContainedScmCredential({ ...input, schema: buildScmGrantSchema });
 }

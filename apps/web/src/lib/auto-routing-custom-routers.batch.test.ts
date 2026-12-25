@@ -104,6 +104,7 @@ describe('listCustomRoutersCore status batching', () => {
         baseRouter: 'efficient',
         entries: first.entries,
         clientEvalEntryKeys: [],
+        routerId: first.id,
       },
       {
         ownerType: 'user',
@@ -111,6 +112,7 @@ describe('listCustomRoutersCore status batching', () => {
         baseRouter: 'efficient',
         entries: second.entries,
         clientEvalEntryKeys: [],
+        routerId: second.id,
       },
     ]);
     expect(mockedStatus).not.toHaveBeenCalled();
@@ -118,6 +120,46 @@ describe('listCustomRoutersCore status batching', () => {
       'missing',
       'ready',
     ]);
+  });
+
+  test('propagates each router paused benchmark summary from the batch response', async () => {
+    const first = definition('alpha');
+    const second = definition('beta', 'google/gemini-2.5-flash');
+    mockedListRouters.mockResolvedValue([first, second]);
+    mockedBatchStatuses.mockResolvedValue({
+      status: 200,
+      body: {
+        results: [
+          {
+            ...statusBody(first, 'missing'),
+            pausedBenchmark: { reason: 'insufficient funds', pausedModels: [SONNET] },
+          },
+          { ...statusBody(second, 'ready'), pausedBenchmark: null },
+        ],
+      },
+    });
+
+    const listed = await listCustomRoutersCore(context());
+
+    expect(mockedBatchStatuses).toHaveBeenCalledWith([
+      expect.objectContaining({ routerId: first.id }),
+      expect.objectContaining({ routerId: second.id }),
+    ]);
+    expect(listed.routers[0]?.pausedBenchmark).toEqual({
+      reason: 'insufficient funds',
+      pausedModels: [SONNET],
+    });
+    expect(listed.routers[1]?.pausedBenchmark).toBeNull();
+  });
+
+  test('omits pausedBenchmark when an older Worker response does not include it', async () => {
+    const first = definition('alpha');
+    mockedListRouters.mockResolvedValue([first]);
+    mockedStatus.mockResolvedValue({ status: 200, body: statusBody(first, 'missing') });
+
+    const listed = await listCustomRoutersCore(context());
+
+    expect(listed.routers[0]).not.toHaveProperty('pausedBenchmark');
   });
 
   test('falls back to per-router status on a 404 batch response', async () => {

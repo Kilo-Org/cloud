@@ -219,16 +219,12 @@ function message() {
 it('logs entry before writer completion, retains batch/message identity and only safe fields', async () => {
   const { env, logs } = setup();
   vi.spyOn(Date, 'now').mockReturnValue(1000);
-  const firstResponse = Promise.withResolvers<Response>();
-  const secondResponse = Promise.withResolvers<Response>();
+  const response = Promise.withResolvers<Response>();
   const fetchEntered = Promise.withResolvers<ReturnType<typeof logs>>();
-  const fetch = vi
-    .fn()
-    .mockImplementationOnce(() => firstResponse.promise)
-    .mockImplementationOnce(() => {
-      fetchEntered.resolve(logs());
-      return secondResponse.promise;
-    });
+  const fetch = vi.fn().mockImplementationOnce(() => {
+    fetchEntered.resolve(logs());
+    return response.promise;
+  });
   vi.stubGlobal('fetch', fetch);
   const messages = [message(), { ...message(), id: 'synthetic-message-2' }];
   const work = worker.queue(
@@ -242,7 +238,7 @@ it('logs entry before writer completion, retains batch/message identity and only
     env
   );
   const logsAtFetchEntry = await fetchEntered.promise;
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(1);
   for (const msg of messages) {
     expect(msg.ack).not.toHaveBeenCalled();
     expect(msg.retry).not.toHaveBeenCalled();
@@ -266,20 +262,27 @@ it('logs entry before writer completion, retains batch/message identity and only
       })
     )
   );
-  firstResponse.resolve(acknowledgement());
-  await vi.waitFor(() => expect(messages[0].ack).toHaveBeenCalledExactlyOnceWith());
-  expect(messages[1].ack).not.toHaveBeenCalled();
-  secondResponse.resolve(acknowledgement());
+  response.resolve(
+    Response.json({
+      results: [0, 1].map(() => ({
+        status: 'recorded',
+        result: {
+          usageId: usage.core.id,
+          createdAt: usage.core.created_at,
+          newMicrodollarsUsed: 1234,
+        },
+      })),
+    })
+  );
   await work;
   for (const msg of messages) {
     expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
     expect(msg.retry).not.toHaveBeenCalled();
   }
-  const [firstFetch, secondFetch] = fetch.mock.invocationCallOrder;
+  const [firstFetch] = fetch.mock.invocationCallOrder;
   const [firstAck] = messages[0].ack.mock.invocationCallOrder;
   const [secondAck] = messages[1].ack.mock.invocationCallOrder;
-  expect(firstFetch).toBeLessThan(secondFetch);
-  expect(secondFetch).toBeLessThan(firstAck);
+  expect(firstFetch).toBeLessThan(firstAck);
   expect(firstAck).toBeLessThan(secondAck);
   expect(new Set(logs().map(log => log.batch_id)).size).toBe(1);
   expect(logs().filter(log => log.event === 'usage_ingest_processing')).toHaveLength(2);

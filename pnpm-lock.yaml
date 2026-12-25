@@ -525,6 +525,9 @@ importers:
       '@types/ws':
         specifier: ^8.18.1
         version: 8.18.1
+      '@typescript/native-preview':
+        specifier: 'catalog:'
+        version: 7.0.0-dev.20260707.2
       '@useblacksmith/vitest':
         specifier: 'catalog:'
         version: 0.8.8(vitest@5.1.0)

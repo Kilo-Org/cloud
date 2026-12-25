@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** Runs OpenTofu with private temporary output and prints a sanitized plan/apply report. */
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -98,6 +99,18 @@ function isDeclared(address, keys) {
 const VERCEL_FAILURE =
   /\b(?:(?:unexpected error|unable to get [a-z ]{1,40}|error getting [a-z-]{1,40}): forbidden - |error performing API request: ([45]\d\d) |error unmarshaling response for status code ([45]\d\d): )/;
 
+/** The Vercel provider refuses to import a feature that the API response does not show as enabled. */
+const VERCEL_DISABLED = {
+  'Cannot import disabled Web Analytics': 'vercel_project_web_analytics',
+  'Cannot import disabled Project Speed Insights': 'vercel_project_speed_insights',
+};
+
+/** Prints no text of an unknown title. The hash confirms a guess, such as a fixed title in the provider source. */
+function unknownFailure(stage, title) {
+  if (!title) return `${stage}_failed`;
+  return `${stage}_failed title=${createHash('sha256').update(title).digest('hex').slice(0, 12)}`;
+}
+
 /** A failed Vercel import has no address, so name the resource type and the ID from the root's code. */
 function vercelFailure(output, text, keys) {
   const failure = VERCEL_FAILURE.exec(text);
@@ -119,6 +132,9 @@ function vercelFailure(output, text, keys) {
 }
 
 function classifyFailure(stage, output, keys) {
+  const title = /^Error: (.+)$/m.exec(output)?.[1].trim();
+  const disabled = VERCEL_DISABLED[title];
+  if (disabled && keys.has(disabled)) return { address: disabled, error: 'not_enabled' };
   const block = /^[ \t]*on \S+ line \d+, in (resource|data) "(\w+)" "([\w-]+)":$/m.exec(output);
   const blockAddress = block && `${block[1] === 'data' ? 'data.' : ''}${block[2]}.${block[3]}`;
   const line = /^[ \t]*with (.+),$/m.exec(output)?.[1] ?? null;
@@ -141,7 +157,7 @@ function classifyFailure(stage, output, keys) {
     ? `http_${status}`
     : permission
       ? `permission=${permission}`
-      : `${stage}_failed`;
+      : unknownFailure(stage, title);
   if (status === 403 && permission) error = `http_403 permission=${permission}`;
   return { address: address ? sanitizeAddress(address, keys) : null, error };
 }

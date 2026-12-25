@@ -51,6 +51,11 @@ export const dbMigrationLease = sqliteTable(
     dropFailureAudited: integer('drop_failure_audited', { mode: 'boolean' })
       .notNull()
       .default(false),
+    /**
+     * JSON audit details (`result`, `caller`, `cause`) of a drop Postgres confirmed whose audit
+     * row could not commit; cleared atomically with the row state when the audit row commits.
+     */
+    pendingDrop: text('pending_drop'),
   },
   table => [
     index('db_migration_lease_workload_created').on(table.workload, table.createdAt),
@@ -59,6 +64,9 @@ export const dbMigrationLease = sqliteTable(
     index('db_migration_lease_drop_retry')
       .on(table.dropRetryAt, table.slot)
       .where(sql`${table.dropCause} IS NOT NULL`),
+    index('db_migration_lease_pending_drop_retry')
+      .on(table.dropRetryAt, table.slot)
+      .where(sql`${table.pendingDrop} IS NOT NULL`),
     index('db_migration_lease_prune')
       .on(table.endedAt, table.leaseId)
       .where(sql`${table.dropCause} IS NULL AND ${table.endedAt} IS NOT NULL`),

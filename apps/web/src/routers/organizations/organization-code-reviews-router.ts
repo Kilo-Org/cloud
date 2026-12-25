@@ -64,6 +64,7 @@ import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-se
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import {
+  parseGitLabWebhookMetadata,
   syncWebhooksForRepositories,
   type ConfiguredWebhook,
 } from '@/lib/integrations/platforms/gitlab/webhook-sync';
@@ -631,8 +632,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
       // surfaced only via the billing-gated `rotateGitLabWebhookSecret`
       // mutation (returned once, on demand) and the manual webhook setup
       // instructions in the UI. See P1-D-32.
-      const metadata = integration.metadata as Record<string, unknown> | null;
-
       return {
         connected: true,
         reconnectRequired: false,
@@ -640,7 +639,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           accountLogin: integration.platform_account_login,
           repositorySelection: integration.repository_access,
           installedAt: integration.installed_at,
-          instanceUrl: (metadata?.gitlab_instance_url as string) || 'https://gitlab.com',
+          instanceUrl: parseGitLabWebhookMetadata(integration.metadata).instanceUrl,
         },
       };
     }),
@@ -981,12 +980,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             PLATFORM.GITLAB
           );
           if (integration) {
-            const metadata = integration.metadata as Record<string, unknown> | null;
-            const webhookSecret = metadata?.webhook_secret as string | undefined;
-            const instanceUrl =
-              (metadata?.gitlab_instance_url as string | undefined) || 'https://gitlab.com';
-            const configuredWebhooks =
-              (metadata?.configured_webhooks as Record<string, ConfiguredWebhook>) || {};
+            const { webhookSecret, instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(
+              integration.metadata
+            );
 
             if (webhookSecret) {
               try {
@@ -1475,12 +1471,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             PLATFORM.GITLAB
           );
           if (integration) {
-            const metadata = integration.metadata as Record<string, unknown> | null;
-            const webhookSecret = metadata?.webhook_secret as string | undefined;
-            const instanceUrl =
-              (metadata?.gitlab_instance_url as string | undefined) || 'https://gitlab.com';
-            const configuredWebhooks =
-              (metadata?.configured_webhooks as Record<string, ConfiguredWebhook>) || {};
+            const { webhookSecret, instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(
+              integration.metadata
+            );
 
             if (webhookSecret) {
               try {
@@ -1841,12 +1834,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         });
       }
 
-      const existingMetadata = (integration.metadata || {}) as Record<string, unknown>;
-      const configuredWebhooks =
-        (existingMetadata.configured_webhooks as Record<string, ConfiguredWebhook> | undefined) ??
-        {};
-      const instanceUrl =
-        (existingMetadata.gitlab_instance_url as string | undefined) || 'https://gitlab.com';
+      const { instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(integration.metadata);
 
       // Persist a brand-new secret. We generate it here (rather than via
       // gitlab-service.regenerateWebhookSecret) so the re-sync and the

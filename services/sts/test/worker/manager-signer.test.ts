@@ -13,7 +13,9 @@ import {
   MANAGER_KEY_PUBLISH_AHEAD_MS,
   MANAGER_KEY_RETIRED_GRACE_MS,
 } from '../../src/constants';
+import { SignerDO } from '../../src/dos/SignerDO';
 import { getSignerStub } from '../../src/dos/stubs';
+import { MANAGER_PRINCIPALS, managerConfigFor, type ManagerPrincipal } from '../../src/env';
 import {
   adoptLegacyManagerKey,
   advanceManagerKeyRing,
@@ -131,6 +133,55 @@ it('signs the same versioned assertion claims across repeated requests', async (
     jti: identity.jti,
     iat: identity.issuedAt,
     exp: identity.issuedAt + 120,
+  });
+});
+
+it('signs assertions for every canonical manager principal and defaults to refresher', async () => {
+  const stub = getSignerStub(env, config);
+  const { keys } = await stub.getJwks();
+  const key = await importJWK(keys[0]);
+  const issuedAt = Math.floor(Date.now() / 1000);
+  for (const principal of MANAGER_PRINCIPALS) {
+    const login = managerConfigFor(config, principal);
+    if (login === null) throw new Error(`test fixture missing login for ${principal}`);
+    const { payload } = await jwtVerify(
+      await stub.signManagerAssertion({
+        jti: crypto.randomUUID(),
+        issuedAt,
+        principal,
+      }),
+      key,
+      { ...login.login, algorithms: ['ES256'] }
+    );
+    expect(payload).toMatchObject({ sub: login.login.subject });
+  }
+  const { payload: defaulted } = await jwtVerify(
+    await stub.signManagerAssertion({ jti: crypto.randomUUID(), issuedAt }),
+    key,
+    { ...config.manager.login, algorithms: ['ES256'] }
+  );
+  expect(defaulted.sub).toBe(config.manager.login.subject);
+});
+
+it('rejects unknown principals and reports unconfigured optional principals', async () => {
+  const stub = getSignerStub(env, config);
+  await runInDurableObject(stub, async (instance, state) => {
+    await expect(
+      instance.signManagerAssertion({
+        jti: crypto.randomUUID(),
+        issuedAt: Math.floor(Date.now() / 1000),
+        principal: 'unknown' as ManagerPrincipal,
+      })
+    ).rejects.toThrow();
+
+    const object = new SignerDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' });
+    await expect(
+      object.signManagerAssertion({
+        jti: crypto.randomUUID(),
+        issuedAt: Math.floor(Date.now() / 1000),
+        principal: 'crud',
+      })
+    ).rejects.toThrow('manager principal is not configured');
   });
 });
 

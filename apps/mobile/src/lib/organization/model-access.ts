@@ -289,13 +289,13 @@ export function usableModelIds(params: {
 }
 
 /** One catalog model with the policy-independent work already done. */
-export type PreparedUsableModel = Readonly<{
+type PreparedUsableModel = Readonly<{
   id: string;
   exempt: boolean;
   providerSlugs: readonly string[];
 }>;
 
-export type PreparedUsableModels = readonly PreparedUsableModel[];
+type PreparedUsableModels = readonly PreparedUsableModel[];
 
 /**
  * Normalizes the catalog once for repeated policy checks: model ids, virtual

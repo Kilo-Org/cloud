@@ -68,12 +68,18 @@ the result on the router's `benchmark_config` row (`policy_computed`) with its `
 falls back to the system value. Publishing reads effective values only.
 
 - `minAccuracy` and `accuracyNoiseBand`: chosen from a grid over the registry's measured
-  summaries, scored on held-out cases (a deterministic sha256 train/held-out split of the case
-  ids). The objective is mean held-out accuracy per estimated request dollar, subject to a
-  quality floor, and the chosen point is the middle of the stable plateau rather than its edge.
-  Insufficient held-out data (`< 20` distinct graded held-out cases summed over routes, or `< 2`
-  evaluated routes) leaves the current value in place, as does a catalog or registry failure;
-  production-derived settings are still saved in that case.
+  summaries: every value in `MIN_ACCURACY_GRID` and `ACCURACY_NOISE_BAND_GRID`, plus the current
+  effective value of each setting. For each point, candidates are ranked on the train split (a
+  deterministic sha256 split of the case ids) and scored on held-out cases, with accuracy and
+  estimated request cost averaged by case count. The reference is the current effective
+  thresholds, scored the same way. Efficient takes the lowest estimated request cost among points
+  whose held-out accuracy is at least the reference accuracy, breaking ties by higher accuracy.
+  Frontier takes the highest held-out accuracy among points whose estimated request cost is at
+  most the reference cost, breaking ties by lower cost. Remaining ties go to the point closest to
+  the current thresholds (sum of absolute differences), then lower `minAccuracy`, then lower
+  `accuracyNoiseBand`. Insufficient held-out data (`< 20` distinct graded held-out cases summed
+  over routes, or `< 2` evaluated routes) leaves the current value in place, as does a catalog
+  or registry failure; production-derived settings are still saved in that case.
 - `productionTokenProfile` and `switchHorizonTurns`: derived from production auto-request usage.
   The worker has no Postgres access, so it reads mean uncached/cached input tokens and the
   median requests per auto session from `GET /api/internal/auto-routing-benchmark/production-profile`
@@ -1215,7 +1221,7 @@ row is global, so the pair is benchmarked once and serves both. Only the platfor
 automatic measurement; a `user_requested` row is serving bookkeeping that an explicit paid request
 claims.
 
-| | Platform queue | Paid request |
+|  | Platform queue | Paid request |
 |---|---|---|
 | Filled by | `syncPlatformRegistry` expands the saved models from the current catalog on config save, daily sync, and platform drain | The staged plan of an owner's confirmed request (`paid_benchmark_request_cases`) |
 | Trigger | Admin `POST /admin/runs`, daily cron, any decider terminal state | The owner's confirmed click; the cron only continues staging, activation and settlement |
@@ -1935,9 +1941,9 @@ the local database before `wrangler dev` starts, so a fresh stack has every tabl
   use the repository root's `.env.local`. An exported key or a key in `.env.development.local`
   (same file precedence) overrides it. The local secrets manager serves the key through STS and
   skips the example placeholder; without a key the Worker fails closed before contacting
-  OpenRouter. The manager also reads the local app's `INTERNAL_API_SECRET` and
-  `BOT_TOKEN_MINT_SECRET`, and serves this workload's own
-  `BENCHMARK_CASE_CAPABILITY_SECRET`. Restart the local stack after changing a key.
+  OpenRouter. The manager also reads the local app's `INTERNAL_API_SECRET` and serves
+  this workload's own `BENCHMARK_CASE_CAPABILITY_SECRET`. Restart the local stack after
+  changing a key.
 
 ### Hitting it locally
 
@@ -2001,21 +2007,9 @@ The container keeps all credentials in its per-run loopback proxy. Custom
 routers that need a local client model decision are not supported in split
 debug runs; the proxy refuses the decision call without contacting the worker.
 
-Split debug needs the four scopes above in the benchmark UTS policy; there are
-no bearer acceptance switches to pin: every deployment admits legacy and UTS
-bearers in code. Keep the Web mint implemented until
-the benchmark catalog and split debug runs succeed on UTS
-and Bouncer Watch has verified a fresh UTS mint and used the resulting token
-successfully. Only then retire the Web mint. To roll back to the shared-secret
-mint, follow the full sequence: (1) restore the `BOT_TOKEN_MINT_SECRET` grants
-in `services/sts/policy/web.yaml` and
-`services/sts/policy/auto-routing-benchmark.yaml` and deploy them first, because
-production reads every secret over STS and the retained Secrets Store bindings
-are no runtime fallback; (2) restore the Web `/api/internal/bot-token` endpoint
-in production and re-enroll `BOT_TOKEN_MINT_SECRET` in
-`apps/web/src/production-secret-names.ts`; (3) restore the Worker's Web-mint
-code path in a new release, then retire the UTS policy entry. Verify a legacy
-shared-secret mint and use before rolling any caller back.
+Split debug needs the four scopes above in the benchmark UTS policy. The Worker
+mints these tokens only at UTS, with no Web mint, shared-secret bot-token
+fallback, or acceptance switch.
 
 > Local KV/D1 writes from a *second* `wrangler` process are not seen by the
 > running dev process (miniflare holds its own view). After writing state out of

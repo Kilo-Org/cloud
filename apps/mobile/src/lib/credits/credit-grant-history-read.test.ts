@@ -6,10 +6,11 @@
 import { QueryClient, type QueryFunctionContext } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
+import { isMissingQueryProcedureError } from '@/lib/trpc-error';
+
 import {
   type CreditGrantHistoryPage,
   creditGrantHistoryQueryFn,
-  isMissingGrantHistoryProcedureError,
 } from './credit-grant-history-read';
 
 /** The tRPC client error shape: the code under `data`, the message on the error. */
@@ -32,38 +33,34 @@ function reading(read: () => Promise<CreditGrantHistoryPage>) {
 /** tRPC's own answer for a path the router does not define. */
 const MISSING_PROCEDURE_MESSAGE = 'No "query"-procedure on path "user.getCreditGrantHistory"';
 
-describe('isMissingGrantHistoryProcedureError', () => {
+describe('isMissingQueryProcedureError', () => {
   it('recognizes the procedure-missing NOT_FOUND signature', () => {
-    expect(
-      isMissingGrantHistoryProcedureError(trpcError('NOT_FOUND', MISSING_PROCEDURE_MESSAGE))
-    ).toBe(true);
+    expect(isMissingQueryProcedureError(trpcError('NOT_FOUND', MISSING_PROCEDURE_MESSAGE))).toBe(
+      true
+    );
   });
 
   it('rejects a bare NOT_FOUND that means something else', () => {
-    expect(isMissingGrantHistoryProcedureError(trpcError('NOT_FOUND', 'No credit grants'))).toBe(
-      false
-    );
+    expect(isMissingQueryProcedureError(trpcError('NOT_FOUND', 'No credit grants'))).toBe(false);
   });
 
   it('rejects the procedure-missing message under another code', () => {
     expect(
-      isMissingGrantHistoryProcedureError(
-        trpcError('INTERNAL_SERVER_ERROR', MISSING_PROCEDURE_MESSAGE)
-      )
+      isMissingQueryProcedureError(trpcError('INTERNAL_SERVER_ERROR', MISSING_PROCEDURE_MESSAGE))
     ).toBe(false);
   });
 
   it('rejects non-tRPC values', () => {
-    expect(isMissingGrantHistoryProcedureError(new Error(MISSING_PROCEDURE_MESSAGE))).toBe(false);
-    expect(isMissingGrantHistoryProcedureError(null)).toBe(false);
-    expect(isMissingGrantHistoryProcedureError(undefined)).toBe(false);
+    expect(isMissingQueryProcedureError(new Error(MISSING_PROCEDURE_MESSAGE))).toBe(false);
+    expect(isMissingQueryProcedureError(null)).toBe(false);
+    expect(isMissingQueryProcedureError(undefined)).toBe(false);
   });
 
   it('reads the signature off the plain-object shape the transport hands to a query', () => {
     // The error a failing query observes is the decoded failure, not always an
     // `Error` instance: the code sits under `data` and the message on the value.
     expect(
-      isMissingGrantHistoryProcedureError({
+      isMissingQueryProcedureError({
         message: MISSING_PROCEDURE_MESSAGE,
         data: { code: 'NOT_FOUND' },
       })

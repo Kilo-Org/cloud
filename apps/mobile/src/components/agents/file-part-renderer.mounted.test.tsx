@@ -6,6 +6,8 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as UrlAuthority from '@/lib/url-authority';
+
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
@@ -16,6 +18,7 @@ import {
   overwriteFilePartCacheEntry,
 } from './file-part-cache';
 import { __resetFilePartUrlResolverForTests } from './file-part-url-resolver';
+import { UntrustedTranscriptContext } from './untrusted-transcript-context';
 
 const R2_URL = `https://${['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join(
   ''
@@ -109,6 +112,21 @@ vi.mock('@/lib/share-remote-file', () => ({
   getShareFailureKind: shareRemoteFileMock.getShareFailureKind,
   shareLocalFile: shareRemoteFileMock.shareLocalFile,
   shareRemoteFile: shareRemoteFileMock.shareRemoteFile,
+}));
+
+vi.mock('@/lib/url-authority', async importOriginal => {
+  const actual = await importOriginal<typeof UrlAuthority>();
+  return {
+    ...actual,
+    isAllowedArtifactUrl: (url: string) =>
+      actual.isAllowedArtifactUrl(url) || url.startsWith('https://example.test/'),
+  };
+});
+
+const tempFileMock = vi.hoisted(() => ({ registerTempFile: vi.fn() }));
+
+vi.mock('@/lib/temp-file-registry', () => ({
+  registerTempFile: tempFileMock.registerTempFile,
 }));
 
 type ActionSheetConfig = { options: string[]; cancelButtonIndex: number };
@@ -222,6 +240,7 @@ beforeEach(() => {
   shareRemoteFileMock.getSafeCacheFilename.mockImplementation(
     ({ id, filename }: { id: string; filename: string }) => `${id}-${filename}`
   );
+  tempFileMock.registerTempFile.mockReset();
   shareRemoteFileMock.getShareFailureKind.mockReturnValue('general');
   shareRemoteFileMock.shareLocalFile.mockResolvedValue(undefined);
   shareRemoteFileMock.shareRemoteFile.mockResolvedValue(undefined);
@@ -239,12 +258,18 @@ afterEach(() => {
 
 async function mount(
   part: FilePart,
-  onLongPress?: () => void
+  onLongPress?: () => void,
+  untrusted = false
 ): Promise<TestRenderer.ReactTestRenderer> {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   await act(async () => {
     await Promise.resolve();
-    ref.current = TestRenderer.create(createElement(FilePartRenderer, { part, onLongPress }));
+    const renderer = createElement(FilePartRenderer, { part, onLongPress });
+    ref.current = TestRenderer.create(
+      untrusted
+        ? createElement(UntrustedTranscriptContext.Provider, { value: true }, renderer)
+        : renderer
+    );
   });
   const renderer = ref.current;
   if (!renderer) {
@@ -801,6 +826,7 @@ describe('FilePartRenderer mounted', () => {
     const markdown = findByType(root, 'ChatMarkdownText');
     expect(markdown).toHaveLength(1);
     expect(markdown[0]?.props.value).toBe('# Hello');
+    expect(tempFileMock.registerTempFile).not.toHaveBeenCalled();
 
     await unmount(renderer);
   });
@@ -2106,6 +2132,7 @@ describe('FilePartRenderer mounted', () => {
 
     expect(shareRemoteFileMock.shareLocalFile).not.toHaveBeenCalled();
     expect(deleteSpy).toHaveBeenCalled();
+    expect(tempFileMock.registerTempFile).not.toHaveBeenCalled();
     expect(toastMock.error).not.toHaveBeenCalled();
 
     await unmount(renderer);
@@ -2153,6 +2180,7 @@ describe('FilePartRenderer mounted', () => {
 
     expect(shareRemoteFileMock.shareLocalFile).not.toHaveBeenCalled();
     expect(deleteSpy).toHaveBeenCalled();
+    expect(tempFileMock.registerTempFile).not.toHaveBeenCalled();
     expect(toastMock.error).not.toHaveBeenCalled();
 
     await unmount(renderer);
@@ -2265,6 +2293,7 @@ describe('FilePartRenderer mounted', () => {
     await flushAsync();
 
     expect(deleteSpy).toHaveBeenCalled();
+    expect(tempFileMock.registerTempFile).not.toHaveBeenCalled();
     expect(findByType(renderer.root, 'ChatMarkdownText')).toHaveLength(0);
     expect(texts(renderer.root)).not.toContain('stale body');
     expect(toastMock.error).not.toHaveBeenCalled();
@@ -2299,6 +2328,7 @@ describe('FilePartRenderer mounted', () => {
     await flushAsync();
 
     expect(deleteSpy).toHaveBeenCalled();
+    expect(tempFileMock.registerTempFile).not.toHaveBeenCalled();
     expect(findByType(renderer.root, 'ChatMarkdownText')).toHaveLength(0);
     expect(texts(renderer.root)).not.toContain('stale body');
     expect(toastMock.error).not.toHaveBeenCalled();
@@ -2498,6 +2528,197 @@ describe('FilePartRenderer mounted', () => {
 
     await unmount(secondRenderer);
     await unmount(firstRenderer);
+  });
+
+  it('registers direct data: preview copies with the temp file registry', async () => {
+    expoFileSystemMock.fileText.mockResolvedValue('# Data');
+    const renderer = await mount(
+      makeFilePart({
+        id: 'part-1',
+        mime: 'text/markdown',
+        filename: 'readme.md',
+        url: 'data:text/markdown;base64,QUJD',
+      })
+    );
+
+    await press(first(pressableByLabel(renderer.root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(first(findByType(renderer.root, 'ChatMarkdownText')).props.value).toBe('# Data');
+    expect(tempFileMock.registerTempFile).toHaveBeenCalledTimes(1);
+    expect(tempFileMock.registerTempFile.mock.calls[0]?.[0]).toMatch(
+      /^file:.*part-1-\d+-readme\.md$/
+    );
+
+    await unmount(renderer);
+  });
+
+  it('reuses a cached remote preview copy across repeated opens and URL renewals', async () => {
+    expoFileSystemMock.fileText.mockResolvedValue('# Cached body');
+    const part = makeFilePart({
+      id: 'part-1',
+      mime: 'text/markdown',
+      filename: 'readme.md',
+      url: 'https://example.test/bundle/readme.md?signature=first',
+    });
+    const firstRenderer = await mount(part);
+
+    await press(first(pressableByLabel(firstRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(first(findByType(firstRenderer.root, 'ChatMarkdownText')).props.value).toBe(
+      '# Cached body'
+    );
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(1);
+    const downloaded = shareRemoteFileMock.downloadRemoteFile.mock.results[0]?.value as
+      | { uri: string }
+      | undefined;
+    expect(downloaded?.uri).toBeDefined();
+    const downloadedUri = downloaded?.uri as string;
+    expect(tempFileMock.registerTempFile).toHaveBeenCalledWith(downloadedUri);
+    await unmount(firstRenderer);
+
+    const renewedRenderer = await mount({
+      ...part,
+      url: 'https://example.test/bundle/readme.md?signature=second',
+    });
+    await press(first(pressableByLabel(renewedRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(first(findByType(renewedRenderer.root, 'ChatMarkdownText')).props.value).toBe(
+      '# Cached body'
+    );
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(1);
+    expect(tempFileMock.registerTempFile).toHaveBeenCalledTimes(2);
+    expect(tempFileMock.registerTempFile).toHaveBeenLastCalledWith(downloadedUri);
+
+    await unmount(renewedRenderer);
+  });
+
+  it('falls back to downloading when the cached remote preview copy is missing', async () => {
+    expoFileSystemMock.fileText.mockResolvedValueOnce('# First').mockResolvedValueOnce('# Second');
+    const part = makeFilePart({
+      id: 'part-1',
+      mime: 'text/markdown',
+      filename: 'readme.md',
+      url: 'https://example.test/bundle/missing.md',
+    });
+    const firstRenderer = await mount(part);
+    await press(first(pressableByLabel(firstRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+    expect(first(findByType(firstRenderer.root, 'ChatMarkdownText')).props.value).toBe('# First');
+    await unmount(firstRenderer);
+
+    expoFileSystemMock.previewBehavior.exists = false;
+    const secondRenderer = await mount(part);
+    await press(first(pressableByLabel(secondRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(first(findByType(secondRenderer.root, 'ChatMarkdownText')).props.value).toBe('# Second');
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(2);
+
+    await unmount(secondRenderer);
+  });
+
+  it('falls back to downloading when the cached remote preview copy is unreadable', async () => {
+    expoFileSystemMock.fileText
+      .mockResolvedValueOnce('# First')
+      .mockRejectedValueOnce(new Error('unreadable'))
+      .mockResolvedValueOnce('# Second');
+    const part = makeFilePart({
+      id: 'part-1',
+      mime: 'text/markdown',
+      filename: 'readme.md',
+      url: 'https://example.test/bundle/unreadable.md',
+    });
+    const firstRenderer = await mount(part);
+    await press(first(pressableByLabel(firstRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+    expect(first(findByType(firstRenderer.root, 'ChatMarkdownText')).props.value).toBe('# First');
+    await unmount(firstRenderer);
+
+    const secondRenderer = await mount(part);
+    await press(first(pressableByLabel(secondRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(first(findByType(secondRenderer.root, 'ChatMarkdownText')).props.value).toBe('# Second');
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(2);
+
+    await unmount(secondRenderer);
+  });
+
+  it('isolates untrusted public transcript preview copies with a separate download filename', async () => {
+    expoFileSystemMock.fileText.mockResolvedValue('# Shared');
+    const part = makeFilePart({
+      id: 'part-1',
+      mime: 'text/markdown',
+      filename: 'shared.md',
+      url: 'https://example.test/bundle/shared.md',
+    });
+    const trustedRenderer = await mount(part);
+    await press(first(pressableByLabel(trustedRenderer.root, 'Preview shared.md')));
+    await flushAsync();
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(1);
+    const trustedArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[0]?.[0] as {
+      cacheFilename: string;
+    };
+    expect(trustedArgs.cacheFilename).not.toMatch(/^public-/);
+    await unmount(trustedRenderer);
+
+    const untrustedRenderer = await mount(part, undefined, true);
+    await press(first(pressableByLabel(untrustedRenderer.root, 'Preview shared.md')));
+    await flushAsync();
+
+    expect(first(findByType(untrustedRenderer.root, 'ChatMarkdownText')).props.value).toBe(
+      '# Shared'
+    );
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(2);
+    const untrustedArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[1]?.[0] as {
+      cacheFilename: string;
+    };
+    expect(untrustedArgs.cacheFilename).toMatch(/^public-part-1-\d+-[0-9a-f]{16}-shared\.md$/);
+    expect(untrustedArgs.cacheFilename).not.toBe(trustedArgs.cacheFilename);
+
+    await unmount(untrustedRenderer);
+  });
+
+  it('downloads distinct canonical URLs for the same part into different cache files', async () => {
+    expoFileSystemMock.fileText.mockResolvedValue('# Body');
+    const firstRenderer = await mount(
+      makeFilePart({
+        id: 'part-1',
+        mime: 'text/markdown',
+        filename: 'readme.md',
+        url: 'https://example.test/bundle/first.md',
+      })
+    );
+    await press(first(pressableByLabel(firstRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+    await unmount(firstRenderer);
+
+    const secondRenderer = await mount(
+      makeFilePart({
+        id: 'part-1',
+        mime: 'text/markdown',
+        filename: 'readme.md',
+        url: 'https://example.test/bundle/second.md',
+      })
+    );
+    await press(first(pressableByLabel(secondRenderer.root, 'Preview readme.md')));
+    await flushAsync();
+
+    expect(shareRemoteFileMock.downloadRemoteFile).toHaveBeenCalledTimes(2);
+    const firstArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[0]?.[0] as {
+      cacheFilename: string;
+    };
+    const secondArgs = shareRemoteFileMock.downloadRemoteFile.mock.calls[1]?.[0] as {
+      cacheFilename: string;
+    };
+    expect(firstArgs.cacheFilename).toBeDefined();
+    expect(secondArgs.cacheFilename).toBeDefined();
+    expect(secondArgs.cacheFilename).not.toBe(firstArgs.cacheFilename);
+
+    await unmount(secondRenderer);
   });
 });
 

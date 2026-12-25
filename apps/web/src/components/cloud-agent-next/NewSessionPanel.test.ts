@@ -852,6 +852,90 @@ describe('NewSessionPanel stacked workspace preflight', () => {
       mockGetStackedWorkspaceSource = undefined;
     }
   });
+
+  it('keeps the parent repository through submission and after removing the stack', async () => {
+    jest.clearAllMocks();
+    mockStorage.clear();
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    const parentRepository = {
+      fullName: 'parent-owner/parent-repo',
+      integrationId: 'integration-parent',
+    };
+    const target = {
+      worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      branch: 'feat/parent',
+      repository: parentRepository.fullName,
+      prNumber: null,
+      organizationId: 'org-123',
+    };
+    const source: StackedWorkspaceSource = {
+      worktreeId: target.worktreeId,
+      repository: parentRepository.fullName,
+      gitUrl: `https://github.com/${parentRepository.fullName}`,
+      platform: 'github',
+      branch: target.branch,
+      prNumber: target.prNumber,
+      basePushed: true,
+      githubIntegrationId: parentRepository.integrationId,
+      providerInput: { githubRepo: parentRepository.fullName },
+    };
+    mockGetStackedWorkspaceSource = jest
+      .fn<() => Promise<StackedWorkspaceSource>>()
+      .mockResolvedValue(source);
+
+    const store = createStore();
+    store.set(stackedWorkspaceTargetAtom, target);
+    const queryClient = new QueryClient();
+    const queryKey = ['stacked-workspace-source', target.organizationId, target.worktreeId];
+    queryClient.setQueryData(queryKey, source);
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => {
+        root.render(
+          createElement(
+            Provider,
+            { store },
+            createElement(
+              QueryClientProvider,
+              { client: queryClient },
+              createElement(NewSessionPanel, { organizationId: target.organizationId })
+            )
+          )
+        );
+      });
+      act(() => changeTextareaValue(dom.container, 'Continue the parent work'));
+      const startButton = await waitForStartButton(dom.container);
+      act(() => startButton.click());
+
+      expect(mockCreateLocalSession).toHaveBeenCalledTimes(1);
+      const draft = mockCreateLocalSession.mock.calls[0]?.[0] as {
+        repository: string;
+        request: {
+          input: { githubRepo?: string; githubIntegrationId?: string };
+        };
+      };
+      expect(draft.repository).toBe(parentRepository.fullName);
+      expect(draft.request.input.githubRepo).toBe(parentRepository.fullName);
+      expect(draft.request.input.githubIntegrationId).toBe(parentRepository.integrationId);
+
+      const removeButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove stacked workspace"]'
+      );
+      if (!removeButton) throw new Error('Stack target removal control missing');
+      act(() => removeButton.click());
+      expect(store.get(stackedWorkspaceTargetAtom)).toBeNull();
+      expect(dom.container.textContent).toContain(parentRepository.fullName);
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+      dom.cleanup();
+      mockGetStackedWorkspaceSource = undefined;
+    }
+  });
 });
 
 describe('NewSessionPanel compute price', () => {

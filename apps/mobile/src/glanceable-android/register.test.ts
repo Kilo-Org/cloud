@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 
+import type * as WidgetPropsModule from './widget-props';
 import {
   collectControls,
   collectText,
@@ -26,13 +27,18 @@ vi.mock('expo-localization', () => ({
 const mocks = vi.hoisted(() => {
   let snapshot: string | null = null;
   let deadline = 0;
+  const counters = { snapshotReads: 0, buildProps: 0 };
   return {
+    counters,
     native: {
       setWidgetSnapshot: (next: string, expiresAt: number) => {
         snapshot = next;
         deadline = expiresAt;
       },
-      getWidgetSnapshot: () => snapshot,
+      getWidgetSnapshot: () => {
+        counters.snapshotReads += 1;
+        return snapshot;
+      },
       getPostedChannel: () => null,
       end: vi.fn(),
       startOrUpdate: vi.fn(),
@@ -43,6 +49,8 @@ const mocks = vi.hoisted(() => {
     resetNativeState: () => {
       snapshot = null;
       deadline = 0;
+      counters.snapshotReads = 0;
+      counters.buildProps = 0;
     },
     language: { value: 'en' },
     runWidgetApprove: vi.fn(),
@@ -83,6 +91,16 @@ vi.mock('react-native-android-widget', () => ({
   OverlapWidget: () => null,
   TextWidget: () => null,
 }));
+vi.mock('./widget-props', async importOriginal => {
+  const actual = await importOriginal<typeof WidgetPropsModule>();
+  return {
+    ...actual,
+    buildCurrentWidgetProps: (...args: Parameters<typeof actual.buildCurrentWidgetProps>) => {
+      mocks.counters.buildProps += 1;
+      return actual.buildCurrentWidgetProps(...args);
+    },
+  };
+});
 
 async function registerAfterRestart(snapshot: GlanceableAgentsSnapshot | null) {
   const persist = await import('@/lib/glanceable/persist');
@@ -197,6 +215,20 @@ describe.each([172, 360])('headless Home widget at %d dp', width => {
     const rendered = await runWidgetTask(handleWidgetTask, width);
     expect(collectText(rendered.light)).toEqual(expect.arrayContaining(['1', 'Working']));
     expect(collectText(rendered.light)).not.toContain('Needs input');
+  });
+
+  it('reuses the resolved snapshot props for the task draw', async () => {
+    const { handleWidgetTask } = await registerAfterRestart(null);
+    const stored = snapshotFor();
+    mocks.native.setWidgetSnapshot(JSON.stringify(stored), Date.parse(stored.expiresAt));
+    mocks.counters.snapshotReads = 0;
+    mocks.counters.buildProps = 0;
+    const rendered = await runWidgetTask(handleWidgetTask, width);
+    expect(collectText(rendered.light)).toEqual(expect.arrayContaining(['2', 'Needs input']));
+    // One read before the restore and one authoritative read after it; one props
+    // build for the draw, not a second read/build immediately before render.
+    expect(mocks.counters.snapshotReads).toBe(2);
+    expect(mocks.counters.buildProps).toBe(1);
   });
 
   it('redraws without an approve control and opens the app for a cached click', async () => {
@@ -366,4 +398,62 @@ it('keeps a cached approve click on the redraw path with only the New agent cont
   expect(collectText(last)).not.toContain('Approving…');
   expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
   expect(mocks.linking.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
+});
+
+it('prefers a native snapshot published while the persisted mirror is restoring', async () => {
+  const { handleWidgetTask } = await registerAfterRestart(snapshotFor());
+  const live = {
+    ...snapshotFor([{ status: 'busy' }]),
+    updatedAt: new Date(NOW + 60_000).toISOString(),
+    revision: snapshotFor().revision + 1,
+  };
+  let releaseRestore = (): void => {
+    // Replaced by the restore gate executor before it is awaited.
+  };
+  let markRestoreStarted = (): void => {
+    // Replaced by the started promise executor before it is awaited.
+  };
+  const restoreStarted = new Promise<void>(resolve => {
+    markRestoreStarted = () => {
+      resolve();
+    };
+  });
+  const restoreGate = new Promise<void>(resolve => {
+    releaseRestore = () => {
+      resolve();
+    };
+  });
+  let gated = false;
+  secureStore.getItemAsync.mockImplementation(async key => {
+    if (!gated) {
+      gated = true;
+      markRestoreStarted();
+      await restoreGate;
+    }
+    return store.get(key) ?? null;
+  });
+  const task = handleWidgetTask({
+    widgetAction: 'WIDGET_UPDATE',
+    widgetInfo: {
+      widgetName: 'ActiveAgentsWidget',
+      widgetId: 1,
+      width: 172,
+      height: 224,
+      screenInfo: {
+        screenWidthDp: 400,
+        screenHeightDp: 800,
+        density: 2,
+        densityDpi: 320,
+        fontScale: 1,
+      },
+    },
+    renderWidget: () => undefined,
+  });
+  await restoreStarted;
+  mocks.native.setWidgetSnapshot(JSON.stringify(live), Date.parse(live.expiresAt));
+  releaseRestore();
+  await task;
+  const finalRaw = mocks.native.getWidgetSnapshot();
+  expect(finalRaw).not.toBeNull();
+  expect(JSON.parse(finalRaw ?? '{}')).toMatchObject({ revision: live.revision });
 });

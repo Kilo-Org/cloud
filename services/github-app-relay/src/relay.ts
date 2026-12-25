@@ -11,10 +11,9 @@ import {
   MAX_STS_MINT_BODY_BYTES,
   forwardStsGithubAppRequest,
   isGithubInstallationAuthorization,
-  isStsAppAssertion,
   matchStsGithubAppTarget,
   parseStsAccessTokensBody,
-  stsAppAssertionInstallation,
+  validateStsAppAssertion,
   type AccessTokenValidationDetail,
   type ParsedAccessTokensRequest,
 } from './sts-github-app';
@@ -178,12 +177,13 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       );
     }
     const githubAuthorization = request.headers.get('authorization');
+    const appInstallationName =
+      route.name === 'sts-revoke' ? null : validateStsAppAssertion(githubAuthorization, now());
     const validGithubAuth =
       route.name === 'sts-revoke'
         ? isGithubInstallationAuthorization(githubAuthorization)
-        : isStsAppAssertion(githubAuthorization, now()) &&
-          (route.installationName === null ||
-            stsAppAssertionInstallation(githubAuthorization) === route.installationName);
+        : appInstallationName !== null &&
+          (route.installationName === null || appInstallationName === route.installationName);
     if (!validGithubAuth || githubAuthorization === null) {
       return finish(
         stsRefusal(400, 'invalid_request', 'github_authorization_invalid'),
@@ -238,6 +238,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
         route,
         githubOrigin: GITHUB_ORIGIN,
         githubAuthorization,
+        appInstallationName,
         mintRequest,
         fetch: deps.fetch,
         signal: stop.signal,

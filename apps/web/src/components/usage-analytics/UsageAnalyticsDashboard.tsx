@@ -25,12 +25,6 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { UsageTableBase, type UsageTableColumn } from '@/components/usage/UsageTableBase';
 import { UsageWarning } from '@/components/usage/UsageWarning';
 import { SetPageTitle } from '@/components/SetPageTitle';
-import {
-  formatIsoDateString_UsaDateOnlyFormat,
-  formatIsoDateTime_UsaDateHourFormat,
-  formatIsoHourString_UsaHourFormat,
-  formatLargeNumber,
-} from '@/lib/utils';
 import { Download } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Organization } from '@kilocode/db/schema';
@@ -98,8 +92,9 @@ import {
   type FilterDirection,
   type PeriodOption,
 } from './types';
-import { formatDollarsFromMicrodollars, humanize } from './format';
+import { humanize } from './format';
 import { exportUsageTableToCsv } from './csvExport';
+import { buildUsageTableColumnSpecs } from './table-columns';
 import { FeatureAdoptionView } from './FeatureAdoptionView';
 import { RecommendationsView } from './RecommendationsView';
 import { UsageViewNavigation, resolveUsageView, usageViewTabs } from './UsageViewNavigation';
@@ -1299,76 +1294,23 @@ function UsageDetailedReport({
     [tableUserLabelFor, featureLabelFor, modeLabelFor, projectLabelFor]
   );
 
-  const tableColumns: UsageTableColumn[] = useMemo(() => {
-    const renderDatetime = (value: unknown): string => {
-      const v = value as string;
-      if (granularity !== 'hour') return formatIsoDateString_UsaDateOnlyFormat(v);
-      if (period === 'today' || period === 'yesterday') {
-        return formatIsoHourString_UsaHourFormat(v);
-      }
-      return formatIsoDateTime_UsaDateHourFormat(v);
-    };
-    const cols: UsageTableColumn[] = [
-      {
-        key: 'datetime',
-        label:
-          granularity === 'hour'
-            ? 'Hour'
-            : granularity === 'week'
-              ? 'Week'
-              : granularity === 'month'
-                ? 'Month'
-                : 'Date',
-        render: renderDatetime,
-        sortAccessor: row => (row.datetime as string) ?? '',
-      },
-      ...tableGroupBy.map((d): UsageTableColumn => ({
-        key: `dim_${d}`,
-        label: DIMENSION_LABELS[d],
-        render: (_v, row) => {
-          const dims = (row.dimensions as Record<string, string>) ?? {};
-          const rawVal = dims[d];
-          if (rawVal == null || (d !== 'project' && rawVal === '')) return '—';
-          return tableLabelForDimensionValue(d, rawVal);
-        },
-        sortAccessor: row => {
-          const dims = (row.dimensions as Record<string, string>) ?? {};
-          const rawVal = dims[d];
-          if (rawVal == null || (d !== 'project' && rawVal === '')) return '';
-          return tableLabelForDimensionValue(d, rawVal);
-        },
+  const tableColumns: UsageTableColumn[] = useMemo(
+    () =>
+      buildUsageTableColumnSpecs({
+        groupBy: tableGroupBy,
+        granularity,
+        period,
+        costSource,
+        labelForDimensionValue: tableLabelForDimensionValue,
+      }).map(({ key, label, align, render, sortAccessor }): UsageTableColumn => ({
+        key,
+        label,
+        align,
+        render,
+        sortAccessor,
       })),
-      {
-        key: 'costMicrodollars',
-        label: costSource === 'market' ? 'Estimated Market Cost' : 'Cost',
-        align: 'right',
-        render: value => formatDollarsFromMicrodollars(value as number),
-        sortAccessor: row => (row.costMicrodollars as number) ?? 0,
-      },
-      {
-        key: 'requestCount',
-        label: 'Requests',
-        align: 'right',
-        render: value => formatLargeNumber(value as number),
-        sortAccessor: row => (row.requestCount as number) ?? 0,
-      },
-      {
-        key: 'inputTokens',
-        label: 'Input Tokens',
-        align: 'right',
-        render: value => formatLargeNumber(value as number, true),
-        sortAccessor: row => (row.inputTokens as number) ?? 0,
-      },
-      {
-        key: 'outputTokens',
-        label: 'Output Tokens',
-        align: 'right',
-        render: value => formatLargeNumber(value as number, true),
-        sortAccessor: row => (row.outputTokens as number) ?? 0,
-      },
-    ];
-    return cols;
-  }, [granularity, period, tableGroupBy, tableLabelForDimensionValue, costSource]);
+    [granularity, period, tableGroupBy, tableLabelForDimensionValue, costSource]
+  );
 
   const tableRows = useMemo(() => {
     return (tableData?.rows ?? []).slice(0, USAGE_TABLE_DISPLAY_ROWS).map((row, idx) => ({

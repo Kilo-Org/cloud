@@ -1,4 +1,4 @@
-import type { QueryClient } from '@tanstack/react-query';
+import type { QueryClient, QueryFilters } from '@tanstack/react-query';
 import type { CachedSessionSnapshotPage, KiloSessionId } from '@kilocode/cloud-agent-sdk';
 import { removeToolDetailQueries } from './tool-part-detail-state';
 
@@ -23,6 +23,22 @@ function transcriptScopePrefix(scope: TranscriptCacheScope) {
 
 export function transcriptCacheKey(scope: TranscriptCacheScope, sessionId: string) {
   return [...transcriptScopePrefix(scope), sessionId] as const;
+}
+
+/** Every cached transcript page for a session, across all user and account scopes. */
+export function transcriptSessionQueryFilter(sessionId: string): QueryFilters {
+  return {
+    queryKey: [TRANSCRIPT_CACHE_ROOT],
+    predicate: query =>
+      query.queryKey.length === 4 &&
+      query.queryKey[0] === TRANSCRIPT_CACHE_ROOT &&
+      query.queryKey[3] === sessionId,
+  };
+}
+
+/** Drops a deleted session's cached transcript pages across all scopes. */
+export function removeTranscriptSessionQueries(queryClient: QueryClient, sessionId: string): void {
+  queryClient.removeQueries(transcriptSessionQueryFilter(sessionId));
 }
 
 function isTranscriptKeyInScope(queryKey: readonly unknown[], scope: TranscriptCacheScope) {

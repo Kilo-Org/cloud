@@ -43,7 +43,6 @@ export function verifiersFor(issuer: TestIssuer): EgressVerifier[] {
     GITHUB_EGRESS_GIT_AUDIENCE,
   ];
   return audiences.map(audience => ({
-    issuer: issuer.issuer,
     environment: issuer.environment,
     audience,
     verifier: createVerifier({

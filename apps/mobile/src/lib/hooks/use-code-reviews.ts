@@ -83,10 +83,10 @@ type ReviewListPage = Awaited<ReturnType<typeof trpcClient.codeReviews.listForUs
 /** One recent-review row the list renders, as the successful page shape carries it. */
 export type ReviewListItem = Extract<ReviewListPage, { success: true }>['reviews'][number];
 
-type ReviewListData = InfiniteData<ReviewListPage, number>;
+export type ReviewListData = InfiniteData<ReviewListPage, number>;
 
 /** Fetch one page of the recent-reviews list at `offset` (personal or org scope). */
-async function fetchReviewListPage(scope: string, offset: number): Promise<ReviewListPage> {
+export async function fetchReviewListPage(scope: string, offset: number): Promise<ReviewListPage> {
   const page = isPersonal(scope)
     ? await trpcClient.codeReviews.listForUser.query({ limit: REVIEW_PAGE_SIZE, offset })
     : await trpcClient.codeReviews.listForOrganization.query({

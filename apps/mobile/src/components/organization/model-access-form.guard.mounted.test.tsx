@@ -265,6 +265,7 @@ async function mountForm(overrides: Partial<FormProps> = {}) {
       organizationId: 'org-1',
       models: [],
       catalog: CATALOG,
+      catalogIsPending: false,
       catalogUnavailable: false,
       catalogIsFetching: false,
       onRetryCatalog: () => undefined,

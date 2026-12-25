@@ -1,6 +1,7 @@
 import { FlashList } from '@shopify/flash-list';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -29,17 +30,21 @@ import { useBriefingListFilters } from '@/lib/hooks/use-briefing-list-filters';
 import { useManualRefresh } from '@/lib/hooks/use-manual-refresh';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
+import { useRouteFocused } from '@/lib/navigation/route-focus';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 import { useTRPC } from '@/lib/trpc';
 
 export function BriefingListScreen() {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const router = useRouter();
   const { t } = useTranslation();
   const colors = useThemeColors();
   const sideInsetStyle = useSideInsetStyle();
   const access = useBriefingAccess();
   const offline = useOfflineBannerState();
+  const routeFocused = useRouteFocused();
   const { history, setHistory, organizationId, setOrganizationId } = useBriefingListFilters();
   const memberships = useOrganizationsList();
   const dismissals = useBriefingDismissals();
@@ -75,8 +80,19 @@ export function BriefingListScreen() {
       }
     ),
     enabled: access.enabled,
-    refetchInterval: history ? false : 30_000,
   });
+  // The list does not poll: an infinite-query refetch re-requests every loaded
+  // page. Refresh only page one when the route regains focus, keeping the
+  // retained pages on screen until it arrives.
+  const wasRouteFocused = useRef(routeFocused);
+  useEffect(() => {
+    const regainedFocus = !wasRouteFocused.current && routeFocused;
+    wasRouteFocused.current = routeFocused;
+    if (!regainedFocus || !access.enabled || offline) {
+      return;
+    }
+    void reconcileFirstPage(queryClient, trpc.agentBriefing.list.pathFilter().queryKey);
+  }, [access.enabled, offline, queryClient, routeFocused, trpc]);
   const [refreshing, onRefresh] = useManualRefresh(query.refetch, t('common.couldNotRefresh'));
   useBriefingInvalidation(query.error);
   const reports = briefingAccessDenied(query.error)

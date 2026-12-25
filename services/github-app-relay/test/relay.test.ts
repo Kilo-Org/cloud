@@ -26,9 +26,8 @@ import { createRelayServer } from '../src/server';
 import {
   BodyTooLargeError,
   MAX_STS_MINT_BODY_BYTES,
-  isStsAppAssertion,
   matchStsGithubAppTarget,
-  stsAppAssertionInstallation,
+  validateStsAppAssertion,
 } from '../src/sts-github-app';
 
 const PRODUCTION_ISSUER = 'https://sts.test';
@@ -201,8 +200,8 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     const nowSeconds = Math.floor(STS_NOW / 1000);
     const iat = nowSeconds - 60;
     const exp = nowSeconds + 600;
-    expect(isStsAppAssertion(stsAppAssertion({ iat, exp }), STS_NOW)).toBe(true);
-    expect(isStsAppAssertion(stsAppAssertion({ iat, exp: exp + 1 }), STS_NOW)).toBe(false);
+    expect(validateStsAppAssertion(stsAppAssertion({ iat, exp }), STS_NOW)).toBe('kilo-maintainer');
+    expect(validateStsAppAssertion(stsAppAssertion({ iat, exp: exp + 1 }), STS_NOW)).toBeNull();
 
     const mint = async (expiresAtMs: number) => {
       const { relay } = setup(
@@ -407,11 +406,11 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         installationName: 'kwf-readonly',
       },
     });
-    expect(stsAppAssertionInstallation(stsAppAssertion({ iss: kwf.clientId }))).toBe(
+    expect(validateStsAppAssertion(stsAppAssertion({ iss: kwf.clientId }), STS_NOW)).toBe(
       'kwf-readonly'
     );
-    expect(stsAppAssertionInstallation(stsAppAssertion())).toBe('kilo-maintainer');
-    expect(stsAppAssertionInstallation(stsAppAssertion({ iss: 'other-client' }))).toBeNull();
+    expect(validateStsAppAssertion(stsAppAssertion(), STS_NOW)).toBe('kilo-maintainer');
+    expect(validateStsAppAssertion(stsAppAssertion({ iss: 'other-client' }), STS_NOW)).toBeNull();
   });
 
   it('resolves kilo-release-committer to its own client id, installation, owner and slug', () => {
@@ -433,7 +432,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         installationName: 'kilo-release-committer',
       },
     });
-    expect(stsAppAssertionInstallation(stsAppAssertion({ iss: rel.clientId }))).toBe(
+    expect(validateStsAppAssertion(stsAppAssertion({ iss: rel.clientId }), STS_NOW)).toBe(
       'kilo-release-committer'
     );
   });
@@ -457,7 +456,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         installationName: 'kilo-env-sync',
       },
     });
-    expect(stsAppAssertionInstallation(stsAppAssertion({ iss: envSync.clientId }))).toBe(
+    expect(validateStsAppAssertion(stsAppAssertion({ iss: envSync.clientId }), STS_NOW)).toBe(
       'kilo-env-sync'
     );
   });
@@ -481,7 +480,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         installationName: 'kilo-kwf-gh-runner',
       },
     });
-    expect(stsAppAssertionInstallation(stsAppAssertion({ iss: ghRunner.clientId }))).toBe(
+    expect(validateStsAppAssertion(stsAppAssertion({ iss: ghRunner.clientId }), STS_NOW)).toBe(
       'kilo-kwf-gh-runner'
     );
   });
@@ -505,7 +504,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         installationName: 'kwf-publisher',
       },
     });
-    expect(stsAppAssertionInstallation(stsAppAssertion({ iss: pub.clientId }))).toBe(
+    expect(validateStsAppAssertion(stsAppAssertion({ iss: pub.clientId }), STS_NOW)).toBe(
       'kwf-publisher'
     );
 
@@ -668,6 +667,32 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       expect(refused.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('github_authorization_invalid');
     }
     expect(upstream).toHaveLength(2);
+  });
+
+  it('refuses an assertion for another App on a pinned mint path before contacting GitHub', async () => {
+    const envSync = STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-env-sync'];
+    const { relay, upstream } = setup(async () => {
+      throw new Error('upstream must not be called');
+    });
+    const refused = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion({ iss: envSync.clientId }),
+        },
+        {
+          method: 'POST',
+          ...jsonBody({
+            repositories: ['cloud'],
+            permissions: { contents: 'read', metadata: 'read' },
+          }),
+        }
+      )
+    );
+    expect(refused.status).toBe(400);
+    expect(refused.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('github_authorization_invalid');
+    expect(upstream).toHaveLength(0);
   });
 
   it('refuses a kwf-readonly lookup answered for another App', async () => {

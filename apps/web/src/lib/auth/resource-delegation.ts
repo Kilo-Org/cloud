@@ -42,9 +42,10 @@ import {
   LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS,
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
+  isVerifiedKiloBearerContext,
   verifyKiloTokenForPolicy,
   type ModernKiloTokenClaims,
-  type VerifiedKiloAuthContext,
+  type VerifiedKiloBearerContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import type { RuntimeAdmission } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -133,19 +134,21 @@ export type CreateControlTokenOptions = {
     botId?: string;
     createdOnPlatform?: string;
   };
+  /** A credential context already verified for this request; unbranded values are ignored. */
+  verifiedBearer?: VerifiedKiloBearerContext;
 };
 
 function tokenFromHeaders(requestHeaders: Headers): string | null {
   return extractBearerToken(requestHeaders.get('authorization'));
 }
 
-type VerifiedBearer = Extract<VerifiedKiloAuthContext, { type: 'bearer' }>;
+type VerifiedContext = VerifiedKiloBearerContext;
 
 /**
  * Verifies a bearer under the one claim policy the delegation entry points accept. Callers own the
  * failure policy: some return false, some throw unauthorized(), some rethrow.
  */
-async function verifyApiBearer(bearer: string): Promise<VerifiedBearer> {
+async function verifyApiBearer(bearer: string): Promise<VerifiedContext> {
   return await verifyKiloTokenForPolicy(bearer, await readNextAuthSecret(), {
     audience: KILO_API_AUDIENCE,
     mode: 'allow-legacy',
@@ -157,7 +160,7 @@ async function verifyApiBearer(bearer: string): Promise<VerifiedBearer> {
  * because one caller compares the id it was given with the pepper of the freshly loaded user row.
  */
 function bearerBoundToUser(
-  verified: VerifiedBearer,
+  verified: VerifiedContext,
   userId: string,
   apiTokenPepper: string | null
 ): boolean {
@@ -299,10 +302,17 @@ async function resolveResourceDelegationAuthority(
   expectedUser: User,
   requestHeaders: Headers,
   options: { organizationId?: string } | undefined,
-  verifiedBearer?: VerifiedBearer
+  preverified?: {
+    verifiedBearer?: VerifiedContext;
+  }
 ): Promise<ResourceDelegationAuthority> {
   const bearer = tokenFromHeaders(requestHeaders);
   const authorizationPresent = requestHeaders.has('authorization');
+  const preverifiedContext = preverified?.verifiedBearer;
+  const trustedContext =
+    preverifiedContext !== undefined && isVerifiedKiloBearerContext(preverifiedContext)
+      ? preverifiedContext
+      : undefined;
 
   if (!bearer) {
     if (authorizationPresent) {
@@ -354,9 +364,9 @@ async function resolveResourceDelegationAuthority(
     };
   }
 
-  let verified: VerifiedBearer;
-  if (verifiedBearer) {
-    verified = verifiedBearer;
+  let verified: VerifiedContext;
+  if (trustedContext) {
+    verified = trustedContext;
   } else {
     try {
       verified = await verifyApiBearer(bearer);
@@ -664,17 +674,26 @@ export async function createControlTokenForRequest(
 ): Promise<{ token: string; expiresAt: string; user: User; tokenSource?: string }> {
   const requestHeaders = options?.headers ?? (await nextHeaders());
   const bearer = tokenFromHeaders(requestHeaders);
-  let verifiedForAuthority: VerifiedBearer | undefined;
+  const optionContext = options?.verifiedBearer;
+  const suppliedVerifiedContext =
+    optionContext !== undefined && isVerifiedKiloBearerContext(optionContext)
+      ? optionContext
+      : undefined;
+  let verifiedForAuthority: VerifiedContext | undefined;
   if (bearer) {
     // A UTS caller never reaches the legacy verifier and never mints a legacy API token.
     if (kiloApiBearerFamily(bearer) === 'uts') {
       return await forwardUtsControlToken(user, bearer, options);
     }
-    let verified: VerifiedBearer;
-    try {
-      verified = await verifyApiBearer(bearer);
-    } catch {
-      unauthorized();
+    let verified: VerifiedContext;
+    if (suppliedVerifiedContext) {
+      verified = suppliedVerifiedContext;
+    } else {
+      try {
+        verified = await verifyApiBearer(bearer);
+      } catch {
+        unauthorized();
+      }
     }
     verifiedForAuthority = verified;
     const scope = verified.claims.cloudAgentAuthority;
@@ -726,7 +745,7 @@ export async function createControlTokenForRequest(
     user,
     requestHeaders,
     { organizationId: options?.organizationId },
-    verifiedForAuthority
+    { verifiedBearer: verifiedForAuthority }
   );
   if (authority.organizationId) {
     forbidden('Organization-scoped credentials cannot mint resource control tokens');

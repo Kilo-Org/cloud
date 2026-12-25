@@ -17,6 +17,7 @@ import { authorizeLegacyGitHubGraphql } from './github-legacy-graphql.js';
 import { validateLegacyGitHubRequest } from './github-legacy-policy.js';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
+import { buildGitHubRepositoryApiUrl } from './lib/github-api-url.js';
 import type { GitHubProbedRepositoryMetadata } from './github-user-authorization-service.js';
 const GITHUB_REPOSITORY_METADATA_MAX_BYTES = 64 * 1024;
 const GITHUB_REPOSITORY_METADATA_TIMEOUT_MS = 10_000;
@@ -30,11 +31,12 @@ export async function verifyLegacyGitHubRepositoryId(
   repo: string,
   expectedRepositoryId: number,
   token: string,
-  githubFetch: GitHubEgressFetch | null = null
+  githubFetch: GitHubEgressFetch | null = null,
+  apiBaseUrl?: string
 ): Promise<'source_unavailable' | 'repository_mismatch' | null> {
   let response: Response;
   try {
-    response = await (githubFetch ?? fetch)(`https://api.github.com/repos/${owner}/${repo}`, {
+    response = await (githubFetch ?? fetch)(buildGitHubRepositoryApiUrl(owner, repo, apiBaseUrl), {
       method: 'GET',
       headers: {
         Accept: 'application/vnd.github+json',
@@ -114,7 +116,8 @@ type LegacyAuthorizationDeps = {
 export async function redeemLegacyGitHubCapability(
   params: RedeemGitHubSessionCapabilityParams,
   claims: Extract<GitHubSessionCapabilityClaims, { version: 2 }>,
-  deps: LegacyAuthorizationDeps
+  deps: LegacyAuthorizationDeps,
+  apiBaseUrl?: string
 ): Promise<RedeemGitHubSessionCapabilityResult> {
   const upstream = validateLegacyGitHubRequest(params.requestMethod, params.requestUrl, claims);
   if (upstream.failure) return { success: false, reason: upstream.failure };
@@ -242,7 +245,8 @@ export async function redeemLegacyGitHubCapability(
         claims.repo,
         upstream.repositoryId,
         token,
-        githubFetch
+        githubFetch,
+        apiBaseUrl
       );
       if (repositoryFailure !== null) return { success: false, reason: repositoryFailure };
     }

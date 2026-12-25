@@ -1,4 +1,12 @@
 import { z } from 'zod';
+import type {
+  HostedGitHubRepositoryIdentity,
+  HostedGitHubRepositoryScope,
+  ListHostedWorkspaceGitHubRepositoriesParams,
+  ListHostedWorkspaceGitHubRepositoriesResult,
+  ResolveHostedWorkspaceGitHubRepositoriesParams,
+  ResolveHostedWorkspaceGitHubRepositoriesResult,
+} from '@kilocode/worker-utils/github-authorization';
 import { GitHubTokenGenerationError, type GitHubTokenService } from './github-token-service.js';
 import type { GitHubEgressRoutes } from './github-egress.js';
 import type {
@@ -15,7 +23,7 @@ const fullNameSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{
 const repositoryIdSchema = z.int().positive();
 const pageSchema = z.int().min(1).max(MAX_PAGE);
 const additionalIdsSchema = z.array(repositoryIdSchema).max(5);
-const scopeSchema = z.object({
+const scopeSchema: z.ZodType<HostedGitHubRepositoryScope> = z.object({
   userId: z.string().min(1),
   organizationId: z.uuid(),
   integrationId: z.uuid(),
@@ -34,27 +42,14 @@ const inventorySchema = z.object({
 });
 
 type Repository = z.infer<typeof repositorySchema>;
-type Scope = z.infer<typeof scopeSchema>;
-type RepositoryIdentity = { id: number; fullName: string };
-type Failure = {
-  success: false;
-  reason: 'access_denied' | 'repository_unavailable' | 'temporarily_unavailable';
-};
+type Failure = Extract<ListHostedWorkspaceGitHubRepositoriesResult, { success: false }>;
 
-export type ListHostedWorkspaceGitHubRepositoriesParams = Scope & { page: number };
-export type ResolveHostedWorkspaceGitHubRepositoriesParams = Scope & {
-  additionalRepositoryIds: number[];
-};
-export type ListHostedWorkspaceGitHubRepositoriesResult =
-  | {
-      success: true;
-      repositories: (RepositoryIdentity & { private: boolean })[];
-      nextPage?: number;
-    }
-  | Failure;
-export type ResolveHostedWorkspaceGitHubRepositoriesResult =
-  | { success: true; primary: RepositoryIdentity; additional: RepositoryIdentity[] }
-  | Failure;
+export type {
+  ListHostedWorkspaceGitHubRepositoriesParams,
+  ListHostedWorkspaceGitHubRepositoriesResult,
+  ResolveHostedWorkspaceGitHubRepositoriesParams,
+  ResolveHostedWorkspaceGitHubRepositoriesResult,
+} from '@kilocode/worker-utils/github-authorization';
 
 function unavailable(reason: Failure['reason']): Failure {
   return { success: false, reason };
@@ -70,7 +65,7 @@ function isEligible(repository: Repository, installation: HostedWorkspaceInstall
   );
 }
 
-function identity(repository: Repository): RepositoryIdentity {
+function identity(repository: Repository): HostedGitHubRepositoryIdentity {
   return { id: repository.id, fullName: repository.full_name };
 }
 
@@ -191,7 +186,7 @@ export class HostedWorkspaceGitHubRepositories {
         };
       }
       const { repositories, hasNextPage } = await additionalPromise;
-      const additional: RepositoryIdentity[] = [];
+      const additional: HostedGitHubRepositoryIdentity[] = [];
       for (const id of ids.data) {
         const repo =
           id === primary.id ? primary : repositories.find(repository => repository.id === id);
@@ -212,7 +207,7 @@ export class HostedWorkspaceGitHubRepositories {
   }
 
   private async withInstallation<T>(
-    scope: Scope,
+    scope: HostedGitHubRepositoryScope,
     action: (installation: HostedWorkspaceInstallation) => Promise<T | Failure>
   ): Promise<T | Failure> {
     try {

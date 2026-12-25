@@ -59,8 +59,11 @@ jest.mock('next/link', () => {
     }) => ReactModule.createElement('a', { href, ...props }),
   };
 });
+const mockSecurityConfigFormProps = jest.fn();
+
 jest.mock('./SecurityConfigForm', () => ({
-  SecurityConfigForm: () => {
+  SecurityConfigForm: (props: Record<string, unknown>) => {
+    mockSecurityConfigFormProps(props);
     const ReactModule = jest.requireActual('react') as typeof React;
     return ReactModule.createElement('div', null, 'Security settings form');
   },
@@ -108,6 +111,7 @@ beforeEach(() => {
   mockUseQuery.mockClear();
   mockQueryOptions.mockClear();
   mockOrgQueryOptions.mockClear();
+  mockSecurityConfigFormProps.mockClear();
 });
 
 describe('SecurityAgentGitHubInstallCta', () => {
@@ -375,6 +379,61 @@ describe('SecurityConfigPage states', () => {
     expect(html).toContain('Security settings form');
     expect(html).not.toContain('Connect GitHub to get started');
     expect(html).not.toContain('role="alert"');
+  });
+
+  it('hydrates the settings form from loaded server config with model fallback precedence', () => {
+    mockUseSecurityAgent.mockReturnValue(
+      contextValue({
+        hasIntegration: true,
+        configData: {
+          isEnabled: true,
+          slaCriticalDays: 7,
+          triageModelSlug: 'triage-override',
+          modelSlug: 'legacy-model',
+          autoRemediationRequireApproval: false,
+        },
+      })
+    );
+
+    renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+    const props = mockSecurityConfigFormProps.mock.calls.at(-1)?.[0] as {
+      initialConfig: Record<string, unknown>;
+    };
+    expect(props.initialConfig).toMatchObject({
+      slaConfig: { critical: 7, high: 30, medium: 45, low: 90 },
+      slaEnabled: true,
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+      triageModelSlug: 'triage-override',
+      analysisModelSlug: 'legacy-model',
+      remediationModelSlug: 'legacy-model',
+      autoRemediationRequireApproval: false,
+      slaNotificationWarningDays: 3,
+      newFindingNotificationsEnabled: false,
+    });
+  });
+
+  it('hydrates default settings when config data is missing', () => {
+    mockUseSecurityAgent.mockReturnValue(
+      contextValue({ hasIntegration: true, configData: undefined })
+    );
+
+    renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+    const props = mockSecurityConfigFormProps.mock.calls.at(-1)?.[0] as {
+      initialConfig: Record<string, unknown>;
+    };
+    expect(props.initialConfig).toMatchObject({
+      slaConfig: { critical: 15, high: 30, medium: 45, low: 90 },
+      slaEnabled: true,
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+      analysisMode: 'auto',
+      autoRemediationRequireApproval: true,
+      slaNotificationsEnabled: false,
+      slaNotificationWarningDays: 3,
+    });
   });
 
   it('renders retryable and pending recovery for transient permission errors', () => {

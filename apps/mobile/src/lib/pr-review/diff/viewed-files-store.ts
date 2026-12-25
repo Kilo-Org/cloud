@@ -44,6 +44,8 @@ type ViewedFilesEntry = {
   ref: ViewedFilesRef;
   headSha: string;
   snapshot: ViewedFilesSnapshot;
+  /** O(1) lookup for per-path row subscriptions. */
+  viewedPaths: ReadonlySet<string>;
   listeners: Set<() => void>;
   /** The first read for this entry has been started. */
   started: boolean;
@@ -54,6 +56,7 @@ type ViewedFilesEntry = {
 };
 
 const entries = new Map<string, ViewedFilesEntry>();
+const EMPTY_PATHS: ReadonlySet<string> = new Set();
 
 function storeKey(ref: ViewedFilesRef, headSha: string): string {
   return `${viewedFilesKey(ref)}|${headSha}`;
@@ -63,8 +66,14 @@ export function getViewedFilesSnapshot(ref: ViewedFilesRef, headSha: string): Vi
   return entries.get(storeKey(ref, headSha))?.snapshot ?? PENDING;
 }
 
+/** One path's viewed flag for a mounted row; O(1), referentially stable boolean. */
+export function isViewedFileSnapshot(ref: ViewedFilesRef, headSha: string, path: string): boolean {
+  return entries.get(storeKey(ref, headSha))?.viewedPaths.has(path) ?? false;
+}
+
 function publish(entry: ViewedFilesEntry, snapshot: ViewedFilesSnapshot): void {
   entry.snapshot = snapshot;
+  entry.viewedPaths = new Set(snapshot.paths);
   for (const listener of entry.listeners) {
     listener();
   }
@@ -133,6 +142,7 @@ export function subscribeViewedFiles(
       ref,
       headSha,
       snapshot: PENDING,
+      viewedPaths: EMPTY_PATHS,
       listeners: new Set(),
       started: false,
       readSeq: 0,

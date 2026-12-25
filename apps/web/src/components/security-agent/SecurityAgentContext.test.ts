@@ -18,6 +18,11 @@ import {
   type SecurityAgentCommand,
 } from './SecurityAgentContext';
 import { getSecurityAgentHelpContent, getSecurityAgentNavItems } from './SecurityAgentLayout';
+import {
+  buildSecurityConfigSavePayload,
+  buildSecurityConfigFormState,
+  type SecurityConfigSavePayload,
+} from './security-config-types';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -513,6 +518,7 @@ describe('SecurityAgentProvider context stability', () => {
     mockRefetch.mockClear();
     consumerRenderCount = 0;
     latestContext = undefined;
+    mockMutationResult.mutate.mockClear();
   });
 
   afterEach(() => {
@@ -522,7 +528,7 @@ describe('SecurityAgentProvider context stability', () => {
     cleanupDom = undefined;
   });
 
-  async function mountProvider() {
+  async function mountProvider(organizationId: string | undefined) {
     const dom = installDom();
     cleanupDom = dom.cleanup;
     root = createRoot(dom.container);
@@ -530,7 +536,7 @@ describe('SecurityAgentProvider context stability', () => {
       await act(async () => {
         root?.render(
           React.createElement(SecurityAgentProvider, {
-            organizationId: 'org-1',
+            organizationId,
             organizationRole: 'owner',
             children: React.createElement(Consumer),
           })
@@ -543,7 +549,7 @@ describe('SecurityAgentProvider context stability', () => {
 
   it('keeps context and startingAnalysisIds stable across command poll updates', async () => {
     mockActiveCommands = [command({ id: 'sync-command', commandType: 'sync', status: 'accepted' })];
-    const rerender = await mountProvider();
+    const rerender = await mountProvider('org-1');
     const firstContext = latestContext;
 
     expect(firstContext).toBeDefined();
@@ -581,5 +587,99 @@ describe('SecurityAgentProvider context stability', () => {
     expect(latestContext?.startingAnalysisIds).not.toBe(firstContext?.startingAnalysisIds);
     expect([...(latestContext?.startingAnalysisIds ?? [])]).toEqual(['finding-1']);
     expect(consumerRenderCount).toBe(2);
+  });
+
+  it('builds the organization saveConfig payload once with organizationId', async () => {
+    const config = buildSecurityConfigSavePayload({
+      ...buildSecurityConfigFormState(undefined),
+      slaConfig: { critical: 11, high: 22, medium: 33, low: 44 },
+      autoRemediationRequireApproval: false,
+    });
+    const onSuccess = jest.fn();
+    const onError = jest.fn();
+    await mountProvider('org-1');
+
+    latestContext?.handleSaveConfig(config, { onSuccess, onError });
+
+    expect(mockMutationResult.mutate).toHaveBeenCalledTimes(1);
+    expect(mockMutationResult.mutate).toHaveBeenCalledWith(
+      {
+        organizationId: 'org-1',
+        expectedRevision: null,
+        slaCriticalDays: 11,
+        slaHighDays: 22,
+        slaMediumDays: 33,
+        slaLowDays: 44,
+        slaEnabled: config.slaEnabled,
+        repositorySelectionMode: config.repositorySelectionMode,
+        selectedRepositoryIds: config.selectedRepositoryIds,
+        triageModelSlug: config.triageModelSlug,
+        analysisModelSlug: config.analysisModelSlug,
+        modelSlug: config.modelSlug,
+        analysisMode: config.analysisMode,
+        autoDismissEnabled: config.autoDismissEnabled,
+        autoDismissConfidenceThreshold: config.autoDismissConfidenceThreshold,
+        autoAnalysisEnabled: config.autoAnalysisEnabled,
+        autoAnalysisMinSeverity: config.autoAnalysisMinSeverity,
+        autoAnalysisIncludeExisting: config.autoAnalysisIncludeExisting,
+        autoRemediationEnabled: config.autoRemediationEnabled,
+        autoRemediationMinSeverity: config.autoRemediationMinSeverity,
+        autoRemediationIncludeExisting: config.autoRemediationIncludeExisting,
+        autoRemediationRequireApproval: false,
+        remediationModelSlug: config.remediationModelSlug,
+        slaNotificationsEnabled: config.slaNotificationsEnabled,
+        slaNotificationMinSeverity: config.slaNotificationMinSeverity,
+        slaNotificationWarningDays: config.slaNotificationWarningDays,
+        newFindingNotificationsEnabled: config.newFindingNotificationsEnabled,
+        newFindingNotificationMinSeverity: config.newFindingNotificationMinSeverity,
+      },
+      { onSuccess, onError }
+    );
+  });
+
+  it('builds the personal saveConfig payload without an organizationId', async () => {
+    const formState = buildSecurityConfigFormState(undefined);
+    const config: SecurityConfigSavePayload = buildSecurityConfigSavePayload({
+      ...formState,
+      slaConfig: { critical: 5, high: 6, medium: 7, low: 8 },
+    });
+    const onSuccess = jest.fn();
+    await mountProvider(undefined);
+
+    latestContext?.handleSaveConfig(config, { onSuccess });
+
+    expect(mockMutationResult.mutate).toHaveBeenCalledTimes(1);
+    const [payload, options] = mockMutationResult.mutate.mock.calls[0] ?? [];
+    expect(payload).toEqual({
+      expectedRevision: null,
+      slaCriticalDays: 5,
+      slaHighDays: 6,
+      slaMediumDays: 7,
+      slaLowDays: 8,
+      slaEnabled: config.slaEnabled,
+      repositorySelectionMode: config.repositorySelectionMode,
+      selectedRepositoryIds: config.selectedRepositoryIds,
+      triageModelSlug: formState.triageModelSlug,
+      analysisModelSlug: formState.analysisModelSlug,
+      modelSlug: formState.analysisModelSlug,
+      analysisMode: formState.analysisMode,
+      autoDismissEnabled: formState.autoDismissEnabled,
+      autoDismissConfidenceThreshold: formState.autoDismissConfidenceThreshold,
+      autoAnalysisEnabled: formState.autoAnalysisEnabled,
+      autoAnalysisMinSeverity: formState.autoAnalysisMinSeverity,
+      autoAnalysisIncludeExisting: formState.autoAnalysisIncludeExisting,
+      autoRemediationEnabled: formState.autoRemediationEnabled,
+      autoRemediationMinSeverity: formState.autoRemediationMinSeverity,
+      autoRemediationIncludeExisting: formState.autoRemediationIncludeExisting,
+      autoRemediationRequireApproval: formState.autoRemediationRequireApproval,
+      remediationModelSlug: formState.remediationModelSlug,
+      slaNotificationsEnabled: formState.slaNotificationsEnabled,
+      slaNotificationMinSeverity: formState.slaNotificationMinSeverity,
+      slaNotificationWarningDays: formState.slaNotificationWarningDays,
+      newFindingNotificationsEnabled: formState.newFindingNotificationsEnabled,
+      newFindingNotificationMinSeverity: formState.newFindingNotificationMinSeverity,
+    });
+    expect(payload).not.toHaveProperty('organizationId');
+    expect(options).toEqual({ onSuccess });
   });
 });

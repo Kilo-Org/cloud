@@ -36,6 +36,32 @@ describe('fetchUserIsAdmin', () => {
     ).resolves.toBe(false);
   });
 
+  it('forwards validated W3C trace headers when trace is provided and omits them otherwise', async () => {
+    const trace = {
+      traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      tracestate: 'kilo=1',
+      baggage: 'tenant=fixture',
+    };
+    const traced = meFetch(true);
+    await expect(
+      fetchUserIsAdmin({ webBaseUrl: WEB, fetchImpl: traced, trace }, 'kilo-tok-1')
+    ).resolves.toBe(true);
+    const tracedHeaders = forwardedHeaders(traced.mock.calls[0]![1]);
+    expect(tracedHeaders['traceparent']).toBe(trace.traceparent);
+    expect(tracedHeaders['tracestate']).toBe(trace.tracestate);
+    expect(tracedHeaders['baggage']).toBe(trace.baggage);
+
+    const untraced = meFetch(true);
+    await expect(
+      fetchUserIsAdmin({ webBaseUrl: WEB, fetchImpl: untraced }, 'kilo-tok-1')
+    ).resolves.toBe(true);
+    const untracedHeaders = forwardedHeaders(untraced.mock.calls[0]![1]);
+    expect(untracedHeaders['traceparent']).toBeUndefined();
+    expect(untracedHeaders['tracestate']).toBeUndefined();
+    expect(untracedHeaders['baggage']).toBeUndefined();
+  });
+
   it('does not follow redirects and rejects 3xx responses with the live Kilo bearer', async () => {
     const fetchImpl = fetchMock(
       () =>

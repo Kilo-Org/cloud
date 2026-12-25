@@ -322,12 +322,14 @@ import {
   clearPersistedResetNotice,
   clearScope,
   clearScopePrefix,
+  countEntries,
   evictOldestEntries,
   getItem,
   getItems,
   isValidDbKey,
+  listBlankStringCandidates,
   listEntries,
-  listEntryValues,
+  listOldestKeys,
   listValues,
   MissingSQLCipherError,
   readPersistedResetNotice,
@@ -1759,7 +1761,7 @@ describe('kv behavior', () => {
     expect(sqlLog).toHaveLength(3);
     for (const statement of sqlLog) {
       expect(statement).toMatch(/^select count\(\*\) from "kv"/i);
-      expect(statement).not.toContain('updated_at');
+      expect(statement).not.toMatch(/["`]updated_at/);
       expect(statement).not.toMatch(/^delete/i);
     }
     await expect(getItem('s', 'a')).resolves.toBe('x');
@@ -1930,23 +1932,147 @@ describe('kv behavior', () => {
     await expect(getItem('s', 'k-500')).resolves.toBeNull();
   });
 
-  it('listEntryValues pairs each key with its stored value oldest-first', async () => {
+  it('countEntries counts one scope from the covering index without sorting', async () => {
+    await setItem('s', 'a', 'x');
+    await setItem('s', 'b', 'y');
+    await setItem('other', 'a', 'z');
+    sqlLog.length = 0;
+
+    await expect(countEntries('s')).resolves.toBe(2);
+    await expect(countEntries('missing')).resolves.toBe(0);
+
+    expect(sqlLog).toHaveLength(2);
+    for (const [index, statement] of sqlLog.entries()) {
+      expect(statement).toMatch(/^select count\(\*\) from "kv"/i);
+      const params: SQLInputValue[] = [index === 0 ? 's' : 'missing'];
+      const plan = currentHandle()
+        .prepare(`EXPLAIN QUERY PLAN ${statement}`)
+        .all(...params)
+        .map(row => String((row as { detail: unknown }).detail));
+      expect(plan.some(line => line.includes('kv_scope_updated_at'))).toBe(true);
+      expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+    }
+    await expect(countEntries('')).rejects.toThrow(TypeError);
+  });
+
+  it('listOldestKeys returns bounded oldest keys from the covering index without sorting', async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(1000);
-      await setItem('s', 'older', 'a');
+      await setItem('s', 'oldest', 'a');
       vi.setSystemTime(2000);
-      await setItem('s', 'newer', 'b');
-      await setItem('other', 'elsewhere', 'c');
+      await setItem('s', 'middle', 'b');
+      vi.setSystemTime(3000);
+      await setItem('s', 'newest', 'c');
+      await setItem('other', 'elsewhere', 'd');
+      sqlLog.length = 0;
 
-      const entries = await listEntryValues('s');
+      await expect(listOldestKeys('s', 2)).resolves.toEqual([
+        { k: 'oldest', updatedAt: 1000 },
+        { k: 'middle', updatedAt: 2000 },
+      ]);
 
-      expect(entries).toEqual([
-        { k: 'older', v: 'a', updatedAt: 1000 },
-        { k: 'newer', v: 'b', updatedAt: 2000 },
+      expect(sqlLog).toHaveLength(1);
+      const plan = currentHandle()
+        .prepare(`EXPLAIN QUERY PLAN ${sqlLog[0]}`)
+        .all('s', 2)
+        .map(row => String((row as { detail: unknown }).detail));
+      expect(plan.some(line => line.includes('kv_scope_updated_at'))).toBe(true);
+      expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect(listOldestKeys('s', 0)).resolves.toEqual([]);
+    await expect(listOldestKeys('', 1)).rejects.toThrow(TypeError);
+    await expect(listOldestKeys('s', -1)).rejects.toThrow(RangeError);
+    await expect(listOldestKeys('s', 1.5)).rejects.toThrow(RangeError);
+  });
+
+  it('listEntries uses the covering index without a temporary sort', async () => {
+    await setItem('s', 'a', 'x');
+    await setItem('s', 'b', 'y');
+    sqlLog.length = 0;
+
+    await listEntries('s');
+
+    expect(sqlLog).toHaveLength(1);
+    const plan = currentHandle()
+      .prepare(`EXPLAIN QUERY PLAN ${sqlLog[0]}`)
+      .all('s')
+      .map(row => String((row as { detail: unknown }).detail));
+    expect(plan.some(line => line.includes('kv_scope_updated_at'))).toBe(true);
+    expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+  });
+
+  it('evictOldestEntries uses the covering index without a temporary sort', async () => {
+    await setItem('s', 'a', 'x');
+    await setItem('s', 'b', 'y');
+    await setItem('s', 'c', 'z');
+    sqlLog.length = 0;
+
+    await expect(evictOldestEntries('s', 2)).resolves.toBe(1);
+
+    expect(sqlLog).toHaveLength(2);
+    for (const [index, statement] of sqlLog.entries()) {
+      const plan = currentHandle()
+        .prepare(`EXPLAIN QUERY PLAN ${statement}`)
+        .all(...(index === 0 ? ['s'] : ['s', 's', 1]))
+        .map(row => String((row as { detail: unknown }).detail));
+      expect(plan.some(line => line.includes('kv_scope_updated_at'))).toBe(true);
+      expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+    }
+  });
+
+  it('listBlankStringCandidates uses the partial index, cursor seek, and excludes non-candidates', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      await setItem('s', 'empty', '""');
+      vi.setSystemTime(1100);
+      await setItem('s', 'spaces', JSON.stringify('  \t\n '));
+      vi.setSystemTime(1200);
+      await setItem('s', 'escaped', String.raw`"\n\t"`);
+      vi.setSystemTime(1300);
+      await setItem('s', 'invisible', JSON.stringify('\u200B\u0301'));
+      vi.setSystemTime(1400);
+      await setItem('s', 'visible', '"hello"');
+      vi.setSystemTime(1500);
+      await setItem('s', 'structured', '{"title":""}');
+      vi.setSystemTime(1600);
+      await setItem('s', 'corrupt', 'not-json{{{');
+      vi.setSystemTime(1700);
+      await setItem('s', 'visible-non-ascii', '"é"');
+
+      await expect(listBlankStringCandidates('s', null, 2)).resolves.toEqual([
+        { k: 'empty', v: '""', updatedAt: 1000 },
+        { k: 'spaces', v: JSON.stringify('  \t\n '), updatedAt: 1100 },
+      ]);
+      const after = { k: 'spaces', updatedAt: 1100 };
+      await expect(listBlankStringCandidates('s', after, 2)).resolves.toEqual([
+        { k: 'escaped', v: String.raw`"\n\t"`, updatedAt: 1200 },
+        { k: 'invisible', v: JSON.stringify('\u200B\u0301'), updatedAt: 1300 },
+      ]);
+      const afterInvisible = { k: 'invisible', updatedAt: 1300 };
+      await expect(listBlankStringCandidates('s', afterInvisible, 2)).resolves.toEqual([
+        { k: 'visible-non-ascii', v: '"é"', updatedAt: 1700 },
       ]);
     } finally {
       vi.useRealTimers();
     }
+
+    sqlLog.length = 0;
+    await listBlankStringCandidates('s', { k: 'spaces', updatedAt: 1100 }, 2);
+    expect(sqlLog).toHaveLength(1);
+    const plan = currentHandle()
+      .prepare(`EXPLAIN QUERY PLAN ${sqlLog[0]}`)
+      .all('s', 1100, 'spaces', 2)
+      .map(row => String((row as { detail: unknown }).detail));
+    expect(plan.some(line => line.includes('kv_scope_blank_candidate_updated_at'))).toBe(true);
+    expect(plan.some(line => line.includes('(updated_at,k)>(?,?)'))).toBe(true);
+    expect(plan.some(line => line.includes('TEMP B-TREE'))).toBe(false);
+
+    await expect(listBlankStringCandidates('s', null, 0)).resolves.toEqual([]);
+    await expect(listBlankStringCandidates('', null, 1)).rejects.toThrow(TypeError);
+    await expect(listBlankStringCandidates('s', null, -1)).rejects.toThrow(RangeError);
   });
 });

@@ -22,14 +22,24 @@ import { setRouteRecoveryScope } from '@/lib/navigation/route-recovery-scope';
  * mount whose keys are app-wide rather than the render payloads of one route
  * (`recoveryScope: false`): the recovery fallback must not refetch the whole
  * app's freshness for a screen that reads none of it.
+ *
+ * A caller can pass `onRefresh` to run targeted freshness work instead of
+ * prefix-invalidating every key (for example, reconciling only page one of an
+ * infinite query). The keys still define the route's render-recovery scope.
  */
 export function useRouteForegroundRefresh(
   queryKeys: readonly (readonly unknown[])[],
-  options: { recoveryScope?: boolean } = {}
+  options: { recoveryScope?: boolean; onRefresh?: () => void | Promise<void> } = {}
 ): void {
   const queryClient = useQueryClient();
   const navigation = useNavigation();
   const recoveryScope = options.recoveryScope ?? true;
+
+  // Keep the latest callback in a ref for the same reason as the keys below:
+  // an inline callback is a fresh reference every render, and changing the
+  // effect/focus callback would re-subscribe on every render.
+  const onRefreshRef = useRef(options.onRefresh);
+  onRefreshRef.current = options.onRefresh;
 
   // Keep the latest keys in a ref so the focus effect callback stays stable:
   // the owner passes an inline array literal, which is a fresh reference every
@@ -49,6 +59,26 @@ export function useRouteForegroundRefresh(
     setRouteRecoveryScope(navigation, queryKeys);
   }
 
+  const refresh = useCallback(() => {
+    const onRefresh = onRefreshRef.current;
+    if (onRefresh) {
+      // A failed reconciliation must not escape as an unhandled rejection
+      // from a lifecycle event; the next foreground/focus retries it. A
+      // synchronous throw is handled the same way as a rejected promise.
+      void (async () => {
+        try {
+          await onRefresh();
+        } catch {
+          // Preserve the cache; the next foreground/focus retries.
+        }
+      })();
+      return;
+    }
+    for (const queryKey of queryKeysRef.current) {
+      void queryClient.invalidateQueries({ queryKey });
+    }
+  }, [queryClient]);
+
   const firstFocusRef = useRef(true);
 
   // Subscribe to AppState directly and read focus live via
@@ -61,14 +91,12 @@ export function useRouteForegroundRefresh(
       if (nextState !== 'active' || !navigation.isFocused()) {
         return;
       }
-      for (const queryKey of queryKeysRef.current) {
-        void queryClient.invalidateQueries({ queryKey });
-      }
+      refresh();
     });
     return () => {
       subscription.remove();
     };
-  }, [navigation, queryClient]);
+  }, [navigation, refresh]);
 
   useFocusEffect(
     useCallback(() => {
@@ -76,10 +104,8 @@ export function useRouteForegroundRefresh(
         firstFocusRef.current = false;
         return;
       }
-      for (const queryKey of queryKeysRef.current) {
-        void queryClient.invalidateQueries({ queryKey });
-      }
-    }, [queryClient])
+      refresh();
+    }, [refresh])
   );
 }
 

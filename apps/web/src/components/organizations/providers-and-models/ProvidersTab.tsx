@@ -19,6 +19,7 @@ import {
   BYOK_ONLY_DESCRIPTION,
   DataPrivacyCells,
   ListPrivacyDescription,
+  PolicyExplanation,
   RouteRequirements,
   ProviderPolicyTags,
   ZDR_DESCRIPTION,
@@ -85,13 +86,21 @@ export function ProvidersTab({
       <div className="text-muted-foreground space-y-1 text-sm">
         <p>
           {scope === 'organization'
-            ? 'Enable which providers organization members can use. A group policy in "Specific models and providers" mode gives its own members the providers it selects.'
+            ? 'Choose which providers organization members can use.'
             : 'An enabled provider grants every model it offers, including models the organization disabled.'}
         </p>
-        <ListPrivacyDescription list={scope === 'group' ? 'group-providers' : 'providers'} />
-        {filteredProviderRows.some(row => row.byokOnly) ? (
-          <p>BYOK required: {BYOK_ONLY_DESCRIPTION}</p>
-        ) : null}
+        <PolicyExplanation>
+          {scope === 'organization' && (
+            <p>
+              A group policy in &quot;Specific models and providers&quot; mode gives its own members
+              the providers it selects.
+            </p>
+          )}
+          <ListPrivacyDescription list={scope === 'group' ? 'group-providers' : 'providers'} />
+          {filteredProviderRows.some(row => row.byokOnly) ? (
+            <p>BYOK required: {BYOK_ONLY_DESCRIPTION}</p>
+          ) : null}
+        </PolicyExplanation>
       </div>
 
       {isLoading ? (
@@ -120,7 +129,7 @@ export function ProvidersTab({
                 <Checkbox checked={enabledOnly} onCheckedChange={onEnabledOnlyChange} />
                 Show enabled only
               </label>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2 max-sm:w-full max-sm:*:flex-1 max-sm:*:px-2">
                 <Button
                   type="button"
                   variant="outline"
@@ -263,12 +272,12 @@ export function ProvidersTab({
                           {enabledModelCount}
                         </TableCell>
                         {showDetails && (
-                          <TableCell>
+                          <TableCell className="max-md:px-1.5">
                             <Button
                               type="button"
                               variant="ghost"
                               size="icon"
-                              className="size-8"
+                              className="size-8 max-md:size-11"
                               aria-label={`View details for ${row.providerDisplayName}`}
                               onClick={() => onOpenProviderDetails(row.providerSlug)}
                             >

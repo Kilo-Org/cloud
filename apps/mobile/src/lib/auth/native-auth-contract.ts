@@ -188,6 +188,8 @@ export function parseDeviceAuthCodeResponse(value: unknown): DeviceAuthCodeResul
   }
   const userCode = result.data.user_code ?? result.data.code;
   const deviceCode = result.data.device_code ?? result.data.code;
+  // device_code is a polling secret that redeems the token; unlike the displayable
+  // user_code, it must never leak into a user-facing verification URL.
   if (result.data.device_code && result.data.verificationUrl.includes(deviceCode)) {
     return null;
   }

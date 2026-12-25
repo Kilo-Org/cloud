@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+import { foldForSearch } from '@/i18n/fold-for-search';
 
 import {
   bindingsForProfile,
@@ -9,6 +11,16 @@ import {
   repositoryOptionKey,
 } from '@/components/profiles/repo-bindings-model';
 
+vi.mock('@/i18n/fold-for-search', async importOriginal => {
+  const actual = await importOriginal<{ foldForSearch: typeof foldForSearch }>();
+  return {
+    ...actual,
+    foldForSearch: vi.fn(actual.foldForSearch),
+  };
+});
+
+const foldForSearchSpy = vi.mocked(foldForSearch);
+
 const GITHUB = [
   { fullName: 'acme/api', private: true },
   { fullName: 'acme/web', private: false },
@@ -18,10 +30,20 @@ const GITLAB = [{ fullName: 'acme/infra', private: false }];
 describe('mergeRepositoryOptions', () => {
   it('lists GitHub rows first, then GitLab, tagged with their platform', () => {
     expect(mergeRepositoryOptions(GITHUB, GITLAB)).toEqual([
-      { platform: 'github', fullName: 'acme/api', private: true },
-      { platform: 'github', fullName: 'acme/web', private: false },
-      { platform: 'gitlab', fullName: 'acme/infra', private: false },
+      { platform: 'github', fullName: 'acme/api', private: true, foldedFullName: 'acme/api' },
+      { platform: 'github', fullName: 'acme/web', private: false, foldedFullName: 'acme/web' },
+      { platform: 'gitlab', fullName: 'acme/infra', private: false, foldedFullName: 'acme/infra' },
     ]);
+  });
+
+  it('precomputes the folded name once for each option', () => {
+    foldForSearchSpy.mockClear();
+    const merged = mergeRepositoryOptions(
+      [{ fullName: 'Acme/Rëpo-1', private: false }],
+      [{ fullName: 'Acme/Ñandú', private: true }]
+    );
+    expect(merged.map(repo => repo.foldedFullName)).toEqual(['acme/repo-1', 'acme/nandu']);
+    expect(foldForSearchSpy).toHaveBeenCalledTimes(2);
   });
 
   it('returns an empty list when neither provider has rows', () => {
@@ -46,6 +68,44 @@ describe('filterRepositoryOptions', () => {
   it('returns every option for a blank or whitespace query', () => {
     expect(filterRepositoryOptions(options, '')).toHaveLength(3);
     expect(filterRepositoryOptions(options, '   ')).toHaveLength(3);
+  });
+
+  it('returns every option in order for a blank, whitespace, or diacritic-only query', () => {
+    for (const query of ['', '   ', '\u0301']) {
+      expect(
+        filterRepositoryOptions(options, query).map(repo => repositoryOptionKey(repo))
+      ).toEqual(options.map(repo => repositoryOptionKey(repo)));
+    }
+  });
+
+  it('folds repository names once at build time and only folds the query per search', () => {
+    const repos = mergeRepositoryOptions(
+      [
+        { fullName: 'Acme/API', private: false },
+        { fullName: 'acme/web', private: true },
+        { fullName: 'acme/repo-1', private: false },
+      ],
+      []
+    );
+    foldForSearchSpy.mockClear();
+
+    expect(filterRepositoryOptions(repos, 'RËPO').map(repo => repo.fullName)).toEqual([
+      'acme/repo-1',
+    ]);
+    expect(foldForSearchSpy).toHaveBeenCalledTimes(1);
+    expect(foldForSearchSpy).toHaveBeenCalledWith('RËPO');
+
+    // Manually constructed options without a precomputed name keep working by
+    // folding the full name on demand.
+    foldForSearchSpy.mockClear();
+    const manual = [
+      { platform: 'github' as const, fullName: 'Acme/Manual', private: false },
+      { platform: 'gitlab' as const, fullName: 'Acme/Other', private: false },
+    ];
+    expect(filterRepositoryOptions(manual, 'manual').map(repo => repo.fullName)).toEqual([
+      'Acme/Manual',
+    ]);
+    expect(foldForSearchSpy).toHaveBeenCalledTimes(3);
   });
 
   it('matches a full name case-insensitively', () => {

@@ -18,6 +18,7 @@ import {
 import { MarkdownProse } from '@/components/security-agent/MarkdownProse';
 import {
   OfferingPriceCells,
+  OfferingSummary,
   RouteRequirements,
   DataPrivacyCells,
   DataPrivacyLegend,
@@ -125,14 +126,16 @@ export function ModelDetailsDialog({
             <Table className="[&_td]:px-1.5 [&_td]:py-2 [&_th]:h-10 [&_th]:px-1.5 [&_tr]:h-10">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Enabled</TableHead>
+                  <TableHead className="max-md:w-px">Enabled</TableHead>
                   <TableHead>Provider</TableHead>
-                  <TableHead className="w-px text-right">In</TableHead>
-                  <TableHead className="w-px text-right">Out</TableHead>
-                  <TableHead className="text-center whitespace-nowrap">No training</TableHead>
-                  <TableHead className="text-center">ZDR</TableHead>
+                  <TableHead className="w-px text-right max-md:hidden">In</TableHead>
+                  <TableHead className="w-px text-right max-md:hidden">Out</TableHead>
+                  <TableHead className="text-center whitespace-nowrap max-md:hidden">
+                    No training
+                  </TableHead>
+                  <TableHead className="text-center max-md:hidden">ZDR</TableHead>
                   {showGatewayAvailability ? (
-                    <TableHead className="text-center">Regions</TableHead>
+                    <TableHead className="text-center max-md:hidden">Regions</TableHead>
                   ) : null}
                 </TableRow>
               </TableHeader>
@@ -165,11 +168,20 @@ export function ModelDetailsDialog({
                             byokDescription={offering.byokOnlyDescription}
                           />
                         </div>
+                        <OfferingSummary
+                          offering={offering}
+                          byok={offering.byokOnly}
+                          showRegions={showGatewayAvailability}
+                        />
                       </TableCell>
-                      <OfferingPriceCells pricing={offering} byok={offering.byokOnly} />
-                      <DataPrivacyCells policy={offering} />
+                      <OfferingPriceCells
+                        pricing={offering}
+                        byok={offering.byokOnly}
+                        className="max-md:hidden"
+                      />
+                      <DataPrivacyCells policy={offering} className="max-md:hidden" />
                       {showGatewayAvailability ? (
-                        <TableCell className="text-center">
+                        <TableCell className="text-center max-md:hidden">
                           <InferenceRegionFlags regions={offering.inferenceRegions} />
                         </TableCell>
                       ) : null}

@@ -7,7 +7,7 @@ import { useAuth } from '@/lib/auth/auth-context';
 import { importSshConfig, type SshConfigPlan } from './config-import';
 import { normalizeAccountId } from './database';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
-import { createKey, listKeys, type SshKeyInput } from './keys';
+import { createKey, listKeyMetadata, type SshKeyInput } from './keys';
 import { listKnownHosts, removeKnownHost } from './known-hosts';
 import {
   createSnippet,
@@ -89,7 +89,7 @@ export function useSshHostEditor(hostId: string | null) {
       return {
         host: hostId === null ? null : getHost(db, hostId),
         hosts: listHosts(db),
-        keys: listKeys(db),
+        keys: listKeyMetadata(db),
       };
     },
   });

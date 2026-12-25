@@ -6,7 +6,7 @@ import {
   securityCommandIdsKey,
   type SecurityQueryScope,
 } from '@kilocode/app-shared/security-agent';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { type QueryClient, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { i18n } from '@/i18n';
@@ -15,9 +15,11 @@ import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import {
+  chunkCommandIds,
   isMissingBatchProcedureError,
   reconcileCommandStatuses,
   type SecurityCommand,
+  type SecurityCommandBatch,
   splitTrackedCommandIds,
 } from '@/lib/security-agent';
 import { useTRPC } from '@/lib/trpc';
@@ -36,14 +38,11 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
 export function activeCommandPollInterval(
   commands: readonly SecurityCommand[] | undefined
 ): number | false {
-  return commands?.some(command => isActiveSecurityCommand(command))
-    ? COMMAND_POLL_INTERVAL_MS
-    : false;
+  const anyActive = commands?.some(command => isActiveSecurityCommand(command));
+  return anyActive ? COMMAND_POLL_INTERVAL_MS : false;
 }
 
-// Registers a freshly created command for background tracking (polling +
-// invalidation + toast) by the observer for the given scope. Mutation hooks
-// call this from their `onSuccess` once a command id comes back.
+// Registers a freshly created command for background tracking (polling, invalidation, toast).
 export function trackSecurityAgentCommand(
   queryClient: QueryClient,
   scope: string,
@@ -54,36 +53,26 @@ export function trackSecurityAgentCommand(
   );
 }
 
-// Invalidation target for the `security_lifecycle` push consumer: a push that
-// changes a command's terminal state must refetch the batch status and the
-// active-command list immediately for the affected scope.
+// Invalidation target for `security_lifecycle` pushes: refetch batch status and active commands
+// immediately for the affected scope.
 export function invalidateSecurityAgentCommandObserver(
   queryClient: QueryClient,
   trpc: ReturnType<typeof useTRPC>,
   scope: string
 ): void {
   if (isPersonalSecurityScope(scope)) {
-    void queryClient.invalidateQueries({
-      queryKey: trpc.securityAgent.getCommandStatuses.queryKey(),
-    });
-    void queryClient.invalidateQueries({
-      queryKey: trpc.securityAgent.listActiveCommands.queryKey(),
-    });
+    const agent = trpc.securityAgent;
+    void queryClient.invalidateQueries({ queryKey: agent.getCommandStatuses.queryKey() });
+    void queryClient.invalidateQueries({ queryKey: agent.listActiveCommands.queryKey() });
     return;
   }
-  void queryClient.invalidateQueries({
-    queryKey: trpc.organizations.securityAgent.getCommandStatuses.queryKey(),
-  });
-  void queryClient.invalidateQueries({
-    queryKey: trpc.organizations.securityAgent.listActiveCommands.queryKey(),
-  });
+  const agent = trpc.organizations.securityAgent;
+  void queryClient.invalidateQueries({ queryKey: agent.getCommandStatuses.queryKey() });
+  void queryClient.invalidateQueries({ queryKey: agent.listActiveCommands.queryKey() });
 }
 
-// Invalidates only the query families mapped to `scopes`, branching on
-// personal vs. organization procedures (their input shapes are nominally
-// distinct, so each branch stays fully separate rather than sharing a
-// polymorphic "agent" reference). Exported so the `security_lifecycle` push
-// consumer reuses the same scope-key invalidation instead of duplicating it.
+// Invalidates only the query families mapped to `scopes`, branching on personal vs. organization
+// procedures (their input shapes are nominally distinct). Exported so the push consumer reuses it.
 export function invalidateSecurityQueryScopes(
   deps: { trpc: ReturnType<typeof useTRPC>; queryClient: QueryClient },
   scope: string,
@@ -91,68 +80,47 @@ export function invalidateSecurityQueryScopes(
 ): void {
   const { trpc, queryClient } = deps;
   const scopeSet = new Set(scopes);
+  const invalidateEntries = (entries: [SecurityQueryScope, () => readonly unknown[]][]) => {
+    for (const [name, getKey] of entries) {
+      if (scopeSet.has(name)) {
+        void queryClient.invalidateQueries({ queryKey: getKey() });
+      }
+    }
+  };
 
   if (isPersonalSecurityScope(scope)) {
     const agent = trpc.securityAgent;
     if (scopeSet.has('findings')) {
-      scheduleCacheMaintenance(() => {
-        void reconcileFirstPage(queryClient, agent.listFindings.queryKey());
-      });
+      const key = agent.listFindings.queryKey();
+      scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, key));
     }
-    if (scopeSet.has('findingDetails')) {
-      void queryClient.invalidateQueries({ queryKey: agent.getFinding.queryKey() });
-    }
-    if (scopeSet.has('analysis')) {
-      void queryClient.invalidateQueries({ queryKey: agent.getAnalysis.queryKey() });
-    }
-    if (scopeSet.has('stats')) {
-      void queryClient.invalidateQueries({ queryKey: agent.getStats.queryKey() });
-    }
-    if (scopeSet.has('dashboardStats')) {
-      void queryClient.invalidateQueries({ queryKey: agent.getDashboardStats.queryKey() });
-    }
-    if (scopeSet.has('lastSyncTime')) {
-      void queryClient.invalidateQueries({ queryKey: agent.getLastSyncTime.queryKey() });
-    }
-    if (scopeSet.has('repositories')) {
-      void queryClient.invalidateQueries({ queryKey: agent.getRepositories.queryKey() });
-    }
-    if (scopeSet.has('permissionStatus')) {
-      void queryClient.invalidateQueries({ queryKey: agent.getPermissionStatus.queryKey() });
-    }
+    invalidateEntries([
+      ['findingDetails', () => agent.getFinding.queryKey()],
+      ['analysis', () => agent.getAnalysis.queryKey()],
+      ['stats', () => agent.getStats.queryKey()],
+      ['dashboardStats', () => agent.getDashboardStats.queryKey()],
+      ['lastSyncTime', () => agent.getLastSyncTime.queryKey()],
+      ['repositories', () => agent.getRepositories.queryKey()],
+      ['permissionStatus', () => agent.getPermissionStatus.queryKey()],
+    ]);
     return;
   }
 
   const agent = trpc.organizations.securityAgent;
   const ownerInput = { organizationId: scope };
   if (scopeSet.has('findings')) {
-    scheduleCacheMaintenance(() => {
-      void reconcileFirstPage(queryClient, agent.listFindings.queryKey(ownerInput));
-    });
+    const key = agent.listFindings.queryKey(ownerInput);
+    scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, key));
   }
-  if (scopeSet.has('findingDetails')) {
-    void queryClient.invalidateQueries({ queryKey: agent.getFinding.queryKey(ownerInput) });
-  }
-  if (scopeSet.has('analysis')) {
-    void queryClient.invalidateQueries({ queryKey: agent.getAnalysis.queryKey(ownerInput) });
-  }
-  if (scopeSet.has('stats')) {
-    void queryClient.invalidateQueries({ queryKey: agent.getStats.queryKey(ownerInput) });
-  }
-  if (scopeSet.has('dashboardStats')) {
-    void queryClient.invalidateQueries({ queryKey: agent.getDashboardStats.queryKey(ownerInput) });
-  }
-  if (scopeSet.has('lastSyncTime')) {
-    void queryClient.invalidateQueries({ queryKey: agent.getLastSyncTime.queryKey(ownerInput) });
-  }
-  if (scopeSet.has('repositories')) {
-    void queryClient.invalidateQueries({ queryKey: agent.getRepositories.queryKey(ownerInput) });
-  }
-  if (scopeSet.has('permissionStatus')) {
-    void queryClient.invalidateQueries({
-      queryKey: agent.getPermissionStatus.queryKey(ownerInput),
-    });
-  }
+  invalidateEntries([
+    ['findingDetails', () => agent.getFinding.queryKey(ownerInput)],
+    ['analysis', () => agent.getAnalysis.queryKey(ownerInput)],
+    ['stats', () => agent.getStats.queryKey(ownerInput)],
+    ['dashboardStats', () => agent.getDashboardStats.queryKey(ownerInput)],
+    ['lastSyncTime', () => agent.getLastSyncTime.queryKey(ownerInput)],
+    ['repositories', () => agent.getRepositories.queryKey(ownerInput)],
+    ['permissionStatus', () => agent.getPermissionStatus.queryKey(ownerInput)],
+  ]);
 }
 
 function successMessageForCommand(command: SecurityCommand): string {
@@ -172,13 +140,10 @@ function successMessageForCommand(command: SecurityCommand): string {
   return i18n.t('securityAgent.commands.syncComplete');
 }
 
-// Polls for and reconciles background Security Agent commands (sync,
-// dismiss, analysis, remediation) for one scope ('personal' or an
-// organization id): recovers in-flight command ids via `listActiveCommands`,
-// polls the tracked ids via one bounded `getCommandStatuses` batch (plus
-// per-command overflow beyond 100) every 3s while active, invalidates the
-// affected query families on terminal state, shows one toast per terminal
-// id, then drops it from the tracked list.
+// Polls and reconciles background Security Agent commands for one scope ('personal' or an
+// organization id): recovers in-flight ids, polls tracked ids via bounded 100-id batches every 3s
+// while active, invalidates affected queries on terminal state, toasts once per terminal id, then
+// drops it from the tracked list.
 export function useSecurityAgentCommands(scope: string): void {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -213,13 +178,9 @@ export function useSecurityAgentCommands(scope: string): void {
   });
 
   useEffect(() => {
-    // `listActiveCommands` can lag one poll behind `getCommandStatuses` and
-    // still report an already-terminal command as active. Filtering those
-    // ids here stops us from re-adding a command the terminal-processing
-    // effect below already toasted and dropped — otherwise its
-    // `processedTerminalIdsRef` gate would keep that effect from ever
-    // removing it again, stranding the id (and its idle query) in
-    // `trackedIds` for the rest of the session.
+    // `listActiveCommands` can lag `getCommandStatuses` and still report a terminal command as
+    // active. Filtering those ids stops us re-adding one already toasted and dropped, which the
+    // `processedTerminalIdsRef` gate would otherwise strand in `trackedIds`.
     const merged = mergeTrackedCommandIds(
       recoveredCommands
         .map(command => command.id)
@@ -232,9 +193,15 @@ export function useSecurityAgentCommands(scope: string): void {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- recoveredCommands is derived per render; comparing by content via sameIds avoids the loop
   }, [recoveredCommands, trackedIds, queryClient, trackedIdsKey]);
 
-  const { batchIds, overflowIds } = splitTrackedCommandIds(trackedIds);
   const useBatchPath = !batchUnavailable;
-  const perCommandIds = useBatchPath ? overflowIds : trackedIds;
+  const { batchIds, overflowBatchIds, perCommandIds } = useMemo(() => {
+    const split = splitTrackedCommandIds(trackedIds);
+    return {
+      batchIds: split.batchIds,
+      overflowBatchIds: useBatchPath ? chunkCommandIds(split.overflowIds) : [],
+      perCommandIds: useBatchPath ? [] : trackedIds,
+    };
+  }, [trackedIds, useBatchPath]);
 
   // One bounded batch query for the first 100 ids. Both personal and org
   // shapes stay mounted unconditionally; `enabled` picks the active one, the
@@ -254,8 +221,22 @@ export function useSecurityAgentCommands(scope: string): void {
   });
   const batchStatusQuery = isPersonal ? personalBatchStatus : orgBatchStatus;
 
-  // Per-command queries cover only the overflow ids beyond 100, or every id
-  // when the old-server fallback is active.
+  // Overflow ids are chunked into bounded batch queries, each polling while its commands are active.
+  const overflowBatchQueries = useQueries({
+    queries: overflowBatchIds.map(commandIds => ({
+      ...(isPersonal
+        ? trpc.securityAgent.getCommandStatuses.queryOptions({ commandIds })
+        : trpc.organizations.securityAgent.getCommandStatuses.queryOptions({
+            organizationId: scope,
+            commandIds,
+          })),
+      enabled: useBatchPath,
+      refetchInterval: (query: { state: { data?: SecurityCommandBatch } }) =>
+        activeCommandPollInterval(query.state.data),
+    })),
+  });
+
+  // Per-command queries cover every id only when the old-server fallback is active.
   const commandStatusQueries = useQueries({
     queries: perCommandIds.map(commandId => ({
       ...(isPersonal
@@ -271,23 +252,33 @@ export function useSecurityAgentCommands(scope: string): void {
     })),
   });
 
+  const hasMissingBatchProcedureError =
+    isMissingBatchProcedureError(batchStatusQuery.error) ||
+    overflowBatchQueries.some(query => isMissingBatchProcedureError(query.error));
   useEffect(() => {
-    if (isMissingBatchProcedureError(batchStatusQuery.error)) {
+    if (hasMissingBatchProcedureError) {
       batchProcedureUnavailable = true;
       setBatchUnavailable(true);
     }
-  }, [batchStatusQuery.error]);
-
+  }, [hasMissingBatchProcedureError]);
   useEffect(() => {
+    const primaryCommands = batchStatusQuery.data;
+    const batchChunks = useBatchPath
+      ? [
+          { ids: batchIds, commands: primaryCommands, settled: primaryCommands !== undefined },
+          ...overflowBatchIds.map((ids, index) => {
+            const commands = overflowBatchQueries[index]?.data;
+            return { ids, commands, settled: commands !== undefined };
+          }),
+        ]
+      : [];
     const perCommandResults = perCommandIds.map((id, index) => ({
       id,
       result: commandStatusQueries[index] ?? {},
     }));
     const { terminalCommands, unavailableIds } = reconcileCommandStatuses({
       trackedIds,
-      batchIds: useBatchPath ? batchIds : [],
-      batchCommands: batchStatusQuery.data,
-      batchSettled: useBatchPath && batchStatusQuery.data !== undefined,
+      batchChunks,
       perCommandResults,
       processedTerminalIds: processedTerminalIdsRef.current,
     });
@@ -295,7 +286,6 @@ export function useSecurityAgentCommands(scope: string): void {
     if (terminalCommands.length === 0 && unavailableIds.length === 0) {
       return;
     }
-
     if (unavailableIds.length > 0) {
       announcingToast.error(i18n.t('securityAgent.queuedActionUntracked'));
       for (const id of unavailableIds) {
@@ -326,12 +316,14 @@ export function useSecurityAgentCommands(scope: string): void {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- trpc/queryClient are stable; trackedIds/scope drive the effect body directly
   }, [
     batchStatusQuery.data,
+    overflowBatchQueries,
     commandStatusQueries,
     trackedIds,
     scope,
     trackedIdsKey,
     useBatchPath,
     batchIds,
+    overflowBatchIds,
     perCommandIds,
   ]);
 }

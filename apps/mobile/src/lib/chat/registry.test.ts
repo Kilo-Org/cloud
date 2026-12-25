@@ -489,6 +489,13 @@ vi.mock('@/lib/persist/encrypted-kv', () => {
       storedQuestions.delete(`${scope}:${key}`);
       return true;
     },
+    listEntries: async (scope: string) => {
+      await Promise.resolve();
+      const prefix = `${scope}:`;
+      return [...storedQuestions.keys()]
+        .filter(full => full.startsWith(prefix))
+        .map(full => ({ k: full.slice(prefix.length), updatedAt: 0 }));
+    },
   };
 });
 /**
@@ -601,7 +608,7 @@ const {
   stopChat,
 } = await import('./registry');
 const { chatFlagValueOf } = await import('./chat-flag');
-const { change, snapshotOf } = await import('./state');
+const { change, snapshotOf, watchChats } = await import('./state');
 const { chatPlaceOf } = await import('./scope');
 const { askedIn, firstQuestionIn, forgetAsked, keptIn } = await import('./pending');
 
@@ -2444,6 +2451,39 @@ describe('a chat that moved', () => {
 
     expect(snapshotOf('s2').status).toBe('opening');
     expect(snapshotOf(opened).sessionId).toBe(opened);
+  });
+});
+
+describe('the chat list', () => {
+  it('tells the list when an idle chat moves onto another session', async () => {
+    storedTools = [...BASE, ...SETTINGS];
+    const listWatcher = vi.fn<() => void>();
+    const stop = watchChats(listWatcher);
+    try {
+      await setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: false });
+      await settled();
+
+      expect(snapshotOf(opened).sessionId).toBe('s2');
+      expect(listWatcher).toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it('tells the list when a first send fails before it starts working', async () => {
+    const listWatcher = vi.fn<() => void>();
+    const stop = watchChats(listWatcher);
+    failCloneFor = opened;
+    try {
+      await say(opened, { text: 'first', images: [] }, { model: 'kilo/two', effort: null });
+      await settled();
+
+      expect(snapshotOf(opened)).toMatchObject({ status: 'idle', turns: [] });
+      expect(await firstQuestionIn(opened)).toBe('first');
+      expect(listWatcher).toHaveBeenCalled();
+    } finally {
+      stop();
+    }
   });
 });
 

@@ -926,6 +926,8 @@ describe('cacheFilePart write lifetime', () => {
 
 describe('cache eviction bounds', () => {
   const uuid = '00000000-0000-4000-8000-000000000001';
+  /** 4 MiB of base64 decodes to exactly 3 MiB. */
+  const LARGE_DATA_URL = `data:application/pdf;base64,${'A'.repeat(4 * 1024 * 1024)}`;
 
   function cacheHttp(partId: string): void {
     cacheFilePart(partId, {
@@ -1128,6 +1130,118 @@ describe('cache eviction bounds', () => {
       Array.from({ length: 5 }, (_, index) => `${R2_URL}/part-subscriber-${index}.png|ok`)
     );
     renderer.unmount();
+  });
+
+  it('evicts least-recently-used byte-bearing entries over the byte budget and keeps zero-byte entries', async () => {
+    cacheHttp('part-zero-http');
+    cacheFilePart('part-zero-ref', {
+      url: `file:///tmp/attachments/agent-1/user-1/${uuid}/zero.png`,
+      mime: 'image/png',
+      filename: 'zero.png',
+    });
+    for (let index = 0; index < 68; index += 1) {
+      cacheFilePart(`part-large-${index}`, {
+        url: LARGE_DATA_URL,
+        mime: 'application/pdf',
+        filename: `large-${index}.pdf`,
+      });
+    }
+    await drainCacheWrites();
+
+    expect(getFilePartCacheEntry('part-zero-http')).toBeDefined();
+    expect(getFilePartCacheEntry('part-zero-ref')).toBeDefined();
+    expect(getFilePartCacheEntry('part-large-0')).toBeUndefined();
+    expect(getFilePartCacheEntry('part-large-1')).toBeUndefined();
+    expect(getFilePartCacheEntry('part-large-2')).toBeDefined();
+    expect(getFilePartCacheEntry('part-large-67')).toBeDefined();
+    expect(listFilePartCacheEntries()).toHaveLength(68);
+    expect(expoFileSystemMock.deletedUris).toContain(
+      expectedCacheUri('part-large-0', 'large-0.pdf')
+    );
+    expect(expoFileSystemMock.deletedUris).toContain(
+      expectedCacheUri('part-large-1', 'large-1.pdf')
+    );
+  });
+
+  it('subtracts replaced bytes when an entry is overwritten', async () => {
+    for (let index = 0; index < 66; index += 1) {
+      cacheFilePart(`part-large-${index}`, {
+        url: LARGE_DATA_URL,
+        mime: 'application/pdf',
+        filename: `large-${index}.pdf`,
+      });
+    }
+    await drainCacheWrites();
+
+    overwriteFilePartCacheEntry('part-large-0', {
+      url: `${R2_URL}/replaced.png`,
+      mime: 'image/png',
+    });
+    cacheFilePart('part-large-66', {
+      url: LARGE_DATA_URL,
+      mime: 'application/pdf',
+      filename: 'large-66.pdf',
+    });
+    await drainCacheWrites();
+
+    expect(getFilePartCacheEntry('part-large-0')?.url).toBe(`${R2_URL}/replaced.png`);
+    expect(getFilePartCacheEntry('part-large-1')).toBeDefined();
+    expect(getFilePartCacheEntry('part-large-66')).toBeDefined();
+    expect(listFilePartCacheEntries()).toHaveLength(67);
+  });
+
+  it('keeps byte-budget entries pinned by a subscriber until unmount reclaims them', async () => {
+    // Each attachment decodes to 100.5 MiB, so two entries exceed the 200 MiB budget.
+    const BIG_DATA_URL = `data:application/pdf;base64,${'A'.repeat(134 * 1024 * 1024)}`;
+    cacheFilePart('part-pinned-big', {
+      url: BIG_DATA_URL,
+      mime: 'application/pdf',
+      filename: 'pinned.pdf',
+    });
+    await drainCacheWrites();
+    const renderer = await mountProbe('part-pinned-big');
+
+    cacheFilePart('part-new-big', {
+      url: BIG_DATA_URL,
+      mime: 'application/pdf',
+      filename: 'new.pdf',
+    });
+    await drainCacheWrites();
+    expect(getFilePartCacheEntry('part-pinned-big')).toBeDefined();
+    // Touch the newer entry last so the pinned one is the LRU candidate on unmount.
+    expect(getFilePartCacheEntry('part-new-big')).toBeDefined();
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.unmount();
+    });
+    expect(getFilePartCacheEntry('part-pinned-big')).toBeUndefined();
+    expect(getFilePartCacheEntry('part-new-big')).toBeDefined();
+    expect(expoFileSystemMock.deletedUris).toContain(
+      expectedCacheUri('part-pinned-big', 'pinned.pdf')
+    );
+  });
+
+  it('resets byte accounting on clear and test reset', async () => {
+    const cacheLargeBatch = async (prefix: string): Promise<void> => {
+      for (let index = 0; index < 66; index += 1) {
+        cacheFilePart(`${prefix}-${index}`, {
+          url: LARGE_DATA_URL,
+          mime: 'application/pdf',
+          filename: `${prefix}-${index}.pdf`,
+        });
+      }
+      await drainCacheWrites();
+    };
+
+    await cacheLargeBatch('before-clear');
+    clearFilePartCache();
+    await cacheLargeBatch('after-clear');
+    expect(listFilePartCacheEntries()).toHaveLength(66);
+
+    __resetFilePartCacheForTests();
+    await cacheLargeBatch('after-reset');
+    expect(listFilePartCacheEntries()).toHaveLength(66);
   });
 
   it('does not evict an in-flight data: write while it is pending', async () => {

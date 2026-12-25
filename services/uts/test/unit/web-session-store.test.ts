@@ -11,7 +11,21 @@ import {
   webSessionAccess,
 } from '../../src/bff/store';
 import type { IdentityStore, UtsDb, WaitUntil } from '../../src/db/client';
+import { observePersonalDomainSso, personalGrantRefOf } from '../../src/grants/personal-sso';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
+import type * as BrowserStoreModule from '../../src/token/browser-store';
+
+const browserToken = vi.hoisted(() => ({
+  impl: vi.fn(),
+  actual: null as null | ((...args: never[]) => Promise<unknown>),
+}));
+
+vi.mock('../../src/token/browser-store', async importOriginal => {
+  const actual = await importOriginal<typeof BrowserStoreModule>();
+  browserToken.actual = actual.mintBrowserToken as (...args: never[]) => Promise<unknown>;
+  browserToken.impl.mockImplementation((...args: never[]) => browserToken.actual?.(...args));
+  return { ...actual, mintBrowserToken: browserToken.impl };
+});
 
 /**
  * The browser-session store's pre-transaction reads: one authorization-code lookup without an
@@ -30,7 +44,7 @@ const listed = (): UtsOrgsListItem => ({
   ssoEnforcement: 'off',
 });
 
-const ssoAuthority = (): UtsSsoResolveResponse => ({
+const ssoAuthority = (): Extract<UtsSsoResolveResponse, { outcome: 'ok' }> => ({
   outcome: 'ok',
   appOrganizationId: ORG,
   orgName: 'Target',
@@ -423,6 +437,251 @@ describe('identityStoreWebSessions authority lookups', () => {
       expect(orgs).not.toHaveBeenCalled();
       expect(sso).toHaveBeenCalledTimes(1);
       expect(release).toHaveBeenCalledTimes(1);
+    }
+  });
+});
+
+describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () => {
+  const sessionId = 'sess-observe-1';
+  const personalMint = { ...mintInput, orgId: null };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    browserToken.impl.mockImplementation((...args: never[]) => browserToken.actual?.(...args));
+  });
+
+  function deferralStore(target: unknown, order: string[]) {
+    const release = vi.fn(() => {
+      order.push('release');
+    });
+    const drizzle = vi.fn(async () => target);
+    const transaction = vi.fn(async (work: (tx: UtsDb) => Promise<unknown>) => {
+      order.push('transaction');
+      return work({} as UtsDb);
+    });
+    const store = { drizzle, transaction } as unknown as IdentityStore;
+    return { store, release, transaction };
+  }
+
+  it('defers the observe domain lookup to waitUntil after issuing a connectionless mint', async () => {
+    const order: string[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const gate = Promise.withResolvers<UtsSsoResolveResponse>();
+    const sso = vi.fn(async () => {
+      order.push('sso-domain');
+      return gate.promise;
+    });
+    const orgs = vi.fn(async () => {
+      throw new Error('orgs must not be called');
+    });
+    browserToken.impl.mockImplementation(async () => {
+      order.push('mintBrowserToken');
+      return { outcome: 'issued', sessionId };
+    });
+    const captured: Array<Promise<unknown>> = [];
+    const waitUntil: WaitUntil = {
+      waitUntil: promise => {
+        captured.push(promise);
+      },
+    };
+    const { store, release, transaction } = deferralStore(
+      {
+        accountId: 'acct-1',
+        connection: null,
+        organization: null,
+        primaryEmail: 'user@target.example',
+      },
+      order
+    );
+    const sessions = identityStoreWebSessions(store, { orgs, sso }, release, {
+      personalDomainSsoMode: 'observe',
+      waitUntil,
+    });
+
+    const result = await sessions.mint(personalMint);
+
+    expect(result).toMatchObject({ outcome: 'issued', sessionId });
+    expect(release).not.toHaveBeenCalled();
+    expect(captured).toHaveLength(1);
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(browserToken.impl).toHaveBeenCalledTimes(1);
+    const mintArgs = browserToken.impl.mock.calls[0] as unknown[];
+    expect(mintArgs[2]).toBeNull();
+    expect(mintArgs[3]).toBeNull();
+    expect(mintArgs[4]).toMatchObject({ mode: 'observe', sessionSso: null });
+    const personal = mintArgs[4] as { domainSso?: unknown };
+    expect(personal.domainSso).toBeUndefined();
+    expect(order.indexOf('mintBrowserToken')).toBeLessThan(order.indexOf('sso-domain'));
+    expect(warn).not.toHaveBeenCalled();
+
+    gate.resolve({ ...ssoAuthority(), enforcement: 'required' });
+    await captured[0];
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+      event: 'uts.grant.personal_domain_sso_mismatch',
+      flow: 'browser_token',
+      grantRef: personalGrantRefOf(sessionId),
+    });
+    warn.mockRestore();
+  });
+
+  it('schedules no waitUntil probe and calls no domain SSO on a refused mint', async () => {
+    const order: string[] = [];
+    const sso = vi.fn(async () => ssoAuthority());
+    const orgs = vi.fn(async () => ({ outcome: 'ok' as const, organizations: [listed()] }));
+    browserToken.impl.mockImplementation(async () => ({ outcome: 'invalid_session' }));
+    const captured: Array<Promise<unknown>> = [];
+    const waitUntil: WaitUntil = {
+      waitUntil: promise => {
+        captured.push(promise);
+      },
+    };
+    const { store, release } = deferralStore(
+      {
+        accountId: 'acct-1',
+        connection: null,
+        organization: null,
+        primaryEmail: 'user@target.example',
+      },
+      order
+    );
+    const sessions = identityStoreWebSessions(store, { orgs, sso }, release, {
+      personalDomainSsoMode: 'observe',
+      waitUntil,
+    });
+
+    await expect(sessions.mint(personalMint)).resolves.toEqual({
+      outcome: 'invalid_session',
+    });
+    expect(captured).toHaveLength(0);
+    expect(sso).not.toHaveBeenCalled();
+  });
+
+  it('releases before the synchronous connection check and probes domain SSO after issuing', async () => {
+    const order: string[] = [];
+    const gate = Promise.withResolvers<UtsSsoResolveResponse>();
+    const sso = vi.fn(async (request: { kind: string }) => {
+      if (request.kind === 'domain') {
+        order.push('sso-domain');
+        return gate.promise;
+      }
+      order.push('sso-connection');
+      return ssoAuthority();
+    });
+    const orgs = vi.fn(async () => ({ outcome: 'ok' as const, organizations: [listed()] }));
+    browserToken.impl.mockImplementation(async () => {
+      order.push('mintBrowserToken');
+      return { outcome: 'issued', sessionId };
+    });
+    const captured: Array<Promise<unknown>> = [];
+    const waitUntil: WaitUntil = {
+      waitUntil: promise => {
+        captured.push(promise);
+      },
+    };
+    const { store, release } = deferralStore(
+      {
+        accountId: 'acct-1',
+        connection: CONNECTION,
+        organization: WORKOS_ORGANIZATION,
+        primaryEmail: 'user@target.example',
+      },
+      order
+    );
+    const sessions = identityStoreWebSessions(
+      store,
+      { orgs, sso } as unknown as AuthorityPorts,
+      release,
+      { personalDomainSsoMode: 'observe', waitUntil }
+    );
+
+    const result = await sessions.mint(personalMint);
+
+    expect(result).toMatchObject({ outcome: 'issued' });
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(captured).toHaveLength(1);
+    expect(order.indexOf('release')).toBeLessThan(order.indexOf('sso-connection'));
+    expect(order.indexOf('sso-connection')).toBeLessThan(order.indexOf('mintBrowserToken'));
+    expect(order.indexOf('mintBrowserToken')).toBeLessThan(order.indexOf('sso-domain'));
+
+    gate.resolve(ssoAuthority());
+    await captured[0];
+  });
+
+  it('keeps the enforce domain lookup synchronous before the transaction', async () => {
+    const order: string[] = [];
+    const sso = vi.fn(async (request: { kind: string }) => {
+      order.push(request.kind === 'domain' ? 'sso-domain' : 'sso-connection');
+      return request.kind === 'domain'
+        ? { ...ssoAuthority(), enforcement: 'required' as const }
+        : ssoAuthority();
+    });
+    const orgs = vi.fn(async () => ({ outcome: 'ok' as const, organizations: [listed()] }));
+    const release = vi.fn(() => {
+      order.push('release');
+    });
+    const drizzle = vi.fn(async () => ({
+      accountId: 'acct-1',
+      connection: CONNECTION,
+      organization: WORKOS_ORGANIZATION,
+      primaryEmail: 'user@target.example',
+    }));
+    const transaction = vi.fn(async () => {
+      order.push('transaction');
+      return { outcome: 'issued', sessionId };
+    });
+    const store = { drizzle, transaction } as unknown as IdentityStore;
+    const captured: Array<Promise<unknown>> = [];
+    const waitUntil: WaitUntil = {
+      waitUntil: promise => {
+        captured.push(promise);
+      },
+    };
+    const sessions = identityStoreWebSessions(
+      store,
+      { orgs, sso } as unknown as AuthorityPorts,
+      release,
+      { personalDomainSsoMode: 'enforce', waitUntil }
+    );
+
+    await sessions.mint(personalMint);
+
+    expect(captured).toHaveLength(0);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(order.indexOf('release')).toBeLessThan(order.indexOf('sso-domain'));
+    expect(order.indexOf('sso-domain')).toBeLessThan(order.indexOf('transaction'));
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds a stalled observe-mode domain SSO probe to its short deadline', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const stalled = Promise.withResolvers<UtsSsoResolveResponse>();
+    const sso = vi.fn(() => stalled.promise);
+    const sessionId = '55555555-5555-4555-8555-555555555555';
+
+    try {
+      await observePersonalDomainSso(
+        { sso },
+        {
+          primaryEmail: 'alice@target.example',
+          sessionSso: null,
+          proof: { connection: null, organization: null },
+          meta: { flow: 'browser_token', clientKind: 'first_party', grantId: sessionId },
+          timeoutMs: 10,
+        }
+      );
+
+      expect(sso).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_unavailable',
+        flow: 'browser_token',
+        mode: 'observe',
+      });
+    } finally {
+      stalled.reject(new Error('late failure after timeout'));
+      await Promise.resolve();
+      warn.mockRestore();
     }
   });
 });

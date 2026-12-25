@@ -16,6 +16,7 @@ import {
 import {
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_ENDPOINTS,
+  UtsClientAccessTokenClaimsSchema,
   feedReaderSources,
   isFreshPasskeyAuth,
   utsVerifierScopeRegistry,
@@ -27,17 +28,17 @@ import { z } from 'zod';
 
 const ELIGIBILITY_TIMEOUT_MS = 5_000;
 
-const StaffClaimsSchema = z.looseObject({
-  sub: z.string().min(1).max(256),
-  aud: z.literal(INTERNAL_READ_PROXY_AUDIENCE),
-  scope: z.literal(INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE),
-  client_id: z.literal('kilo-web'),
-  sid: z.string().min(1),
-  jti: z.string().min(1),
-  auth_time: z.number().int().nonnegative(),
-  amr: z.array(z.string().min(1)).min(1).max(8),
-  decision_binding: InternalReadProxyMintDecisionBindingSchema.optional(),
-});
+const StaffClaimsSchema = UtsClientAccessTokenClaimsSchema.and(
+  z.looseObject({
+    aud: z.literal(INTERNAL_READ_PROXY_AUDIENCE),
+    scope: z.literal(INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE),
+    client_id: z.literal('kilo-web'),
+    sid: UtsClientAccessTokenClaimsSchema.shape.sid.nonoptional(),
+    auth_time: UtsClientAccessTokenClaimsSchema.shape.auth_time.nonoptional(),
+    amr: UtsClientAccessTokenClaimsSchema.shape.amr.nonoptional(),
+    decision_binding: InternalReadProxyMintDecisionBindingSchema.optional(),
+  })
+);
 
 export type VerifiedStaff = {
   sub: string;
@@ -130,6 +131,30 @@ export function extractBearer(request: Request, headerName: string): string | nu
   return token.length > 0 ? token : null;
 }
 
+async function verifyWorkloadJwt<K extends 'identity_rejected' | 'unauthorized'>(
+  request: Request,
+  target: { scope: string; workloads: readonly string[] },
+  verifier: Verifier<false>,
+  waitUntil: WaitUntil,
+  rejectedKind: K
+) {
+  const auth = request.headers.get('authorization');
+  if (auth === null) return { ok: false as const, kind: rejectedKind };
+  const result = await verifier.verify(auth, { issuer: 'sts', scope: target.scope }, { waitUntil });
+  if (!result.ok)
+    return result.status === 503
+      ? { ok: false as const, kind: 'unavailable' as const, retryAfterSeconds: 15 }
+      : { ok: false as const, kind: rejectedKind };
+  if (
+    result.credential !== 'access_token' ||
+    result.issuerKind !== 'sts' ||
+    result.caller.kind !== 'service' ||
+    !target.workloads.includes(result.caller.workload)
+  )
+    return { ok: false as const, kind: rejectedKind };
+  return { ok: true as const, workload: result.caller.workload, claims: result.claims };
+}
+
 /**
  * Verifies one STS workload JWT: the credential must be an STS access token for `scope` from the
  * named service workload. A verifier 503 maps to `unavailable` (retry-after 15); every other
@@ -142,23 +167,9 @@ export async function verifyStsWorkload(
   verifier: Verifier<false>,
   waitUntil: WaitUntil
 ): Promise<StsWorkloadAuthResult> {
-  const auth = request.headers.get('authorization');
-  if (auth === null) return { ok: false, kind: 'identity_rejected' };
-  const result = await verifier.verify(auth, { issuer: 'sts', scope }, { waitUntil });
-  if (!result.ok) {
-    return result.status === 503
-      ? { ok: false, kind: 'unavailable', retryAfterSeconds: 15 }
-      : { ok: false, kind: 'identity_rejected' };
-  }
-  if (
-    result.credential !== 'access_token' ||
-    result.issuerKind !== 'sts' ||
-    result.caller.kind !== 'service' ||
-    result.caller.workload !== workload
-  ) {
-    return { ok: false, kind: 'identity_rejected' };
-  }
-  return { ok: true };
+  const target = { scope, workloads: [workload] };
+  const token = await verifyWorkloadJwt(request, target, verifier, waitUntil, 'identity_rejected');
+  return token.ok ? { ok: true } : token;
 }
 
 /**
@@ -173,33 +184,15 @@ export async function verifyQueryWorkloadToken(
   verifier: Verifier<false>,
   waitUntil: WaitUntil
 ): Promise<QueryWorkloadAuthResult> {
-  const auth = request.headers.get('authorization');
-  if (auth === null) return { ok: false, kind: 'unauthorized' };
-  const result = await verifier.verify(
-    auth,
-    { issuer: 'sts', scope: expected.scope },
-    { waitUntil }
-  );
-  if (!result.ok) {
-    return result.status === 503
-      ? { ok: false, kind: 'unavailable', retryAfterSeconds: 15 }
-      : { ok: false, kind: 'unauthorized' };
-  }
-  if (
-    result.credential !== 'access_token' ||
-    result.issuerKind !== 'sts' ||
-    result.caller.kind !== 'service' ||
-    !expected.workloads.includes(result.caller.workload)
-  ) {
-    return { ok: false, kind: 'unauthorized' };
-  }
-  const jti = InternalReadProxyTokenIdSchema.safeParse(result.claims.jti);
+  const token = await verifyWorkloadJwt(request, expected, verifier, waitUntil, 'unauthorized');
+  if (!token.ok) return token;
+  const jti = InternalReadProxyTokenIdSchema.safeParse(token.claims.jti);
   if (!jti.success) return { ok: false, kind: 'unauthorized' };
   return {
     ok: true,
-    workload: result.caller.workload,
+    workload: token.workload,
     jti: jti.data,
-    expiresAtMs: result.claims.exp * 1000,
+    expiresAtMs: token.claims.exp * 1000,
   };
 }
 

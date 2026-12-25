@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { SecurityConfigForm } from './SecurityConfigForm';
 import {
   buildSecurityConfigFormState,
+  buildSecurityConfigSaveMutationInput,
   buildSecurityConfigSavePayload,
   type SecurityConfigFormState,
 } from './security-config-types';
@@ -70,6 +71,59 @@ describe('SecurityConfigForm config round-trip', () => {
   });
 });
 
+describe('buildSecurityConfigSaveMutationInput', () => {
+  it('maps SLA days and preserves every config field for the mutation payload', () => {
+    const payload = buildSecurityConfigSavePayload({
+      ...baseFormState,
+      slaConfig: { critical: 1, high: 2, medium: 3, low: 4 },
+      autoRemediationRequireApproval: false,
+      slaNotificationWarningDays: 7,
+    });
+
+    const input = buildSecurityConfigSaveMutationInput(payload, 42);
+
+    expect(input).toEqual({
+      expectedRevision: 42,
+      slaCriticalDays: 1,
+      slaHighDays: 2,
+      slaMediumDays: 3,
+      slaLowDays: 4,
+      slaEnabled: true,
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+      triageModelSlug: 'triage-model',
+      analysisModelSlug: 'analysis-model',
+      modelSlug: 'analysis-model',
+      analysisMode: 'auto',
+      autoDismissEnabled: false,
+      autoDismissConfidenceThreshold: 'high',
+      autoAnalysisEnabled: false,
+      autoAnalysisMinSeverity: 'high',
+      autoAnalysisIncludeExisting: false,
+      autoRemediationEnabled: true,
+      autoRemediationMinSeverity: 'high',
+      autoRemediationIncludeExisting: false,
+      autoRemediationRequireApproval: false,
+      remediationModelSlug: 'remediation-model',
+      slaNotificationsEnabled: false,
+      slaNotificationMinSeverity: 'high',
+      slaNotificationWarningDays: 7,
+      newFindingNotificationsEnabled: false,
+      newFindingNotificationMinSeverity: 'high',
+    });
+    expect(input).not.toHaveProperty('critical');
+    expect(input).not.toHaveProperty('high');
+    expect(input).not.toHaveProperty('medium');
+    expect(input).not.toHaveProperty('low');
+  });
+
+  it('preserves a null expectedRevision for first saves', () => {
+    const payload = buildSecurityConfigSavePayload(baseFormState);
+
+    expect(buildSecurityConfigSaveMutationInput(payload, null).expectedRevision).toBeNull();
+  });
+});
+
 it('shows the repository picker before Security Agent is enabled', () => {
   const html = renderToStaticMarkup(
     React.createElement(SecurityConfigForm, {
@@ -86,6 +140,78 @@ it('shows the repository picker before Security Agent is enabled', () => {
   expect(html).toContain('Repository selection');
   expect(html).toContain('Search repositories...');
   expect(html).not.toContain('AI models');
+});
+
+it('resets to the shared default form state from the Reset defaults action', async () => {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { parseHTML } = requireFromNext('linkedom') as {
+    parseHTML: (html: string) => { window: Window & typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing settings form test root');
+
+  const globals = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    requestAnimationFrame: jest.fn(() => 1),
+    cancelAnimationFrame: jest.fn(),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = Object.fromEntries(
+    Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)])
+  );
+  Object.assign(globalThis, globals);
+  const root = createRoot(container);
+  const onSave = jest.fn();
+
+  try {
+    await act(() =>
+      root.render(
+        React.createElement(SecurityConfigForm, {
+          initialConfig: buildSecurityConfigFormState({
+            slaCriticalDays: 5,
+            autoRemediationRequireApproval: false,
+            selectedRepositoryIds: [1],
+          }),
+          repositories: [
+            { id: 1, fullName: 'o/r', name: 'r', private: true, dependabotAlerts: 'enabled' },
+          ],
+          viewState: { enabled: true, isSaving: false, isToggling: false },
+          onSave,
+          onToggleEnabled: jest.fn(),
+        })
+      )
+    );
+
+    const resetButton = [...container.querySelectorAll('button')].find(button =>
+      button.textContent?.includes('Reset defaults')
+    );
+    if (!resetButton) throw new Error('Missing Reset defaults button');
+    await act(() => {
+      resetButton.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+
+    const saveButton = [...container.querySelectorAll('button')].find(button =>
+      button.textContent?.includes('Save changes')
+    );
+    if (!saveButton) throw new Error('Missing Save changes button');
+    await act(() => {
+      saveButton.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+
+    expect(onSave).toHaveBeenCalledWith(
+      buildSecurityConfigSavePayload(buildSecurityConfigFormState(undefined)),
+      undefined
+    );
+  } finally {
+    await act(() => root.unmount());
+    Object.assign(globalThis, previous);
+  }
 });
 
 it('shows a saved form after enable persists the only draft change', async () => {

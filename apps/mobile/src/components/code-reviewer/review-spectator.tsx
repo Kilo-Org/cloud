@@ -3,11 +3,14 @@ import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { SessionMessageList } from '@/components/agents/session-message-list';
 import { SessionSkeletonMessages } from '@/components/agents/session-detail-skeleton';
 import {
+  mergeSessionMessages,
+  mergeSpectatorRows,
+  readSessionMessagesCursor,
   resolveReviewSpectatorMode,
   retainPolledSpectatorRows,
   reviewSpectatorStreamInfoInterval,
@@ -16,6 +19,7 @@ import { useReviewSpectatorLiveStream } from '@/components/code-reviewer/review-
 import { CompactRetry } from '@/components/code-reviewer/review-spectator-retry';
 import {
   formatSpectatorTime,
+  type GetSessionMessagesResult,
   type SpectatorRow,
   spectatorRowsFromEntries,
 } from '@/components/code-reviewer/review-spectator-rows';
@@ -68,6 +72,7 @@ export function ReviewSpectator({
 }: Readonly<ReviewSpectatorProps>) {
   const { t } = useTranslation();
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
 
   const streamInfo = useQuery({
@@ -84,10 +89,33 @@ export function ReviewSpectator({
     resolveReviewSpectatorMode(info, status, liveRows.length);
   const isLiveCloud = liveCloudId !== null;
 
+  const sessionMessagesQueryOptions = trpc.codeReviews.getSessionMessages.queryOptions({
+    reviewId,
+  });
   const sessionMessages = useQuery({
-    ...trpc.codeReviews.getSessionMessages.queryOptions({ reviewId }),
+    ...sessionMessagesQueryOptions,
     enabled: Boolean(info) && shouldLoadHistory,
     refetchInterval: shouldPollMessages ? 2000 : false,
+    queryFn: async context => {
+      const cached = queryClient.getQueryData<GetSessionMessagesResult>(
+        sessionMessagesQueryOptions.queryKey
+      );
+      const cursor = readSessionMessagesCursor(cached);
+      const requestOptions =
+        cursor === undefined
+          ? sessionMessagesQueryOptions
+          : trpc.codeReviews.getSessionMessages.queryOptions({ reviewId, cursor });
+      const queryFn = requestOptions.queryFn;
+      if (queryFn === undefined) {
+        throw new Error('getSessionMessages query options are missing a query function');
+      }
+      const requestContext: Parameters<typeof queryFn>[0] = {
+        ...context,
+        queryKey: requestOptions.queryKey,
+      };
+      const response = await queryFn(requestContext);
+      return mergeSessionMessages(cached, response);
+    },
   });
 
   useRefetchSessionMessagesOnTerminal(isTerminal, shouldLoadHistory, sessionMessages.refetch);
@@ -100,19 +128,42 @@ export function ReviewSpectator({
     setLiveError,
   });
 
-  const historicalRows = useMemo(
-    () =>
-      sessionMessages.data?.success ? spectatorRowsFromEntries(sessionMessages.data.entries) : [],
-    [sessionMessages.data]
-  );
-  const retainedHistoryRef = useRef<readonly SpectatorRow[]>([]);
+  const transcriptRowsCacheRef = useRef<{
+    reviewId: string;
+    data: Extract<GetSessionMessagesResult, { success: true }>;
+    rows: SpectatorRow[];
+  } | null>(null);
+  const historicalRows = useMemo(() => {
+    const data = sessionMessages.data;
+    if (!data?.success) {
+      transcriptRowsCacheRef.current = null;
+      return [];
+    }
+    const cached = transcriptRowsCacheRef.current;
+    if (cached?.reviewId === reviewId && cached.data === data) {
+      return cached.rows;
+    }
+    const rows =
+      cached?.reviewId === reviewId
+        ? mergeSpectatorRows(cached.rows, cached.data, data)
+        : spectatorRowsFromEntries(data.entries);
+    transcriptRowsCacheRef.current = { reviewId, data, rows };
+    return rows;
+  }, [reviewId, sessionMessages.data]);
+  const retainedHistoryRef = useRef<{ reviewId: string; rows: readonly SpectatorRow[] }>({
+    reviewId,
+    rows: [],
+  });
+  if (retainedHistoryRef.current.reviewId !== reviewId) {
+    retainedHistoryRef.current = { reviewId, rows: [] };
+  }
   const displayHistory = retainPolledSpectatorRows(
     historicalRows,
-    retainedHistoryRef.current,
+    retainedHistoryRef.current.rows,
     shouldPollMessages
   );
   if (historicalRows.length > 0) {
-    retainedHistoryRef.current = historicalRows;
+    retainedHistoryRef.current = { reviewId, rows: historicalRows };
   }
 
   const transcriptRows =

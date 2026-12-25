@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applyViewedFilesToggle,
   getViewedFilesSnapshot,
+  isViewedFileSnapshot,
   resetViewedFilesStoreForTests,
   revalidateAllViewedFiles,
   revalidateViewedFiles,
@@ -61,9 +62,7 @@ async function waitFor(predicate: () => boolean, attempts = 50): Promise<void> {
 }
 
 /** A `() => void` listener stub (typed so a void-returning parameter accepts it). */
-function listenerStub() {
-  return vi.fn<() => void>();
-}
+const listenerStub = () => vi.fn<() => void>();
 
 function durableStore(initial: string[] = []): string[] {
   const durable = [...initial];
@@ -96,6 +95,8 @@ describe('viewed-files-store', () => {
     await waitFor(() => listener.mock.calls.length > 0);
     expect(storeMocks.getViewedFiles).toHaveBeenCalledWith(REF, SHA1);
     expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: ['a.ts'], isLoading: false });
+    expect(isViewedFileSnapshot(REF, SHA1, 'a.ts')).toBe(true);
+    expect(isViewedFileSnapshot(REF, SHA1, 'b.ts')).toBe(false);
     expect(listener).toHaveBeenCalledTimes(1);
 
     unsubscribe();

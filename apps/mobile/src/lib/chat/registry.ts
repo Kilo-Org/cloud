@@ -27,6 +27,7 @@ import {
   forgetState,
   moveState,
   NOTHING,
+  notifyChatsChanged,
   type Question,
   resolveSessionId,
   snapshotOf,
@@ -487,6 +488,7 @@ export async function startChat(
       status: 'idle',
       record,
     });
+    notifyChatsChanged();
     return handle.id;
   } catch (error) {
     await abandonStart(runtime, handle.id, scope);
@@ -977,6 +979,7 @@ async function askInTurn(
   let { model, effort } = question;
   let from = question.from;
   let current = resolveSessionId(sessionId);
+  let firstQuestionRemembered = false;
   try {
     const held = chats.get(current);
     if (held?.answering !== undefined) {
@@ -1010,6 +1013,7 @@ async function askInTurn(
     await keepAsked(current);
     if (before.turns.length === 0 && before.asked === null && before.displaced.length === 0) {
       await rememberFirstQuestion(current, text);
+      firstQuestionRemembered = true;
     }
     change(current, {
       asked: text,
@@ -1065,6 +1069,11 @@ async function askInTurn(
       failed: reason(error),
       failureKey,
     });
+    /* A question that named the chat but failed before it started working
+       leaves the chat idle, so the working transition cannot tell the list. */
+    if (firstQuestionRemembered) {
+      notifyChatsChanged();
+    }
   }
 }
 

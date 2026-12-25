@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   magic_link_tokens,
   passkey_credentials,
@@ -8,6 +9,7 @@ import {
   platform_bot_grants,
   user_auth_provider,
 } from '@kilocode/db/schema';
+import { enqueueWebhookTriggerErasure } from '@kilocode/db/external-side-effect-outbox';
 import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { isGmailEmailDomain } from '@kilocode/uts-contracts';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
@@ -33,6 +35,10 @@ import {
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
+import {
+  flushWebhookTriggerErasureForUser,
+  WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+} from '@/lib/user/webhook-trigger-erasure';
 
 export type MagicLinkRecoveryResult = {
   removedProviders: AuthProviderId[];
@@ -163,6 +169,25 @@ export async function resetAccountToMagicLink(
       .update(kilocode_users)
       .set({ discord_server_membership_verified_at: null })
       .where(eq(kilocode_users.id, kiloUserId));
+    // Personal webhook and scheduled triggers act as the recovered account.
+    // Remove them with the other credentials and durably capture their worker
+    // Trigger DOs in the same transaction so rollback leaves both untouched.
+    const personalWebhookTriggers = await tx
+      .delete(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          eq(cloud_agent_webhook_triggers.user_id, kiloUserId),
+          isNull(cloud_agent_webhook_triggers.organization_id)
+        )
+      )
+      .returning({ triggerId: cloud_agent_webhook_triggers.trigger_id });
+    if (personalWebhookTriggers.length > 0) {
+      await enqueueWebhookTriggerErasure(tx, {
+        userId: kiloUserId,
+        personalTriggerIds: personalWebhookTriggers.map(row => row.triggerId),
+        organizationTriggers: [],
+      });
+    }
     // Tokens are stored under the delivered address at issuance, so a lookup
     // by the account's exact or normalized spelling misses mixed-case and
     // `+tag`/Gmail-dot spellings of the same mailbox. Scan the account's
@@ -326,6 +351,16 @@ export async function resetAccountToMagicLink(
   }
 
   await scheduleDeviceSessionRealtimeClose({ kiloUserId });
+
+  try {
+    await flushWebhookTriggerErasureForUser(kiloUserId, {
+      deadlineMs: Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+    });
+  } catch (error) {
+    console.warn('Webhook trigger erasure deferred', {
+      errorName: error instanceof Error ? error.name : 'Unknown',
+    });
+  }
 
   return {
     removedProviders: outcome.removedProviders,

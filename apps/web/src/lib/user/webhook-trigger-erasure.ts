@@ -8,8 +8,12 @@ import {
   rearmFailedWebhookTriggerErasures,
   releaseWebhookTriggerErasureClaim,
 } from '@kilocode/db/external-side-effect-outbox';
-import type { WebhookTriggerErasureOutboxPayload } from '@kilocode/db/schema';
+import {
+  cloud_agent_webhook_triggers,
+  type WebhookTriggerErasureOutboxPayload,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 
 export type WebhookTriggerErasureOptions = {
@@ -69,11 +73,27 @@ function isWebhookTriggerErasurePayload(
   );
 }
 
+async function livePersonalTriggerIds(userId: string, triggerIds: string[]): Promise<Set<string>> {
+  if (triggerIds.length === 0) return new Set();
+  const rows = await db
+    .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+    .from(cloud_agent_webhook_triggers)
+    .where(
+      and(
+        eq(cloud_agent_webhook_triggers.user_id, userId),
+        isNull(cloud_agent_webhook_triggers.organization_id),
+        inArray(cloud_agent_webhook_triggers.trigger_id, triggerIds)
+      )
+    );
+  return new Set(rows.map(row => row.triggerId));
+}
+
 /**
  * Deletes the personal Trigger DOs captured for an erased account and clears
  * the deleted creator's profile from organization triggers that outlive it.
  * Calls are idempotent so both the post-commit attempt and cron retries can
- * safely rerun after a partial failure.
+ * safely rerun after a partial failure. Personal triggers recreated by the
+ * account after erasure are left alone.
  */
 export async function purgeWebhookTriggersForErasure(
   payload: WebhookTriggerErasureOutboxPayload,
@@ -85,8 +105,10 @@ export async function purgeWebhookTriggersForErasure(
 
   const { deleteWorkerTrigger, updateWorkerTrigger } =
     await import('@/lib/webhook-agent/webhook-agent-client');
+  const liveTriggerIds = await livePersonalTriggerIds(payload.userId, payload.personalTriggerIds);
 
   for (const triggerId of payload.personalTriggerIds) {
+    if (liveTriggerIds.has(triggerId)) continue;
     const purge = await deleteWorkerTrigger(
       payload.userId,
       undefined,
@@ -129,7 +151,10 @@ export async function flushWebhookTriggerErasureForUser(
   if (!isWebhookTriggerErasurePayload(marker.payload)) return;
 
   await purgeWebhookTriggersForErasure(marker.payload, options);
-  await deleteWebhookTriggerErasure(db, userId);
+  await deleteWebhookTriggerErasure(db, userId, {
+    claimedAt: marker.claimed_at,
+    payload: marker.payload,
+  });
 }
 
 /**
@@ -183,7 +208,10 @@ export async function dispatchQueuedWebhookTriggerErasures(
 
       try {
         await purgeWebhookTriggersForErasure(row.payload, { deadlineMs: deadlineAt });
-        await deleteWebhookTriggerErasure(db, row.payload.userId);
+        await deleteWebhookTriggerErasure(db, row.payload.userId, {
+          claimedAt,
+          payload: row.payload,
+        });
         summary.delivered += 1;
       } catch (error) {
         if (Date.now() >= deadlineAt) {

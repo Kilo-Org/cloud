@@ -481,7 +481,12 @@ export function webhookTriggerErasureOutboxId(userId: string): string {
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
-/** Enqueues durable worker cleanup for triggers removed from the registry. */
+/**
+ * Enqueues durable worker cleanup for triggers removed from the registry. If a
+ * marker for the same user is already present (pending, claimed, delivered or
+ * failed), merges the trigger lists, deduplicates them, and re-arms the row
+ * so newly removed trigger IDs are never dropped.
+ */
 export async function enqueueWebhookTriggerErasure(
   database: SideEffectOutboxDatabase,
   payload: WebhookTriggerErasureOutboxPayload
@@ -493,7 +498,52 @@ export async function enqueueWebhookTriggerErasure(
       invitation_id: webhookTriggerErasureOutboxId(payload.userId),
       payload,
     })
-    .onConflictDoNothing({ target: external_side_effect_outbox.invitation_id });
+    .onConflictDoUpdate({
+      target: external_side_effect_outbox.invitation_id,
+      set: {
+        payload: sql`jsonb_build_object(
+          'userId', excluded.payload->>'userId',
+          'personalTriggerIds', (
+            SELECT coalesce(jsonb_agg(personal_id ORDER BY personal_id), '[]'::jsonb)
+            FROM (
+              SELECT jsonb_array_elements_text(
+                CASE WHEN jsonb_typeof(${external_side_effect_outbox.payload}->'personalTriggerIds') = 'array'
+                  THEN ${external_side_effect_outbox.payload}->'personalTriggerIds'
+                  ELSE '[]'::jsonb END
+              ) AS personal_id
+              UNION
+              SELECT jsonb_array_elements_text(
+                CASE WHEN jsonb_typeof(excluded.payload->'personalTriggerIds') = 'array'
+                  THEN excluded.payload->'personalTriggerIds'
+                  ELSE '[]'::jsonb END
+              ) AS personal_id
+            ) merged_personal
+          ),
+          'organizationTriggers', (
+            SELECT coalesce(jsonb_agg(org_trigger ORDER BY org_trigger->>'organizationId', org_trigger->>'triggerId'), '[]'::jsonb)
+            FROM (
+              SELECT jsonb_array_elements(
+                CASE WHEN jsonb_typeof(${external_side_effect_outbox.payload}->'organizationTriggers') = 'array'
+                  THEN ${external_side_effect_outbox.payload}->'organizationTriggers'
+                  ELSE '[]'::jsonb END
+              ) AS org_trigger
+              UNION
+              SELECT jsonb_array_elements(
+                CASE WHEN jsonb_typeof(excluded.payload->'organizationTriggers') = 'array'
+                  THEN excluded.payload->'organizationTriggers'
+                  ELSE '[]'::jsonb END
+              ) AS org_trigger
+            ) merged_org
+          )
+        )`,
+        status: 'pending',
+        attempts: 0,
+        next_attempt_at: sql`now()`,
+        claimed_at: null,
+        delivered_at: null,
+        last_error: null,
+      },
+    });
 }
 
 export async function getWebhookTriggerErasure(
@@ -513,19 +563,30 @@ export async function getWebhookTriggerErasure(
   return row ?? null;
 }
 
-/** Removes a user's completed webhook trigger erasure marker, if one exists. */
+/**
+ * Removes a user's completed webhook trigger erasure marker, if one exists.
+ * When `fence` is supplied the delete only matches the exact row state that was
+ * processed, so a concurrent enqueue that merged new trigger IDs or re-armed
+ * the row leaves the marker in place.
+ */
 export async function deleteWebhookTriggerErasure(
   database: SideEffectOutboxDatabase,
-  userId: string
+  userId: string,
+  fence?: { claimedAt: string | null; payload: WebhookTriggerErasureOutboxPayload }
 ): Promise<void> {
-  await database
-    .delete(external_side_effect_outbox)
-    .where(
-      and(
-        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
-        eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(userId))
-      )
+  const conditions = [
+    eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
+    eq(external_side_effect_outbox.invitation_id, webhookTriggerErasureOutboxId(userId)),
+  ];
+  if (fence) {
+    conditions.push(
+      fence.claimedAt === null
+        ? isNull(external_side_effect_outbox.claimed_at)
+        : eq(external_side_effect_outbox.claimed_at, fence.claimedAt),
+      sql`${external_side_effect_outbox.payload} = ${JSON.stringify(fence.payload)}::jsonb`
     );
+  }
+  await database.delete(external_side_effect_outbox).where(and(...conditions));
 }
 
 /** Claims due pending webhook trigger erasure rows with `FOR UPDATE SKIP LOCKED`. */

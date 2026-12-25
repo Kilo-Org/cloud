@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { eq } from 'drizzle-orm';
+import * as React from 'react';
 
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { maintenance_windows, type User } from '@kilocode/db/schema';
+import { MaintenanceWindowAudience, MaintenanceWindowStatus } from '@kilocode/db/schema-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { MaintenanceWindowInput } from '@/routers/admin/maintenance-router';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 
 let admin: User;
@@ -72,6 +75,52 @@ describe('adminMaintenanceRouter', () => {
       .where(eq(maintenance_windows.id, created.id));
     expect(row.status).toBe('cancelled');
     expect(row.cancelled_at).not.toBeNull();
+  });
+
+  it('defaults audience to all and accepts every canonical audience value', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const { audience: _audience, ...withoutAudience } = windowInput;
+
+    expect(MaintenanceWindowInput.shape.audience.unwrap()).toBe(MaintenanceWindowAudience);
+
+    const defaulted = await caller.admin.maintenance.create(withoutAudience);
+    expect(defaulted.audience).toBe('all');
+
+    for (const audience of MaintenanceWindowAudience.options) {
+      const created = await caller.admin.maintenance.create({ ...windowInput, audience });
+      expect(created.audience).toBe(audience);
+    }
+  });
+
+  it('maps canonical statuses and audiences explicitly in the admin UI', async () => {
+    const globalWithReact = globalThis as { React?: typeof React };
+    const previousReact = globalWithReact.React;
+    globalWithReact.React = React;
+    try {
+      const ui = await import('@/app/admin/components/MaintenanceWindows');
+
+      for (const status of MaintenanceWindowStatus.options) {
+        const badge = ui.statusBadge[status];
+        expect(badge).toBeDefined();
+        expect((badge as React.ReactElement<{ children: string }>).props.children).toBe(status);
+      }
+      expect(ui.statusBadge['unknown' as MaintenanceWindowStatus]).toBeUndefined();
+
+      for (const audience of MaintenanceWindowAudience.options) {
+        expect(ui.audienceLabels[audience]).toBeTruthy();
+        expect(ui.parseAudience(audience)).toBe(audience);
+      }
+      expect(Object.keys(ui.audienceLabels).sort()).toEqual(
+        [...MaintenanceWindowAudience.options].sort()
+      );
+      expect(ui.parseAudience('unknown')).toBeUndefined();
+    } finally {
+      if (previousReact === undefined) {
+        delete globalWithReact.React;
+      } else {
+        globalWithReact.React = previousReact;
+      }
+    }
   });
 
   it('rejects a window that does not end after it starts', async () => {

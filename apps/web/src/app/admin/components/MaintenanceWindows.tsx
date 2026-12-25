@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
+import { MaintenanceWindowAudience, type MaintenanceWindowStatus } from '@kilocode/db/schema-types';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -27,12 +28,20 @@ function formatUtc(iso: string): string {
   return `${date.toISOString().replace('T', ' ').slice(0, 16)} UTC`;
 }
 
-type Status = 'scheduled' | 'cancelled' | 'completed';
+export const statusBadge: Record<MaintenanceWindowStatus, React.ReactNode> = {
+  scheduled: <Badge>scheduled</Badge>,
+  cancelled: <Badge variant="secondary">cancelled</Badge>,
+  completed: <Badge variant="outline">completed</Badge>,
+};
 
-function statusBadge(status: Status) {
-  if (status === 'scheduled') return <Badge>scheduled</Badge>;
-  if (status === 'cancelled') return <Badge variant="secondary">cancelled</Badge>;
-  return <Badge variant="outline">completed</Badge>;
+export const audienceLabels: Record<MaintenanceWindowAudience, string> = {
+  all: 'All organizations',
+  enterprise: 'Enterprise organizations',
+};
+
+export function parseAudience(value: string): MaintenanceWindowAudience | undefined {
+  const parsed = MaintenanceWindowAudience.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
 }
 
 export function MaintenanceWindows() {
@@ -51,7 +60,7 @@ export function MaintenanceWindows() {
     new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString().slice(0, 16)
   );
   const [noticeLeadHours, setNoticeLeadHours] = useState(72);
-  const [audience, setAudience] = useState<'all' | 'enterprise'>('all');
+  const [audience, setAudience] = useState<MaintenanceWindowAudience>('all');
 
   const create = useMutation(
     trpc.admin.maintenance.create.mutationOptions({
@@ -182,10 +191,16 @@ export function MaintenanceWindows() {
                 id="maintenance-audience"
                 className="border-input bg-background h-9 rounded-md border px-3 text-sm"
                 value={audience}
-                onChange={event => setAudience(event.target.value as 'all' | 'enterprise')}
+                onChange={event => {
+                  const nextAudience = parseAudience(event.target.value);
+                  if (nextAudience) setAudience(nextAudience);
+                }}
               >
-                <option value="all">All organizations</option>
-                <option value="enterprise">Enterprise organizations</option>
+                {MaintenanceWindowAudience.options.map(value => (
+                  <option key={value} value={value}>
+                    {audienceLabels[value]}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -232,7 +247,7 @@ export function MaintenanceWindows() {
                     <TableCell>{window.notice_lead_hours}h</TableCell>
                     <TableCell className="text-sm">{window.affected_services.join(', ')}</TableCell>
                     <TableCell>{window.noticed_recipients}</TableCell>
-                    <TableCell>{statusBadge(window.status)}</TableCell>
+                    <TableCell>{statusBadge[window.status]}</TableCell>
                     <TableCell>
                       {window.status === 'scheduled' ? (
                         <Button

@@ -2688,6 +2688,11 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
 api.get('/sessions/active', async c => {
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
+  const sessionId = c.req.query('sessionId');
+  if (sessionId !== undefined) {
+    const session = await stub.getActiveSession(sessionId);
+    return c.json({ sessions: session ? [session] : [] }, 200);
+  }
   const sessions = await stub.getActiveSessions();
   return c.json({ sessions }, 200);
 });

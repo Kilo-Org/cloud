@@ -32,6 +32,11 @@
         },
         "includeCloudAgentSessions": {
           "type": "boolean"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
         }
       }
     },
@@ -39,9 +44,10 @@
       "activesessions",
       "list",
       "organizationid",
-      "includecloudagentsessions"
+      "includecloudagentsessions",
+      "sessionid"
     ],
-    "searchBlob": "activeSessions.list List the user's currently active sessions, optionally scoped to a specific organization and optionally including cloud agent sessions. activesessions list organizationid includecloudagentsessions organizationId includeCloudAgentSessions"
+    "searchBlob": "activeSessions.list List the user's currently active sessions, optionally scoped to a specific organization and optionally including cloud agent sessions. activesessions list organizationid includecloudagentsessions sessionid organizationId includeCloudAgentSessions sessionId"
   },
   "activeSessions.listInstances": {
     "path": "activeSessions.listInstances",

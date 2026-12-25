@@ -667,6 +667,18 @@ describe('mcp-catalog catalog', () => {
       expect(required).toEqual(expect.arrayContaining(['organizationId', 'name', 'color']));
       expect(properties).toEqual(expect.arrayContaining(['organizationId', 'name', 'color']));
     });
+
+    it('publishes the bounded activeSessions.list sessionId contract', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        { inputSchema?: { properties?: Record<string, unknown> } } | undefined
+      >;
+      expect(catalog['activeSessions.list']?.inputSchema?.properties?.['sessionId']).toMatchObject({
+        type: 'string',
+        minLength: 1,
+        maxLength: 200,
+      });
+    });
   });
 
   describe('generateMissingSummaries', () => {

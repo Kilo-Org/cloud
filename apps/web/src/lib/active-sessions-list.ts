@@ -432,6 +432,8 @@ export type ListActiveSessionsInput = {
   organizationId: string | null | undefined;
   /** When true, also merge live cloud-agent root sessions from Postgres. */
   includeCloudAgentSessions: boolean;
+  /** Optional single-session filter forwarded to session-ingest and applied to its response. */
+  sessionId?: string;
   /** Snapshot refreshes must fail rather than confirm partial/empty work on an upstream outage. */
   requireCompleteSnapshot?: boolean;
   /** Caller deadline; aborts the session-ingest fetch. */
@@ -749,6 +751,7 @@ export async function listActiveSessions({
   userId,
   organizationId,
   includeCloudAgentSessions,
+  sessionId,
   requireCompleteSnapshot = false,
   signal,
   deadlineAt,
@@ -850,7 +853,9 @@ export async function listActiveSessions({
       // caller's own deadline ends its wait here too, without cancelling the
       // shared mint the process keeps for later answers.
       const credential = sessionIngestWebRequest(
-        '/api/sessions/active',
+        sessionId === undefined
+          ? '/api/sessions/active'
+          : `/api/sessions/active?sessionId=${encodeURIComponent(sessionId)}`,
         userId,
         STS_SESSION_INGEST_ACTIVE_SESSIONS_READ
       );
@@ -927,7 +932,10 @@ export async function listActiveSessions({
           }
           throw validated.error;
         }
-        parsed = validated.data;
+        parsed =
+          sessionId === undefined
+            ? validated.data
+            : { sessions: validated.data.sessions.filter(session => session.id === sessionId) };
         logRetriedProcedure({ outcome: 'completed' });
       }
     } catch (error) {
@@ -1162,6 +1170,13 @@ export async function listActiveSessions({
         sessions.push(mapHostedCandidate(candidate));
       }
     }
+  }
+
+  // Apply the single-session filter before the outage guard: an unrelated
+  // cloud or hosted row must not turn a failed worker read into an empty,
+  // authoritative-looking roster for the requested session.
+  if (sessionId !== undefined) {
+    sessions = sessions.filter(session => session.id === sessionId);
   }
 
   // The merged list is built now, so an empty answer is only authoritative

@@ -80,18 +80,23 @@ jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateBoundedInternalServiceToken: () => 'test-token',
 }));
 
+const mockSessionIngestPaths: string[] = [];
+
 jest.mock('@/lib/session-ingest-web-request', () => ({
   assertSessionIngestWebDestination: () => {},
-  sessionIngestWebRequest: async (path: string) => ({
-    url: `https://session-ingest.test${path}`,
-    init: {
-      headers: {
-        Authorization: 'Bearer test-token',
-        'x-kilo-service-authorization': 'Bearer fixture-sts-service',
+  sessionIngestWebRequest: async (path: string) => {
+    mockSessionIngestPaths.push(path);
+    return {
+      url: `https://session-ingest.test${path}`,
+      init: {
+        headers: {
+          Authorization: 'Bearer test-token',
+          'x-kilo-service-authorization': 'Bearer fixture-sts-service',
+        },
+        redirect: 'error' as const,
       },
-      redirect: 'error' as const,
-    },
-  }),
+    };
+  },
 }));
 
 jest.mock('@/lib/bounded-service-fetch', () => ({
@@ -117,6 +122,7 @@ jest.mock('@/lib/session-associated-pr', () => {
 import { listActiveSessions } from './active-sessions-list';
 
 beforeEach(() => {
+  mockSessionIngestPaths.length = 0;
   selectMock.mockClear();
   chain.from.mockClear();
   chain.leftJoin.mockClear();
@@ -197,6 +203,30 @@ describe('listActiveSessions heartbeat enrichment', () => {
       );
     }
   );
+
+  it('forwards sessionId and narrows the worker roster before enrichment', async () => {
+    const result = await listActiveSessions({
+      userId: 'user-1',
+      organizationId: undefined,
+      includeCloudAgentSessions: false,
+      sessionId: 'personal',
+    });
+
+    expect(mockSessionIngestPaths).toEqual(['/api/sessions/active?sessionId=personal']);
+    expect(result.sessions.map(session => session.id)).toEqual(['personal']);
+  });
+
+  it('skips Postgres enrichment when the targeted session is inactive', async () => {
+    const result = await listActiveSessions({
+      userId: 'user-1',
+      organizationId: undefined,
+      includeCloudAgentSessions: false,
+      sessionId: 'missing',
+    });
+
+    expect(result.sessions).toEqual([]);
+    expect(selectMock).not.toHaveBeenCalled();
+  });
 
   it('prefers a non-blank stored title over the heartbeat title', async () => {
     where.mockResolvedValueOnce(enrichmentRows.map(row => ({ ...row, title: 'Renamed Session' })));

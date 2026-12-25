@@ -568,7 +568,7 @@ export function createMobileAgentSessionManager({
           cloudAgentSessionId,
         };
       }
-      const active = await trpcClient.activeSessions.list.query();
+      const active = await trpcClient.activeSessions.list.query({ sessionId: kiloSessionId });
       const activeSession = active.sessions.find(s => s.id === kiloSessionId);
       if (!activeSession) {
         return { type: 'read-only', kiloSessionId };

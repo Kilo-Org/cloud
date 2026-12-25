@@ -464,6 +464,7 @@ export class WorkspaceProcesses {
         collector.truncated ||
         collector.withheldBytes > 0 ||
         collector.droppedBytes > 0 ||
+        collector.outputGaps.length > 0 ||
         record?.error === 'output_drain_timeout' ||
         started.replayed;
       logControlDiagnostic('sandbox_v1_exec_finished', {
@@ -579,16 +580,15 @@ export class WorkspaceProcesses {
   }
 
   /**
-   * Collects an `exec`'s output inside its window and returns the credit on the socket the output
-   * arrived on.
+   * Collects an `exec`'s output inside the window granted when it started. Accepting a frame
+   * never returns credit: the wrapper already holds the full output window.
    */
-  acceptOutput(data: ProcessOutputFrame, creditSocket: WebSocket): void {
+  acceptOutput(data: ProcessOutputFrame): void {
     const collectors = this.execOutput.get(data.processId);
     if (collectors === undefined || collectors.size === 0) return;
     const chunk = Buffer.from(data.data, 'base64');
     const bytes = chunk.byteLength;
     let decoded: string | null = null;
-    let accepted = false;
     for (const collector of collectors) {
       if (collector.bytes + bytes > EXEC_OUTPUT_LIMIT_BYTES) {
         collector.truncated = true;
@@ -598,15 +598,7 @@ export class WorkspaceProcesses {
       if (decoded === null) decoded = chunk.toString('utf8');
       if (data.stream === 'stdout') collector.stdout.push(decoded);
       else collector.stderr.push(decoded);
-      accepted = true;
     }
-    if (!accepted || creditSocket.readyState !== WebSocket.OPEN) return;
-    // Return the credit once per incoming frame so the wrapper keeps streaming inside the window.
-    this.owners.wrapper.send(creditSocket, {
-      type: 'sandbox.process.credit',
-      processId: data.processId,
-      bytes,
-    });
   }
 
   nextWorkspaceProcessSignalAt(): number | null {

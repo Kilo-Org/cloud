@@ -31,10 +31,21 @@ const utsFeedWorkspaceAliases = [
   ['@kilocode/sts-contracts', '../../packages/sts-contracts/src/index.ts'],
   ['@kilocode/uts-contracts', '../../packages/uts-contracts/src/index.ts'],
   ['@kilocode/verify', '../../packages/verify/src/index.ts'],
-].map(([name, relative]) => ({
-  find: new RegExp(`^${name}$`),
-  replacement: fileURLToPath(new URL(relative, import.meta.url).href),
-}));
+].flatMap(([name, relative]) => {
+  const sourceDirectory = fileURLToPath(
+    new URL(relative.slice(0, relative.lastIndexOf('/') + 1), import.meta.url)
+  );
+  return [
+    {
+      find: new RegExp(`^${name}$`),
+      replacement: fileURLToPath(new URL(relative, import.meta.url).href),
+    },
+    {
+      find: new RegExp(`^${name}/(.+)$`),
+      replacement: `${sourceDirectory}$1.ts`,
+    },
+  ];
+});
 
 /**
  * An auxiliary Worker behind a real service binding. It throws the same typed

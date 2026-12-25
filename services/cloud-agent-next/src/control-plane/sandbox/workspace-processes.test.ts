@@ -1054,17 +1054,14 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
     );
 
     const partial = Buffer.from('partial output').toString('base64');
-    h.processes.acceptOutput(
-      {
-        type: 'sandbox.process.output',
-        processId: 'p-truncated',
-        seq: 0,
-        stream: 'stdout',
-        data: partial,
-      },
-      h.socket
-    );
-    expect(creditFrames(h.sent)).toHaveLength(2);
+    h.processes.acceptOutput({
+      type: 'sandbox.process.output',
+      processId: 'p-truncated',
+      seq: 0,
+      stream: 'stdout',
+      data: partial,
+    });
+    expect(creditFrames(h.sent)).toHaveLength(1);
 
     await deliverHeartbeat(db, h.processes, h.state, []);
 
@@ -1151,16 +1148,13 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
         'replayed exec did not credit the started process'
       );
 
-      h.processes.acceptOutput(
-        {
-          type: 'sandbox.process.output',
-          processId: serverPid,
-          seq: 0,
-          stream: 'stdout',
-          data: Buffer.from('replayed').toString('base64'),
-        },
-        h.socket
-      );
+      h.processes.acceptOutput({
+        type: 'sandbox.process.output',
+        processId: serverPid,
+        seq: 0,
+        stream: 'stdout',
+        data: Buffer.from('replayed').toString('base64'),
+      });
       recordSandboxProcessExit(db, {
         pid: serverPid,
         exitCode: 0,
@@ -1222,29 +1216,23 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
       expect(h.startCalls).toHaveLength(0);
 
       const creditsAfterStart = creditFrames(h.sent).length;
-      h.processes.acceptOutput(
-        {
-          type: 'sandbox.process.output',
-          processId: aliasPid,
-          seq: 0,
-          stream: 'stdout',
-          data: Buffer.from('from-alias').toString('base64'),
-        },
-        h.socket
-      );
+      h.processes.acceptOutput({
+        type: 'sandbox.process.output',
+        processId: aliasPid,
+        seq: 0,
+        stream: 'stdout',
+        data: Buffer.from('from-alias').toString('base64'),
+      });
       expect(creditFrames(h.sent)).toHaveLength(creditsAfterStart);
 
-      h.processes.acceptOutput(
-        {
-          type: 'sandbox.process.output',
-          processId: serverPid,
-          seq: 1,
-          stream: 'stdout',
-          data: Buffer.from('kept').toString('base64'),
-        },
-        h.socket
-      );
-      expect(creditFrames(h.sent)).toHaveLength(creditsAfterStart + 1);
+      h.processes.acceptOutput({
+        type: 'sandbox.process.output',
+        processId: serverPid,
+        seq: 1,
+        stream: 'stdout',
+        data: Buffer.from('kept').toString('base64'),
+      });
+      expect(creditFrames(h.sent)).toHaveLength(creditsAfterStart);
 
       if (outcome === 'exit') {
         recordSandboxProcessExit(db, {
@@ -1285,16 +1273,13 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
 
       const creditsAfterFinish = creditFrames(h.sent).length;
       for (const processId of [serverPid, aliasPid]) {
-        h.processes.acceptOutput(
-          {
-            type: 'sandbox.process.output',
-            processId,
-            seq: 2,
-            stream: 'stdout',
-            data: Buffer.from('stale').toString('base64'),
-          },
-          h.socket
-        );
+        h.processes.acceptOutput({
+          type: 'sandbox.process.output',
+          processId,
+          seq: 2,
+          stream: 'stdout',
+          data: Buffer.from('stale').toString('base64'),
+        });
       }
       expect(creditFrames(h.sent)).toHaveLength(creditsAfterFinish);
     }
@@ -1333,16 +1318,13 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
     expect(creditFrames(h.sent)).toHaveLength(0);
 
     for (const processId of [serverPid, aliasPid]) {
-      h.processes.acceptOutput(
-        {
-          type: 'sandbox.process.output',
-          processId,
-          seq: 0,
-          stream: 'stdout',
-          data: Buffer.from('stale').toString('base64'),
-        },
-        h.socket
-      );
+      h.processes.acceptOutput({
+        type: 'sandbox.process.output',
+        processId,
+        seq: 0,
+        stream: 'stdout',
+        data: Buffer.from('stale').toString('base64'),
+      });
     }
     expect(creditFrames(h.sent)).toHaveLength(0);
   });
@@ -1366,40 +1348,30 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
       'original exec did not start'
     );
 
-    h.processes.acceptOutput(
-      {
-        type: 'sandbox.process.output',
-        processId,
-        seq: 0,
-        stream: 'stdout',
-        data: Buffer.from('early-').toString('base64'),
-      },
-      h.socket
-    );
-    expect(creditFrames(h.sent)).toHaveLength(2);
+    h.processes.acceptOutput({
+      type: 'sandbox.process.output',
+      processId,
+      seq: 0,
+      stream: 'stdout',
+      data: Buffer.from('early-').toString('base64'),
+    });
+    expect(creditFrames(h.sent)).toHaveLength(1);
 
     const replayed = observeExec(h.processes.exec({ ...request, processId: aliasPid }));
     await waitFor(
-      () => creditFrames(h.sent).length === 3,
+      () => creditFrames(h.sent).length === 2,
       'alias replay did not credit the started process'
     );
-    expect(creditFrames(h.sent).map(frame => frame.processId)).toEqual([
-      processId,
-      processId,
-      processId,
-    ]);
+    expect(creditFrames(h.sent).map(frame => frame.processId)).toEqual([processId, processId]);
 
-    h.processes.acceptOutput(
-      {
-        type: 'sandbox.process.output',
-        processId,
-        seq: 1,
-        stream: 'stdout',
-        data: Buffer.from('shared').toString('base64'),
-      },
-      h.socket
-    );
-    expect(creditFrames(h.sent)).toHaveLength(4);
+    h.processes.acceptOutput({
+      type: 'sandbox.process.output',
+      processId,
+      seq: 1,
+      stream: 'stdout',
+      data: Buffer.from('shared').toString('base64'),
+    });
+    expect(creditFrames(h.sent)).toHaveLength(2);
 
     await deliverHeartbeat(db, h.processes, h.state, []);
     await waitFor(
@@ -1431,16 +1403,13 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
 
     const creditsAfterSettlement = creditFrames(h.sent).length;
     for (const pid of [processId, aliasPid]) {
-      h.processes.acceptOutput(
-        {
-          type: 'sandbox.process.output',
-          processId: pid,
-          seq: 2,
-          stream: 'stdout',
-          data: Buffer.from('stale').toString('base64'),
-        },
-        h.socket
-      );
+      h.processes.acceptOutput({
+        type: 'sandbox.process.output',
+        processId: pid,
+        seq: 2,
+        stream: 'stdout',
+        data: Buffer.from('stale').toString('base64'),
+      });
     }
     expect(creditFrames(h.sent)).toHaveLength(creditsAfterSettlement);
   });
@@ -1498,7 +1467,7 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
     });
   });
 
-  it('fans output to concurrent collectors with one credit per frame and independent limits', async () => {
+  it('fans output to concurrent collectors with one initial credit per exec and independent limits', async () => {
     const { db } = await sqliteFixture();
     const h = createExecHarness({ db });
     const input = {
@@ -1524,30 +1493,24 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
     const chunk = Buffer.alloc(chunkBytes, 'a').toString('base64');
     const acceptedFrames = Math.floor((1024 * 1024) / chunkBytes);
     for (let seq = 0; seq < acceptedFrames; seq += 1) {
-      h.processes.acceptOutput(
-        {
-          type: 'sandbox.process.output',
-          processId: 'p-multi',
-          seq,
-          stream: 'stdout',
-          data: chunk,
-        },
-        h.socket
-      );
-      expect(creditFrames(h.sent).length).toBe(startsSent + seq + 1);
-    }
-
-    h.processes.acceptOutput(
-      {
+      h.processes.acceptOutput({
         type: 'sandbox.process.output',
         processId: 'p-multi',
-        seq: acceptedFrames,
+        seq,
         stream: 'stdout',
         data: chunk,
-      },
-      h.socket
-    );
-    expect(creditFrames(h.sent).length).toBe(startsSent + acceptedFrames);
+      });
+      expect(creditFrames(h.sent).length).toBe(startsSent);
+    }
+
+    h.processes.acceptOutput({
+      type: 'sandbox.process.output',
+      processId: 'p-multi',
+      seq: acceptedFrames,
+      stream: 'stdout',
+      data: chunk,
+    });
+    expect(creditFrames(h.sent).length).toBe(startsSent);
 
     recordSandboxProcessExit(db, {
       pid: 'p-multi',
@@ -1576,7 +1539,7 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
     }
   });
 
-  it('keeps independent limits and credit return when a replayed collector attaches mid-stream', async () => {
+  it('keeps independent limits without returning credit when a replayed collector attaches mid-stream', async () => {
     const { db } = await sqliteFixture();
     const h = createExecHarness({ db });
     const input = {
@@ -1598,24 +1561,21 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
     const acceptedFrames = (1024 * 1024) / chunkBytes;
     const leadingFrames = 4;
     const send = (seq: number, fill: string) => {
-      h.processes.acceptOutput(
-        {
-          type: 'sandbox.process.output',
-          processId: 'p-asymmetric',
-          seq,
-          stream: 'stdout',
-          data: Buffer.alloc(chunkBytes, fill).toString('base64'),
-        },
-        h.socket
-      );
+      h.processes.acceptOutput({
+        type: 'sandbox.process.output',
+        processId: 'p-asymmetric',
+        seq,
+        stream: 'stdout',
+        data: Buffer.alloc(chunkBytes, fill).toString('base64'),
+      });
     };
 
     for (let seq = 0; seq < leadingFrames; seq += 1) send(seq, 'a');
-    expect(creditFrames(h.sent)).toHaveLength(1 + leadingFrames);
+    expect(creditFrames(h.sent)).toHaveLength(1);
 
     const second = observeExec(h.processes.exec(input));
     await waitFor(
-      () => creditFrames(h.sent).length === 2 + leadingFrames,
+      () => creditFrames(h.sent).length === 2,
       'replayed asymmetric exec did not start'
     );
     const secondAttachCredits = creditFrames(h.sent).length;
@@ -1624,18 +1584,18 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
     for (let seq = leadingFrames; seq < acceptedFrames; seq += 1) {
       send(seq, 'b');
       sentFrames += 1;
-      expect(creditFrames(h.sent)).toHaveLength(secondAttachCredits + sentFrames - leadingFrames);
+      expect(creditFrames(h.sent)).toHaveLength(secondAttachCredits);
     }
 
     // The initial collector is now full; the replayed collector still has its own window.
     send(sentFrames, 'c');
     sentFrames += 1;
-    expect(creditFrames(h.sent)).toHaveLength(secondAttachCredits + sentFrames - leadingFrames);
+    expect(creditFrames(h.sent)).toHaveLength(secondAttachCredits);
 
     for (let seq = sentFrames; seq < leadingFrames + acceptedFrames; seq += 1) {
       send(seq, 'c');
       sentFrames += 1;
-      expect(creditFrames(h.sent)).toHaveLength(secondAttachCredits + sentFrames - leadingFrames);
+      expect(creditFrames(h.sent)).toHaveLength(secondAttachCredits);
     }
 
     // Both collectors are full, so further frames are accepted by neither and earn no credit.
@@ -1667,6 +1627,107 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
     expect(secondResult.stdout.startsWith('bbbb')).toBe(true);
     expect(secondResult.stdout.includes('a')).toBe(false);
     expect(secondResult.stdout.includes('z')).toBe(false);
+  });
+
+  it.each<
+    [
+      string,
+      {
+        droppedBytes?: number;
+        withheldBytes?: number;
+        outputGaps?: Array<{ fromSeq: number; toSeq: number; reason: 'ring_trim' }>;
+      },
+    ]
+  >([
+    ['dropped bytes', { droppedBytes: 5 }],
+    ['withheld bytes', { withheldBytes: 11 }],
+    ['output gaps', { outputGaps: [{ fromSeq: 2, toSeq: 3, reason: 'ring_trim' }] }],
+  ])('reports %s as incomplete', async (_label, exitMetadata) => {
+    const { db } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    const processId = 'p-incomplete';
+    const execution = observeExec(
+      h.processes.exec({ processId, argv: ['echo'], timeoutMs: 60_000 })
+    );
+    await waitFor(
+      () =>
+        readSandboxProcess(db, processId)?.status === 'running' &&
+        creditFrames(h.sent).length === 1,
+      'exec did not start'
+    );
+    const chunk = Buffer.alloc(SANDBOX_PROCESS_OUTPUT_CHUNK_BYTES, 'a').toString('base64');
+    for (let seq = 0; seq < 2; seq += 1) {
+      h.processes.acceptOutput({
+        type: 'sandbox.process.output',
+        processId,
+        seq,
+        stream: 'stdout',
+        data: chunk,
+      });
+    }
+    expect(creditFrames(h.sent)).toHaveLength(1);
+
+    recordSandboxProcessExit(db, {
+      pid: processId,
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      error: null,
+      endedAt: Date.now(),
+    });
+    h.processes.acceptExit({
+      type: 'sandbox.process.exit',
+      processId,
+      exitCode: 0,
+      ...exitMetadata,
+    });
+
+    await waitFor(() => execution.isSettled(), 'exec did not settle');
+    const result = await execution.promise;
+    expect(result).toMatchObject({
+      ok: true,
+      processId,
+      exitCode: 0,
+      truncated: true,
+      droppedBytes: exitMetadata.droppedBytes ?? 0,
+      ...(exitMetadata.outputGaps === undefined ? {} : { outputGaps: exitMetadata.outputGaps }),
+    });
+    expect(result.stdout.length).toBe(2 * SANDBOX_PROCESS_OUTPUT_CHUNK_BYTES);
+    expect(creditFrames(h.sent)).toHaveLength(1);
+  });
+
+  it('reports an output drain failure as incomplete', async () => {
+    const { db } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    const processId = 'p-drain-timeout';
+    const execution = observeExec(
+      h.processes.exec({ processId, argv: ['echo'], timeoutMs: 60_000 })
+    );
+    await waitFor(
+      () =>
+        readSandboxProcess(db, processId)?.status === 'running' &&
+        creditFrames(h.sent).length === 1,
+      'exec did not start'
+    );
+    recordSandboxProcessExit(db, {
+      pid: processId,
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      error: 'output_drain_timeout',
+      endedAt: Date.now(),
+    });
+    h.processes.acceptExit(exitFrame(processId));
+
+    await waitFor(() => execution.isSettled(), 'exec did not settle');
+    await expect(execution.promise).resolves.toMatchObject({
+      ok: true,
+      processId,
+      exitCode: 0,
+      truncated: true,
+      exitError: 'output_drain_timeout',
+    });
+    expect(creditFrames(h.sent)).toHaveLength(1);
   });
 
   it('settles immediately when the process row is deleted before the waiter starts', async () => {
@@ -1719,16 +1780,13 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
       });
 
       const credits = creditFrames(h.sent).length;
-      h.processes.acceptOutput(
-        {
-          type: 'sandbox.process.output',
-          processId,
-          seq: 0,
-          stream: 'stdout',
-          data: Buffer.from('stale').toString('base64'),
-        },
-        h.socket
-      );
+      h.processes.acceptOutput({
+        type: 'sandbox.process.output',
+        processId,
+        seq: 0,
+        stream: 'stdout',
+        data: Buffer.from('stale').toString('base64'),
+      });
       expect(creditFrames(h.sent)).toHaveLength(credits);
     }
   );

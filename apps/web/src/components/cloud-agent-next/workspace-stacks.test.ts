@@ -370,9 +370,17 @@ describe('resolveStackedWorkspaceAvailability', () => {
 });
 
 describe('getMostUrgentStackStatus', () => {
-  it('prefers attention over running and failed, and idle for none', () => {
-    expect(getMostUrgentStackStatus(['idle', 'failed', 'busy'])).toBe('running');
-    expect(getMostUrgentStackStatus(['busy', 'permission'])).toBe('attention');
-    expect(getMostUrgentStackStatus([null, 'completed'])).toBe('idle');
+  it('prefers attention over running and failed, and returns null for none', () => {
+    expect(getMostUrgentStackStatus(['idle', 'failed', 'busy'])).toBe('busy');
+    expect(getMostUrgentStackStatus(['busy', 'permission'])).toBe('permission');
+    expect(getMostUrgentStackStatus([null, 'completed'])).toBeNull();
+  });
+
+  it('preserves the original status of the most urgent member', () => {
+    expect(getMostUrgentStackStatus(['question', 'permission'])).toBe('question');
+    expect(getMostUrgentStackStatus(['busy', 'retry'])).toBe('busy');
+    expect(getMostUrgentStackStatus(['retry', 'busy'])).toBe('retry');
+    expect(getMostUrgentStackStatus(['failed', 'system_interrupted'])).toBe('failed');
+    expect(getMostUrgentStackStatus(['system_interrupted', 'failed'])).toBe('system_interrupted');
   });
 });

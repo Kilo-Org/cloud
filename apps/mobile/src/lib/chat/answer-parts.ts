@@ -4,6 +4,16 @@ import { z } from 'zod';
 
 const toolInputSchema = z.record(z.string(), z.unknown());
 
+function findLastIndex<T>(items: readonly T[], predicate: (item: T) => boolean): number {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item !== undefined && predicate(item)) {
+      return index;
+    }
+  }
+  return -1;
+}
+
 function toolInput(raw: string) {
   try {
     return toolInputSchema.parse(JSON.parse(raw));
@@ -101,7 +111,8 @@ export function answerParts({
       });
     }
     case 'toolResult': {
-      const index = parts.findLastIndex(
+      const index = findLastIndex(
+        parts,
         part =>
           part.type === 'tool' &&
           part.callID === event.result.callId &&

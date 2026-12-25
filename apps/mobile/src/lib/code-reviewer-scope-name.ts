@@ -142,7 +142,7 @@ function serializeRecord(userId: string): string {
   // from the write instant, so a load restores the order without reading a
   // clock per name.
   const entries: ScopeNameEntry[] = [...names]
-    .toReversed()
+    .reverse()
     .map(([organizationId, organizationName], index) => ({
       organizationId,
       organizationName,
@@ -223,7 +223,7 @@ async function restore(): Promise<void> {
     const restored = parsed.entries
       .filter(entry => !names.has(entry.organizationId))
       .slice(0, MAX_REMEMBERED_SCOPE_NAMES - names.size)
-      .toReversed();
+      .reverse();
     if (restored.length === 0) {
       return;
     }

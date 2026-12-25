@@ -364,7 +364,7 @@ export function textRow(
       />
     )
   );
-  const ordered = f.paint.rtl ? children.toReversed() : children;
+  const ordered = f.paint.rtl ? [...children].reverse() : children;
   const row = { flexDirection: 'row', alignItems: 'center', flexGap: spec.gap } as const;
   const rect = place(f, {
     x: spec.x,

@@ -9,6 +9,16 @@ import { hasVisibleText } from '@kilocode/app-shared/text';
 import { foldForSearch } from '@/i18n/fold-for-search';
 import * as z from 'zod';
 
+function findLastIndex<T>(items: readonly T[], predicate: (item: T) => boolean): number {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item !== undefined && predicate(item)) {
+      return index;
+    }
+  }
+  return -1;
+}
+
 /** `OrganizationGroupMetadataSchema.name` bound, and the field's `maxLength`. */
 export const ORG_GROUP_NAME_MAX_LENGTH = 80;
 
@@ -184,9 +194,10 @@ export function orgGroupFormExit({
 }>): OrgGroupFormExit {
   // The nearest list beneath: the pop-to truncates the stack to it, so its key
   // is the scene the leave reveals.
-  const listIndex = routes
-    .slice(0, Math.max(currentIndex, 0))
-    .findLastIndex(route => route.name === listRouteName);
+  const listIndex = findLastIndex(
+    routes.slice(0, Math.max(currentIndex, 0)),
+    route => route.name === listRouteName
+  );
   if (listIndex !== -1) {
     const route = routes[listIndex];
     if (route !== undefined) {

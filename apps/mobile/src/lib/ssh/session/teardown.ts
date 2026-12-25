@@ -58,12 +58,12 @@ export function clearSshSessions(): Promise<void> {
     if (entry.nativeSessionId !== null) {
       nativeChain.push(entry.nativeSessionId);
     }
-    for (const hopId of entry.jumpSessionIds.toReversed()) {
+    for (const hopId of [...entry.jumpSessionIds].reverse()) {
       nativeChain.push(hopId);
     }
     tracked.push({ shellId, hostKeyRequestId, promptsRequestId, nativeChain });
   }
-  const openingIds = [...openingNativeSessionIds.keys()].toReversed();
+  const openingIds = [...openingNativeSessionIds.keys()].reverse();
   openingNativeSessionIds.clear();
   live.clear();
 

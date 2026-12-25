@@ -51,7 +51,7 @@ export function setClearTransfersHook(hook: () => void): void {
 }
 
 export function publishTransfers(): void {
-  snapshot = [...transfers.values()].toReversed();
+  snapshot = [...transfers.values()].reverse();
   for (const listener of listeners) {
     listener();
   }

@@ -1,5 +1,15 @@
 import { type HtmlElement, type HtmlNode, type MaskRange } from './markdown-html-scan';
 
+function findLastIndex<T>(items: readonly T[], predicate: (item: T) => boolean): number {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item !== undefined && predicate(item)) {
+      return index;
+    }
+  }
+  return -1;
+}
+
 // Sets, not object literals: tag names come from the message, and a name like
 // `constructor` must not find an inherited member.
 const VOID_TAGS: ReadonlySet<string> = new Set([
@@ -75,16 +85,7 @@ const HTML_BLOCK_TAGS: ReadonlySet<string> = new Set([
 ]);
 
 // Tags HTML closes without an end tag; skipping over one is not malformed.
-const IMPLIED_END_TAGS: ReadonlySet<string> = new Set([
-  'li',
-  'p',
-  'td',
-  'th',
-  'tr',
-  'thead',
-  'tbody',
-  'tfoot',
-]);
+const IMPLIED_END_TAGS = new Set(['li', 'p', 'td', 'th', 'tr', 'thead', 'tbody', 'tfoot']);
 
 const CELLS = { targets: new Set(['td', 'th']), barriers: new Set(['tr', 'table']) };
 const SECTIONS = {
@@ -224,7 +225,7 @@ export function parseMarkdownHtml(value: string, masks: readonly MaskRange[]): H
   };
 
   const closeTag = (name: string, start: number, end: number) => {
-    const depth = stack.findLastIndex(element => element.name === name);
+    const depth = findLastIndex(stack, element => element.name === name);
     const element = stack[depth];
     if (element) {
       pushText(start);
@@ -241,9 +242,11 @@ export function parseMarkdownHtml(value: string, masks: readonly MaskRange[]): H
     pushText(start);
     const implied = IMPLIED_CLOSES.get(name);
     const barrier = implied
-      ? stack.findLastIndex(element => implied.barriers.has(element.name))
+      ? findLastIndex(stack, element => implied.barriers.has(element.name))
       : -1;
-    const target = implied ? stack.findLastIndex(element => implied.targets.has(element.name)) : -1;
+    const target = implied
+      ? findLastIndex(stack, element => implied.targets.has(element.name))
+      : -1;
     if (target > barrier) {
       closeFrom(target, start);
     } else if (!implied && HTML_BLOCK_TAGS.has(name) && stack.at(-1)?.name === 'p') {

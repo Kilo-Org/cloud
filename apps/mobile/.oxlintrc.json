@@ -16,6 +16,10 @@
       "specifier": "../../tools/oxlint/zod-utils.mjs"
     },
     {
+      "name": "hermes-compat",
+      "specifier": "../../tools/oxlint/hermes-compat/index.ts"
+    },
+    {
       "name": "rn-modal-backdrop",
       "specifier": "../../tools/oxlint/rn-modal-backdrop.mjs"
     },
@@ -360,6 +364,7 @@
     "anti-slop/no-runtime-typeof": "error",
     "anti-slop/no-unknown-returns": "error",
     "zod-utils/no-inline-zod-schema": "error",
+    "hermes-compat/no-es2023-array-methods": "error",
     "rn-modal-backdrop/require-backdrop": "error",
     "no-destructive-alert/no-destructive-alert": "error",
     "no-literal-copy/no-literal-copy": "error",
@@ -416,6 +421,7 @@
     "unicorn/custom-error-definition": "off",
     "unicorn/import-style": "off",
     "unicorn/max-nested-calls": "off",
+    "unicorn/no-array-reverse": "off",
     "unicorn/no-array-sort": "off",
     "unicorn/no-negated-condition": "off",
     "unicorn/numeric-separators-style": "off",
@@ -521,6 +527,7 @@
         "anti-slop/no-reflect-get": "off",
         "anti-slop/no-runtime-typeof": "off",
         "anti-slop/no-unknown-returns": "off",
+        "hermes-compat/no-es2023-array-methods": "off",
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",

@@ -90,7 +90,7 @@ export async function closeSession(id: string): Promise<void> {
   const openingIds = [...openingNativeSessionIds.entries()]
     .filter(([, opening]) => opening.appSessionId === id)
     .map(([nativeId]) => nativeId)
-    .toReversed();
+    .reverse();
   for (const nativeId of openingIds) {
     openingNativeSessionIds.delete(nativeId);
   }
@@ -144,7 +144,7 @@ export async function closeSession(id: string): Promise<void> {
     if (nativeSessionId !== null) {
       await disconnectQuietly(ssh, nativeSessionId);
     }
-    await disconnectSequentially(ssh, jumps.toReversed());
+    await disconnectSequentially(ssh, [...jumps].reverse());
     await disconnectSequentially(ssh, openingIds);
   } catch {
     // The connection already went away, or this build carries no module: no

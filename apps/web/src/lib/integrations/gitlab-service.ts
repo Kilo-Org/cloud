@@ -46,6 +46,7 @@ import {
   type SkippedGitLabRepository,
 } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { hasForgeGrantMetadataKey } from '@/lib/integrations/platforms/git-forge-grants';
+import type { ConfiguredWebhook } from '@/lib/integrations/platforms/gitlab/webhook-sync';
 import {
   fetchGitLabProjects,
   fetchGitLabBranches,
@@ -1218,13 +1219,7 @@ export type GitLabIntegrationMetadata = {
   webhook_secret?: string;
   auth_type?: 'oauth' | 'pat';
   /** Configured webhooks per project */
-  configured_webhooks?: Record<
-    string,
-    {
-      hook_id: number;
-      created_at: string;
-    }
-  >;
+  configured_webhooks?: Record<string, ConfiguredWebhook>;
   /** Project Access Tokens per project (keyed by project ID) */
   project_tokens?: Record<string, StoredProjectAccessToken>;
 };

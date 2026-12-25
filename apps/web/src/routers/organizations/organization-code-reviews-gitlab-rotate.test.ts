@@ -3,6 +3,9 @@ const mockGetValidGitLabToken = jest.fn();
 const mockIsGitLabCredentialConnected = jest.fn();
 
 jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@/lib/integrations/platforms/gitlab/webhook-sync'
+  ),
   syncWebhooksForRepositories: (...args: unknown[]) => mockSyncWebhooksForRepositories(...args),
 }));
 

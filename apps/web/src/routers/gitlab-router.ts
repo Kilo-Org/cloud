@@ -26,6 +26,7 @@ import {
   updateIntegrationMetadataForOwner,
 } from '@/lib/integrations/db/platform-integrations';
 import {
+  parseGitLabWebhookMetadata,
   syncWebhooksForRepositories,
   type ConfiguredWebhook,
 } from '@/lib/integrations/platforms/gitlab/webhook-sync';
@@ -130,7 +131,7 @@ export const gitlabRouter = createTRPCRouter({
         id: integration.id,
         accountId: integration.platform_account_id,
         accountLogin: integration.platform_account_login,
-        instanceUrl: metadata?.gitlab_instance_url || 'https://gitlab.com',
+        instanceUrl: parseGitLabWebhookMetadata(integration.metadata).instanceUrl,
         repositories: requireNumericPlatformRepositories(integration.repositories),
         repositoriesSyncedAt: integration.repositories_synced_at,
         installedAt: integration.installed_at,
@@ -272,11 +273,7 @@ export const gitlabRouter = createTRPCRouter({
       });
     }
 
-    const existingMetadata = (integration.metadata || {}) as Record<string, unknown>;
-    const configuredWebhooks =
-      (existingMetadata.configured_webhooks as Record<string, ConfiguredWebhook> | undefined) ?? {};
-    const instanceUrl =
-      (existingMetadata.gitlab_instance_url as string | undefined) || 'https://gitlab.com';
+    const { instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(integration.metadata);
 
     // No Kilo-managed webhooks → skip the network round-trip and just
     // persist + return the new secret for manual reconfiguration.

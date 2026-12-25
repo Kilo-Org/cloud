@@ -12,6 +12,7 @@ import {
   resourceOfAudience,
   resourceOriginOf,
   SESSION_INGEST_DIFF_SCOPE,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
   UTS_ENDPOINTS,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_MAX_TOKENS_PER_CALL,
@@ -42,7 +43,7 @@ export const LATENCY_INGEST_SCOPE = LATENCY_INGEST_TELEMETRY_WRITE_SCOPE;
  * (`POST /v1/auth/exchange`). The token is personal: the organization-bound exchange needs a
  * grant bound to that organization, which this sign-in does not request.
  */
-export const SESSION_SYNC_SCOPE = 'session-sync:grants.exchange';
+export const SESSION_SYNC_SCOPE = SESSION_SYNC_GRANTS_EXCHANGE_SCOPE;
 
 /**
  * Every narrow scope the tRPC link routes, plus the three service scopes the app reads outside

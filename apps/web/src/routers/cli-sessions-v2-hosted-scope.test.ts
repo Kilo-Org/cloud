@@ -58,14 +58,16 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
+  agent_environment_profiles,
   cli_sessions_v2,
   cloud_agent_worktrees,
+  github_branch_pull_requests,
   organization_sso_domains,
   organizations,
   type Organization,
   type User,
 } from '@kilocode/db/schema';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { createCallerForUser, createUtsBearerCallerForUser } from '@/routers/test-utils';
 
 const PERSONAL_SESSION = 'ses_11111111111111111111111111';
@@ -384,6 +386,137 @@ describe('hosted list and search tenant scope', () => {
       cloud_agent_session_id: ORG_CLOUD,
       organization_id: organization.id,
     });
+  });
+
+  it('preserves legacy-only fields on a dual-written hosted session', async () => {
+    const profileId = crypto.randomUUID();
+    const legacyWorktreeId = `worktree_${crypto.randomUUID()}`;
+    await db.insert(agent_environment_profiles).values({
+      id: profileId,
+      name: `hosted-scope-profile-${profileId}`,
+      owned_by_user_id: user.id,
+    });
+    await db
+      .update(cli_sessions_v2)
+      .set({
+        profile_id: profileId,
+        parent_session_id: PERSONAL_SESSION,
+        cloud_agent_session_scope_id: 'legacy-scope',
+        cloud_agent_worktree_id: legacyWorktreeId,
+        git_url: 'https://github.com/legacy/repo',
+        git_branch: 'legacy-branch',
+      })
+      .where(eq(cli_sessions_v2.session_id, ORG_SESSION));
+    mockLookupSummary.mockImplementation(
+      async (scope: { userId: string }, identity: { sessionId?: string }) =>
+        identity.sessionId === ORG_SESSION && scope.userId === user.id
+          ? {
+              ok: true,
+              value: summary(
+                ORG_SESSION,
+                ORG_CLOUD,
+                { type: 'organization', id: organization.id },
+                'Session Sync dual-write title'
+              ),
+            }
+          : { ok: true, value: null }
+    );
+    try {
+      const caller = await createCallerForUser(user.id);
+      await expect(
+        caller.cliSessionsV2.getWithRuntimeState({ session_id: ORG_SESSION })
+      ).resolves.toMatchObject({
+        profile_id: profileId,
+        cloud_agent_worktree_id: legacyWorktreeId,
+        git_url: 'https://github.com/legacy/repo',
+        git_branch: 'legacy-branch',
+      });
+    } finally {
+      await db
+        .update(cli_sessions_v2)
+        .set({
+          profile_id: null,
+          parent_session_id: null,
+          cloud_agent_session_scope_id: null,
+          cloud_agent_worktree_id: null,
+          git_url: null,
+          git_branch: null,
+        })
+        .where(eq(cli_sessions_v2.session_id, ORG_SESSION));
+      await db
+        .delete(agent_environment_profiles)
+        .where(eq(agent_environment_profiles.id, profileId));
+    }
+  });
+
+  it('returns the workspace PR for a hosted-only session', async () => {
+    const worktreeId = `worktree_${crypto.randomUUID()}`;
+    const gitUrl = 'https://github.com/org/workspace-repo';
+    const gitBranch = 'feature/workspace-pr';
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, ORG_SESSION));
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: user.id,
+      organization_id: organization.id,
+      git_url: gitUrl,
+      git_branch: gitBranch,
+      session_manifest: [
+        {
+          sessionId: ORG_SESSION,
+          cloudAgentSessionId: ORG_CLOUD,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    await db.insert(github_branch_pull_requests).values({
+      git_url: gitUrl,
+      git_branch: gitBranch,
+      owned_by_organization_id: organization.id,
+      pr_url: 'https://github.com/org/workspace-repo/pull/77',
+      pr_number: 77,
+      pr_state: 'open',
+      pr_title: 'Workspace pull request',
+      pr_head_sha: 'feedface',
+    });
+    mockLookupSummary.mockImplementation(
+      async (scope: { userId: string }, identity: { sessionId?: string }) =>
+        identity.sessionId === ORG_SESSION && scope.userId === user.id
+          ? {
+              ok: true,
+              value: summary(
+                ORG_SESSION,
+                ORG_CLOUD,
+                { type: 'organization', id: organization.id },
+                'Hosted-only workspace chat'
+              ),
+            }
+          : { ok: true, value: null }
+    );
+    try {
+      const caller = await createCallerForUser(user.id);
+      await expect(
+        caller.cliSessionsV2.getWithRuntimeState({ session_id: ORG_SESSION })
+      ).resolves.toMatchObject({
+        associatedPr: {
+          url: 'https://github.com/org/workspace-repo/pull/77',
+          number: 77,
+          state: 'open',
+          title: 'Workspace pull request',
+        },
+      });
+    } finally {
+      await db
+        .delete(github_branch_pull_requests)
+        .where(
+          and(
+            eq(github_branch_pull_requests.git_url, gitUrl),
+            eq(github_branch_pull_requests.owned_by_organization_id, organization.id)
+          )
+        );
+      await db
+        .delete(cloud_agent_worktrees)
+        .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
+    }
   });
 
   it('pages a merged list across both sources without a legacy row for the hosted chats', async () => {

@@ -200,6 +200,7 @@ import {
 import {
   readLatestSessionRuns,
   readWorkspaceRegistryRows,
+  type WorkspacePullRequest,
 } from '@/lib/cloud-agent/worktree-session-manifest';
 import {
   readHostedSessionCandidates,
@@ -713,7 +714,12 @@ async function findSessionWithAccessCheck(sessionId: string, ctx: CliSessionTena
   // decided by the same tenant check as an owned row, and only a summary in the caller's own
   // tenant index can resolve at all.
   if (!session && hostedSummariesConfigured()) {
-    const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId });
+    const hosted = await readHostedSessionRow(
+      db,
+      ctx.user.id,
+      { sessionId },
+      { includeWorkspacePr: false }
+    );
     if (hosted !== null) await assertCliSessionTenant(ctx, hosted.organizationId);
     return hosted?.row;
   }
@@ -779,9 +785,17 @@ export async function loadCliSessionWithMetadata(sessionId: string, userId: stri
   return row;
 }
 
-export type AuthorizedCliSessionRow = NonNullable<
-  Awaited<ReturnType<typeof loadCliSessionWithMetadata>>
->;
+type LoadedCliSessionRow = NonNullable<Awaited<ReturnType<typeof loadCliSessionWithMetadata>>>;
+
+/**
+ * The lateral join selects `pr_observations` as raw JSONB, but Drizzle types
+ * the column as nullable `never` through the subquery alias. Widen it to the
+ * value the row actually carries so hosted workspace PR fields stay typed like
+ * the legacy row's.
+ */
+export type AuthorizedCliSessionRow = Omit<LoadedCliSessionRow, 'pr_observations'> & {
+  pr_observations: unknown;
+};
 
 type SessionAssociatedPrCacheFields = Pick<
   AuthorizedCliSessionRow,
@@ -818,6 +832,25 @@ const EMPTY_SESSION_ASSOCIATED_PR: SessionAssociatedPrCacheFields = {
   pr_from_workspace: false,
 };
 
+function workspacePrCacheFields(pr: WorkspacePullRequest): SessionAssociatedPrCacheFields {
+  return {
+    pr_url: pr.prUrl,
+    pr_number: pr.prNumber,
+    pr_state: pr.prState,
+    pr_title: pr.prTitle,
+    pr_head_sha: pr.prHeadSha,
+    pr_observations: pr.prObservations,
+    pr_last_synced_at: pr.prLastSyncedAt,
+    pr_review_decision: pr.prReviewDecision,
+    review_decision_pending: pr.reviewDecisionPending,
+    pr_base_ref: pr.prBaseRef,
+    stack_number: pr.stackNumber,
+    stack_position: pr.stackPosition,
+    stack_size: pr.stackSize,
+    pr_from_workspace: true,
+  };
+}
+
 function pickSessionAssociatedPrFields(
   row: AuthorizedCliSessionRow
 ): SessionAssociatedPrCacheFields {
@@ -839,13 +872,24 @@ function pickSessionAssociatedPrFields(
   };
 }
 
+function hasLegacyAssociatedPrEvidence(row: AuthorizedCliSessionRow): boolean {
+  return (
+    row.pr_url !== null ||
+    row.pr_number !== null ||
+    row.pr_from_workspace === true ||
+    (row.session.pr_url !== null && row.session.pr_link_verified_at !== null)
+  );
+}
+
 /**
  * Presents a Session Sync hosted summary in the legacy row shape, keeping the
- * hosted title and identity while preserving a dual-written row's linked PR
- * evidence.
+ * hosted title and identity while preserving a dual-written row's legacy-only
+ * placement fields and linked PR evidence. A hosted PR without legacy evidence
+ * takes its workspace PR, matching what the session list shows.
  */
 function buildHostedCliSessionRow(
   hosted: HostedSessionRow,
+  workspacePr: WorkspacePullRequest | null,
   legacy: AuthorizedCliSessionRow | undefined
 ): AuthorizedCliSessionRow {
   const { latest_run_status, latest_run_failure_kind, latest_run_terminal_at, ...hostedSession } =
@@ -854,6 +898,14 @@ function buildHostedCliSessionRow(
     ? {
         ...hostedSession,
         platform: hostedSession.platform ?? legacy.session.platform,
+        profile_id: hostedSession.profile_id ?? legacy.session.profile_id,
+        parent_session_id: hostedSession.parent_session_id ?? legacy.session.parent_session_id,
+        cloud_agent_session_scope_id:
+          hostedSession.cloud_agent_session_scope_id ?? legacy.session.cloud_agent_session_scope_id,
+        cloud_agent_worktree_id:
+          hostedSession.cloud_agent_worktree_id ?? legacy.session.cloud_agent_worktree_id,
+        git_url: hostedSession.git_url ?? legacy.session.git_url,
+        git_branch: hostedSession.git_branch ?? legacy.session.git_branch,
         pr_url: hostedSession.pr_url ?? legacy.session.pr_url,
         pr_number: hostedSession.pr_number ?? legacy.session.pr_number,
         pr_head_ref: hostedSession.pr_head_ref ?? legacy.session.pr_head_ref,
@@ -867,7 +919,11 @@ function buildHostedCliSessionRow(
     latest_run_status,
     latest_run_failure_kind,
     latest_run_terminal_at,
-    ...(legacy ? pickSessionAssociatedPrFields(legacy) : EMPTY_SESSION_ASSOCIATED_PR),
+    ...(legacy && hasLegacyAssociatedPrEvidence(legacy)
+      ? pickSessionAssociatedPrFields(legacy)
+      : workspacePr !== null
+        ? workspacePrCacheFields(workspacePr)
+        : EMPTY_SESSION_ASSOCIATED_PR),
   };
 }
 
@@ -2626,7 +2682,12 @@ export const cliSessionsV2Router = createTRPCRouter({
         hostedSummariesConfigured() &&
         (session === undefined || session.cloud_agent_session_id !== null)
       ) {
-        const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId: session_id });
+        const hosted = await readHostedSessionRow(
+          db,
+          ctx.user.id,
+          { sessionId: session_id },
+          { includeWorkspacePr: false }
+        );
         if (hosted !== null) {
           await assertCliSessionTenant(ctx, hosted.organizationId);
           return {
@@ -2684,9 +2745,12 @@ export const cliSessionsV2Router = createTRPCRouter({
       // Session Sync is the identity basis for a hosted Cloud Agent session; the legacy row is
       // the fallback a dual-write deployment still provides.
       if (hostedSummariesConfigured()) {
-        const hosted = await readHostedSessionRow(db, ctx.user.id, {
-          cloudAgentSessionId: cloud_agent_session_id,
-        });
+        const hosted = await readHostedSessionRow(
+          db,
+          ctx.user.id,
+          { cloudAgentSessionId: cloud_agent_session_id },
+          { includeWorkspacePr: false }
+        );
         if (hosted !== null) {
           if (hosted.organizationId) {
             await ensureOrganizationAccess(ctx, hosted.organizationId);
@@ -2859,7 +2923,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         .where(eq(cli_sessions_v2.session_id, session_id));
 
       const ownedRow = rows.find(candidate => candidate.session.kilo_user_id === ctx.user.id);
-      let row = ownedRow;
+      let row: AuthorizedCliSessionRow | undefined = ownedRow;
 
       // A hosted session is read from Session Sync first, whether or not the
       // dual-written legacy row still exists: the cutover must not stay hidden
@@ -2871,7 +2935,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       ) {
         const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId: session_id });
         if (hosted !== null) {
-          row = buildHostedCliSessionRow(hosted.row, ownedRow);
+          row = buildHostedCliSessionRow(hosted.row, hosted.workspacePr, ownedRow);
         } else if (ownedRow !== undefined && ownedRow.session.cloud_agent_session_id !== null) {
           logHostedSummaryFallback('session_get', {
             userId: ctx.user.id,

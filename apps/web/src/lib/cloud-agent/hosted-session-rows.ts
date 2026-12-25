@@ -300,8 +300,13 @@ export type HostedSessionRow = CliSessionV2 & {
 export async function readHostedSessionRow(
   database: Database,
   userId: string,
-  identity: { sessionId?: string; cloudAgentSessionId?: string }
-): Promise<{ row: HostedSessionRow; organizationId: string | null } | null> {
+  identity: { sessionId?: string; cloudAgentSessionId?: string },
+  options: { includeWorkspacePr?: boolean } = {}
+): Promise<{
+  row: HostedSessionRow;
+  organizationId: string | null;
+  workspacePr: WorkspacePullRequest | null;
+} | null> {
   // The lookup spans every tenant of the user, so one miss answers for all of them.
   const read = await lookupHostedSessionSummary({ userId, organizationId: null }, identity);
   if (!read.ok) return null;
@@ -315,8 +320,20 @@ export async function readHostedSessionRow(
     { userId, organizationId },
     cloudAgentSessionId
   );
-  const runs = await readLatestSessionRuns(database, [cloudAgentSessionId]);
+  const includeWorkspacePr = options.includeWorkspacePr ?? true;
+  const [runs, workspacePrs] = await Promise.all([
+    readLatestSessionRuns(database, [cloudAgentSessionId]),
+    includeWorkspacePr && placement !== null
+      ? readWorkspacePullRequests(database, { userId, organizationId }, [
+          { gitUrl: placement.gitUrl, gitBranch: placement.gitBranch },
+        ])
+      : Promise.resolve(new Map<string, WorkspacePullRequest>()),
+  ]);
   const run = runs.get(cloudAgentSessionId);
+  const workspacePr =
+    includeWorkspacePr && placement !== null
+      ? (workspacePrs.get(workspacePullRequestKey(placement.gitUrl, placement.gitBranch)) ?? null)
+      : null;
   const [shared] = await database
     .select({ publicId: shared_cloud_agent_sessions.public_id })
     .from(shared_cloud_agent_sessions)
@@ -357,6 +374,7 @@ export async function readHostedSessionRow(
 
   return {
     organizationId,
+    workspacePr,
     row: {
       session_id: summary.sessionID,
       kilo_user_id: userId,

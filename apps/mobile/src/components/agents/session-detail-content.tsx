@@ -305,9 +305,35 @@ type SessionDetailContentProps = {
   routeMetadataRefresh?: {
     associatedPr: AssociatedPrData | null;
     updatedAt: number;
+    /** Whether the route query currently has a metadata read in flight. */
+    isFetching?: boolean;
     refetch: () => Promise<{ isError: boolean }>;
   };
 };
+
+/**
+ * Whether cached route PR metadata should replace the manager's fetched value.
+ * The manager can read its own metadata while opening (when the route seed is
+ * stale), so an older route value—or an empty route clearing a fetched PR—must
+ * not overwrite a fresher snapshot. Explicit route updates still apply.
+ */
+function shouldAdoptRouteAssociatedPr(
+  routePr: AssociatedPrData | null,
+  fetchedPr: AssociatedPrData | null
+): boolean {
+  if (routePr === fetchedPr || routePr === null) {
+    return false;
+  }
+  if (fetchedPr === null) {
+    return true;
+  }
+  const routeSyncedAt = Date.parse(routePr.lastSyncedAt);
+  const fetchedSyncedAt = Date.parse(fetchedPr.lastSyncedAt);
+  if (Number.isNaN(routeSyncedAt) || Number.isNaN(fetchedSyncedAt)) {
+    return true;
+  }
+  return routeSyncedAt > fetchedSyncedAt;
+}
 
 type CancelQueuedStatus = {
   messageId: string;
@@ -1040,7 +1066,11 @@ export function SessionDetailContent({
   const routeMetadataUpdatedAt = routeMetadataRefresh?.updatedAt ?? 0;
   const routeFocusedRef = useRef(false);
   const routeFollowUpRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const routeFollowUpAttemptedRef = useRef(false);
   const skipNextRouteFollowUpRef = useRef(false);
+  const lastRouteMetadataSessionIdRef = useRef(sessionId);
+  const lastSeenRouteMetadataUpdatedAtRef = useRef(routeMetadataUpdatedAt);
+  const pendingRouteMetadataUpdateRef = useRef<KiloSessionId | null>(null);
   const clearRouteFollowUp = useCallback(() => {
     if (routeFollowUpRef.current !== null) {
       clearTimeout(routeFollowUpRef.current);
@@ -1048,23 +1078,36 @@ export function SessionDetailContent({
     }
   }, []);
   const scheduleRouteFollowUp = useCallback(() => {
-    if (!routeFocusedRef.current || routeFollowUpRef.current !== null) {
+    if (
+      !routeFocusedRef.current ||
+      routeFollowUpRef.current !== null ||
+      routeFollowUpAttemptedRef.current
+    ) {
       return;
     }
     routeFollowUpRef.current = setTimeout(() => {
       routeFollowUpRef.current = null;
-      if (!routeFocusedRef.current) {
+      if (!routeFocusedRef.current || routeFollowUpAttemptedRef.current) {
         return;
       }
       const latest = routeMetadataRefreshRef.current;
       if (!latest) {
         return;
       }
+      // The route refetch started after this timer was armed and is still in
+      // flight: let its result decide, instead of cancelling and restarting it.
+      if (latest.isFetching) {
+        return;
+      }
+      routeFollowUpAttemptedRef.current = true;
       skipNextRouteFollowUpRef.current = true;
       void (async () => {
         try {
           const result = await latest.refetch();
           if (result.isError) {
+            // The focus/route state keeps its one-shot guard; only the skip of
+            // the next route update is released so a later fresh update can
+            // still schedule from its own result.
             skipNextRouteFollowUpRef.current = false;
           }
         } catch {
@@ -1076,66 +1119,95 @@ export function SessionDetailContent({
 
   // Mirror route metadata onto the manager once its fetched session data has
   // landed. A route refresh can resolve before the manager finishes opening
-  // the session, so the effect subscribes rather than dropping the update. When
-  // the route query has no data yet, the manager's fetched PR still drives the
-  // one-shot pending-review follow-up.
+  // the session, so the effect subscribes rather than dropping the update. It
+  // stops at that landing so later manager writes cannot re-apply stale route
+  // metadata or re-arm the one-shot pending-review follow-up. When the route
+  // query has no data yet, the manager's fetched PR still drives that follow-up.
   useEffect(() => {
     if (!routeMetadataRefreshEnabled) {
       return undefined;
     }
     let active = true;
-    const syncFetchedData = () => {
+    let unsubscribe: (() => void) | null = null;
+    const syncFetchedData = (): boolean => {
       if (!active) {
-        return;
+        return true;
       }
       const fetched = store.get(manager.atoms.fetchedSessionData);
       if (fetched?.kiloSessionId !== sessionId) {
-        return;
+        return false;
       }
+      active = false;
+      unsubscribe?.();
+      unsubscribe = null;
       const route = routeMetadataRefreshRef.current;
+      const adoptRouteUpdate = pendingRouteMetadataUpdateRef.current === sessionId;
+      pendingRouteMetadataUpdateRef.current = null;
       if (route && route.updatedAt > 0) {
-        if (fetched.associatedPr !== route.associatedPr) {
+        if (
+          adoptRouteUpdate ||
+          shouldAdoptRouteAssociatedPr(route.associatedPr, fetched.associatedPr)
+        ) {
           manager.updateFetchedAssociatedPr(route.associatedPr);
         }
-        return;
+        return true;
       }
-      if (fetched.associatedPr?.reviewDecisionPending && !skipNextRouteFollowUpRef.current) {
+      if (fetched.associatedPr?.reviewDecisionPending) {
         scheduleRouteFollowUp();
       }
+      return true;
     };
-    syncFetchedData();
-    const unsubscribe = store.sub(manager.atoms.fetchedSessionData, syncFetchedData);
+    if (!syncFetchedData()) {
+      unsubscribe = store.sub(manager.atoms.fetchedSessionData, () => {
+        syncFetchedData();
+      });
+    }
     return () => {
       active = false;
-      unsubscribe();
+      unsubscribe?.();
     };
-  }, [
-    manager,
-    sessionId,
-    store,
-    routeMetadataRefreshEnabled,
-    routeMetadataUpdatedAt,
-    scheduleRouteFollowUp,
-  ]);
+  }, [manager, sessionId, store, routeMetadataRefreshEnabled, scheduleRouteFollowUp]);
 
   useEffect(() => {
     if (!routeMetadataRefreshEnabled) {
       return;
     }
+    const routeSessionChanged = lastRouteMetadataSessionIdRef.current !== sessionId;
+    if (routeSessionChanged) {
+      lastRouteMetadataSessionIdRef.current = sessionId;
+      pendingRouteMetadataUpdateRef.current = null;
+    }
+    const routeMetadataChanged =
+      !routeSessionChanged && routeMetadataUpdatedAt !== lastSeenRouteMetadataUpdatedAtRef.current;
+    lastSeenRouteMetadataUpdatedAtRef.current = routeMetadataUpdatedAt;
     clearRouteFollowUp();
     const route = routeMetadataRefreshRef.current;
     if (!route || routeMetadataUpdatedAt <= 0) {
+      if (routeMetadataChanged) {
+        pendingRouteMetadataUpdateRef.current = sessionId;
+      }
       return;
     }
     const fetched = store.get(manager.atoms.fetchedSessionData);
-    if (fetched?.kiloSessionId === sessionId && fetched.associatedPr !== route.associatedPr) {
-      manager.updateFetchedAssociatedPr(route.associatedPr);
+    if (fetched?.kiloSessionId === sessionId) {
+      pendingRouteMetadataUpdateRef.current = null;
+      if (
+        fetched.associatedPr !== route.associatedPr &&
+        (routeMetadataChanged ||
+          shouldAdoptRouteAssociatedPr(route.associatedPr, fetched.associatedPr))
+      ) {
+        manager.updateFetchedAssociatedPr(route.associatedPr);
+      }
+    } else if (routeMetadataChanged) {
+      pendingRouteMetadataUpdateRef.current = sessionId;
     }
     if (skipNextRouteFollowUpRef.current) {
       skipNextRouteFollowUpRef.current = false;
+      routeFollowUpAttemptedRef.current = false;
       return;
     }
-    if (route.associatedPr?.reviewDecisionPending) {
+    routeFollowUpAttemptedRef.current = false;
+    if (!route.isFetching && route.associatedPr?.reviewDecisionPending) {
       scheduleRouteFollowUp();
     }
   }, [
@@ -1166,12 +1238,15 @@ export function SessionDetailContent({
       if (routeMetadataRefreshEnabled) {
         routeFocusedRef.current = true;
         skipNextRouteFollowUpRef.current = false;
+        routeFollowUpAttemptedRef.current = false;
         const route = routeMetadataRefreshRef.current;
         if (route && route.updatedAt > 0) {
-          if (route.associatedPr?.reviewDecisionPending) {
+          // A foreground refresh is already fetching fresh metadata; its result
+          // will arm the one-shot follow-up when it lands.
+          if (!route.isFetching && route.associatedPr?.reviewDecisionPending) {
             scheduleRouteFollowUp();
           }
-        } else {
+        } else if (!route?.isFetching) {
           const fetched = store.get(manager.atoms.fetchedSessionData);
           if (fetched?.kiloSessionId === sessionId && fetched.associatedPr?.reviewDecisionPending) {
             scheduleRouteFollowUp();

@@ -3727,6 +3727,187 @@ describe('session detail route-owned metadata refresh', () => {
       vi.useRealTimers();
     }
   });
+
+  it('does not re-arm the pending-review follow-up after a failed route refetch', async () => {
+    associatedPrMountOption = { ...ASSOCIATED_PR, reviewDecisionPending: true };
+    const refetch = vi.fn(() => Promise.resolve({ isError: true }));
+    const focusEffectsBefore = vi.mocked(useFocusEffect).mock.calls.length;
+    const view = await mountDetails([], {
+      routeMetadataRefresh: {
+        associatedPr: null,
+        updatedAt: 0,
+        refetch,
+      },
+    });
+    await waitFor(
+      () => view.store.get(view.manager.atoms.fetchedSessionData)?.kiloSessionId === ROOT_ID
+    );
+    const focusEffects = vi
+      .mocked(useFocusEffect)
+      .mock.calls.slice(focusEffectsBefore)
+      .map(([effect]) => effect);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      act(() => {
+        for (const effect of focusEffects) {
+          effect();
+        }
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(refetch).toHaveBeenCalledTimes(1);
+
+      // The one-shot guard holds for the rest of this focus even after the
+      // failed refetch: a later manager write must not arm another timer.
+      act(() => {
+        view.manager.updateFetchedAssociatedPr({
+          ...ASSOCIATED_PR,
+          title: 'Updated after a failed follow-up',
+          reviewDecisionPending: true,
+        });
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(refetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a fresher manager PR snapshot over stale cached route metadata', async () => {
+    const fresherPr = {
+      ...ASSOCIATED_PR,
+      title: 'Fresher from manager',
+      lastSyncedAt: '2026-02-01T00:00:00.000Z',
+    };
+    associatedPrMountOption = fresherPr;
+    const refetch = vi.fn(() => Promise.resolve({ isError: false }));
+    const view = await mountDetails([], {
+      routeMetadataRefresh: {
+        associatedPr: ASSOCIATED_PR,
+        updatedAt: 1,
+        refetch,
+      },
+    });
+    await waitFor(
+      () => view.store.get(view.manager.atoms.fetchedSessionData)?.kiloSessionId === ROOT_ID
+    );
+    expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toEqual(fresherPr);
+  });
+
+  it('keeps a fresher manager PR snapshot when route metadata refresh is re-enabled', async () => {
+    const fresherPr = {
+      ...ASSOCIATED_PR,
+      title: 'Fresher from manager',
+      lastSyncedAt: '2026-02-01T00:00:00.000Z',
+    };
+    associatedPrMountOption = fresherPr;
+    const metadata = Promise.withResolvers<undefined>();
+    const refetch = vi.fn(() => Promise.resolve({ isError: false }));
+    const routeMetadataRefresh: {
+      current: ComponentProps<typeof SessionDetailContent>['routeMetadataRefresh'];
+    } = {
+      current: {
+        associatedPr: ASSOCIATED_PR,
+        updatedAt: 1,
+        refetch,
+      },
+    };
+    const view = await mountDetails([], {
+      metadataReady: metadata.promise,
+      routeMetadataRefreshRef: routeMetadataRefresh,
+    });
+    routeMetadataRefresh.current = undefined;
+    await view.rerenderRouteMetadata();
+    await act(async () => {
+      metadata.resolve(undefined);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(
+      () => view.store.get(view.manager.atoms.fetchedSessionData)?.kiloSessionId === ROOT_ID
+    );
+    expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toEqual(fresherPr);
+
+    routeMetadataRefresh.current = {
+      associatedPr: ASSOCIATED_PR,
+      updatedAt: 1,
+      refetch,
+    };
+    await view.rerenderRouteMetadata();
+    expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toEqual(fresherPr);
+  });
+
+  it('defers the focus-regain follow-up until an in-flight route refresh resolves', async () => {
+    associatedPrMountOption = null;
+    const refetch = vi.fn(() => Promise.resolve({ isError: false }));
+    const routeMetadataRefresh: {
+      current: NonNullable<ComponentProps<typeof SessionDetailContent>['routeMetadataRefresh']>;
+    } = {
+      current: {
+        associatedPr: { ...ASSOCIATED_PR, reviewDecisionPending: true },
+        updatedAt: 5,
+        isFetching: false,
+        refetch,
+      },
+    };
+    const focusEffectsBefore = vi.mocked(useFocusEffect).mock.calls.length;
+    const view = await mountDetails([], {
+      routeMetadataRefreshRef: routeMetadataRefresh,
+    });
+    await waitFor(
+      () => view.store.get(view.manager.atoms.fetchedSessionData)?.kiloSessionId === ROOT_ID
+    );
+    const focusEffects = vi
+      .mocked(useFocusEffect)
+      .mock.calls.slice(focusEffectsBefore)
+      .map(([effect]) => effect);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      act(() => {
+        for (const effect of focusEffects) {
+          effect();
+        }
+      });
+      // Focus-regain invalidates the route query and starts a refresh that is
+      // still in flight when the 4s timer fires.
+      routeMetadataRefresh.current = {
+        ...routeMetadataRefresh.current,
+        isFetching: true,
+      };
+      await view.rerenderRouteMetadata();
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(refetch).not.toHaveBeenCalled();
+
+      // The refreshed result lands with pending review: the follow-up is armed
+      // from that fresh metadata instead of cancelling the in-flight refresh.
+      routeMetadataRefresh.current = {
+        associatedPr: { ...ASSOCIATED_PR, reviewDecisionPending: true },
+        updatedAt: 6,
+        isFetching: false,
+        refetch,
+      };
+      await view.rerenderRouteMetadata();
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(refetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('session detail connection latch', () => {

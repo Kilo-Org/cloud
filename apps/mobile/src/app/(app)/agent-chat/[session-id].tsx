@@ -441,6 +441,7 @@ export default function SessionDetailScreen() {
             ? {
                 associatedPr: sessionQuery.data?.associatedPr ?? null,
                 updatedAt: sessionQuery.dataUpdatedAt,
+                isFetching: sessionQuery.isFetching,
                 refetch: async () => {
                   const result = await sessionQuery.refetch();
                   return { isError: result.isError };

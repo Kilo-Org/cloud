@@ -9,6 +9,7 @@ import {
   isVerifiedKiloBearerContext,
   signModernKiloToken,
   verifyKiloSessionForPolicy,
+  readVerifiedControlTokenSsoOrganizationId,
   verifyKiloTokenForResource,
   verifyKiloTokenForPolicy,
   type VerifiedKiloAuthContext,
@@ -1317,7 +1318,146 @@ describe('signModernKiloToken', () => {
     ['a missing pepper', { pepper: undefined }],
     ['a non-human purpose', { tokenPurpose: 'device-access', credentialExchange: true }],
     ['a source marker', { extra: { tokenSource: 'automation' } }],
+    ['an SSO organization claim', { extra: { ssoOrganizationId: 'org_workos_123' } }],
   ])('rejects exchangeable human API tokens with %s', async (_name, overrides) => {
     await expect(signModernKiloToken({ ...baseParams, ...overrides } as never)).rejects.toThrow();
+  });
+
+  it('signs and extracts ssoOrganizationId on non-exchangeable human-api control tokens', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+
+    const { token } = await signModernKiloToken({
+      ...baseParams,
+      audience: 'cloud-agent-next',
+      credentialExchange: false,
+      extra: {
+        organizationId: '11111111-1111-4111-8111-111111111111',
+        ssoOrganizationId: 'org_workos_synthetic_1',
+        tokenSource: 'cloud-agent',
+      },
+    });
+    const context = await verifyKiloTokenForPolicy(token, SECRET, {
+      audience: 'cloud-agent-next',
+      mode: 'required',
+    });
+
+    expect(context.claims.ssoOrganizationId).toBe('org_workos_synthetic_1');
+    expect(readVerifiedControlTokenSsoOrganizationId(context.claims, 'cloud-agent-next')).toBe(
+      'org_workos_synthetic_1'
+    );
+    expect(readVerifiedControlTokenSsoOrganizationId(context.claims, 'kilo-api')).toBeUndefined();
+    expect(isKiloCredentialExchangeEligible(context, { legacy: 'deny' })).toBe(false);
+  });
+
+  it.each([
+    [
+      'device-access purpose',
+      {
+        audience: 'cloud-agent-next',
+        tokenPurpose: 'device-access',
+        credentialExchange: false,
+        extra: { ssoOrganizationId: 'org_workos_123' },
+      },
+    ],
+    [
+      'deviceSessionId claim',
+      {
+        audience: 'cloud-agent-next',
+        tokenPurpose: 'human-api',
+        credentialExchange: false,
+        extra: { deviceSessionId: 'device-1', ssoOrganizationId: 'org_workos_123' },
+      },
+    ],
+    [
+      'internal-service purpose',
+      {
+        audience: 'cloud-agent-next',
+        tokenPurpose: 'internal-service',
+        credentialExchange: false,
+        extra: { ssoOrganizationId: 'org_workos_123' },
+      },
+    ],
+    [
+      'empty ssoOrganizationId',
+      {
+        audience: 'cloud-agent-next',
+        credentialExchange: false,
+        extra: { ssoOrganizationId: '' },
+      },
+    ],
+    [
+      'untrimmed ssoOrganizationId',
+      {
+        audience: 'cloud-agent-next',
+        credentialExchange: false,
+        extra: { ssoOrganizationId: ' org_workos_123 ' },
+      },
+    ],
+    [
+      'multi-audience array',
+      {
+        audience: ['cloud-agent-next', 'kilo-api'],
+        credentialExchange: false,
+        extra: { ssoOrganizationId: 'org_workos_123' },
+      },
+    ],
+  ])('rejects ssoOrganizationId with %s', async (_name, overrides) => {
+    await expect(signModernKiloToken({ ...baseParams, ...overrides } as never)).rejects.toThrow();
+  });
+
+  it.each([
+    [
+      'missing aud',
+      { tokenPurpose: 'human-api', credentialExchange: false, ssoOrganizationId: 'org_1' },
+    ],
+    [
+      'multi-audience array',
+      {
+        aud: ['cloud-agent-next', 'kilo-api'],
+        tokenPurpose: 'human-api',
+        credentialExchange: false,
+        ssoOrganizationId: 'org_1',
+      },
+    ],
+    [
+      'exchangeable token',
+      {
+        aud: 'cloud-agent-next',
+        tokenPurpose: 'human-api',
+        credentialExchange: true,
+        ssoOrganizationId: 'org_1',
+      },
+    ],
+    [
+      'device-access purpose',
+      {
+        aud: 'cloud-agent-next',
+        tokenPurpose: 'device-access',
+        credentialExchange: false,
+        ssoOrganizationId: 'org_1',
+      },
+    ],
+    [
+      'deviceSessionId present',
+      {
+        aud: 'cloud-agent-next',
+        tokenPurpose: 'human-api',
+        credentialExchange: false,
+        deviceSessionId: 'dev-1',
+        ssoOrganizationId: 'org_1',
+      },
+    ],
+    [
+      'whitespace-padded ssoOrganizationId',
+      {
+        aud: 'cloud-agent-next',
+        tokenPurpose: 'human-api',
+        credentialExchange: false,
+        ssoOrganizationId: ' org_1',
+      },
+    ],
+  ])('readVerifiedControlTokenSsoOrganizationId ignores %s', (_name, claims) => {
+    expect(readVerifiedControlTokenSsoOrganizationId(claims, 'cloud-agent-next')).toBeUndefined();
   });
 });

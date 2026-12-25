@@ -19,6 +19,7 @@ import {
   type ModelAccessPolicyTarget,
 } from '@/components/organizations/groups/policies/model-access/model-access.definition.client';
 import {
+  NAMED_POLICY_KINDS,
   namedPolicyKindLabels,
   newNamedPolicy,
   organizationLockChange,
@@ -43,8 +44,6 @@ import { useTRPC } from '@/lib/trpc/utils';
 import type { OrganizationGroupsDrawerRef } from './types';
 
 const EMPTY_GROUP_ID = '00000000-0000-0000-0000-000000000000';
-
-const NAMED_POLICY_KINDS = ['agent_permissions', 'client_configuration'] as const;
 
 type GroupModelAccessMode = 'default' | OrganizationGroupModelAccessPolicy['data']['mode'];
 type NamedPolicySelections = Partial<Record<NamedPolicyKind, string | null>>;

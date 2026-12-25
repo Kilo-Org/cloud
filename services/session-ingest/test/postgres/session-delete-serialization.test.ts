@@ -78,28 +78,32 @@ describe('personal delete serialization', () => {
     expect(attempts).toBe(2);
   });
 
-  it('gives up with the typed race error after two write-write races', async () => {
+  it('gives up with the typed race error after four write-write races', async () => {
     const id = await seedSession();
     let attempts = 0;
 
     await expect(
-      runSessionDeleteTransaction(client.db, async tx => {
-        attempts += 1;
-        await tx
-          .select({ id: cli_sessions_v2.session_id })
-          .from(cli_sessions_v2)
-          .where(eq(cli_sessions_v2.session_id, id))
-          .limit(1);
-        await conflictUpdate(id, `race-${attempts}`);
-        await tx
-          .select({ id: cli_sessions_v2.session_id })
-          .from(cli_sessions_v2)
-          .where(eq(cli_sessions_v2.session_id, id))
-          .for('update');
-        return 'never' as const;
-      })
+      runSessionDeleteTransaction(
+        client.db,
+        async tx => {
+          attempts += 1;
+          await tx
+            .select({ id: cli_sessions_v2.session_id })
+            .from(cli_sessions_v2)
+            .where(eq(cli_sessions_v2.session_id, id))
+            .limit(1);
+          await conflictUpdate(id, `race-${attempts}`);
+          await tx
+            .select({ id: cli_sessions_v2.session_id })
+            .from(cli_sessions_v2)
+            .where(eq(cli_sessions_v2.session_id, id))
+            .for('update');
+          return 'never' as const;
+        },
+        { sleep: async () => {} }
+      )
     ).rejects.toBeInstanceOf(SessionDeleteRaceError);
 
-    expect(attempts).toBe(2);
+    expect(attempts).toBe(4);
   });
 });

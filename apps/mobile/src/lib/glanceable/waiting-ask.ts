@@ -69,7 +69,7 @@ export type WaitingAsk = {
  * heartbeat and is the only field ignored: a re-record that changes nothing
  * else needs neither a SecureStore write nor a new record.
  */
-export function isSameWaitingAsk(a: WaitingAsk | null, b: WaitingAsk | null): boolean {
+function isSameWaitingAsk(a: WaitingAsk | null, b: WaitingAsk | null): boolean {
   if (a === null || b === null) {
     return a === b;
   }

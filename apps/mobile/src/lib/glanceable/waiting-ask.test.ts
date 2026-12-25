@@ -576,6 +576,20 @@ describe('waiting ask store', () => {
     expect(getWaitingAsk()).toMatchObject({ recordedAt: NOW });
   });
 
+  it('writes and replaces the record when a semantic field changes', async () => {
+    const ask = askFor();
+    recordWaitingAsk(ask);
+    await _flushWaitingAskMirrorForTests();
+
+    const changed = { ...ask, boundPermissionId: 'perm_changed' };
+    recordWaitingAsk(changed);
+    await _flushWaitingAskMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(2);
+    expect(store.get(ASK_KEY)).toBe(JSON.stringify(changed));
+    expect(getWaitingAsk()).toEqual(changed);
+  });
+
   it('clears a stale mirror once and suppresses repeated null records', async () => {
     store.set(ASK_KEY, JSON.stringify(askFor({ kiloSessionId: 'stale' })));
 

@@ -309,6 +309,7 @@ describe('DeletionQueueContent email filter', () => {
   }
 
   beforeEach(async () => {
+    mockSearchParams = new URLSearchParams();
     mockReplace.mockClear();
     mockPush.mockClear();
     mockListInputs.length = 0;
@@ -393,9 +394,41 @@ describe('DeletionQueueContent email filter', () => {
     await renderWithSearchParams(new URLSearchParams('email=alice%40example.com'));
     await typeDraft('draft@example.com');
 
+    await blurInput();
+    expect(replacedParams().get('email')).toBe('draft@example.com');
+
     await clickClear();
 
-    expect(replacedParams().has('email')).toBe(false);
+    expect(mockReplace).toHaveBeenCalledTimes(2);
+    const [blurUrl, clearUrl] = mockReplace.mock.calls.map(
+      call => new URL(call[0], 'https://example.test')
+    );
+    expect(blurUrl.searchParams.get('email')).toBe('draft@example.com');
+    expect(clearUrl.searchParams.has('email')).toBe(false);
     expect(getInput().value).toBe('');
+  });
+
+  it('keeps newer keystrokes when its own navigation commits', async () => {
+    await renderWithSearchParams(new URLSearchParams('email=alice%40example.com'));
+    await typeDraft('bob@example.com');
+    await submitForm();
+
+    await typeDraft('bob@example.com!');
+    await renderWithSearchParams(new URLSearchParams('email=bob%40example.com'));
+
+    expect(getInput().value).toBe('bob@example.com!');
+  });
+
+  it('issues a navigation when reverting to the applied email while another is in flight', async () => {
+    await renderWithSearchParams(new URLSearchParams('email=alice%40example.com'));
+    await typeDraft('bob@example.com');
+    await submitForm();
+    await typeDraft('alice@example.com');
+    await submitForm();
+
+    expect(mockReplace).toHaveBeenCalledTimes(2);
+    const urls = mockReplace.mock.calls.map(call => new URL(call[0], 'https://example.test'));
+    expect(urls[0].searchParams.get('email')).toBe('bob@example.com');
+    expect(urls[1].searchParams.get('email')).toBe('alice@example.com');
   });
 });

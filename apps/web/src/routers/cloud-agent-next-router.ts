@@ -146,6 +146,7 @@ import { issuePreviewOpen, buildPreviewUrlTemplate } from '@/lib/cloud-agent/pre
 import { verifyUserOwnsPreviewWorktree } from '@/lib/cloud-agent-next/preview-worktree-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { verifyUserOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
+import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
 import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
@@ -176,7 +177,10 @@ import {
   WORKER_CALL_REPLAY_DEADLINE_MS,
   type WorkerCallBudget,
 } from '@/lib/cloud-agent-next/worker-call-scope';
-import { WORKER_SESSION_NOT_FOUND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readCloudAgentErrorFields,
+  WORKER_SESSION_NOT_FOUND_MESSAGE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { observeArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import {
   passiveSessionReadTrpcError,
@@ -494,16 +498,27 @@ export async function readCloudAgentSessionMessagesPageForSession(
     });
   } catch (error) {
     throwIfCallerAborted(signal, error);
-    throw (
-      sessionReadTrpcError(
-        error,
-        {
-          notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
-        },
-        { path: ctx.trpcPath, startedAt: readStartedAt }
-      ) ?? rethrowCloudAgentError(error)
+    const mapped = sessionReadTrpcError(
+      error,
+      {
+        notFound: SESSION_NOT_FOUND_MESSAGE,
+        unavailable: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+      },
+      { path: ctx.trpcPath, startedAt: readStartedAt }
     );
+    if (mapped !== undefined) throw mapped;
+    // A delegated authority call is refused by the Worker when the target is not
+    // a direct child. That genuine cross-session refusal must stay an internal
+    // error so it still reaches the error tracker, as it does on other delegated
+    // reads. The deliberate self-target refusal is mapped to 403 by middleware.
+    if (
+      ctx.cloudAgentAuthority !== undefined &&
+      error instanceof TRPCClientError &&
+      readCloudAgentErrorFields(error).code === 'FORBIDDEN'
+    ) {
+      throw error;
+    }
+    rethrowCloudAgentError(error);
   }
 }
 

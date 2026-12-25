@@ -464,6 +464,12 @@ let createMountedCaller: (ctx: {
   cloudAgentAuthority?: CloudAgentAuthority;
 }) => {
   cloudAgentNext: {
+    getSessionMessagesPage: (input: {
+      sessionId: string;
+      cursor?: string;
+      limit?: number;
+      kiloSessionId?: string;
+    }) => Promise<unknown>;
     getWorkspaceArtifactDownloadUrl: (input: {
       cloudAgentSessionId: string;
       relativePath: string;
@@ -948,6 +954,29 @@ describe('cloudAgentNextRouter session read failures', () => {
       expect(body.error.message).toBe(`Worker ${code}`);
     }
   );
+
+  it('keeps a delegated cross-session transcript refusal an internal error', async () => {
+    const delegatedAuthority: CloudAgentAuthority = {
+      version: 1,
+      ownerId: user.id,
+      parentSessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      organizationId: null,
+      authorizationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    };
+    mockGetSessionMessagesPage.mockRejectedValueOnce(workerTrpcError('FORBIDDEN', 403, false));
+
+    const caller = createMountedCaller({
+      user,
+      cloudAgentAuthority: delegatedAuthority,
+    });
+    await expect(
+      caller.cloudAgentNext.getSessionMessagesPage({
+        sessionId: cloudAgentSessionId,
+        limit: 25,
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+  });
 
   it('keeps a genuine cross-session refusal an internal error', async () => {
     mockGetSession.mockRejectedValueOnce(workerTrpcError('FORBIDDEN', 403, false));

@@ -39,7 +39,7 @@ async function discardOptionalTelemetry(epoch: number): Promise<void> {
   if (currentEpoch() !== epoch) {
     return;
   }
-  purgePostHogPersistence();
+  await purgePostHogPersistence();
 }
 
 /**

@@ -230,7 +230,9 @@ vi.mock('@/lib/telemetry/deferred-event', () => ({
   discardDeferredEvent: vi.fn(),
 }));
 vi.mock('@/lib/sentry-context', () => ({ clearSentryUser: vi.fn() }));
-vi.mock('@/lib/telemetry/posthog-storage', () => ({ purgePostHogPersistence: vi.fn() }));
+vi.mock('@/lib/telemetry/posthog-storage', () => ({
+  purgePostHogPersistence: vi.fn(() => Promise.resolve(undefined)),
+}));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 
 type AuthContext = ReturnType<typeof useAuth>;
@@ -423,6 +425,31 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
     expect(settled).toBe(true);
   });
 
+  it('waits for async PostHog purge before sign-out completes', async () => {
+    const auth = await mount();
+    const purgeGate = Promise.withResolvers<undefined>();
+    vi.mocked(purgePostHogPersistence).mockImplementationOnce(async () => {
+      await purgeGate.promise;
+    });
+    let settled = false;
+
+    const signingOut = (async () => {
+      await auth.signOut();
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(purgePostHogPersistence).toHaveBeenCalledTimes(1);
+    });
+    expect(discardPostHog).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+
+    await act(async () => {
+      purgeGate.resolve(undefined);
+      await signingOut;
+    });
+    expect(settled).toBe(true);
+  });
+
   it('waits for durable session-scoped clears during a direct account switch', async () => {
     const auth = await mount();
     const gate = Promise.withResolvers<undefined>();
@@ -465,6 +492,41 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
     expect(hoisted.takeLaunchUrl.mock.invocationCallOrder[0]).toBeLessThan(
       hoisted.clearSessionScopedState.mock.invocationCallOrder[0] ?? 0
     );
+  });
+
+  it('waits for async PostHog purge before persisting an incoming direct-switch grant', async () => {
+    const auth = await mount();
+    const purgeGate = Promise.withResolvers<undefined>();
+    const events: string[] = [];
+    vi.mocked(purgePostHogPersistence).mockImplementationOnce(async () => {
+      await purgeGate.promise;
+      events.push('purge');
+    });
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        events.push('persisted');
+      }
+    );
+    let settled = false;
+
+    const switching = (async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(purgePostHogPersistence).toHaveBeenCalledTimes(1);
+    });
+    expect(discardPostHog).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([]);
+    expect(settled).toBe(false);
+
+    await act(async () => {
+      purgeGate.resolve(undefined);
+      await switching;
+    });
+    expect(events).toEqual(['purge', 'persisted']);
+    expect(settled).toBe(true);
   });
 });
 
@@ -650,9 +712,7 @@ describe('AuthProvider account boundary', () => {
       push('appsflyer');
     });
     vi.mocked(discardPostHog).mockImplementationOnce(pushAsync('posthog-discard'));
-    vi.mocked(purgePostHogPersistence).mockImplementationOnce(() => {
-      push('posthog-purge');
-    });
+    vi.mocked(purgePostHogPersistence).mockImplementationOnce(pushAsync('posthog-purge'));
     vi.mocked(clearAccountBoundPendingDeepLink).mockImplementationOnce(() => {
       push('deep-link-clear');
     });

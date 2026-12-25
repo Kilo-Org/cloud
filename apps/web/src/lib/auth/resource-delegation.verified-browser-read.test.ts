@@ -58,6 +58,7 @@ const claimsSchema = z.object({
   iat: z.number(),
   exp: z.number(),
   organizationId: z.string().optional(),
+  ssoOrganizationId: z.string().optional(),
 });
 
 async function verifiedClaims(token: string) {
@@ -81,7 +82,24 @@ describe('createVerifiedBrowserReadControlToken', () => {
     expect(claims.env).toBe(process.env.NODE_ENV);
     expect(claims.exp - claims.iat).toBe(60);
     expect(claims.organizationId).toBeUndefined();
+    expect(claims.ssoOrganizationId).toBeUndefined();
     expect(mockFreshSessionRead).not.toHaveBeenCalled();
+  });
+
+  it('stamps verified WorkOS SSO provenance when the UTS browser session signed in through SSO', async () => {
+    const ctx = eligibleContext();
+    const baseSession = ctx.utsBrowserSession;
+    if (!baseSession) throw new Error('Expected UTS browser session fixture');
+    const token = await createVerifiedBrowserReadControlToken({
+      ...ctx,
+      utsBrowserSession: {
+        ...baseSession,
+        sso: { organization: 'org_workos_verified', connection: 'conn_1' },
+      },
+    });
+
+    const claims = await verifiedClaims(token ?? '');
+    expect(claims.ssoOrganizationId).toBe('org_workos_verified');
   });
 
   it('never outlives the browser session', async () => {

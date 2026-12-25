@@ -335,6 +335,11 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       now,
       extra: {
         organizationId: org ?? undefined,
+        ...(interactive &&
+          decision.claims.amr?.includes('sso') === true &&
+          typeof decision.claims.sso_org === 'string' && {
+            ssoOrganizationId: decision.claims.sso_org,
+          }),
         tokenSource: 'cloud-agent',
         runtimeAdmission: {
           source: 'user',

@@ -977,7 +977,50 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
       headers: new Headers(),
       organizationId: child.id.toUpperCase(),
     });
-    expect(jwt.decode(issued.token)).toMatchObject({ organizationId: child.id });
+    expect(jwt.decode(issued.token)).toMatchObject({
+      organizationId: child.id,
+      ssoOrganizationId: workosOrgId,
+      tokenPurpose: 'human-api',
+      credentialExchange: false,
+    });
+
+    // Unbound (personal) control tokens from an SSO UTS browser session also carry verified
+    // WorkOS provenance so downstream org session reads can re-check live policy.
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
+      user: current,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+      browserSessionSsoOrganization: workosOrgId,
+    });
+    const personalIssued = await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers: new Headers(),
+    });
+    const personalDecoded = jwt.decode(personalIssued.token);
+    expect(personalDecoded).toMatchObject({
+      ssoOrganizationId: workosOrgId,
+      tokenPurpose: 'human-api',
+      credentialExchange: false,
+    });
+    expect(personalDecoded).not.toHaveProperty('organizationId');
+
+    // Non-SSO browser sessions never stamp ssoOrganizationId.
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
+      user: current,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+    });
+    const nonSsoIssued = await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers: new Headers(),
+    });
+    expect(jwt.decode(nonSsoIssued.token)).not.toHaveProperty('ssoOrganizationId');
+
+    // A minted control token carrying ssoOrganizationId cannot be replayed as a delegation bearer.
+    await expect(
+      createControlTokenForRequest(current, 'cloud-agent-next', {
+        headers: bearer(issued.token),
+        organizationId: child.id,
+      })
+    ).rejects.toMatchObject({ status: 401 });
 
     // UTS browser session carrying WorkOS org admits direct SSO org even without ssoSourceOrganizationId.
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({

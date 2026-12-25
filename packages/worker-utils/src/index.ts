@@ -196,6 +196,7 @@ export {
   signModernKiloToken,
   isKiloCredentialExchangeEligible,
   isKiloResourceAudienceAllowed,
+  readVerifiedControlTokenSsoOrganizationId,
   verifyKiloSessionForPolicy,
   verifyKiloTokenForResource,
   verifyKiloTokenForPolicy,

@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { decodeJwt } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orgMembershipRevocationKey } from '@kilocode/uts-contracts';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
@@ -104,10 +105,12 @@ function concurrencyBarrier(parties: number) {
 
 async function harness(secretGet: () => Promise<string>) {
   const app = new Hono<HonoContext>();
+  let lastMintedToken: string | undefined;
   app.get('/trpc/*', async c => {
     const hosted = await hostedCliAuth(c, new URL(c.req.url));
     if (!hosted) return c.text('not found', 404);
     if (hosted instanceof Response) return hosted;
+    lastMintedToken = hosted.token;
     return Response.json({ userId: hosted.userId, tenant: hosted.tenant });
   });
   const env = {
@@ -127,7 +130,7 @@ async function harness(secretGet: () => Promise<string>) {
       },
       env
     );
-  return { call };
+  return { call, mintedToken: () => lastMintedToken };
 }
 
 async function openStream(
@@ -307,6 +310,26 @@ describe('hostedCliAuth', () => {
     });
     expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
     expect(hasEffectiveOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('preserves verified SSO organization provenance on the internal compatibility control token', async () => {
+    const secretGet = vi.fn(async () => 'synthetic-secret');
+    const { call, mintedToken } = await harness(secretGet);
+
+    const response = await call(
+      await mint({ org: organizationId, amr: ['sso'], sso_org: 'org_workos_hosted' }),
+      organizationId
+    );
+
+    expect(response.status).toBe(200);
+    const token = mintedToken();
+    if (token === undefined) throw new Error('Expected hosted CLI compatibility token');
+    expect(decodeJwt(token)).toMatchObject({
+      organizationId,
+      ssoOrganizationId: 'org_workos_hosted',
+      tokenPurpose: 'human-api',
+      credentialExchange: false,
+    });
   });
 
   it('enforces live organization access for non-stream non-interactive requests', async () => {

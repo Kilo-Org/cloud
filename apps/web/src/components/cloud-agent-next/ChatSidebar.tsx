@@ -102,6 +102,7 @@ import {
   type WorkspaceFolderDragItem,
   type WorkspaceFolderDropTarget,
 } from './workspace-folders';
+import { PLATFORM_FILTERS, platformFilterLabel } from '@kilocode/app-shared/platforms';
 import { filterLiveSidebarSessions } from './live-sidebar-sessions';
 import type { ActiveSession } from './hooks/useActiveSessions';
 
@@ -963,40 +964,6 @@ const MemoizedWorktreeGroupRow = memo(function WorktreeGroupRowContent({
     </div>
   );
 }, sameWorktreeRow);
-
-const PLATFORM_FILTERS = [
-  'cloud-agent',
-  'extension',
-  'desktop',
-  'cli',
-  'slack',
-  'github',
-  'linear',
-  'other',
-] as const;
-
-function platformFilterLabel(p: string): string {
-  switch (p) {
-    case 'cloud-agent':
-      return 'Cloud';
-    case 'extension':
-      return 'Extension';
-    case 'desktop':
-      return 'Desktop';
-    case 'cli':
-      return 'CLI';
-    case 'slack':
-      return 'Slack';
-    case 'github':
-      return 'GitHub';
-    case 'linear':
-      return 'Linear';
-    case 'other':
-      return 'Other';
-    default:
-      return p;
-  }
-}
 
 export function ChatSidebar({
   sessions,

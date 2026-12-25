@@ -67,9 +67,13 @@ async function readStoredContext(key: string): Promise<PickerLaunchContext | nul
  * Persist the launching composer + account and the restore record beside it
  * before the picker opens. Both writes share one serialized value and start
  * together; both are waited on before reporting the first failure so a partial
- * write cannot race with a later clear.
+ * write cannot race with a later clear. Any background retirement of an older
+ * restore record is awaited first so its delete cannot land after this write.
  */
 export async function writePickerLaunchRecords(context: PickerLaunchContext): Promise<void> {
+  if (pendingRestoreRecordRetirement !== null) {
+    await waitForPendingRestoreRecordRetirement();
+  }
   const serialized = JSON.stringify(context);
   const results = await Promise.allSettled([
     SecureStore.setItemAsync(PICKER_LAUNCH_CONTEXT_KEY, serialized),
@@ -108,8 +112,41 @@ export async function consumePickerRestoreRecord(): Promise<PickerLaunchContext 
   if (raw === null) {
     return null;
   }
-  void retirePickerRestoreRecord();
+  startRetirePickerRestoreRecord();
   return parseStoredContext(raw);
+}
+
+/**
+ * Tracks the in-flight best-effort delete so a later launch write can wait for
+ * it instead of racing the delete and losing the fresh restore record.
+ */
+type PendingRestoreRecordRetirement = { promise: Promise<void> };
+
+let pendingRestoreRecordRetirement: PendingRestoreRecordRetirement | null = null;
+
+function startRetirePickerRestoreRecord(): void {
+  const previousRetirement = pendingRestoreRecordRetirement?.promise ?? null;
+  const pending: PendingRestoreRecordRetirement = { promise: Promise.resolve() };
+  pendingRestoreRecordRetirement = pending;
+  const run = async (): Promise<void> => {
+    if (previousRetirement !== null) {
+      await previousRetirement;
+    }
+    await retirePickerRestoreRecord();
+    if (pendingRestoreRecordRetirement === pending) {
+      pendingRestoreRecordRetirement = null;
+    }
+  };
+  pending.promise = run();
+}
+
+async function waitForPendingRestoreRecordRetirement(): Promise<void> {
+  const pendingRetirement = pendingRestoreRecordRetirement;
+  if (pendingRetirement === null) {
+    return;
+  }
+  await pendingRetirement.promise;
+  await waitForPendingRestoreRecordRetirement();
 }
 
 async function retirePickerRestoreRecord(): Promise<void> {

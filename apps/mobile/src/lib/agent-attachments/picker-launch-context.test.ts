@@ -214,16 +214,51 @@ describe('consumePickerRestoreRecord', () => {
 
   it('returns a stored record without waiting for the background delete', async () => {
     store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
-    // A delete that never resolves must not hold up the caller.
+    let finishDelete: () => void = () => {
+      // Replaced by the delete mock below.
+    };
     vi.mocked(SecureStore.deleteItemAsync).mockImplementationOnce(
       () =>
-        new Promise<void>(() => {
-          // Never resolves: the caller must not wait for the background delete.
+        new Promise<void>(resolve => {
+          finishDelete = resolve;
         })
     );
 
     expect(await consumePickerRestoreRecord()).toEqual(context);
     expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_RESTORE_RECORD_KEY);
+
+    // Release the background delete so later tests do not inherit it.
+    finishDelete();
+    await settle();
+  });
+
+  it('orders a later launch write behind a pending background delete', async () => {
+    store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
+    let finishDelete: () => void = () => {
+      // Replaced by the delete mock below.
+    };
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          finishDelete = () => {
+            store.delete(PICKER_RESTORE_RECORD_KEY);
+            resolve();
+          };
+        })
+    );
+
+    expect(await consumePickerRestoreRecord()).toEqual(context);
+
+    const fresh: PickerLaunchContext = { ...context, launchedAt: context.launchedAt + 1 };
+    const pendingWrite = writePickerLaunchRecords(fresh);
+    await settle();
+    // The write must wait: otherwise the delayed delete lands after it and
+    // erases the fresh restore record.
+    expect(vi.mocked(SecureStore.setItemAsync)).not.toHaveBeenCalled();
+
+    finishDelete();
+    await pendingWrite;
+    expect(store.get(PICKER_RESTORE_RECORD_KEY)).toBe(JSON.stringify(fresh));
   });
 
   it('retires a malformed stored record in the background', async () => {

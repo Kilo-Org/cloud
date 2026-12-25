@@ -4,6 +4,12 @@ import type { AgentConversationEvent, AgentMode } from './agent-conversation';
 
 export interface StoredAgentConversation {
   readonly events: AgentConversationEvent[];
+  /** False while a closed conversation's event list awaits on-demand hydration. */
+  readonly eventsLoaded?: boolean;
+  /** Cached history title for an unhydrated conversation. */
+  readonly displayTitle?: string;
+  /** Cached user-message presence for an unhydrated conversation. */
+  readonly hasUserMessage?: boolean;
   readonly id: string;
   readonly mode?: AgentMode;
   readonly model?: string;
@@ -54,7 +60,9 @@ export const getConversationEmptyHint = ({
     ? 'Pick a tab, then ask Kilo about it.'
     : `Ask Kilo about ${targetTabTitle}.`;
 
-const stripLegacyLeadingGreeting = (events: AgentConversationEvent[]): AgentConversationEvent[] => {
+export const stripLegacyLeadingGreeting = (
+  events: AgentConversationEvent[]
+): AgentConversationEvent[] => {
   const [first] = events;
 
   if (
@@ -121,6 +129,11 @@ const nowIso = (): string => new Date().toISOString();
 
 const removeSelectedTabId = (conversation: StoredAgentConversation): StoredAgentConversation => ({
   events: conversation.events,
+  ...(conversation.eventsLoaded === undefined ? {} : { eventsLoaded: conversation.eventsLoaded }),
+  ...(conversation.displayTitle === undefined ? {} : { displayTitle: conversation.displayTitle }),
+  ...(conversation.hasUserMessage === undefined
+    ? {}
+    : { hasUserMessage: conversation.hasUserMessage }),
   id: conversation.id,
   ...(conversation.mode === undefined ? {} : { mode: conversation.mode }),
   ...(conversation.model === undefined ? {} : { model: conversation.model }),
@@ -232,8 +245,15 @@ export const isStoredConversationOpen = (
   conversationId: string
 ): boolean => getOpenConversationIds(store).includes(conversationId);
 
-export const isStoredConversationEmpty = (conversation: StoredAgentConversation): boolean =>
-  !conversation.events.some(isUserMessage);
+export const isStoredConversationHydrated = (conversation: StoredAgentConversation): boolean =>
+  conversation.eventsLoaded !== false;
+
+export const isStoredConversationEmpty = (conversation: StoredAgentConversation): boolean => {
+  if (conversation.eventsLoaded === false) {
+    return conversation.hasUserMessage === false;
+  }
+  return !conversation.events.some(isUserMessage);
+};
 
 const ensureOpenConversation = (
   store: StoredAgentConversationStore
@@ -488,8 +508,10 @@ export const normalizeStoredConversations = ({
   );
 };
 
-export const getStoredConversationTitle = (conversation: StoredAgentConversation): string => {
-  for (const event of conversation.events) {
+export const getStoredConversationDisplayTitle = (
+  events: readonly AgentConversationEvent[]
+): string | undefined => {
+  for (const event of events) {
     if (event.type === 'message' && event.role === 'user' && event.text.trim() !== '') {
       const text = event.text.trim().replaceAll(/\s+/gu, ' ');
 
@@ -497,5 +519,13 @@ export const getStoredConversationTitle = (conversation: StoredAgentConversation
     }
   }
 
-  return conversation.title;
+  return undefined;
+};
+
+export const getStoredConversationTitle = (conversation: StoredAgentConversation): string => {
+  if (conversation.eventsLoaded === false) {
+    return conversation.displayTitle ?? conversation.title;
+  }
+
+  return getStoredConversationDisplayTitle(conversation.events) ?? conversation.title;
 };

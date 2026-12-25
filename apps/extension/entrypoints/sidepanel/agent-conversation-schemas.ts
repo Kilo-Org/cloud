@@ -149,10 +149,13 @@ export type ParsedConversationEvent = z.infer<typeof conversationEventSchema>;
 export const conversationEventsSchema = z.array(conversationEventSchema);
 
 const storedConversationMetadataShape = {
+  displayTitle: z.string().optional(),
+  hasUserMessage: z.boolean().optional(),
   id: z.string(),
   mode: z.enum(AGENT_MODES).optional(),
   model: z.string().optional(),
   selectedTabId: z.number().optional(),
+  skipped: z.boolean().optional(),
   thinkingEffort: z.string().optional(),
   title: z.string(),
   updatedAt: z.string().optional(),

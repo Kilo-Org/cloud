@@ -1,8 +1,9 @@
 /* eslint-disable import/max-dependencies */
 /* eslint-disable max-lines -- Cohesive single-purpose new-session form; splitting would scatter form state */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { JSX } from 'react';
+import type { CSSProperties, JSX } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -33,7 +34,6 @@ import {
   activeSessionsQueryKey,
   cliInstancesQueryKey,
   MODEL_PREFERENCES_QUERY_ROOT,
-  sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
 } from '@/src/shared/side-panel-query-options';
 import { thinkingEffortLabel } from '@/src/shared/kilo-api-client';
@@ -72,6 +72,91 @@ interface RepoOption {
   readonly fullName: string;
   readonly private: boolean;
 }
+
+export interface IndexedRepository extends RepoOption {
+  readonly searchText: string;
+}
+
+const REPO_ROW_HEIGHT = 32;
+const REPO_ROW_OVERSCAN = 5;
+
+const getRepoListStyle = (height: number): CSSProperties => ({ height: `${height}px` });
+const getRepoRowStyle = (start: number, height: number): CSSProperties => ({
+  height: `${height}px`,
+  transform: `translateY(${start}px)`,
+});
+
+export const indexRepositories = (repos: readonly RepoOption[]): readonly IndexedRepository[] =>
+  repos.map(repo => ({
+    ...repo,
+    searchText: `${repo.fullName.toLowerCase()}\0${repo.name.toLowerCase()}`,
+  }));
+
+export const filterIndexedRepositories = (
+  indexed: readonly IndexedRepository[],
+  query: string
+): readonly IndexedRepository[] => {
+  const normalized = query.trim().toLowerCase();
+  if (normalized.length === 0) {
+    return indexed;
+  }
+  return indexed.filter(repo => repo.searchText.includes(normalized));
+};
+
+const VirtualizedRepoList = ({
+  filteredRepos,
+  onSelect,
+  selectedRepo,
+}: {
+  readonly filteredRepos: readonly IndexedRepository[];
+  readonly onSelect: (repo: IndexedRepository) => void;
+  readonly selectedRepo: string;
+}): JSX.Element => {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const getItemKey = useCallback(
+    (index: number) => filteredRepos[index]?.id ?? index,
+    [filteredRepos]
+  );
+  const virtualizer = useVirtualizer<HTMLDivElement, HTMLButtonElement>({
+    count: filteredRepos.length,
+    estimateSize: () => REPO_ROW_HEIGHT,
+    getItemKey,
+    getScrollElement: () => scrollRef.current,
+    overscan: REPO_ROW_OVERSCAN,
+  });
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto" ref={scrollRef}>
+      <div className="relative w-full" style={getRepoListStyle(virtualizer.getTotalSize())}>
+        {virtualizer.getVirtualItems().map(virtualRow => {
+          const repo = filteredRepos[virtualRow.index];
+          if (repo === undefined) {
+            return null;
+          }
+          return (
+            <button
+              className="absolute left-0 top-0 flex w-full items-center gap-2 px-3 py-1.5 text-left type-body transition hover:bg-surface-hover outline-none focus-visible:bg-surface-hover"
+              data-index={virtualRow.index}
+              key={virtualRow.key}
+              onClick={() => {
+                onSelect(repo);
+              }}
+              style={getRepoRowStyle(virtualRow.start, virtualRow.size)}
+              type="button"
+            >
+              <FolderGit2 className="size-3.5 shrink-0 text-foreground-muted" />
+              <span className="truncate flex-1">{repo.fullName}</span>
+              {repo.private ? <Lock className="size-3 shrink-0 text-foreground-muted" /> : null}
+              {repo.fullName === selectedRepo ? (
+                <Check className="size-3.5 shrink-0 text-brand-primary" />
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
 
 export interface PrepareSessionAction {
   readonly path: 'cloudAgentNext.prepareSession' | 'organizations.cloudAgentNext.prepareSession';
@@ -406,18 +491,12 @@ export const AgentsNewSession = ({
     return 'ready';
   })();
 
-  // Filter repos by search term
-  const filteredRepos = useMemo(() => {
-    const normalized = repoSearch.toLowerCase().trim();
-    if (normalized.length === 0) {
-      return repos;
-    }
-    return repos.filter(
-      repo =>
-        repo.fullName.toLowerCase().includes(normalized) ||
-        repo.name.toLowerCase().includes(normalized)
-    );
-  }, [repos, repoSearch]);
+  // Index searchable text once per repositories update, then filter on each query.
+  const indexedRepos = useMemo(() => indexRepositories(repos), [repos]);
+  const filteredRepos = useMemo(
+    () => filterIndexedRepositories(indexedRepos, repoSearch),
+    [indexedRepos, repoSearch]
+  );
 
   const blockedReason = submitBlockedReason({
     hasModels: modelOptions.length > 0,
@@ -533,12 +612,10 @@ export const AgentsNewSession = ({
         return;
       }
 
-      // Invalidate pinned session list keys
+      // Invalidate pinned session list keys. Active sessions are excluded from
+      // History, so history pages stay valid and do not refetch serially.
       void queryClient.invalidateQueries({
         queryKey: activeSessionsQueryKey({ organizationId, token }),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: sessionHistoryQueryKey({ organizationId, token }),
       });
 
       captureEvent(CONVERSATION_CREATED_EVENT, { mode: 'agents' });
@@ -835,7 +912,7 @@ export const AgentsNewSession = ({
                 )}
               </button>
               {repoDropdownOpen ? (
-                <div className="absolute right-0 top-full z-20 mt-1 max-h-64 w-64 overflow-y-auto rounded-lg border border-border bg-surface-overlay py-1 shadow-lg">
+                <div className="absolute right-0 top-full z-20 mt-1 flex max-h-64 w-64 flex-col rounded-lg border border-border bg-surface-overlay py-1 shadow-lg">
                   {(() => {
                     if (repoStatus === 'loading') {
                       return (
@@ -896,7 +973,7 @@ export const AgentsNewSession = ({
                     return (
                       <>
                         {/* Repo search */}
-                        <div className="sticky top-0 z-10 border-b border-border bg-surface-overlay px-2 py-1.5">
+                        <div className="shrink-0 border-b border-border px-2 py-1.5">
                           <div className="flex items-center gap-1.5 rounded-md border border-border bg-input-bg px-2 py-1">
                             <Search className="size-3 shrink-0 text-foreground-muted" />
                             <input
@@ -916,27 +993,15 @@ export const AgentsNewSession = ({
                             No repositories match your search
                           </p>
                         ) : (
-                          filteredRepos.map(repo => (
-                            <button
-                              className="flex w-full items-center gap-2 px-3 py-1.5 text-left type-body transition hover:bg-surface-hover outline-none focus-visible:bg-surface-hover"
-                              key={repo.id}
-                              onClick={() => {
-                                setSelectedRepo(repo.fullName);
-                                setRepoDropdownOpen(false);
-                                setRepoSearch('');
-                              }}
-                              type="button"
-                            >
-                              <FolderGit2 className="size-3.5 shrink-0 text-foreground-muted" />
-                              <span className="truncate flex-1">{repo.fullName}</span>
-                              {repo.private ? (
-                                <Lock className="size-3 shrink-0 text-foreground-muted" />
-                              ) : null}
-                              {repo.fullName === selectedRepo ? (
-                                <Check className="size-3.5 shrink-0 text-brand-primary" />
-                              ) : null}
-                            </button>
-                          ))
+                          <VirtualizedRepoList
+                            filteredRepos={filteredRepos}
+                            onSelect={repo => {
+                              setSelectedRepo(repo.fullName);
+                              setRepoDropdownOpen(false);
+                              setRepoSearch('');
+                            }}
+                            selectedRepo={selectedRepo}
+                          />
                         )}
                       </>
                     );

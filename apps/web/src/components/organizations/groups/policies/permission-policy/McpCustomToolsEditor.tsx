@@ -1,4 +1,5 @@
 import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
+import { MAX_PERMISSION_POLICY_RULES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import {
   Select,
   SelectContent,
@@ -19,6 +20,7 @@ import {
 } from './PermissionPatternRulesTable';
 import { PermissionSectionCard } from './PermissionSectionCard';
 import {
+  getV2PermissionScope,
   permissionScopeLabels,
   permissionScopes,
   type AgentPermissionsV2Document,
@@ -44,31 +46,16 @@ function createCustomRule(): CustomToolRule {
   return { pattern: '', action: 'ask' };
 }
 
-function getMcpPolicy(
-  document: AgentPermissionsV2Document,
-  scope: PermissionScope
-): CategoryPolicy<McpToolRule> | undefined {
-  return permissionSetForScope(document, scope).mcp_tools;
-}
+const getMcpPolicy = (document: AgentPermissionsV2Document, scope: PermissionScope) =>
+  permissionSetForScope(document, scope).mcp_tools;
 
-function getCustomPolicy(
-  document: AgentPermissionsV2Document,
-  scope: PermissionScope
-): CategoryPolicy<CustomToolRule> | undefined {
-  return permissionSetForScope(document, scope).custom_tools;
-}
+const getCustomPolicy = (document: AgentPermissionsV2Document, scope: PermissionScope) =>
+  permissionSetForScope(document, scope).custom_tools;
 
 const customToolSources = ['plugin', 'project'] as const;
 const sourceLabels = { plugin: 'Plugin', project: 'Tool file' } as const;
 
-export function permissionSetForScope(
-  document: AgentPermissionsV2Document,
-  scope: PermissionScope
-): PermissionSetV2 {
-  if (scope !== 'all') return document.by_os?.[scope] ?? {};
-  const { by_os: _byOs, ...common } = document;
-  return common;
-}
+export const permissionSetForScope = getV2PermissionScope;
 
 function setPermissionSetForScope(
   document: AgentPermissionsV2Document,
@@ -327,7 +314,7 @@ function ToolCategoryCardComponent<Rule extends PatternRule>({
         }
         const destinationPolicy = getPolicy(document, destination);
         const destinationRules = [...(destinationPolicy?.rules ?? [])];
-        if (destinationRules.length >= 100) {
+        if (destinationRules.length >= MAX_PERMISSION_POLICY_RULES) {
           setMoveError(
             `This would exceed the ${title} rule limit for ${permissionScopeLabels[destination]}.`
           );

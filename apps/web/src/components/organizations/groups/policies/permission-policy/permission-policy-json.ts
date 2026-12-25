@@ -1,5 +1,6 @@
 import { parseTree, type Node, type ParseError } from 'jsonc-parser';
 import * as z from 'zod';
+import { MAX_PERMISSION_POLICY_RULES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import {
   NAMED_POLICY_EXECUTION_OSES,
   NamedPolicyV2DocumentSchema,
@@ -106,7 +107,7 @@ export function moveV2ShellRule(
   }
 
   const destination = getDisplayedV2Shell(document, to);
-  if (destination.rules.length >= 100) {
+  if (destination.rules.length >= MAX_PERMISSION_POLICY_RULES) {
     return {
       ok: false,
       error: `Moving this rule would exceed the permissions limit for ${permissionScopeLabels[to]}.`,

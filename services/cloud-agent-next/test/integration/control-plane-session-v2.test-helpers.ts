@@ -254,7 +254,9 @@ export async function waitForStreamEvent(
 export async function drainStream(stream: StreamSocket): Promise<StreamMessage[]> {
   const collected: StreamMessage[] = [];
   for (;;) {
-    const message = await stream.next(500);
+    // Broadcasts are sent by the Durable Object before the awaited RPC resolves,
+    // so 50ms of silence is well past the cross-isolate WebSocket delivery.
+    const message = await stream.next(50);
     if (message === null) return collected;
     collected.push(message);
   }

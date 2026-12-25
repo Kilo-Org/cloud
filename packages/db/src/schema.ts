@@ -8764,6 +8764,16 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.cloud_agent_worktree_id} IS NULL AND ${table.cloud_agent_session_scope_id} IS NOT NULL`
       )
       .concurrently(),
+    // Supports `loadRepositoryUsageByKey`, which aggregates top-level Cloud Agent
+    // sessions per user and organization by `git_url`. Covers the filtered
+    // columns so the ranking read can use an index-only scan for both personal
+    // and organization scopes. Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_org_cloud_agent_repo_usage')
+      .on(table.kilo_user_id, table.organization_id, table.git_url, table.created_at)
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL AND ${table.git_url} IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 

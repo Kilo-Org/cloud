@@ -25,6 +25,7 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 
 /**
  * The "Sign in with ChatGPT" BYOK connection. A member's connection is
@@ -88,7 +89,7 @@ async function resolveOwner(
   }
   const role = await ensureOrganizationAccess(ctx, organizationId);
   if (scope === 'shared_services') {
-    if (role !== 'owner' && role !== 'admin') {
+    if (!canManageOrganization(role)) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'Only an organization owner or admin can manage the shared-services connection.',

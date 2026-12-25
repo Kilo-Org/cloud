@@ -1,9 +1,10 @@
-import type {
-  PosthogDependentFlagProjection,
-  PosthogFlagProjection,
-  PosthogFlagStatusProjection,
-  PosthogFlagStatusValue,
-  PosthogScheduledChangeProjection,
+import {
+  PosthogFlagStatusValueSchema,
+  type PosthogDependentFlagProjection,
+  type PosthogFlagProjection,
+  type PosthogFlagStatusProjection,
+  type PosthogFlagStatusValue,
+  type PosthogScheduledChangeProjection,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { redactSensitive } from '../upstream';
@@ -12,11 +13,8 @@ const MAX_PROJECTED_TEXT_CHARS = 120;
 const MAX_PROJECTED_LIST_ITEMS = 100;
 
 function normalizePosthogStatus(raw: string): PosthogFlagStatusValue {
-  const upper = raw.trim().toUpperCase();
-  if (upper === 'ACTIVE' || upper === 'STALE' || upper === 'DELETED') {
-    return upper;
-  }
-  return 'UNKNOWN';
+  const parsed = PosthogFlagStatusValueSchema.safeParse(raw.trim().toUpperCase());
+  return parsed.success ? parsed.data : 'UNKNOWN';
 }
 
 /**

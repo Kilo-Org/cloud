@@ -4,6 +4,7 @@ import {
   UserDeletionStepStatus,
 } from '@kilocode/db/schema-types';
 import { humanizeToken } from '@/lib/admin/queue-format';
+import { UserDeletionPhase } from '@/lib/user/deletion-queue/deletion-catalog';
 import {
   DELETION_QUEUE_TAB_VALUES,
   type DeletionQueueTab,
@@ -133,15 +134,62 @@ export function deletionNotifyChannel(input: {
   return 'email';
 }
 
+const NOTIFICATION_STEP_KEYS: ReadonlySet<string> = new Set([
+  UserDeletionStepKey.PylonReply,
+  UserDeletionStepKey.PylonFinalize,
+  UserDeletionStepKey.CompletionEmail,
+]);
+
 export function deletionNotifyStepSkipped(
   stepKey: string,
   channel: DeletionNotifyChannel
 ): boolean {
+  if (channel === 'none') return NOTIFICATION_STEP_KEYS.has(stepKey);
   if (channel === 'pylon') return stepKey === UserDeletionStepKey.CompletionEmail;
-  if (channel === 'none' && stepKey === UserDeletionStepKey.CompletionEmail) return true;
   return (
     stepKey === UserDeletionStepKey.PylonReply || stepKey === UserDeletionStepKey.PylonFinalize
   );
+}
+
+export type DeletionProgressTask = {
+  stepKey: string;
+  phase: UserDeletionPhase;
+  status: string;
+  unlocked: boolean;
+};
+
+export type DeletionProgressGroup<T extends DeletionProgressTask = DeletionProgressTask> = {
+  phase: UserDeletionPhase;
+  label: string;
+  hint: string;
+  tasks: T[];
+};
+
+const PROGRESS_PHASE_META: Record<UserDeletionPhase, { label: string; hint: string }> = {
+  [UserDeletionPhase.Teardown]: { label: 'Cleanup', hint: 'Can run together' },
+  [UserDeletionPhase.Anonymize]: { label: 'Cloud user', hint: 'After cleanup finishes' },
+  [UserDeletionPhase.Finalize]: {
+    label: 'Finalize',
+    hint: 'After cleanup and Cloud user',
+  },
+};
+
+export function buildDeletionProgressGroups<T extends DeletionProgressTask>(
+  tasks: readonly T[],
+  notifyChannel: DeletionNotifyChannel
+): DeletionProgressGroup<T>[] {
+  const byPhase = new Map<UserDeletionPhase, T[]>();
+  for (const task of tasks) {
+    if (deletionNotifyStepSkipped(task.stepKey, notifyChannel)) continue;
+    const existing = byPhase.get(task.phase) ?? [];
+    existing.push(task);
+    byPhase.set(task.phase, existing);
+  }
+  return (Object.values(UserDeletionPhase) as UserDeletionPhase[]).flatMap(phase => {
+    const phaseTasks = byPhase.get(phase);
+    if (!phaseTasks?.length) return [];
+    return [{ phase, ...PROGRESS_PHASE_META[phase], tasks: phaseTasks }];
+  });
 }
 
 export function deletionStepCountLabel(stepKey: string, count: number): string {

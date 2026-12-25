@@ -96,36 +96,19 @@ describe('AppSidebar /profile route', () => {
   it('keeps a personal-account-disabled user in their default organization sidebar', async () => {
     mockUseQuery.mockReturnValue({
       data: [
-        { organizationId: 'newer-org', created_at: '2025-01-01T00:00:00.000Z' },
-        { organizationId: 'older-org', created_at: '2024-01-01T00:00:00.000Z' },
+        { organizationId: 'first-org', created_at: '2025-01-01T00:00:00.000Z' },
+        { organizationId: 'second-org', created_at: '2024-01-01T00:00:00.000Z' },
       ],
       isPending: false,
     });
 
-    const oldestHtml = await renderSidebar(false);
+    const html = await renderSidebar(false);
 
-    expect(oldestHtml).toContain('org-sidebar');
-    expect(oldestHtml).toContain('data-kfactory-available="false"');
-    expect(oldestHtml).toContain('older-org');
-    expect(oldestHtml).not.toContain('personal-sidebar');
-
-    mockUseQuery.mockReturnValue({
-      data: [
-        { organizationId: 'older-org', created_at: '2024-01-01T00:00:00.000Z' },
-        {
-          organizationId: 'demo-org',
-          created_at: '2025-01-01T00:00:00.000Z',
-          isSalesDemo: true,
-        },
-      ],
-      isPending: false,
-    });
-
-    const demoHtml = await renderSidebar();
-
-    expect(demoHtml).toContain('org-sidebar');
-    expect(demoHtml).toContain('demo-org');
-    expect(demoHtml).not.toContain('personal-sidebar');
+    expect(html).toContain('org-sidebar');
+    expect(html).toContain('data-kfactory-available="false"');
+    expect(html).toContain('first-org');
+    expect(html).not.toContain('second-org');
+    expect(html).not.toContain('personal-sidebar');
   });
 
   it.each([

@@ -78,6 +78,15 @@ function getRequestsRefetchInterval(query: {
   return hasActiveRequest ? REQUESTS_POLL_INTERVAL_MS : false;
 }
 
+function getRequestsRefetchOnMount(query: {
+  state: {
+    data?: readonly { processStatus: RequestStatus }[];
+    error: unknown;
+  };
+}): true | 'always' {
+  return getRequestsRefetchInterval(query) === false ? true : 'always';
+}
+
 /** Status badge configuration */
 const STATUS_CONFIG: Record<
   RequestStatus,
@@ -334,7 +343,7 @@ export function WebhookRequestsContent({
         : { scope: 'user', userId: '', triggerId, limit: 50 },
       { enabled: !!adminScope }
     ),
-    refetchOnMount: 'always', // Always fetch fresh data on navigation
+    refetchOnMount: getRequestsRefetchOnMount,
     refetchInterval: getRequestsRefetchInterval,
   });
   const {
@@ -353,7 +362,7 @@ export function WebhookRequestsContent({
       },
       { enabled: !adminScope }
     ),
-    refetchOnMount: 'always', // Always fetch fresh data on navigation
+    refetchOnMount: getRequestsRefetchOnMount,
     refetchInterval: getRequestsRefetchInterval,
   });
   const detailsQuery = useQuery({

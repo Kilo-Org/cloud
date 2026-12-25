@@ -155,6 +155,66 @@ describe('user.getNotificationHistory', () => {
     expect(empty).toEqual({ items: [], nextCursor: null });
   });
 
+  it('excludes requested push types before pagination', async () => {
+    const user = await insertTestUser();
+    await insertHistory(user.id, {
+      push_type: 'chat.message',
+      created_at: iso(1 * 60 * 1000),
+      idempotency_key: 'exclude-retired-newest',
+    });
+    const keptNewest = await insertHistory(user.id, {
+      push_type: 'low_balance',
+      category: 'balanceAlerts',
+      created_at: iso(2 * 60 * 1000),
+      idempotency_key: 'exclude-kept-newest',
+    });
+    await insertHistory(user.id, {
+      push_type: 'instance-lifecycle',
+      created_at: iso(3 * 60 * 1000),
+      idempotency_key: 'exclude-retired-middle',
+    });
+    const keptOldest = await insertHistory(user.id, {
+      push_type: 'low_balance',
+      category: 'balanceAlerts',
+      created_at: iso(4 * 60 * 1000),
+      idempotency_key: 'exclude-kept-oldest',
+    });
+
+    const caller = await createCallerForUser(user.id);
+    const first = await caller.user.getNotificationHistory({
+      limit: 1,
+      excludePushTypes: ['chat.message', 'instance-lifecycle', 'scheduled-action'],
+    });
+    expect(first.items.map(item => item.id)).toEqual([keptNewest.id]);
+    expect(first.nextCursor).not.toBeNull();
+
+    const second = await caller.user.getNotificationHistory({
+      limit: 1,
+      excludePushTypes: ['chat.message', 'instance-lifecycle', 'scheduled-action'],
+      cursor: first.nextCursor ?? undefined,
+    });
+    expect(second.items.map(item => item.id)).toEqual([keptOldest.id]);
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it('returns an empty page when every row has an excluded push type', async () => {
+    const user = await insertTestUser();
+    await insertHistory(user.id, {
+      push_type: 'chat.message',
+      created_at: iso(60 * 1000),
+      idempotency_key: 'only-retired',
+    });
+
+    const caller = await createCallerForUser(user.id);
+    expect(
+      await caller.user.getNotificationHistory({
+        excludePushTypes: ['chat.message'],
+      })
+    ).toEqual({ items: [], nextCursor: null });
+    const unfiltered = await caller.user.getNotificationHistory({});
+    expect(unfiltered.items).toHaveLength(1);
+  });
+
   it('keeps briefings in the unfiltered list under no category', async () => {
     const user = await insertTestUser();
     const briefing = await insertHistory(user.id, {

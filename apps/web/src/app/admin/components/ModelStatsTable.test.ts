@@ -4,6 +4,7 @@ import type { Root } from 'react-dom/client';
 import type { ModelStatsTable as ModelStatsTableComponent } from './ModelStatsTable';
 
 const mockPush = jest.fn<void, [string]>();
+const mockUpdateModelMutateAsync = jest.fn();
 let mockSearchParams = new URLSearchParams();
 const mockUseModelStatsList = jest.fn();
 
@@ -14,7 +15,7 @@ jest.mock('next/navigation', () => ({
 
 jest.mock('@/app/admin/api/model-stats/hooks', () => ({
   useModelStatsList: (params: unknown) => mockUseModelStatsList(params),
-  useUpdateModel: () => ({ mutateAsync: jest.fn() }),
+  useUpdateModel: () => ({ mutateAsync: mockUpdateModelMutateAsync }),
   useCreateModel: () => ({ mutateAsync: jest.fn(), isPending: false }),
   useTriggerStatsUpdate: () => ({ mutateAsync: jest.fn(), isPending: false }),
   useBustModelStatsCache: () => ({ mutateAsync: jest.fn(), isPending: false }),
@@ -53,6 +54,28 @@ jest.mock('@/components/ui/dialog', () => {
   };
 });
 
+jest.mock('@/components/ui/switch', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  return {
+    Switch: ({
+      checked,
+      disabled,
+      onCheckedChange,
+    }: {
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (checked: boolean) => void;
+    }) =>
+      ReactActual.createElement('button', {
+        type: 'button',
+        role: 'switch',
+        'aria-checked': String(Boolean(checked)),
+        disabled,
+        onClick: () => onCheckedChange?.(!checked),
+      }),
+  };
+});
+
 // Linkedom dispatches input events but does not emulate the browser change-event plugin.
 jest.mock('@/components/ui/input', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
@@ -74,6 +97,48 @@ const emptyModelsResponse = {
   isLoading: false,
 };
 
+type TestModel = {
+  id: string;
+  name: string;
+  openrouterId: string;
+  slug: string | null;
+  aaSlug: string | null;
+  codingIndex: string | null;
+  isActive: boolean | null;
+  isFeatured: boolean | null;
+  isStealth: boolean | null;
+  createdAt: string;
+  updatedAt: string | null;
+};
+
+function makeModel(overrides: Partial<TestModel> = {}): TestModel {
+  return {
+    id: '00000000-0000-4000-8000-000000000001',
+    name: 'Test Model',
+    openrouterId: 'test/model',
+    slug: 'test-model',
+    aaSlug: 'old-slug',
+    codingIndex: '50',
+    isActive: true,
+    isFeatured: false,
+    isStealth: false,
+    createdAt: '2025-01-01T00:00:00.000Z',
+    updatedAt: null,
+    ...overrides,
+  };
+}
+
+function modelsResponse(models: TestModel[]) {
+  return {
+    data: {
+      models,
+      pagination: { page: 1, totalPages: 1, total: models.length },
+      lastUpdated: null,
+    },
+    isLoading: false,
+  };
+}
+
 let container: HTMLElement;
 let root: Root;
 let mounted = true;
@@ -82,6 +147,8 @@ let ModelStatsTable: typeof ModelStatsTableComponent;
 
 beforeEach(async () => {
   jest.clearAllMocks();
+  mockUpdateModelMutateAsync.mockReset();
+  mockUpdateModelMutateAsync.mockResolvedValue(undefined);
   jest.useFakeTimers();
   mockSearchParams = new URLSearchParams();
   mounted = true;
@@ -178,6 +245,177 @@ function parsedPushUrl(index = 0): URL {
   if (!call) throw new Error(`Missing router.push call at index ${index}`);
   return new URL(call[0], 'https://example.com');
 }
+
+async function renderModels(models: TestModel[]) {
+  mockUseModelStatsList.mockReturnValue(modelsResponse(models));
+  await rerenderWithSearchParams(new URLSearchParams());
+}
+
+function badge(): HTMLElement {
+  const element = container.querySelector<HTMLElement>('span[data-slot="badge"]');
+  if (!element) throw new Error('Active badge missing');
+  return element;
+}
+
+function switches(): HTMLButtonElement[] {
+  return Array.from(container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'));
+}
+
+function labels(): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>('[data-slot="label"]'));
+}
+
+function labelWithText(text: string): HTMLElement {
+  const label = labels().find(element => element.textContent?.trim() === text);
+  if (!label) throw new Error(`Label "${text}" missing`);
+  return label;
+}
+
+function aaSlugInput(): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>('input[class*="w-32"]');
+  if (!input) throw new Error('AA Slug input missing');
+  return input;
+}
+
+function aaSlugButtons(): HTMLButtonElement[] {
+  const input = aaSlugInput();
+  const parent = input.parentElement;
+  if (!parent) throw new Error('AA Slug editor missing');
+  return Array.from(parent.querySelectorAll<HTMLButtonElement>('button'));
+}
+
+it('toggles isActive, isFeatured, and isStealth with explicit field intent', async () => {
+  const model = makeModel();
+  mockUpdateModelMutateAsync.mockResolvedValue(undefined);
+  await renderModels([model]);
+
+  await act(async () => {
+    badge().click();
+  });
+  expect(mockUpdateModelMutateAsync).toHaveBeenLastCalledWith({
+    id: model.id,
+    isActive: false,
+  });
+
+  await act(async () => {
+    switches()[0].click();
+  });
+  expect(mockUpdateModelMutateAsync).toHaveBeenLastCalledWith({
+    id: model.id,
+    isFeatured: true,
+  });
+
+  await act(async () => {
+    labelWithText('Stealth').click();
+  });
+  expect(mockUpdateModelMutateAsync).toHaveBeenLastCalledWith({
+    id: model.id,
+    isStealth: true,
+  });
+});
+
+it('toggles boolean fields without overwriting an open AA Slug edit', async () => {
+  const model = makeModel();
+  mockUpdateModelMutateAsync.mockResolvedValue(undefined);
+  await renderModels([model]);
+
+  await act(async () => {
+    const aaSlugButton = Array.from(container.querySelectorAll('button')).find(
+      button => button.textContent?.trim() === 'old-slug'
+    );
+    if (!aaSlugButton) throw new Error('AA Slug cell button missing');
+    aaSlugButton.click();
+  });
+
+  await act(async () => {
+    setInputValue(aaSlugInput(), 'new-slug');
+  });
+
+  await act(async () => {
+    badge().click();
+  });
+
+  expect(mockUpdateModelMutateAsync).toHaveBeenCalledTimes(1);
+  expect(mockUpdateModelMutateAsync).toHaveBeenCalledWith({
+    id: model.id,
+    isActive: false,
+  });
+  expect(aaSlugInput().value).toBe('new-slug');
+
+  await act(async () => {
+    aaSlugButtons()[0].click();
+  });
+  expect(mockUpdateModelMutateAsync).toHaveBeenLastCalledWith({
+    id: model.id,
+    aaSlug: 'new-slug',
+  });
+  expect(container.querySelector<HTMLInputElement>('input[class*="w-32"]')).toBeNull();
+});
+
+it('shows Updating... only for the in-flight field and clears state when it rejects', async () => {
+  const model = makeModel();
+  let rejectUpdate: (error: Error) => void = () => {};
+  mockUpdateModelMutateAsync.mockReturnValue(
+    new Promise<void>((_, reject) => {
+      rejectUpdate = reject;
+    })
+  );
+  await renderModels([model]);
+
+  await act(async () => {
+    switches()[0].click();
+  });
+
+  expect(container.querySelector('.opacity-50')).not.toBeNull();
+  expect(labelWithText('Updating...').textContent).toBe('Updating...');
+  expect(badge().textContent?.trim()).toBe('Active');
+  expect(labels().map(label => label.textContent?.trim())).toContain('Stealth');
+
+  await act(async () => {
+    rejectUpdate(new Error('Update failed'));
+  });
+
+  expect(container.querySelector('.opacity-50')).toBeNull();
+  expect(labels().map(label => label.textContent?.trim())).not.toContain('Updating...');
+  expect(badge().textContent?.trim()).toBe('Active');
+});
+
+it('locks all row controls while any model update is in flight', async () => {
+  const firstModel = makeModel();
+  const secondModel = makeModel({
+    id: '00000000-0000-4000-8000-000000000002',
+    name: 'Second Model',
+    openrouterId: 'test/second',
+    aaSlug: 'other-slug',
+  });
+  let resolveUpdate: () => void = () => {};
+  mockUpdateModelMutateAsync.mockReturnValue(
+    new Promise<void>(resolve => {
+      resolveUpdate = resolve;
+    })
+  );
+  await renderModels([firstModel, secondModel]);
+
+  await act(async () => {
+    switches()[0].click();
+  });
+
+  expect(switches().every(button => button.disabled)).toBe(true);
+  const secondBadge = container.querySelectorAll<HTMLElement>('span[data-slot="badge"]')[1];
+  await act(async () => {
+    secondBadge.click();
+  });
+  expect(mockUpdateModelMutateAsync).toHaveBeenCalledTimes(1);
+  expect(mockUpdateModelMutateAsync).toHaveBeenCalledWith({
+    id: firstModel.id,
+    isFeatured: true,
+  });
+
+  await act(async () => {
+    resolveUpdate();
+  });
+  expect(switches().every(button => !button.disabled)).toBe(true);
+});
 
 it('debounces rapid typing into one navigation and one settled list query', async () => {
   await rerenderWithSearchParams(new URLSearchParams('limit=50&page=3&isActive=true'));

@@ -1,10 +1,10 @@
 'use client';
 
-import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useOrganizationDefaults } from '@/app/api/organizations/hooks';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
+import { catalogModelToOption } from '@/components/shared/model-option';
 import type { EnvironmentRepository } from '@/hooks/useCloudAgentEnvironments';
 import { useEnvironmentSetupRunMutations } from '@/hooks/useEnvironmentSetupRuns';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
@@ -57,15 +57,7 @@ export function useEnvironmentSetupAgent({
     setLastSelected,
   } = useModelPreferences(organizationId);
   const modelOptions = useMemo<ModelOption[]>(
-    () =>
-      (modelsData?.data ?? []).map(model => ({
-        id: model.id,
-        name: model.name,
-        isFree: model.isFree,
-        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-        hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: findModelVariantKeys(model.opencode, model.id),
-      })),
+    () => (modelsData?.data ?? []).map(catalogModelToOption),
     [modelsData]
   );
   const model =

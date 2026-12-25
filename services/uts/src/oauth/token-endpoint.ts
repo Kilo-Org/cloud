@@ -277,11 +277,20 @@ function storedGrantError(
 /**
  * The outcomes whose statement already wrote the denial: a refresh grant's `dpop_mismatch` writes
  * `ai.kilo.uts.token.denied` (migration 0004), and a third-party `reuse_detected` writes
- * `ai.kilo.uts.refresh_token.reuse_detected`. Every other refusal is audited here, once.
+ * `ai.kilo.uts.refresh_token.reuse_detected`. Every other stored-grant refusal is audited here
+ * once, except the expected client errors in `WARN_WITHOUT_AUDIT`.
  */
 const AUDITED_BY_STATEMENT: Readonly<Partial<Record<GrantErrorOutcome, true>>> = {
   dpop_mismatch: true,
   reuse_detected: true,
+};
+
+/**
+ * Expected client errors: logged at warn and not audited as denied rows. A requested scope the
+ * client may not hold is the client's mistake, not a refusal of the grant itself.
+ */
+const WARN_WITHOUT_AUDIT: Readonly<Partial<Record<GrantErrorOutcome, true>>> = {
+  invalid_scope: true,
 };
 
 /**
@@ -290,16 +299,19 @@ const AUDITED_BY_STATEMENT: Readonly<Partial<Record<GrantErrorOutcome, true>>> =
  * so it stays out of the line.
  */
 function logGrantRefusal(grantType: string, client: MintClient, outcome: GrantErrorOutcome): void {
-  console.error(
-    JSON.stringify({
-      event: 'uts.token.refused',
-      error: refusalError(outcome),
-      reason: outcome,
-      grantType,
-      clientKind: client.kind,
-      ...(client.kind === 'first_party' ? { client: client.clientId } : {}),
-    })
-  );
+  const line = JSON.stringify({
+    event: 'uts.token.refused',
+    error: refusalError(outcome),
+    reason: outcome,
+    grantType,
+    clientKind: client.kind,
+    ...(client.kind === 'first_party' ? { client: client.clientId } : {}),
+  });
+  if (WARN_WITHOUT_AUDIT[outcome] === true) {
+    console.warn(line);
+  } else {
+    console.error(line);
+  }
 }
 
 /** A refusal before the grant statement runs (a malformed code or token): logged, not audited. */
@@ -314,7 +326,8 @@ export function refuseGrant(
 
 /**
  * A refusal of a stored grant: logged, and audited in the background unless its statement already
- * wrote the denial. The 400 answer never waits on the audit store.
+ * wrote the denial or the outcome is an expected client error (`WARN_WITHOUT_AUDIT`), which is
+ * logged at warn without a denied row. The 400 answer never waits on the audit store.
  */
 export function refuseStoredGrant(
   deps: Pick<TokenDeps, 'config' | 'refusals'>,
@@ -324,7 +337,11 @@ export function refuseStoredGrant(
   auditedByStatement = false
 ): Response {
   logGrantRefusal(grantType, client, outcome);
-  if (auditedByStatement || AUDITED_BY_STATEMENT[outcome] === true) {
+  if (
+    auditedByStatement ||
+    AUDITED_BY_STATEMENT[outcome] === true ||
+    WARN_WITHOUT_AUDIT[outcome] === true
+  ) {
     return storedGrantError(outcome, deps.config, client);
   }
   auditTokenRefusal(deps.refusals, deps.config.environment, {

@@ -184,6 +184,41 @@ describe('reviewComputeNoticeKind', () => {
     });
   });
 
+  it('labels the default fallback for a Kilo-hosted container size without an offer reason', () => {
+    expect(
+      reviewComputeNoticeKind('cloudflare-containers-standard-3', {
+        enabled: true,
+        options: [{ allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') }],
+      })
+    ).toEqual({ kind: 'fallback', reason: KILO_HOSTED_REASON });
+  });
+
+  it('prefers the offer unavailability reason over the repository reason', () => {
+    const sessionCapabilities = {
+      enabled: true,
+      options: [
+        {
+          allocation: getSandboxAllocationRequest('aws-ec2-8g'),
+          unavailableReason: UNAVAILABLE_REASON,
+          repositoryUnavailableReason: 'AWS is not enabled for this repository',
+        },
+        {
+          allocation: getSandboxAllocationRequest('aws-ec2-4g'),
+          repositoryUnavailableReason: 'AWS is not enabled for this repository',
+        },
+      ],
+    };
+
+    expect(reviewComputeNoticeKind('aws-ec2-8g', sessionCapabilities)).toEqual({
+      kind: 'fallback',
+      reason: UNAVAILABLE_REASON,
+    });
+    expect(reviewComputeNoticeKind('aws-ec2-4g', sessionCapabilities)).toEqual({
+      kind: 'fallback',
+      reason: 'AWS is not enabled for this repository',
+    });
+  });
+
   it.each(['aws-ec2-8g'] as const)(
     'describes an offered provider-billed allocation: %s',
     allocation => {

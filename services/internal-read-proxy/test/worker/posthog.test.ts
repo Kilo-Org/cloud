@@ -1,19 +1,14 @@
 import {
-  AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
   InternalReadProxyPosthogResultSchema,
   isInternalReadProxyAuditEvent,
   type BundleResult,
 } from '@kilocode/sts-contracts';
-import {
-  createExecutionContext,
-  env,
-  runInDurableObject,
-  waitOnExecutionContext,
-} from 'cloudflare:test';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
+import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
 const CONFIG = readConfig(env);
@@ -168,28 +163,6 @@ async function setup(fetchUpstream: typeof fetch, configured = true) {
   };
 }
 
-async function queryAudit(tokenId: string) {
-  const events = [];
-  const sources = [
-    tokenLedgerStub(env, CONFIG, 'posthog'),
-    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, CONFIG, shard)),
-  ];
-  for (const source of sources) {
-    const rows = await runInDurableObject(source, (_instance, state) =>
-      state.storage.sql
-        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
-        .toArray()
-    );
-    for (const row of rows) {
-      const event = AuditEventSchema.parse(JSON.parse(row.event));
-      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
-        events.push(event);
-      }
-    }
-  }
-  return events;
-}
-
 describe('PostHog internal read proxy', () => {
   it('lists flags from the pinned project with paging, privacy projection, and valid audit', async () => {
     const fetchUpstream = stubFetch(
@@ -219,7 +192,7 @@ describe('PostHog internal read proxy', () => {
     expect(headers.get('Authorization')).toBe(`Bearer ${UPSTREAM_TOKEN}`);
     expect(headers.get('User-Agent')).toBe('kilo-internal-read-proxy/1.0');
 
-    const events = await queryAudit(proxy.tokenId);
+    const events = await queryAuditEvents(env, CONFIG, 'posthog', proxy.tokenId);
     expect(events.map(event => event.type).sort()).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -296,7 +269,7 @@ describe('PostHog internal read proxy', () => {
       `${PROJECT_BASE}/feature_flags/?limit=100&offset=100`,
     ]);
 
-    const events = await queryAudit(proxy.tokenId);
+    const events = await queryAuditEvents(env, CONFIG, 'posthog', proxy.tokenId);
     for (const event of events) {
       expect(event.data.attributes).toMatchObject({
         requestPreview: 'flags.list limit=3 offset=0 search=?',

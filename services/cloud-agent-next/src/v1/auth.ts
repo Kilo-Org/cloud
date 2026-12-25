@@ -16,6 +16,7 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { getWorkerDb } from '@kilocode/db/client';
 import { readOrganizationCredentialAccess } from '@kilocode/worker-utils/organization-sso';
@@ -177,37 +178,42 @@ async function lookupPatAtUts(
 ): Promise<unknown> {
   const environment = utsEnvironment(gateEnv.workerEnv);
   if (environment === null) return { status: 'unavailable', retryAfterSeconds: 2 };
-  const caller = await readStsToken(gateEnv.workerEnv.STS, STS_UTS_PAT_LOOKUP, gateEnv.ctx, {
-    brokerProof: stsBrokerProof(gateEnv.workerEnv),
-  });
-  if (caller.kind !== 'token') return { status: 'unavailable', retryAfterSeconds: 2 };
   const issuer = UTS_ENDPOINTS[environment].issuer;
-  const timeout = AbortSignal.timeout(4_500);
-  const combined =
-    typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : timeout;
   try {
-    const response = await fetch(`${issuer}${UTS_PAT_LOOKUP_PATH}`, {
-      method: 'POST',
-      redirect: 'manual',
-      signal: combined,
-      headers: {
-        authorization: `Bearer ${caller.token}`,
-        'content-type': 'application/json',
-        accept: 'application/json',
+    return await withTimeoutSignal(
+      4_500,
+      async combined => {
+        if (combined.aborted) return { status: 'unavailable', retryAfterSeconds: 2 };
+        const caller = await readStsToken(gateEnv.workerEnv.STS, STS_UTS_PAT_LOOKUP, gateEnv.ctx, {
+          brokerProof: stsBrokerProof(gateEnv.workerEnv),
+          signal: combined,
+        });
+        if (caller.kind !== 'token') return { status: 'unavailable', retryAfterSeconds: 2 };
+        const response = await fetch(`${issuer}${UTS_PAT_LOOKUP_PATH}`, {
+          method: 'POST',
+          redirect: 'manual',
+          signal: combined,
+          headers: {
+            authorization: `Bearer ${caller.token}`,
+            'content-type': 'application/json',
+            accept: 'application/json',
+          },
+          body: JSON.stringify({ hash }),
+        });
+        const retry = Number(response.headers.get('retry-after') ?? '2');
+        if (response.status === 429) {
+          await response.body?.cancel().catch(() => undefined);
+          return { status: 'rate_limited', retryAfterSeconds: Number.isFinite(retry) ? retry : 2 };
+        }
+        if (response.status !== 200) {
+          await response.body?.cancel().catch(() => undefined);
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        }
+        const parsed = UtsPatLookupResultSchema.safeParse(await response.json());
+        return parsed.success ? parsed.data : { status: 'unavailable', retryAfterSeconds: 2 };
       },
-      body: JSON.stringify({ hash }),
-    });
-    const retry = Number(response.headers.get('retry-after') ?? '2');
-    if (response.status === 429) {
-      await response.body?.cancel().catch(() => undefined);
-      return { status: 'rate_limited', retryAfterSeconds: Number.isFinite(retry) ? retry : 2 };
-    }
-    if (response.status !== 200) {
-      await response.body?.cancel().catch(() => undefined);
-      return { status: 'unavailable', retryAfterSeconds: 2 };
-    }
-    const parsed = UtsPatLookupResultSchema.safeParse(await response.json());
-    return parsed.success ? parsed.data : { status: 'unavailable', retryAfterSeconds: 2 };
+      signal
+    );
   } catch {
     return { status: 'unavailable', retryAfterSeconds: 2 };
   }

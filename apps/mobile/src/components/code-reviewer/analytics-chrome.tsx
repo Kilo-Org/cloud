@@ -7,6 +7,11 @@ import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
+import {
+  CODE_REVIEW_ANALYTICS_PERIOD_DAYS,
+  CODE_REVIEW_ANALYTICS_PLATFORMS,
+  type CodeReviewAnalyticsPeriodDays,
+} from '@kilocode/app-shared/code-review';
 import { PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 
@@ -16,13 +21,18 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
  * the same windows — so a segment reads "30 days" instead of a bare number the
  * reader cannot attribute to days.
  */
-export const PERIOD_OPTIONS = [
-  { value: '7', labelKey: 'spendAlerts.window7d' },
-  { value: '30', labelKey: 'spendAlerts.window30d' },
-  { value: '90', labelKey: 'usage.range90d' },
-] as const;
+const PERIOD_LABEL_KEYS = {
+  7: 'spendAlerts.window7d',
+  30: 'spendAlerts.window30d',
+  90: 'usage.range90d',
+} as const satisfies Record<CodeReviewAnalyticsPeriodDays, string>;
 
-export const PLATFORM_OPTIONS = (['github', 'gitlab'] as const).map(platform => ({
+export const PERIOD_OPTIONS = CODE_REVIEW_ANALYTICS_PERIOD_DAYS.map(days => ({
+  value: String(days),
+  labelKey: PERIOD_LABEL_KEYS[days],
+}));
+
+export const PLATFORM_OPTIONS = CODE_REVIEW_ANALYTICS_PLATFORMS.map(platform => ({
   value: platform,
   label: PLATFORM_CAPABILITIES[platform].label,
 }));

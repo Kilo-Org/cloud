@@ -43,6 +43,7 @@ import {
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { z } from 'zod';
 import { SECRET_CRUD_LEDGER_DEADLINE_MS } from '../constants';
 import type { SecretCrudDO } from '../dos/SecretCrudDO';
@@ -60,7 +61,6 @@ import {
   gateForOperation,
   isReservedSharedFolder,
   readerWorkloads,
-  sha256Hex,
   valueReferencesSecret,
 } from './gates';
 import { approverRefusal, staffScopeRequiresDecisionBinding } from './staff-token';

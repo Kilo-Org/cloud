@@ -1,7 +1,6 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { parseEnv } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli } from '../cli';
 import { computeReconcilePlan, ProtectedVarConflictError } from '../diff';
@@ -17,7 +16,6 @@ import { BEGIN_CATALOG_MARKER, END_CATALOG_MARKER, spliceEnvironmentCatalog } fr
 import { applyEasPlan, readEasPlainVars, type EasTargetScope } from './eas';
 import { applyGithubPlan, readGithubVariables } from './github';
 import { RemoteApiError } from './http';
-import { formatDotenvValue, renderLocalDotenv } from './local-dev';
 import { applyVercelPlan, readVercelProductionPlainVars } from './vercel';
 
 const tempDirs: string[] = [];
@@ -28,23 +26,6 @@ afterEach(() => {
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-
-/** Mirrors dev/local/env-sync/parse.ts `stripEnvQuotes` for true consumer round-trip verification. */
-function parseDevLocalDotenvLine(line: string): [string, string] {
-  const eq = line.indexOf('=');
-  const key = line.slice(0, eq).trim();
-  const raw = line.slice(eq + 1).trim();
-  if (raw.startsWith('"') && raw.endsWith('"')) {
-    return [
-      key,
-      raw.slice(1, -1).replace(/\\(["\\n])/g, (_m, ch: string) => (ch === 'n' ? '\n' : ch)),
-    ];
-  }
-  if (raw.startsWith("'") && raw.endsWith("'")) {
-    return [key, raw.slice(1, -1)];
-  }
-  return [key, raw.startsWith('#') ? '' : raw.replace(/\s+#.*$/, '').trim()];
-}
 
 describe('GitHub adapter & HTTP retry policy', () => {
   it('follows Link pagination with per_page=30, retries 403 rate limits, stops if Retry-After exceeds budget, validates before deleting, and handles quota replacement', async () => {
@@ -1318,26 +1299,6 @@ vars:
       })
     ).rejects.toThrow(/100-variable quota/);
     expect(quotaMutations).toHaveLength(0);
-  });
-
-  it('round-trips dotenv values identically through BOTH Node util.parseEnv and dev/local/env-sync', () => {
-    const cases: Array<[string, string]> = [
-      ['SIMPLE', 'https://app.kilo.ai'],
-      ['WITH_TAB', 'col1\tcol2'],
-      ['WITH_HASH', 'val # not a comment'],
-      ['WITH_DBL_QUOTE', 'say "hi"'],
-      ['WITH_SINGLE_AND_NL', "it's\nmultiline"],
-      ['EMPTY', ''],
-    ];
-    for (const [k, v] of cases) {
-      const line = `${k}=${formatDotenvValue(v)}`;
-      expect(parseDevLocalDotenvLine(line)).toEqual([k, v]);
-      expect(parseEnv(`${line}\n`)[k]).toBe(v);
-    }
-
-    // Combined single-quote + double-quote cannot round-trip identically in Node parseEnv and stripEnvQuotes.
-    expect(() => formatDotenvValue(`both ' and "`)).toThrow();
-    expect(renderLocalDotenv([{ key: 'A', value: '1', description: 'd' }])).toContain('A=1');
   });
 
   it('escapes backticks & empty values in docs, rejects inapplicable --target BEFORE writing docs, and blocks dangling symlinks', async () => {

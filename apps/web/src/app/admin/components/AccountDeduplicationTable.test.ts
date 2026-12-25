@@ -75,7 +75,8 @@ function parseReplacedUrl(url: string) {
 
 async function withTable(
   run: (container: HTMLElement, unmount: () => Promise<void>) => Promise<void>,
-  initialSearch = ''
+  initialSearch = '',
+  response: unknown = emptyResponse
 ) {
   const requireHere = createRequire(__filename);
   const requireNext = createRequire(requireHere.resolve('next/package.json'));
@@ -108,7 +109,7 @@ async function withTable(
     setMockSearchParams(url.split('?')[1] ?? '');
   });
   mockAdminFetch.mockReset();
-  mockAdminFetch.mockImplementation(async () => Response.json(emptyResponse));
+  mockAdminFetch.mockImplementation(async () => Response.json(response));
 
   jest.useFakeTimers();
   try {
@@ -311,6 +312,57 @@ describe('AccountDeduplicationTable min accounts input', () => {
       expect(mockRouterReplace).not.toHaveBeenCalled();
       expect(mockAdminFetch).not.toHaveBeenCalled();
     });
+  });
+
+  it('marks accounts blocked only by blocked_at as blocked in status and row styling', async () => {
+    const response = {
+      groups: [
+        {
+          normalized_email: 'blocked@example.com',
+          account_count: 2,
+          users: [
+            {
+              id: 'blocked-at-only',
+              google_user_email: 'blocked-by-at@example.com',
+              normalized_email: 'blocked@example.com',
+              google_user_name: 'Blocked At Only',
+              google_user_image_url: '',
+              created_at: '2025-01-01T00:00:00.000Z',
+              blocked_reason: null,
+              blocked_at: '2025-01-01T00:00:00.000Z',
+              microdollars_used: 0,
+              total_microdollars_acquired: 0,
+            },
+            {
+              id: 'active',
+              google_user_email: 'active@example.com',
+              normalized_email: 'blocked@example.com',
+              google_user_name: 'Active User',
+              google_user_image_url: '',
+              created_at: '2025-01-02T00:00:00.000Z',
+              blocked_reason: null,
+              blocked_at: null,
+              microdollars_used: 0,
+              total_microdollars_acquired: 0,
+            },
+          ],
+        },
+      ],
+      pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+    };
+
+    await withTable(
+      async container => {
+        const rows = container.querySelectorAll('tbody tr');
+        expect(rows).toHaveLength(2);
+        expect(rows[0]?.textContent).toContain('Blocked');
+        expect(rows[0]?.className).toContain('bg-red-950/30');
+        expect(rows[1]?.textContent).toContain('Active');
+        expect(rows[1]?.className).not.toContain('bg-red-950/30');
+      },
+      '',
+      response
+    );
   });
 
   it('forwards the query AbortSignal to adminFetch and updates non-debounced controls immediately', async () => {

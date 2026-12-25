@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import { Settings } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -29,20 +29,21 @@ export function CloudAgentSettingsButton({
   organizationId?: string;
   currentUserId?: string;
 }) {
-  const {
-    open: initialOpen,
-    initialSection,
-    setSection,
-    clearSection,
-  } = useCloudAgentSettingsDeepLink();
-  const [open, setOpen] = useState(initialOpen);
+  const { open, initialSection, setSection, clearSection } = useCloudAgentSettingsDeepLink();
+
+  const openDialog = useCallback(() => {
+    if (!open) setSection('general');
+  }, [open, setSection]);
 
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
-      setOpen(nextOpen);
-      if (!nextOpen) clearSection();
+      if (nextOpen) {
+        if (!open) setSection('general');
+        return;
+      }
+      clearSection();
     },
-    [clearSection]
+    [open, setSection, clearSection]
   );
 
   return (
@@ -54,7 +55,7 @@ export function CloudAgentSettingsButton({
             size="icon-sm"
             className="text-muted-foreground pointer-coarse:size-11"
             aria-label="Cloud Agent settings"
-            onClick={() => setOpen(true)}
+            onClick={openDialog}
           >
             <Settings />
           </Button>

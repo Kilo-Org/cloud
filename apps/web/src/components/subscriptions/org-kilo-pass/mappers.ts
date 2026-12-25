@@ -109,7 +109,7 @@ export function toDetailPresentation(detail: {
 }): { terms: OrgKiloPassTerms; cadence: OrgKiloPassCadence } {
   return {
     terms: toOrgKiloPassTerms(detail),
-    cadence: detail.cadence === 'yearly' ? 'annual' : 'monthly',
+    cadence: detail.cadence,
   };
 }
 

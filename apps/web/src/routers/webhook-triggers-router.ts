@@ -84,6 +84,7 @@ import {
   deleteWorkerTrigger,
   invokeWorkerScheduledTrigger,
   listWorkerRequests,
+  listWorkerRequestSummaries,
   getWorkerRequestDetails,
   buildInboundUrl,
   isWebhookAgentConfigured,
@@ -1880,7 +1881,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         assertCanViewExecutionUserLogs(executionUserId, userId);
       }
 
-      const result = await listWorkerRequests(
+      const result = await listWorkerRequestSummaries(
         input.organizationId ? undefined : userId,
         input.organizationId,
         input.triggerId,

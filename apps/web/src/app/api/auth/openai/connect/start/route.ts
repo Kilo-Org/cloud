@@ -1,4 +1,5 @@
 import type { NextRequest } from 'next/server';
+import { captureException } from '@sentry/nextjs';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { isLinkingWebSession, peekAccountLinkingSession } from '@/lib/account-linking-session';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
@@ -20,6 +21,30 @@ import {
   type OpenAiConnectAuthorization,
   type StandaloneOpenAiConnectFacts,
 } from '@/lib/auth/openai/connect-oauth';
+
+const ROUTE = '/api/auth/openai/connect/start';
+
+type StartOperation = 'build_authorization' | 'store_continuation';
+
+const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+function sanitizedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+}
+
+/** One structured line per unexpected start exception: bounded operation and error name only. */
+function reportStartError(operation: StartOperation, error: unknown): void {
+  console.error(
+    JSON.stringify({
+      event: 'openai.connect.start.error',
+      route: ROUTE,
+      operation,
+      errorName: sanitizedErrorName(error),
+    })
+  );
+  captureException(error, { tags: { route: ROUTE, operation } });
+}
 
 /**
  * Starts a standalone PKCE/OIDC authorization flow for delegated ChatGPT BYOK
@@ -89,7 +114,8 @@ export async function POST(request: NextRequest): Promise<Response> {
   let authorization: OpenAiConnectAuthorization;
   try {
     authorization = await buildOpenAiConnectAuthorization();
-  } catch {
+  } catch (error) {
+    reportStartError('build_authorization', error);
     return browserSessionResponse({ status: 503, json: { error: 'OPENAI_UNAVAILABLE' } });
   }
 
@@ -119,7 +145,8 @@ export async function POST(request: NextRequest): Promise<Response> {
       },
       STANDALONE_OPENAI_CONNECT_LIFETIME_SECONDS
     );
-  } catch {
+  } catch (error) {
+    reportStartError('store_continuation', error);
     stored = false;
   }
   if (!stored) {

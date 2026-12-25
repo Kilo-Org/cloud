@@ -18,7 +18,12 @@ import {
   loadOrgKiloPassSelection,
   saveOrgKiloPassSelection,
 } from './selection';
-import type { OrgKiloPassAllocation, OrgKiloPassTerms, OrgKiloPassTier } from './types';
+import type {
+  OrgKiloPassAllocation,
+  OrgKiloPassCadence,
+  OrgKiloPassTerms,
+  OrgKiloPassTier,
+} from './types';
 
 let stripePromise: Promise<Stripe | null> | null = null;
 
@@ -31,7 +36,7 @@ function quote(
   terms: OrgKiloPassTerms[],
   tier: OrgKiloPassTier,
   seats: number,
-  cadence: 'monthly' | 'yearly'
+  cadence: OrgKiloPassCadence
 ) {
   const selected = terms.find(option => option.tier === tier) ?? terms[0];
   const amount = (selected?.pricePerPassUsd ?? 0) * seats;
@@ -132,7 +137,7 @@ export function OrgKiloPassSetup({
       organizationId={organizationId}
       organizationName={organizationName}
       paidSeats={setup.paidSeatCount}
-      cadence={setup.cadence === 'yearly' ? 'annual' : 'monthly'}
+      cadence={setup.cadence}
       renewalDate={formatDateLabel(setup.renewalAt)}
       selectedTier={tier}
       terms={terms}

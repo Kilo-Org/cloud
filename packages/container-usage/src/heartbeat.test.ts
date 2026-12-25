@@ -980,8 +980,128 @@ describe('installBillingHeartbeat', () => {
       await controller.billingHeartbeatTick();
 
       expect(await getBillingContext(storage)).toEqual(replacement);
-      expect(deleteSchedules).toHaveBeenCalledTimes(1);
+      expect(deleteSchedules).not.toHaveBeenCalled();
       expect(onGenerationClosed).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('does not cancel the schedule before arming a normal running heartbeat tick', async () => {
+    const storage = memoryStorage();
+    await storedContext(storage);
+    const deleteSchedules = vi.fn();
+    const schedule = vi.fn();
+    const controller = installBillingHeartbeat(
+      {
+        deleteSchedules,
+        getState: vi.fn(async () => ({ status: 'running' as const, lastChange: Date.now() })),
+        schedule: schedule as Container['schedule'],
+      },
+      { client: usageClient('continue'), storage, enforceBudgetStop: vi.fn() }
+    );
+
+    await controller.billingHeartbeatTick();
+
+    expect(schedule).toHaveBeenCalledOnce();
+    expect(schedule).toHaveBeenCalledWith(300, BILLING_HEARTBEAT_CALLBACK, expect.any(String));
+    expect(deleteSchedules).not.toHaveBeenCalled();
+  });
+
+  it('settles a running heartbeat tick without re-reading the billing context', async () => {
+    const storage = memoryStorage();
+    await storedContext(storage);
+    const get = vi.spyOn(storage, 'get');
+    const controller = installBillingHeartbeat(
+      {
+        deleteSchedules: vi.fn(),
+        getState: vi.fn(async () => ({ status: 'running' as const, lastChange: Date.now() })),
+        schedule: vi.fn() as Container['schedule'],
+      },
+      { client: usageClient('continue'), storage, enforceBudgetStop: vi.fn() }
+    );
+
+    await controller.billingHeartbeatTick();
+
+    expect(get).toHaveBeenCalledTimes(5);
+  });
+
+  it('settles a stopped-state tick without re-reading the billing context', async () => {
+    const storage = memoryStorage();
+    await storedContext(storage);
+    const get = vi.spyOn(storage, 'get');
+    const controller = installBillingHeartbeat(
+      {
+        deleteSchedules: vi.fn(),
+        getState: vi.fn(async () => ({ status: 'stopped' as const, lastChange: Date.now() })),
+        schedule: vi.fn() as Container['schedule'],
+      },
+      { client: usageClient('continue'), storage, enforceBudgetStop: vi.fn() }
+    );
+
+    await controller.billingHeartbeatTick();
+
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(await getBillingContext(storage)).toBeUndefined();
+  });
+
+  it('persists a stop while an outbound heartbeat delivery is in flight', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const storage = memoryStorage();
+      await storedContext(storage);
+      let resolveHeartbeat = (_ack: HeartbeatAck): void => undefined;
+      const recordHeartbeat = vi.fn<ContainerUsageRpcMethods['recordHeartbeat']>(
+        () =>
+          new Promise(resolve => {
+            resolveHeartbeat = resolve;
+          })
+      );
+      const client = new ContainerUsageClient(
+        {
+          recordStart: async () => ({
+            success: true,
+            ack: { intervalId: 'instance-1:123', durable: 'pg', dedup: false },
+          }),
+          recordHeartbeat,
+          recordStop: async () => ({ intervalId: 'instance-1:123', durable: 'pg', dedup: false }),
+        },
+        { service: 'cloud-agent-next' }
+      );
+      const controller = installBillingHeartbeat(
+        {
+          deleteSchedules: vi.fn(),
+          getState: vi.fn(async () => ({ status: 'running' as const, lastChange: Date.now() })),
+          schedule: vi.fn() as Container['schedule'],
+        },
+        { client, storage, enforceBudgetStop: vi.fn() }
+      );
+
+      const tick = controller.billingHeartbeatTick();
+      await vi.waitFor(() => expect(recordHeartbeat).toHaveBeenCalledOnce());
+
+      let stopSettled = false;
+      const stop = controller.persistStop({ reason: 'exit', exitCode: 1 }, 4_000).then(context => {
+        stopSettled = true;
+        return context;
+      });
+      for (let index = 0; index < 50; index += 1) await Promise.resolve();
+      expect(stopSettled).toBe(true);
+      const persisted = await stop;
+      expect(persisted?.pendingStop).toMatchObject({ seq: 2, reason: 'exit', exitCode: 1 });
+
+      resolveHeartbeat({
+        intervalId: 'instance-1:123',
+        durable: 'pg',
+        dedup: false,
+        budget: { verdict: 'continue' },
+      });
+      await tick;
+
+      const settled = await getBillingContext(storage);
+      expect(settled?.nextSeq).toBe(2);
+      expect(settled?.pendingHeartbeat).toBeUndefined();
+      expect(settled?.pendingStop).toMatchObject({ seq: 2, reason: 'exit', exitCode: 1 });
     } finally {
       now.mockRestore();
     }

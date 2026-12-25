@@ -36,9 +36,10 @@
 // that is not a module specifier) does not make its workspace affected: the
 // data cannot change its types, lint results or exports. When the exact data
 // the test reads changes, only the reader's tests need to run
-// (`test_only_*`), and nothing that reads the reader follows. A data or
-// directory target scopes by the changed file reaching the target path. A
-// code target scopes by its collected module closure instead, and stays
+// (`test_only_*`), and nothing that reads the reader follows. A data-file
+// target scopes by the changed file reaching the target path. Code,
+// directory, and extensionless-module targets also scope by their collected
+// module closure, and stay
 // workspace-wide when no closure proves the change is outside it, because a
 // test can execute a code target through a variable (`import(url)`, a spawned
 // script) that the module-specifier classifier cannot see.
@@ -1623,6 +1624,12 @@ function detect(base, worktree) {
   const targetClosures = hitsGlobal
     ? {}
     : collectTargetClosures(items, dirs, references, dirtyWorkspaces);
+  let repoRoot = process.cwd();
+  try {
+    repoRoot = git('rev-parse', '--show-toplevel').trim() || process.cwd();
+  } catch {
+    repoRoot = process.cwd();
+  }
   console.log(
     JSON.stringify({
       base,
@@ -1637,7 +1644,7 @@ function detect(base, worktree) {
         references,
         targetClosures,
         deletedFiles,
-        root: git('rev-parse', '--show-toplevel').trim() || process.cwd(),
+        root: repoRoot,
       }),
     })
   );

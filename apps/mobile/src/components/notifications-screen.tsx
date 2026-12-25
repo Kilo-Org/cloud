@@ -526,8 +526,8 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   // category. We pass ONE key per call so the server-side partial update
   // only touches the column the user is flipping; the optimistic helper
   // scopes its in-memory flip to that same key.
-  // onError policy: roll back the onMutate snapshot (latest generation only)
-  // and toast error.message.
+  // onError policy: reconcile only the category this call flipped (so a
+  // concurrent mutation's category or field survives) and toast error.message.
   const setPreference = useMutation(
     trpc.user.setNotificationPreferences.mutationOptions({
       // async so the optimistic write commits before the mutation body runs.
@@ -551,10 +551,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
         return context;
       },
       onError: (error, variables, context) => {
-        if (
-          context &&
-          isLatestMutationGeneration(hashKey(preferencesQueryKey), context.generation)
-        ) {
+        if (context) {
           rollbackAgentPushOptimistic({
             queryClient,
             queryKey: preferencesQueryKey,

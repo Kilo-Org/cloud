@@ -303,9 +303,11 @@ type RollbackArgs = Readonly<{
  * semantics (no row ⇒ enabled) instead of leaving the optimistic value in
  * place. When the previous cache held the legacy `agentPushEnabled`-only
  * shape, restore that exact shape (drop the promoted per-category fields).
- * If another field changed concurrently (for example a server-confirmed
- * `notificationPreviews` save), revert only the mutated category so that
- * change is kept.
+ * Only the category this mutation flipped is reverted, so a concurrent write
+ * to another category or field (for example a server-confirmed
+ * `notificationPreviews` save) is kept. When reverting the category returns
+ * the cache to the state it held before this write, restore the exact
+ * previous shape (absent or legacy) instead of a promoted full row.
  *
  * If `context` itself is undefined (e.g. the caller never set a pending
  * category, so onMutate short-circuited), this is a defensive no-op rather
@@ -320,9 +322,23 @@ export function rollbackAgentPushOptimistic(args: RollbackArgs): void {
   const current = args.queryClient.getQueryData(args.queryKey) as
     | NotificationPreferencesSnapshot
     | undefined;
-  // When the cache still holds this write unchanged, restore the exact
-  // previous snapshot so absent and legacy shapes round-trip identically.
-  if (snapshotsAreEqual(current, context.optimistic)) {
+  if (!isFullSnapshot(current)) {
+    return;
+  }
+  // A newer optimistic write to this category owns the current value; leave
+  // it for that mutation to reconcile.
+  if (current[context.category] !== context.optimistic[context.category]) {
+    return;
+  }
+  const previous = readFromSnapshot(context.previous);
+  const reverted: NotificationPreferences = {
+    ...current,
+    [context.category]: previous[context.category],
+  };
+  // Reverting the only pending flip restores the pre-mutation semantic state:
+  // restore the exact previous snapshot so absent and legacy shapes round-trip
+  // identically instead of leaving a materialized row.
+  if (snapshotsAreEqual(reverted, previous)) {
     if (context.previous) {
       args.queryClient.setQueryData(args.queryKey, context.previous);
       return;
@@ -330,15 +346,5 @@ export function rollbackAgentPushOptimistic(args: RollbackArgs): void {
     args.queryClient.removeQueries({ queryKey: args.queryKey });
     return;
   }
-  // A concurrent write replaced the cache (for example a saved preview
-  // change). Revert only the category this mutation flipped so the
-  // server-confirmed change to another field is kept.
-  if (!isFullSnapshot(current)) {
-    return;
-  }
-  const previousValue = readFromSnapshot(context.previous)[context.category];
-  args.queryClient.setQueryData(args.queryKey, {
-    ...current,
-    [context.category]: previousValue,
-  });
+  args.queryClient.setQueryData(args.queryKey, reverted);
 }

@@ -512,7 +512,7 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
     );
   });
 
-  it('a failing older category mutation does not roll back while a newer one owns the cache', async () => {
+  it('a failing older category mutation reconciles only its own category', async () => {
     prefsQueryFn.mockResolvedValue(fullPrefs({ agentUpdates: true, agentAttention: true }));
     const { renderer, queryClient } = await renderScreen();
     await waitForEnabledSwitch(renderer, 'Agent updates');
@@ -530,18 +530,22 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
     const older = await opts.onMutate({ agentUpdates: false });
     const newer = await opts.onMutate({ agentAttention: false });
 
-    // The older failure must not restore its snapshot over the newer write.
+    // The older failure reverts only its own category; the newer optimistic
+    // write to the other category stays in place.
     opts.onError(new Error('boom'), { agentUpdates: false }, older);
     const afterOlder = queryClient.getQueryData<Record<string, unknown>>([
       'getNotificationPreferences',
     ]);
+    expect(afterOlder?.agentUpdates).toBe(true);
     expect(afterOlder?.agentAttention).toBe(false);
 
-    // The newer failure (latest generation) rolls back its own snapshot.
+    // The newer failure reverts its own category without re-applying the
+    // older failed flip.
     opts.onError(new Error('boom'), { agentAttention: false }, newer);
     const afterNewer = queryClient.getQueryData<Record<string, unknown>>([
       'getNotificationPreferences',
     ]);
+    expect(afterNewer?.agentUpdates).toBe(true);
     expect(afterNewer?.agentAttention).toBe(true);
     expect(toastError).toHaveBeenCalledTimes(2);
   });

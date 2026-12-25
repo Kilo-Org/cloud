@@ -3,7 +3,7 @@ import { describe, test, expect, beforeEach, jest } from '@jest/globals';
 const dbSelectMock = jest.fn<() => unknown>();
 const getStripeClientMock = jest.fn<() => Promise<unknown>>();
 const getOrganizationPaymentTrustMetadataMock =
-  jest.fn<(organizationId: string) => Promise<Record<string, string>>>();
+  jest.fn<(organizationId: string) => Promise<{ rootOrganizationId: string }>>();
 const retrieveMock = jest.fn<(id: string) => Promise<unknown>>();
 const updateMock = jest.fn<(id: string, params: unknown) => Promise<unknown>>();
 
@@ -65,11 +65,11 @@ describe('organization stripe trust metadata backfill', () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
     setPages([[{ organizationId: 'org_1', stripeCustomerId: 'cus_1' }]]);
     getOrganizationPaymentTrustMetadataMock.mockResolvedValue({
-      payerFamilyRootOrganizationId: 'root_1',
+      rootOrganizationId: 'root_1',
     });
     retrieveMock.mockResolvedValue({
       id: 'cus_1',
-      metadata: { organizationId: 'org_1', payerFamilyRootOrganizationId: 'root_1' },
+      metadata: { organizationId: 'org_1', rootOrganizationId: 'root_1' },
     });
 
     await backfill({ execute: true, batchSize: 50 });
@@ -83,16 +83,16 @@ describe('organization stripe trust metadata backfill', () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
     setPages([[{ organizationId: 'org_1', stripeCustomerId: 'cus_1' }]]);
     getOrganizationPaymentTrustMetadataMock.mockResolvedValue({
-      payerFamilyRootOrganizationId: 'root_1',
+      rootOrganizationId: 'root_1',
     });
     retrieveMock.mockResolvedValue({ id: 'cus_1', metadata: { organizationId: 'org_1' } });
 
     await backfill({ execute: true, batchSize: 50 });
 
     expect(updateMock).toHaveBeenCalledWith('cus_1', {
-      metadata: { payerFamilyRootOrganizationId: 'root_1' },
+      metadata: { rootOrganizationId: 'root_1' },
     });
-    expect(logSpy).toHaveBeenCalledWith('Updating cus_1: payerFamilyRootOrganizationId=root_1');
+    expect(logSpy).toHaveBeenCalledWith('Updating cus_1: rootOrganizationId=root_1');
     expect(logSpy).toHaveBeenCalledWith('Updated: 1');
   });
 
@@ -100,14 +100,14 @@ describe('organization stripe trust metadata backfill', () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
     setPages([[{ organizationId: 'org_1', stripeCustomerId: 'cus_1' }]]);
     getOrganizationPaymentTrustMetadataMock.mockResolvedValue({
-      payerFamilyRootOrganizationId: 'root_1',
+      rootOrganizationId: 'root_1',
     });
     retrieveMock.mockResolvedValue({ id: 'cus_1', metadata: { organizationId: 'org_1' } });
 
     await backfill({ execute: false, batchSize: 50 });
 
     expect(updateMock).not.toHaveBeenCalled();
-    expect(logSpy).toHaveBeenCalledWith('Would update cus_1: payerFamilyRootOrganizationId=root_1');
+    expect(logSpy).toHaveBeenCalledWith('Would update cus_1: rootOrganizationId=root_1');
     expect(logSpy).toHaveBeenCalledWith('Would update: 1');
   });
 
@@ -120,7 +120,7 @@ describe('organization stripe trust metadata backfill', () => {
       ],
     ]);
     getOrganizationPaymentTrustMetadataMock.mockResolvedValue({
-      payerFamilyRootOrganizationId: 'root_1',
+      rootOrganizationId: 'root_1',
     });
     retrieveMock.mockImplementation(async (id: string) => {
       if (id === 'cus_deleted') return { id, deleted: true };

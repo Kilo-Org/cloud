@@ -16,9 +16,12 @@ import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys
 import {
   _flushHomeWidgetMirrorForTests,
   clearHomeWidgetData,
+  getHomeWidgetDataVersion,
   getLastHomeWidgetData,
   rememberHomeWidgetData,
   restoreHomeWidgetData,
+  setHomeWidgetDetails,
+  subscribeHomeWidgetData,
 } from './home-widget-data';
 import {
   _flushGlanceableMirrorForTests,
@@ -982,6 +985,215 @@ describe('mirror writes', () => {
     // scope this process may act for: the surfaces draw its blank copy only
     // while it is the frame this process published.
     expect(restarted.getLocalScopeKey()).toBeNull();
+  });
+
+  it('skips rewriting an identical snapshot across publish and startOrUpdate', async () => {
+    const snapshot = snapshotFor([{ status: 'busy' }]);
+
+    persistGlanceableSink.publish(snapshot);
+    await _flushGlanceableMirrorForTests();
+    persistGlanceableSink.startOrUpdate(snapshot, { userId: 'u1', organizationId: null });
+    await _flushGlanceableMirrorForTests();
+    persistGlanceableSink.publish(snapshot);
+    await _flushGlanceableMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(
+      SNAPSHOT_KEY,
+      JSON.stringify(snapshot)
+    );
+    expect(getLastGlanceableSnapshot()).toEqual(snapshot);
+  });
+
+  it('coalesces a burst of publishes to the latest snapshot', async () => {
+    const gate = deferred();
+    let writes = 0;
+    secureStoreMock.setItemAsync.mockImplementation(async (key: string, value: string) => {
+      writes += 1;
+      if (writes === 1) {
+        await gate.promise;
+      }
+      store.set(key, value);
+    });
+
+    const first = snapshotFor([{ status: 'busy' }]);
+    const middle = snapshotFor([{ status: 'idle' }]);
+    const last = snapshotFor([{ status: 'idle' }, { status: 'busy' }]);
+
+    persistGlanceableSink.publish(first);
+    persistGlanceableSink.publish(middle);
+    persistGlanceableSink.publish(last);
+    gate.resolve();
+    await _flushGlanceableMirrorForTests();
+
+    expect(writes).toBe(2);
+    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toEqual(last);
+  });
+
+  it('skips the second write when a burst returns to the in-flight snapshot', async () => {
+    const gate = deferred();
+    let writes = 0;
+    secureStoreMock.setItemAsync.mockImplementation(async (key: string, value: string) => {
+      writes += 1;
+      if (writes === 1) {
+        await gate.promise;
+      }
+      store.set(key, value);
+    });
+
+    const first = snapshotFor([{ status: 'busy' }]);
+    const other = snapshotFor([{ status: 'idle' }]);
+
+    persistGlanceableSink.publish(first);
+    persistGlanceableSink.publish(other);
+    persistGlanceableSink.publish(first);
+    gate.resolve();
+    await _flushGlanceableMirrorForTests();
+
+    expect(writes).toBe(1);
+    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toEqual(first);
+  });
+
+  it('retries an identical snapshot after a failed mirror write', async () => {
+    const snapshot = snapshotFor([{ status: 'busy' }]);
+    secureStoreMock.setItemAsync.mockRejectedValueOnce(new Error(LOCKED_REFUSAL));
+
+    persistGlanceableSink.publish(snapshot);
+    await _flushGlanceableMirrorForTests();
+    persistGlanceableSink.publish(snapshot);
+    await _flushGlanceableMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toEqual(snapshot);
+  });
+
+  it('retries a matching publish accepted while a failing write is still in flight', async () => {
+    const happy = snapshotFor([{ status: 'busy' }]);
+    const blank = buildGlanceableSnapshot({
+      sessions: [],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW + 1,
+      status: 'signed_out',
+    });
+
+    persistGlanceableSink.publish(happy);
+    await _flushGlanceableMirrorForTests();
+
+    const gate = deferred();
+    let writes = 0;
+    secureStoreMock.setItemAsync.mockImplementation(async (key: string, value: string) => {
+      writes += 1;
+      if (writes === 1) {
+        await gate.promise;
+        throw new Error(LOCKED_REFUSAL);
+      }
+      store.set(key, value);
+    });
+
+    // The terminal blank is published again while its first write is still in
+    // flight. The matching publish stays queued, so the refused write retries
+    // and clears the earlier happy frame without a third publish.
+    persistGlanceableSink.publish(blank);
+    persistGlanceableSink.publish(blank);
+    gate.resolve();
+    await _flushGlanceableMirrorForTests();
+
+    expect(writes).toBe(2);
+    expect(JSON.parse(store.get(SNAPSHOT_KEY) ?? 'null')).toEqual(blank);
+  });
+
+  it('skips rewriting and notifying for unchanged Home widget data', async () => {
+    const snapshot = snapshotFor([{ status: 'busy' }]);
+    const data = { snapshot, details };
+    let notifications = 0;
+    const unsubscribe = subscribeHomeWidgetData(() => {
+      notifications += 1;
+    });
+
+    try {
+      expect(rememberHomeWidgetData(data)).toBe(true);
+      await _flushHomeWidgetMirrorForTests();
+      const version = getHomeWidgetDataVersion();
+
+      expect(rememberHomeWidgetData(data)).toBe(true);
+      await _flushHomeWidgetMirrorForTests();
+
+      expect(getHomeWidgetDataVersion()).toBe(version);
+      expect(notifications).toBe(1);
+      expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('clears the Home widget mirror once and skips redundant empty clears', async () => {
+    clearHomeWidgetData();
+    await _flushHomeWidgetMirrorForTests();
+    clearHomeWidgetData();
+    await _flushHomeWidgetMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(
+      HOME_WIDGET_DATA_KEY,
+      JSON.stringify(null)
+    );
+  });
+
+  it('retries a matching Home widget clear accepted while a failing write is still in flight', async () => {
+    const snapshot = snapshotFor([{ status: 'busy' }]);
+    const data = { snapshot, details };
+
+    rememberHomeWidgetData(data);
+    await _flushHomeWidgetMirrorForTests();
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual(data);
+
+    const gate = deferred();
+    let writes = 0;
+    secureStoreMock.setItemAsync.mockImplementation(async (key: string, value: string) => {
+      writes += 1;
+      if (writes === 1) {
+        await gate.promise;
+        throw new Error(LOCKED_REFUSAL);
+      }
+      store.set(key, value);
+    });
+
+    // Both clears land before the first null write settles. The second clear
+    // stays queued, so the refused write retries and removes the stale record
+    // without another caller action.
+    clearHomeWidgetData();
+    clearHomeWidgetData();
+    gate.resolve();
+    await _flushHomeWidgetMirrorForTests();
+
+    expect(writes).toBe(2);
+    expect(store.get(HOME_WIDGET_DATA_KEY)).toBe(JSON.stringify(null));
+  });
+
+  it('retries an unchanged Home widget record after a failed mirror write', async () => {
+    const snapshot = snapshotFor([{ status: 'busy' }]);
+    const data = { snapshot, details };
+    secureStoreMock.setItemAsync.mockRejectedValueOnce(new Error(LOCKED_REFUSAL));
+
+    rememberHomeWidgetData(data);
+    await _flushHomeWidgetMirrorForTests();
+    rememberHomeWidgetData(data);
+    await _flushHomeWidgetMirrorForTests();
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual(data);
+  });
+
+  it('skips version bumps when Home widget details are unchanged', () => {
+    setHomeWidgetDetails(details, NOW);
+    const version = getHomeWidgetDataVersion();
+
+    setHomeWidgetDetails(details, NOW);
+    expect(getHomeWidgetDataVersion()).toBe(version);
+
+    setHomeWidgetDetails(details, NOW + 1);
+    expect(getHomeWidgetDataVersion()).toBe(version + 1);
   });
 
   // One record per publish carries both facts, so a restart can never pair one

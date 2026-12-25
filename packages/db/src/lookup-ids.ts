@@ -1,3 +1,4 @@
+import { USAGE_DIMENSION_MAX_LENGTH } from '@kilocode/usage-contracts';
 import { sql } from 'drizzle-orm';
 import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
 import type { PgDatabase } from 'drizzle-orm/pg-core';
@@ -5,7 +6,7 @@ import type { PgDatabase } from 'drizzle-orm/pg-core';
 const LOOKUP_BATCH_SIZE = 1_000;
 
 /** The usage rollups' cap on a lookup value, so the unique index entry fits a B-tree page. */
-export const LOOKUP_VALUE_MAX_LENGTH = 256;
+export const LOOKUP_VALUE_MAX_LENGTH = USAGE_DIMENSION_MAX_LENGTH;
 
 /** Any Drizzle node-postgres database or transaction, such as the web one or `WorkerDb`. */
 type Tx = Pick<PgDatabase<NodePgQueryResultHKT>, 'execute'>;

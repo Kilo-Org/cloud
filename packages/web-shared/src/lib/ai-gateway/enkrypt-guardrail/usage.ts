@@ -41,8 +41,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/usage-publication-outcome';
 import { GATEWAY_HEADER_VALUE_MAX_LENGTH } from '@kilocode/auto-routing-contracts';
 import {
-  ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
   MAX_ENKRYPT_USAGE_BATCH_SIZE,
+  USAGE_DIMENSION_MAX_LENGTH,
   type EnkryptUsageWrite,
   type EnkryptUsageWriteInput,
   type EnkryptUsageWriteResponse,
@@ -210,9 +210,7 @@ async function recordEnkryptUsageBatchChunk(usageRecords: EnkryptUsageRecord[]):
  * keeps the write under the usage ingress size limit.
  */
 function boundedRequestedModel(requestedModel: string): string | undefined {
-  return (
-    requestedModel.replaceAll('\0', '').slice(0, ENKRYPT_REQUESTED_MODEL_MAX_LENGTH) || undefined
-  );
+  return requestedModel.replaceAll('\0', '').slice(0, USAGE_DIMENSION_MAX_LENGTH) || undefined;
 }
 
 /**
@@ -300,8 +298,6 @@ async function detectorIds(
   });
 }
 
-/** `usage_model` and `usage_project` values are capped like the `usage_hourly` rollup caps them. */
-const USAGE_DIMENSION_MAX_LENGTH = ENKRYPT_REQUESTED_MODEL_MAX_LENGTH;
 /** Session ids come from a header capped at `GATEWAY_HEADER_VALUE_MAX_LENGTH`. */
 const USAGE_SESSION_MAX_LENGTH = GATEWAY_HEADER_VALUE_MAX_LENGTH;
 

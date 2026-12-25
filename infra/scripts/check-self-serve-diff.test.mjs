@@ -126,6 +126,20 @@ test('allows the same name across types in the request file', () => {
   assert.equal(crossType.ok, true);
 });
 
+test('rejects non-string kv_namespaces entries', () => {
+  for (const [entry, shown] of [
+    [{}, '{}'],
+    [42, '42'],
+    [true, 'true'],
+    [null, 'null'],
+  ]) {
+    assert.equal(
+      check({}, { kv_namespaces: [entry] }).error,
+      `kv_namespaces entry ${shown} must be a string name: replace it with a quoted string.`
+    );
+  }
+});
+
 test('exact refusal text for a typo top-level key', () => {
   assert.equal(
     check({}, { d1_database: {} }).error,

@@ -30,6 +30,10 @@ function entryMap(file, collection, errors, expected) {
   else if (raw && typeof raw === 'object' && !Array.isArray(raw)) entries = Object.entries(raw);
   const map = new Map();
   for (const [name, entry] of entries) {
+    if (collection === 'kv_namespaces' && typeof name !== 'string') {
+      errors.push(`kv_namespaces entry ${JSON.stringify(name)} must be a string name: replace it with a quoted string.`);
+      continue;
+    }
     map.set(name, canonical(entry));
     const keys =
       entry && typeof entry === 'object' && !Array.isArray(entry) ? Object.keys(entry).sort() : [];

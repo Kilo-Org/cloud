@@ -91,7 +91,7 @@ async function advancePoll(): Promise<void> {
   await flush(1);
 }
 
-const defaultIsServer = environmentManager.isServer;
+const isServerAtImport = environmentManager.isServer();
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -107,7 +107,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
-  environmentManager.setIsServer(defaultIsServer);
+  environmentManager.setIsServer(() => isServerAtImport);
   onlineManager.setOnline(true);
 });
 

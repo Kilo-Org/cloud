@@ -45,16 +45,18 @@ export const REVIEW_LIST_MAX_PAGES = 10;
 const REVIEW_POLL_INTERVAL_MS = 5000;
 
 /**
- * Consecutive failed polls the page-one probe tolerates before its interval
- * stops.
+ * Consecutive failed polls a review query tolerates before its interval stops
+ * (the page-one list probe and the review detail poll).
  *
  * The interval must survive a failed poll: one transient error must not stop
  * live updates for the rest of the review. It must not re-arm forever either —
- * `probing` is derived from the list's cached page one, and only a delivered
- * probe page updates that page, so a probe whose endpoint keeps failing can
- * never turn itself off. Past this bound the poll stops until an external
- * refresh (foreground/route invalidate, pull-to-refresh, cancel/retrigger)
- * brings it back. See AGENTS.md "Failure UX": retry within a bound.
+ * a cached in-flight review keeps the poll's condition true even when every
+ * fetch fails. Past this bound the poll stops until an external refresh
+ * (foreground/route refresh, Retry, or a mutation invalidate) brings it back.
+ * For the list, `probing` is derived from the cached page one and only a
+ * delivered probe page updates that page, so a probe whose endpoint keeps
+ * failing can never turn itself off. See AGENTS.md "Failure UX": retry within
+ * a bound.
  */
 export const REVIEW_POLL_MAX_CONSECUTIVE_FAILURES = 3;
 
@@ -374,7 +376,8 @@ type ReviewDetailPollBudget = number | { failedPolls?: number };
  *
  * @param poll Consecutive failed polls so far, counted by `useReviewDetail`;
  *   the interval stops at `REVIEW_POLL_MAX_CONSECUTIVE_FAILURES` even while
- *   cached data still holds an in-flight review.
+ *   cached data still holds an in-flight review. A delivered detail resets the
+ *   count, so a foreground refresh or the screen's Retry resumes live polling.
  */
 export function buildReviewDetailQueryOptions(
   trpc: ReturnType<typeof useTRPC>,

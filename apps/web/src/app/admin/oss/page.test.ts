@@ -42,6 +42,8 @@ let mockStaleSearchLoading = false;
 let mockSponsorships: MockSponsorship[] = [];
 let mockTotal: number | null = null;
 let downloadedBlobs: Blob[] = [];
+let mockProcessOssCsvCalls: unknown[] = [];
+let mockAddExistingOrgCalls: unknown[] = [];
 
 jest.mock('sonner', () => ({
   toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() },
@@ -91,10 +93,18 @@ jest.mock('@tanstack/react-query', () => ({
       isLoading: options.input?.query === 'acme' && mockStaleSearchLoading,
     };
   },
-  useMutation: (options: { onSuccess?: (value?: unknown) => void }) => ({
+  useMutation: (options: { __mutationName?: string; onSuccess?: (value?: unknown) => void }) => ({
     isPending: false,
-    mutate: (value?: unknown) => options?.onSuccess?.(value),
-    mutateAsync: async (value?: unknown) => options?.onSuccess?.(value),
+    mutate: (value?: unknown) => {
+      if (options.__mutationName === 'processOssCsv') mockProcessOssCsvCalls.push(value);
+      if (options.__mutationName === 'addExistingOrgToOss') mockAddExistingOrgCalls.push(value);
+      options?.onSuccess?.(value);
+    },
+    mutateAsync: async (value?: unknown) => {
+      if (options.__mutationName === 'processOssCsv') mockProcessOssCsvCalls.push(value);
+      if (options.__mutationName === 'addExistingOrgToOss') mockAddExistingOrgCalls.push(value);
+      return options?.onSuccess?.(value);
+    },
   }),
   useQueryClient: () => ({
     invalidateQueries: jest.fn(),
@@ -129,8 +139,15 @@ jest.mock('@/lib/trpc/utils', () => ({
           },
           queryKey: () => ['oss-list'],
         },
-        processOssCsv: { mutationOptions: (options: object) => options },
-        addExistingOrgToOss: { mutationOptions: (options: object) => options },
+        processOssCsv: {
+          mutationOptions: (options: object) => ({ ...options, __mutationName: 'processOssCsv' }),
+        },
+        addExistingOrgToOss: {
+          mutationOptions: (options: object) => ({
+            ...options,
+            __mutationName: 'addExistingOrgToOss',
+          }),
+        },
       },
     },
   }),
@@ -185,6 +202,8 @@ describe('OssSponsorshipPage organization search', () => {
     mockSponsorships = [];
     mockTotal = null;
     downloadedBlobs = [];
+    mockProcessOssCsvCalls = [];
+    mockAddExistingOrgCalls = [];
     const requireFromNext = createRequire(require.resolve('next/package.json'));
     const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
       '<!doctype html><html><body><div id="root"></div></body></html>'
@@ -660,6 +679,154 @@ describe('OssSponsorshipPage organization search', () => {
       expect(container.textContent).not.toContain('Acme Corp');
       expect(container.textContent).not.toContain('Searching...');
       expect(container.textContent).not.toContain('Type at least 2 characters to search');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('submits zero credits for Seed-tier manual entries even after selecting another tier', () => {
+    render();
+
+    const setInputValue = (selector: string, value: string) => {
+      const input = container.querySelector<HTMLInputElement>(selector);
+      if (!input) throw new Error(`${selector} input missing`);
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (!setter) throw new Error('Input value setter missing');
+      act(() => {
+        setter.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+
+    setInputValue('#manual-credits', '250');
+    const tierSelect = container.querySelector<HTMLSelectElement>('#manual-tier');
+    if (!tierSelect) throw new Error('Manual tier select missing');
+    const seedOption = Array.from(tierSelect.options).find(option => option.value === '3');
+    if (!seedOption) throw new Error('Seed tier option missing');
+    act(() => {
+      seedOption.selected = true;
+      tierSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    expect(container.querySelector('#manual-credits')).toBeNull();
+
+    setInputValue('#manual-github-url', 'github.com/acme/repo');
+    setInputValue('#manual-email', 'owner@example.com');
+
+    const form = container.querySelector('form');
+    if (!form) throw new Error('Manual entry form missing');
+    act(() => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    expect(mockProcessOssCsvCalls).toHaveLength(1);
+    expect(mockProcessOssCsvCalls[0]).toEqual([
+      {
+        githubUrl: 'https://github.com/acme/repo',
+        email: 'owner@example.com',
+        creditsDollars: 0,
+        tier: 3,
+      },
+    ]);
+  });
+
+  it('submits Seed-tier manual entries after a negative credit value on another tier', () => {
+    render();
+
+    const setInputValue = (selector: string, value: string) => {
+      const input = container.querySelector<HTMLInputElement>(selector);
+      if (!input) throw new Error(`${selector} input missing`);
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (!setter) throw new Error('Input value setter missing');
+      act(() => {
+        setter.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+
+    setInputValue('#manual-credits', '-5');
+    const tierSelect = container.querySelector<HTMLSelectElement>('#manual-tier');
+    if (!tierSelect) throw new Error('Manual tier select missing');
+    const seedOption = Array.from(tierSelect.options).find(option => option.value === '3');
+    if (!seedOption) throw new Error('Seed tier option missing');
+    act(() => {
+      seedOption.selected = true;
+      tierSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    setInputValue('#manual-github-url', 'github.com/acme/repo');
+    setInputValue('#manual-email', 'owner@example.com');
+
+    const form = container.querySelector('form');
+    if (!form) throw new Error('Manual entry form missing');
+    act(() => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    expect(mockProcessOssCsvCalls).toHaveLength(1);
+    expect(mockProcessOssCsvCalls[0]).toEqual([
+      {
+        githubUrl: 'https://github.com/acme/repo',
+        email: 'owner@example.com',
+        creditsDollars: 0,
+        tier: 3,
+      },
+    ]);
+  });
+
+  it('submits zero credits and no initial grant for Seed-tier existing organizations', () => {
+    jest.useFakeTimers();
+    try {
+      render();
+
+      const searchInput = container.querySelector<HTMLInputElement>(
+        'input[placeholder="Search by organization name or ID..."]'
+      );
+      if (!searchInput) throw new Error('Organization search input missing');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (!setter) throw new Error('Input value setter missing');
+      act(() => {
+        setter.call(searchInput, 'acme');
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+
+      const addButton = Array.from(container.querySelectorAll('button')).find(
+        button => button.textContent?.trim() === 'Add to OSS'
+      );
+      if (!addButton) throw new Error('Add to OSS button missing');
+      act(() => {
+        addButton.dispatchEvent(new Event('click', { bubbles: true }));
+      });
+
+      const tierSelect = container.querySelector<HTMLSelectElement>('#tier');
+      if (!tierSelect) throw new Error('Existing org tier select missing');
+      const seedOption = Array.from(tierSelect.options).find(option => option.value === '3');
+      if (!seedOption) throw new Error('Seed tier option missing');
+      act(() => {
+        seedOption.selected = true;
+        tierSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(container.querySelector('#monthlyTopUp')).toBeNull();
+      expect(container.querySelector('#addInitialGrant')).toBeNull();
+
+      const confirmButton = Array.from(container.querySelectorAll('button')).find(
+        button => button.textContent?.trim() === 'Add to OSS Program'
+      );
+      if (!confirmButton) throw new Error('Add to OSS Program button missing');
+      act(() => {
+        confirmButton.dispatchEvent(new Event('click', { bubbles: true }));
+      });
+
+      expect(mockAddExistingOrgCalls).toHaveLength(1);
+      expect(mockAddExistingOrgCalls[0]).toEqual({
+        organizationId: 'org_1234567890',
+        tier: 3,
+        monthlyTopUpDollars: 0,
+        addInitialGrant: false,
+      });
     } finally {
       jest.useRealTimers();
     }

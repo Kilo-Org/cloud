@@ -1,7 +1,7 @@
 import type { WebhookDeliveryMessage } from './util/queue';
 import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
-import { readTriggerConfig } from './util/trigger-config';
+import { readCanonicalTriggerConfig } from './util/trigger-config';
 import { logger } from './util/logger';
 import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
 import { getOrMintToken } from './services/token-cache';
@@ -322,9 +322,13 @@ async function processWebhookMessage(
     const doId = env.TRIGGER_DO.idFromName(doKey);
     const stub = env.TRIGGER_DO.get(doId);
 
+    const db =
+      env.HYPERDRIVE?.connectionString !== undefined
+        ? getWorkerDb(env.HYPERDRIVE.connectionString)
+        : null;
     const [request, triggerConfig] = await Promise.all([
       stub.getRequest(webhook.requestId),
-      readTriggerConfig(stub),
+      readCanonicalTriggerConfig(stub, db, webhook.namespace, webhook.triggerId),
     ]);
     requestRead = true;
 

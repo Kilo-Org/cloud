@@ -55,6 +55,10 @@ export const requests = sqliteTable(
   ]
 );
 
+// Expand-phase local mirror/fallback of the canonical PostgreSQL trigger
+// configuration (cloud_agent_webhook_triggers). New writes still mirror here
+// for inbound capture, alarms, and request storage; rows with a null
+// PostgreSQL prompt_template read this table instead.
 export const triggerConfig = sqliteTable('trigger_config', {
   trigger_id: text('trigger_id').primaryKey(),
   namespace: text('namespace').notNull(),

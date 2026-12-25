@@ -1,10 +1,19 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   kiloclaw_instances,
   organizations,
   organization_memberships,
 } from '@kilocode/db/schema';
+import type { TriggerConfig } from '../dos/TriggerDO';
+import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
+import {
+  supportsSkipIfRunning,
+  triggerChatIdSchema,
+  webhookTriggerTargetSchema,
+} from '@kilocode/worker-utils/webhook-trigger-target';
+import { parseStoredWebhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
 import {
   BOT_EMAIL_DOMAIN,
   WEBHOOK_BOT_TYPE,
@@ -15,6 +24,114 @@ import {
 import { eq, and, isNull } from 'drizzle-orm';
 
 export { getWorkerDb, type WorkerDb };
+
+export type CanonicalTriggerConfigRow = typeof cloud_agent_webhook_triggers.$inferSelect;
+
+function parseTriggerNamespace(
+  namespace: string
+): { userId: string; organizationId: null } | { userId: null; organizationId: string } {
+  if (namespace.startsWith('org/')) {
+    return { userId: null, organizationId: namespace.slice(4) };
+  }
+  if (namespace.startsWith('user/')) {
+    return { userId: namespace.slice(5), organizationId: null };
+  }
+  return { userId: namespace, organizationId: null };
+}
+
+/**
+ * Find the canonical PostgreSQL configuration for a trigger. Legacy rows with
+ * a null prompt_template are not canonical and return null so callers keep
+ * reading the TriggerDO SQLite mirror.
+ */
+export async function findCanonicalTriggerConfig(
+  db: WorkerDb,
+  namespace: string,
+  triggerId: string
+): Promise<CanonicalTriggerConfigRow | null> {
+  const owner = parseTriggerNamespace(namespace);
+  const ownerFilter =
+    owner.organizationId !== null
+      ? eq(cloud_agent_webhook_triggers.organization_id, owner.organizationId)
+      : and(
+          eq(cloud_agent_webhook_triggers.user_id, owner.userId),
+          isNull(cloud_agent_webhook_triggers.organization_id)
+        );
+  const rows = await db
+    .select()
+    .from(cloud_agent_webhook_triggers)
+    .where(and(eq(cloud_agent_webhook_triggers.trigger_id, triggerId), ownerFilter))
+    .limit(1);
+  const row = rows[0];
+  return row && row.prompt_template !== null ? row : null;
+}
+
+export function canonicalTriggerConfigFromRow(
+  row: CanonicalTriggerConfigRow,
+  namespace: string
+): TriggerConfig {
+  const targetType = webhookTriggerTargetSchema.parse(row.target_type);
+  const sandboxAllocation =
+    row.sandbox_allocation === null
+      ? undefined
+      : sandboxAllocationSchema.parse(row.sandbox_allocation);
+  return {
+    triggerId: row.trigger_id,
+    namespace,
+    userId: row.user_id,
+    orgId: row.organization_id,
+    executionUserId: row.execution_user_id,
+    createdAt: row.created_at,
+    isActive: row.is_active,
+    targetType,
+    ...(row.cloud_agent_session_id
+      ? { cloudAgentSessionId: triggerChatIdSchema.parse(row.cloud_agent_session_id) }
+      : {}),
+    kiloclawInstanceId: row.kiloclaw_instance_id ?? null,
+    githubRepo: row.github_repo ?? null,
+    mode: row.mode ?? null,
+    model: row.model ?? null,
+    variant: row.variant ?? undefined,
+    sandboxAllocation,
+    environmentId: row.environment_id ?? null,
+    promptTemplate: row.prompt_template ?? '',
+    profileId: row.profile_id ?? null,
+    bodySchema: row.body_schema == null ? null : parseStoredWebhookBodySchema(row.body_schema),
+    autoCommit: row.auto_commit !== null ? row.auto_commit : undefined,
+    condenseOnComplete: row.condense_on_complete !== null ? row.condense_on_complete : undefined,
+    skipIfRunning: row.skip_if_running === true && supportsSkipIfRunning(targetType),
+    webhookAuthHeader: row.webhook_auth_header ?? undefined,
+    webhookAuthSecretHash: row.webhook_auth_secret_hash ?? undefined,
+    activationMode: row.activation_mode === 'scheduled' ? 'scheduled' : 'webhook',
+    cronExpression: row.cron_expression ?? null,
+    cronTimezone: row.cron_timezone ?? 'UTC',
+    lastScheduledAt: null,
+    nextScheduledAt: null,
+  };
+}
+
+/**
+ * Prefer canonical PostgreSQL configuration while preserving DO-local runtime
+ * fields (work grant and schedule timestamps) that only TriggerDO owns.
+ */
+export function mergeCanonicalTriggerConfig(
+  doConfig: TriggerConfig | null,
+  canonicalRow: CanonicalTriggerConfigRow | null,
+  namespace: string
+): TriggerConfig | null {
+  if (!canonicalRow) return doConfig;
+  if (!doConfig) return null;
+  const canonical = canonicalTriggerConfigFromRow(canonicalRow, namespace);
+  return {
+    ...canonical,
+    utsWorkGrantId:
+      doConfig.utsWorkGrantId === undefined ? canonical.utsWorkGrantId : doConfig.utsWorkGrantId,
+    lastScheduledAt:
+      doConfig.lastScheduledAt === undefined ? canonical.lastScheduledAt : doConfig.lastScheduledAt,
+    nextScheduledAt:
+      doConfig.nextScheduledAt === undefined ? canonical.nextScheduledAt : doConfig.nextScheduledAt,
+  };
+}
 
 export type UserForToken = Pick<
   typeof kilocode_users.$inferSelect,

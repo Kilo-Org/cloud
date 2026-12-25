@@ -2,7 +2,14 @@ import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organiza
 import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
-import { getWorkerTrigger } from '@/lib/webhook-agent/webhook-agent-client';
+import {
+  getWorkerTrigger,
+  type TriggerConfigResponse,
+} from '@/lib/webhook-agent/webhook-agent-client';
+import {
+  canonicalTriggerConfigToResponse,
+  hasCanonicalTriggerConfig,
+} from '@/lib/webhook-agent/canonical-trigger-config';
 import {
   cloud_agent_webhook_triggers as triggers,
   organization_memberships,
@@ -111,6 +118,7 @@ export async function POST(request: Request): Promise<Response> {
     if (unbound && cloudAgentSessionId !== workspace) return outcome(403);
 
     let linkOrTrigger: Promise<boolean>;
+    let canonicalTrigger: typeof triggers.$inferSelect | null = null;
     let workerTrigger: {
       userId: string | undefined;
       organizationId: string | undefined;
@@ -151,10 +159,10 @@ export async function POST(request: Request): Promise<Response> {
       if (continuesAnotherWorkspace && source.scope === 'cloud-agent-next:webhook.org-bot.execute')
         return outcome(403);
       linkOrTrigger = (async () => {
-        // PostgreSQL owns uniqueness/listings only. Every behavioral attribute comes
-        // from the live Trigger DO configuration below.
+        // PostgreSQL is canonical for backfilled rows; legacy rows still fall
+        // back to the live Trigger DO configuration below.
         const [trigger] = await db
-          .select({ id: triggers.id })
+          .select()
           .from(triggers)
           .where(
             and(
@@ -165,6 +173,7 @@ export async function POST(request: Request): Promise<Response> {
             )
           )
           .limit(1);
+        canonicalTrigger = trigger ?? null;
         return trigger !== undefined;
       })();
       workerTrigger = {
@@ -193,15 +202,20 @@ export async function POST(request: Request): Promise<Response> {
     if (!unwrapSettled(membershipResult)) return outcome(403);
     if (!unwrapSettled(linkOrTriggerResult)) return outcome(403);
     if (workerTrigger !== null) {
-      const worker = await getWorkerTrigger(
-        workerTrigger.userId,
-        workerTrigger.organizationId,
-        workerTrigger.triggerId,
-        { budgetMs: WORKER_TRIGGER_ADMISSION_BUDGET_MS, signal: request.signal }
-      );
-      if (worker.found === 'error') return outcome(503);
-      if (!worker.found) return outcome(403);
-      const config = worker.config;
+      let config: TriggerConfigResponse;
+      if (canonicalTrigger && hasCanonicalTriggerConfig(canonicalTrigger)) {
+        config = canonicalTriggerConfigToResponse(canonicalTrigger);
+      } else {
+        const worker = await getWorkerTrigger(
+          workerTrigger.userId,
+          workerTrigger.organizationId,
+          workerTrigger.triggerId,
+          { budgetMs: WORKER_TRIGGER_ADMISSION_BUDGET_MS, signal: request.signal }
+        );
+        if (worker.found === 'error') return outcome(503);
+        if (!worker.found) return outcome(403);
+        config = worker.config;
+      }
       if (!config.isActive) return outcome(403);
       if ((config.executionUserId ?? null) !== workerTrigger.expectedExecutionUserId)
         return outcome(403);

@@ -20,11 +20,17 @@ import {
   getWorkerTrigger,
   listWorkerRequests,
   buildInboundUrl,
+  type TriggerConfigResponse,
 } from '@/lib/webhook-agent/webhook-agent-client';
 import {
   summarizeRequestForAdmin,
   type AdminWebhookRequestSummary,
 } from '@/lib/webhook-agent/request-projection';
+import {
+  canonicalTriggerConfigToResponse,
+  hasCanonicalTriggerConfig,
+  mergeCanonicalTriggerRuntimeFields,
+} from '@/lib/webhook-agent/canonical-trigger-config';
 
 const AdminUserScope = z.object({ scope: z.literal('user'), userId: z.string() });
 const AdminOrgScope = z.object({
@@ -104,33 +110,44 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
             isNull(cloud_agent_webhook_triggers.organization_id)
           );
 
-    const [trigger] = await db
-      .select({
-        id: cloud_agent_webhook_triggers.id,
-        triggerId: cloud_agent_webhook_triggers.trigger_id,
-      })
-      .from(cloud_agent_webhook_triggers)
-      .where(whereClause);
+    const [trigger] = await db.select().from(cloud_agent_webhook_triggers).where(whereClause);
 
     if (!trigger) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
     }
 
-    const workerResult = await getWorkerTrigger(
-      scope === 'user' ? id : undefined,
-      scope === 'org' ? id : undefined,
-      input.triggerId
-    );
+    let config: TriggerConfigResponse;
+    if (hasCanonicalTriggerConfig(trigger)) {
+      config = canonicalTriggerConfigToResponse(trigger);
+      if (trigger.activation_mode === 'scheduled') {
+        const workerResult = await getWorkerTrigger(
+          scope === 'user' ? id : undefined,
+          scope === 'org' ? id : undefined,
+          input.triggerId
+        );
+        if (workerResult.found === true) {
+          config = mergeCanonicalTriggerRuntimeFields(config, workerResult.config);
+        }
+      }
+    } else {
+      const workerResult = await getWorkerTrigger(
+        scope === 'user' ? id : undefined,
+        scope === 'org' ? id : undefined,
+        input.triggerId
+      );
 
-    if (workerResult.found === false) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
-    }
+      if (workerResult.found === false) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
+      }
 
-    if (workerResult.found === 'error') {
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Failed to fetch trigger configuration',
-      });
+      if (workerResult.found === 'error') {
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Failed to fetch trigger configuration',
+        });
+      }
+
+      config = workerResult.config;
     }
 
     const inboundUrl = buildInboundUrl(
@@ -140,7 +157,7 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
     );
 
     return {
-      ...workerResult.config,
+      ...config,
       inboundUrl,
       canEdit: true,
       canEditReason: null as WebhookTriggerEditRestriction,

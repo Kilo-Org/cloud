@@ -24,7 +24,8 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateCronExpression, enforcesMinimumInterval, isValidTimezone } from '../util/cron';
-import { readTriggerConfig } from '../util/trigger-config';
+import { readCanonicalTriggerConfig } from '../util/trigger-config';
+import { getWorkerDb } from '../db/queries';
 
 /** A trigger may still read a saved Vercel allocation, but it cannot newly choose one. */
 const writableSandboxAllocationSchema = sandboxAllocationSchema.refine(
@@ -595,7 +596,13 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await readTriggerConfig(triggerStub(c, doKey));
+    const connectionString = c.env.HYPERDRIVE?.connectionString;
+    const existingConfig = await readCanonicalTriggerConfig(
+      triggerStub(c, doKey),
+      connectionString !== undefined ? getWorkerDb(connectionString) : null,
+      namespace,
+      triggerId
+    );
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);

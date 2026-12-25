@@ -5,15 +5,6 @@ import { useCallback } from 'react';
 import { refreshRegisteredSecurityScope } from '@/lib/hooks/security-refresh-coalescing';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 
-export {
-  FULL_INVALIDATION_COALESCE_MS,
-  invalidateAllSecurityScopes,
-  refreshAllSecurityScopes,
-  refreshSecurityScope,
-  registerSecurityRefreshDeps,
-  resetSecurityRefreshCoalescing,
-} from '@/lib/hooks/security-refresh-coalescing';
-
 /**
  * Route-level security foreground refresh.
  *

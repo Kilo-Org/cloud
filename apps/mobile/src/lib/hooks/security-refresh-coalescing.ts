@@ -5,7 +5,7 @@ import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { type useTRPC } from '@/lib/trpc';
 
-export type SecurityRefreshDeps = {
+type SecurityRefreshDeps = {
   trpc: ReturnType<typeof useTRPC>;
   queryClient: QueryClient;
 };
@@ -19,6 +19,7 @@ export const FULL_INVALIDATION_COALESCE_MS = 1000;
 type SecurityRefreshState = {
   scopes: Map<string, number>;
   allRefreshedAt: number;
+  allExcludedScopes: Set<string>;
   deps?: SecurityRefreshDeps;
 };
 
@@ -35,6 +36,7 @@ function getRefreshState(queryClient: QueryClient): SecurityRefreshState {
     state = {
       scopes: new Map(),
       allRefreshedAt: Number.NEGATIVE_INFINITY,
+      allExcludedScopes: new Set(),
     };
     refreshStates.set(queryClient, state);
   }
@@ -49,6 +51,7 @@ function pruneRefreshState(state: SecurityRefreshState, now: number): void {
   }
   if (now - state.allRefreshedAt >= FULL_INVALIDATION_COALESCE_MS) {
     state.allRefreshedAt = Number.NEGATIVE_INFINITY;
+    state.allExcludedScopes.clear();
   }
 }
 
@@ -62,6 +65,18 @@ export function registerSecurityRefreshDeps(deps: SecurityRefreshDeps): void {
 }
 
 /**
+ * Removes the registered deps and coalescing window for a QueryClient when the
+ * lifecycle subscription unmounts, so a remount or route fallback starts clean.
+ */
+export function unregisterSecurityRefreshDeps(deps: SecurityRefreshDeps): void {
+  const state = refreshStates.get(deps.queryClient);
+  if (!state || state.deps !== deps) {
+    return;
+  }
+  refreshStates.delete(deps.queryClient);
+}
+
+/**
  * Clears the coalescing window for one QueryClient (used when connectivity goes
  * offline so the next reconnect refreshes immediately).
  */
@@ -72,6 +87,7 @@ export function resetSecurityRefreshCoalescing(queryClient: QueryClient): void {
   }
   state.scopes.clear();
   state.allRefreshedAt = Number.NEGATIVE_INFINITY;
+  state.allExcludedScopes.clear();
 }
 
 function personalMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonly unknown[])[] {
@@ -86,7 +102,10 @@ function personalMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonly unkno
     agent.getPermissionStatus.queryKey(),
     agent.getConfig.queryKey(),
     agent.getCommandStatuses.queryKey(),
+    agent.getCommandStatus.queryKey(),
     agent.listActiveCommands.queryKey(),
+    agent.getOrphanedRepositories.queryKey(),
+    agent.getAuditReport.queryKey(),
   ];
 }
 
@@ -105,7 +124,10 @@ function organizationMetadataKeys(
     agent.getPermissionStatus.queryKey(ownerInput),
     agent.getConfig.queryKey(ownerInput),
     agent.getCommandStatuses.queryKey(ownerInput),
+    agent.getCommandStatus.queryKey(ownerInput),
     agent.listActiveCommands.queryKey(ownerInput),
+    agent.getOrphanedRepositories.queryKey(ownerInput),
+    agent.getAuditReport.queryKey(ownerInput),
   ];
 }
 
@@ -121,7 +143,10 @@ function organizationPrefixMetadataKeys(trpc: ReturnType<typeof useTRPC>): (read
     agent.getPermissionStatus.queryKey(),
     agent.getConfig.queryKey(),
     agent.getCommandStatuses.queryKey(),
+    agent.getCommandStatus.queryKey(),
     agent.listActiveCommands.queryKey(),
+    agent.getOrphanedRepositories.queryKey(),
+    agent.getAuditReport.queryKey(),
   ];
 }
 
@@ -236,15 +261,26 @@ export function invalidateAllSecurityScopes(deps: SecurityRefreshDeps): void {
 }
 
 function keyTargetsListFindings(queryKey: readonly unknown[]): boolean {
-  const path = Array.isArray(queryKey[0]) ? queryKey[0] : queryKey;
+  const first = queryKey[0];
+  const path = Array.isArray(first) ? first : queryKey;
   return path.some(segment => segment === 'listFindings');
+}
+
+function isScopeRefreshBlocked(state: SecurityRefreshState, scope: string, now: number): boolean {
+  if (state.scopes.has(scope)) {
+    return true;
+  }
+  return (
+    now - state.allRefreshedAt < FULL_INVALIDATION_COALESCE_MS &&
+    !state.allExcludedScopes.has(scope)
+  );
 }
 
 function fallbackScopeRefresh(queryClient: QueryClient, scope: string): boolean {
   const state = getRefreshState(queryClient);
   const now = Date.now();
   pruneRefreshState(state, now);
-  if (now - state.allRefreshedAt < FULL_INVALIDATION_COALESCE_MS || state.scopes.has(scope)) {
+  if (isScopeRefreshBlocked(state, scope, now)) {
     return false;
   }
   state.scopes.set(scope, now);
@@ -276,7 +312,7 @@ export function refreshSecurityScope(deps: SecurityRefreshDeps, scope: string): 
   const state = getRefreshState(deps.queryClient);
   const now = Date.now();
   pruneRefreshState(state, now);
-  if (now - state.allRefreshedAt < FULL_INVALIDATION_COALESCE_MS || state.scopes.has(scope)) {
+  if (isScopeRefreshBlocked(state, scope, now)) {
     return false;
   }
   state.scopes.set(scope, now);
@@ -299,7 +335,8 @@ export function refreshAllSecurityScopes(deps: SecurityRefreshDeps): boolean {
 
   let personal = false;
   const organizations = new Set<string>();
-  for (const scope of state.scopes.keys()) {
+  const excludedScopes = new Set(state.scopes.keys());
+  for (const scope of excludedScopes) {
     if (isPersonalSecurityScope(scope)) {
       personal = true;
     } else {
@@ -308,6 +345,7 @@ export function refreshAllSecurityScopes(deps: SecurityRefreshDeps): boolean {
   }
 
   state.allRefreshedAt = now;
+  state.allExcludedScopes = excludedScopes;
   state.deps = deps;
   invalidateAllSecurityScopesInternal(deps, { personal, organizations });
   return true;

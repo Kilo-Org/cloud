@@ -2,12 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  FULL_INVALIDATION_COALESCE_MS,
   refreshAllSecurityScopes,
+  refreshRegisteredSecurityScope,
   refreshSecurityScope,
   resetSecurityRefreshCoalescing,
 } from './security-refresh-coalescing';
 import {
+  FULL_INVALIDATION_COALESCE_MS,
   invalidateAllSecurityLifecycleScopes,
   invalidateSecurityLifecycleScope,
   subscribeToSecurityLifecycleInvalidation,
@@ -85,7 +86,10 @@ function makeTrpcStub() {
       getPermissionStatus: { queryKey: () => ['securityAgent', 'getPermissionStatus'] },
       getConfig: { queryKey: () => ['securityAgent', 'getConfig'] },
       getCommandStatuses: { queryKey: () => ['securityAgent', 'getCommandStatuses'] },
+      getCommandStatus: { queryKey: () => ['securityAgent', 'getCommandStatus'] },
       listActiveCommands: { queryKey: () => ['securityAgent', 'listActiveCommands'] },
+      getOrphanedRepositories: { queryKey: () => ['securityAgent', 'getOrphanedRepositories'] },
+      getAuditReport: { queryKey: () => ['securityAgent', 'getAuditReport'] },
     },
     organizations: {
       securityAgent: {
@@ -99,7 +103,10 @@ function makeTrpcStub() {
         getPermissionStatus: { queryKey: orgKey('getPermissionStatus') },
         getConfig: { queryKey: orgKey('getConfig') },
         getCommandStatuses: { queryKey: orgKey('getCommandStatuses') },
+        getCommandStatus: { queryKey: orgKey('getCommandStatus') },
         listActiveCommands: { queryKey: orgKey('listActiveCommands') },
+        getOrphanedRepositories: { queryKey: orgKey('getOrphanedRepositories') },
+        getAuditReport: { queryKey: orgKey('getAuditReport') },
       },
     },
   };
@@ -172,7 +179,10 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       ['securityAgent', 'getPermissionStatus'],
       ['securityAgent', 'getConfig'],
       ['securityAgent', 'getCommandStatuses'],
+      ['securityAgent', 'getCommandStatus'],
       ['securityAgent', 'listActiveCommands'],
+      ['securityAgent', 'getOrphanedRepositories'],
+      ['securityAgent', 'getAuditReport'],
       ['organizations', 'securityAgent', 'getFinding'],
       ['organizations', 'securityAgent', 'getAnalysis'],
       ['organizations', 'securityAgent', 'getStats'],
@@ -182,7 +192,10 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       ['organizations', 'securityAgent', 'getPermissionStatus'],
       ['organizations', 'securityAgent', 'getConfig'],
       ['organizations', 'securityAgent', 'getCommandStatuses'],
+      ['organizations', 'securityAgent', 'getCommandStatus'],
       ['organizations', 'securityAgent', 'listActiveCommands'],
+      ['organizations', 'securityAgent', 'getOrphanedRepositories'],
+      ['organizations', 'securityAgent', 'getAuditReport'],
     ]) {
       expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey });
     }
@@ -335,7 +348,7 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
       triggers[first === 'active' ? 'online' : 'active']();
 
       expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(2);
-      expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(20);
+      expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(26);
     }
   );
 
@@ -346,12 +359,12 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
     vi.advanceTimersByTime(FULL_INVALIDATION_COALESCE_MS - 1);
     listeners.online(true);
     expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(2);
-    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(20);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(26);
 
     vi.advanceTimersByTime(1);
     listeners.appState('active');
     expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(4);
-    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(40);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(52);
 
     mocks.reconcileFirstPage.mockClear();
     queryClient.invalidateQueries.mockClear();
@@ -359,7 +372,23 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
     expect(mocks.reconcileFirstPage).not.toHaveBeenCalled();
     listeners.online(true);
     expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(2);
-    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(20);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(26);
+  });
+
+  it('clears the registered deps and coalescing window on cleanup', () => {
+    const { queryClient, cleanup } = subscribeWithListeners();
+
+    expect(refreshRegisteredSecurityScope(queryClient as never, 'org_a')).toBe(true);
+    expect(refreshRegisteredSecurityScope(queryClient as never, 'org_a')).toBe(false);
+
+    cleanup();
+    mocks.reconcileFirstPage.mockClear();
+    queryClient.invalidateQueries.mockClear();
+
+    expect(refreshRegisteredSecurityScope(queryClient as never, 'org_a')).toBe(true);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'securityAgent']],
+    });
   });
 
   it('removes all three subscriptions on cleanup', () => {
@@ -479,6 +508,22 @@ describe('scope-aware refresh coalescing', () => {
     vi.advanceTimersByTime(FULL_INVALIDATION_COALESCE_MS - 1);
     expect(refreshSecurityScope(deps as never, 'org_a')).toBe(false);
     vi.advanceTimersByTime(1);
+    expect(refreshSecurityScope(deps as never, 'org_a')).toBe(true);
+  });
+
+  it('does not let a full pass suppress a scope it excluded past its own window', () => {
+    const queryClient = makeQueryClient();
+    const deps = { trpc: makeTrpcStub(), queryClient };
+
+    // Route refresh at t=0, then a full pass just before the route window
+    // expires skips org_a because its own timestamp is still fresh.
+    expect(refreshSecurityScope(deps as never, 'org_a')).toBe(true);
+    vi.advanceTimersByTime(FULL_INVALIDATION_COALESCE_MS - 1);
+    expect(refreshAllSecurityScopes(deps as never)).toBe(true);
+
+    // Past org_a's own window, the full pass it was excluded from must not
+    // suppress it for another coalescing window.
+    vi.advanceTimersByTime(2);
     expect(refreshSecurityScope(deps as never, 'org_a')).toBe(true);
   });
 });

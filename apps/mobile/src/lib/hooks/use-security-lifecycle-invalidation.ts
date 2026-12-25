@@ -8,16 +8,16 @@ import {
   invalidateSecurityQueryScopes,
 } from '@/lib/hooks/use-security-agent-commands';
 import {
-  FULL_INVALIDATION_COALESCE_MS,
   invalidateAllSecurityScopes,
   refreshAllSecurityScopes,
   registerSecurityRefreshDeps,
   resetSecurityRefreshCoalescing,
+  unregisterSecurityRefreshDeps,
 } from '@/lib/hooks/security-refresh-coalescing';
 import { parseNotificationData } from '@/lib/notifications';
 import { useTRPC } from '@/lib/trpc';
 
-export { FULL_INVALIDATION_COALESCE_MS };
+export { FULL_INVALIDATION_COALESCE_MS } from '@/lib/hooks/security-refresh-coalescing';
 
 type SecurityLifecycleInvalidationDeps = {
   trpc: ReturnType<typeof useTRPC>;
@@ -100,6 +100,7 @@ export function subscribeToSecurityLifecycleInvalidation(
     notificationSubscription.remove();
     appStateSubscription.remove();
     unsubscribeOnline();
+    unregisterSecurityRefreshDeps(deps);
   };
 }
 

@@ -3991,6 +3991,13 @@
       "when": 1798210369270,
       "tag": "0569_polite_gambit",
       "breakpoints": true
+    },
+    {
+      "idx": 570,
+      "version": "7",
+      "when": 1798210400000,
+      "tag": "0570_cloud_usage_segment_interval_received_index",
+      "breakpoints": true
     }
   ]
 }

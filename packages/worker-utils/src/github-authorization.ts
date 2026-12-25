@@ -315,22 +315,39 @@ export type GetGitLabTokenFailureReason =
   | 'project_lookup_failed'
   | 'no_project_token';
 
-export type GitLabSessionIdentity = {
-  accountId: string | null;
-  accountLogin: string | null;
-};
+export const GitLabSessionIdentitySchema = z
+  .object({
+    accountId: z.string().min(1).nullable(),
+    accountLogin: z.string().min(1).nullable(),
+  })
+  .strict()
+  .refine(identity => identity.accountId !== null || identity.accountLogin !== null);
+export type GitLabSessionIdentity = z.infer<typeof GitLabSessionIdentitySchema>;
 
-export type GitLabCapabilityCredentialSource =
-  | { type: 'integration' }
-  | { type: 'integration'; credentialId: string }
-  | { type: 'integration'; credentialId: string; credentialVersion: number }
-  | { type: 'project'; projectId: number; tokenDigest: string }
-  | {
-      type: 'project';
-      projectId: number;
-      credentialId: string;
-      credentialVersion: number;
-    };
+const GitLabProjectTokenDigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
+const GitLabCredentialIdSchema = z.object({ credentialId: z.uuid() });
+const GitLabCredentialFenceSchema = GitLabCredentialIdSchema.extend({
+  credentialVersion: z.number().int().positive(),
+});
+export const GitLabCapabilityCredentialSourceSchema = z.union([
+  z.object({ type: z.literal('integration') }).strict(),
+  GitLabCredentialIdSchema.extend({ type: z.literal('integration') }).strict(),
+  GitLabCredentialFenceSchema.extend({ type: z.literal('integration') }).strict(),
+  z
+    .object({
+      type: z.literal('project'),
+      projectId: z.number().int().positive(),
+      tokenDigest: GitLabProjectTokenDigestSchema,
+    })
+    .strict(),
+  GitLabCredentialFenceSchema.extend({
+    type: z.literal('project'),
+    projectId: z.number().int().positive(),
+  }).strict(),
+]);
+export type GitLabCapabilityCredentialSource = z.infer<
+  typeof GitLabCapabilityCredentialSourceSchema
+>;
 
 export type GetGitLabTokenSuccess = {
   success: true;

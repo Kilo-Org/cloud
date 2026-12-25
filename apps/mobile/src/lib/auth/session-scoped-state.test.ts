@@ -13,6 +13,10 @@ const recentPrsMock = vi.hoisted(() => ({
   clearRecentPrs: vi.fn<() => Promise<void>>(),
 }));
 
+const systemSearchCollectMock = vi.hoisted(() => ({
+  clearRecentPrsCollectionCache: vi.fn(),
+}));
+
 const notificationsMock = vi.hoisted(() => ({
   dismissAllNotificationsAsync: vi.fn<() => Promise<void>>(),
   dismissNotificationAsync: vi.fn<(identifier: string) => Promise<void>>(),
@@ -110,6 +114,7 @@ vi.mock('@/lib/telemetry/error-sink', () => telemetryMock);
 // The stored PR recents are the other account-bound store this clear owns; the
 // recents module reaches SecureStore on import, so it is mocked here.
 vi.mock('@/lib/pr-review/recent-prs', () => recentPrsMock);
+vi.mock('@/lib/system-search-collect', () => systemSearchCollectMock);
 
 // The draft map has no reader outside a mounted form, so the boundary's call is
 // spied here; the store's own behavior is pinned in `lib/form-draft.mounted.test.tsx`.
@@ -616,6 +621,7 @@ describe('clearSessionScopedState', () => {
   it('drops the stored PR recents the index folds into every document set', () => {
     void clearSessionScopedState();
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
+    expect(systemSearchCollectMock.clearRecentPrsCollectionCache).toHaveBeenCalledTimes(1);
   });
 
   it('drops the open preview, the typed PR link and the merge results', () => {

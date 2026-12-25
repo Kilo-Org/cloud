@@ -53,6 +53,7 @@ import { clearAccountStagedShareNavigation } from '@/lib/share-navigation';
 import { clearAccountStagedSharePayloads } from '@/lib/share-payload';
 import { waitForSshClear } from '@/lib/ssh/session/native-teardown';
 import { clearSshSessionsBestEffort } from '@/lib/ssh/session/teardown';
+import { clearRecentPrsCollectionCache } from '@/lib/system-search-collect';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
@@ -136,6 +137,10 @@ export function clearSystemSearchIndexOnSignedOutLaunch(): void {
     // the surface it wrote before.
     clearPublishedLauncherSurfaces,
     clearRecentPrsBestEffort,
+    // The index collector holds an in-memory snapshot of the parsed recents;
+    // dropping it keeps the previous account's list out of the next collection
+    // even when the durable delete is behind a locked keychain.
+    clearRecentPrsCollectionCache,
     clearViewedFiles,
     // Native SSH connections can outlive a JavaScript runtime on Android via the
     // foreground service; a signed-out launch must disconnect any survivors.
@@ -281,6 +286,10 @@ export async function clearSessionScopedState(): Promise<void> {
       reapTempFiles({ all: true });
     },
     clearRecentPrsBestEffort,
+    // The index collector holds an in-memory snapshot of the parsed recents;
+    // dropping it keeps the previous account's list out of the next collection
+    // even when the durable delete is behind a locked keychain.
+    clearRecentPrsCollectionCache,
     clearViewedFiles,
     // Cross-account separation for the retained PR discussion conversation: the
     // sign-in account switch and the sign-out clear it with the other

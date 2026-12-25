@@ -5627,6 +5627,52 @@ describe('secret-crud serve flow', () => {
     expect(consumed).toEqual({ ok: false, reason: 'folder_not_canonical_owner' });
   });
 
+  it('the ledger resolves compiled production policies once for a write claim', async () => {
+    const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
+    const d = deps(entries);
+    const submitted = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+        reasonCode: 'key_rotation',
+        ticketRef: 'PR#78',
+      },
+      staff('requester-serve'),
+      d
+    );
+    if (submitted.status !== 'ok' || submitted.request === undefined) {
+      throw new Error('gate submit failed');
+    }
+    const requestId = submitted.request.id;
+    await approveVia(d, 'admin-1', requestId);
+    const slot = await serveSecretCrud(
+      STS_SECRET_CRUD_OPEN_SLOT_PATH,
+      { requestId },
+      staff('requester-serve'),
+      d
+    );
+    if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('gate slot failed');
+    const previousOverride = SecretCrudDO.policyIndexOverride;
+    SecretCrudDO.policyIndexOverride = policiesIndex;
+    const forEnvironment = vi.spyOn(policiesIndex, 'forEnvironment');
+    try {
+      const consumed = await getSecretCrudStub(env, config).consumeSlot({
+        requestId,
+        requesterSub: 'requester-serve',
+        slotTokenHash: await sha256Hex(slot.slotToken),
+        now: Date.now(),
+      });
+      expect(consumed.ok).toBe(true);
+      expect(forEnvironment).toHaveBeenCalledTimes(1);
+    } finally {
+      forEnvironment.mockRestore();
+      SecretCrudDO.policyIndexOverride = previousOverride;
+    }
+  });
+
   it('the ledger authorizes dev operations from its own staff list and disable switch', async () => {
     const stub = getSecretCrudStub(env, config);
     await expect(stub.authorizeDev({ staffSub: 'requester-serve' })).resolves.toEqual({

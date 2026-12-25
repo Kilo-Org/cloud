@@ -91,6 +91,14 @@ const slackIdentity: PlatformIdentity = {
   userId: 'U123',
 };
 
+const authenticatedUser = {
+  id: 'kilo-user-id',
+  google_user_email: 'kilo@example.com',
+  blocked_at: null,
+  blocked_reason: null,
+  personal_account_disabled: false,
+};
+
 function verifiedToken(identity: PlatformIdentity = slackIdentity) {
   return {
     contextKey: 'context-key',
@@ -158,7 +166,7 @@ beforeEach(() => {
   } as never);
 
   mockedGetUserFromAuth.mockResolvedValue({
-    user: { id: 'kilo-user-id', google_user_email: 'kilo@example.com' },
+    user: authenticatedUser,
     authFailedResponse: null,
   } as never);
   mockedGetPlatformIntegration.mockResolvedValue({
@@ -230,7 +238,8 @@ describe('GET /api/chat/link-account', () => {
     await expect(response.text()).resolves.toContain('Access Denied');
     expect(mockedCanKiloUserAccessPlatformIntegration).toHaveBeenCalledWith(
       expect.objectContaining(integration),
-      'kilo-user-id'
+      'kilo-user-id',
+      authenticatedUser
     );
     expect(mockedLinkKiloUser).not.toHaveBeenCalled();
     expect(mockedAfter).not.toHaveBeenCalled();
@@ -263,6 +272,11 @@ describe('POST /api/chat/link-account', () => {
     expect(response.status).toBe(200);
     await expect(response.text()).resolves.toContain('Account linked');
 
+    expect(mockedCanKiloUserAccessPlatformIntegration).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'integration-1', owned_by_user_id: 'kilo-user-id' }),
+      'kilo-user-id',
+      authenticatedUser
+    );
     expect(getBot).toHaveBeenCalledWith(PLATFORM.SLACK);
     expect(mockedBot.initialize).toHaveBeenCalled();
     expect(restoreBotThread).toHaveBeenCalledWith(bot, tokenPayload.thread);
@@ -367,6 +381,11 @@ describe('POST /api/chat/link-account', () => {
 
     expect(response.status).toBe(403);
     await expect(response.text()).resolves.toContain('Access Denied');
+    expect(mockedCanKiloUserAccessPlatformIntegration).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'integration-1', owned_by_user_id: 'kilo-user-id' }),
+      'kilo-user-id',
+      authenticatedUser
+    );
     expect(mockedConsumeLinkAccountContext).not.toHaveBeenCalled();
     expect(mockedLinkKiloUser).not.toHaveBeenCalled();
   });

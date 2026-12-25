@@ -157,6 +157,7 @@ afterEach(() => {
   vi.useRealTimers();
   onlineManager.setOnline(true);
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('useActiveSessionsFloorPoll', () => {
@@ -730,6 +731,114 @@ describe('useActiveSessionsFloorPoll', () => {
     expect(client.getQueryData(QUERY_KEY)).toBe(initial);
     expect(events).toHaveLength(0);
     unsubscribe();
+  });
+
+  it('backs off repeated disconnected failures up to the 60s cap', async () => {
+    // Non-zero jitter values prove the delay includes Math.random() and that
+    // the full jittered delay is capped at 60s: 0.999 at the 60s ceiling gives
+    // 59.97s, where an uncapped 80s ceiling would give 79.96s and a jitter
+    // multiplied by the ceiling instead of half of it would give 89.94s.
+    vi.spyOn(Math, 'random')
+      .mockReturnValueOnce(0.5)
+      .mockReturnValueOnce(0.5)
+      .mockReturnValueOnce(0.999)
+      .mockReturnValue(0.999);
+    client.setQueryData(QUERY_KEY, payload('a', 'running'));
+    const queryFn = vi.fn<QueryFn>().mockRejectedValue(new Error('offline'));
+    await render({ enabled: true, visible: true, connected: false, queryFn });
+
+    await advanceBy(9_999);
+    expect(queryFn).toHaveBeenCalledTimes(0);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    // Failure 1: ceiling 20s, jitter 0.5 => 10s + 5s = 15s delay.
+    await advanceBy(14_999);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+
+    // Failure 2: ceiling 40s, jitter 0.5 => 20s + 10s = 30s delay.
+    await advanceBy(29_999);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(3);
+
+    // Failure 3: ceiling capped at 60s, jitter 0.999 => 30s + 29.97s = 59.97s.
+    // The tick must not fire at the unjittered 30s floor.
+    await advanceBy(29_999);
+    expect(queryFn).toHaveBeenCalledTimes(3);
+    await advanceBy(29_970);
+    expect(queryFn).toHaveBeenCalledTimes(3);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(4);
+
+    // Subsequent failures stay at the 60s ceiling with the same jitter.
+    await advanceBy(59_969);
+    expect(queryFn).toHaveBeenCalledTimes(4);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(5);
+  });
+
+  it('restores the 10s disconnected cadence after a successful poll', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    client.setQueryData(QUERY_KEY, payload('a', 'running'));
+    const queryFn = vi
+      .fn<QueryFn>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(payload('a', 'running'));
+    await render({ enabled: true, visible: true, connected: false, queryFn });
+
+    await advanceBy(10_000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    // Failure 1 with jitter 0.5: ceiling 20s => 15s delay.
+    await advanceBy(14_999);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    // Failure 2 with jitter 0.5: ceiling 40s => 30s delay.
+    await advanceBy(29_999);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(3);
+
+    // The success reset the failure count, so the next tick is 10s away.
+    await advanceBy(9_999);
+    expect(queryFn).toHaveBeenCalledTimes(3);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps the 30s connected cadence across failures', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.999);
+    client.setQueryData(QUERY_KEY, payload('a', 'running'));
+    const queryFn = vi.fn<QueryFn>().mockRejectedValue(new Error('offline'));
+    await render({ enabled: true, visible: true, connected: true, queryFn });
+
+    await advanceBy(30_000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    await advanceBy(29_999);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    await advanceBy(1);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    await advanceBy(30_000);
+    expect(queryFn).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops polling when hidden while a failing tick is in flight', async () => {
+    client.setQueryData(QUERY_KEY, payload('a', 'running'));
+    const pending = deferred<CachedActiveSessionsData>();
+    const queryFn = vi.fn<QueryFn>().mockReturnValue(pending.promise);
+    await render({ enabled: true, visible: true, connected: true, queryFn });
+    await advanceBy(30_000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    await render({ enabled: true, visible: false, connected: true, queryFn });
+    pending.reject(new Error('offline'));
+    await settle();
+    await advanceBy(120_000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
   });
 
   it('re-arms cleanly after an aborted in-flight tick', async () => {

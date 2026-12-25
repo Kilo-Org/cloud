@@ -33,7 +33,7 @@ test('drift workflow is scheduled, plan-only, lock-free, and reports one summary
   assert.equal(/group:\s*infra-apply/.test(workflow), false, 'scheduled runs need their own group');
   assert.match(
     workflow,
-    /^env:\n(?:  #.*\n)*  INFRA_DRIFT_ROOTS: \|\n    infra\/gcp\n    infra\/vercel\n\nconcurrency:\n/m,
+    /^env:\n(?:  #.*\n)*  INFRA_DRIFT_ROOTS: \|\n    infra\/gcp\n    infra\/vercel\n    infra\n\nconcurrency:\n/m,
     'only roots with a proven clean plan and a scheduled token are planned'
   );
   assert.equal(/\bpull_request:/.test(workflow), false);
@@ -51,6 +51,13 @@ test('drift workflow is scheduled, plan-only, lock-free, and reports one summary
   assert.equal(drift.includes('Record run attempt'), false);
   assert.equal(drift.includes('github.run_attempt'), false);
   assert.match(drift, /google-github-actions\/auth@/);
+  assert.match(drift, /providers\/github-actions-drift/);
+  assert.match(drift, /service_account: opentofu-drift@kilocode\.iam\.gserviceaccount\.com/);
+  assert.equal(
+    drift.includes('opentofu-cloud-iac@'),
+    false,
+    'drift never uses the writing account'
+  );
   assert.match(drift, /TF_CLI_ARGS_plan: '-lock=false'/);
   assert.match(drift, /plan-report\.mjs plan/);
   assert.equal(drift.includes('plan-report.mjs apply'), false);
@@ -77,11 +84,6 @@ test('drift job isolates each root and writes root, state, and counts to one sum
     false
   );
   assert.equal(drift.slice(cleanupStart).includes('steps.vercel_oidc.outputs.token'), false);
-  assert.match(plan, /unset VERCEL_API_TOKEN/);
-  assert.match(
-    plan,
-    /VERCEL_API_TOKEN="\$vercel_token" node infra\/scripts\/plan-report\.mjs plan/
-  );
   assert.match(plan, /while IFS= read -r root; do/);
   assert.match(plan, /done <<< "\$INFRA_DRIFT_ROOTS"/);
   assert.match(plan, /set \+e/);
@@ -162,6 +164,9 @@ test('manual apply remains workflow_dispatch only and lock-preserving', () => {
   const applyStep = apply.slice(apply.indexOf('- name: Apply plan'));
   assert.match(applyStep, /^\s*- name: Apply plan\n\s+if: inputs\.mode == 'apply'$/m);
   assert.equal(apply.includes('drift-notify.mjs'), false);
+  assert.match(apply, /providers\/github-actions\n/);
+  assert.match(apply, /service_account: opentofu-cloud-iac@kilocode\.iam\.gserviceaccount\.com/);
+  assert.equal(apply.includes('github-actions-drift'), false);
 });
 
 test('infra-plan workflow runs the shared node scripts and tests instead of the shell guard', () => {

@@ -1277,6 +1277,7 @@
       "replied": "Odpoveď odoslaná",
       "empty": "Napíšte odpoveď a potom ju odošlite.",
       "failed": "Odpovedať sa nepodarilo. Ťuknutím to skúste znova.",
+      "locked": "Otvor Kilo na odomknutie a odpoveď.",
       "unavailable": "Táto žiadosť už nečaká."
     }
   },

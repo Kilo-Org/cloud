@@ -36,6 +36,7 @@ const batteryMock = vi.hoisted(() => {
 
 const reanimatedMock = vi.hoisted(() => ({
   systemReducedMotion: false,
+  reducedMotionCalls: 0,
   config: vi.fn((_props: { mode: unknown }) => null),
 }));
 
@@ -53,7 +54,10 @@ vi.mock('expo-battery', async () => {
 vi.mock('react-native-reanimated', () => ({
   ReducedMotionConfig: reanimatedMock.config,
   ReduceMotion: { Always: 'always', Never: 'never', System: 'system' },
-  useReducedMotion: () => reanimatedMock.systemReducedMotion,
+  useReducedMotion: () => {
+    reanimatedMock.reducedMotionCalls += 1;
+    return reanimatedMock.systemReducedMotion;
+  },
 }));
 
 let childMounts = 0;
@@ -98,6 +102,7 @@ beforeEach(() => {
   childMounts = 0;
   policy = undefined;
   reanimatedMock.systemReducedMotion = false;
+  reanimatedMock.reducedMotionCalls = 0;
   reanimatedMock.config.mockClear();
 });
 
@@ -169,5 +174,37 @@ describe('MotionProvider battery policy', () => {
     expect(currentGlobalMode()).toBe(ReduceMotion.System);
 
     renderer.unmount();
+  });
+
+  it('reads the system reduced-motion setting once in the provider, not per consumer', () => {
+    batteryMock.reset(0.8, BatteryState.UNPLUGGED);
+    const renderer: { current?: ReactTestRenderer } = {};
+    act(() => {
+      renderer.current = TestRenderer.create(
+        <MotionProvider>
+          <PolicyProbe />
+          <PolicyProbe />
+          <PolicyProbe />
+        </MotionProvider>
+      );
+    });
+
+    expect(currentPolicy()).toEqual({ reducedMotion: false, scrollAnimated: true });
+    expect(reanimatedMock.reducedMotionCalls).toBe(1);
+
+    renderer.current?.unmount();
+  });
+
+  it('follows the system setting without a provider', () => {
+    reanimatedMock.systemReducedMotion = true;
+    const renderer: { current?: ReactTestRenderer } = {};
+    act(() => {
+      renderer.current = TestRenderer.create(<PolicyProbe />);
+    });
+
+    expect(currentPolicy()).toEqual({ reducedMotion: true, scrollAnimated: false });
+    expect(reanimatedMock.reducedMotionCalls).toBe(1);
+
+    renderer.current?.unmount();
   });
 });

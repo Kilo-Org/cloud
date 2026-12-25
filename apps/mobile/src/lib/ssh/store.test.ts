@@ -17,7 +17,15 @@ import {
   updateForward,
 } from './forwards';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
-import { createKey, deleteKey, getKey, listKeys, type SshKeyInput, updateKey } from './keys';
+import {
+  createKey,
+  deleteKey,
+  getKey,
+  listKeyMetadata,
+  listKeys,
+  type SshKeyInput,
+  updateKey,
+} from './keys';
 import { findKnownHosts, listKnownHosts, removeKnownHost, trustHostKey } from './known-hosts';
 import { createSnippet, getSnippet, listSnippets } from './snippets';
 
@@ -279,6 +287,42 @@ describe('keys', () => {
     const renamed = updateKey(db, created.id, { label: 'desktop' });
 
     expect(renamed).toMatchObject({ label: 'desktop', passphrase: 'phrase', algorithm: 'rsa' });
+  });
+
+  it('lists account key metadata by label without reading private material', () => {
+    const accountA = createSshTestDatabase('account-a');
+    const accountB: SshDatabase = { ...accountA, accountId: 'account-b' };
+    createKey(accountA, keyInput('zulu', { passphrase: 'secret' }));
+    const alpha = createKey(accountA, keyInput('alpha', { passphrase: 'secret' }));
+    createKey(accountB, keyInput('other'));
+
+    const statements: { source: string; params: SqlValue[] }[] = [];
+    const recorded: SshDatabase = {
+      ...accountA,
+      getAllSync: <T>(source: string, params: SqlValue[]): T[] => {
+        statements.push({ source, params });
+        return accountA.getAllSync<T>(source, params);
+      },
+    };
+
+    const rows = listKeyMetadata(recorded);
+
+    expect(rows.map(row => row.label)).toEqual(['alpha', 'zulu']);
+    expect(rows[0]).toEqual({
+      id: alpha.id,
+      label: 'alpha',
+      algorithm: 'ed25519',
+      source: 'generated',
+      publicKeyOpenssh: 'ssh-ed25519 AAAA alpha',
+      fingerprintSha256: 'SHA256:alpha',
+      createdAt: expect.any(Number),
+    });
+    expect(rows[0]).not.toHaveProperty('privateKeyOpenssh');
+    expect(rows[0]).not.toHaveProperty('passphrase');
+    expect(statements).toHaveLength(1);
+    expect(statements[0]?.params).toEqual(['account-a']);
+    expect(statements[0]?.source).not.toContain('private_key_openssh');
+    expect(statements[0]?.source).not.toContain('passphrase');
   });
 });
 

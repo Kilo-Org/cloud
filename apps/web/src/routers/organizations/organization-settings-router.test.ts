@@ -2250,7 +2250,9 @@ describe('organizations settings trpc router', () => {
         minimum_balance: 5,
         minimum_balance_alert_email: ['saved@outside.test'],
       }));
-      const caller = await createCallerForUser(owner.id);
+      const caller = await createCallerForUser(owner.id, {
+        browserSso: { ssoOrganizationId: testOrganization.id },
+      });
       const save = (recipients: string[]) =>
         caller.organizations.settings.updateMinimumBalanceAlert({
           organizationId: testOrganization.id,

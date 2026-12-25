@@ -31,6 +31,21 @@ function canMint(binding: unknown): binding is MintBinding {
   );
 }
 
+function warnUnavailable(route: GitTokenRpcRoute, fields: Record<string, string | number>): void {
+  const target = GIT_TOKEN_RPC_SCOPES[route];
+  // One line per failed mint, so a mint-failure monitor can count them by route and scope. The
+  // token, broker key and raw error message never appear.
+  console.warn(
+    JSON.stringify({
+      event: 'git_token_rpc_auth_unavailable',
+      route,
+      audience: target.audience,
+      scope: target.scope,
+      ...fields,
+    })
+  );
+}
+
 /**
  * The STS token for one `GIT_TOKEN_SERVICE` RPC route or method, or `undefined` when this
  * deployment cannot mint (no `STS` binding or no broker key, as in unit tests and local
@@ -45,12 +60,38 @@ export async function gitTokenRpcAuth(
   brokerProof: () => BrokerProofOptions
 ): Promise<string | undefined> {
   if (!canMint(env.STS) || !env.STS_BROKER_CALLER_HMAC_KEY) return undefined;
+  const route = routeFor(target);
   try {
-    const read = await readStsToken(env.STS, GIT_TOKEN_RPC_SCOPES[routeFor(target)], ctx, {
+    const read = await readStsToken(env.STS, GIT_TOKEN_RPC_SCOPES[route], ctx, {
       brokerProof: brokerProof(),
     });
-    return read.kind === 'token' ? read.token : undefined;
-  } catch {
+    if (read.kind === 'token') return read.token;
+    switch (read.reason) {
+      case 'token_denied':
+        warnUnavailable(route, {
+          reason: read.reason,
+          denied_reason: read.deniedReason ?? 'unknown',
+        });
+        break;
+      case 'token_unavailable':
+        if (read.errorName === undefined) {
+          warnUnavailable(route, {
+            reason: read.reason,
+            retry_after_seconds: read.retryAfterSeconds ?? 0,
+          });
+        } else {
+          warnUnavailable(route, { reason: read.reason, error_name: read.errorName });
+        }
+        break;
+      default:
+        warnUnavailable(route, { reason: read.reason });
+    }
+    return undefined;
+  } catch (error) {
+    warnUnavailable(route, {
+      reason: 'broker_proof_failed',
+      error_name: error instanceof Error ? error.name : typeof error,
+    });
     return undefined;
   }
 }

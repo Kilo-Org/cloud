@@ -969,6 +969,9 @@ export function utsAccessToken(
   });
 }
 
+const signOutLockName = (environment: string): string =>
+  `kilo-uts-sign-out-revocation-${environment}`;
+
 /* Revokes only the grant this transition signed out; `null` never touches an active grant. */
 export async function signOutUts(
   target: UtsTarget,
@@ -1004,20 +1007,38 @@ export async function signOutUts(
   if (transition.kind === 'done') {
     return transition.status;
   }
-  try {
-    await revokeGrant(target, transition.refreshToken);
-    await navigator.locks.request(store, async () => {
+  /*
+   * One remote sign-out per environment is serialized across documents by its own Web Lock. The
+   * session is re-read inside that lock: a completed revocation left no matching record and sends
+   * no second `/revoke`, while a failed revocation leaves its revoking record for one retry.
+   */
+  return navigator.locks.request(signOutLockName(target.environment), async () => {
+    const stillRevoking = await navigator.locks.request(store, async () => {
       const current = await readSession(target.environment);
-      if (
+      return (
         current !== undefined &&
         current.kind === 'revoking' &&
         current.refreshToken === transition.refreshToken
-      ) {
-        await writeSession(target.environment);
-      }
+      );
     });
-    return { kind: 'signedOut' };
-  } catch {
-    return { grantId: transition.grantId, kind: 'revocationPending' };
-  }
+    if (!stillRevoking) {
+      return { kind: 'signedOut' } as const;
+    }
+    try {
+      await revokeGrant(target, transition.refreshToken);
+      await navigator.locks.request(store, async () => {
+        const current = await readSession(target.environment);
+        if (
+          current !== undefined &&
+          current.kind === 'revoking' &&
+          current.refreshToken === transition.refreshToken
+        ) {
+          await writeSession(target.environment);
+        }
+      });
+      return { kind: 'signedOut' } as const;
+    } catch {
+      return { grantId: transition.grantId, kind: 'revocationPending' } as const;
+    }
+  });
 }

@@ -28,7 +28,11 @@ import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { useBriefingLocale } from './briefing-locale';
 
-/** The save's refusal: the server answered no, and nothing was stored. */
+/**
+ * The save's failure: any mutation error maps here, cached preferences roll
+ * back to the stored plan, and the preferences query revalidates to reconcile
+ * with what is actually stored.
+ */
 type BriefingScheduleFailure = { readonly kind: 'refused' };
 
 /** The card's one line for a refused save, or nothing for any other phase. */
@@ -112,7 +116,7 @@ export function ScheduleSettings({ preferences }: { readonly preferences: Stored
       },
       onError: (_error, _input, context) => {
         // The cache returns to the stored plan; the card, not a toast, says the
-        // save was refused, so the message stays where the values are.
+        // save failed, so the message stays where the values are.
         for (const [key, value] of context?.previous ?? []) {
           client.setQueryData(key, value);
         }

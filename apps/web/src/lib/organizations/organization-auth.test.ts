@@ -952,7 +952,11 @@ describe('getAuthorizedOrgContext', () => {
         bearerAuth(user, { credential: 'human_bearer', internalApiUse: true }),
         bearerAuth(user, { credential: 'human_bearer', botId: 'bot-123' }),
         bearerAuth({ ...user, is_bot: true }, { credential: 'human_bearer' }),
-        bearerAuth(user, { credential: 'delegated_workload', userBearerFamily: 'uts' }),
+        bearerAuth(user, {
+          credential: 'delegated_workload',
+          userBearerFamily: 'uts',
+          signedOrganizationId: testOrganizationId,
+        }),
         bearerAuth(user, {
           credential: 'service_assertion',
           userBearerFamily: 'uts',
@@ -984,6 +988,7 @@ describe('getAuthorizedOrgContext', () => {
         bearerAuth(user, { credential: 'human_bearer', signedOrganizationId: testOrganizationId }),
         bearerAuth(user, { credential: 'delegated_workload' }),
         bearerAuth(user, { credential: 'delegated_workload', tokenSource: 'kilo-chat' }),
+        bearerAuth(user, { credential: 'delegated_workload', userBearerFamily: 'uts' }),
       ];
 
       for (const getUserFromAuthOverride of refusedAuths) {
@@ -1165,6 +1170,61 @@ describe('getAuthorizedOrgContext', () => {
         await expect(result.nextResponse.json()).resolves.toEqual({
           error: 'Organization not found',
         });
+      }
+    });
+
+    test('keeps a non-member 404 when the concurrent browser SSO policy read fails', async () => {
+      const outsider = await insertTestUser({ is_admin: false });
+      await requireOrganizationSso(
+        testOrganizationId,
+        'browser-sso-nonmember-failure.example.test'
+      );
+
+      let policyReadFailed = false;
+      const originalSelect = db.select.bind(db);
+      const selectSpy = jest.spyOn(db, 'select').mockImplementation((...args) => {
+        const builder = originalSelect(...args);
+        return new Proxy(builder, {
+          get(target, property, receiver) {
+            if (property === 'from') {
+              return (table: Parameters<typeof target.from>[0]) => {
+                const fromBuilder = target.from(table);
+                return new Proxy(fromBuilder, {
+                  get(fromTarget, fromProperty, fromReceiver) {
+                    if (fromProperty === 'leftJoin') {
+                      return () => {
+                        policyReadFailed = true;
+                        throw new Error('sso policy lookup failed');
+                      };
+                    }
+                    const value = Reflect.get(fromTarget, fromProperty, fromReceiver);
+                    return typeof value === 'function' ? value.bind(fromTarget) : value;
+                  },
+                });
+              };
+            }
+            const value = Reflect.get(target, property, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      });
+
+      try {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride: browserSessionAuth(outsider),
+        });
+
+        expect(policyReadFailed).toBe(true);
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.nextResponse.status).toBe(404);
+          expect(result.browserSessionSsoRequired).toBeUndefined();
+          await expect(result.nextResponse.json()).resolves.toEqual({
+            error: 'Organization not found',
+          });
+        }
+      } finally {
+        selectSpy.mockRestore();
       }
     });
 

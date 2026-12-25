@@ -187,4 +187,53 @@ describe('web search executor', () => {
     expect(blocked.ok).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(MAX_SEARCHES_PER_TURN);
   });
+
+  it('reserves quota before awaiting so concurrent searches cannot exceed the turn cap', async () => {
+    const resolvers: ((response: Response) => void)[] = [];
+    const fetchMock = vi.fn<FetchLike>(
+      () =>
+        // eslint-disable-next-line promise/avoid-new -- the test holds each search response open to exercise concurrent reservation.
+        new Promise<Response>(resolve => {
+          resolvers.push(resolve);
+        })
+    );
+    const runSearch = createWebSearchExecutor(context(fetchMock));
+    const searches = Array.from({ length: MAX_SEARCHES_PER_TURN + 1 }, (_unused, index) =>
+      runSearch({ query: `query ${String(index)}` })
+    );
+
+    // Let the reserved calls reach fetch without settling any response.
+    for (let flush = 0; flush < 5; flush += 1) {
+      // eslint-disable-next-line no-await-in-loop -- flush chained microtasks so every reserved call reaches the network layer.
+      await Promise.resolve();
+    }
+
+    expect(fetchMock).toHaveBeenCalledTimes(MAX_SEARCHES_PER_TURN);
+    expect(resolvers).toHaveLength(MAX_SEARCHES_PER_TURN);
+
+    for (const resolve of resolvers) {
+      resolve(jsonResponse(200, { results: [{ url: 'https://example.org/a' }] }));
+    }
+
+    const settled = await Promise.all(searches);
+
+    expect(settled.filter(result => result.ok)).toHaveLength(MAX_SEARCHES_PER_TURN);
+    expect(settled.at(-1)).toMatchObject({ ok: false });
+  });
+
+  it('does not spend quota on an empty query', async () => {
+    const fetchMock = okFetch();
+    const runSearch = createWebSearchExecutor(context(fetchMock));
+
+    const empty = await runSearch({ query: '   ' });
+    expect(empty).toStrictEqual({ error: 'Search query is required.', ok: false });
+
+    for (let index = 0; index < MAX_SEARCHES_PER_TURN; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- fill the turn budget sequentially.
+      const allowed = await runSearch({ query: `query ${String(index)}` });
+      expect(allowed.ok).toBe(true);
+    }
+
+    expect(fetchMock).toHaveBeenCalledTimes(MAX_SEARCHES_PER_TURN);
+  });
 });

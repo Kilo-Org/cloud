@@ -41,6 +41,26 @@ export function resolveAccountVerificationRedirect(
 }
 
 /**
+ * Single post-authentication destination rule for routes handing an
+ * authenticated user onward. Unverified users must finish account verification
+ * while keeping any valid callback; verified users follow the canonical
+ * account-verification destination rules.
+ */
+export function resolvePostAuthRedirect(
+  user: Pick<User, 'customer_source' | 'has_validation_stytch'>,
+  callbackPath: string | null
+): string {
+  if (user.has_validation_stytch === null) {
+    const validCallbackPath =
+      callbackPath !== null && isValidCallbackPath(callbackPath) ? callbackPath : null;
+    return validCallbackPath
+      ? `/account-verification?callbackPath=${encodeURIComponent(validCallbackPath)}`
+      : '/account-verification';
+  }
+  return resolveAccountVerificationRedirect(user, callbackPath);
+}
+
+/**
  * Runs Stytch verification, signup attribution and promotion, and resolves the
  * post-verification destination. Invoked only by the same-origin POST API route
  * after client-side telemetry collection — never from GET /account-verification.

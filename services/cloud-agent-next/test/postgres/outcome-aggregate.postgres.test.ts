@@ -852,6 +852,7 @@ describe('cloud agent outcome aggregate against PostgreSQL', () => {
         collector: AGENT_EXECUTION_METRIC,
         observedAt: '2026-02-01T00:10:00.000Z',
         status: 'failed',
+        errorName: 'Error',
       },
     ]);
     expect(infoMock).not.toHaveBeenCalled();

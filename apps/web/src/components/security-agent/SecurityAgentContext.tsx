@@ -23,13 +23,14 @@ import type { DependabotAlertsAvailability } from '@/lib/security-agent/core/typ
 import { isGitHubIntegrationError } from '@/lib/security-agent/core/error-display';
 import type { DismissReason } from './DismissFindingDialog';
 import { getRemediationUnavailableCopy } from './remediation-unavailable-copy';
-import type {
-  AnalysisMode,
-  AutoAnalysisMinSeverity,
-  AutoDismissConfidenceThreshold,
-  AutoRemediationMinSeverity,
-  NotificationMinSeverity,
-  SlaConfig,
+import {
+  buildSecurityConfigSaveMutationInput,
+  type AnalysisMode,
+  type AutoAnalysisMinSeverity,
+  type AutoDismissConfidenceThreshold,
+  type AutoRemediationMinSeverity,
+  type NotificationMinSeverity,
+  type SecurityConfigSavePayload,
 } from './security-config-types';
 import {
   getSecurityAgentCommandFailureTitle,
@@ -49,6 +50,19 @@ import {
   stabilizeSecurityAgentActiveCommandState,
   type StabilizedSecurityAgentActiveCommandState,
 } from './security-agent-active-command-state';
+import {
+  getSecurityAgentBasePath,
+  selectSecurityAgentSetupState,
+  type SecurityAgentSetupState,
+  type SecurityAgentSetupStateInput,
+} from './security-agent-setup-state';
+
+export {
+  getSecurityAgentBasePath,
+  selectSecurityAgentSetupState,
+  type SecurityAgentSetupState,
+  type SecurityAgentSetupStateInput,
+};
 
 type SecurityAgentContextValue = {
   organizationId: string | undefined;
@@ -130,30 +144,7 @@ type SecurityAgentContextValue = {
     onSuccess?: () => void
   ) => void;
   handleSaveConfig: (
-    config: SlaConfig & {
-      slaEnabled: boolean;
-      repositorySelectionMode: 'all' | 'selected';
-      selectedRepositoryIds: number[];
-      triageModelSlug: string;
-      analysisModelSlug: string;
-      modelSlug?: string;
-      analysisMode: AnalysisMode;
-      autoDismissEnabled: boolean;
-      autoDismissConfidenceThreshold: AutoDismissConfidenceThreshold;
-      autoAnalysisEnabled: boolean;
-      autoAnalysisMinSeverity: AutoAnalysisMinSeverity;
-      autoAnalysisIncludeExisting: boolean;
-      autoRemediationEnabled: boolean;
-      autoRemediationMinSeverity: AutoRemediationMinSeverity;
-      autoRemediationIncludeExisting: boolean;
-      autoRemediationRequireApproval: boolean;
-      remediationModelSlug: string;
-      slaNotificationsEnabled: boolean;
-      slaNotificationMinSeverity: NotificationMinSeverity;
-      slaNotificationWarningDays: number;
-      newFindingNotificationsEnabled: boolean;
-      newFindingNotificationMinSeverity: NotificationMinSeverity;
-    },
+    config: SecurityConfigSavePayload,
     options?: { onSuccess?: () => void; onError?: () => void }
   ) => void;
   handleToggleEnabled: (
@@ -203,6 +194,31 @@ export function useSecurityAgent() {
     throw new Error('useSecurityAgent must be used within a SecurityAgentProvider');
   }
   return ctx;
+}
+
+export function useSecurityAgentSetupState(): SecurityAgentSetupState {
+  const {
+    isOrg,
+    organizationId,
+    hasIntegration,
+    isLoadingPermission,
+    isLoadingConfig,
+    permissionError,
+    configError,
+    isEnabled,
+    hasConfig,
+  } = useSecurityAgent();
+  return selectSecurityAgentSetupState({
+    isOrg,
+    organizationId,
+    hasIntegration,
+    isLoadingPermission,
+    isLoadingConfig,
+    permissionError,
+    configError,
+    isEnabled,
+    hasConfig,
+  });
 }
 
 function getOptionalStringField(source: unknown, key: string): string | undefined {
@@ -1389,100 +1405,15 @@ function useSecurityAgentProviderValue(
 
   const handleSaveConfig = useCallback(
     (
-      config: SlaConfig & {
-        slaEnabled: boolean;
-        repositorySelectionMode: 'all' | 'selected';
-        selectedRepositoryIds: number[];
-        triageModelSlug: string;
-        analysisModelSlug: string;
-        modelSlug?: string;
-        analysisMode: AnalysisMode;
-        autoDismissEnabled: boolean;
-        autoDismissConfidenceThreshold: AutoDismissConfidenceThreshold;
-        autoAnalysisEnabled: boolean;
-        autoAnalysisMinSeverity: AutoAnalysisMinSeverity;
-        autoAnalysisIncludeExisting: boolean;
-        autoRemediationEnabled: boolean;
-        autoRemediationMinSeverity: AutoRemediationMinSeverity;
-        autoRemediationIncludeExisting: boolean;
-        autoRemediationRequireApproval: boolean;
-        remediationModelSlug: string;
-        slaNotificationsEnabled: boolean;
-        slaNotificationMinSeverity: NotificationMinSeverity;
-        slaNotificationWarningDays: number;
-        newFindingNotificationsEnabled: boolean;
-        newFindingNotificationMinSeverity: NotificationMinSeverity;
-      },
+      config: SecurityConfigSavePayload,
       options?: { onSuccess?: () => void; onError?: () => void }
     ) => {
-      const modelConfigPayload = {
-        triageModelSlug: config.triageModelSlug,
-        analysisModelSlug: config.analysisModelSlug,
-        remediationModelSlug: config.remediationModelSlug,
-        modelSlug: config.modelSlug,
-      };
+      const payload = buildSecurityConfigSaveMutationInput(config, configRevision);
 
       if (isOrg && organizationId) {
-        orgSaveConfigMutate(
-          {
-            organizationId,
-            expectedRevision: configRevision,
-            slaCriticalDays: config.critical,
-            slaHighDays: config.high,
-            slaMediumDays: config.medium,
-            slaLowDays: config.low,
-            slaEnabled: config.slaEnabled,
-            repositorySelectionMode: config.repositorySelectionMode,
-            selectedRepositoryIds: config.selectedRepositoryIds,
-            analysisMode: config.analysisMode,
-            autoDismissEnabled: config.autoDismissEnabled,
-            autoDismissConfidenceThreshold: config.autoDismissConfidenceThreshold,
-            autoAnalysisEnabled: config.autoAnalysisEnabled,
-            autoAnalysisMinSeverity: config.autoAnalysisMinSeverity,
-            autoAnalysisIncludeExisting: config.autoAnalysisIncludeExisting,
-            autoRemediationEnabled: config.autoRemediationEnabled,
-            autoRemediationMinSeverity: config.autoRemediationMinSeverity,
-            autoRemediationIncludeExisting: config.autoRemediationIncludeExisting,
-            autoRemediationRequireApproval: config.autoRemediationRequireApproval,
-            slaNotificationsEnabled: config.slaNotificationsEnabled,
-            slaNotificationMinSeverity: config.slaNotificationMinSeverity,
-            slaNotificationWarningDays: config.slaNotificationWarningDays,
-            newFindingNotificationsEnabled: config.newFindingNotificationsEnabled,
-            newFindingNotificationMinSeverity: config.newFindingNotificationMinSeverity,
-            ...modelConfigPayload,
-          },
-          options
-        );
+        orgSaveConfigMutate({ organizationId, ...payload }, options);
       } else {
-        personalSaveConfigMutate(
-          {
-            expectedRevision: configRevision,
-            slaCriticalDays: config.critical,
-            slaHighDays: config.high,
-            slaMediumDays: config.medium,
-            slaLowDays: config.low,
-            slaEnabled: config.slaEnabled,
-            repositorySelectionMode: config.repositorySelectionMode,
-            selectedRepositoryIds: config.selectedRepositoryIds,
-            analysisMode: config.analysisMode,
-            autoDismissEnabled: config.autoDismissEnabled,
-            autoDismissConfidenceThreshold: config.autoDismissConfidenceThreshold,
-            autoAnalysisEnabled: config.autoAnalysisEnabled,
-            autoAnalysisMinSeverity: config.autoAnalysisMinSeverity,
-            autoAnalysisIncludeExisting: config.autoAnalysisIncludeExisting,
-            autoRemediationEnabled: config.autoRemediationEnabled,
-            autoRemediationMinSeverity: config.autoRemediationMinSeverity,
-            autoRemediationIncludeExisting: config.autoRemediationIncludeExisting,
-            autoRemediationRequireApproval: config.autoRemediationRequireApproval,
-            slaNotificationsEnabled: config.slaNotificationsEnabled,
-            slaNotificationMinSeverity: config.slaNotificationMinSeverity,
-            slaNotificationWarningDays: config.slaNotificationWarningDays,
-            newFindingNotificationsEnabled: config.newFindingNotificationsEnabled,
-            newFindingNotificationMinSeverity: config.newFindingNotificationMinSeverity,
-            ...modelConfigPayload,
-          },
-          options
-        );
+        personalSaveConfigMutate(payload, options);
       }
     },
     [isOrg, organizationId, orgSaveConfigMutate, personalSaveConfigMutate, configRevision]

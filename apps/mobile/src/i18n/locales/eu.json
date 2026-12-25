@@ -1221,6 +1221,7 @@
       "replied": "Erantzuna bidali da",
       "empty": "Idatzi erantzun bat eta gero bidali.",
       "failed": "Ezin izan da erantzun. Ukitu berriro saiatzeko.",
+      "locked": "Ireki Kilo desblokeatzeko eta erantzuteko.",
       "unavailable": "Eskaera honek jada ez du itxaroten."
     }
   },

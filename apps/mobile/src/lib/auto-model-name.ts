@@ -33,9 +33,13 @@ const AUTO_MODEL_NAME_KEYS: ReadonlyMap<string, string> = new Map<string, string
  * (the catalogue's own name) for every model the catalogue does not name.
  * Provider-prefixed ids resolve to the same catalog labels.
  */
-export function autoModelLabel(id: string, fallbackName: string): string {
+export function autoModelLabel(
+  id: string,
+  fallbackName: string,
+  language: string = i18n.language
+): string {
   const key = AUTO_MODEL_NAME_KEYS.get(id) ?? AUTO_MODEL_NAME_KEYS.get(stripModelPrefix(id));
-  return key ? i18n.t(key) : fallbackName;
+  return key ? i18n.t(key, { lng: language }) : fallbackName;
 }
 
 /**

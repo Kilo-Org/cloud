@@ -14,7 +14,13 @@ import {
 import * as z from 'zod';
 import { and, asc, desc, eq, gte, lt, lte, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
-import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '@kilocode/web-shared/types/pagination';
+import {
+  BotRequestsDaysInputSchema,
+  BotRequestsPaginationInputSchema,
+  type BotRequestsCursor,
+} from './admin-bot-requests-schemas';
+
+export type { BotRequestsCursor } from './admin-bot-requests-schemas';
 
 const bigIntToNumber = (value: unknown): number => {
   if (value === null || value === undefined) return 0;
@@ -22,33 +28,6 @@ const bigIntToNumber = (value: unknown): number => {
   if (typeof value === 'string' && /^\d+$/.test(value)) return Number(value);
   return Number(value) || 0;
 };
-
-const DaysInput = z.object({
-  days: z.number().int().min(1).max(365).default(30),
-});
-
-function isPostgresSupportedOffset(value: string): boolean {
-  const match = /([+-])(\d{2}):?(\d{2})?$/.exec(value);
-  if (!match) return true;
-  const hours = Number(match[2]);
-  const minutes = Number(match[3] ?? '0');
-  return hours < 15 || (hours === 15 && minutes <= 59);
-}
-
-const BotRequestsCursorSchema = z.object({
-  createdAt: z
-    .string()
-    .datetime({ offset: true })
-    .refine(isPostgresSupportedOffset, 'Cursor timestamp offset must be within ±15:59'),
-  id: z.string().uuid(),
-});
-
-export type BotRequestsCursor = z.infer<typeof BotRequestsCursorSchema>;
-
-const PaginationInput = z.object({
-  cursor: BotRequestsCursorSchema.optional(),
-  limit: z.union(PAGE_SIZE_OPTIONS.map(size => z.literal(size))).default(DEFAULT_PAGE_SIZE),
-});
 
 function toIsoTimestamp(value: string): string {
   const match = value.match(
@@ -124,7 +103,7 @@ export function buildNewUsersPerDayQuery(startDate: Date) {
 }
 
 export const adminBotRequestsRouter = createTRPCRouter({
-  weeklyActiveUsers: adminProcedure.input(DaysInput).query(async ({ input }) => {
+  weeklyActiveUsers: adminProcedure.input(BotRequestsDaysInputSchema).query(async ({ input }) => {
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - input.days);
 
@@ -144,7 +123,7 @@ export const adminBotRequestsRouter = createTRPCRouter({
     }));
   }),
 
-  newUsersPerDay: adminProcedure.input(DaysInput).query(async ({ input }) => {
+  newUsersPerDay: adminProcedure.input(BotRequestsDaysInputSchema).query(async ({ input }) => {
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - input.days);
 
@@ -156,7 +135,7 @@ export const adminBotRequestsRouter = createTRPCRouter({
     }));
   }),
 
-  dailyUsage: adminProcedure.input(DaysInput).query(async ({ input }) => {
+  dailyUsage: adminProcedure.input(BotRequestsDaysInputSchema).query(async ({ input }) => {
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - input.days);
 
@@ -178,38 +157,40 @@ export const adminBotRequestsRouter = createTRPCRouter({
     }));
   }),
 
-  list: sessionViewerProcedure.input(PaginationInput).query(async ({ input, ctx }) => {
-    const { cursor, limit } = input;
-    const rows = await buildBotRequestsListQuery({ cursor, limit });
-    const hasNext = rows.length > limit;
-    const pageRows = hasNext ? rows.slice(0, limit) : rows;
-    const last = pageRows.at(-1);
+  list: sessionViewerProcedure
+    .input(BotRequestsPaginationInputSchema)
+    .query(async ({ input, ctx }) => {
+      const { cursor, limit } = input;
+      const rows = await buildBotRequestsListQuery({ cursor, limit });
+      const hasNext = rows.length > limit;
+      const pageRows = hasNext ? rows.slice(0, limit) : rows;
+      const last = pageRows.at(-1);
 
-    await recordAdminAction(ctx, {
-      action: 'bot_requests.list.view',
-      target: null,
-      message: 'Viewed bot requests list',
-      metadata: { limit, hasCursor: cursor !== undefined, rowCount: pageRows.length },
-    });
+      await recordAdminAction(ctx, {
+        action: 'bot_requests.list.view',
+        target: null,
+        message: 'Viewed bot requests list',
+        metadata: { limit, hasCursor: cursor !== undefined, rowCount: pageRows.length },
+      });
 
-    return {
-      requests: pageRows.map(row => ({
-        id: row.id,
-        userEmail: row.userEmail,
-        userName: row.userName,
-        organizationName: row.organizationName,
-        userMessage: row.userMessage,
-        platform: row.platform,
-        status: row.status ?? 'pending',
-        createdAt: row.createdAt,
-      })),
-      pagination: {
-        limit,
-        nextCursor:
-          hasNext && last ? { createdAt: toIsoTimestamp(last.createdAt), id: last.id } : null,
-      },
-    };
-  }),
+      return {
+        requests: pageRows.map(row => ({
+          id: row.id,
+          userEmail: row.userEmail,
+          userName: row.userName,
+          organizationName: row.organizationName,
+          userMessage: row.userMessage,
+          platform: row.platform,
+          status: row.status ?? 'pending',
+          createdAt: row.createdAt,
+        })),
+        pagination: {
+          limit,
+          nextCursor:
+            hasNext && last ? { createdAt: toIsoTimestamp(last.createdAt), id: last.id } : null,
+        },
+      };
+    }),
 
   getById: sessionViewerProcedure
     .input(z.object({ id: z.string().uuid() }))

@@ -3,6 +3,7 @@ import { readBackgroundResult } from '@kilocode/cloud-agent-sdk/background-resul
 import { buildToolDetailSummary } from '@kilocode/app-shared/tool-detail';
 
 import { i18n } from '@/i18n';
+import { formatList, formatNumber } from '@/lib/format';
 import { truncateText } from './tool-card-utils';
 import { withToolPartInput } from './tool-part-input';
 
@@ -26,6 +27,30 @@ export type ToolDisplay = {
    */
   headerTitleOnly?: boolean;
 };
+
+/**
+ * The read row's offset/limit badge. Kept beside the other display builders so
+ * `includeBadge: false` skips all badge construction, including i18n/formatting.
+ */
+export function readToolBadge(
+  offset: number | undefined,
+  limit: number | undefined
+): string | undefined {
+  const parts: string[] = [];
+  if (offset !== undefined) {
+    parts.push(`L${offset}`);
+  }
+  if (limit !== undefined) {
+    parts.push(
+      // i18n-dup-ok: 'agentChat.toolCard.linesBadge_other' is this counted message's plural other category — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules.
+      i18n.t('agentChat.toolCard.linesBadge', {
+        count: limit,
+        displayCount: formatNumber(limit, i18n.language),
+      })
+    );
+  }
+  return parts.length > 0 ? formatList(parts, i18n.language) : undefined;
+}
 
 /** The search tools whose row title names the tool from the catalog. */
 const SEARCH_TOOL_LABEL_KEYS = {

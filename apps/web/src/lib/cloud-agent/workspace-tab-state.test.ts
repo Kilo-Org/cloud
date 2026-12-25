@@ -65,6 +65,26 @@ async function workspace(count = 4, organizationId: string | null = null) {
   return { worktreeId, sessionIds };
 }
 
+function manifestSessionId() {
+  return `ses_${randomUUID().replaceAll('-', '').slice(0, 26)}`;
+}
+
+async function manifestWorkspace(count = 2, organizationId: string | null = null) {
+  const worktreeId: `worktree_${string}` = `worktree_${randomUUID()}`;
+  const sessionIds = Array.from({ length: count }, manifestSessionId);
+  await db.insert(cloud_agent_worktrees).values({
+    worktree_id: worktreeId,
+    kilo_user_id: scope.userId,
+    organization_id: organizationId,
+    session_manifest: sessionIds.map((sessionId, index) => ({
+      sessionId,
+      cloudAgentSessionId: `workspace_${randomUUID()}`,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+    })),
+  });
+  return { worktreeId, sessionIds };
+}
+
 async function state(worktreeId: string) {
   const [row] = await db
     .select({
@@ -153,6 +173,55 @@ describe('workspace tab persistence', () => {
     expect((await state(worktreeId)).order).toEqual([b, a, d, c]);
     await reorderWorkspaceTab(scope, { ...input(worktreeId, b), beforeSessionId: null });
     expect((await state(worktreeId)).order).toEqual([a, d, c, b]);
+  });
+
+  it('mutates tabs for a manifest-only workspace without legacy session rows', async () => {
+    const {
+      worktreeId,
+      sessionIds: [a, b, c],
+    } = await manifestWorkspace(3);
+    await closeWorkspaceTab(scope, input(worktreeId, a));
+    expect(await state(worktreeId)).toEqual({ closed: [a], order: [] });
+    await reopenWorkspaceTab(scope, input(worktreeId, a));
+    expect(await state(worktreeId)).toEqual({ closed: [], order: [b, c, a] });
+    await reorderWorkspaceTab(scope, { ...input(worktreeId, c), beforeSessionId: a });
+    expect((await state(worktreeId)).order).toEqual([b, c, a]);
+    await replaceWorkspaceTab(scope, {
+      organizationId: null,
+      worktreeId,
+      oldSessionId: b,
+      newSessionId: a,
+    });
+    expect(await state(worktreeId)).toEqual({ closed: [b], order: [a, c] });
+  });
+
+  it('imports mixed workspaces with manifest-only and legacy-only chats', async () => {
+    const {
+      worktreeId,
+      sessionIds: [a, b],
+    } = await workspace(2);
+    const manifestSession = manifestSessionId();
+    await db
+      .update(cloud_agent_worktrees)
+      .set({
+        session_manifest: [
+          {
+            sessionId: manifestSession,
+            cloudAgentSessionId: `workspace_${randomUUID()}`,
+            createdAt: new Date(Date.UTC(2026, 0, 2)).toISOString(),
+          },
+        ],
+      })
+      .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
+    await importWorkspaceTabs(scope, {
+      organizationId: null,
+      closedSessionIds: [a],
+      sessionOrderByWorktree: { [worktreeId]: [manifestSession, b, a] },
+    });
+    expect(await state(worktreeId)).toEqual({
+      closed: [a],
+      order: [manifestSession, b],
+    });
   });
 
   it('replaces a tab in place and keeps a concurrent close', async () => {
@@ -446,5 +515,7 @@ describe('workspace tab access boundaries', () => {
     const validId = 's'.repeat(workspaceTabSessionIdMaxLength);
     expect(workspaceTabSessionIdSchema.safeParse(validId).success).toBe(true);
     expect(workspaceTabSessionIdSchema.safeParse(`${validId}s`).success).toBe(false);
+    expect(workspaceTabSessionIdSchema.safeParse('bad\0id').success).toBe(false);
+    expect(workspaceTabSessionIdSchema.safeParse('\uD800').success).toBe(false);
   });
 });

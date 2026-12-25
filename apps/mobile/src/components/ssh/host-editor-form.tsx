@@ -29,13 +29,13 @@ import {
   validateHostInput,
 } from '@/lib/ssh/host-form';
 import { type SshHost, type SshHostInput, SshJumpHostCycleError } from '@/lib/ssh/hosts';
-import { type SshKey } from '@/lib/ssh/keys';
+import { type SshKeyMetadata } from '@/lib/ssh/keys';
 
 type HostEditorFormProps = Readonly<{
   host: SshHost | null;
   /** Every stored host; the jump picker offers all but this one. */
   hosts: readonly SshHost[];
-  keys: readonly SshKey[];
+  keys: readonly SshKeyMetadata[];
   saving: boolean;
   /** The store's refusal of the last save, when it refused one. */
   saveError?: unknown;

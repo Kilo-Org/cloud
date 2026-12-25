@@ -30,10 +30,10 @@ on:
 permissions: {}
 
 env:
-  # infra (Cloudflare) joins when its scheduled STS token exists.
   INFRA_DRIFT_ROOTS: |
     infra/gcp
     infra/vercel
+    infra
 
 concurrency:
   # Separate groups and manual keying by mode: one pending run per group, so a new plan cannot cancel a waiting apply.
@@ -80,11 +80,21 @@ jobs:
           rm -f /tmp/tofu.tar.gz
           tofu version
 
-      - name: Authenticate to Google Cloud (GCS state)
+      - name: Authenticate to Google Cloud (GCS state, read-only drift account)
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
-          workload_identity_provider: projects/1000529458754/locations/global/workloadIdentityPools/opentofu-cloud-iac/providers/github-actions
-          service_account: opentofu-cloud-iac@kilocode.iam.gserviceaccount.com
+          workload_identity_provider: projects/1000529458754/locations/global/workloadIdentityPools/opentofu-cloud-iac/providers/github-actions-drift
+          service_account: opentofu-drift@kilocode.iam.gserviceaccount.com
+
+      # Only the Cloudflare root (infra) needs this token, and only the plan step receives it.
+      # A failed mint marks only that root unchecked; other roots still plan.
+      # Mint can wait up to 5 minutes, so it runs before the exchange of the shorter Vercel token.
+      - name: Mint read-only Cloudflare token from STS
+        id: sts
+        continue-on-error: true
+        env:
+          STS_ENVIRONMENT: production
+        run: bash scripts/ci/sts-deploy-token.sh mint
 
       # Only the Vercel root needs this token, and only the plan step receives it.
       # A failed exchange marks only the Vercel root unchecked; other roots still plan.
@@ -100,6 +110,7 @@ jobs:
         id: plan
         env:
           TF_CLI_ARGS_plan: '-lock=false'
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           VERCEL_API_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
         run: |
           set -euo pipefail
@@ -108,8 +119,9 @@ jobs:
           chmod 700 "$report_dir"
           summary="$report_dir/summary.txt"
           : > "$summary"
+          cloudflare_token="${CLOUDFLARE_API_TOKEN:-}"
           vercel_token="${VERCEL_API_TOKEN:-}"
-          unset VERCEL_API_TOKEN
+          unset CLOUDFLARE_API_TOKEN VERCEL_API_TOKEN
           failed=0
           while IFS= read -r root; do
             [ -n "$root" ] || continue
@@ -123,6 +135,14 @@ jobs:
                 code=1
               else
                 VERCEL_API_TOKEN="$vercel_token" node infra/scripts/plan-report.mjs plan --root "$root" --plan-dir "$plan_dir" > "$report"
+                code=$?
+              fi
+            elif [ "$root" = "infra" ]; then
+              if [ -z "$cloudflare_token" ]; then
+                printf 'root: %s\nstate: unchecked\nstage: auth\nerror: missing_cloudflare_token\n' "$root" > "$report"
+                code=1
+              else
+                CLOUDFLARE_API_TOKEN="$cloudflare_token" node infra/scripts/plan-report.mjs plan --root "$root" --plan-dir "$plan_dir" > "$report"
                 code=$?
               fi
             else
@@ -152,6 +172,13 @@ jobs:
             printf '__INFRA_DRIFT_SUMMARY__\n'
           } >> "$GITHUB_OUTPUT"
           exit "$failed"
+
+      - name: Revoke STS token
+        if: always() && steps.sts.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: production
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
       - name: Remove private plan files
         if: always()

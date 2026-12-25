@@ -1,4 +1,6 @@
+/* eslint-disable max-lines -- Memory schema, search token cache, and formatting share one module. */
 import { z } from 'zod';
+import { accountScopeGeneration } from './account-scope';
 import { sanitizeTabContextText, sanitizeTabContextUrl } from './tab-context-sanitize';
 
 export const MAX_MEMORY_TEXT_LENGTH = 8000;
@@ -118,6 +120,37 @@ const MIN_SHARED_PREFIX_LENGTH = 4;
 const tokenizeMemoryText = (value: string): string[] =>
   value.toLowerCase().match(MEMORY_TOKEN_PATTERN) ?? [];
 
+export const MEMORY_SEARCH_TOKENS_CACHE_TTL_MS = 30_000;
+export const MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE = MAX_MEMORY_COUNT;
+
+interface MemorySearchTokensCacheEntry {
+  createdAt: number;
+  expiresAt: number;
+  note: string | undefined;
+  pageUrl: string;
+  text: string;
+  tokens: string[];
+}
+
+const searchTokensCache = new Map<string, MemorySearchTokensCacheEntry>();
+let searchTokensCacheAccountGeneration = accountScopeGeneration();
+
+const syncSearchTokensCacheAccountScope = (): void => {
+  const current = accountScopeGeneration();
+  if (current !== searchTokensCacheAccountGeneration) {
+    searchTokensCacheAccountGeneration = current;
+    searchTokensCache.clear();
+  }
+};
+
+export const invalidateMemorySearchTokenCache = (memoryId?: string): void => {
+  if (memoryId !== undefined) {
+    searchTokensCache.delete(memoryId);
+    return;
+  }
+  searchTokensCache.clear();
+};
+
 const sharedPrefixLength = (left: string, right: string): number => {
   const limit = Math.min(left.length, right.length);
   let index = 0;
@@ -136,8 +169,45 @@ const memoryTokenMatches = (queryToken: string, storedToken: string): boolean =>
 
 export const parseMemorySearchTokens = (query: string): string[] => tokenizeMemoryText(query);
 
-export const extractMemorySearchTokens = (memory: AgentMemory): string[] =>
-  tokenizeMemoryText(`${memory.text} ${memory.note ?? ''} ${memory.pageUrl}`);
+export const extractMemorySearchTokens = (memory: AgentMemory): string[] => {
+  syncSearchTokensCacheAccountScope();
+  const now = Date.now();
+  const cached = searchTokensCache.get(memory.id);
+  if (
+    cached !== undefined &&
+    cached.expiresAt > now &&
+    cached.text === memory.text &&
+    cached.note === memory.note &&
+    cached.pageUrl === memory.pageUrl &&
+    cached.createdAt === memory.createdAt
+  ) {
+    // Refresh LRU ordering on cache hit.
+    searchTokensCache.delete(memory.id);
+    searchTokensCache.set(memory.id, cached);
+    return cached.tokens;
+  }
+
+  const tokens = tokenizeMemoryText(`${memory.text} ${memory.note ?? ''} ${memory.pageUrl}`);
+  searchTokensCache.delete(memory.id);
+  searchTokensCache.set(memory.id, {
+    createdAt: memory.createdAt,
+    expiresAt: now + MEMORY_SEARCH_TOKENS_CACHE_TTL_MS,
+    note: memory.note,
+    pageUrl: memory.pageUrl,
+    text: memory.text,
+    tokens,
+  });
+
+  while (searchTokensCache.size > MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE) {
+    const oldest = searchTokensCache.keys().next();
+    if (oldest.done === true) {
+      break;
+    }
+    searchTokensCache.delete(oldest.value);
+  }
+
+  return tokens;
+};
 
 export const memoryTokensMatchSearchTokens = (
   tokens: readonly string[],

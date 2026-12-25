@@ -103,7 +103,6 @@ function pushPatchMissingItems(
     kind: 'file-patch-missing',
     key: `file-pm:${file.path}`,
     file,
-    viewed: pr ? pr.viewed(file.path) : null,
     githubUrl: pr
       ? buildGithubFileUrl({ owner: pr.owner, repo: pr.repo, number: pr.number, path: file.path })
       : null,
@@ -208,10 +207,9 @@ function pushExpandedFileItems(
 function buildFileSlice(input: {
   file: DiffFileItemsArgs['files'][number];
   expanded: boolean;
-  viewed: boolean | null;
   args: DiffFileItemsArgs;
 }): ListItem[] {
-  const { file, expanded, viewed, args } = input;
+  const { file, expanded, args } = input;
   const items: ListItem[] = [
     {
       kind: 'file-header',
@@ -219,7 +217,6 @@ function buildFileSlice(input: {
       file,
       expanded,
       hasDiff: !file.patchMissing,
-      viewed,
     },
   ];
   if (expanded) {
@@ -237,15 +234,13 @@ export function buildFileItems(args: DiffFileItemsArgs): ListItem[] {
 
   for (const file of args.files) {
     const expanded = args.expanded[file.path] ?? false;
-    const viewed = args.source.kind === 'pr' ? args.source.viewed(file.path) : null;
     const slice = getOrBuildDiffFileSlice({
       file,
       expanded,
-      viewed,
       viewMode,
       source: args.source,
       now,
-      build: () => buildFileSlice({ file, expanded, viewed, args }),
+      build: () => buildFileSlice({ file, expanded, args }),
     });
     slices.push(slice);
     totalLength += slice.length;
@@ -296,7 +291,6 @@ function prFileItemsArgs(args: BuildItemsArgs): DiffFileItemsArgs {
       number: args.number,
       headSha: args.headSha,
       expandedContext: args.expandedContext,
-      viewed: args.viewed,
     },
   };
 }

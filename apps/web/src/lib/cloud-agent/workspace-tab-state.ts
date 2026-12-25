@@ -17,6 +17,14 @@ import {
   workspaceTabImportLimits,
   workspaceTabSessionIdSchema as sessionIdSchema,
 } from './workspace-tab-contract';
+import { isBindableSessionValue } from './workspace-scope';
+import {
+  legacySessionScopeSql,
+  liveWorkspaceScopeSql,
+  manifestContainsSessionValue,
+  readManifestWorkspacesForSessions,
+  workspaceRootChatSessionIdsSql,
+} from './worktree-session-manifest';
 
 const scopeSchema = z.object({ organizationId: z.uuid().toLowerCase().nullable() });
 
@@ -82,12 +90,22 @@ function writableWorkspace(scope: WorkspaceTabScope, worktreeId?: string) {
 }
 
 function rootMembership(scope: WorkspaceTabScope, sessionId: string | SQL) {
-  return sql`exists (
-    select 1 from ${cli_sessions_v2}
-    where ${ownerScope(cli_sessions_v2, scope)}
-      and ${cli_sessions_v2.cloud_agent_worktree_id} = ${cloud_agent_worktrees.worktree_id}
-      and ${cli_sessions_v2.session_id} = ${sessionId}
-      and ${cli_sessions_v2.parent_session_id} is null
+  if (typeof sessionId === 'string' && !isBindableSessionValue(sessionId)) return sql`false`;
+  const manifestMember = sql`${
+    scope.organizationId === null
+      ? isNull(cloud_agent_worktrees.organization_id)
+      : sql`${eq(cloud_agent_worktrees.organization_id, scope.organizationId)}
+          and ${activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, scope.userId)}`
+  } and ${manifestContainsSessionValue('sessionId', sessionId)}`;
+  return sql`(
+    (${manifestMember})
+    or exists (
+      select 1 from ${cli_sessions_v2}
+      where ${legacySessionScopeSql(scope)}
+        and ${cli_sessions_v2.cloud_agent_worktree_id} = ${cloud_agent_worktrees.worktree_id}
+        and ${cli_sessions_v2.session_id} = ${sessionId}
+        and ${cli_sessions_v2.parent_session_id} is null
+    )
   )`;
 }
 
@@ -99,15 +117,7 @@ function textArray(values: readonly string[]): SQL<string[]> {
 }
 
 function openTabOrder(scope: WorkspaceTabScope): SQL<string[]> {
-  return sql`array(
-    select ${cli_sessions_v2.session_id} from ${cli_sessions_v2}
-    where ${ownerScope(cli_sessions_v2, scope)}
-      and ${cli_sessions_v2.cloud_agent_worktree_id} = ${cloud_agent_worktrees.worktree_id}
-      and ${cli_sessions_v2.parent_session_id} is null
-      and not (${cli_sessions_v2.session_id} = any(${cloud_agent_worktrees.closed_session_ids}))
-    order by array_position(${cloud_agent_worktrees.tab_order}, ${cli_sessions_v2.session_id}) nulls last,
-      ${cli_sessions_v2.created_at}, ${cli_sessions_v2.session_id}
-  )`;
+  return workspaceRootChatSessionIdsSql(scope);
 }
 
 async function updateTabs(
@@ -175,7 +185,7 @@ export async function reopenWorkspaceTab(
       )
       .for('update');
     if (!workspace) return null;
-    if (!workspace.closedSessionIds.includes(input.sessionId)) {
+    if (!(workspace.closedSessionIds ?? []).includes(input.sessionId)) {
       return { worktreeIds: [] as string[] };
     }
     const rows = await tx
@@ -264,30 +274,43 @@ export async function importWorkspaceTabs(
 ) {
   const allIds = [
     ...new Set([...input.closedSessionIds, ...Object.values(input.sessionOrderByWorktree).flat()]),
-  ];
+  ].filter(isBindableSessionValue);
   if (allIds.length === 0) return { worktreeIds: [] };
-  const memberships = await fromDb
-    .select({
-      sessionId: cli_sessions_v2.session_id,
-      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
-    })
-    .from(cli_sessions_v2)
-    .innerJoin(
-      cloud_agent_worktrees,
-      eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id)
-    )
-    .where(
-      and(
-        ownerScope(cli_sessions_v2, scope),
-        ownerScope(cloud_agent_worktrees, scope),
-        isNull(cli_sessions_v2.parent_session_id),
-        isNull(cloud_agent_worktrees.deletion_started_at),
-        isNull(cloud_agent_worktrees.deletion_completed_at),
-        activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, scope.userId),
-        inArray(cli_sessions_v2.session_id, allIds)
+  const membershipById = new Map<string, string>();
+  const wantedIds = new Set(allIds);
+  const manifestWorkspaces = await readManifestWorkspacesForSessions(fromDb, scope, allIds);
+  for (const workspace of manifestWorkspaces) {
+    for (const entry of workspace.manifest) {
+      if (wantedIds.has(entry.sessionId)) {
+        membershipById.set(entry.sessionId, workspace.worktreeId);
+      }
+    }
+  }
+  if (membershipById.size < wantedIds.size) {
+    const memberships = await fromDb
+      .select({
+        sessionId: cli_sessions_v2.session_id,
+        worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+      })
+      .from(cli_sessions_v2)
+      .innerJoin(
+        cloud_agent_worktrees,
+        eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id)
       )
-    );
-  const membershipById = new Map(memberships.map(row => [row.sessionId, row.worktreeId]));
+      .where(
+        and(
+          legacySessionScopeSql(scope),
+          liveWorkspaceScopeSql(scope),
+          isNull(cli_sessions_v2.parent_session_id),
+          inArray(cli_sessions_v2.session_id, allIds)
+        )
+      );
+    for (const row of memberships) {
+      if (row.worktreeId !== null && !membershipById.has(row.sessionId)) {
+        membershipById.set(row.sessionId, row.worktreeId);
+      }
+    }
+  }
   const groups = new Map<string, { closed: string[]; order: string[] }>();
   const group = (worktreeId: string) => {
     let value = groups.get(worktreeId);

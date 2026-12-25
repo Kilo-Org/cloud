@@ -228,6 +228,122 @@ describe('GitHub repository write boundary', () => {
       false
     );
   });
+
+  it('enforces the same field validation on REST and GraphQL task mutations', () => {
+    const createPullRequest =
+      'mutation($input:CreatePullRequestInput!){createPullRequest(input:$input){pullRequest{id}}}';
+    const input = {
+      repositoryId: grant.repository.nodeId,
+      headRefName: 'main',
+      baseRefName: 'main',
+      title: 'PR',
+    };
+    const invalid = { allowed: false, reason: 'invalid_upstream_request' };
+
+    expect(authorize(json(`${repository}/pulls`, { title: 'PR', head: '', base: 'main' }))).toEqual(
+      invalid
+    );
+    expect(graphql(createPullRequest, { input: { ...input, headRefName: '' } })).toEqual(invalid);
+    expect(graphql(createPullRequest, { input: { ...input, repositoryId: '' } })).toEqual(invalid);
+    expect(
+      authorize(json(`${repository}/pulls`, { title: '', head: 'main', base: 'main' }))
+    ).toEqual(invalid);
+    expect(graphql(createPullRequest, { input: { ...input, title: '' } })).toEqual(invalid);
+    expect(authorize(json(`${repository}/pulls`, { title: 'PR', head: 'main', base: '' }))).toEqual(
+      invalid
+    );
+    expect(graphql(createPullRequest, { input: { ...input, baseRefName: '' } })).toEqual(invalid);
+    expect(
+      authorize(
+        json(`${repository}/pulls/7/reviews`, {
+          event: 'INVALID',
+          commit_id: 'a'.repeat(40),
+        })
+      )
+    ).toEqual(invalid);
+    expect(
+      graphql(
+        'mutation($input:AddPullRequestReviewInput!){addPullRequestReview(input:$input){pullRequestReview{id}}}',
+        {
+          input: {
+            pullRequestId: 'PR_1',
+            event: 'INVALID',
+            commitOID: 'a'.repeat(40),
+          },
+        }
+      )
+    ).toEqual(invalid);
+  });
+});
+
+describe('GitHub branch reads', () => {
+  it.each(['/branches/main', '/branches/kilo/task', '/branches/kilo%2Ftask', '/branches/feat/a/b'])(
+    'allows branch read %s',
+    path => {
+      for (const method of ['GET', 'HEAD']) {
+        expect(authorize({ method, url: `${repository}${path}` })).toEqual(read);
+        expect(
+          authorize({
+            method,
+            url: `https://api.github.com/repositories/${grant.repository.id}${path}`,
+          })
+        ).toEqual(read);
+      }
+    }
+  );
+
+  it.each([
+    '/branches/main/protection',
+    '/branches/main%2Fprotection',
+    '/branches/KILO%2Ftask%2FPROTECTION',
+    '/branches/kilo/task/protection',
+    '/branches/main/protection/required_status_checks',
+  ])('denies branch protection read %s', path => {
+    for (const method of ['GET', 'HEAD']) {
+      expect(authorize({ method, url: `${repository}${path}` })).toEqual({
+        allowed: false,
+        reason: 'operation_not_allowed',
+      });
+      expect(
+        authorize({
+          method,
+          url: `https://api.github.com/repositories/${grant.repository.id}${path}`,
+        })
+      ).toEqual({
+        allowed: false,
+        reason: 'operation_not_allowed',
+      });
+    }
+  });
+
+  it.each(['/branches/', '/branches/kilo/', '/branches/kilo%2F'])(
+    'denies trailing-slash branch path %s',
+    path => {
+      expect(authorize({ method: 'GET', url: `${repository}${path}` })).toEqual({
+        allowed: false,
+        reason: 'operation_not_allowed',
+      });
+    }
+  );
+
+  it.each(['/branches/kilo//task', '/branches/kilo/%2e%2e/task'])(
+    'denies traversal or double-slash branch path %s',
+    path => {
+      expect(authorize({ method: 'GET', url: `${repository}${path}` })).toEqual({
+        allowed: false,
+        reason: 'invalid_upstream_url',
+      });
+    }
+  );
+
+  it.each(['/branches/kilo/task', '/branches/kilo%2Ftask'])('denies branch write %s', path => {
+    for (const method of ['POST', 'PATCH', 'PUT']) {
+      expect(authorize({ method, url: `${repository}${path}` })).toEqual({
+        allowed: false,
+        reason: 'operation_not_allowed',
+      });
+    }
+  });
 });
 
 describe('GitHub repository reads', () => {

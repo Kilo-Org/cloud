@@ -1221,6 +1221,7 @@
       "replied": "Jibu limetumwa",
       "empty": "Andika jibu, kisha ulitume.",
       "failed": "Imeshindikana kujibu. Gusa tena kujaribu tena.",
+      "locked": "Fungua Kilo ili kufungua na kujibu.",
       "unavailable": "Ombi hili halisubiri tena."
     }
   },

@@ -1249,6 +1249,7 @@
       "replied": "Resposta enviada",
       "empty": "Escriu una resposta i després envia-la.",
       "failed": "No s’ha pogut respondre. Torna a tocar-ho per reintentar-ho.",
+      "locked": "Obre Kilo per desbloquejar i respondre.",
       "unavailable": "Aquesta sol·licitud ja no està en espera."
     }
   },

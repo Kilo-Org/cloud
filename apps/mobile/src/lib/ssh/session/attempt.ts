@@ -133,7 +133,10 @@ async function openChain(
     return await openChain(opening, hops.slice(1), nativeSessionId);
   } catch (error) {
     await abandonOpened(entry, opened);
-    fail(entry, reasonOf(error), { hop });
+    fail(entry, reasonOf(error), {
+      hop,
+      passphraseAttempted: auth.type === 'key' && auth.passphrase !== undefined,
+    });
     return false;
   }
 }
@@ -326,19 +329,6 @@ async function authFor(entry: LiveSession, db: SshDatabase, host: SshHost): Prom
       return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
     }
     const passphrase = entry.passphrase ?? key.passphrase ?? undefined;
-    try {
-      const ssh = await sshPackage();
-      ssh.parsePrivateKey(key.privateKeyOpenssh, passphrase);
-    } catch (error) {
-      const reason = reasonOf(error);
-      if (reason === 'WrongPassphrase') {
-        setPhase(entry, { kind: 'awaiting-passphrase', failed: passphrase !== undefined });
-        finishReconnect(entry, 'requires_input');
-        return { kind: 'cancelled' };
-      }
-      fail(entry, reason);
-      return { kind: 'cancelled' };
-    }
     return {
       kind: 'auth',
       auth: { type: 'key', privateKeyOpenssh: key.privateKeyOpenssh, passphrase },

@@ -1,12 +1,29 @@
 import { TRPCError } from '@trpc/server';
-import { sql, type SQL } from 'drizzle-orm';
+import { and, eq, exists, inArray, or, sql, type SQL } from 'drizzle-orm';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  kilocode_users,
+  organization_membership_removals,
+  organization_memberships,
+  organizations,
+  user_auth_provider,
+} from '@kilocode/db/schema';
+import type { AuthProviderId } from '@kilocode/db/schema-types';
+import {
+  ORGANIZATION_BILLING_ROLES,
+  type OrganizationRole,
+} from '@kilocode/app-shared/organizations';
+import {
+  activeOrganizationJoinCondition,
+  organizationMembershipJoinCondition,
+  parentOrganizationJoinCondition,
+  parentOrganizationsTable,
+} from '@kilocode/worker-utils/organization-membership';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
-  ensureOrganizationsAccess,
+  ensureOrganizationsAccessWithRoles,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
@@ -59,7 +76,7 @@ export function isOrgScope(filters: UsageAnalyticsFilters): boolean {
 export async function ensureScopeAccess(
   ctx: TRPCContext,
   filters: UsageAnalyticsFilters
-): Promise<void> {
+): Promise<boolean> {
   // The account-wide scope names no organization, and a credential bound to one acts only in
   // it. A named scope is decided by the organization checks below.
   if (!filters.organizationId && (filters.organizationIds?.length ?? 0) === 0) {
@@ -81,13 +98,19 @@ export async function ensureScopeAccess(
   // Batched into a fixed number of queries so a large org list cannot fan out
   // into one authorization query per id.
   if (filters.organizationIds && filters.organizationIds.length > 0) {
-    await ensureOrganizationsAccess(ctx, filters.organizationIds, ORGANIZATION_BILLING_ROLES);
-    return;
+    const rolesByOrg = await ensureOrganizationsAccessWithRoles(
+      ctx,
+      filters.organizationIds,
+      ORGANIZATION_BILLING_ROLES
+    );
+    return [...new Set(filters.organizationIds.map(id => id.toLowerCase()))].every(orgId =>
+      canSeeAllMemberLabels(rolesByOrg.get(orgId))
+    );
   }
 
   if (filters.organizationId) {
     const requiredRoles = filters.viewAs === 'org-wide' ? ORGANIZATION_BILLING_ROLES : undefined;
-    await ensureOrganizationAccess(ctx, filters.organizationId, requiredRoles);
+    const role = await ensureOrganizationAccess(ctx, filters.organizationId, requiredRoles);
 
     if (filters.viewAs === 'self') {
       const allUserFilterValues = [...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])];
@@ -98,7 +121,7 @@ export async function ensureScopeAccess(
         });
       }
     }
-    return;
+    return filters.viewAs === 'org-wide' && canSeeAllMemberLabels(role);
   }
 
   const allUserFilterValues = [...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])];
@@ -108,6 +131,7 @@ export async function ensureScopeAccess(
       message: 'Personal analytics can only filter to own user.',
     });
   }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -235,8 +259,16 @@ export type UsagePlan =
       builtEnd: string;
       /** The caller's admitted organizations for personal `include-orgs` reads. */
       accessibleOrganizationIds?: string[];
+      /** Whether the caller is owner/billing_manager of every organization in the scope. */
+      canSeeAllMembers: boolean;
     }
-  | { mode: 'live'; window: HourWindow; organizationIds: string[] };
+  | {
+      mode: 'live';
+      window: HourWindow;
+      organizationIds: string[];
+      /** Whether the caller is owner/billing_manager of every organization in the scope. */
+      canSeeAllMembers: boolean;
+    };
 
 /** The caller's verified SSO provenance, as the SSO policy admits it. */
 function ssoProof(ctx: TRPCContext): SsoProof {
@@ -339,6 +371,7 @@ export async function authorizeAndPlan(
     !organizationIds && filters.personalScope === 'include-orgs';
   let salesDemo = false;
   let accessibleOrganizationIds: string[] | undefined;
+  let canSeeAllMembers = false;
   if (includeAccessibleOrganizations) {
     // Deny a mismatched credential before resolving memberships or SSO policies.
     await ensureScopeAccess(ctx, filters);
@@ -348,13 +381,15 @@ export async function authorizeAndPlan(
       : await loadAccessibleOrganizationIds();
   } else {
     salesDemo = await alongsideAccess(
-      ensureScopeAccess(ctx, filters),
+      ensureScopeAccess(ctx, filters).then(allowed => {
+        canSeeAllMembers = allowed;
+      }),
       organizationIds ? isSalesDemoScope(organizationIds) : false
     );
   }
   if (organizationIds && salesDemo) {
     const window = resolveHourWindow(filters, liveUsageCoverage(Date.now()));
-    return window && { mode: 'live', window, organizationIds };
+    return window && { mode: 'live', window, organizationIds, canSeeAllMembers };
   }
   let { coverage, builtEnd } = await readableCoverage();
   if (!filters.allowPartialHistory && startsBeforeCoverage(filters, coverage)) {
@@ -389,6 +424,7 @@ export async function authorizeAndPlan(
       mode: 'rollup',
       window,
       builtEnd,
+      canSeeAllMembers,
       ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
     }
   );
@@ -600,4 +636,272 @@ export function toSafeNumber(value: unknown): number {
 
 export function stringValue(value: unknown): string {
   return typeof value === 'string' ? value : '';
+}
+
+// ---------------------------------------------------------------------------
+// User labels
+// ---------------------------------------------------------------------------
+
+export const MAX_USER_LABEL_LOOKUP_IDS = 1_000;
+
+export type ResolvedOrgUser = { id: string; name: string | null; email: string | null };
+
+/**
+ * Whether a caller with `role` may resolve other members' labels in the scope.
+ * Admins can read org-wide usage but are not given other members' identities;
+ * only owners and billing managers are.
+ */
+export function canSeeAllMemberLabels(role: OrganizationRole | undefined): boolean {
+  return role === 'owner' || role === 'billing_manager';
+}
+
+// Member ids visible for user labels, driven from the membership side so the
+// unfiltered preload joins by those ids instead of scanning `kilocode_users`
+// with a correlated visibility predicate per row.
+function orgUserLabelVisibleMemberIds(organizationIds: string[]) {
+  const currentMembers = readDb
+    .select({ id: organization_memberships.kilo_user_id })
+    .from(organization_memberships)
+    .where(inArray(organization_memberships.organization_id, organizationIds));
+
+  const formerChildMembers = readDb
+    .select({ id: organization_membership_removals.kilo_user_id })
+    .from(organization_membership_removals)
+    .innerJoin(
+      organizations,
+      activeOrganizationJoinCondition(organization_membership_removals.organization_id)
+    )
+    .innerJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .innerJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        organizationIdColumn: parentOrganizationsTable.id,
+        kiloUserId: organization_membership_removals.kilo_user_id,
+      })
+    )
+    .where(inArray(organization_membership_removals.organization_id, organizationIds));
+
+  return currentMembers.union(formerChildMembers);
+}
+
+function orgUserLabelVisibility(organizationIds: string[]) {
+  const currentMembership = readDb
+    .select({ one: sql`1` })
+    .from(organization_memberships)
+    .where(
+      and(
+        eq(organization_memberships.kilo_user_id, kilocode_users.id),
+        inArray(organization_memberships.organization_id, organizationIds)
+      )
+    );
+
+  // The removal and the parent membership must belong to the same child-parent pair.
+  // A parent membership alone must not expose someone who never belonged to the child.
+  const formerChildMembership = readDb
+    .select({ one: sql`1` })
+    .from(organization_membership_removals)
+    .innerJoin(
+      organizations,
+      activeOrganizationJoinCondition(organization_membership_removals.organization_id)
+    )
+    .innerJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .innerJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        organizationIdColumn: parentOrganizationsTable.id,
+        kiloUserId: organization_membership_removals.kilo_user_id,
+      })
+    )
+    .where(
+      and(
+        eq(organization_membership_removals.kilo_user_id, kilocode_users.id),
+        inArray(organization_membership_removals.organization_id, organizationIds)
+      )
+    );
+
+  return or(exists(currentMembership), exists(formerChildMembership));
+}
+
+/**
+ * Resolves visible org members' labels for `userIds`, or every visible member
+ * when `userIds` is omitted. Callers own authorization: `canSeeAllMembers`
+ * follows the owner/billing_manager rule and non-admin callers only resolve
+ * their own id.
+ */
+export async function resolveVisibleOrgUsers({
+  organizationIds,
+  userIds,
+  canSeeAllMembers,
+  callerUserId,
+}: {
+  organizationIds: string[];
+  userIds: string[] | undefined;
+  canSeeAllMembers: boolean;
+  callerUserId: string;
+}): Promise<ResolvedOrgUser[]> {
+  const visibility = orgUserLabelVisibility(organizationIds);
+
+  // Omitting `userIds` asks for an initial bounded preload of every visible
+  // member. Non-admin callers still only learn about themselves.
+  const allowedIds: string[] | undefined = canSeeAllMembers
+    ? userIds
+    : userIds === undefined
+      ? [callerUserId]
+      : userIds.filter(id => id === callerUserId);
+
+  if (allowedIds !== undefined && allowedIds.length === 0) return [];
+
+  const columns = {
+    id: kilocode_users.id,
+    name: kilocode_users.google_user_name,
+    email: kilocode_users.google_user_email,
+  };
+  let rows: ResolvedOrgUser[];
+  if (allowedIds === undefined) {
+    const visibleMembers = orgUserLabelVisibleMemberIds(organizationIds).as('visible_org_members');
+    rows = await readDb
+      .select(columns)
+      .from(visibleMembers)
+      .innerJoin(kilocode_users, eq(kilocode_users.id, visibleMembers.id))
+      .limit(MAX_USER_LABEL_LOOKUP_IDS);
+  } else {
+    rows = await readDb
+      .select(columns)
+      .from(kilocode_users)
+      .where(and(inArray(kilocode_users.id, allowedIds), visibility))
+      .limit(MAX_USER_LABEL_LOOKUP_IDS);
+  }
+
+  const usersById = new Map(
+    rows.map(r => [
+      r.id,
+      {
+        id: r.id,
+        name: r.name,
+        email: r.email,
+      },
+    ])
+  );
+
+  // An alias can map to a different account. Self-only lookups must use the canonical ID.
+  const legacyLookups = (allowedIds ?? [])
+    .filter(id => canSeeAllMembers && !usersById.has(id))
+    .map(id => ({ id, parsed: parseLegacyOAuthUserId(id) }))
+    .filter((lookup): lookup is { id: string; parsed: NonNullable<typeof lookup.parsed> } =>
+      Boolean(lookup.parsed)
+    );
+
+  if (legacyLookups.length > 0) {
+    const legacyIdsByProviderKey = new Map(
+      legacyLookups.map(lookup => [
+        legacyOAuthProviderKey(lookup.parsed.provider, lookup.parsed.providerAccountId),
+        lookup.id,
+      ])
+    );
+    const legacyConditions = legacyLookups.map(lookup =>
+      and(
+        eq(user_auth_provider.provider, lookup.parsed.provider),
+        eq(user_auth_provider.provider_account_id, lookup.parsed.providerAccountId)
+      )
+    );
+    const legacyWhere = or(...legacyConditions);
+
+    if (legacyWhere) {
+      const legacyRows = await readDb
+        .select({
+          provider: user_auth_provider.provider,
+          providerAccountId: user_auth_provider.provider_account_id,
+          name: kilocode_users.google_user_name,
+          email: kilocode_users.google_user_email,
+        })
+        .from(user_auth_provider)
+        .innerJoin(kilocode_users, eq(user_auth_provider.kilo_user_id, kilocode_users.id))
+        .where(and(legacyWhere, visibility));
+
+      for (const row of legacyRows) {
+        const id = legacyIdsByProviderKey.get(
+          legacyOAuthProviderKey(row.provider, row.providerAccountId)
+        );
+        if (!id) continue;
+        usersById.set(id, {
+          id,
+          name: row.name,
+          email: row.email,
+        });
+      }
+    }
+  }
+
+  if (allowedIds === undefined) {
+    return Array.from(usersById.values());
+  }
+  return allowedIds.flatMap(id => {
+    const resolved = usersById.get(id);
+    return resolved ? [resolved] : [];
+  });
+}
+
+/**
+ * Resolves the labels of a user-dimension breakdown's keys for one authorized
+ * request, keyed by the breakdown key. Empty keys and duplicate keys are
+ * ignored.
+ */
+export async function resolveBreakdownUserLabels({
+  organizationIds,
+  userIds,
+  canSeeAllMembers,
+  callerUserId,
+}: {
+  organizationIds: string[];
+  userIds: string[];
+  canSeeAllMembers: boolean;
+  callerUserId: string;
+}): Promise<Map<string, ResolvedOrgUser>> {
+  const users = await resolveVisibleOrgUsers({
+    organizationIds: [...new Set(organizationIds.map(id => id.toLowerCase()))],
+    userIds: [...new Set(userIds)].filter(key => key !== ''),
+    canSeeAllMembers,
+    callerUserId,
+  });
+  return new Map(users.map(member => [member.id, member]));
+}
+
+/** Email, then name, then the raw key: a label never hides the key. */
+export function breakdownUserLabel(
+  key: string,
+  usersById: Map<string, ResolvedOrgUser> | undefined
+): string {
+  const resolved = usersById?.get(key);
+  return resolved?.email || resolved?.name || key;
+}
+
+function parseLegacyOAuthUserId(
+  userId: string
+): { provider: AuthProviderId; providerAccountId: string } | null {
+  if (!userId.startsWith('oauth/')) return null;
+  const separatorIndex = userId.indexOf(':');
+  if (separatorIndex <= 'oauth/'.length) return null;
+
+  const provider = userId.slice('oauth/'.length, separatorIndex);
+  const providerAccountId = userId.slice(separatorIndex + 1);
+  if (providerAccountId === '') return null;
+
+  switch (provider) {
+    case 'apple':
+    case 'email':
+    case 'google':
+    case 'github':
+    case 'gitlab':
+    case 'linkedin':
+    case 'discord':
+    case 'fake-login':
+    case 'workos':
+      return { provider, providerAccountId };
+    default:
+      return null;
+  }
+}
+
+function legacyOAuthProviderKey(provider: AuthProviderId, providerAccountId: string): string {
+  return `${provider}:${providerAccountId}`;
 }

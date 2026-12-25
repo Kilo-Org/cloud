@@ -22,8 +22,9 @@ import {
   WebSearchToolCardBody,
   WriteToolCardBody,
 } from './tool-cards';
+import { type ResultRowsModel } from './tool-list-model';
 
-function renderToolBody(part: ToolPart): React.ReactNode {
+function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): React.ReactNode {
   switch (part.tool) {
     case 'read': {
       return <ReadToolCardBody part={part} />;
@@ -38,10 +39,10 @@ function renderToolBody(part: ToolPart): React.ReactNode {
       return <BashToolCardBody part={part} />;
     }
     case 'glob': {
-      return <GlobToolCardBody part={part} />;
+      return <GlobToolCardBody part={part} resultModel={resultModel} />;
     }
     case 'grep': {
-      return <GrepToolCardBody part={part} />;
+      return <GrepToolCardBody part={part} resultModel={resultModel} />;
     }
     case 'websearch':
     case 'codesearch':
@@ -49,7 +50,7 @@ function renderToolBody(part: ToolPart): React.ReactNode {
       return <WebSearchToolCardBody part={part} />;
     }
     case 'list': {
-      return <ListToolCardBody part={part} />;
+      return <ListToolCardBody part={part} resultModel={resultModel} />;
     }
     case 'patch':
     case 'apply_patch': {
@@ -73,9 +74,15 @@ function renderToolBody(part: ToolPart): React.ReactNode {
 
 export function ToolPartDetailBody({
   part,
+  resultModel,
   imageFailed,
   onImageError,
-}: Readonly<{ part: ToolPart; imageFailed?: boolean; onImageError?: (uri: string) => void }>) {
+}: Readonly<{
+  part: ToolPart;
+  resultModel?: ResultRowsModel;
+  imageFailed?: boolean;
+  onImageError?: (uri: string) => void;
+}>) {
   const { t } = useTranslation();
   const status = part.state.status;
 
@@ -95,7 +102,7 @@ export function ToolPartDetailBody({
         />
       ) : null}
       {getToolFileAttachments(part).length > 0 ? <ToolCardFileAttachments part={part} /> : null}
-      {renderToolBody(part)}
+      {renderToolBody(part, resultModel)}
     </View>
   );
 }

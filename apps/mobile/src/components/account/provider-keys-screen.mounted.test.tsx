@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
@@ -18,31 +20,83 @@ type Key = {
   management_source: string;
 };
 
+type KeyMutationInput = { id: string; is_enabled?: boolean };
+type KeyMutationResult = Partial<Key> & {
+  outcome?: string;
+  provider?: string;
+  model?: string;
+  detail?: string;
+  success?: boolean;
+};
+type MutationContext = {
+  previousRow?: Key;
+  generation?: number;
+  authEpoch?: number;
+  stale?: boolean;
+};
+type QueryCacheEvent = {
+  type: 'updated' | 'removed';
+  query: { queryKey: readonly unknown[] };
+  action?: { type: string };
+};
 type MutationOptions = {
   kind?: string;
+  mutationFn?: (input: KeyMutationInput, context?: unknown) => Promise<unknown>;
+  onMutate?: (
+    input: KeyMutationInput
+  ) => Promise<MutationContext | undefined> | MutationContext | undefined;
   onSuccess?: (
-    result: { outcome: string; provider?: string; model?: string; detail?: string },
-    input?: never
-  ) => void;
-  onError?: (error: unknown) => void;
+    result: KeyMutationResult,
+    input?: KeyMutationInput,
+    context?: MutationContext
+  ) => Promise<void> | void;
+  onError?: (
+    error: Error,
+    input?: KeyMutationInput,
+    context?: MutationContext
+  ) => Promise<void> | void;
+  onSettled?: (...args: unknown[]) => void;
 };
 
-const state = vi.hoisted(() => ({
-  keys: [] as Key[],
-  error: false,
-  errorCause: null as unknown,
-  role: 'owner' as string | undefined,
-  confirm: vi.fn(),
-  mutations: [] as MutationOptions[],
-  mutate: vi.fn(),
-  push: vi.fn(),
-  client: {
+const state = vi.hoisted(() => {
+  const queryCacheListeners = new Set<(event: QueryCacheEvent) => void>();
+  const createClient = () => ({
     invalidateQueries: vi.fn(),
     cancelQueries: vi.fn(),
     setQueryData: vi.fn(),
     getQueryData: vi.fn(),
-  },
-}));
+    getQueryState: vi.fn(),
+    getQueryCache: () => ({
+      subscribe: (listener: (event: QueryCacheEvent) => void) => {
+        queryCacheListeners.add(listener);
+        return () => {
+          queryCacheListeners.delete(listener);
+        };
+      },
+    }),
+  });
+  return {
+    keys: [] as Key[],
+    queryData: undefined as Key[] | undefined,
+    pendingReads: [] as { snapshot: Key[]; canceled: boolean }[],
+    error: false,
+    errorCause: null as unknown,
+    fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
+    role: 'owner' as string | undefined,
+    confirm: vi.fn(),
+    mutations: [] as MutationOptions[],
+    dispatch: {
+      setEnabled: vi.fn(),
+      test: vi.fn(),
+      delete: vi.fn(),
+    },
+    mutate: vi.fn(),
+    push: vi.fn(),
+    queryCacheListeners,
+    createClient,
+    client: createClient(),
+  };
+});
 
 vi.mock('react-native', () => ({ View: 'View', useColorScheme: () => 'light' }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: state.push }) }));
@@ -53,11 +107,12 @@ vi.mock('@tanstack/react-query', async importOriginal => {
   return {
     ...actual,
     useQuery: () => ({
-      data: state.keys,
+      data: state.queryData ?? state.keys,
       isPending: false,
       isError: state.error,
       error: state.errorCause,
       isFetching: false,
+      fetchStatus: state.fetchStatus,
       refetch: vi.fn(),
     }),
     useMutation: (options: MutationOptions) => {
@@ -88,10 +143,26 @@ vi.mock('@/lib/trpc', () => ({
     byok: {
       list: { queryOptions: () => ({}), queryKey: () => [] },
       setEnabled: {
-        mutationOptions: (options: MutationOptions) => ({ kind: 'setEnabled', ...options }),
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'setEnabled',
+          mutationFn: state.dispatch.setEnabled,
+          ...options,
+        }),
       },
-      testApiKey: { mutationOptions: (options: MutationOptions) => ({ kind: 'test', ...options }) },
-      delete: { mutationOptions: (options: MutationOptions) => ({ kind: 'delete', ...options }) },
+      testApiKey: {
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'test',
+          mutationFn: state.dispatch.test,
+          ...options,
+        }),
+      },
+      delete: {
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'delete',
+          mutationFn: state.dispatch.delete,
+          ...options,
+        }),
+      },
     },
   }),
 }));
@@ -185,13 +256,56 @@ function lastConfirm() {
   return call;
 }
 
-/** The key-test mutation the screen registered, whichever order it landed in. */
-function testMutation() {
-  const found = state.mutations.find(mutation => mutation.kind === 'test');
+/** A mutation the screen registered, whichever order it landed in. */
+function mutationFor(kind: string) {
+  const found = state.mutations.find(mutation => mutation.kind === kind);
   if (!found) {
-    throw new Error('the test mutation was never created');
+    throw new Error(`the ${kind} mutation was never created`);
   }
   return found;
+}
+
+/** The newest mutation of this kind the mounted screens registered. */
+function latestMutationFor(kind: string) {
+  for (let index = state.mutations.length - 1; index >= 0; index -= 1) {
+    const found = state.mutations[index];
+    if (found?.kind === kind) {
+      return found;
+    }
+  }
+  throw new Error(`the ${kind} mutation was never created`);
+}
+
+/** The key-test mutation the screen registered, whichever order it landed in. */
+function testMutation() {
+  return mutationFor('test');
+}
+
+/**
+ * Simulates a list read that started while a mutation was in flight. The
+ * returned delivery applies its old snapshot only if no cancellation reached
+ * the query client first, matching an uncancelled refetch overwriting the
+ * cache after the mutation's local update.
+ */
+function startDelayedListRead(snapshot: Key[]) {
+  const read = { snapshot, canceled: false };
+  state.pendingReads.push(read);
+  return () => {
+    if (!read.canceled) {
+      state.queryData = read.snapshot;
+    }
+  };
+}
+
+/** Emits a query-cache action for the list query to the reconciliation listeners. */
+function emitListQueryAction(actionType: 'success' | 'error' | 'invalidate' | 'fetch') {
+  for (const listener of state.queryCacheListeners) {
+    listener({
+      type: 'updated',
+      query: { queryKey: [] },
+      action: { type: actionType },
+    });
+  }
 }
 
 beforeEach(() => {
@@ -216,11 +330,51 @@ beforeEach(() => {
   ];
   state.error = false;
   state.errorCause = null;
+  state.fetchStatus = 'idle';
   state.role = 'owner';
   state.mutations = [];
+  state.queryData = undefined;
+  state.pendingReads = [];
   state.mutate.mockClear();
   state.confirm.mockClear();
   state.push.mockClear();
+  state.queryCacheListeners.clear();
+  state.client = state.createClient();
+  state.client.invalidateQueries.mockReset();
+  state.client.invalidateQueries.mockResolvedValue(undefined);
+  state.client.cancelQueries.mockReset();
+  state.client.cancelQueries.mockImplementation(() => {
+    for (const read of state.pendingReads) {
+      read.canceled = true;
+    }
+    state.pendingReads = [];
+    // Cancelling a paused retryer returns it to idle, as the real query does.
+    if (state.fetchStatus !== 'idle') {
+      state.fetchStatus = 'idle';
+    }
+    return Promise.resolve();
+  });
+  state.client.setQueryData.mockReset();
+  state.client.setQueryData.mockImplementation((_key: unknown, updater: unknown) => {
+    // A cache write dispatches a success state and clears the previous error.
+    state.error = false;
+    state.errorCause = null;
+    state.queryData =
+      typeof updater === 'function'
+        ? (updater as (rows: Key[] | undefined) => Key[] | undefined)(state.queryData)
+        : (updater as Key[] | undefined);
+    return state.queryData;
+  });
+  state.client.getQueryData.mockReset();
+  state.client.getQueryData.mockImplementation(() => state.queryData);
+  state.client.getQueryState.mockReset();
+  state.client.getQueryState.mockImplementation(() => ({
+    status: state.error ? 'error' : 'success',
+    fetchStatus: state.fetchStatus,
+  }));
+  state.dispatch.setEnabled.mockReset();
+  state.dispatch.test.mockReset();
+  state.dispatch.delete.mockReset();
   vi.mocked(announcingToast.success).mockClear();
   vi.mocked(announcingToast.error).mockClear();
 });
@@ -265,8 +419,8 @@ describe('ProviderKeysScreen', () => {
   it('reports the key test verdict in its own words', async () => {
     await mount();
 
-    act(() => {
-      testMutation().onSuccess?.({ outcome: 'rejected' });
+    await act(async () => {
+      await testMutation().onSuccess?.({ outcome: 'rejected' });
     });
 
     expect(announcingToast.error).toHaveBeenCalledWith(
@@ -274,8 +428,8 @@ describe('ProviderKeysScreen', () => {
     );
     expect(announcingToast.success).not.toHaveBeenCalled();
 
-    act(() => {
-      testMutation().onSuccess?.({
+    await act(async () => {
+      await testMutation().onSuccess?.({
         outcome: 'ok',
         provider: 'Anthropic',
         model: 'claude-sonnet-4',
@@ -290,8 +444,8 @@ describe('ProviderKeysScreen', () => {
   it('reports a failed test request in the same words', async () => {
     await mount();
 
-    act(() => {
-      testMutation().onError?.(new Error('socket hang up'));
+    await act(async () => {
+      await testMutation().onError?.(new Error('socket hang up'));
     });
 
     expect(announcingToast.error).toHaveBeenCalledWith('The key test failed. Try again.');
@@ -304,8 +458,8 @@ describe('ProviderKeysScreen', () => {
   ])('names the %s verdict in its own words', async (outcome, copy) => {
     await mount();
 
-    act(() => {
-      testMutation().onSuccess?.({ outcome });
+    await act(async () => {
+      await testMutation().onSuccess?.({ outcome });
     });
 
     expect(announcingToast.error).toHaveBeenCalledWith(copy);
@@ -315,8 +469,8 @@ describe('ProviderKeysScreen', () => {
   it('answers a tap whose outcome this build does not know', async () => {
     await mount();
 
-    act(() => {
-      testMutation().onSuccess?.({ outcome: 'rate-limited' });
+    await act(async () => {
+      await testMutation().onSuccess?.({ outcome: 'rate-limited' });
     });
 
     expect(announcingToast.error).toHaveBeenCalledWith('The key test failed. Try again.');
@@ -479,5 +633,816 @@ describe('ProviderKeysScreen', () => {
     }
     expect(queryError.props.variant).toBe('permission');
     expect(queryError.props.onRetry).toBeUndefined();
+  });
+
+  it('updates the cached row from the setEnabled response without refetching', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const input = { id: 'key-1', is_enabled: false };
+
+    const context = await setEnabled.onMutate?.(input);
+    expect(state.client.cancelQueries).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    const authoritative: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (server)',
+      is_enabled: false,
+      management_source: 'user',
+    };
+    await act(async () => {
+      await setEnabled.onSuccess?.(authoritative, input, context);
+      setEnabled.onSettled?.(authoritative, null, input, context);
+    });
+
+    expect(state.queryData).toEqual([
+      authoritative,
+      {
+        id: 'key-2b',
+        provider_id: 'groq',
+        provider_name: 'Groq',
+        is_enabled: false,
+        management_source: 'user',
+      },
+    ]);
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('rolls back only the failed row and ignores a stale toggle failure', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+
+    const firstInput = { id: 'key-1', is_enabled: false };
+    const firstContext = await setEnabled.onMutate?.(firstInput);
+    const secondInput = { id: 'key-2b', is_enabled: true };
+    const secondContext = await setEnabled.onMutate?.(secondInput);
+    await act(async () => {
+      await setEnabled.onError?.(new Error('toggle failed'), firstInput, firstContext);
+      setEnabled.onSettled?.(undefined, new Error('toggle failed'), firstInput, firstContext);
+    });
+    expect(state.queryData.map(row => [row.id, row.is_enabled])).toEqual([
+      ['key-1', true],
+      ['key-2b', true],
+    ]);
+
+    const newerInput = { id: 'key-1', is_enabled: false };
+    const newerContext = await setEnabled.onMutate?.(newerInput);
+    await act(async () => {
+      await setEnabled.onError?.(new Error('stale failure'), firstInput, firstContext);
+      setEnabled.onSettled?.(undefined, new Error('stale failure'), newerInput, firstContext);
+    });
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('other row failed'), secondInput, secondContext);
+      await setEnabled.onError?.(new Error('toggle failed'), newerInput, newerContext);
+    });
+  });
+
+  it('restores the confirmed row when overlapping toggles both fail', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const firstInput = { id: 'key-1', is_enabled: false };
+    const secondInput = { id: 'key-1', is_enabled: true };
+
+    const firstContext = await setEnabled.onMutate?.(firstInput);
+    const secondContext = await setEnabled.onMutate?.(secondInput);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(true);
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('first toggle failed'), firstInput, firstContext);
+    });
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(true);
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('second toggle failed'), secondInput, secondContext);
+    });
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(true);
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('cancels a refresh started while a toggle is pending before committing the row', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const input = { id: 'key-1', is_enabled: false };
+    const context = await setEnabled.onMutate?.(input);
+    const deliverStaleRead = startDelayedListRead(state.keys.map(row => ({ ...row })));
+    const authoritative: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (server)',
+      is_enabled: false,
+      management_source: 'user',
+    };
+
+    await act(async () => {
+      await setEnabled.onSuccess?.(authoritative, input, context);
+      setEnabled.onSettled?.(authoritative, null, input, context);
+    });
+    deliverStaleRead();
+
+    expect(state.queryData[0]).toEqual(authoritative);
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('cancels a refresh before rolling back to the confirmed row after a mixed toggle outcome', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const disableInput = { id: 'key-1', is_enabled: false };
+    const enableInput = { id: 'key-1', is_enabled: true };
+    const disableContext = await setEnabled.onMutate?.(disableInput);
+    const enableContext = await setEnabled.onMutate?.(enableInput);
+    const deliverStaleRead = startDelayedListRead(state.keys.map(row => ({ ...row })));
+    const disabled: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (server)',
+      is_enabled: false,
+      management_source: 'user',
+    };
+
+    await act(async () => {
+      await setEnabled.onSuccess?.(disabled, disableInput, disableContext);
+    });
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(true);
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('enable failed'), enableInput, enableContext);
+    });
+    deliverStaleRead();
+
+    expect(state.queryData.find(row => row.id === 'key-1')).toEqual(disabled);
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('drops a toggle whose auth epoch changes while its cancellation is pending', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    let releaseCancel: () => void = () => undefined;
+    state.client.cancelQueries.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseCancel = resolve;
+        })
+    );
+
+    const pending = setEnabled.onMutate?.({ id: 'key-1', is_enabled: false });
+    expect(state.client.cancelQueries).toHaveBeenCalledWith({ queryKey: [] });
+    bumpAuthEpoch();
+    releaseCancel();
+    const context = await pending;
+
+    expect(context).toBeUndefined();
+    expect(state.queryData).toEqual(state.keys);
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('drops a toggle whose sign-out starts while its cancellation is pending', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    let releaseCancel: () => void = () => undefined;
+    state.client.cancelQueries.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseCancel = resolve;
+        })
+    );
+
+    const pending = setEnabled.onMutate?.({ id: 'key-1', is_enabled: false });
+    setSignOutActive(true);
+    try {
+      releaseCancel();
+      const context = await pending;
+
+      expect(context).toBeUndefined();
+      expect(state.queryData).toEqual(state.keys);
+      expect(state.client.setQueryData).not.toHaveBeenCalled();
+    } finally {
+      setSignOutActive(false);
+    }
+  });
+
+  it('keeps a newer mount’s toggle when an unmounted screen’s success arrives late', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const firstScreen = mutationFor('setEnabled');
+    const disableInput = { id: 'key-1', is_enabled: false };
+    const disableContext = await firstScreen.onMutate?.(disableInput);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    act(() => {
+      renderer?.unmount();
+    });
+    renderer = undefined;
+    await mount();
+    const secondScreen = latestMutationFor('setEnabled');
+    const enableInput = { id: 'key-1', is_enabled: true };
+    const enableContext = await secondScreen.onMutate?.(enableInput);
+    const authoritativeEnabled: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (enabled on the server)',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    await act(async () => {
+      await secondScreen.onSuccess?.(authoritativeEnabled, enableInput, enableContext);
+    });
+    expect(state.queryData.find(row => row.id === 'key-1')).toEqual(authoritativeEnabled);
+
+    const lateDisabled: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (stale response)',
+      is_enabled: false,
+      management_source: 'user',
+    };
+    await act(async () => {
+      await firstScreen.onSuccess?.(lateDisabled, disableInput, disableContext);
+    });
+
+    expect(state.queryData.find(row => row.id === 'key-1')).toEqual(authoritativeEnabled);
+    expect(state.client.invalidateQueries).toHaveBeenCalledTimes(1);
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+  });
+
+  it('reconciles overlapping toggles that both succeed', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const disableInput = { id: 'key-1', is_enabled: false };
+    const enableInput = { id: 'key-1', is_enabled: true };
+    const disableContext = await setEnabled.onMutate?.(disableInput);
+    const enableContext = await setEnabled.onMutate?.(enableInput);
+    const disabled: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (disabled)',
+      is_enabled: false,
+      management_source: 'user',
+    };
+    const enabled: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (enabled)',
+      is_enabled: true,
+      management_source: 'user',
+    };
+
+    await act(async () => {
+      await setEnabled.onSuccess?.(disabled, disableInput, disableContext);
+    });
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await setEnabled.onSuccess?.(enabled, enableInput, enableContext);
+    });
+    expect(state.client.invalidateQueries).toHaveBeenCalledTimes(1);
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+  });
+
+  it('dispatches a toggle for the current account', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const input = { id: 'key-1', is_enabled: false };
+    const context = await setEnabled.onMutate?.(input);
+    expect(context).toBeDefined();
+    const updated = { id: 'key-1', is_enabled: false };
+    state.dispatch.setEnabled.mockResolvedValueOnce(updated);
+
+    await expect(setEnabled.mutationFn?.(input)).resolves.toEqual(updated);
+    expect(state.dispatch.setEnabled).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await setEnabled.onSuccess?.(updated, input, context);
+    });
+  });
+
+  it('reconciles instead of patching the cache when the list was in error', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    state.error = true;
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const input = { id: 'key-1', is_enabled: false };
+    const context = await setEnabled.onMutate?.(input);
+    expect(context?.stale).toBe(true);
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.error).toBe(true);
+    const authoritative: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (server)',
+      is_enabled: false,
+      management_source: 'user',
+    };
+
+    await act(async () => {
+      await setEnabled.onSuccess?.(authoritative, input, context);
+    });
+
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.error).toBe(true);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(true);
+  });
+
+  it('reconciles instead of patching the cache when the list was paused', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    state.fetchStatus = 'paused';
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const input = { id: 'key-1', is_enabled: false };
+    const context = await setEnabled.onMutate?.(input);
+    expect(context?.stale).toBe(true);
+    expect(state.client.cancelQueries).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.fetchStatus).toBe('idle');
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(true);
+    const authoritative: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (server)',
+      is_enabled: false,
+      management_source: 'user',
+    };
+
+    await act(async () => {
+      await setEnabled.onSuccess?.(authoritative, input, context);
+    });
+
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(true);
+  });
+
+  it('refuses to dispatch a toggle after its epoch changes during cancellation', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    let releaseCancel: () => void = () => undefined;
+    state.client.cancelQueries.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseCancel = resolve;
+        })
+    );
+
+    const input = { id: 'key-1', is_enabled: false };
+    const pending = setEnabled.onMutate?.(input);
+    bumpAuthEpoch();
+    releaseCancel();
+    const context = await pending;
+
+    expect(context).toBeUndefined();
+    await expect(setEnabled.mutationFn?.(input)).rejects.toThrow();
+    expect(state.dispatch.setEnabled).not.toHaveBeenCalled();
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+  });
+
+  it('refuses to dispatch a delete after its epoch changes during cancellation', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const remove = mutationFor('delete');
+    let releaseCancel: () => void = () => undefined;
+    state.client.cancelQueries.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseCancel = resolve;
+        })
+    );
+
+    const input = { id: 'key-1' };
+    const pending = remove.onMutate?.(input);
+    bumpAuthEpoch();
+    releaseCancel();
+    const context = await pending;
+
+    expect(context).toBeUndefined();
+    await expect(remove.mutationFn?.(input)).rejects.toThrow();
+    expect(state.dispatch.delete).not.toHaveBeenCalled();
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+  });
+
+  it('removes a deleted key from the cache and reaches the empty state', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    const root = await mount();
+    const remove = mutationFor('delete');
+
+    const firstInput = { id: 'key-1' };
+    const firstContext = await remove.onMutate?.(firstInput);
+    expect(state.client.cancelQueries).toHaveBeenCalledWith({ queryKey: [] });
+    await act(async () => {
+      await remove.onSuccess?.({ success: true }, firstInput, firstContext);
+      remove.onSettled?.({ success: true }, null, firstInput, firstContext);
+    });
+    expect(state.queryData.map(row => row.id)).toEqual(['key-2b']);
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+
+    const secondInput = { id: 'key-2b' };
+    const secondContext = await remove.onMutate?.(secondInput);
+    await act(async () => {
+      await remove.onSuccess?.({ success: true }, secondInput, secondContext);
+      remove.onSettled?.({ success: true }, null, secondInput, secondContext);
+    });
+    expect(state.queryData).toEqual([]);
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+
+    act(() => {
+      renderer?.update(createElement(ProviderKeysScreen, {}));
+    });
+    expect(
+      (renderer?.root ?? root).findAll(node => Object.is(node.type, 'EmptyState'))
+    ).toHaveLength(1);
+  });
+
+  it('leaves the cached keys untouched when sign-out starts before delete settles', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const remove = mutationFor('delete');
+    const input = { id: 'key-1' };
+    const context = await remove.onMutate?.(input);
+
+    setSignOutActive(true);
+    try {
+      await act(async () => {
+        await remove.onSuccess?.({ success: true }, input, context);
+        remove.onSettled?.({ success: true }, null, input, context);
+      });
+      expect(state.queryData).toEqual(state.keys);
+      expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+    } finally {
+      setSignOutActive(false);
+    }
+  });
+
+  it('leaves the cached keys untouched when delete fails', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const remove = mutationFor('delete');
+    const input = { id: 'key-1' };
+    const context = await remove.onMutate?.(input);
+
+    await act(async () => {
+      await remove.onError?.(new Error('delete failed'), input, context);
+      remove.onSettled?.(undefined, new Error('delete failed'), input, context);
+    });
+
+    expect(state.queryData).toEqual(state.keys);
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('does not update the cached keys when the account changes before delete settles', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const remove = mutationFor('delete');
+    const input = { id: 'key-1' };
+    const context = await remove.onMutate?.(input);
+
+    bumpAuthEpoch();
+    await act(async () => {
+      await remove.onSuccess?.({ success: true }, input, context);
+      remove.onSettled?.({ success: true }, null, input, context);
+    });
+
+    expect(state.queryData).toEqual(state.keys);
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('cancels a refresh started while a delete is pending before removing the row', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const remove = mutationFor('delete');
+    const input = { id: 'key-1' };
+    const context = await remove.onMutate?.(input);
+    const deliverStaleRead = startDelayedListRead(state.keys.map(row => ({ ...row })));
+
+    await act(async () => {
+      await remove.onSuccess?.({ success: true }, input, context);
+      remove.onSettled?.({ success: true }, null, input, context);
+    });
+    deliverStaleRead();
+
+    expect(state.queryData.map(row => row.id)).toEqual(['key-2b']);
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('reconciles instead of removing the row when the list was paused', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    state.fetchStatus = 'paused';
+    await mount();
+    const remove = mutationFor('delete');
+    const input = { id: 'key-1' };
+    const context = await remove.onMutate?.(input);
+    expect(context?.stale).toBe(true);
+    expect(state.fetchStatus).toBe('idle');
+
+    await act(async () => {
+      await remove.onSuccess?.({ success: true }, input, context);
+      remove.onSettled?.({ success: true }, null, input, context);
+    });
+
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.queryData.map(row => row.id)).toEqual(['key-1', 'key-2b']);
+  });
+
+  it.each(['paused', 'error'] as const)(
+    'rolls back a failed toggle that became %s mid-flight and reconciles',
+    async staleKind => {
+      state.queryData = state.keys.map(row => ({ ...row }));
+      await mount();
+      const setEnabled = mutationFor('setEnabled');
+      const input = { id: 'key-1', is_enabled: false };
+      const context = await setEnabled.onMutate?.(input);
+      expect(context?.stale).toBe(false);
+      expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+      if (staleKind === 'paused') {
+        state.fetchStatus = 'paused';
+      } else {
+        state.error = true;
+      }
+
+      await act(async () => {
+        await setEnabled.onError?.(new Error('toggle failed'), input, context);
+        await Promise.resolve();
+      });
+
+      expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(true);
+      expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+    }
+  );
+
+  it('keeps the list reconciling after an invalidation without a completed read', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    state.fetchStatus = 'paused';
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const firstInput = { id: 'key-1', is_enabled: false };
+    const firstContext = await setEnabled.onMutate?.(firstInput);
+    const authoritative: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (server)',
+      is_enabled: false,
+      management_source: 'user',
+    };
+
+    await act(async () => {
+      await setEnabled.onSuccess?.(authoritative, firstInput, firstContext);
+    });
+    expect(state.client.invalidateQueries).toHaveBeenCalledTimes(1);
+
+    // Invalidation can resolve without a fetch (inactive observer) or settle
+    // after cancellation; neither counts as a completed read.
+    emitListQueryAction('invalidate');
+    emitListQueryAction('fetch');
+    const secondInput = { id: 'key-2b', is_enabled: true };
+    const secondContext = await setEnabled.onMutate?.(secondInput);
+    expect(secondContext?.stale).toBe(true);
+    expect(state.queryData.find(row => row.id === 'key-2b')?.is_enabled).toBe(false);
+
+    emitListQueryAction('success');
+    const thirdInput = { id: 'key-2b', is_enabled: true };
+    const thirdContext = await setEnabled.onMutate?.(thirdInput);
+    expect(thirdContext?.stale).toBe(false);
+    expect(state.queryData.find(row => row.id === 'key-2b')?.is_enabled).toBe(true);
+  });
+
+  it('restores the confirmed row when a newer stale toggle fails after an older fresh toggle', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const firstInput = { id: 'key-1', is_enabled: false };
+    const firstContext = await setEnabled.onMutate?.(firstInput);
+    expect(firstContext?.stale).toBe(false);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    state.fetchStatus = 'paused';
+    const secondInput = { id: 'key-1', is_enabled: true };
+    const secondContext = await setEnabled.onMutate?.(secondInput);
+    expect(secondContext?.stale).toBe(true);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('older toggle failed'), firstInput, firstContext);
+    });
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('newer toggle failed'), secondInput, secondContext);
+    });
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(true);
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+  });
+
+  it('keeps toggles on different rows reconciling instead of canceling each other', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    state.fetchStatus = 'paused';
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const key1Input = { id: 'key-1', is_enabled: false };
+    const key2Input = { id: 'key-2b', is_enabled: true };
+
+    const firstContext = await setEnabled.onMutate?.(key1Input);
+    expect(firstContext?.stale).toBe(true);
+    expect(state.client.cancelQueries).toHaveBeenCalledTimes(1);
+    expect(state.fetchStatus).toBe('idle');
+
+    const secondContext = await setEnabled.onMutate?.(key2Input);
+    expect(secondContext?.stale).toBe(true);
+    expect(state.client.cancelQueries).toHaveBeenCalledTimes(1);
+    expect(state.queryData.map(row => [row.id, row.is_enabled])).toEqual([
+      ['key-1', true],
+      ['key-2b', false],
+    ]);
+
+    const [firstKey, secondKey] = state.keys;
+    if (!firstKey || !secondKey) {
+      throw new Error('missing seeded keys');
+    }
+    const updatedKey1: Key = { ...firstKey, is_enabled: false };
+    const updatedKey2: Key = { ...secondKey, is_enabled: true };
+    await act(async () => {
+      await setEnabled.onSuccess?.(updatedKey1, key1Input, firstContext);
+      await setEnabled.onSuccess?.(updatedKey2, key2Input, secondContext);
+    });
+
+    expect(state.client.invalidateQueries).toHaveBeenCalledTimes(2);
+    expect(state.client.cancelQueries).toHaveBeenCalledTimes(1);
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.queryData.map(row => [row.id, row.is_enabled])).toEqual([
+      ['key-1', true],
+      ['key-2b', false],
+    ]);
+  });
+
+  it('restores the confirmed row when an older toggle fails after a stale success', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const firstInput = { id: 'key-1', is_enabled: false };
+    const firstContext = await setEnabled.onMutate?.(firstInput);
+    expect(firstContext?.stale).toBe(false);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    state.fetchStatus = 'paused';
+    const secondInput = { id: 'key-1', is_enabled: true };
+    const secondContext = await setEnabled.onMutate?.(secondInput);
+    expect(secondContext?.stale).toBe(true);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    const authoritative: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (stale confirmation)',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    await act(async () => {
+      await setEnabled.onSuccess?.(authoritative, secondInput, secondContext);
+    });
+    expect(state.client.invalidateQueries).toHaveBeenCalledTimes(1);
+    expect(state.queryData.find(row => row.id === 'key-1')).toEqual(authoritative);
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('older toggle failed'), firstInput, firstContext);
+    });
+
+    expect(state.queryData.find(row => row.id === 'key-1')).toEqual(authoritative);
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+  });
+
+  it('restores the confirmed row when an older fresh toggle fails before a newer stale toggle succeeds', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const firstInput = { id: 'key-1', is_enabled: false };
+    const firstContext = await setEnabled.onMutate?.(firstInput);
+    expect(firstContext?.stale).toBe(false);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    state.fetchStatus = 'paused';
+    const secondInput = { id: 'key-1', is_enabled: true };
+    const secondContext = await setEnabled.onMutate?.(secondInput);
+    expect(secondContext?.stale).toBe(true);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('older toggle failed'), firstInput, firstContext);
+    });
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    const authoritative: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (stale confirmation)',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    await act(async () => {
+      await setEnabled.onSuccess?.(authoritative, secondInput, secondContext);
+    });
+
+    expect(state.queryData.find(row => row.id === 'key-1')).toEqual(authoritative);
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+  });
+
+  it('does not roll back a pending toggle when a server read confirms the optimistic row', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const input = { id: 'key-1', is_enabled: false };
+    const context = await setEnabled.onMutate?.(input);
+    const optimisticRow = state.queryData.find(row => row.id === 'key-1');
+    expect(optimisticRow?.is_enabled).toBe(false);
+
+    // Structural sharing keeps the exact optimistic row object when the
+    // authoritative read returns the same values.
+    emitListQueryAction('success');
+    expect(state.queryData.find(row => row.id === 'key-1')).toBe(optimisticRow);
+    state.client.setQueryData.mockClear();
+    state.fetchStatus = 'paused';
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('toggle failed'), input, context);
+    });
+
+    expect(state.queryData.find(row => row.id === 'key-1')).toBe(optimisticRow);
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+  });
+
+  it('does not overwrite a refetched row when a pending toggle fails stale', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const input = { id: 'key-1', is_enabled: false };
+    const context = await setEnabled.onMutate?.(input);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    // A retry/refetch settles with authoritative server rows that replace the
+    // optimistic snapshot while the mutation is still pending.
+    const refreshed: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (refetched)',
+      is_enabled: false,
+      management_source: 'user',
+    };
+    state.queryData = state.keys.map(row => (row.id === 'key-1' ? refreshed : { ...row }));
+    state.client.setQueryData.mockClear();
+    state.fetchStatus = 'paused';
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('toggle failed'), input, context);
+    });
+
+    expect(state.queryData[0]).toEqual(refreshed);
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+  });
+
+  it('rolls a reused toggle track back to the row confirmed by a settled read', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const input = { id: 'key-1', is_enabled: false };
+    const firstContext = await setEnabled.onMutate?.(input);
+    expect(firstContext?.stale).toBe(false);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    const refreshed: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (server)',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    state.queryData = state.keys.map(row => (row.id === 'key-1' ? refreshed : { ...row }));
+    emitListQueryAction('success');
+
+    const secondContext = await setEnabled.onMutate?.(input);
+    expect(secondContext?.stale).toBe(false);
+    expect(state.queryData.find(row => row.id === 'key-1')).toEqual({
+      ...refreshed,
+      is_enabled: false,
+    });
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('toggle failed'), input, secondContext);
+    });
+
+    expect(state.queryData.find(row => row.id === 'key-1')).toEqual(refreshed);
   });
 });

@@ -55,6 +55,7 @@ import {
 } from './session-deletion';
 import { useSessionDeletion } from './hooks/useSessionDeletion';
 import { useManager } from './CloudAgentProvider';
+import { useMarkdownParseCache } from './markdown-parse-cache';
 import type { StoredSession } from './types';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import { useResizableSidebar } from '@/hooks/useResizableSidebar';
@@ -298,6 +299,7 @@ function CloudSidebarLayoutContent({
   const pendingNavigationRef = useRef<PendingChatNavigation>(null);
 
   const manager = useManager();
+  const markdownParseCache = useMarkdownParseCache();
   const activity = useAtomValue(manager.atoms.activity);
   const isStreaming = useAtomValue(manager.atoms.isStreaming);
   const activeQuestion = useAtomValue(manager.atoms.activeQuestion);
@@ -1231,6 +1233,7 @@ function CloudSidebarLayoutContent({
           sessionIds: deletedSessionIds,
           queryClient,
           trpc,
+          markdownParseCache,
         });
         navigateAfterWorkspaceDeletion(worktreeId, deletedSessionIds);
         await invalidateSessionQueries({ queryClient, trpc });
@@ -1256,6 +1259,7 @@ function CloudSidebarLayoutContent({
     deleteWorktree,
     deletingSessionWorktreeIds,
     deletingWorktreeIds,
+    markdownParseCache,
     navigateAfterWorkspaceDeletion,
     organizationId,
     queryClient,

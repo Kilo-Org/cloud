@@ -142,9 +142,14 @@ const verifyTypingTargetAndFocus = async (input: {
   readonly session: BrowserToolInteractSession;
   readonly target: BrowserToolUniqueTarget;
   readonly targetText: string;
-}): Promise<string | undefined> =>
-  (await verifyTargetStillPlain(input)) ??
-  (await verifyFocusedStillPlain(input.session, input.guard, input.targetText));
+}): Promise<string | undefined> => {
+  const [targetBlocked, focusBlocked] = await Promise.all([
+    verifyTargetStillPlain(input),
+    verifyFocusedStillPlain(input.session, input.guard, input.targetText),
+  ]);
+
+  return targetBlocked ?? focusBlocked;
+};
 
 const resolveTargetOrError = async (
   session: BrowserToolInteractSession,
@@ -747,6 +752,11 @@ const TYPING_REFUSAL_FUNCTION = `function (element) {
  * the sensitive-step probe classifies by, a date-like input gets its value set
  * with `input` and `change`, and any other editable field is focused with its
  * whole content selected so the inserted text replaces it.
+ *
+ * For guarded typing, callers pass `deferDirectFill` so a date-like input is
+ * only focused and reports `direct-ready`; after the caller re-verifies the
+ * target, `COMMIT_DIRECT_FILL_FUNCTION` re-resolves the element, sets the
+ * value, and dispatches `input` and `change`.
  */
 const DIRECT_FILL_SET_VALUE_TYPES =
   "['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week']";

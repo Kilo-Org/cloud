@@ -26,6 +26,7 @@ import {
   useGitLabStatus,
 } from '@/lib/hooks/use-code-reviewer';
 import { useReviewList } from '@/lib/hooks/use-code-reviews';
+import { useReviewListFirstPageRefresh } from '@/lib/hooks/use-review-list-first-page-refresh';
 import { queryBodyFailure, useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import { useReviewerPermission } from '@/lib/hooks/use-reviewer-permission';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
@@ -68,7 +69,8 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
     error,
     refetch,
   } = useReviewList(scope);
-  useRouteForegroundRefresh([[['codeReviews']]]);
+  const refreshFirstPage = useReviewListFirstPageRefresh(scope);
+  useRouteForegroundRefresh([[['codeReviews']]], { onRefresh: refreshFirstPage });
   const githubStatus = useGitHubStatus(scope);
   const gitlabStatus = useGitLabStatus(scope);
   // The manual-review action exists only for the platforms whose review it can

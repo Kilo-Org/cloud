@@ -1,6 +1,6 @@
 import 'server-only';
 import { computeMemberIdSql } from '@kilocode/worker-utils/compute-member';
-import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
 import {
   cli_sessions_v2,
   cloud_billing_sku,
@@ -12,7 +12,8 @@ import {
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { CLOUD_AGENT_CONTAINER_SKUS } from '@kilocode/worker-utils/cloud-agent-compute';
 import {
-  findManifestWorkspaceForSession,
+  findWorkspaceSessionPlacement,
+  legacySessionScopeSql,
   readWorkspaceRegistryRows,
 } from './worktree-session-manifest';
 
@@ -57,36 +58,19 @@ export async function readSessionComputeCharges(
   database: Database,
   input: { kiloSessionId: string; userId: string; organizationId: string | null }
 ) {
-  const scope = and(
-    eq(cli_sessions_v2.kilo_user_id, input.userId),
-    input.organizationId === null
-      ? isNull(cli_sessions_v2.organization_id)
-      : eq(cli_sessions_v2.organization_id, input.organizationId)
-  );
-  // The workspace manifest names the chat and every sibling that shared its sandbox. The retired
-  // row is consulted only for a chat no manifest carries.
-  const placement = await findManifestWorkspaceForSession(
+  const scope = legacySessionScopeSql({
+    userId: input.userId,
+    organizationId: input.organizationId,
+  });
+  // The workspace manifest names the chat and every sibling that shared its sandbox. A live
+  // retired row is consulted only for a chat no manifest carries, under the same scope rules.
+  const placement = await findWorkspaceSessionPlacement(
     database,
     { userId: input.userId, organizationId: input.organizationId },
-    input.kiloSessionId
+    { sessionId: input.kiloSessionId }
   );
-  let cloudAgentSessionId: string | null = null;
-  let worktreeId: string | null = null;
-  if (placement !== null) {
-    cloudAgentSessionId = placement.cloudAgentSessionId;
-    worktreeId = placement.worktreeId;
-  } else {
-    const [session] = await database
-      .select({
-        cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-        worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
-      })
-      .from(cli_sessions_v2)
-      .where(and(scope, eq(cli_sessions_v2.session_id, input.kiloSessionId)))
-      .limit(1);
-    cloudAgentSessionId = session?.cloudAgentSessionId ?? null;
-    worktreeId = session?.worktreeId ?? null;
-  }
+  const cloudAgentSessionId = placement?.cloudAgentSessionId ?? null;
+  const worktreeId = placement?.worktreeId ?? null;
   if (!cloudAgentSessionId) return null;
 
   // The sandbox bill belongs to every chat the workspace manifest names and to every chat still
@@ -95,8 +79,8 @@ export async function readSessionComputeCharges(
   // whose manifest is still empty therefore keeps the retired sibling query, and a partial one
   // unions both.
   let manifestRuntimeIds: string[] = [];
-  if (placement !== null) {
-    manifestRuntimeIds = placement.workspace.manifest.map(entry => entry.cloudAgentSessionId);
+  if (placement?.source === 'manifest') {
+    manifestRuntimeIds = placement.manifest.map(entry => entry.cloudAgentSessionId);
   } else if (worktreeId !== null) {
     const [workspace] = await readWorkspaceRegistryRows(
       database,

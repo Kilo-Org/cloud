@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
@@ -50,6 +50,31 @@ const CLOUD_AGENT_SESSION_PREFIXES = ['agent_', 'workspace_'] as const;
 
 function isCloudAgentSessionId(value: string): boolean {
   return CLOUD_AGENT_SESSION_PREFIXES.some(prefix => value.startsWith(prefix));
+}
+
+const INVALID_SESSION_ID_MESSAGE =
+  'Invalid session ID. Expected a UUID, a v2 ID (ses_...), or a cloud agent session ID (agent_... or workspace_...)';
+
+type ParsedSessionId =
+  | { kind: 'empty'; value: null }
+  | { kind: 'invalid'; value: string }
+  | { kind: 'cloud-agent'; value: string }
+  | { kind: 'direct'; value: string };
+
+function parseSessionIdParam(value: string | null): ParsedSessionId {
+  if (!value) {
+    return { kind: 'empty', value: null };
+  }
+
+  if (isCloudAgentSessionId(value)) {
+    return { kind: 'cloud-agent', value };
+  }
+
+  if (UUID_REGEX.test(value) || value.startsWith(SES_PREFIX)) {
+    return { kind: 'direct', value };
+  }
+
+  return { kind: 'invalid', value };
 }
 
 function formatModelLabel(providerId: unknown, modelId: unknown): string | null {
@@ -126,38 +151,40 @@ export function SessionTraceViewer() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const sessionIdFromUrl = searchParams.get('sessionId');
+  const parsedSessionId = useMemo(() => parseSessionIdParam(sessionIdFromUrl), [sessionIdFromUrl]);
+  const searchedSessionId = parsedSessionId.kind === 'direct' ? parsedSessionId.value : null;
+  const pendingAgentId = parsedSessionId.kind === 'cloud-agent' ? parsedSessionId.value : null;
 
-  const [inputValue, setInputValue] = useState('');
-  const [searchedSessionId, setSearchedSessionId] = useState<string | null>(null);
-  const [validationError, setValidationError] = useState<string | null>(null);
-  const [pendingAgentId, setPendingAgentId] = useState<string | null>(null);
-  const [resolvedFromAgent, setResolvedFromAgent] = useState<string | null>(null);
+  const [inputValue, setInputValue] = useState(sessionIdFromUrl ?? '');
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [resolvedFromAgent, setResolvedFromAgent] = useState<{
+    agentId: string;
+    sessionId: string;
+  } | null>(null);
   const permissions = useAdminPermissions();
   const canViewSessions = permissions.canViewSessions;
+
+  const latestRequestedSessionIdRef = useRef<string | null>(sessionIdFromUrl ?? null);
+
+  useEffect(() => {
+    latestRequestedSessionIdRef.current = sessionIdFromUrl ?? null;
+    setInputValue(sessionIdFromUrl ?? '');
+    setSubmitError(null);
+  }, [sessionIdFromUrl]);
 
   const resolveQuery = useAdminResolveCloudAgentSession(pendingAgentId, canViewSessions);
 
   useEffect(() => {
-    if (resolveQuery.data?.session_id && pendingAgentId) {
-      const resolved = resolveQuery.data.session_id;
-      setResolvedFromAgent(pendingAgentId);
-      setPendingAgentId(null);
-      setSearchedSessionId(resolved);
-      router.replace(`/admin/session-traces?sessionId=${resolved}`);
-    }
-  }, [resolveQuery.data, pendingAgentId, router]);
+    const resolved = resolveQuery.data?.session_id;
+    if (!pendingAgentId || !resolved) return;
+    // Ignore in-flight resolutions for a session the user has already searched away from.
+    if (latestRequestedSessionIdRef.current !== pendingAgentId) return;
+    setResolvedFromAgent({ agentId: pendingAgentId, sessionId: resolved });
+    router.replace(`/admin/session-traces?sessionId=${encodeURIComponent(resolved)}`);
+  }, [pendingAgentId, resolveQuery.data?.session_id, router]);
 
-  useEffect(() => {
-    if (!sessionIdFromUrl) return;
-    if (isCloudAgentSessionId(sessionIdFromUrl)) {
-      setInputValue(sessionIdFromUrl);
-      setPendingAgentId(sessionIdFromUrl);
-      setSearchedSessionId(null);
-    } else if (UUID_REGEX.test(sessionIdFromUrl) || sessionIdFromUrl.startsWith(SES_PREFIX)) {
-      setInputValue(sessionIdFromUrl);
-      setSearchedSessionId(sessionIdFromUrl);
-    }
-  }, [sessionIdFromUrl]);
+  const validationError =
+    submitError ?? (parsedSessionId.kind === 'invalid' ? INVALID_SESSION_ID_MESSAGE : null);
 
   const sessionQuery = useAdminSessionTrace(searchedSessionId, canViewSessions);
   const cloudAgentSessionIdentity = sessionQuery.data
@@ -176,29 +203,18 @@ export function SessionTraceViewer() {
   const handleSearch = () => {
     const trimmed = inputValue.trim();
     if (!trimmed) {
-      setValidationError('Please enter a session ID');
+      setSubmitError('Please enter a session ID');
       return;
     }
 
-    const isCloudAgent = isCloudAgentSessionId(trimmed);
-    if (!UUID_REGEX.test(trimmed) && !trimmed.startsWith(SES_PREFIX) && !isCloudAgent) {
-      setValidationError(
-        'Invalid session ID. Expected a UUID, a v2 ID (ses_...), or a cloud agent session ID (agent_... or workspace_...)'
-      );
+    if (parseSessionIdParam(trimmed).kind === 'invalid') {
+      setSubmitError(INVALID_SESSION_ID_MESSAGE);
       return;
     }
 
-    setValidationError(null);
-    setResolvedFromAgent(null);
-
-    if (isCloudAgent) {
-      setPendingAgentId(trimmed);
-      setSearchedSessionId(null);
-    } else {
-      setPendingAgentId(null);
-      setSearchedSessionId(trimmed);
-      router.replace(`/admin/session-traces?sessionId=${trimmed}`);
-    }
+    setSubmitError(null);
+    latestRequestedSessionIdRef.current = trimmed;
+    router.replace(`/admin/session-traces?sessionId=${encodeURIComponent(trimmed)}`);
   };
 
   const downloadJson = (data: unknown, filename: string) => {
@@ -353,16 +369,18 @@ export function SessionTraceViewer() {
           </Alert>
         )}
 
-        {resolvedFromAgent && (
-          <Alert>
-            <AlertDescription>
-              Resolved from cloud agent session{' '}
-              <code className="bg-muted rounded px-1 py-0.5 font-mono text-sm">
-                {resolvedFromAgent}
-              </code>
-            </AlertDescription>
-          </Alert>
-        )}
+        {resolvedFromAgent &&
+          parsedSessionId.kind === 'direct' &&
+          resolvedFromAgent.sessionId === parsedSessionId.value && (
+            <Alert>
+              <AlertDescription>
+                Resolved from cloud agent session{' '}
+                <code className="bg-muted rounded px-1 py-0.5 font-mono text-sm">
+                  {resolvedFromAgent.agentId}
+                </code>
+              </AlertDescription>
+            </Alert>
+          )}
 
         {sessionQuery.isError && (
           <Alert variant="destructive">

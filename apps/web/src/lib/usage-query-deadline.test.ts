@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { db } from '@kilocode/web-shared/lib/drizzle';
 import { timedUsageQuery } from '@/lib/usage-query';
 import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
@@ -132,6 +133,107 @@ describe('timedUsageQuery under a deadline-bounded read scope', () => {
     ).rejects.toMatchObject({ code: 'TIMEOUT' });
 
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  test('clamps the unlimited zero timeout sentinel to the remaining deadline budget', async () => {
+    const { db: fake, execute } = fakeDb();
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    let seenTimeoutMs: number | undefined;
+
+    await withUsageReadScope(
+      async () => {
+        await timedUsageQuery({ ...params, db: fake, timeoutMs: 0 }, async (_tx, { timeoutMs }) => {
+          seenTimeoutMs = timeoutMs;
+          return [];
+        });
+      },
+      { now: () => 1000, deadlineAt: 1800 }
+    );
+
+    expect(new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0] as never).sql).toBe(
+      "SET LOCAL statement_timeout = '800'"
+    );
+    expect(seenTimeoutMs).toBe(800);
+    expect(JSON.parse(String(logSpy.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'usage_query',
+      timeoutMs: 800,
+    });
+  });
+
+  test('re-clamps the zero timeout sentinel when acquiring the transaction consumes the budget', async () => {
+    let now = 1000;
+    let seenTimeoutMs: number | undefined;
+    const execute = jest.fn(async (_statement: unknown) => ({ rows: [] }));
+    const transaction = jest.fn(
+      async (callback: (tx: { execute: typeof execute }) => Promise<unknown>) => {
+        now = 1400;
+        return callback({ execute });
+      }
+    );
+    const fake = { transaction } as unknown as FakeDb;
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await withUsageReadScope(
+      async () => {
+        await timedUsageQuery({ ...params, db: fake, timeoutMs: 0 }, async (_tx, { timeoutMs }) => {
+          seenTimeoutMs = timeoutMs;
+          return [];
+        });
+      },
+      { now: () => now, deadlineAt: 1800 }
+    );
+
+    expect(new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0] as never).sql).toBe(
+      "SET LOCAL statement_timeout = '400'"
+    );
+    expect(seenTimeoutMs).toBe(400);
+    expect(JSON.parse(String(logSpy.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'usage_query',
+      timeoutMs: 400,
+    });
+  });
+
+  test('preserves the zero timeout sentinel without a read scope deadline', async () => {
+    const { db: fake, execute } = fakeDb();
+    let seenTimeoutMs: number | undefined;
+
+    await withUsageReadScope(
+      async () => {
+        await timedUsageQuery({ ...params, db: fake, timeoutMs: 0 }, async (_tx, { timeoutMs }) => {
+          seenTimeoutMs = timeoutMs;
+          return [];
+        });
+      },
+      { now: () => 1000 }
+    );
+
+    expect(new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0] as never).sql).toBe(
+      "SET LOCAL statement_timeout = '0'"
+    );
+    expect(seenTimeoutMs).toBe(0);
+  });
+
+  test('preserves the zero timeout sentinel when ignoring a bounded read scope deadline', async () => {
+    const { db: fake, execute } = fakeDb();
+    let seenTimeoutMs: number | undefined;
+
+    await withUsageReadScope(
+      async () => {
+        await timedUsageQuery(
+          { ...params, db: fake, timeoutMs: 0, ignoreReadScopeDeadline: true },
+          async (_tx, { timeoutMs }) => {
+            seenTimeoutMs = timeoutMs;
+            return [];
+          }
+        );
+      },
+      { now: () => 2000, deadlineAt: 1800 }
+    );
+
+    expect(new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0] as never).sql).toBe(
+      "SET LOCAL statement_timeout = '0'"
+    );
+    expect(seenTimeoutMs).toBe(0);
   });
 
   test('ignores the read scope deadline when asked for a shared cached lookup', async () => {

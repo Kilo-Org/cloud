@@ -584,12 +584,14 @@ function EnterpriseModelAccess({
       )}
       <Tabs
         defaultValue="models"
+        // Lets the end of the page scroll clear of the fixed status bar.
+        className={hasUnsavedChanges ? 'max-xl:pb-32' : undefined}
         onValueChange={value => {
           setActiveTab(value);
           if (value === 'auto-routing') setAutoRoutingTabMounted(true);
         }}
       >
-        <TabsList className="w-fit">
+        <TabsList className="w-fit max-sm:grid max-sm:h-auto max-sm:w-full max-sm:grid-cols-2 max-sm:*:min-h-11">
           <TabsTrigger value="models">Models</TabsTrigger>
           <TabsTrigger value="providers">Providers</TabsTrigger>
           <TabsTrigger value="auto-routing">Auto routing</TabsTrigger>

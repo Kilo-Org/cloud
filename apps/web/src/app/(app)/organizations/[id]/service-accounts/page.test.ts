@@ -18,7 +18,11 @@ const mockGetAuthorizedOrgContext = jest.fn();
 const mockGetCredentialCardReference = jest.fn(
   async (_userId: string, _auth: unknown) => 'session-ref-1'
 );
+const mockCanManageOrganization = jest.fn((_role: string | undefined) => false);
 
+jest.mock('@kilocode/app-shared/organizations', () => ({
+  canManageOrganization: mockCanManageOrganization,
+}));
 jest.mock('@/lib/organizations/organization-auth', () => ({
   getAuthorizedOrgContext: mockGetAuthorizedOrgContext,
 }));
@@ -81,6 +85,9 @@ function propsOf(node: React.ReactNode): { organizationId: string; sessionRef: s
 describe('OrganizationServiceAccountsPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockCanManageOrganization.mockImplementation(
+      (role: string | undefined) => role === 'owner' || role === 'admin'
+    );
   });
 
   it('reuses the layout auth context for member owners without re-authorizing', async () => {
@@ -89,6 +96,22 @@ describe('OrganizationServiceAccountsPage', () => {
     const result = await renderServiceAccounts(auth, 'owner');
 
     expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
+    expect(mockCanManageOrganization.mock.calls).toEqual([['owner'], ['owner']]);
+    expect(mockGetCredentialCardReference).toHaveBeenCalledTimes(1);
+    expect(mockGetCredentialCardReference).toHaveBeenCalledWith('user-1', auth);
+    expect(propsOf(result)).toEqual({
+      organizationId: ORG_ID,
+      sessionRef: 'session-ref-1',
+    });
+  });
+
+  it('reuses the layout auth context for member admins', async () => {
+    const auth = authFor({ kind: 'member', role: 'admin' }, 'admin');
+
+    const result = await renderServiceAccounts(auth, 'admin');
+
+    expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
+    expect(mockCanManageOrganization.mock.calls).toEqual([['admin'], ['admin']]);
     expect(mockGetCredentialCardReference).toHaveBeenCalledTimes(1);
     expect(mockGetCredentialCardReference).toHaveBeenCalledWith('user-1', auth);
     expect(propsOf(result)).toEqual({
@@ -120,5 +143,43 @@ describe('OrganizationServiceAccountsPage', () => {
     expect((result as React.ReactElement<{ children: string }>).props.children).toContain(
       'Only organization owners and admins can manage service accounts.'
     );
+  });
+
+  it('renders the notice for billing managers', async () => {
+    const auth = authFor({ kind: 'member', role: 'billing_manager' }, 'billing_manager');
+
+    const result = await renderServiceAccounts(auth, 'billing_manager');
+
+    expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
+    expect(mockCanManageOrganization.mock.calls).toEqual([['billing_manager']]);
+    expect(mockGetCredentialCardReference).not.toHaveBeenCalled();
+    expect((result as React.ReactElement<{ children: string }>).props.children).toContain(
+      'Only organization owners and admins can manage service accounts.'
+    );
+  });
+
+  it('delegates the page gate to the canonical organization role helper', async () => {
+    const auth = authFor({ kind: 'member', role: 'owner' }, 'owner');
+    mockCanManageOrganization.mockImplementationOnce(() => false);
+
+    const result = await renderServiceAccounts(auth, 'owner');
+
+    expect(mockGetCredentialCardReference).not.toHaveBeenCalled();
+    expect((result as React.ReactElement<{ children: string }>).props.children).toContain(
+      'Only organization owners and admins can manage service accounts.'
+    );
+  });
+
+  it('delegates the credential card gate to the canonical organization role helper', async () => {
+    const auth = authFor({ kind: 'member', role: 'owner' }, 'owner');
+    mockCanManageOrganization.mockReturnValueOnce(true).mockReturnValueOnce(false);
+
+    const result = await renderServiceAccounts(auth, 'owner');
+
+    expect(mockGetCredentialCardReference).not.toHaveBeenCalled();
+    expect(propsOf(result)).toEqual({
+      organizationId: ORG_ID,
+      sessionRef: null,
+    });
   });
 });

@@ -4,13 +4,12 @@ import {
   type InternalReadProxyBillingVercelChargesRequest,
   type InternalReadProxyBillingVercelChargesResult,
 } from '@kilocode/sts-contracts';
-import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { encodeRouteOutput, type RouteExecutionOutput } from '../routes';
 import {
   UPSTREAM_UNAVAILABLE,
-  mapUpstreamStatus,
-  readBoundedResponse,
+  fetchBoundedUpstream,
+  fetchBoundedUpstreamWithTimeout,
   redactSensitive,
 } from '../upstream';
 import {
@@ -162,9 +161,6 @@ export async function executeVercelBillingCharges(args: {
   const cacheKey = `${args.body.startDate}:${args.body.endDate}`;
   const cached = vercelBillingCache.get(cacheKey, startedAtMs);
   if (cached !== undefined) return cached;
-  const timeoutMs = Math.min(TIMEOUT_MS, args.hardDeadlineMs - startedAtMs - 1);
-  if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
-  const deadlineMs = startedAtMs + timeoutMs;
   const fromIso = `${args.body.startDate}T00:00:00.000Z`;
   const toIso = nextDayIso(args.body.endDate);
   const url = new URL(VERCEL_CHARGES_URL);
@@ -172,63 +168,46 @@ export async function executeVercelBillingCharges(args: {
   url.searchParams.set('from', fromIso);
   url.searchParams.set('to', toIso);
 
-  return await withTimeoutSignal(timeoutMs, async signal => {
-    // Call unbound: workerd's global fetch throws "Illegal invocation" when `this` is `args`.
-    const { fetchImpl } = args;
-    let response: Response;
-    try {
-      response = await fetchImpl(url, {
-        method: 'GET',
-        redirect: 'manual',
-        headers: {
-          Authorization: `Bearer ${args.token}`,
-          'User-Agent': 'kilo-internal-read-proxy/1.0',
-          Accept: 'application/jsonl, application/json',
+  return await fetchBoundedUpstreamWithTimeout({
+    timeoutMs: TIMEOUT_MS,
+    hardDeadlineMs: args.hardDeadlineMs,
+    timeoutValue: () => encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES),
+    run: async ({ signal, deadlineMs }) => {
+      const fetched = await fetchBoundedUpstream({
+        fetchImpl: args.fetchImpl,
+        url,
+        init: {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${args.token}`,
+            'User-Agent': 'kilo-internal-read-proxy/1.0',
+            Accept: 'application/jsonl, application/json',
+          },
         },
         signal,
+        maxBytes: MAX_UPSTREAM_BYTES,
+        deadlineMs,
       });
-    } catch {
-      return encodeRouteOutput(
-        signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
-        MAX_RESPONSE_BYTES
-      );
-    }
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
-      return encodeRouteOutput(
-        mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
-        MAX_RESPONSE_BYTES
-      );
-    }
-    const read = await readBoundedResponse(response, MAX_UPSTREAM_BYTES, deadlineMs);
-    if (!read.ok) {
-      return encodeRouteOutput(
-        read.kind === 'unavailable' && signal.aborted
-          ? { status: 'timeout' }
-          : read.kind === 'unavailable'
-            ? UPSTREAM_UNAVAILABLE
-            : { status: read.kind },
-        MAX_RESPONSE_BYTES
-      );
-    }
-    const aggregated = parseAndAggregateFocusJsonl(DECODER.decode(read.bytes));
-    if (aggregated === null) {
-      return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
-    }
-    // Keep every charge group or refuse the response at the byte limit.
-    const result: InternalReadProxyBillingVercelChargesResult = {
-      status: 'ok',
-      rows: aggregated,
-      rowCount: aggregated.length,
-      truncated: false,
-      durationMs: Math.max(0, Date.now() - startedAtMs),
-    };
-    const output = encodeRouteOutput(result, MAX_RESPONSE_BYTES);
-    if (output.status === 'ok') {
-      // Cap audit metadata only. The encoded response retains the exact row count.
-      output.rowCount = Math.min(result.rowCount, INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
-      vercelBillingCache.set(cacheKey, output);
-    }
-    return output;
+      if (!fetched.ok) return encodeRouteOutput(fetched.error, MAX_RESPONSE_BYTES);
+      const aggregated = parseAndAggregateFocusJsonl(DECODER.decode(fetched.bytes));
+      if (aggregated === null) {
+        return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+      }
+      // Keep every charge group or refuse the response at the byte limit.
+      const result: InternalReadProxyBillingVercelChargesResult = {
+        status: 'ok',
+        rows: aggregated,
+        rowCount: aggregated.length,
+        truncated: false,
+        durationMs: Math.max(0, Date.now() - startedAtMs),
+      };
+      const output = encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+      if (output.status === 'ok') {
+        // Cap audit metadata only. The encoded response retains the exact row count.
+        output.rowCount = Math.min(result.rowCount, INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
+        vercelBillingCache.set(cacheKey, output);
+      }
+      return output;
+    },
   });
 }

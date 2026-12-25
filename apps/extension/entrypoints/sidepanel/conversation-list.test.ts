@@ -305,6 +305,20 @@ describe('conversation virtual row measurement', () => {
     }
   });
 
+  it('renders items through the indexed ConversationItemList interface', () => {
+    installLayoutStubs();
+
+    const items = [createMessageItem('m1'), createMessageItem('m2')];
+    const indexedItems = {
+      at: (index: number): GroupedConversationItem | undefined => items.at(index),
+      length: items.length,
+    };
+    const { container } = render(createElement(ConversationList, { items: indexedItems }));
+
+    expect(container.querySelectorAll('[data-index]')).toHaveLength(2);
+    expect(container.textContent).toContain('message m2');
+  });
+
   it('uses one shared item observer and updates row height without synchronous layout reads', () => {
     Object.defineProperty(globalThis, 'ResizeObserver', {
       configurable: true,
@@ -413,7 +427,11 @@ describe('conversation virtual row measurement', () => {
 
     rerender(
       createElement(ConversationList, {
-        items: [rewrap(toolItem), rewrap(firstItem), { event: updatedSecond, type: 'event' }],
+        items: [
+          rewrap(toolItem),
+          rewrap(firstItem),
+          { event: updatedSecond, type: 'event' as const },
+        ],
         onRetryError: vi.fn(),
         streamingMessageId: 'm2',
         tabLabels: new Map([[7, 'Example']]),

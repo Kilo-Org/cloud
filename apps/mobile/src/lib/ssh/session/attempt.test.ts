@@ -29,6 +29,8 @@ const state = vi.hoisted(() => ({
   closeShell: vi.fn(),
   connect: vi.fn(),
   connectVia: vi.fn(),
+  parsePrivateKey: vi.fn(),
+  errorCode: 'ChannelClosed',
   getHost: vi.fn<(db: unknown, id: string) => SshHost | null>(),
   openShell: vi.fn(),
   access: vi.fn(),
@@ -68,7 +70,7 @@ vi.mock('./biometric', async importOriginal => {
   return { ...original, requireKeyAccess: state.access };
 });
 vi.mock('../native', () => ({
-  nativeErrorCode: () => 'ChannelClosed',
+  nativeErrorCode: () => state.errorCode,
   sshPackage: () =>
     Promise.resolve({
       disconnect: state.disconnect,
@@ -76,7 +78,7 @@ vi.mock('../native', () => ({
       connect: state.connect,
       connectVia: state.connectVia,
       openShell: state.openShell,
-      parsePrivateKey: vi.fn(),
+      parsePrivateKey: state.parsePrivateKey,
     }),
 }));
 
@@ -84,6 +86,7 @@ let entry = createLiveSession(state.host);
 beforeEach(() => {
   vi.clearAllMocks();
   setSignOutActive(false);
+  state.errorCode = 'ChannelClosed';
   state.app.currentState = 'active';
   state.app.addEventListener.mockImplementation(() => ({ remove: state.remove }));
   live.clear();
@@ -656,4 +659,79 @@ it('reports a failed reconnect when the last retry ends with a session disconnec
   });
   expect(entry.reconnecting).toBe(false);
   expect(sessionById('app')?.phase.kind).toBe('closed');
+});
+
+it('connects with a key without parsing it synchronously on the JS thread', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+
+  await attempt(entry);
+
+  expect(state.parsePrivateKey).not.toHaveBeenCalled();
+  expect(state.connect).toHaveBeenCalledWith(
+    expect.objectContaining({
+      auth: { type: 'key', privateKeyOpenssh: 'key', passphrase: undefined },
+    })
+  );
+  expect(sessionById('app')?.phase.kind).toBe('connected');
+});
+
+it('asks for a first passphrase without marking it failed when the native connect rejects', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  state.errorCode = 'WrongPassphrase';
+  state.connect.mockRejectedValueOnce(new Error('wrong passphrase'));
+
+  await attempt(entry);
+
+  expect(sessionById('app')?.phase).toEqual({ kind: 'awaiting-passphrase', failed: false });
+  expect(state.parsePrivateKey).not.toHaveBeenCalled();
+});
+
+it('marks a supplied passphrase as failed when the native connect rejects it', async () => {
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  entry.passphrase = 'secret';
+  entry.reconnecting = true;
+  state.errorCode = 'WrongPassphrase';
+  state.connect.mockRejectedValueOnce(new Error('wrong passphrase'));
+
+  await attempt(entry);
+
+  expect(state.connect).toHaveBeenCalledWith(
+    expect.objectContaining({
+      auth: { type: 'key', privateKeyOpenssh: 'key', passphrase: 'secret' },
+    })
+  );
+  expect(sessionById('app')?.phase).toEqual({ kind: 'awaiting-passphrase', failed: true });
+  expect(entry.reconnecting).toBe(false);
+  expect(vi.mocked(captureEvent)).toHaveBeenCalledWith(SSH_RECONNECT_EVENT, {
+    outcome: 'requires_input',
+  });
+});
+
+it('keeps WrongPassphrase failed by default when no passphrase attempt is reported', () => {
+  fail(entry, 'WrongPassphrase');
+
+  expect(sessionById('app')?.phase).toEqual({ kind: 'awaiting-passphrase', failed: true });
+});
+
+it('abandons opened hops and closes with the mapped reason on a non-passphrase key error', async () => {
+  const target: SshHost = { ...state.host, jumpHostId: 'jump' };
+  const jump: SshHost = { ...state.host, id: 'jump', hostname: 'jump.test' };
+  state.getHost.mockImplementation((_db, id) => (id === 'jump' ? jump : target));
+  state.errorCode = 'KeyParse';
+  state.connect.mockResolvedValue('hop');
+  state.connectVia.mockRejectedValueOnce(new Error('key parse failed'));
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+
+  await attempt(entry);
+
+  expect(state.disconnect).toHaveBeenCalledWith('hop');
+  expect(sessionById('app')?.phase).toEqual({
+    kind: 'closed',
+    reason: 'KeyParse',
+    retryable: false,
+  });
 });

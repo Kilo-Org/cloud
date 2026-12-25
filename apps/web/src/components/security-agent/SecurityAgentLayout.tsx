@@ -33,7 +33,7 @@ import { cn } from '@/lib/utils';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { useSecurityAgent } from './SecurityAgentContext';
+import { useSecurityAgent, useSecurityAgentSetupState } from './SecurityAgentContext';
 
 const SECURITY_AGENT_DOCS_URL = 'https://kilo.ai/docs/deploy-secure/security-reviews';
 
@@ -289,12 +289,14 @@ function getSecurityAgentGitHubConnectionStatus({
 
 export function getSecurityAgentNavItems({
   basePath,
+  configPath = `${basePath}/config`,
   showSetupOnly,
   isEnabled,
   canViewAuditReport = true,
   showSetupAnnotation = showSetupOnly,
 }: {
   basePath: string;
+  configPath?: string;
   showSetupOnly: boolean;
   isEnabled: boolean | undefined;
   canViewAuditReport?: boolean;
@@ -308,7 +310,7 @@ export function getSecurityAgentNavItems({
   } satisfies SecurityAgentNavItem;
   const settings = {
     label: 'Settings',
-    href: `${basePath}/config`,
+    href: configPath,
     icon: Settings2,
   } satisfies SecurityAgentNavItem;
 
@@ -400,18 +402,12 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
     hasPermission,
     integrationId,
     isLoadingPermission,
-    isLoadingConfig,
     permissionError,
-    configError,
     isEnabled,
-    hasConfig,
     reauthorizeUrl,
   } = useSecurityAgent();
 
-  const basePath = isOrg ? `/organizations/${organizationId}/security-agent` : '/security-agent';
-  const showSetupOnly =
-    (!isLoadingPermission && !hasIntegration) || (!isLoadingConfig && !hasConfig);
-  const showSetupAnnotation = showSetupOnly && !permissionError && !configError;
+  const { basePath, configPath, showSetupOnly, showSetupAnnotation } = useSecurityAgentSetupState();
   const gitHubConnectionStatus = getSecurityAgentGitHubConnectionStatus({
     isLoadingPermission,
     permissionError,
@@ -422,6 +418,7 @@ export function SecurityAgentLayout({ children }: SecurityAgentLayoutProps) {
 
   const navItems = getSecurityAgentNavItems({
     basePath,
+    configPath,
     showSetupOnly,
     isEnabled,
     canViewAuditReport,

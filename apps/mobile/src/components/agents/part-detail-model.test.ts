@@ -185,6 +185,7 @@ describe('getPartDetailTitle', () => {
       text: 'echo hi',
       translatable: true,
     });
+    expect(getToolDisplay).toHaveBeenCalledWith(expect.anything(), { includeBadge: false });
     getToolDisplay.mockReturnValue({ title: 'glob', translatable: false });
     expect(getPartDetailTitle(makeToolPart({ tool: 'glob' }))).toEqual(untranslated('glob'));
   });

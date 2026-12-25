@@ -27,6 +27,7 @@ import { clearScopeNames, waitForScopeNamesClear } from '@/lib/code-reviewer-sco
 import { clearFormDrafts } from '@/lib/form-draft';
 import { clearCouncilSaveSenders } from '@/lib/hooks/council-save-senders';
 import { clearRepoSelectionSenders } from '@/lib/hooks/repo-selection-senders';
+import { clearReviewConfigSaveSenders } from '@/lib/hooks/review-config-save-senders';
 import { clearCodeReviewerAnalyticsFilters } from '@/lib/hooks/use-code-reviewer-analytics-filters';
 import {
   clearTrustedImageHosts,
@@ -48,6 +49,7 @@ import { clearAllMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-
 import { clearMergeOperationKeys } from '@/lib/pr-review/merge/pr-merge-operation-key';
 import { clearPrLinkDraft } from '@/lib/pr-review/pr-link-draft';
 import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
+import { clearUgcTermsAcceptanceCache } from '@/lib/pr-review/ugc-terms-cache';
 import { clearViewedFiles } from '@/lib/pr-review/viewed-files';
 import { clearAllRouteSlots } from '@/lib/route-registry';
 import { clearAccountStagedShareNavigation } from '@/lib/share-navigation';
@@ -269,6 +271,9 @@ export async function clearSessionScopedState(): Promise<void> {
     // The debounced council save keeps the same pending intent, timer, and
     // server baseline, so the account boundary drops them too.
     clearCouncilSaveSenders,
+    // The debounced reviewer config save keeps a merged pending patch, its
+    // timer, and rollback baseline, so the account boundary drops them too.
+    clearReviewConfigSaveSenders,
     clearUserSessionTitles,
     clearSessionGoalCollapseState,
     // The analytics platform and period are a per-organization choice held in
@@ -299,6 +304,10 @@ export async function clearSessionScopedState(): Promise<void> {
     // account-scoped members. Within one account, the organization component of
     // `conversationRetentionKey` separates organizations' reads of the same PR.
     clearConversationRetention,
+    // The accepted UGC Terms status is account-scoped; the next account must
+    // not inherit it, and fencing prevents an in-flight status read from
+    // repopulating it after the boundary.
+    clearUgcTermsAcceptanceCache,
     // Staged share deliveries are account-scoped: the boundary drops the payloads
     // and queued destinations stamped with a signed-in account, together with
     // their cache copies. A delivery staged before an account resolves stays in

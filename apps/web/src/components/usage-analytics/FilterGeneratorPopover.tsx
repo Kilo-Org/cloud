@@ -21,15 +21,16 @@ import {
 } from '@/components/ui/select';
 import { Check, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { accountTypeOf } from './usage-query-inputs';
+import { accountTypeOf, filterKeyForDimension } from './usage-query-inputs';
 import {
   DIMENSION_LABELS,
+  USAGE_DIMENSIONS,
   type AccountFilter,
   type CostSource,
   type Dimension,
   type FilterDirection,
 } from './types';
-import { useResolveOrgUsers, type DateRange, type PersonalScope, type UsageFilters } from './hooks';
+import type { DateRange, PersonalScope, UsageFilters } from './hooks';
 import type { Granularity } from './types';
 
 type FilterGeneratorPopoverProps = {
@@ -65,21 +66,8 @@ type FilterGeneratorPopoverProps = {
   granularity?: Granularity;
 };
 
-const DIMENSIONS_PERSONAL: Dimension[] = [
-  'feature',
-  'model',
-  'mode',
-  'inferenceProvider',
-  'project',
-];
-const DIMENSIONS_ORG: Dimension[] = [
-  'feature',
-  'model',
-  'mode',
-  'user',
-  'inferenceProvider',
-  'project',
-];
+const DIMENSIONS_PERSONAL = USAGE_DIMENSIONS.filter(dimension => dimension !== 'user');
+const DIMENSIONS_ORG = USAGE_DIMENSIONS;
 
 export function FilterGeneratorPopover({
   organizationId,
@@ -127,60 +115,25 @@ export function FilterGeneratorPopover({
     enabled: open,
   });
 
-  const suggestionKeys = useMemo(
-    () => (breakdown?.breakdown ?? []).filter(i => i.key).map(i => i.key),
-    [breakdown]
-  );
-  const userSuggestionIds = useMemo(
-    () => (dimension === 'user' ? suggestionKeys : []),
-    [dimension, suggestionKeys]
-  );
-  const resolutionOrgIds = useMemo(
-    () => scopeOrganizationIds ?? (organizationId ? [organizationId] : []),
-    [scopeOrganizationIds, organizationId]
-  );
-  const { data: userSuggestionResolution, isLoading: userSuggestionResolutionLoading } =
-    useResolveOrgUsers(resolutionOrgIds, userSuggestionIds);
-  const isResolvingUserSuggestions =
-    dimension === 'user' && userSuggestionIds.length > 0 && userSuggestionResolutionLoading;
-  const resolvedUsersById = useMemo(
-    () => new Map(userSuggestionResolution?.users.map(user => [user.id, user]) ?? []),
-    [userSuggestionResolution]
-  );
-
   const suggestions = useMemo(
     () =>
-      suggestionKeys.map(key => {
-        const resolvedUser = resolvedUsersById.get(key);
-        return {
-          key,
+      (breakdown?.breakdown ?? [])
+        .filter(item => item.key)
+        .map(item => ({
+          key: item.key,
           label:
-            resolvedUser?.email ||
-            resolvedUser?.name ||
-            (labelForDimensionValue ? labelForDimensionValue(dimension, key) : key),
-        };
-      }),
-    [dimension, labelForDimensionValue, resolvedUsersById, suggestionKeys]
+            item.label && item.label !== item.key
+              ? item.label
+              : labelForDimensionValue
+                ? labelForDimensionValue(dimension, item.key)
+                : item.key,
+        })),
+    [breakdown, dimension, labelForDimensionValue]
   );
 
   const activeSet = useMemo(() => {
-    const keyFor = (d: Dimension, dir: FilterDirection): keyof UsageFilters => {
-      switch (d) {
-        case 'feature':
-          return dir === 'include' ? 'features' : 'excludedFeatures';
-        case 'model':
-          return dir === 'include' ? 'models' : 'excludedModels';
-        case 'mode':
-          return dir === 'include' ? 'modes' : 'excludedModes';
-        case 'user':
-          return dir === 'include' ? 'userIds' : 'excludedUserIds';
-        case 'inferenceProvider':
-          return dir === 'include' ? 'inferenceProviders' : 'excludedInferenceProviders';
-        case 'project':
-          return dir === 'include' ? 'projects' : 'excludedProjects';
-      }
-    };
-    return new Set((activeFilters[keyFor(dimension, direction)] as string[]) ?? []);
+    const key = filterKeyForDimension(dimension, direction);
+    return new Set(activeFilters[key] ?? []);
   }, [activeFilters, dimension, direction]);
 
   const handleSelect = (value: string): void => {
@@ -238,7 +191,7 @@ export function FilterGeneratorPopover({
         <Command>
           <CommandInput placeholder={`Search ${DIMENSION_LABELS[dimension].toLowerCase()}…`} />
           <CommandList>
-            {isLoading || isResolvingUserSuggestions ? (
+            {isLoading ? (
               <div className="text-muted-foreground px-2 py-6 text-center text-sm">Loading…</div>
             ) : (
               <>

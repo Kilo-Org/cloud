@@ -15,6 +15,7 @@ import { TaskToolCardBody } from './task-tool-card';
 import { TodoToolCardBody } from './todo-tool-card';
 import { WebSearchToolCardBody } from './web-search-tool-card';
 import { prepareMonoScrollContent } from '../mono-scroll-block-model';
+import { type ResultRowsModel } from '../tool-list-model';
 
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
@@ -210,7 +211,7 @@ const monoBodies: MonoBodyCase[] = [
 /** Bodies rewired to the shared result rows component. */
 type ResultRowBodyCase = {
   name: string;
-  body: (props: { part: ToolPart }) => React.ReactElement;
+  body: (props: { part: ToolPart; resultModel?: ResultRowsModel }) => React.ReactElement;
   part: ToolPart;
   kind: 'grep' | 'glob' | 'list';
 };
@@ -318,6 +319,25 @@ describe('tool-card output caps removed', () => {
       expect(rowProps.rows).toBe(model.rows);
       expect(rowProps.truncated).toBe(false);
       expect(findByType(root, 'MonoScrollBlock')).toHaveLength(0);
+    }
+  );
+
+  it.each(resultRowBodies)(
+    '$name reuses a provided result model without rebuilding',
+    ({ body, part }) => {
+      const model: ResultRowsModel = {
+        caption: 'Found 1 result',
+        rows: [{ text: 'a.ts', emphasis: true }],
+        truncated: false,
+      };
+      // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+      const root = body({ part, resultModel: model }) as unknown as React.ReactElement;
+      expect(buildResultRowsModel).not.toHaveBeenCalled();
+      const rowElement = findByType(root, 'ToolResultRows')[0];
+      if (!rowElement) {
+        throw new Error('row element not found');
+      }
+      expect((rowElement.props as { rows?: unknown }).rows).toBe(model.rows);
     }
   );
 

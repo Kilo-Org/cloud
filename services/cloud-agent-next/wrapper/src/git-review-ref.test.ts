@@ -30,10 +30,6 @@ function result(exitCode = 0, stdout = '', stderr = ''): ExecResult {
   return { exitCode, stdout, stderr };
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
 async function requireGit(cwd: string, args: string[]): Promise<ExecResult> {
   const result = await realGit(args, {
     cwd,
@@ -50,7 +46,7 @@ function reviewGit(
     checkout?: ExecResult;
     checkoutOutputs?: string[];
     attributes?: string;
-    probeDelayMs?: number;
+    probeGate?: Promise<void>;
     onCall?: (args: string[], processOptions?: ProcessOptions) => void;
   } = {}
 ) {
@@ -58,7 +54,7 @@ function reviewGit(
     options.onCall?.(args, processOptions);
     if (args[0] === 'fetch') return result();
     if (args[0] === '--no-lazy-fetch') {
-      if (options.probeDelayMs !== undefined) await delay(options.probeDelayMs);
+      if (options.probeGate !== undefined) await options.probeGate;
       if (args[1] === 'ls-tree' && args.includes('-r')) {
         processOptions?.onOutput?.('stdout', 'blob\0blob\0tree\0');
         return result(0, 'blob\0blob\0tree\0');
@@ -586,33 +582,39 @@ describe('git review refs', () => {
 
   it('does not wait for a slow probe before returning the checkout result', async () => {
     let snapshot: ReviewCheckoutSnapshot | undefined;
+    let probeSettled = false;
+    const probeGate = Promise.withResolvers<void>();
     const settled = Promise.withResolvers<ReviewCheckoutProbe>();
-    const startedAt = performance.now();
     await checkoutSyntheticReviewRef({
-      runGit: reviewGit({ probeDelayMs: 150 }),
+      runGit: reviewGit({ probeGate: probeGate.promise }),
       workspacePath: '/workspace',
       branchName: 'refs/pull/7/head',
       onReviewCheckout: value => {
         snapshot = value;
       },
-      onReviewCheckoutProbe: value => settled.resolve(value),
+      onReviewCheckoutProbe: value => {
+        probeSettled = true;
+        settled.resolve(value);
+      },
     });
-    const elapsedMs = performance.now() - startedAt;
 
-    expect(elapsedMs).toBeLessThan(100);
+    expect(probeSettled).toBe(false);
     expect(snapshot?.().timings).toBeDefined();
+    probeGate.resolve();
     expect((await settled.promise).rootLfsRule).toBe('declared');
+    expect(probeSettled).toBe(true);
   });
 
   it('keeps a slow probe from changing the checkout timeout classification', async () => {
     let snapshot: ReviewCheckoutSnapshot | undefined;
-    const settled = Promise.withResolvers<ReviewCheckoutProbe>();
+    let probeSettled = false;
     let failure: unknown;
-    const startedAt = performance.now();
+    const probeGate = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<ReviewCheckoutProbe>();
     try {
       await checkoutSyntheticReviewRef({
         runGit: reviewGit({
-          probeDelayMs: 150,
+          probeGate: probeGate.promise,
           checkout: { exitCode: 124, stdout: '', stderr: '', terminationReason: 'hard_timeout' },
         }),
         workspacePath: '/workspace',
@@ -620,17 +622,21 @@ describe('git review refs', () => {
         onReviewCheckout: value => {
           snapshot = value;
         },
-        onReviewCheckoutProbe: value => settled.resolve(value),
+        onReviewCheckoutProbe: value => {
+          probeSettled = true;
+          settled.resolve(value);
+        },
       });
     } catch (error) {
       failure = error;
     }
-    const elapsedMs = performance.now() - startedAt;
 
-    expect(elapsedMs).toBeLessThan(100);
     expect(failure).toMatchObject({ subtype: 'git_checkout_timeout' });
+    expect(probeSettled).toBe(false);
     expect(snapshot?.().timings).toBeDefined();
+    probeGate.resolve();
     expect((await settled.promise).rootLfsRule).toBe('declared');
+    expect(probeSettled).toBe(true);
   });
 
   it('records the last phase before the UI report throttle', async () => {

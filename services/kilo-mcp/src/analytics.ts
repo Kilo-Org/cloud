@@ -340,6 +340,57 @@ export function queryShape(query: string): QueryShape {
   return { queryTokenCount, queryCharBucket };
 }
 
+const ANALYTICS_EVENT_NAMES = new Set([
+  'kilo_mcp_session_started',
+  'kilo_mcp_tool_called',
+  'kilo_mcp_search_performed',
+  'kilo_mcp_call_rejected',
+  'kilo_mcp_oauth_sign_in_started',
+  'kilo_mcp_oauth_sign_in_succeeded',
+  'kilo_mcp_oauth_sign_in_failed',
+]);
+
+type DeliveryFailureReason = 'http_error' | 'timeout' | 'network_error';
+
+/**
+ * Emit one bounded, structured delivery-failure line. Only the allowlisted
+ * event name, a closed reason, and a bounded HTTP status are included; the API
+ * key, payload, headers, response body, and raw error text never are.
+ */
+function logDeliveryFailure(
+  log: (line: string) => void,
+  event: string,
+  reason: DeliveryFailureReason,
+  httpStatus?: number
+): void {
+  try {
+    const detail: { event: string; reason: DeliveryFailureReason; status?: number } = {
+      event: ANALYTICS_EVENT_NAMES.has(event) ? event : 'unknown',
+      reason,
+    };
+    if (
+      reason === 'http_error' &&
+      typeof httpStatus === 'number' &&
+      Number.isInteger(httpStatus) &&
+      httpStatus >= 100 &&
+      httpStatus <= 599
+    ) {
+      detail.status = httpStatus;
+    }
+    log(`[kilo-mcp] analytics delivery_failed ${JSON.stringify(detail)}`);
+  } catch {
+    // Logging is best-effort and must never surface to the caller.
+  }
+}
+
+function deliveryFailureReason(error: unknown): DeliveryFailureReason {
+  const name =
+    typeof error === 'object' && error !== null && 'name' in error
+      ? (error as { name?: unknown }).name
+      : undefined;
+  return name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'network_error';
+}
+
 const INVALID_PARAMS = JSON_RPC_ERROR_CODES.INVALID_PARAMS;
 const INTERNAL_ERROR = JSON_RPC_ERROR_CODES.INTERNAL_ERROR;
 
@@ -401,9 +452,14 @@ export type McpAnalytics = {
 /**
  * POST one capture with a 5s timeout and consume the body. The fetch runs
  * inside an async function with a local try/catch so a `fetchImpl` that throws
- * synchronously, rejects, or times out can never surface.
+ * synchronously, rejects, or times out can never surface. Non-2xx responses,
+ * timeouts, and transport failures emit one bounded delivery-failure line.
  */
-async function sendCapture(payload: CapturePayload, fetchImpl: typeof fetch): Promise<void> {
+async function sendCapture(
+  payload: CapturePayload,
+  fetchImpl: typeof fetch,
+  log: (line: string) => void
+): Promise<void> {
   try {
     const response = await fetchImpl(POSTHOG_CAPTURE_URL, {
       method: 'POST',
@@ -413,8 +469,12 @@ async function sendCapture(payload: CapturePayload, fetchImpl: typeof fetch): Pr
     });
     // Consume the body so the Worker does not warn about a leaked response.
     await response.text().catch(() => '');
-  } catch {
+    if (!response.ok) {
+      logDeliveryFailure(log, payload.event, 'http_error', response.status);
+    }
+  } catch (error) {
     // Best-effort: a failed capture must never surface to the caller.
+    logDeliveryFailure(log, payload.event, deliveryFailureReason(error));
   }
 }
 
@@ -433,7 +493,9 @@ export function createMcpAnalytics(deps: McpAnalyticsDeps): McpAnalytics {
       log(`[kilo-mcp] analytics ${event.event} ${serialized}`);
       const apiKey = deps.env.NEXT_PUBLIC_POSTHOG_KEY;
       if (!apiKey) return;
-      const promise = sendCapture(buildCapturePayload(event, apiKey), fetchImpl).catch(() => {});
+      const promise = sendCapture(buildCapturePayload(event, apiKey), fetchImpl, log).catch(
+        () => {}
+      );
       if (deps.ctx) deps.ctx.waitUntil(promise);
       else void promise;
     } catch {

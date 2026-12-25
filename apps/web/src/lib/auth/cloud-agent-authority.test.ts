@@ -267,6 +267,19 @@ describe('verified scoped web authentication', () => {
     });
     expect((await getIdentity()).status).toBe(401);
   });
+  it('rechecks scope expiry after awaiting authorization in the verified-bearer-policy path', async () => {
+    mockFindUser.mockImplementation(async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(scope.expiresAt * 1000);
+      return user;
+    });
+    const auth = await getUserFromAuth({
+      adminOnly: false,
+      requestPathname: '/api/user',
+      verifyBearerForPolicy: true,
+    });
+    expect(auth.user).toBeNull();
+    expect(auth.authFailedResponse?.status).toBe(401);
+  });
   it('checks current scoped org membership and preserves signed org metadata', async () => {
     const orgScope = {
       ...scope,

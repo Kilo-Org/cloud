@@ -5,24 +5,34 @@ import { SSH_KEY_ALGORITHMS, SSH_KEY_SOURCES } from '@/lib/persist/schema';
 import { readRow, readRows, requireAccountId, type SshDatabase, updateRow } from './database';
 import { newId } from './id';
 
-const COLUMNS = `
+const METADATA_COLUMNS = `
   id, label, algorithm, source,
-  private_key_openssh as privateKeyOpenssh,
   public_key_openssh as publicKeyOpenssh,
   fingerprint_sha256 as fingerprintSha256,
-  passphrase, created_at as createdAt
+  created_at as createdAt
 `;
 
-const keyRowSchema = z.object({
+const COLUMNS = `
+  ${METADATA_COLUMNS},
+  private_key_openssh as privateKeyOpenssh,
+  passphrase
+`;
+
+const keyMetadataSchema = z.object({
   id: z.string(),
   label: z.string(),
   algorithm: z.enum(SSH_KEY_ALGORITHMS),
   source: z.enum(SSH_KEY_SOURCES),
-  privateKeyOpenssh: z.string(),
   publicKeyOpenssh: z.string(),
   fingerprintSha256: z.string(),
-  passphrase: z.string().nullable(),
   createdAt: z.number(),
+});
+
+export type SshKeyMetadata = z.infer<typeof keyMetadataSchema>;
+
+const keyRowSchema = keyMetadataSchema.extend({
+  privateKeyOpenssh: z.string(),
+  passphrase: z.string().nullable(),
 });
 
 export type SshKey = z.infer<typeof keyRowSchema>;
@@ -51,6 +61,16 @@ const keyPatchSchema = z
   .partial();
 
 export type SshKeyPatch = z.input<typeof keyPatchSchema>;
+
+export function listKeyMetadata(db: SshDatabase): SshKeyMetadata[] {
+  const accountId = requireAccountId(db);
+  return readRows({
+    db,
+    source: `select ${METADATA_COLUMNS} from ssh_keys where account_id = ? order by label`,
+    params: [accountId],
+    schema: keyMetadataSchema,
+  });
+}
 
 export function listKeys(db: SshDatabase): SshKey[] {
   const accountId = requireAccountId(db);

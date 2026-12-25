@@ -75,10 +75,12 @@ function useBriefingNotificationSwitch() {
  * The notification switch for the agent brief on its own settings screen, plus
  * the way to the device's notification permission.
  *
- * While the preferences read is pending the value is unknown, so the switch
- * row is the shared row skeleton with its switch slot: the row the value lands
- * in keeps the height already on screen, and assistive tech never meets a
- * switch nothing has read yet.
+ * While the preferences read is pending and the device is online the value is
+ * unknown, so the switch row is the shared row skeleton with its switch slot:
+ * the row the value lands in keeps the height already on screen, and assistive
+ * tech never meets a switch nothing has read yet. An offline-paused pending
+ * read stays pending indefinitely, so it renders a disabled switch instead of
+ * a skeleton.
  */
 export function BriefingNotificationToggle() {
   const router = useRouter();
@@ -129,9 +131,11 @@ export function BriefingNotificationToggle() {
  * The agent brief as one row of the Notifications categories. `disabled` is the
  * screen's device-notification gate, which disables every category row.
  *
- * While the preferences read is pending the row is the shared row skeleton, so
- * the row that will carry the value is the one already on screen, at the same
- * height, and assistive tech never meets a switch nothing has read yet.
+ * While the preferences read is pending and the device is online the row is
+ * the shared row skeleton, so the row that will carry the value is the one
+ * already on screen, at the same height, and assistive tech never meets a
+ * switch nothing has read yet. An offline-paused pending read stays pending
+ * indefinitely, so it renders a disabled switch instead of a skeleton.
  */
 export function BriefingNotificationCategoryRow({ disabled }: Readonly<{ disabled: boolean }>) {
   const { t } = useTranslation();

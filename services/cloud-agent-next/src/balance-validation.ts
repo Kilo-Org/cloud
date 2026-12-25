@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken';
-import { fetchWithTimeout } from '@kilocode/worker-utils';
+import { fetchWithTimeout, redactErrorForLog } from '@kilocode/worker-utils';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 import { logger } from './logger.js';
@@ -9,7 +9,7 @@ import {
   issueRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
-import { readCloudAgentNextSecret } from './secrets.js';
+import { readCloudAgentNextSecret, secretReadFailure } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
@@ -31,6 +31,20 @@ export type BalanceOnlyResult =
   | { success: false; status: 402 | 404 | 500 | 503; message: string };
 
 export const BALANCE_VALIDATION_TIMEOUT_MS = 5_000;
+
+const RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG = 'runtime_balance_authorization_failed';
+
+function scrubCredentialValues(text: string, credentials: readonly (string | undefined)[]): string {
+  let scrubbed = text;
+  for (const credential of credentials) {
+    if (credential) scrubbed = scrubbed.split(credential).join('[redacted]');
+  }
+  return scrubbed;
+}
+
+function errorClass(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}
 
 function cancelUnreadResponseBody(response: Response): void {
   try {
@@ -83,20 +97,83 @@ export async function validateBalanceOnly(
     claims !== null && typeof claims === 'object' && claims.aud === CLOUD_AGENT_NEXT_AUDIENCE;
   const balancePath = isControlToken ? '/api/cloud-agent-next/balance' : '/api/profile/balance';
   if (claims !== null && typeof claims === 'object' && claims.runtimeAuthorization !== undefined) {
+    const runtimeBalanceFailure = {
+      success: false,
+      status: 500,
+      message: 'Failed to verify runtime balance authorization',
+    } as const;
+
+    let secret: string;
     try {
-      const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-      if (!secret) throw new Error();
-      const verified = await verifyKiloTokenForPolicy(token, secret, {
+      secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
+    } catch (error) {
+      const failure = secretReadFailure(error);
+      logger
+        .withFields({
+          logTag: RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG,
+          stage: 'secret_read',
+          secretReason: failure?.reason ?? 'unclassified',
+          retryable: failure?.retryable ?? false,
+          errorClass: errorClass(error),
+          error: scrubCredentialValues(redactErrorForLog(error).error, [token]),
+        })
+        .error('Runtime balance authorization failed');
+      return runtimeBalanceFailure;
+    }
+    if (!secret) {
+      logger
+        .withFields({
+          logTag: RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG,
+          stage: 'secret_read',
+          secretReason: 'empty',
+          retryable: false,
+          errorClass: 'EmptySecret',
+          error: 'NEXTAUTH_SECRET is empty',
+        })
+        .error('Runtime balance authorization failed');
+      return runtimeBalanceFailure;
+    }
+
+    let verified: Awaited<ReturnType<typeof verifyKiloTokenForPolicy>>;
+    try {
+      verified = await verifyKiloTokenForPolicy(token, secret, {
         audience: 'kilo-api',
         mode: 'required',
       });
-      const authorization = verified.claims.runtimeAuthorization;
-      if (
-        !authorization ||
-        authorization.resourceKind !== 'cloud-agent-next' ||
-        verified.claims.organizationId !== orgId
-      )
-        throw new Error();
+    } catch (error) {
+      logger
+        .withFields({
+          logTag: RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG,
+          stage: 'token_verification',
+          errorClass: errorClass(error),
+          error: scrubCredentialValues(redactErrorForLog(error).error, [token, secret]),
+        })
+        .error('Runtime balance authorization failed');
+      return runtimeBalanceFailure;
+    }
+
+    const authorization = verified.claims.runtimeAuthorization;
+    if (
+      !authorization ||
+      authorization.resourceKind !== 'cloud-agent-next' ||
+      verified.claims.organizationId !== orgId
+    ) {
+      const reason = !authorization
+        ? 'missing_runtime_authorization'
+        : authorization.resourceKind !== 'cloud-agent-next'
+          ? 'invalid_resource_kind'
+          : 'organization_mismatch';
+      logger
+        .withFields({
+          logTag: RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG,
+          stage: 'authorization_scope',
+          reason,
+        })
+        .error('Runtime balance authorization failed');
+      return runtimeBalanceFailure;
+    }
+
+    try {
       headers.set(
         RUNTIME_PROXY_ATTESTATION_HEADER,
         await issueRuntimeProxyAttestation({
@@ -108,12 +185,16 @@ export async function validateBalanceOnly(
           bearer: token,
         })
       );
-    } catch {
-      return {
-        success: false,
-        status: 500,
-        message: 'Failed to verify runtime balance authorization',
-      };
+    } catch (error) {
+      logger
+        .withFields({
+          logTag: RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG,
+          stage: 'attestation_issuance',
+          errorClass: errorClass(error),
+          error: scrubCredentialValues(redactErrorForLog(error).error, [token, secret]),
+        })
+        .error('Runtime balance authorization failed');
+      return runtimeBalanceFailure;
     }
   }
 

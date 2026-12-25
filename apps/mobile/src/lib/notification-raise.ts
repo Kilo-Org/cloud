@@ -13,6 +13,8 @@
  * A payload posted before the identity existed carries none. Nothing is
  * compared then, and the caller keeps its earlier behaviour.
  */
+import { type Atom } from 'jotai';
+import { type JotaiStore } from '@kilocode/cloud-agent-sdk';
 import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 
 import { sameRaise } from '@/lib/session-attention';
@@ -33,10 +35,7 @@ function raiseStatusFor(action: 'approve' | 'reply'): string {
  * True when the row waits on the raise the notification presents. A payload
  * that named no raise compares nothing and returns true.
  */
-export function rowWaitsOnPresentedRaise(
-  row: SessionRaiseRow,
-  raiseId: string | undefined
-): boolean {
+function rowWaitsOnPresentedRaise(row: SessionRaiseRow, raiseId: string | undefined): boolean {
   if (raiseId === undefined) {
     return true;
   }
@@ -124,4 +123,133 @@ export async function presentedRaiseGate(args: {
   }
   args.ack(args.kiloSessionId, raiseStatusFor(args.action), args.raiseId);
   return 'unavailable';
+}
+
+/**
+ * The manager surface the wait drives: only the two raise atoms it polls.
+ */
+type RaiseWaitManager = {
+  atoms: {
+    activePermission: Atom<{ requestId: string } | null>;
+    activeQuestion: Atom<{ requestId: string } | null>;
+  };
+};
+
+type PendingWaitResult =
+  | { kind: 'found'; requestId: string }
+  | { kind: 'timeout' }
+  | { kind: 'stale' }
+  | { kind: 'aborted' };
+
+/**
+ * Read the request id of the pending raise that matches `action`, or null when
+ * the manager's atoms hold no matching raise yet.
+ */
+export function readPendingRequestId(
+  store: JotaiStore,
+  manager: RaiseWaitManager,
+  action: 'approve' | 'reply'
+): string | null {
+  const atom = action === 'approve' ? manager.atoms.activePermission : manager.atoms.activeQuestion;
+  return store.get(atom)?.requestId ?? null;
+}
+
+/**
+ * Wait for the matching raise to reach the atoms the in-app card reads. Polling
+ * (rather than an atom subscription) keeps the whole wait on the injectable
+ * clock, so tests settle deterministically. After one poll interval with no
+ * matching raise, `checkStale` probes the row once so a stale tap returns
+ * unavailable instead of spending the whole budget.
+ */
+export async function waitForPendingRequestId(args: {
+  store: JotaiStore;
+  manager: RaiseWaitManager;
+  action: 'approve' | 'reply';
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+  waitBudgetMs: number;
+  pollIntervalMs: number;
+  isCurrent: () => boolean;
+  checkStale: () => Promise<boolean>;
+}): Promise<PendingWaitResult> {
+  const { store, manager, action, now, sleep, waitBudgetMs, pollIntervalMs, isCurrent } = args;
+  const deadlineMs = now() + waitBudgetMs;
+  let probed = false;
+  let wasPolled = false;
+  for (;;) {
+    if (!isCurrent()) {
+      return { kind: 'aborted' };
+    }
+    const requestId = readPendingRequestId(store, manager, action);
+    if (requestId !== null) {
+      return { kind: 'found', requestId };
+    }
+    if (wasPolled && !probed) {
+      probed = true;
+      // eslint-disable-next-line no-await-in-loop -- one stale probe per wait
+      if (await args.checkStale()) {
+        return { kind: 'stale' };
+      }
+      if (!isCurrent()) {
+        return { kind: 'aborted' };
+      }
+    }
+    if (now() >= deadlineMs) {
+      return { kind: 'timeout' };
+    }
+    // eslint-disable-next-line no-await-in-loop -- bounded poll cadence
+    await sleep(pollIntervalMs);
+    if (!isCurrent()) {
+      return { kind: 'aborted' };
+    }
+    wasPolled = true;
+  }
+}
+
+/**
+ * Whether an empty atom wait has proved the presented raise gone. A payload
+ * that named no raise has no identity to check, so the wait keeps its budget.
+ */
+export function presentedRaiseStaleChecker(args: {
+  getSession: (kiloSessionId: string) => Promise<SessionRaiseRow>;
+  kiloSessionId: string;
+  action: 'approve' | 'reply';
+  raiseId: string | undefined;
+  ack: (kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void;
+}): () => Promise<boolean> {
+  return async () => {
+    if (args.raiseId === undefined) {
+      return false;
+    }
+    return (await presentedRaiseGate(args)) === 'unavailable';
+  };
+}
+
+/**
+ * No matching request reached the atoms. For a notification that names its
+ * raise, still check the row so a stale or vanished raise ends as unavailable
+ * instead of staying retryable. This never sends an answer.
+ */
+export async function unavailableWhenRaiseStale(args: {
+  getSession: (kiloSessionId: string) => Promise<SessionRaiseRow>;
+  kiloSessionId: string;
+  action: 'approve' | 'reply';
+  raiseId: string | undefined;
+  ack: (kiloSessionId: string, status: string, statusUpdatedAt?: string | null) => void;
+  isCurrent: () => boolean;
+}): Promise<'unavailable' | 'retryable'> {
+  if (args.raiseId === undefined) {
+    return 'retryable';
+  }
+  const gate = await presentedRaiseGate({
+    getSession: args.getSession,
+    kiloSessionId: args.kiloSessionId,
+    action: args.action,
+    raiseId: args.raiseId,
+    ack: args.ack,
+  });
+  if (!args.isCurrent()) {
+    return 'retryable';
+  }
+  return gate === 'unavailable' ? 'unavailable' : 'retryable';
 }

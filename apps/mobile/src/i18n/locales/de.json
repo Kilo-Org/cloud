@@ -659,6 +659,7 @@
       "replied": "Antwort gesendet",
       "empty": "Antwort eingeben und dann senden.",
       "failed": "Konnte nicht antworten. Zum Wiederholen erneut antippen.",
+      "locked": "Öffne Kilo, um zu entsperren und zu antworten.",
       "unavailable": "Diese Anfrage wartet nicht mehr."
     }
   },

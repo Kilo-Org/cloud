@@ -7,16 +7,24 @@ import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
 import { isMarkdownPath, resolveReadCodeBody } from './read-tool-markdown';
 import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { getToolDisplay } from './tool-card-display';
-import { buildResultRowsModel, buildTodoListModel } from './tool-list-model';
+import { buildResultRowsModel, buildTodoListModel, type ResultRowsModel } from './tool-list-model';
 import { toolPartInput } from './tool-part-input';
 
 const stringSchema = z.string();
 
+export type ShouldCenterPartDetailOptions = {
+  imageFailed?: boolean;
+  resultModel?: ResultRowsModel;
+};
+
 export function shouldCenterPartDetail(
   part: Part,
   hasCachedAttachment: boolean,
-  imageFailed = false
+  options: boolean | ShouldCenterPartDetailOptions = false
 ): boolean {
+  const imageFailed =
+    options === true || options === false ? options : (options.imageFailed ?? false);
+  const resultModel = options === true || options === false ? undefined : options.resultModel;
   if (!isToolPart(part)) {
     return false;
   }
@@ -54,7 +62,7 @@ export function shouldCenterPartDetail(
     case 'glob':
     case 'grep':
     case 'list': {
-      const model = output ? buildResultRowsModel(output, tool) : undefined;
+      const model = resultModel ?? (output ? buildResultRowsModel(output, tool) : undefined);
       return model
         ? model.rows.length === 0 && (Boolean(model.caption) || model.truncated || hasAttachments)
         : hasState;
@@ -298,7 +306,7 @@ export function getPartDetailTitle(part: Part): PartDetailTitle {
     };
   }
   if (isToolPart(part)) {
-    const display = getToolDisplay(part);
+    const display = getToolDisplay(part, { includeBadge: false });
     // The sheet body shows the subtitle itself (the file chip names the sent
     // file), so the header keeps the bare label instead of repeating it.
     if (display.headerTitleOnly === true) {

@@ -143,7 +143,14 @@ const shadowRoutingTableCache = ttlCached(
     try {
       const parsed = ConsumerRoutingTableSchema.safeParse(JSON.parse(raw));
       return parsed.success ? parsed.data : null;
-    } catch {
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event: 'auto_routing_config_read_failed',
+          key: SHADOW_ROUTING_TABLE_CONFIG_KEY,
+          ...formatError(error),
+        })
+      );
       return null;
     }
   }
@@ -152,7 +159,7 @@ const shadowRoutingTableCache = ttlCached(
 export function getShadowRoutingTable(
   env: Pick<Env, 'AUTO_ROUTING_CONFIG'>
 ): Promise<RoutingTable | null> {
-  return shadowRoutingTableCache.get(env).catch(() => null);
+  return shadowRoutingTableCache.get(env).catch(failClosed(SHADOW_ROUTING_TABLE_CONFIG_KEY, null));
 }
 
 export function clearClassifierConfigCache(): void {

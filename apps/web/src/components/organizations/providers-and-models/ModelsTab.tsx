@@ -20,6 +20,7 @@ import type {
 import {
   DataPrivacyCells,
   ListPrivacyDescription,
+  PolicyExplanation,
   ProviderPolicyTags,
   RouteRequirements,
   ZDR_DESCRIPTION,
@@ -356,12 +357,12 @@ const ModelTableRow = memo(function ModelTableRow({
         </TableCell>
       )}
       {showDetails && (
-        <TableCell>
+        <TableCell className="max-md:px-1.5">
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            className="size-8"
+            className="size-8 max-md:size-11"
             aria-label={`View details for ${row.modelName}`}
             onClick={() => onOpenModelDetails(row.modelId)}
           >
@@ -552,30 +553,34 @@ export function ModelsTab({
     return () => observer.disconnect();
   }, [isLoading, layout.start, layout.end, filteredModelRows, cacheKey]);
 
-  let columnCount = 3;
-  if (routePolicyByModelId) {
-    columnCount += 2;
-    if (showRegions) columnCount += 1;
-  }
-  if (showEnabledProviders) columnCount += 1;
-  if (providerGrantsByModelId) columnCount += 1;
-  if (showDetails) columnCount += 1;
-
   return (
     <div className="flex flex-col gap-y-4">
       <div className="text-muted-foreground space-y-1 text-sm">
         <p>
           {scope === 'organization'
-            ? `Disable specific models for organization members. ${newModelsDisabledByDefault ? 'New models are disabled by default, as set on the Advanced policies tab.' : 'New models from enabled providers are enabled by default.'} A group policy in "Specific models and providers" mode gives its own members the models and providers it selects.`
+            ? 'Choose which models organization members can use.'
             : 'An enabled model can use any provider, including providers the organization disabled.'}
         </p>
-        {routePolicyByModelId && <ListPrivacyDescription list="models" />}
-        {routePolicyByModelId && showRegions && (
-          <p>
-            <strong className="text-foreground font-medium">Regions:</strong> where at least one
-            enabled provider can keep inference for requests paid with Kilo credits. A dash means
-            none is reported. Requests with your own key ignore the inference region.
-          </p>
+        {routePolicyByModelId && (
+          <PolicyExplanation>
+            {scope === 'organization' && (
+              <p>
+                {newModelsDisabledByDefault
+                  ? 'New models are disabled by default, as set on the Advanced policies tab.'
+                  : 'New models from enabled providers are enabled by default.'}{' '}
+                A group policy in &quot;Specific models and providers&quot; mode gives its own
+                members the models and providers it selects.
+              </p>
+            )}
+            <ListPrivacyDescription list="models" />
+            {showRegions && (
+              <p>
+                <strong className="text-foreground font-medium">Regions:</strong> where at least one
+                enabled provider can keep inference for requests paid with Kilo credits. A dash
+                means none is reported. Requests with your own key ignore the inference region.
+              </p>
+            )}
+          </PolicyExplanation>
         )}
       </div>
 
@@ -608,7 +613,7 @@ export function ModelsTab({
                 <Checkbox checked={enabledOnly} onCheckedChange={onEnabledOnlyChange} />
                 Show enabled only
               </label>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2 max-sm:w-full max-sm:*:flex-1 max-sm:*:px-2">
                 <Button
                   type="button"
                   variant="outline"
@@ -707,6 +712,7 @@ export function ModelsTab({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
+                  {/* No colSpan on the spacers: the fixed layout would reserve width for hidden columns. */}
                   {layout.topSpacerHeight > 0 && (
                     <TableRow
                       aria-hidden="true"
@@ -714,7 +720,6 @@ export function ModelsTab({
                       style={{ height: layout.topSpacerHeight, borderBottomWidth: 0 }}
                     >
                       <TableCell
-                        colSpan={columnCount}
                         className="p-0"
                         style={{ height: layout.topSpacerHeight, padding: 0 }}
                       />
@@ -762,7 +767,6 @@ export function ModelsTab({
                       style={{ height: layout.bottomSpacerHeight, borderBottomWidth: 0 }}
                     >
                       <TableCell
-                        colSpan={columnCount}
                         className="p-0"
                         style={{ height: layout.bottomSpacerHeight, padding: 0 }}
                       />

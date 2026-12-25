@@ -87,6 +87,9 @@ export const DIMENSION_LABELS: Record<Dimension, string> = {
   project: 'Project',
 };
 
+/** UI dimensions in display order, derived from the exhaustive label registry. */
+export const USAGE_DIMENSIONS: readonly Dimension[] = Object.keys(DIMENSION_LABELS) as Dimension[];
+
 export const GRANULARITY_LABELS: Record<Granularity, string> = {
   hour: 'Hour',
   day: 'Day',

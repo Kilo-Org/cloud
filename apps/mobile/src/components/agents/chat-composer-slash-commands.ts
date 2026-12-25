@@ -327,10 +327,10 @@ function findCommand(commands: SlashCommandInfo[], name: string): SlashCommandIn
  * Order matters:
  * 1. The upgrade-required short-circuit runs before recognition so that
  *    the reserved commands mobile promises to handle (`compact`, `new`,
- *    `exit`, `quit`, and `clear`) are surfaced when the remote CLI requires an
- *    upgrade, instead of silently falling through as ordinary prompts.
- *    Unknown slash inputs (`/foo`) still fall through to `prompt` so the
- *    user can send arbitrary text the CLI may know about.
+ *    `exit`, `quit`, `clear`, and `goal`) are surfaced when the remote CLI
+ *    requires an upgrade, instead of silently falling through as ordinary
+ *    prompts. Unknown slash inputs (`/foo`) still fall through to `prompt` so
+ *    the user can send arbitrary text the CLI may know about.
  *
  * The `/exit`, `/quit`, and `/clear` interceptions are also capability-gated: the
  * parser rejects the exact-typed `/exit`, `/quit`, or `/clear` with an upgrade-required
@@ -339,6 +339,14 @@ function findCommand(commands: SlashCommandInfo[], name: string): SlashCommandIn
  * when the suggestion list omits the command (e.g. an empty catalog) so the
  * composer never sends a gated command as a plain prompt to a CLI that does
  * not advertise safe session detach.
+ *
+ * `/goal` is a reserved upgrade-required command as well. On a remote or
+ * `cloud-agent` session, submitting `/goal` fails closed with
+ * `upgrade-required` when the session catalog does not advertise `goal`, so
+ * goal text is never sent as an ordinary prompt. When the catalog advertises
+ * it, attachments are rejected, a bare `/goal` enters `goal-compose`, and
+ * `/goal <objective>` dispatches the `goal` command with the objective as
+ * arguments.
  */
 export function parseChatComposerSubmission(
   input: string,

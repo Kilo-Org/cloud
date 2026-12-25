@@ -1,8 +1,11 @@
 import { isAllowedSentryProjectSlug, SentryTagKeySchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
+  COOKIE_HEADER_RE,
+  SECRET_HINT_RE,
   createQuoteParityTracker,
   isClosingDelimiterQuote,
+  isSensitiveFieldKey,
   redactCredentials,
   redactEmailAddresses,
   redactSensitive,
@@ -12,14 +15,12 @@ import {
 // For free text, the primary boundary is Sentry's `sendDefaultPii: false` and server-side data
 // scrubbers. This projection drops structured request/user/contexts and source context, and
 // scrubs known credentials, IPs, emails, and cookies as defense in depth.
-const CookieHeader = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
 const CredentialHeader = /\b(?:x-api-key|x-auth-token)[ \t]*[:=][^\r\n;]*/gi;
 const AuthorizationHeader =
   /\b(?:proxy-)?authorization[ \t]*:(?:[ \t]*(?:bearer|basic)[ \t]*\r?\n[^\r\n]+|[^\r\n]+)/gi;
-// Every pattern below (`CookieHeader`, `CredentialHeader`, `AuthorizationHeader`, and every
-// `SECRET_KEY_NAMES` alternative) contains one of these substrings, so a text without a hint
-// cannot match any of them.
-const SECRET_HINT = /key|token|secret|passw|cookie|authori|session|jwt/i;
+// Every pattern below (`COOKIE_HEADER_RE`, `CredentialHeader`, `AuthorizationHeader`, and every
+// `isSensitiveFieldKey` match) contains one of these substrings, so a text without a hint cannot
+// match any of them.
 // The enum contains no redaction placeholder (`[secret]`, `[email]`, `[ip]`, `[redacted-header]`),
 // so a raw key: projectText(enum value) is the identity on every member, and no non-enum raw key
 // can be redacted INTO an enum member (redaction only inserts bracketed placeholders).
@@ -154,33 +155,36 @@ function secretValueEnd(text: string, start: number): number {
   return cursor;
 }
 
-const SECRET_KEY_NAMES =
-  '[a-z0-9_-]{0,32}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth[_-]?token|password|passwd|secret|token|cookie|set-cookie|proxy-authorization|authorization|x-api-key|x-auth-token|session[_-]?id|session|jwt)[a-z0-9_-]{0,32}';
-
 // Separate outer-to-inner passes so outer JSON keys redact BEFORE inner escaped/single-quoted keys
 // and bare keys; an inner key ending an innocent string (`{"error":"invalid \"token\":","password":
-// "hunter2"}`) cannot treat the outer closing quote as an opening quote.
+// "hunter2"}`) cannot treat the outer closing quote as an opening quote. Each candidate key is
+// classified by the shared `isSensitiveFieldKey` predicate (including bare `session` keys).
+// Candidate keys are length-bounded so adversarial runs without a `:`/`=` stay linear.
+const FIELD_KEY_PATTERN = '[A-Za-z0-9_.-]{1,128}';
 const QUOTED_DOUBLE_SECRET_KEY_RE = new RegExp(
-  `([\\[(]\\s*)?(?<!\\\\)"(${SECRET_KEY_NAMES})"\\s*([:,=])\\s*`,
+  `([\\[(]\\s*)?(?<!\\\\)"(${FIELD_KEY_PATTERN})"\\s*([:,=])\\s*`,
   'gi'
 );
 const ESCAPED_DOUBLE_SECRET_KEY_RE = new RegExp(
-  `([\\[(]\\s*)?(?<!\\\\)\\\\"(${SECRET_KEY_NAMES})\\\\"\\s*([:,=])\\s*`,
+  `([\\[(]\\s*)?(?<!\\\\)\\\\"(${FIELD_KEY_PATTERN})\\\\"\\s*([:,=])\\s*`,
   'gi'
 );
 const DOUBLE_ESCAPED_DOUBLE_SECRET_KEY_RE = new RegExp(
-  `([\\[(]\\s*)?(?<!\\\\)\\\\{3}"(${SECRET_KEY_NAMES})\\\\{3}"\\s*([:,=])\\s*`,
+  `([\\[(]\\s*)?(?<!\\\\)\\\\{3}"(${FIELD_KEY_PATTERN})\\\\{3}"\\s*([:,=])\\s*`,
   'gi'
 );
 const QUOTED_SINGLE_SECRET_KEY_RE = new RegExp(
-  `([\\[(]\\s*)?(?<!\\\\)'(${SECRET_KEY_NAMES})'\\s*([:,=])\\s*`,
+  `([\\[(]\\s*)?(?<!\\\\)'(${FIELD_KEY_PATTERN})'\\s*([:,=])\\s*`,
   'gi'
 );
 const ESCAPED_SINGLE_SECRET_KEY_RE = new RegExp(
-  `([\\[(]\\s*)?(?<!\\\\)\\\\'(${SECRET_KEY_NAMES})\\\\'\\s*([:,=])\\s*`,
+  `([\\[(]\\s*)?(?<!\\\\)\\\\'(${FIELD_KEY_PATTERN})\\\\'\\s*([:,=])\\s*`,
   'gi'
 );
-const BARE_SECRET_KEY_RE = new RegExp(`\\b(${SECRET_KEY_NAMES})\\b\\s*([:=])\\s*`, 'gi');
+const BARE_SECRET_KEY_RE = new RegExp(
+  `(?<![A-Za-z0-9_-])(${FIELD_KEY_PATTERN})\\s*([:=])\\s*`,
+  'gi'
+);
 
 function startsQuotedSecretValue(text: string, start: number): boolean {
   const first = text[start];
@@ -201,6 +205,7 @@ function redactStructuredKeyPass(text: string, key: RegExp, quoteReplacement: st
   let copiedUntil = 0;
   for (let match = key.exec(text); match !== null; match = key.exec(text)) {
     const listPrefix = match[1];
+    if (!isSensitiveFieldKey(match[2], { includeSession: true })) continue;
     const sep = match[3];
     const pair = sep === ',';
     if (pair && listPrefix === undefined) continue;
@@ -260,6 +265,7 @@ function redactBareSecrets(text: string): string {
   let chunks: string[] | undefined;
   let copiedUntil = 0;
   for (let match = key.exec(text); match !== null; match = key.exec(text)) {
+    if (!isSensitiveFieldKey(match[1], { includeSession: true })) continue;
     const valueStart = key.lastIndex;
     if (
       valueStart < text.length &&
@@ -289,7 +295,7 @@ function redactQuotedSecrets(text: string): string {
   if (
     text.length < 6 ||
     (text.indexOf(':') === -1 && text.indexOf('=') === -1 && text.indexOf(',') === -1) ||
-    !SECRET_HINT.test(text)
+    !SECRET_HINT_RE.test(text)
   ) {
     return text;
   }
@@ -300,12 +306,12 @@ function scrubSentryHeaders(value: string): string {
   if (
     value.length < 7 ||
     (value.indexOf(':') === -1 && value.indexOf('=') === -1) ||
-    !SECRET_HINT.test(value)
+    !SECRET_HINT_RE.test(value)
   ) {
     return value;
   }
   return value
-    .replace(CookieHeader, '[secret]')
+    .replace(COOKIE_HEADER_RE, '[secret]')
     .replace(CredentialHeader, '[secret]')
     .replace(AuthorizationHeader, 'Authorization: [secret]');
 }

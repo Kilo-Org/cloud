@@ -11,6 +11,7 @@ import {
   CREATED_ANDROID_NOTIFICATION_CHANNEL_IDS,
   SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS,
 } from '../src/lib/android-notification-channels.js';
+import { ANDROID_PACKAGE_NAME } from '../src/lib/android-app-identity.js';
 import {
   SPLASH_BACKGROUND_COLOR,
   SPLASH_LOGO_IMAGE,
@@ -26,7 +27,6 @@ import {
 // these must match the resolved build-time output, not the raw app.config.ts
 // source.
 const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp';
-const ANDROID_PACKAGE = 'com.kilocode.kiloapp';
 const LEGACY_SCHEME = 'kiloapp';
 const UTS_CALLBACK_SCHEME = 'com.kilocode.kiloapp';
 // The one host this app claims on the web. The universal-link claim, the
@@ -52,6 +52,10 @@ const TIME_SENSITIVE_ENTITLEMENT = 'com.apple.developer.usernotifications.time-s
 // encryption (SSH transport ciphers and the age export format), so the flag
 // must be present and true in every build profile.
 const NON_EXEMPT_ENCRYPTION_KEY = 'ITSAppUsesNonExemptEncryption';
+// Apple's Documents file-sharing keys. Enabling either exposes the whole iOS
+// Documents directory read-write in Files and Finder, where the app keeps its
+// SQLCipher database and downloaded GGUF models. Neither may be enabled.
+const IOS_DOCUMENTS_SHARING_KEYS = ['UIFileSharingEnabled', 'LSSupportsOpeningDocumentsInPlace'];
 const BLOCKED_PERMISSIONS = [
   'android.permission.READ_MEDIA_IMAGES',
   'android.permission.READ_MEDIA_VIDEO',
@@ -278,7 +282,10 @@ check(
   config.ios?.bundleIdentifier === BUNDLE_IDENTIFIER,
   `ios.bundleIdentifier must be "${BUNDLE_IDENTIFIER}"`
 );
-check(config.android?.package === ANDROID_PACKAGE, `android.package must be "${ANDROID_PACKAGE}"`);
+check(
+  config.android?.package === ANDROID_PACKAGE_NAME,
+  `android.package must be "${ANDROID_PACKAGE_NAME}"`
+);
 check(
   Array.isArray(config.scheme) &&
     config.scheme.length === 2 &&
@@ -346,6 +353,13 @@ check(
   config.ios?.infoPlist?.[NON_EXEMPT_ENCRYPTION_KEY] === true,
   `ios.infoPlist.${NON_EXEMPT_ENCRYPTION_KEY} must be true`
 );
+for (const key of IOS_DOCUMENTS_SHARING_KEYS) {
+  const value = config.ios?.infoPlist?.[key];
+  check(
+    value === undefined || value === false,
+    `ios.infoPlist.${key} must not be enabled (the app keeps internal files and models in Documents)`
+  );
+}
 
 const blockedPermissions = config.android?.blockedPermissions ?? [];
 check(

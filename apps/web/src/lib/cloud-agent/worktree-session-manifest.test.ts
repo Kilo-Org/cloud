@@ -4,8 +4,13 @@
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
+  findWorkspaceSessionPlacement,
+  legacySessionScopeSql,
+  legacySessionWorkspaceIsLiveSql,
+  manifestContainsSessionValue,
   readManifestWorkspacesForSessions,
   readWorkspacePullRequests,
+  workspaceRootChatSessionIdsSql,
 } from './worktree-session-manifest';
 
 const USER_ID = 'user-1';
@@ -104,6 +109,235 @@ describe('readManifestWorkspacesForSessions', () => {
         manifest,
       },
     ]);
+  });
+
+  it('chunks large probe lists and deduplicates workspaces across batches', async () => {
+    const predicates: SQL[] = [];
+    const database = {
+      select: () => ({
+        from: () => ({
+          where: (where: SQL) => {
+            predicates.push(where);
+            return {
+              orderBy: async () => [
+                {
+                  worktreeId: 'worktree_22222222-2222-4222-8222-222222222222',
+                  gitUrl: GIT_URL,
+                  gitBranch: GIT_BRANCH,
+                  sessionManifest: [],
+                },
+                {
+                  worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+                  gitUrl: GIT_URL,
+                  gitBranch: GIT_BRANCH,
+                  sessionManifest: [],
+                },
+              ],
+            };
+          },
+        }),
+      }),
+    } as never;
+
+    const ids = Array.from(
+      { length: 401 },
+      (_, index) => `ses_${index.toString(16).padStart(26, '0')}`
+    );
+    const rows = await readManifestWorkspacesForSessions(
+      database,
+      { userId: USER_ID, organizationId: null },
+      ids
+    );
+
+    expect(predicates.length).toBeGreaterThan(1);
+    for (const predicate of predicates) {
+      const query = new PgDialect().sqlToQuery(predicate);
+      expect(query.sql.match(/@>/g)?.length ?? 0).toBeLessThanOrEqual(400);
+    }
+    expect(rows.map(row => row.worktreeId)).toEqual([
+      'worktree_11111111-1111-4111-8111-111111111111',
+      'worktree_22222222-2222-4222-8222-222222222222',
+    ]);
+  });
+});
+
+describe('shared workspace membership helpers', () => {
+  it('probes session manifests with JSONB containment and rejects invalid ids', () => {
+    const valid = new PgDialect().sqlToQuery(manifestContainsSessionValue('sessionId', SESSION_ID));
+    expect(valid.sql).toContain('"session_manifest" @>');
+    expect(valid.params).toContain(JSON.stringify([{ sessionId: SESSION_ID }]));
+
+    const invalid = new PgDialect().sqlToQuery(
+      manifestContainsSessionValue('sessionId', 'bad\0id')
+    );
+    expect(invalid.sql).toBe('false');
+    expect(invalid.params).toEqual([]);
+  });
+
+  it('scopes legacy rows to the exact owner and tenant with live organization access', () => {
+    const personal = new PgDialect().sqlToQuery(
+      legacySessionScopeSql({ userId: USER_ID, organizationId: null })
+    );
+    expect(personal.sql).toContain('"cli_sessions_v2"."kilo_user_id" =');
+    expect(personal.sql).toContain('"cli_sessions_v2"."organization_id" is null');
+    expect(personal.sql).not.toContain('active_member_membership');
+
+    const organization = new PgDialect().sqlToQuery(
+      legacySessionScopeSql({ userId: USER_ID, organizationId: ORGANIZATION_ID })
+    );
+    expect(organization.sql).toContain('"cli_sessions_v2"."organization_id" =');
+    expect(organization.sql).toContain('"active_member_membership"."organization_id"');
+    expect(organization.params).toEqual(expect.arrayContaining([USER_ID, ORGANIZATION_ID]));
+  });
+
+  it('excludes foreign or deleting workspaces from legacy fallbacks', () => {
+    const { sql } = new PgDialect().sqlToQuery(legacySessionWorkspaceIsLiveSql());
+    expect(sql).toContain('not exists');
+    expect(sql).toContain(
+      '"cloud_agent_worktrees"."kilo_user_id" is distinct from "cli_sessions_v2"."kilo_user_id"'
+    );
+    expect(sql).toContain(
+      '"cloud_agent_worktrees"."organization_id" is distinct from "cli_sessions_v2"."organization_id"'
+    );
+    expect(sql).toContain('"deletion_started_at" is not null');
+    expect(sql).toContain('"deletion_completed_at" is not null');
+  });
+
+  it('unions manifest and legacy root chats for tab ordering', () => {
+    const { sql, params } = new PgDialect().sqlToQuery(
+      workspaceRootChatSessionIdsSql({ userId: USER_ID, organizationId: ORGANIZATION_ID })
+    );
+    expect(sql).toContain('jsonb_array_elements');
+    expect(sql).toContain('"session_manifest" @>');
+    expect(sql).toContain('"cli_sessions_v2"."cloud_agent_worktree_id" =');
+    expect(sql).toContain('"cli_sessions_v2"."parent_session_id" is null');
+    expect(sql).toContain('"closed_session_ids"');
+    expect(sql).toContain('array_position');
+    expect(params).toContain(USER_ID);
+    expect(params).toContain(ORGANIZATION_ID);
+  });
+
+  it('resolves a manifest placement before consulting legacy rows', async () => {
+    const calls: SQL[] = [];
+    let page = 0;
+    const pages = [
+      [
+        {
+          worktreeId: 'worktree_00000000-0000-4000-8000-000000000002',
+          gitUrl: GIT_URL,
+          gitBranch: GIT_BRANCH,
+          baseBranch: 'main',
+          baseSha: 'abc',
+          sessionManifest: [
+            {
+              sessionId: SESSION_ID,
+              cloudAgentSessionId: CLOUD_SESSION_ID,
+              createdAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        },
+      ],
+      [{ sessionId: SESSION_ID, cloudAgentSessionId: CLOUD_SESSION_ID, worktreeId: null }],
+    ];
+    const builder = {
+      from: () => builder,
+      where: (condition: SQL) => {
+        calls.push(condition);
+        return builder;
+      },
+      limit: async () => pages[page++] ?? [],
+    };
+    const database = { select: () => builder } as never;
+
+    const placement = await findWorkspaceSessionPlacement(
+      database,
+      { userId: USER_ID, organizationId: ORGANIZATION_ID },
+      { sessionId: SESSION_ID }
+    );
+
+    expect(placement).toMatchObject({
+      source: 'manifest',
+      worktreeId: 'worktree_00000000-0000-4000-8000-000000000002',
+      sessionId: SESSION_ID,
+      cloudAgentSessionId: CLOUD_SESSION_ID,
+    });
+    expect(calls).toHaveLength(1);
+    const { sql, params } = new PgDialect().sqlToQuery(calls[0]);
+    expect(sql).toContain('"session_manifest" @>');
+    expect(sql).toContain('"active_member_membership"."organization_id"');
+    expect(sql).toContain('"deletion_started_at" is null');
+    expect(sql).toContain('"deletion_completed_at" is null');
+    expect(params).toContain(USER_ID);
+    expect(params).toContain(ORGANIZATION_ID);
+  });
+
+  it('falls back to a live legacy row when no manifest names the chat', async () => {
+    const calls: SQL[] = [];
+    let page = 0;
+    const pages = [
+      [],
+      [
+        {
+          sessionId: SESSION_ID,
+          cloudAgentSessionId: CLOUD_SESSION_ID,
+          worktreeId: 'worktree_00000000-0000-4000-8000-000000000002',
+        },
+      ],
+    ];
+    const builder = {
+      from: () => builder,
+      where: (condition: SQL) => {
+        calls.push(condition);
+        return builder;
+      },
+      limit: async () => pages[page++] ?? [],
+    };
+    const database = { select: () => builder } as never;
+
+    const placement = await findWorkspaceSessionPlacement(
+      database,
+      { userId: USER_ID, organizationId: null },
+      { cloudAgentSessionId: CLOUD_SESSION_ID }
+    );
+
+    expect(placement).toMatchObject({
+      source: 'legacy',
+      worktreeId: 'worktree_00000000-0000-4000-8000-000000000002',
+      sessionId: SESSION_ID,
+      cloudAgentSessionId: CLOUD_SESSION_ID,
+      manifest: [],
+    });
+    expect(calls).toHaveLength(2);
+    const { sql } = new PgDialect().sqlToQuery(calls[1]);
+    expect(sql).toContain('"cli_sessions_v2"."cloud_agent_session_id" =');
+    expect(sql).toContain(
+      '"cloud_agent_worktrees"."kilo_user_id" is distinct from "cli_sessions_v2"."kilo_user_id"'
+    );
+    expect(sql).toContain(
+      '"cloud_agent_worktrees"."organization_id" is distinct from "cli_sessions_v2"."organization_id"'
+    );
+    expect(sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is not null');
+  });
+
+  it('returns null for malformed placement probes without querying', async () => {
+    const select = jest.fn();
+    const database = { select } as never;
+
+    await expect(
+      findWorkspaceSessionPlacement(
+        database,
+        { userId: USER_ID, organizationId: null },
+        { sessionId: 'bad\0id' }
+      )
+    ).resolves.toBeNull();
+    await expect(
+      findWorkspaceSessionPlacement(
+        database,
+        { userId: USER_ID, organizationId: null },
+        { cloudAgentSessionId: '\uD800' }
+      )
+    ).resolves.toBeNull();
+    expect(select).not.toHaveBeenCalled();
   });
 });
 

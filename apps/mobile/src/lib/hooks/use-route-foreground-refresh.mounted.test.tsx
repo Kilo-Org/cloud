@@ -77,9 +77,15 @@ const KEYS: readonly (readonly unknown[])[] = [['securityAgent'], ['organization
 
 const renderCount = { value: 0 };
 
-function Probe({ queryKeys }: { queryKeys: readonly (readonly unknown[])[] }) {
+function Probe({
+  queryKeys,
+  onRefresh,
+}: {
+  queryKeys: readonly (readonly unknown[])[];
+  onRefresh?: () => void | Promise<void>;
+}) {
   renderCount.value += 1;
-  useRouteForegroundRefresh(queryKeys);
+  useRouteForegroundRefresh(queryKeys, onRefresh === undefined ? {} : { onRefresh });
   return createElement('ProbeText', null, 'probe');
 }
 
@@ -92,14 +98,15 @@ function AppWideProbe({ queryKeys }: { queryKeys: readonly (readonly unknown[])[
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
 
 async function renderProbe(
-  queryKeys: readonly (readonly unknown[])[]
+  queryKeys: readonly (readonly unknown[])[],
+  onRefresh?: () => void | Promise<void>
 ): Promise<TestRenderer.ReactTestRenderer> {
   const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
     current: undefined,
   };
   await act(async () => {
     await Promise.resolve();
-    rendererRef.current = TestRenderer.create(createElement(Probe, { queryKeys }));
+    rendererRef.current = TestRenderer.create(createElement(Probe, { queryKeys, onRefresh }));
   });
   const renderer = rendererRef.current;
   if (!renderer) {
@@ -258,6 +265,45 @@ describe('useRouteForegroundRefresh mounted', () => {
     expect(invalidateQueries).toHaveBeenCalledTimes(2);
     expect(invalidateQueries).toHaveBeenNthCalledWith(1, { queryKey: ['securityAgent'] });
     expect(invalidateQueries).toHaveBeenNthCalledWith(2, { queryKey: ['organizations'] });
+  });
+
+  it('runs onRefresh instead of invalidating the keys on foreground and focus regain', async () => {
+    const onRefresh = vi.fn();
+    await renderProbe(KEYS, onRefresh);
+
+    act(() => {
+      focusEffect.effect?.();
+    });
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    backgroundThenActive();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(invalidateQueries).not.toHaveBeenCalled();
+
+    act(() => {
+      focusEffect.effect?.();
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+    expect(invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('still records the recovery scope when onRefresh is provided', async () => {
+    await renderProbe(KEYS, vi.fn());
+
+    expect(getRouteRecoveryScope(navigation.current)).toEqual(KEYS);
+  });
+
+  it('handles a rejected onRefresh without an unhandled rejection', async () => {
+    const onRefresh = vi.fn().mockRejectedValue(new Error('network down'));
+    await renderProbe(KEYS, onRefresh);
+
+    backgroundThenActive();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(invalidateQueries).not.toHaveBeenCalled();
   });
 });
 

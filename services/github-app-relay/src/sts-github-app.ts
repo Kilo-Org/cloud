@@ -75,7 +75,7 @@ export type StsTargetMatch =
 /**
  * Exact allow-list for STS's GitHub App calls: no query string, no dot segments, no other
  * organization or installation id. A mint path pins its installation; the App JWT must name that
- * same installation (`stsAppAssertionInstallation`), so one App's key can never mint for another.
+ * same installation (`validateStsAppAssertion`), so one App's key can never mint for another.
  */
 export function matchStsGithubAppTarget(target: string): StsTargetMatch {
   const { prefix, owner } = STS_GITHUB_APP_RELAY;
@@ -136,34 +136,17 @@ function parseJwtPart(part: string): unknown {
 }
 
 /**
- * The installation an App JWT assertion names by its `iss` client id, or null when STS signs for
- * no such App. Shape only: GitHub verifies the signature.
+ * Validates an STS App JWT assertion's shape and lifetime and resolves the installation its `iss`
+ * client id names, or null when invalid or STS signs for no such App. GitHub verifies the
+ * signature.
  */
-export function stsAppAssertionInstallation(
-  authorization: string | null
+export function validateStsAppAssertion(
+  authorization: string | null,
+  now: number
 ): StsGithubAppRelayInstallationName | null {
   if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return null;
   const jwt = /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/.exec(authorization);
   if (jwt === null) return null;
-  try {
-    const claims: unknown = parseJwtPart(jwt[2]);
-    if (typeof claims !== 'object' || claims === null || !('iss' in claims)) return null;
-    const iss: unknown = Reflect.get(claims, 'iss');
-    if (typeof iss !== 'string') return null;
-    return stsGithubAppRelayInstallationByClientId(iss)?.name ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/** Shape and lifetime check for an STS App JWT; GitHub verifies the signature. */
-export function isStsAppAssertion(
-  authorization: string | null,
-  now: number
-): authorization is string {
-  if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return false;
-  const jwt = /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/.exec(authorization);
-  if (jwt === null) return false;
   try {
     const header = parseJwtPart(jwt[1]);
     const claims = parseJwtPart(jwt[2]);
@@ -179,27 +162,31 @@ export function isStsAppAssertion(
       claims === null ||
       !('iss' in claims) ||
       typeof claims.iss !== 'string' ||
-      stsGithubAppRelayInstallationByClientId(claims.iss) === null ||
       !('iat' in claims) ||
       !('exp' in claims) ||
       Object.keys(claims).length !== 3
     ) {
-      return false;
+      return null;
     }
+    const installation = stsGithubAppRelayInstallationByClientId(claims.iss)?.name ?? null;
+    if (installation === null) return null;
     const { iat, exp } = claims;
     const nowSeconds = Math.floor(now / 1000);
-    return (
-      typeof iat === 'number' &&
-      Number.isSafeInteger(iat) &&
-      iat <= nowSeconds + CLOCK_SKEW_SECONDS &&
-      typeof exp === 'number' &&
-      Number.isSafeInteger(exp) &&
-      exp > nowSeconds &&
-      exp <= nowSeconds + STS_GITHUB_APP_RELAY.assertionLifetimeSeconds + CLOCK_SKEW_SECONDS &&
-      exp - iat <= BACKDATE_SECONDS + STS_GITHUB_APP_RELAY.assertionLifetimeSeconds
-    );
+    if (
+      typeof iat !== 'number' ||
+      !Number.isSafeInteger(iat) ||
+      iat > nowSeconds + CLOCK_SKEW_SECONDS ||
+      typeof exp !== 'number' ||
+      !Number.isSafeInteger(exp) ||
+      exp <= nowSeconds ||
+      exp > nowSeconds + STS_GITHUB_APP_RELAY.assertionLifetimeSeconds + CLOCK_SKEW_SECONDS ||
+      exp - iat > BACKDATE_SECONDS + STS_GITHUB_APP_RELAY.assertionLifetimeSeconds
+    ) {
+      return null;
+    }
+    return installation;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -479,6 +466,8 @@ export async function forwardStsGithubAppRequest(options: {
   route: StsGithubAppRoute;
   githubOrigin: string;
   githubAuthorization: string;
+  /** The installation named by the already-validated App assertion; null on revoke. */
+  appInstallationName: StsGithubAppRelayInstallationName | null;
   mintRequest: Extract<ParsedAccessTokensRequest, { ok: true }> | null;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   signal: AbortSignal;
@@ -548,7 +537,7 @@ export async function forwardStsGithubAppRequest(options: {
       };
     }
     const parsed = await readBoundedJson(upstream.body, MAX_INSTALLATION_REPLY_BYTES, signal);
-    const expected = stsAppAssertionInstallation(githubAuthorization);
+    const expected = options.appInstallationName;
     const validated =
       parsed.ok && expected !== null ? validateInstallationReply(parsed.value, expected) : null;
     if (validated === null) {

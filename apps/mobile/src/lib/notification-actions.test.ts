@@ -423,6 +423,51 @@ describe('handleNeedsInputNotificationResponse — approve and reply', () => {
     expect(mocks.refreshGlanceableSurfacesFromTray).not.toHaveBeenCalled();
   });
 
+  it('replaces with the locked body and keeps the actions when App Lock is enabled', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('locked');
+    const refreshGlanceableSurfaces = vi.fn().mockResolvedValue(undefined);
+
+    await handleNeedsInputNotificationResponse(raiseResponse(), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      refreshGlanceableSurfaces,
+    });
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith({
+      identifier: 'needs-input:ses_1',
+      content: {
+        title: 'Fix the bug',
+        body: 'Open Kilo to unlock and answer.',
+        data: raiseData(),
+        sound: false,
+        categoryIdentifier: 'kilo-needs-input:permission',
+      },
+      trigger: { channelId: 'needs-input' },
+    });
+    expect(refreshGlanceableSurfaces).not.toHaveBeenCalled();
+  });
+
+  it('keeps a locked reply draft in the replacement notification', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('locked');
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({
+          body: 'Open Kilo to unlock and answer.',
+          data: raiseData({ answerDraft: 'ship it' }),
+          categoryIdentifier: 'kilo-needs-input:permission',
+        }),
+      })
+    );
+  });
+
   it('keeps the typed reply in the failed result payload and out of its body', async () => {
     mocks.runNeedsInputInteraction.mockResolvedValue('retryable');
 

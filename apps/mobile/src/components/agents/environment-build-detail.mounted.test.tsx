@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- mounted suite keeps the cache harness and scoped invalidation cases together. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { QueryClientProvider, useQueries } from '@tanstack/react-query';
+import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 
 import { TestRenderer } from '@/test/renderer';
 import { createTestQueryClient, waitFor } from '@/test/render-with-providers';
@@ -88,6 +88,11 @@ vi.mock('@/lib/trpc', () => {
           queryOptions: (input: unknown) =>
             queryOptions('buildStatus', keyFor('buildStatus'), input),
         },
+        buildStatuses: {
+          queryKey: keyFor('buildStatuses'),
+          queryOptions: (input: unknown) =>
+            queryOptions('buildStatuses', keyFor('buildStatuses'), input),
+        },
         buildLogs: {
           queryKey: keyFor('buildLogs'),
           queryOptions: (input: unknown) => queryOptions('buildLogs', keyFor('buildLogs'), input),
@@ -133,10 +138,20 @@ function buildStatus(
   } as unknown as EnvironmentBuildStatusRow;
 }
 
-type QuerySpec = { id: string; input: Record<string, string> };
+type QuerySpec = { id: string; input: Record<string, unknown> };
 
-function querySpec(kind: string, input: Record<string, string>): QuerySpec {
+function querySpec(kind: string, input: Record<string, unknown>): QuerySpec {
   return { id: `${kind}:${Object.values(input).join(':')}`, input };
+}
+
+function batchStatusQuery(environmentIds: string[], organizationId?: string): QuerySpec {
+  const input: Record<string, unknown> = organizationId
+    ? { environmentIds, organizationId }
+    : { environmentIds };
+  return {
+    id: `statuses:${organizationId ?? 'personal'}:${environmentIds.join(',')}`,
+    input,
+  };
 }
 
 function statusQuery(environmentId: string, organizationId?: string): QuerySpec {
@@ -156,25 +171,38 @@ function logsQuery(environmentId: string, buildId: string, organizationId?: stri
 function configureQueries(specs: QuerySpec[]) {
   state.active = specs.map(spec => {
     const [collection] = spec.id.split(':');
-    const query = collection === 'logs' ? 'buildLogs' : 'buildStatus';
+    let query = 'buildStatus';
+    if (collection === 'logs') {
+      query = 'buildLogs';
+    } else if (collection === 'statuses') {
+      query = 'buildStatuses';
+    }
     return { id: spec.id, key: ['cloudEnvironments', query, spec.input] };
   });
   state.count = Object.fromEntries(state.active.map(query => [query.id, 0]));
 }
 
-function CachedQueriesProbe() {
-  useQueries({
-    queries: state.active.map(query => ({
-      queryKey: query.key,
-      queryFn: () => {
-        state.count[query.id] = (state.count[query.id] ?? 0) + 1;
-        return Promise.resolve(null);
-      },
-      initialData: null,
-      staleTime: Infinity,
-    })),
+function CachedQueryProbe({ query }: { query: ActiveQuery }) {
+  useQuery<null>({
+    queryKey: query.key,
+    queryFn: () => {
+      state.count[query.id] = (state.count[query.id] ?? 0) + 1;
+      return Promise.resolve(null);
+    },
+    initialData: null,
+    staleTime: Infinity,
   });
   return null;
+}
+
+function CachedQueriesProbe() {
+  return (
+    <>
+      {state.active.map(query => (
+        <CachedQueryProbe key={query.id} query={query} />
+      ))}
+    </>
+  );
 }
 
 type DetailProps = {
@@ -356,5 +384,56 @@ describe('EnvironmentBuildDetail invalidation scope', () => {
 
     expect(state.inputs[0]?.environmentId).toBe(ENVIRONMENT_ID);
     expect(state.count).toEqual({ [original.id]: 1, [replacement.id]: 0 });
+  });
+
+  it('invalidates only matching environment batch status queries on build', async () => {
+    const matching = batchStatusQuery([ENVIRONMENT_ID, OTHER_ENVIRONMENT_ID]);
+    const unrelatedEnvironment = batchStatusQuery([OTHER_ENVIRONMENT_ID]);
+    const otherOrganization = batchStatusQuery([ENVIRONMENT_ID], ORGANIZATION_ID);
+    const matchingOrganization = batchStatusQuery(
+      [ENVIRONMENT_ID, OTHER_ENVIRONMENT_ID],
+      ORGANIZATION_ID
+    );
+    configureQueries([matching, unrelatedEnvironment, otherOrganization, matchingOrganization]);
+    const mounted = mountDetail({
+      environment: ENVIRONMENT,
+      status: buildStatus(ENVIRONMENT_ID, null),
+      organizationId: undefined,
+    });
+
+    press(mounted.root, 'build');
+    await settleMutation({ status: 'accepted', buildId: BUILD_ID, created: true });
+    await waitFor(() => state.count[matching.id] === 1);
+    await flush();
+
+    expect(state.count).toEqual({
+      [matching.id]: 1,
+      [unrelatedEnvironment.id]: 0,
+      [otherOrganization.id]: 0,
+      [matchingOrganization.id]: 0,
+    });
+  });
+
+  it('scopes batch status invalidation to the canceled build organization', async () => {
+    const personalSameEnvironment = batchStatusQuery([ENVIRONMENT_ID]);
+    const orgMatching = batchStatusQuery([ENVIRONMENT_ID, OTHER_ENVIRONMENT_ID], ORGANIZATION_ID);
+    const orgOtherEnvironment = batchStatusQuery([OTHER_ENVIRONMENT_ID], ORGANIZATION_ID);
+    configureQueries([personalSameEnvironment, orgMatching, orgOtherEnvironment]);
+    const mounted = mountDetail({
+      environment: ENVIRONMENT,
+      status: buildStatus(ENVIRONMENT_ID, BUILD),
+      organizationId: ORGANIZATION_ID,
+    });
+
+    press(mounted.root, 'cancel', BUILD_ID);
+    await settleMutation({ status: 'canceled' });
+    await waitFor(() => state.count[orgMatching.id] === 1);
+    await flush();
+
+    expect(state.count).toEqual({
+      [personalSameEnvironment.id]: 0,
+      [orgMatching.id]: 1,
+      [orgOtherEnvironment.id]: 0,
+    });
   });
 });

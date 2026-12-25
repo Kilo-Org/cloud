@@ -25,6 +25,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { KmsSigningEnv } from './github-commit-signing-kms.js';
 import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
+import { resolveGitHubApiBaseUrl } from './lib/github-api-url.js';
 import {
   readDevRsaPrivateKey,
   readGitTokenServiceSecret,
@@ -840,7 +841,10 @@ export class GitHubAppCredentialLifecycle {
     const { clientId, clientSecret } = credentials ?? (await this.requireGitHubAppCredentials());
     const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
     const response = await fetch(
-      buildGitHubAppGrantRevocationUrl(clientId, this.env.GITHUB_API_BASE_URL?.trim() || undefined),
+      buildGitHubAppGrantRevocationUrl(
+        clientId,
+        resolveGitHubApiBaseUrl(this.env.GITHUB_API_BASE_URL)
+      ),
       {
         method: 'DELETE',
         headers: {

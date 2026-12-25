@@ -27,7 +27,10 @@ export interface InterceptWaitReading {
 
 /** What the interceptor's settle is waiting for, as one state rather than a pair of flags. */
 export type InterceptWaitState =
-  /** The settle has just begun: the step's own Document request can be recorded after the tool already answered. */
+  /**
+   * The settle has just begun: with no unanswered Document, it holds this state only while
+   * `reading.now < since + INTERCEPT_POLL_MS`, then keeps the tab `armed`.
+   */
   | { readonly kind: 'entered'; readonly since: number }
   /**
    * A Document this call started has no answer yet: the pause stays armed until the interceptor answers it or

@@ -659,6 +659,7 @@
       "replied": "Phản hồi đã được gửi",
       "empty": "Nhập câu trả lời rồi gửi.",
       "failed": "Không thể trả lời. Nhấn lại để thử lại.",
+      "locked": "Mở Kilo để mở khóa và trả lời.",
       "unavailable": "Yêu cầu này không còn chờ đợi nữa."
     }
   },

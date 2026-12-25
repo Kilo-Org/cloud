@@ -46,6 +46,16 @@ describe('CreditExpiryNotice', () => {
     expect(html).not.toContain('expire one year');
   });
 
+  it('treats a successful response without policy data as not ready', () => {
+    mockUseQuery.mockReturnValue({
+      data: undefined,
+      isSuccess: true,
+    } as unknown as UseQueryResult);
+    const html = renderToStaticMarkup(<CreditExpiryNotice />);
+    expect(html).toContain('Loading credit expiration terms...');
+    expect(html).not.toContain('expire one year');
+  });
+
   it('discloses one-year principal expiration without changing existing credit terms', () => {
     setPolicy('one_year');
     const html = renderToStaticMarkup(<CreditExpiryNotice />);

@@ -119,6 +119,144 @@ describe('SEP-414 W3C trace context extraction', () => {
     }
   });
 
+  it('emits bounded error.type on failure and omits it on success', () => {
+    const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const trace = {
+        traceparent: validTraceparent,
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      };
+      logTracedMcpOperation({
+        trace,
+        method: 'tools/call',
+        protocolVersion: '2025-11-25',
+        toolName: 'search',
+        success: true,
+        durationMs: 1,
+        errorType: 'invalid_params',
+      });
+      logTracedMcpOperation({
+        trace,
+        method: 'tools/call',
+        protocolVersion: '2025-11-25',
+        toolName: 'search',
+        success: false,
+        durationMs: 1,
+        errorType: 'invalid_params',
+      });
+      logTracedMcpOperation({
+        trace,
+        method: 'tools/call',
+        protocolVersion: '2025-11-25',
+        toolName: 'search',
+        success: false,
+        durationMs: 1,
+        errorType: 'CustomError',
+      });
+      logTracedMcpOperation({
+        trace,
+        method: 'tools/call',
+        protocolVersion: '2025-11-25',
+        toolName: 'search',
+        success: false,
+        durationMs: 1,
+        errorType: 'method_not_found',
+      });
+      logTracedMcpOperation({
+        trace,
+        method: 'tools/call',
+        protocolVersion: '2025-11-25',
+        toolName: 'search',
+        success: false,
+        durationMs: 1,
+      });
+
+      const logs = spy.mock.calls.map(
+        call => JSON.parse(String(call[0])) as Record<string, unknown>
+      );
+      expect(logs[0]?.['error.type']).toBeUndefined();
+      expect(logs[1]?.['error.type']).toBe('invalid_params');
+      expect(logs[2]?.['error.type']).toBe('unknown');
+      expect(logs[3]?.['error.type']).toBe('method_not_found');
+      expect(logs[4]?.['error.type']).toBe('unknown');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('emits error.type on traced tools/call and non-tool RPC failures', async () => {
+    const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const handler = createMcpHandler({ catalog: {}, webBaseUrl: 'https://app.kilo.ai' });
+      const auth: ForwardedAuth = {
+        authorization: 'Bearer tok',
+        kiloUserId: 'u_1',
+        clientId: 'c_1',
+      };
+      const toolRes = await handler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'MCP-Protocol-Version': '2025-11-25',
+            traceparent: validTraceparent,
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: {
+              name: 'call',
+              arguments: {},
+              _meta: { traceparent: validTraceparent },
+            },
+          }),
+        }),
+        auth
+      );
+      expect(toolRes.status).toBe(200);
+
+      const methodRes = await handler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'MCP-Protocol-Version': '2025-11-25',
+            traceparent: validTraceparent,
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'nonexistent/method',
+            params: {},
+          }),
+        }),
+        auth
+      );
+      expect(methodRes.status).toBe(200);
+
+      const logs = spy.mock.calls.map(
+        call => JSON.parse(String(call[0])) as Record<string, unknown>
+      );
+      expect(logs).toHaveLength(2);
+      expect(logs[0]).toMatchObject({
+        event: 'mcp.server.operation',
+        'mcp.method.name': 'tools/call',
+        'gen_ai.tool.name': 'call',
+        success: false,
+        'error.type': 'invalid_params',
+      });
+      expect(logs[1]).toMatchObject({
+        event: 'mcp.server.operation',
+        'mcp.method.name': 'unknown',
+        success: false,
+        'error.type': 'method_not_found',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('emits OTel structured logs on non-tools/call MCP methods traced via HTTP headers', async () => {
     const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
     try {

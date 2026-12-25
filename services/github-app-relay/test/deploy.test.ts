@@ -139,6 +139,8 @@ fi
 set -euo pipefail
 if [[ "$*" == "test /proc/123/exe -ef /usr/local/bin/caddy" ]]; then
   test -f "$VM_STATE_DIR/pinned-caddy"
+elif [[ -f "$VM_STATE_DIR/fail-rollback-restore" && "$1" == "install" && "$*" == *"server.mjs.rollback"* ]]; then
+  exit 1
 else
   exec "$@"
 fi
@@ -273,8 +275,20 @@ if [[ "$sub" == "scp" ]]; then
       cp "\${args[$i]}" "$VM_HOME/$rel/"
     fi
   done
-  if [[ -f "$VM_STATE_DIR/corrupt-scp" && -f "$VM_HOME/$rel/server.mjs" ]]; then
-    printf 'corrupt\\n' >> "$VM_HOME/$rel/server.mjs"
+  if [[ -f "$VM_STATE_DIR/corrupt-scp" ]]; then
+    if [[ -f "$VM_HOME/$rel/server.mjs" ]]; then
+      printf 'corrupt\\n' >> "$VM_HOME/$rel/server.mjs"
+    fi
+    for archive in "$VM_HOME/$rel"*.tar.gz; do
+      if [[ -f "$archive" ]]; then
+        corrupt_dir="$(mktemp -d)"
+        tar -xzf "$archive" -C "$corrupt_dir"
+        printf 'corrupt\\n' >> "$corrupt_dir/server.mjs"
+        tar -czf "$archive" -C "$corrupt_dir" \\
+          server.mjs Caddyfile github-app-relay.service startup.sh
+        rm -rf "$corrupt_dir"
+      fi
+    done
   fi
   if [[ "\${FAULT_SCP_255:-}" == "1" ]]; then
     exit 255
@@ -490,6 +504,15 @@ describe('github-app-relay deploy resilience', () => {
     assert.match(curlLog, /http:\/\/127\.0\.0\.1:9123\/healthz/);
   });
 
+  it('reports a failed rollback restore separately from a missing backup', () => {
+    const fixture = createFixture();
+    writeFileSync(join(fixture.stateDir, 'fail-rollback-restore'), '1');
+    const result = runDeploy(fixture, { FAKE_EXTERNAL_HEALTH: 'down' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Failed to restore previous github-app-relay artifacts/);
+    assert.doesNotMatch(result.stderr, /No previous artifact or legacy unit found to roll back to/);
+  });
+
   it('uses restored unit defaults instead of deploy overrides during rollback health checks', () => {
     const fixture = createFixture();
     const result = runDeploy(fixture, {
@@ -528,7 +551,7 @@ describe('github-app-relay deploy resilience', () => {
 
     const log = readLog(fixture);
     const sshLines = log.split('\n').filter(line => line.startsWith('gcloud compute ssh'));
-    assert.ok(sshLines.length >= 3);
+    assert.ok(sshLines.length >= 2);
     for (const line of sshLines) {
       assert.match(line, /-o ConnectTimeout=7 -o ServerAliveInterval=11 -o ServerAliveCountMax=2/);
     }
@@ -998,9 +1021,26 @@ exit 22
     const result = runDeploy(fixture);
     assert.equal(result.status, 1);
     assert.equal(applyAttempts(fixture), 1);
+    assert.match(result.stderr, /sha256|FAILED|checksum/i);
     assert.equal(readFileSync(join(fixture.optDir, 'server.mjs'), 'utf8'), DEFAULT_APP_SERVER);
     assert.deepEqual(stagedDirectories(fixture), []);
     assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
+  });
+
+  it('copies one deploy archive without a pre-copy SSH session and removes it on remote failure', () => {
+    const fixture = createFixture();
+    writeFileSync(join(fixture.stateDir, 'fail-startup'), '1');
+    const result = runDeploy(fixture);
+    assert.equal(result.status, 1);
+    const log = readLog(fixture);
+    const scpLines = log.split('\n').filter(line => line.startsWith('gcloud compute scp'));
+    assert.equal(scpLines.length, 1);
+    assert.match(scpLines[0], /github-app-relay-deploy-[^/ ]+\.tar\.gz github-relay:$/);
+    const sshLines = log.split('\n').filter(line => line.startsWith('gcloud compute ssh'));
+    assert.equal(sshLines.length, 2);
+    assert.match(sshLines[0], /tar -xzf/);
+    assert.match(sshLines[0], /sha256sum --check --strict/);
+    assert.deepEqual(stagedDirectories(fixture), []);
   });
 
   it('cleans staging when SCP exhausts retries with a transport failure', () => {

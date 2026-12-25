@@ -13,6 +13,7 @@ import { handleTrpcQueryError } from '@/lib/auth/trpc-unauthorized';
 import { raiseBlockedAccountFromRefusal } from '@/lib/auth/blocked-account-raise';
 import { reportTrpcError } from '@/lib/force-update-signal';
 import { reportAppError } from '@/lib/telemetry/app-error-reporting';
+import { reportMutationCacheError } from '@/lib/query/mutation-error-reporting';
 import {
   isPermissionDeniedError,
   isTerminalTrpcCode,
@@ -330,10 +331,7 @@ export function createKiloAppQueryClient(): QueryClient {
     }),
     mutationCache: new MutationCache({
       onError: error => {
-        void handleTrpcQueryError(error);
-        raiseBlockedAccountFromRefusal(error);
-        reportTrpcError(error);
-        reportAppError(error, { source: 'mutation' });
+        reportMutationCacheError(error);
       },
     }),
   });

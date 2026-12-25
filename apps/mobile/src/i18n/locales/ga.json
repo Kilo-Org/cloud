@@ -1305,6 +1305,7 @@
       "replied": "Tá an freagra seolta",
       "empty": "Scríobh freagra agus ansin seol é.",
       "failed": "Níorbh fhéidir freagra a thabhairt. Tapáil arís chun iarracht eile a dhéanamh.",
+      "locked": "Oscail Kilo chun díghlasáil agus freagra a thabhairt.",
       "unavailable": "Níl an t-iarratas seo ag fanacht a thuilleadh."
     }
   },

@@ -45,16 +45,18 @@ export const REVIEW_LIST_MAX_PAGES = 10;
 const REVIEW_POLL_INTERVAL_MS = 5000;
 
 /**
- * Consecutive failed polls the page-one probe tolerates before its interval
- * stops.
+ * Consecutive failed polls a review query tolerates before its interval stops
+ * (the page-one list probe and the review detail poll).
  *
  * The interval must survive a failed poll: one transient error must not stop
  * live updates for the rest of the review. It must not re-arm forever either —
- * `probing` is derived from the list's cached page one, and only a delivered
- * probe page updates that page, so a probe whose endpoint keeps failing can
- * never turn itself off. Past this bound the poll stops until an external
- * refresh (foreground/route invalidate, pull-to-refresh, cancel/retrigger)
- * brings it back. See AGENTS.md "Failure UX": retry within a bound.
+ * a cached in-flight review keeps the poll's condition true even when every
+ * fetch fails. Past this bound the poll stops until an external refresh
+ * (foreground/route refresh, Retry, or a mutation invalidate) brings it back.
+ * For the list, `probing` is derived from the cached page one and only a
+ * delivered probe page updates that page, so a probe whose endpoint keeps
+ * failing can never turn itself off. See AGENTS.md "Failure UX": retry within
+ * a bound.
  */
 export const REVIEW_POLL_MAX_CONSECUTIVE_FAILURES = 3;
 
@@ -83,10 +85,10 @@ type ReviewListPage = Awaited<ReturnType<typeof trpcClient.codeReviews.listForUs
 /** One recent-review row the list renders, as the successful page shape carries it. */
 export type ReviewListItem = Extract<ReviewListPage, { success: true }>['reviews'][number];
 
-type ReviewListData = InfiniteData<ReviewListPage, number>;
+export type ReviewListData = InfiniteData<ReviewListPage, number>;
 
 /** Fetch one page of the recent-reviews list at `offset` (personal or org scope). */
-async function fetchReviewListPage(scope: string, offset: number): Promise<ReviewListPage> {
+export async function fetchReviewListPage(scope: string, offset: number): Promise<ReviewListPage> {
   const page = isPersonal(scope)
     ? await trpcClient.codeReviews.listForUser.query({ limit: REVIEW_PAGE_SIZE, offset })
     : await trpcClient.codeReviews.listForOrganization.query({
@@ -364,18 +366,71 @@ export function useReviewList(scope: string) {
   return list;
 }
 
-export function useReviewDetail(reviewId: string) {
-  const trpc = useTRPC();
-  return useQuery({
+type ReviewDetailResult = Awaited<ReturnType<typeof trpcClient.codeReviews.get.query>>;
+
+type ReviewDetailPollBudget = number | { failedPolls?: number };
+
+/**
+ * Build the review-detail query options. Kept as a pure builder so the poll
+ * cadence and failure bound are testable without mounting the hook.
+ *
+ * @param poll Consecutive failed polls so far, counted by `useReviewDetail`;
+ *   the interval stops at `REVIEW_POLL_MAX_CONSECUTIVE_FAILURES` even while
+ *   cached data still holds an in-flight review. A delivered detail resets the
+ *   count, so a foreground refresh or the screen's Retry resumes live polling.
+ */
+export function buildReviewDetailQueryOptions(
+  trpc: ReturnType<typeof useTRPC>,
+  reviewId: string,
+  poll: ReviewDetailPollBudget = 0
+) {
+  const failedPolls = Number.isInteger(poll)
+    ? Number(poll)
+    : ((poll as { failedPolls?: number }).failedPolls ?? 0);
+  return {
     ...trpc.codeReviews.get.queryOptions({ reviewId }),
-    refetchInterval: query => {
+    refetchInterval: (query: { state: { data?: ReviewDetailResult } }) => {
+      if (failedPolls >= REVIEW_POLL_MAX_CONSECUTIVE_FAILURES) {
+        return false;
+      }
       const data = query.state.data;
       if (!data?.success) {
         return false;
       }
       return isInFlightReviewStatus(data.review.status) ? REVIEW_POLL_INTERVAL_MS : false;
     },
-  });
+  };
+}
+
+export function useReviewDetail(reviewId: string) {
+  const trpc = useTRPC();
+
+  // Consecutive failed polls for this review. React Query keeps the last
+  // successful detail across a failed refetch, so without this bound the
+  // interval would keep re-arming while the review still looks in flight.
+  const [failedDetailPolls, setFailedDetailPolls] = useState(0);
+  const detail = useQuery(
+    buildReviewDetailQueryOptions(trpc, reviewId, { failedPolls: failedDetailPolls })
+  );
+
+  const detailBudgetKey = `${reviewId}|${detail.dataUpdatedAt}`;
+  const detailBudgetRef = useRef(detailBudgetKey);
+  const detailDataUpdatedAt = detail.dataUpdatedAt;
+  const detailErrorUpdatedAt = detail.errorUpdatedAt;
+  useEffect(() => {
+    const budgetChanged = detailBudgetRef.current !== detailBudgetKey;
+    detailBudgetRef.current = detailBudgetKey;
+    setFailedDetailPolls(previous =>
+      budgetChanged
+        ? 0
+        : nextReviewPollFailureStreak(previous, {
+            dataUpdatedAt: detailDataUpdatedAt,
+            errorUpdatedAt: detailErrorUpdatedAt,
+          })
+    );
+  }, [detailBudgetKey, detailDataUpdatedAt, detailErrorUpdatedAt]);
+
+  return detail;
 }
 
 function useInvalidateReviews(scope: string) {

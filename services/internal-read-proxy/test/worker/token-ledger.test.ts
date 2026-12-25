@@ -8,7 +8,16 @@ import {
 import { env, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it } from 'vitest';
-import { buildTokenHistoryBatchQuery, readAllowedGrants, sha256Hex } from '../../src/token-ledger';
+import auditMigrations from '../../drizzle.audit/migrations';
+import tokenLedgerMigrations from '../../drizzle.token-ledger/migrations';
+import { DB_MAX_HARD_BUDGET_MS } from '../../src/db/query';
+import {
+  buildTokenHistoryBatchQuery,
+  IN_FLIGHT_LEASE_TTL_MS,
+  LEASE_HARD_DEADLINE_MARGIN_MS,
+  readAllowedGrants,
+  sha256Hex,
+} from '../../src/token-ledger';
 import * as tokenLedgerSchema from '../../src/token-ledger/sqlite-schema';
 
 function ledgerStub(name: string) {
@@ -1591,5 +1600,48 @@ describe('TokenLedgerDO', () => {
         expect(detail).toContain('(created_at,token_id)<(?,?)');
       }
     }
+  });
+});
+
+describe('Durable Object schema migrations', () => {
+  it('records applied migrations only in __drizzle_migrations for TokenLedgerDO', async () => {
+    const stub = ledgerStub('test-token-ledger-migration-source');
+    const snapshot = await runInDurableObject(stub, (_instance, state) => {
+      const applied = state.storage.sql
+        .exec<{ count: number }>('SELECT count(*) AS count FROM __drizzle_migrations')
+        .one();
+      return {
+        legacyCounter: state.storage.kv.get<unknown>('schema-migration-count'),
+        appliedMigrations: applied.count,
+      };
+    });
+
+    expect(snapshot.legacyCounter).toBeUndefined();
+    expect(snapshot.appliedMigrations).toBe(tokenLedgerMigrations.journal.entries.length);
+  });
+
+  it('records applied migrations only in __drizzle_migrations for AuditDO', async () => {
+    const stub = env.AUDIT_DO.get(env.AUDIT_DO.idFromName('test-audit-migration-source'));
+    const snapshot = await runInDurableObject(stub, (_instance, state) => {
+      const applied = state.storage.sql
+        .exec<{ count: number }>('SELECT count(*) AS count FROM __drizzle_migrations')
+        .one();
+      return {
+        legacyCounter: state.storage.kv.get<unknown>('schema-migration-count'),
+        appliedMigrations: applied.count,
+      };
+    });
+
+    expect(snapshot.legacyCounter).toBeUndefined();
+    expect(snapshot.appliedMigrations).toBe(auditMigrations.journal.entries.length);
+  });
+});
+
+describe('in-flight DB lease TTL', () => {
+  it('strictly exceeds the worst-case DB hard budget plus deadline margin', () => {
+    expect(IN_FLIGHT_LEASE_TTL_MS).toBe(45_000);
+    expect(IN_FLIGHT_LEASE_TTL_MS).toBeGreaterThan(
+      DB_MAX_HARD_BUDGET_MS + LEASE_HARD_DEADLINE_MARGIN_MS
+    );
   });
 });

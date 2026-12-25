@@ -7,7 +7,7 @@ import {
 import { withLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import { orderOpenCodeSettings } from './order-opencode-variants';
 import { hasCustomLlmAccess } from './access';
-import { getCustomLlmsById, isPublicCustomLlm } from './custom-llm-catalog';
+import { findCustomLlm, getCustomLlmsById, isPublicCustomLlm } from './custom-llm-catalog';
 import { isCustomLlmDeniedInCountry } from './country-deny-list';
 
 const PRIVATE_CUSTOM_LLM_DESCRIPTION =
@@ -77,4 +77,23 @@ export async function listAvailableCustomLlms(
   return await Promise.all(
     rows.map(row => convertCustomLlmToCatalogModel(row.public_id, row.definition))
   );
+}
+
+/** The private custom LLM `publicId` names, if it is listed for the organization. */
+export async function findAvailableCustomLlm(
+  organizationId: string,
+  groupIds: readonly string[],
+  countryCode: string | null,
+  publicId: string
+) {
+  const row = await findCustomLlm(publicId);
+  if (
+    !row ||
+    isPublicCustomLlm(row.definition) ||
+    !hasCustomLlmAccess(row.definition, organizationId, groupIds) ||
+    isCustomLlmDeniedInCountry(row.definition, countryCode)
+  ) {
+    return null;
+  }
+  return await convertCustomLlmToCatalogModel(row.public_id, row.definition);
 }

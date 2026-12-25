@@ -177,6 +177,36 @@ function rowOf(row: CredentialRow): CredentialRow {
   };
 }
 
+function patListRows(body: unknown): CredentialRow[] | null {
+  const parsed = PatListSchema.safeParse(body);
+  return parsed.success ? parsed.data.pats.map(rowOf) : null;
+}
+
+function accountApiRequest(
+  issuer: string,
+  path: string,
+  token: string,
+  {
+    method,
+    body,
+    signal,
+  }: { method: 'GET' | 'POST' | 'DELETE'; body?: string; signal?: AbortSignal }
+): Promise<Response> {
+  const timeout = AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS);
+  return fetch(`${issuer}${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: 'application/json',
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
+    body,
+    cache: 'no-store',
+    redirect: 'error',
+    signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
+  });
+}
+
 async function serviceErrorAnswer(
   response: Response,
   endpointSpecific: (status: number) => Response | null
@@ -241,10 +271,10 @@ async function accountAnswer(
   const body = await boundedJson(response.body, ACCOUNT_RESPONSE_BYTES);
   if (operation.action === 'list' && response.status === 200) {
     if (target.kind === 'pat') {
-      const parsed = PatListSchema.safeParse(body);
-      return parsed.success
-        ? browserSessionResponse({ status: 200, json: { keys: parsed.data.pats.map(rowOf) } })
-        : unavailable();
+      const keys = patListRows(body);
+      return keys === null
+        ? unavailable()
+        : browserSessionResponse({ status: 200, json: { keys } });
     }
     const parsed = BotKeyListSchema.safeParse(body);
     return parsed.success && parsed.data.bot_keys.every(key => key.org === target.orgId)
@@ -370,7 +400,8 @@ async function stillCurrent(session: VerifiedCardSession): Promise<Response | nu
 async function mintCredentialToken(
   session: VerifiedCardSession,
   target: AccountTokenTarget,
-  orgId: string | null
+  orgId: string | null,
+  signal?: AbortSignal
 ): Promise<{ ok: true; token: string } | { ok: false; response: Response }> {
   const mint = await mintFromRequestSession({
     session: session.session,
@@ -378,6 +409,7 @@ async function mintCredentialToken(
     webSessionId: session.webSessionId,
     target,
     setup: session.setup,
+    signal,
   });
   if (mint.kind === 'invalid_session') return { ok: false, response: staleSession() };
   if (mint.kind === 'retryable') {
@@ -506,19 +538,16 @@ export async function manageAccountCredential(
   const suffix =
     'id' in operation ? `/${operation.id}${operation.action === 'keep' ? '/keep' : ''}` : '';
   try {
-    const response = await fetch(`${session.setup.issuer}${endpoint}${suffix}`, {
-      method:
-        operation.action === 'list' ? 'GET' : operation.action === 'revoke' ? 'DELETE' : 'POST',
-      headers: {
-        authorization: `Bearer ${minted.token}`,
-        accept: 'application/json',
-        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-      },
-      body,
-      cache: 'no-store',
-      redirect: 'error',
-      signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
-    });
+    const response = await accountApiRequest(
+      session.setup.issuer,
+      `${endpoint}${suffix}`,
+      minted.token,
+      {
+        method:
+          operation.action === 'list' ? 'GET' : operation.action === 'revoke' ? 'DELETE' : 'POST',
+        body,
+      }
+    );
     const answer = await accountAnswer(response, target, operation, expectedScopes, expectedOrg);
     if (answer.ok && (operation.action === 'create' || operation.action === 'list')) {
       const changed = await stillCurrent(session);
@@ -620,29 +649,25 @@ export async function manageOrgOidcPolicies(
 
 type DeviceOperation = { action: 'list' } | { action: 'revoke'; id: string };
 
-export type SignedInDeviceListForRender =
-  | { status: 'empty' }
-  | { status: 'ready'; devices: DeviceGrant[] };
-
-/**
- * Lists the signed-in devices for server rendering, using the request's already-resolved auth.
- * It enforces the same session liveness and pre/post browser-authority generation checks as
- * `manageDeviceGrants`, and returns null for any refusal or failure so only successful lists are
- * ever seeded into the query cache.
- */
-export async function listSignedInDevicesForRender({
-  userId,
-  auth,
-  sessionRef,
-  cookieHeader,
-  signal,
-}: {
+type RenderListOptions = {
   userId: string;
   auth: CredentialIssuanceAuth;
   sessionRef: string | null;
   cookieHeader: string | null;
   signal?: AbortSignal;
-}): Promise<SignedInDeviceListForRender | null> {
+};
+
+/**
+ * The render-time twin of `verifiedCardSession`: the request's already-resolved auth must be the
+ * account's live UTS session for `sessionRef`, and its browser authority must still be current.
+ */
+async function renderCardSession({
+  userId,
+  auth,
+  sessionRef,
+  cookieHeader,
+  signal,
+}: RenderListOptions): Promise<VerifiedCardSession | null> {
   if (signal?.aborted) return null;
   if (sessionRef === null) return null;
   const setup = existingBrowserSessionSetup();
@@ -667,19 +692,88 @@ export async function listSignedInDevicesForRender({
     selectedGeneration: session.generation,
   };
   if ((await stillCurrent(verified)) !== null) return null;
-  if (signal?.aborted) return null;
+  return signal?.aborted ? null : verified;
+}
 
+async function stillCurrentForRender(
+  verified: VerifiedCardSession,
+  signal: AbortSignal | undefined
+): Promise<boolean> {
+  if (signal?.aborted) return false;
+  if ((await stillCurrent(verified)) !== null) return false;
+  return signal?.aborted !== true;
+}
+
+export type SignedInDeviceListForRender =
+  | { status: 'empty' }
+  | { status: 'ready'; devices: DeviceGrant[] };
+
+/**
+ * Lists the signed-in devices for server rendering, using the request's already-resolved auth.
+ * It enforces the same session liveness and pre/post browser-authority generation checks as
+ * `manageDeviceGrants`, and returns null for any refusal or failure so only successful lists are
+ * ever seeded into the query cache.
+ */
+export async function listSignedInDevicesForRender({
+  userId,
+  auth,
+  sessionRef,
+  cookieHeader,
+  signal,
+}: RenderListOptions): Promise<SignedInDeviceListForRender | null> {
+  const verified = await renderCardSession({ userId, auth, sessionRef, cookieHeader, signal });
+  if (verified === null) return null;
+
+  const { setup, session } = verified;
   const listed =
     signal === undefined
       ? await setup.client.listDevices(session.handle)
       : await setup.client.listDevices(session.handle, signal);
   if (signal?.aborted || listed.kind !== 'ok') return null;
-  if ((await stillCurrent(verified)) !== null) return null;
-  if (signal?.aborted) return null;
+  if (!(await stillCurrentForRender(verified, signal))) return null;
 
   return listed.value.length === 0
     ? { status: 'empty' }
     : { status: 'ready', devices: listed.value };
+}
+
+/**
+ * Lists the personal access tokens for server rendering, using the request's already-resolved
+ * auth. It enforces the same session liveness, pre-mint and post-list browser-authority checks as
+ * the `/api/account/pats` list, and returns null for any refusal or failure so the card only ever
+ * starts from a successful list.
+ */
+export async function listPatsForRender(
+  options: RenderListOptions
+): Promise<CredentialRow[] | null> {
+  const { signal } = options;
+  const verified = await renderCardSession(options);
+  if (verified === null) return null;
+
+  const minted = await mintCredentialToken(
+    verified,
+    { scope: UTS_PATS_MANAGE_SCOPE },
+    null,
+    signal
+  );
+  if (!minted.ok || signal?.aborted) return null;
+
+  let keys: CredentialRow[] | null;
+  try {
+    const response = await accountApiRequest(verified.setup.issuer, UTS_PATS_PATH, minted.token, {
+      method: 'GET',
+      signal,
+    });
+    if (response.status !== 200) {
+      void response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    keys = patListRows(await boundedJson(response.body, ACCOUNT_RESPONSE_BYTES));
+  } catch {
+    return null;
+  }
+  if (keys === null || signal?.aborted) return null;
+  return (await stillCurrentForRender(verified, signal)) ? keys : null;
 }
 
 export async function manageDeviceGrants(

@@ -26,6 +26,14 @@
     {
       "name": "no-destructive-alert",
       "specifier": "../../tools/oxlint/no-destructive-alert.mjs"
+    },
+    {
+      "name": "validated-route-params",
+      "specifier": "../../tools/oxlint/validated-route-params/index.ts"
+    },
+    {
+      "name": "no-date-parse",
+      "specifier": "../../tools/oxlint/no-date-parse/index.ts"
     }
   ],
   "options": {
@@ -363,6 +371,8 @@
     "rn-modal-backdrop/require-backdrop": "error",
     "no-destructive-alert/no-destructive-alert": "error",
     "no-literal-copy/no-literal-copy": "error",
+    "validated-route-params/require-parsed-param": "error",
+    "no-date-parse/no-date-parse": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -521,6 +531,7 @@
         "anti-slop/no-reflect-get": "off",
         "anti-slop/no-runtime-typeof": "off",
         "anti-slop/no-unknown-returns": "off",
+        "no-date-parse/no-date-parse": "off",
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
@@ -563,6 +574,32 @@
       }
     },
     {
+      // The admission and access-token overlap keeps its deferred-gate suite beside
+      // the wire tests for the same actions.
+      "files": ["src/lib/auth/passkey-management.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Passkey management keeps the admission proof, token acquisition, and all
+      // four wire actions in one module so their failure classification shares a
+      // single owner.
+      "files": ["src/lib/auth/passkey-management.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 380, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The floor poll keeps its payload comparison, refusal publishing, and
+      // self-scheduling backoff in one module so the cache and abort fences
+      // share a single owner.
+      "files": ["src/lib/active-sessions-floor-poll.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The logout record is one persisted contract: its schema, the migration from the previous
       // shape and the three writers share the same invariants, so the file stays one module.
       "files": ["src/lib/auth/logout-cleanup.ts"],
@@ -582,6 +619,14 @@
       // Reviewer config writes wrap their optimistic, network, error, and
       // settle callbacks with auth-epoch fences; keep the hooks together.
       "files": ["src/lib/hooks/use-code-reviewer.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Review list and detail hooks share the review polling cadence and
+      // consecutive-failure budget, so keep both surfaces in one module.
+      "files": ["src/lib/hooks/use-code-reviews.ts"],
       "rules": {
         "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
       }
@@ -675,6 +720,14 @@
       // module so the preview and the import share the same validation and
       // ordering rules.
       "files": ["src/lib/ssh/config-import.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // One mounted suite pins the list states and the focus refresh together
+      // over the shared renderer harness.
+      "files": ["src/components/agent-briefing/briefing-list-screen.mounted.test.tsx"],
       "rules": {
         "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }

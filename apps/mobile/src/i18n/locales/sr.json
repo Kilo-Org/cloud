@@ -1249,6 +1249,7 @@
       "replied": "Odgovor je poslat",
       "empty": "Unesite odgovor i zatim ga pošaljite.",
       "failed": "Nije uspelo odgovoriti. Dodirnite ponovo da pokušate.",
+      "locked": "Otvori Kilo da otključaš i odgovoriš.",
       "unavailable": "Ovaj zahtev više ne čeka."
     }
   },

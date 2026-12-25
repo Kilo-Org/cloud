@@ -12,6 +12,7 @@ export async function createCallerForUser(
   opts?: {
     deviceSessionId?: string;
     controlPlaneStartedAt?: number;
+    browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
     headers?: Record<string, string>;
     signal?: AbortSignal;
   }
@@ -26,6 +27,7 @@ export async function createCallerForUser(
     // Presence of this clock is what marks a caller as mobile in production;
     // tests set it to exercise the control-plane read budget.
     controlPlaneStartedAt: opts?.controlPlaneStartedAt,
+    ...(opts?.browserSso !== undefined && { browserSso: opts.browserSso }),
     headersList: new Headers({
       ...opts?.headers,
       Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
@@ -45,6 +47,8 @@ export async function createSessionCallerForUser(
     browserSessionFamily?: 'uts';
     interactiveUtsBrowser?: true;
     utsBrowserSession?: RequestSessionMintSession;
+    browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
+    internalApiUse?: boolean;
     headers?: Record<string, string>;
   }
 ) {
@@ -59,6 +63,8 @@ export async function createSessionCallerForUser(
     authViaToken: false,
     webSessionId: opts?.webSessionId ?? 'test-web-session',
     webSessionPepper: opts?.webSessionPepper ?? user.web_session_pepper,
+    ...(opts?.browserSso !== undefined && { browserSso: opts.browserSso }),
+    ...(opts?.internalApiUse === true && { internalApiUse: true }),
     ...(opts?.browserSessionFamily === 'uts' && {
       browserSessionFamily: 'uts' as const,
       scopedUtsBrowserSession: true as const,

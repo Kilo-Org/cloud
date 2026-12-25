@@ -10,10 +10,11 @@
  * closed — through `runNeedsInputInteraction` (the same mobile session manager
  * the in-app blocking card drives), and this module replaces the acted-on
  * notification with the result: the confirmation, the retryable failure with
- * the actions kept, the empty-answer body with the actions kept, or the
- * unavailable body with no buttons. Only the retryable failure keeps the
- * raise's time-sensitive break-through — the user's own action has been taken,
- * so its confirmation stays quiet. Every result is posted with `sound: false`
+ * the actions kept, the empty-answer body with the actions kept, the locked
+ * body with the actions kept, or the unavailable body with no buttons. Only
+ * the retryable failure keeps the raise's time-sensitive break-through — the
+ * user's own action has been taken, so its confirmation stays quiet. Every
+ * result is posted with `sound: false`
  * for the same reason: Android replays the attention channel's sound on every
  * notify of an existing notification, and a reply result is posted under the
  * acted-on identifier while an approve result replaces an app-owned
@@ -423,8 +424,8 @@ export function pendingDeepLinkOptionsForData(data: PushData): PendingDeepLinkOp
 /**
  * Hand the answer an undelivered reply parked in the result's payload to the
  * session's composer, so the tap opens the raise with the person's text
- * already typed instead of losing it. Only a retryable reply carries a draft;
- * every other result has none, and the tap changes nothing.
+ * already typed instead of losing it. Only a retryable or locked reply carries
+ * a draft; every other result has none, and the tap changes nothing.
  */
 export function restoreReplyDraftFromData(data: PushData): void {
   if (data.type !== 'cloud_agent_session' || data.answerDraft === undefined) {
@@ -521,6 +522,16 @@ function resultPresentationFor(
         interruptionLevel: 'timeSensitive',
       };
     }
+    case 'locked': {
+      return {
+        body: i18n.t('notifications.needsInputAction.locked'),
+        // App Lock refused the headless action; the raise still waits, so the
+        // actions stay and the user can open the app to unlock and answer.
+        categoryIdentifier: originalCategoryIdentifier ?? null,
+        raiseCleared: false,
+        interruptionLevel: null,
+      };
+    }
     default: {
       // Exhaustiveness: a new outcome must map to a presentation above.
       const _exhaustive: never = outcome;
@@ -564,11 +575,11 @@ function resumeAnswerDraft(
 ): NeedsInputRaiseData {
   const { outcome, action, text } = args;
   // The acted-on payload may already carry an earlier attempt's draft, because
-  // a retryable result is the notification the next tap reads. Only the failure
-  // of a reply that had text may carry one, so every other result drops the
-  // field instead of inheriting a stale answer.
+  // a retryable or locked result is the notification the next tap reads. Only
+  // a reply that still waits on an answer may carry one, so every other result
+  // drops the field instead of inheriting a stale answer.
   const carried =
-    outcome === 'retryable' &&
+    (outcome === 'retryable' || outcome === 'locked') &&
     action === 'reply' &&
     text !== undefined &&
     hasVisibleComposerText(text)

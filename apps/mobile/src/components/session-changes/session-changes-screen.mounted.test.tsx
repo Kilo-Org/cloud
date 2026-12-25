@@ -18,10 +18,14 @@ const state = vi.hoisted(() => ({
   data: {} satisfies Record<string, unknown>,
   file: {} satisfies Record<string, unknown>,
   review: {} satisfies Record<string, unknown>,
+  dataCalls: [] as unknown[][],
 }));
 
 vi.mock('@/components/session-changes/use-session-changes-data', () => ({
-  useSessionChangesData: () => state.data,
+  useSessionChangesData: (...args: unknown[]) => {
+    state.dataCalls.push(args);
+    return state.data;
+  },
 }));
 vi.mock('@/components/session-changes/use-session-changes-file', () => ({
   useSessionChangesFile: () => state.file,
@@ -150,6 +154,7 @@ function changesData({
 }
 
 beforeEach(() => {
+  state.dataCalls.length = 0;
   state.data = changesData({});
   state.file = {
     capture: null,
@@ -342,6 +347,35 @@ describe('session changes review verification wiring', () => {
         renderer.update(createElement(SessionChangesScreen, { sessionId: 'ses-2' }));
       });
       expect(headerProps(renderer).title).toBe('common.changes');
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('forwards the route cloud scope to the changes hook', () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      ref.current = TestRenderer.create(
+        createElement(SessionChangesScreen, {
+          sessionId: 'ses-1',
+          cloudAgentSessionId: 'workspace-fixture',
+          organizationId,
+        })
+      );
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    try {
+      expect(state.dataCalls.at(-1)).toEqual([
+        'ses-1',
+        {
+          initialCloudAgentSessionId: 'workspace-fixture',
+          initialOrganizationId: organizationId,
+        },
+      ]);
     } finally {
       renderer.unmount();
     }

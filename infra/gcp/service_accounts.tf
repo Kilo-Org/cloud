@@ -56,6 +56,11 @@ locals {
       display_name = "OpenTofu IaC for Kilo-Org/cloud"
       description  = null
     }
+    opentofu_drift = {
+      account_id   = "opentofu-drift"
+      display_name = "OpenTofu daily drift checks (read-only)"
+      description  = null
+    }
     pqc_sbom_signer = {
       account_id   = "pqc-sbom-signer"
       display_name = "Kilo PQC SBOM ML-DSA-87 Signer"

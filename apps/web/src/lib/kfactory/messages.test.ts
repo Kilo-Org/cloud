@@ -205,7 +205,7 @@ describe('KFactory task messages with real PostgreSQL', () => {
 
   it('applies the additive messages migration twice with expected schema and least-privilege grant', async () => {
     const migrations = await countRows(client!, 'factory_migrations.__drizzle_migrations');
-    expect(migrations).toBe(10);
+    expect(migrations).toBe(11);
 
     const columns = await client!.query<{ column_name: string; data_type: string }>(
       `select column_name, data_type

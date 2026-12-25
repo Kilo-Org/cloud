@@ -659,6 +659,7 @@
       "replied": "Yanıt gönderildi",
       "empty": "Bir yanıt yazın, ardından gönderin.",
       "failed": "Yanıtlanamadı. Yeniden denemek için tekrar dokunun.",
+      "locked": "Kilidi açıp yanıtlamak için Kilo'yu aç.",
       "unavailable": "Bu istek artık beklemiyor."
     }
   },

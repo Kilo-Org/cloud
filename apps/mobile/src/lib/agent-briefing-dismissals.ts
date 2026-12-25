@@ -1,3 +1,4 @@
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { z } from 'zod';
 
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
@@ -47,5 +48,5 @@ export async function readBriefingDismissals(
     await encryptedKv.removeItem(scope, BRIEFING_DISMISSALS_KEY);
     return [];
   }
-  return parsed.data.filter(item => Date.parse(item.expiresAt) > Date.now());
+  return parsed.data.filter(item => parseTimestamp(item.expiresAt).getTime() > Date.now());
 }

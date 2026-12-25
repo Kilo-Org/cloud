@@ -31,11 +31,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 import type { SecurityAgentUiInteraction } from '@/lib/security-agent/core/schemas';
 import {
-  DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
-  DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
-  DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
-} from '@/lib/security-agent/core/constants';
-import {
   AgentStatusSection,
   AnalysisModeSection,
   AutoAnalysisSection,
@@ -50,9 +45,11 @@ import type {
   SecurityConfigFormState,
   SecurityConfigSavePayload,
   SecurityRepository,
-  SlaConfig,
 } from './security-config-types';
-import { buildSecurityConfigSavePayload } from './security-config-types';
+import {
+  buildSecurityConfigFormState,
+  buildSecurityConfigSavePayload,
+} from './security-config-types';
 import { useSecurityAgent } from './SecurityAgentContext';
 import { SecurityAgentActionBar } from './SecurityAgentActionBar';
 
@@ -77,42 +74,6 @@ type SecurityConfigFormProps = {
       'repositorySelectionMode' | 'selectedRepositoryIds'
     >
   ) => void;
-};
-
-const DEFAULT_SLA_CONFIG: SlaConfig = {
-  critical: 15,
-  high: 30,
-  medium: 45,
-  low: 90,
-};
-
-const DEFAULT_NOTIFICATION_CONFIG = {
-  slaNotificationsEnabled: false,
-  slaNotificationMinSeverity: 'high',
-  slaNotificationWarningDays: 3,
-  newFindingNotificationsEnabled: false,
-  newFindingNotificationMinSeverity: 'high',
-} as const;
-
-const DEFAULT_FORM_CONFIG: SecurityConfigFormState = {
-  slaConfig: DEFAULT_SLA_CONFIG,
-  slaEnabled: true,
-  repositorySelectionMode: 'selected',
-  selectedRepositoryIds: [],
-  triageModelSlug: DEFAULT_SECURITY_AGENT_TRIAGE_MODEL,
-  analysisModelSlug: DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
-  analysisMode: 'auto',
-  autoDismissEnabled: false,
-  autoDismissConfidenceThreshold: 'high',
-  autoAnalysisEnabled: false,
-  autoAnalysisMinSeverity: 'high',
-  autoAnalysisIncludeExisting: false,
-  autoRemediationEnabled: false,
-  autoRemediationMinSeverity: 'high',
-  autoRemediationIncludeExisting: false,
-  autoRemediationRequireApproval: true,
-  remediationModelSlug: DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
-  ...DEFAULT_NOTIFICATION_CONFIG,
 };
 
 function sortedIds(ids: number[]) {
@@ -397,13 +358,7 @@ export function SecurityConfigForm({
                   type="button"
                   variant="outline"
                   className="min-h-11 w-full sm:min-h-9 sm:w-auto"
-                  onClick={() =>
-                    setState({
-                      ...DEFAULT_FORM_CONFIG,
-                      slaConfig: { ...DEFAULT_FORM_CONFIG.slaConfig },
-                      selectedRepositoryIds: [],
-                    })
-                  }
+                  onClick={() => setState(buildSecurityConfigFormState(undefined))}
                   disabled={isSaving}
                 >
                   <RotateCcw aria-hidden="true" />

@@ -23,6 +23,7 @@ import {
 } from './pr-review-comment-composer.test-helpers';
 import { PR_OPERATION_PERSISTENCE_FAILED_MESSAGE } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { clearDraft } from '@/lib/persist/drafts';
+import { clearUgcTermsAcceptanceCache } from '@/lib/pr-review/ugc-terms-cache';
 
 // The Expo modules below read the build-time `__DEV__` global at import time
 // and this node project does not define it.
@@ -198,6 +199,7 @@ beforeEach(() => {
   createComment.mutateAsync.mockReset();
   gate.status.mockReset();
   gate.status.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+  clearUgcTermsAcceptanceCache();
   termsStatus.accept.mockReset();
   announcement.announce.mockReset();
   pendingReview.addComment.mockReset();

@@ -85,6 +85,23 @@ const environmentBuildScopeSchema = z.object({
   environmentId: z.uuid(),
 });
 
+const BUILD_STATUS_BATCH_MAX = 100;
+const BUILD_STATUS_BATCH_CONCURRENCY = 8;
+
+const environmentBuildStatusesInputSchema = z.object({
+  organizationId: z.uuid().optional(),
+  environmentIds: z.array(z.uuid()).max(BUILD_STATUS_BATCH_MAX),
+});
+
+const environmentBuildStatusResultSchema = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), status: environmentBuildStatusSchema }),
+  z.object({ ok: z.literal(false) }),
+]);
+
+const environmentBuildStatusesSchema = z.object({
+  statuses: z.record(z.string(), environmentBuildStatusResultSchema),
+});
+
 async function listRepositoryIdentity(
   repository: z.infer<typeof listRepositorySchema>,
   userId: string,
@@ -375,6 +392,76 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
         // Ignored; see above.
       }
       return { success: true };
+    }),
+
+  /**
+   * Snapshot build status for several environments in one request. Members may
+   * read it; it carries no values or handles. An environment that is missing or
+   * inaccessible (NOT_FOUND) settles as `{ ok: false }`; every other failure
+   * (auth, session, Worker/service errors, schema errors) fails the batch.
+   */
+  buildStatuses: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .input(environmentBuildStatusesInputSchema)
+    .output(environmentBuildStatusesSchema)
+    .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const environmentIds = [...new Set(input.environmentIds)];
+      if (environmentIds.length === 0) {
+        return { statuses: {} };
+      }
+      const builds = await environmentBuildClientFor(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId,
+        ctx
+      );
+      const results = new Array<z.infer<typeof environmentBuildStatusResultSchema> | undefined>(
+        environmentIds.length
+      );
+      let nextIndex = 0;
+      let failed = false;
+      const readStatuses = async () => {
+        while (!failed && nextIndex < environmentIds.length) {
+          const index = nextIndex;
+          nextIndex += 1;
+          const environmentId = environmentIds[index];
+          if (environmentId === undefined) {
+            continue;
+          }
+          try {
+            const status = await builds.status({
+              environmentId,
+              ...(input.organizationId ? { kilocodeOrganizationId: input.organizationId } : {}),
+            });
+            results[index] = { ok: true, status };
+          } catch (error) {
+            if (error instanceof TRPCError && error.code === 'NOT_FOUND') {
+              results[index] = { ok: false };
+              continue;
+            }
+            failed = true;
+            throw error;
+          }
+        }
+      };
+      await Promise.all(
+        Array.from(
+          { length: Math.min(BUILD_STATUS_BATCH_CONCURRENCY, environmentIds.length) },
+          () => readStatuses()
+        )
+      );
+      return {
+        statuses: Object.fromEntries(
+          environmentIds.map((environmentId, index) => [
+            environmentId,
+            results[index] ?? { ok: false },
+          ])
+        ),
+      };
     }),
 
   /** Snapshot build status. Members may read it; it carries no values or handles. */

@@ -6,6 +6,7 @@ import { elementScroll, useVirtualizer } from '@tanstack/react-virtual';
 import { getConversationScrollKey } from '@/src/shared/agent-conversation';
 import type {
   ConversationErrorEvent,
+  ConversationItemList,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
 import {
@@ -86,8 +87,8 @@ const readScrollPosition = (element: HTMLElement): ScrollPosition => ({
   scrollTop: element.scrollTop,
 });
 const isScrollable = (element: HTMLElement): boolean => element.scrollHeight > element.clientHeight;
-const getConversationEnds = (items: GroupedConversationItem[]): ConversationEnds | null => {
-  const [first] = items;
+const getConversationEnds = (items: ConversationItemList): ConversationEnds | null => {
+  const first = items.at(0);
   const last = items.at(-1);
 
   return first === undefined || last === undefined
@@ -161,7 +162,7 @@ export const ConversationList = ({
 }: {
   conversationId?: string | undefined;
   emptyHint?: string | undefined;
-  items: GroupedConversationItem[];
+  items: ConversationItemList;
   onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
   streamingMessageId?: string | undefined;
   streamingThinkingMessageId?: string | undefined;
@@ -245,10 +246,11 @@ export const ConversationList = ({
   /*
    * One write against the live DOM, which already accounts for the list padding
    * the virtualizer knows nothing about. Convergence is measurement-driven, not
-   * frame-budgeted: every row measurement changes `totalSize` and re-runs the
-   * effect below, and `anchorTo: 'end'` holds the end in between. Deliberately
-   * not `scrollToIndex`, whose reconcile loop keeps re-targeting the end for
-   * seconds and drags a reader who scrolls up back down.
+   * frame-budgeted: the virtualizer deliberately omits `anchorTo: 'end'`, and
+   * every row measurement changes `totalSize` and re-runs the effect below,
+   * which re-glues the end to the live DOM. Deliberately not `scrollToIndex`,
+   * whose reconcile loop keeps re-targeting the end for seconds and drags a
+   * reader who scrolls up back down.
    *
    * The same decision runs here, not only in the scroll handler: this pin fires
    * from a layout effect, before the browser can deliver the scroll event for a
@@ -412,7 +414,7 @@ export const ConversationList = ({
         ) : null}
         <div className="relative w-full" style={getListSpacerStyle(totalSize)}>
           {virtualItems.map(virtualItem => {
-            const item = items[virtualItem.index];
+            const item = items.at(virtualItem.index);
 
             if (item === undefined) {
               return null;

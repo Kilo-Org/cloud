@@ -542,6 +542,41 @@ describe('unregisterActivityTokensAndTombstone', () => {
     }
   );
 
+  it('records a failed scope cleanup while reconciliation remote I/O is in flight', async () => {
+    seedRecords([makeRecord({ userId: 'u1', pushTokens: ['push-1'], pushLookupPending: false })]);
+    const pushStarted = Promise.withResolvers<undefined>();
+    const pushGate = Promise.withResolvers<undefined>();
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: { id: 'push-row', updatedAt: '1' },
+      activity: [],
+    });
+    trpcMock.unregisterPushToken.mutate.mockImplementation(async () => {
+      pushStarted.resolve(undefined);
+      await pushGate.promise;
+      return { success: true };
+    });
+    deliveryMock.unregisterTokens.mockResolvedValue({ ok: false, tokens: ['later-activity'] });
+
+    const attempt = attemptLogoutReconciliation('u1');
+    await pushStarted.promise;
+    const cleanup = unregisterActivityTokensAndTombstone();
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    const storedWhileRemotePending = await storedRecordFor('u1');
+    const recordedWhileRemotePending = storedWhileRemotePending?.activityTokens ?? [];
+
+    pushGate.resolve(undefined);
+    await Promise.all([attempt, cleanup]);
+
+    expect(recordedWhileRemotePending).toEqual(['later-activity']);
+    expect(await storedRecordFor('u1')).toMatchObject({
+      userId: 'u1',
+      needsActivityUnregister: true,
+      activityTokens: ['later-activity'],
+    });
+  });
+
   it('never throws when the unregister itself rejects', async () => {
     deliveryMock.unregisterTokens.mockRejectedValue(new Error('network down'));
 

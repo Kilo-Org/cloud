@@ -501,6 +501,7 @@ export async function workspaceFolderToolsVisible(options: {
   catalog: Catalog;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  trace?: TraceContext;
 }): Promise<boolean> {
   const authority = options.auth.cloudAgentAuthority;
   if (!authority) return false;

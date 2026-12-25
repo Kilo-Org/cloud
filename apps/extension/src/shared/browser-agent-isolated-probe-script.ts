@@ -1,15 +1,18 @@
 /* eslint-disable max-lines -- One page-side probe answers every Firefox gate read; splitting its branches would split the serialized function. */
 /**
- * The page side of the agent gate's probes on a browser without a debugger
- * protocol (Firefox), run by `scripting.executeScript` in the content-script
- * world: page script cannot shadow the DOM it reads (Firefox Xray vision), and
- * Firefox's `runtime.getFrameId` maps a frame element or a parent window to
- * the frame id the injection results carry, which is what ties an `<iframe>`
- * to the origin of the document inside it.
+ * Shared page-side source for the agent gate's probes: `browser-agent-probes.ts`
+ * embeds `runIsolatedAgentProbe.toString()` into debugger-backed probe
+ * expressions evaluated in an isolated world, and the Firefox scripting
+ * backend also injects it via `scripting.executeScript` for isolated probes and
+ * its sensitive guard helper. In the content-script world, page script cannot
+ * shadow the DOM it reads (Firefox Xray vision), and Firefox's
+ * `runtime.getFrameId` maps a frame element or a parent window to the frame id
+ * the injection results carry, which is what ties an `<iframe>` to the origin
+ * of the document inside it.
  *
  * The function is serialized on its own, so it reads nothing from module
- * scope; its sensitive-field rules are the ones the debugger probes in
- * `browser-agent-probes.ts` carry as page source. It answers JSON text.
+ * scope; its sensitive-field rules match the page source the debugger probes in
+ * `browser-agent-probes.ts` carry. It answers JSON text.
  */
 /** One element's viewport box, the shape the screenshot mask reads. */
 interface ProbeBox {

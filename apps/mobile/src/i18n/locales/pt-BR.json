@@ -629,6 +629,7 @@
       "replied": "Resposta enviada",
       "empty": "Escreva uma resposta e depois envie.",
       "failed": "Não foi possível responder. Toque novamente para tentar de novo.",
+      "locked": "Abra o Kilo para desbloquear e responder.",
       "unavailable": "Esta solicitação não está mais aguardando."
     }
   },

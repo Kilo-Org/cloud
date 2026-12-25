@@ -68,10 +68,11 @@ export function isWorktreeMarkdownPath(path: string): boolean {
 
 export function getWorktreeFileViewMode(
   file: WorktreeFileRecord,
-  mode: WorktreeFileViewMode | undefined
+  mode: WorktreeFileViewMode | undefined,
+  canExpand = true
 ): WorktreeFileViewMode {
   if (file.content.status !== 'available') return 'diff';
-  if (mode === 'expanded') return mode;
+  if (mode === 'expanded') return canExpand ? 'expanded' : 'diff';
   return mode === 'preview' && isWorktreeMarkdownPath(file.path) ? 'preview' : 'diff';
 }
 

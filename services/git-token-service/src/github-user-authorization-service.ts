@@ -15,6 +15,7 @@ import {
 import { and, eq, exists, getTableColumns, isNull, lte, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
+import { buildGitHubRepositoryApiUrl, resolveGitHubApiBaseUrl } from './lib/github-api-url.js';
 import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
 import {
   claimRefreshLease,
@@ -112,7 +113,6 @@ export type GitHubUserAccessTokenTransientReason = 'temporarily_unavailable';
 
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
-const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com';
 const DEFAULT_REPO_PUSH_PERMISSION_CACHE_MAX_ENTRIES = 1000;
 const DEFAULT_REPO_PUSH_PERMISSION_CACHE_TTL_MS = 60_000;
 const RepositoryAccessSchema = z.object({
@@ -305,9 +305,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       // empty override counts as unset — `.dev.vars.example` ships
       // `GITHUB_API_BASE_URL=`, and `??` would keep it, making the probe target
       // a relative URL.
-      const apiBaseUrl = (
-        this.env.GITHUB_API_BASE_URL?.trim() || DEFAULT_GITHUB_API_BASE_URL
-      ).replace(/\/+$/, '');
+      const apiBaseUrl = resolveGitHubApiBaseUrl(this.env.GITHUB_API_BASE_URL);
       const pushPermissionCache = this.repoPushPermissionCache();
       const pushPermissionCacheKey = JSON.stringify([
         apiBaseUrl,
@@ -322,7 +320,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       if (pushPermissionCache.get(pushPermissionCacheKey)) {
         probedRepository = pushPermissionCache.getRepository(pushPermissionCacheKey);
       } else {
-        const endpoint = `${apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+        const endpoint = buildGitHubRepositoryApiUrl(owner, repo, apiBaseUrl);
         let response: Response;
         try {
           response = await fetch(endpoint, {
@@ -462,7 +460,6 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         JSON.stringify({
           logTag: 'github_user_commit_sign_denied',
           reason,
-          kiloUserId: params.kiloUserId,
         })
       );
       return { ok: false, reason };

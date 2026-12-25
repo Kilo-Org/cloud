@@ -70,14 +70,13 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   assertOrganizationSso,
   resolveEffectiveOrganizationSsoPolicies,
+  resolveOrganizationSsoProof,
   type EffectiveOrganizationSsoPolicy,
+  type InteractiveOrganizationSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   admitsSsoPolicy,
   browserSsoFromProvenance,
-  browserSsoProof,
-  interactiveSsoProof,
-  type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 
 const warnSupportLookupFailure = sentryLogger('support_access_lookup', 'error');
@@ -154,6 +153,7 @@ export type OrganizationAccessContext = Pick<
   | 'tokenSource'
   | 'credential'
   | 'internalApiUse'
+  | 'cloudAgentAuthority'
   | 'ip'
   | 'headersList'
   | 'trpcPath'
@@ -172,6 +172,7 @@ export type OrganizationAccessContext = Pick<
 > & {
   auditSurface?: AdminAccessSurface;
   auditMethod?: string;
+  botId?: string;
   delegatedWorkload?: boolean;
   /**
    * Set by a REST or server-component caller. Its staff branch then admits
@@ -211,6 +212,7 @@ export function organizationRestAccessContext(
     tokenSource: auth.tokenSource,
     internalApiUse: auth.internalApiUse,
     credential: auth.credential,
+    ...(auth.botId !== undefined && { botId: auth.botId }),
     webSessionId: auth.webSessionId,
     webSessionPepper: auth.webSessionPepper,
     ...(auth.signedOrganizationId !== undefined && {
@@ -233,6 +235,9 @@ export function organizationRestAccessContext(
     auditSurface: request.surface ?? 'rest',
     auditMethod: request.method,
     delegatedWorkload: auth.cloudAgentAuthority !== undefined,
+    ...(auth.cloudAgentAuthority !== undefined && {
+      cloudAgentAuthority: auth.cloudAgentAuthority,
+    }),
   };
 }
 
@@ -892,13 +897,14 @@ export async function getOrganizationsAccessRoles(
 /**
  * Batched access check over {@link getOrganizationsAccessRoles}: throws
  * `UNAUTHORIZED` unless every requested organization carries one of the allowed
- * roles. It consults no support grant, as that helper documents.
+ * roles, then returns the admitted role per canonical organization id. It
+ * consults no support grant, as that helper documents.
  */
-export async function ensureOrganizationsAccess(
+export async function ensureOrganizationsAccessWithRoles(
   ctx: TRPCContext,
   organizationIds: Organization['id'][],
   roles?: readonly OrganizationRole[]
-): Promise<void> {
+): Promise<Map<string, OrganizationRole>> {
   // One canonical UUID spelling drives the tenant check, the role map and the SSO policy, so the
   // same organization arrives as one id however the caller spelled it.
   const uniqueIds = [...new Set(organizationIds.map(id => id.toLowerCase()))];
@@ -921,6 +927,20 @@ export async function ensureOrganizationsAccess(
     }
   }
   await assertOrganizationsSso(ctx, uniqueIds);
+  return accessByOrg;
+}
+
+/**
+ * Batched access check over {@link getOrganizationsAccessRoles}: throws
+ * `UNAUTHORIZED` unless every requested organization carries one of the allowed
+ * roles. It consults no support grant, as that helper documents.
+ */
+export async function ensureOrganizationsAccess(
+  ctx: TRPCContext,
+  organizationIds: Organization['id'][],
+  roles?: readonly OrganizationRole[]
+): Promise<void> {
+  await ensureOrganizationsAccessWithRoles(ctx, organizationIds, roles);
 }
 
 /**
@@ -1018,30 +1038,12 @@ export { assertOrganizationSso };
  * instead of one read per organization, and the same admission rule per organization.
  */
 export async function assertOrganizationsSso(
-  ctx: Pick<
-    OrganizationAccessContext,
-    'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId' | 'browserSso'
-  >,
+  ctx: InteractiveOrganizationSsoContext,
   organizationIds: readonly string[]
 ): Promise<void> {
   if (organizationIds.length === 0) return;
-  const sso = ctx.utsInteractiveSso;
-  let proof: SsoProof;
-  if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
-    proof = interactiveSsoProof({
-      amr: sso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: sso.ssoOrganizationId,
-    });
-  } else {
-    // Browser credentials: one live policy read for the batch, enforced
-    // against the session's verified SSO provenance per organization.
-    if (ctx.browserSso === undefined) return;
-    proof = browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  }
+  const proof = resolveOrganizationSsoProof(ctx);
+  if (proof === null) return;
   const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
   let policies: Map<string, EffectiveOrganizationSsoPolicy>;
   try {
@@ -1054,6 +1056,16 @@ export async function assertOrganizationsSso(
   }
   for (const organizationId of canonicalIds) {
     const policy = policies.get(organizationId);
+    // Mirrors assertOrganizationSso: a credential with no SSO proof has no policy answer
+    // for a missing or soft-deleted organization, whose membership checks already refuse
+    // or hide it; a required or misconfigured policy on a live organization still refuses.
+    if (
+      proof.kind === 'none' &&
+      policy?.status === 'misconfigured' &&
+      policy.reason === 'organization_not_found'
+    ) {
+      continue;
+    }
     if (policy === undefined || !admitsSsoPolicy(policy, proof)) {
       throw new TRPCError({
         code: 'FORBIDDEN',

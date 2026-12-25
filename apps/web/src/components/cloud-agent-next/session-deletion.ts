@@ -8,10 +8,20 @@ import {
   type CloudAgentWorktreeId,
 } from '@kilocode/session-ingest-contracts';
 import type { RootRouter } from '@/routers/root-router';
+import type { MarkdownParseCache } from './markdown-parse-cache';
+import {
+  removeTranscriptSessionQueries,
+  transcriptSessionQueryFilter,
+} from './session-transcript-cache';
+import {
+  removeToolDetailSessionQueries,
+  toolDetailSessionQueryFilter,
+} from './tool-part-detail-state';
 
 type SessionQueryContext = {
   queryClient: QueryClient;
   trpc: Pick<TRPCOptionsProxy<RootRouter>, 'cliSessionsV2' | 'activeSessions' | 'workspaceFolders'>;
+  markdownParseCache?: MarkdownParseCache | null;
 };
 type SessionOutputs = inferRouterOutputs<RootRouter>['cliSessionsV2'];
 type RemoveDeletedSessionInput = SessionQueryContext & {
@@ -76,13 +86,22 @@ export async function removeDeletedSession({
   sessionId,
   queryClient,
   trpc,
+  markdownParseCache,
 }: RemoveDeletedSessionInput): Promise<void> {
+  const transcriptFilter = transcriptSessionQueryFilter(sessionId);
+  const toolDetailFilter = toolDetailSessionQueryFilter(sessionId);
   await Promise.all([
     queryClient.cancelQueries(trpc.cliSessionsV2.list.pathFilter()),
     queryClient.cancelQueries(trpc.cliSessionsV2.search.pathFilter()),
     queryClient.cancelQueries(trpc.cliSessionsV2.workspaceChats.pathFilter()),
     queryClient.cancelQueries(trpc.activeSessions.list.pathFilter()),
+    queryClient.cancelQueries(transcriptFilter),
+    queryClient.cancelQueries(toolDetailFilter),
   ]);
+
+  removeTranscriptSessionQueries(queryClient, sessionId);
+  removeToolDetailSessionQueries(queryClient, sessionId);
+  markdownParseCache?.clear();
 
   queryClient.setQueriesData<SessionOutputs['list']>(
     trpc.cliSessionsV2.list.pathFilter(),

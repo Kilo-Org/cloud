@@ -61,6 +61,7 @@ import {
   getActiveStoredConversation,
   getOpenStoredConversations,
   isStoredConversationEmpty,
+  isStoredConversationHydrated,
   isStoredConversationOpen,
   openStoredConversation,
   setActiveStoredConversation,
@@ -79,7 +80,13 @@ import { loadWorkflowSettings } from '@/src/shared/agent-workflows-storage';
 import { loadWebMcpSettings } from '@/src/shared/web-mcp-settings';
 import { executeWorkflowToolCall } from './agent-workflow-tool-runtime';
 import type { WorkflowToolContext } from './agent-workflow-tool-runtime';
-import { claimTab, evalInTab, getTabUrl, navigateTab } from './agent-workflow-runtime';
+import {
+  claimTab,
+  evalInTab,
+  getTabUrl,
+  navigateTab,
+  waitForNavigation,
+} from './agent-workflow-runtime';
 import { disposeBrowserCaller, releaseBrowserCaller } from './browser-tool-runtime';
 import { BrowserTabTakeOverCard } from './browser-tab-takeover-card';
 import type { BrowserCaller } from '@/src/shared/browser-caller';
@@ -342,6 +349,7 @@ const createWorkflowToolContext = ({
   selectedTabUrl: runTab.selectedTabUrl,
   signal,
   storage,
+  waitForNavigation,
 });
 
 const hasAtomFamilyParam = (
@@ -358,17 +366,23 @@ const hasAtomFamilyParam = (
 
 const getSendBlockedReason = ({
   isCompacting,
+  isConversationHydrated,
   isModelSelected,
   isStoreLoaded,
   isTabSelected,
 }: {
   readonly isCompacting: boolean;
+  readonly isConversationHydrated: boolean;
   readonly isModelSelected: boolean;
   readonly isStoreLoaded: boolean;
   readonly isTabSelected: boolean;
 }): string | undefined => {
   if (!isStoreLoaded) {
     return undefined;
+  }
+
+  if (!isConversationHydrated) {
+    return 'Loading this conversation.';
   }
 
   if (!isTabSelected) {
@@ -426,6 +440,7 @@ export const AgentChatPanel = ({
     organizationId,
   });
   const activeConversation = getActiveStoredConversation(conversationStore);
+  const activeConversationHydrated = isStoredConversationHydrated(activeConversation);
   const { events, id: activeConversationId, mode = defaultMode } = activeConversation;
   const selectedTabId = getSelectedInspectableTabId({
     inspectableTabs,
@@ -487,7 +502,11 @@ export const AgentChatPanel = ({
       );
       const runModel = conversation?.model ?? '';
 
-      if (conversation === undefined || !isModelInCatalog(runModel)) {
+      if (
+        conversation === undefined ||
+        !isModelInCatalog(runModel) ||
+        !isStoredConversationHydrated(conversation)
+      ) {
         return;
       }
 
@@ -582,11 +601,13 @@ export const AgentChatPanel = ({
 
   const canSend =
     isConversationStoreLoaded &&
+    activeConversationHydrated &&
     selectedModel !== undefined &&
     selectedTabId !== undefined &&
     !isCompacting;
   const sendBlockedReason = getSendBlockedReason({
     isCompacting,
+    isConversationHydrated: activeConversationHydrated,
     isModelSelected: selectedModel !== undefined,
     isStoreLoaded: isConversationStoreLoaded,
     isTabSelected: selectedTabId !== undefined,
@@ -1160,7 +1181,7 @@ export const AgentChatPanel = ({
       candidate => candidate.id === conversationId
     );
 
-    if (conversation === undefined) {
+    if (conversation === undefined || !isStoredConversationHydrated(conversation)) {
       return;
     }
 
@@ -1207,6 +1228,7 @@ export const AgentChatPanel = ({
           selectedTabId: conversation.selectedTabId,
         }) !== undefined,
       isCompacting: store.get(compactingConversationIdsAtom).includes(conversation.id),
+      isConversationHydrated: isStoredConversationHydrated(conversation),
       isRunning: store.get(runningConversationIdsAtom).includes(conversation.id),
       isStoreLoaded: isConversationStoreLoaded,
       text,
@@ -1251,6 +1273,7 @@ export const AgentChatPanel = ({
      */
     if (
       conversation === undefined ||
+      !isStoredConversationHydrated(conversation) ||
       runSelectedTabId === undefined ||
       runSelectedTab === undefined ||
       !isModelInCatalog(conversation.model ?? '') ||
@@ -1294,6 +1317,22 @@ export const AgentChatPanel = ({
     if (workflowRunRequest === undefined) {
       return;
     }
+    const targetConversationId = workflowRunRequest.conversationId ?? activeConversationId;
+    const targetConversationForRun = conversationStoreRef.current.conversations.find(
+      candidate => candidate.id === targetConversationId
+    );
+    if (targetConversationForRun === undefined) {
+      // The requested conversation is gone; never let its run spill into the fallback.
+      getDefaultStore().set(workflowRunRequestAtom, undefined);
+      return;
+    }
+    if (targetConversationForRun.id !== activeConversationId) {
+      // Stay armed until the bound conversation is active again.
+      return;
+    }
+    if (!isStoredConversationHydrated(targetConversationForRun)) {
+      return;
+    }
     const request = workflowRunRequest;
 
     void (async (): Promise<void> => {
@@ -1303,7 +1342,7 @@ export const AgentChatPanel = ({
       const initialConversation = conversationStoreRef.current.conversations.find(
         candidate => candidate.id === activeConversationId
       );
-      if (initialConversation === undefined) {
+      if (initialConversation === undefined || !isStoredConversationHydrated(initialConversation)) {
         return;
       }
       const conversationId = initialConversation.id;
@@ -1344,7 +1383,7 @@ export const AgentChatPanel = ({
       const conversation = conversationStoreRef.current.conversations.find(
         candidate => candidate.id === conversationId
       );
-      if (conversation === undefined) {
+      if (conversation === undefined || !isStoredConversationHydrated(conversation)) {
         return;
       }
       const runModel = conversation.model ?? '';
@@ -1472,6 +1511,7 @@ export const AgentChatPanel = ({
   }, [
     workflowRunRequest,
     activeConversationId,
+    conversationStore,
     isConversationStoreLoaded,
     modelOptions,
     store,
@@ -1499,6 +1539,7 @@ export const AgentChatPanel = ({
 
       if (
         queued !== undefined &&
+        isStoredConversationHydrated(conversation) &&
         !runningIds.includes(conversation.id) &&
         !compactingIds.includes(conversation.id) &&
         isModelInCatalog(conversation.model ?? '') &&
@@ -1593,9 +1634,9 @@ export const AgentChatPanel = ({
   const abortConversationRun = useCallback(
     (conversationId: string): void => {
       runStatesRef.current.get(conversationId)?.abort.abort();
-      // The aborted run's finally cannot tell it still owes the tab lease (its state is gone).
-      // A stopped turn must not keep the tab until its last command unwinds.
-      // Another conversation would queue on it with no timeout.
+      // The finally in startTurn still detects the owed lease via runOwesTabLease (a missing run
+      // Counts as owed), but release eagerly so a stopped turn does not keep the tab until its
+      // Last command unwinds; another conversation would queue on it with no timeout.
       void releaseBrowserCaller({ conversationId, kind: 'panel', panelId });
       // Required: deleting run-state makes the run's later finally see isCurrentRun() === false
       // And skip cleanup; without this, close/delete mid-stream leaks a stale streaming id.

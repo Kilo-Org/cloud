@@ -59,65 +59,96 @@ const TRUNCATED_LINE_PATTERN = /^\[\d+ files truncated\]$/;
 const EMPTY_RESULT_LINE = 'No files found';
 const STATUS_NOTE_PATTERN = /^\(.*\)$/;
 
+type ResultRowsBuilder = {
+  caption: string | undefined;
+  rows: ResultRow[];
+  truncated: boolean;
+  sawFirstNonBlankLine: boolean;
+};
+
+/** Consume one non-blank line. Returns false once the row cap stops scanning. */
+function consumeResultLine(
+  builder: ResultRowsBuilder,
+  line: string,
+  kind: ResultRowsKind
+): boolean {
+  if (!builder.sawFirstNonBlankLine) {
+    builder.sawFirstNonBlankLine = true;
+    if (CAPTION_PATTERN.test(line)) {
+      builder.caption = line.slice(0, RESULT_ROW_CHARACTER_CAP);
+      builder.truncated = builder.caption.length < line.length;
+      return true;
+    }
+  }
+
+  const isGlobSeparator = kind === 'glob' && line === '---';
+  const isGlobTruncation = kind === 'glob' && TRUNCATED_LINE_PATTERN.test(line);
+  if (isGlobTruncation) {
+    builder.truncated = true;
+  }
+
+  const isLiveKind = kind === 'glob' || kind === 'grep';
+  const isEmptyResult = isLiveKind && line === EMPTY_RESULT_LINE;
+  const isStatusNote = isLiveKind && STATUS_NOTE_PATTERN.test(line);
+
+  if (isEmptyResult && builder.caption === undefined) {
+    builder.caption = line.slice(0, RESULT_ROW_CHARACTER_CAP);
+  }
+  if (isStatusNote && line.toLowerCase().includes('truncated')) {
+    builder.truncated = true;
+  }
+  if (isGlobSeparator || isGlobTruncation || isEmptyResult || isStatusNote) {
+    return true;
+  }
+  if (builder.rows.length >= RESULT_ROW_CAP) {
+    builder.truncated = true;
+    return false;
+  }
+
+  let text = line;
+  let emphasis = false;
+  if (kind === 'grep') {
+    emphasis = !/^\s/.test(line) && line.endsWith(':');
+    text = emphasis ? line : line.trimStart();
+  }
+  if (text.length > RESULT_ROW_CHARACTER_CAP) {
+    text = text.slice(0, RESULT_ROW_CHARACTER_CAP);
+    builder.truncated = true;
+  }
+  builder.rows.push({ text, emphasis });
+  return true;
+}
+
 /**
  * Convert a tool output string into display rows. Every line becomes at most
  * one row; blank-only lines are dropped. Returns the rows plus the optional
  * caption and the truncation flag (never throws).
  */
 export function buildResultRowsModel(output: string, kind: ResultRowsKind): ResultRowsModel {
-  const lines = output.split('\n').filter(line => line.trim().length > 0);
+  const builder: ResultRowsBuilder = {
+    caption: undefined,
+    rows: [],
+    truncated: false,
+    sawFirstNonBlankLine: false,
+  };
+  let start = 0;
 
-  let caption: string | undefined = undefined;
-  const first = lines[0];
-  if (first !== undefined && CAPTION_PATTERN.test(first)) {
-    caption = first.slice(0, RESULT_ROW_CHARACTER_CAP);
+  while (start <= output.length) {
+    const newline = output.indexOf('\n', start);
+    const end = newline === -1 ? output.length : newline;
+    if (
+      hasNonWhitespace(output, start, end) &&
+      !consumeResultLine(builder, output.slice(start, end), kind)
+    ) {
+      break;
+    }
+    if (newline === -1) {
+      break;
+    }
+    start = newline + 1;
   }
 
-  const rows: ResultRow[] = [];
-  let truncated = caption !== undefined && caption.length < (first?.length ?? 0);
-
-  for (const line of lines.slice(caption === undefined ? 0 : 1)) {
-    const isGlobSeparator = kind === 'glob' && line === '---';
-    const isGlobTruncation = kind === 'glob' && TRUNCATED_LINE_PATTERN.test(line);
-
-    if (isGlobTruncation) {
-      truncated = true;
-    }
-
-    const isLiveKind = kind === 'glob' || kind === 'grep';
-    const isEmptyResult = isLiveKind && line === EMPTY_RESULT_LINE;
-    const isStatusNote = isLiveKind && STATUS_NOTE_PATTERN.test(line);
-
-    if (isEmptyResult && caption === undefined) {
-      caption = line.slice(0, RESULT_ROW_CHARACTER_CAP);
-    }
-
-    if (isStatusNote && line.toLowerCase().includes('truncated')) {
-      truncated = true;
-    }
-
-    if (!isGlobSeparator && !isGlobTruncation && !isEmptyResult && !isStatusNote) {
-      if (rows.length >= RESULT_ROW_CAP) {
-        truncated = true;
-        break;
-      }
-
-      let text = line;
-      let emphasis = false;
-      if (kind === 'grep') {
-        emphasis = !/^\s/.test(line) && line.endsWith(':');
-        text = emphasis ? line : line.trimStart();
-      }
-
-      if (text.length > RESULT_ROW_CHARACTER_CAP) {
-        text = text.slice(0, RESULT_ROW_CHARACTER_CAP);
-        truncated = true;
-      }
-      rows.push({ text, emphasis });
-    }
-  }
-
-  return { caption, rows, truncated };
+  return { caption: builder.caption, rows: builder.rows, truncated: builder.truncated };
 }
 
 function isTrimWhitespace(codeUnit: number): boolean {

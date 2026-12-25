@@ -2448,6 +2448,13 @@ function workerSecretContractProblems(policy: Policy): string[] {
         `worker secret contract drift: ${workload} environmentGrants.production.secrets diverge from WORKER_SECRET_CONTRACTS`
       );
     }
+    // Production environment grants carry no local-only secrets: a name folded into the expected
+    // production secrets would otherwise pass the set comparison while effectivePolicy narrows it.
+    if ((production?.localOnlySecrets?.length ?? 0) > 0) {
+      problems.push(
+        `worker secret contract drift: ${workload} environmentGrants.production.localOnlySecrets diverge from WORKER_SECRET_CONTRACTS`
+      );
+    }
     if (!sameAliases(production?.aliases, expectedAliases)) {
       problems.push(
         `worker secret contract drift: ${workload} environmentGrants.production.aliases diverge from WORKER_SECRET_CONTRACTS`

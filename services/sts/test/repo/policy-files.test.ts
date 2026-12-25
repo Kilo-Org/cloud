@@ -79,6 +79,7 @@ type MutableWorkerPolicyDocument = {
   environmentGrants?: {
     production?: {
       secrets?: string[];
+      localOnlySecrets?: string[];
       aliases?: Record<string, string>;
     };
   };
@@ -199,6 +200,14 @@ describe('policy files', () => {
     utsAliases.SIGNIN_OPENAI_CLIENT_SECRET = 'UNEXPECTED_SHARED_SECRET';
     expect(contractProblems(aliases)).toContain(
       'worker secret contract drift: uts environmentGrants.production.aliases diverge from WORKER_SECRET_CONTRACTS'
+    );
+
+    const productionLocalOnly = mutableWorkerPolicyDocument('security-auto-analysis');
+    const callbackTokenGrant = productionLocalOnly.environmentGrants?.production;
+    if (callbackTokenGrant === undefined) throw new Error('missing production environment grants');
+    callbackTokenGrant.localOnlySecrets = ['CODE_REVIEW_CALLBACK_TOKEN_SECRET'];
+    expect(contractProblems(productionLocalOnly)).toContain(
+      'worker secret contract drift: security-auto-analysis environmentGrants.production.localOnlySecrets diverge from WORKER_SECRET_CONTRACTS'
     );
   });
 

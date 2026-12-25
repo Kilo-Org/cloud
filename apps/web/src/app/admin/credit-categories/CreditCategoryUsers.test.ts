@@ -132,7 +132,7 @@ function installDom() {
 const dom = installDom();
 const mockReplaceState = dom.mockReplaceState;
 
-function usersResponse() {
+function usersResponse(email = 'alice@example.com', name = 'Alice') {
   return new Response(
     JSON.stringify({
       creditCategory: { credit_category: 'promo' },
@@ -141,8 +141,8 @@ function usersResponse() {
           kilo_user_id: 'user/1',
           credit_transaction_id: 'tx-1',
           google_user_image_url: '',
-          google_user_name: 'Alice',
-          google_user_email: 'alice@example.com',
+          google_user_name: name,
+          google_user_email: email,
           created_at: '2026-01-01T00:00:00.000Z',
           microdollars_used: 0,
           is_admin: false,
@@ -184,6 +184,26 @@ async function renderTable(creditCategoryKey = 'promo') {
     'initial rows'
   );
   return root;
+}
+
+async function rerenderTable(
+  root: Awaited<ReturnType<typeof renderTable>>,
+  creditCategoryKey = 'promo'
+) {
+  const { CreditCategoryUsersTable } = await import('./CreditCategoryUsers');
+  await act(async () => {
+    root.render(createElement(CreditCategoryUsersTable, { creditCategoryKey }));
+  });
+}
+
+function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<Response>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 async function click(element: Element, description: string) {
@@ -331,7 +351,7 @@ describe('CreditCategoryUsersTable', () => {
   });
 
   it('falls back to defaults for invalid initial URL state', async () => {
-    const initial = '?page=999999&limit=999&search=&sortBy=&sortOrder=';
+    const initial = '?page=999999&limit=999&search=&sortBy=not_a_field&sortOrder=sideways';
     mockSearchParams = new URLSearchParams(initial);
     dom.location.search = initial;
 
@@ -347,6 +367,232 @@ describe('CreditCategoryUsersTable', () => {
       }).toString()
     );
     expect(mockReplaceState).not.toHaveBeenCalled();
+  });
+
+  it('derives table state and refetches when URL params change', async () => {
+    root = await renderTable();
+
+    await click(buttonByText('User'), 'sort fetch');
+    expect(lastFetchQuery().get('sortBy')).toBe('google_user_email');
+
+    mockAdminFetch.mockImplementation(async url => {
+      const params = new URL(url, 'https://example.test').searchParams;
+      return params.get('search') === 'bob'
+        ? usersResponse('bob@example.com', 'Bob')
+        : usersResponse();
+    });
+
+    mockSearchParams = new URLSearchParams({
+      page: '3',
+      limit: '50',
+      search: 'bob',
+      sortBy: 'created_at',
+      sortOrder: 'desc',
+    });
+    dom.location.search = `?${mockSearchParams.toString()}`;
+
+    await rerenderTable(root);
+    await waitFor(() => mockAdminFetch.mock.calls.length >= 3, 'URL-driven fetch');
+    await waitFor(
+      () => (dom.container.textContent ?? '').includes('bob@example.com'),
+      'URL-driven rows'
+    );
+
+    expect(mockAdminFetch).toHaveBeenCalledTimes(3);
+    expect(lastFetchQuery().get('search')).toBe('bob');
+    expect(lastFetchQuery().get('page')).toBe('3');
+    expect(lastFetchQuery().get('limit')).toBe('50');
+    expect(lastFetchQuery().get('sortBy')).toBe('created_at');
+    expect(lastFetchQuery().get('sortOrder')).toBe('desc');
+    expect(buttonByText('User').className).not.toContain('text-primary');
+    expect(buttonByText('User Joined At (UTC)').className).toContain('text-primary');
+    await waitFor(
+      () => dom.container.querySelector<HTMLInputElement>('input')?.value === 'bob',
+      'URL-driven search input'
+    );
+  });
+
+  it('derives table state and refetches when creditCategoryKey changes', async () => {
+    root = await renderTable('promo');
+
+    await click(buttonByText('User'), 'sort fetch');
+    expect(lastFetchQuery().get('sortBy')).toBe('google_user_email');
+
+    mockAdminFetch.mockImplementation(async url => {
+      const { pathname } = new URL(url, 'https://example.test');
+      return pathname.endsWith('/other')
+        ? usersResponse('charlie@example.com', 'Charlie')
+        : usersResponse();
+    });
+
+    await rerenderTable(root, 'other');
+    await waitFor(() => mockAdminFetch.mock.calls.length >= 3, 'category change fetch');
+    await waitFor(
+      () => (dom.container.textContent ?? '').includes('charlie@example.com'),
+      'category change rows'
+    );
+
+    expect(mockAdminFetch).toHaveBeenCalledTimes(3);
+    const lastUrl = new URL(mockAdminFetch.mock.calls[2]?.[0] ?? '', 'https://example.test');
+    expect(lastUrl.pathname).toBe('/admin/api/credit-categories/other');
+    expect(lastUrl.searchParams.get('sortBy')).toBe('created_at');
+    expect(lastUrl.searchParams.get('sortOrder')).toBe('desc');
+    expect(buttonByText('User').className).not.toContain('text-primary');
+    expect(buttonByText('User Joined At (UTC)').className).toContain('text-primary');
+  });
+
+  it('invalidates local interaction state when URL params navigate away and back', async () => {
+    root = await renderTable();
+
+    await click(buttonByText('User'), 'sort fetch');
+    expect(lastFetchQuery().get('sortBy')).toBe('google_user_email');
+    expect(buttonByText('User').className).toContain('text-primary');
+
+    mockSearchParams = new URLSearchParams({ page: '2', search: 'bob' });
+    dom.location.search = `?${mockSearchParams.toString()}`;
+    await rerenderTable(root);
+    await waitFor(() => mockAdminFetch.mock.calls.length >= 3, 'away fetch');
+    await waitFor(
+      () => dom.container.querySelector<HTMLInputElement>('input')?.value === 'bob',
+      'away search input'
+    );
+    expect(lastFetchQuery().get('search')).toBe('bob');
+    expect(lastFetchQuery().get('sortBy')).toBe('created_at');
+
+    mockSearchParams = new URLSearchParams();
+    dom.location.search = '';
+    await rerenderTable(root);
+    await waitFor(() => mockAdminFetch.mock.calls.length >= 4, 'return fetch');
+    await waitFor(
+      () => dom.container.querySelector<HTMLInputElement>('input')?.value === '',
+      'return search input'
+    );
+
+    const query = lastFetchQuery();
+    expect(query.get('search')).toBe('');
+    expect(query.get('page')).toBe('1');
+    expect(query.get('limit')).toBe('25');
+    expect(query.get('sortBy')).toBe('created_at');
+    expect(query.get('sortOrder')).toBe('desc');
+    expect(buttonByText('User').className).not.toContain('text-primary');
+    expect(buttonByText('User Joined At (UTC)').className).toContain('text-primary');
+  });
+
+  it('invalidates local interaction state when creditCategoryKey changes away and back', async () => {
+    root = await renderTable('promo');
+
+    await click(buttonByText('User'), 'sort fetch');
+    expect(lastFetchQuery().get('sortBy')).toBe('google_user_email');
+
+    mockAdminFetch.mockImplementation(async url => {
+      const { pathname } = new URL(url, 'https://example.test');
+      return pathname.endsWith('/other')
+        ? usersResponse('charlie@example.com', 'Charlie')
+        : usersResponse('alice@example.com', 'Alice');
+    });
+
+    await rerenderTable(root, 'other');
+    await waitFor(() => mockAdminFetch.mock.calls.length >= 3, 'other category fetch');
+    await waitFor(
+      () => (dom.container.textContent ?? '').includes('charlie@example.com'),
+      'other category rows'
+    );
+    expect(lastFetchQuery().get('sortBy')).toBe('created_at');
+
+    await rerenderTable(root, 'promo');
+    await waitFor(() => mockAdminFetch.mock.calls.length >= 4, 'promo category return fetch');
+    await waitFor(
+      () => (dom.container.textContent ?? '').includes('alice@example.com'),
+      'promo category rows'
+    );
+
+    const lastUrl = new URL(mockAdminFetch.mock.calls[3]?.[0] ?? '', 'https://example.test');
+    expect(lastUrl.pathname).toBe('/admin/api/credit-categories/promo');
+    expect(lastUrl.searchParams.get('sortBy')).toBe('created_at');
+    expect(lastUrl.searchParams.get('sortOrder')).toBe('desc');
+    expect(buttonByText('User').className).not.toContain('text-primary');
+    expect(buttonByText('User Joined At (UTC)').className).toContain('text-primary');
+  });
+
+  it('preserves both updates when interactions fire in the same render batch', async () => {
+    root = await renderTable();
+
+    const sortButton = buttonByText('User');
+    const nextButton = [...dom.container.querySelectorAll('button')].find(candidate =>
+      candidate.textContent?.includes('Go to next page')
+    );
+    if (!nextButton) throw new Error('Missing next page button');
+
+    await act(async () => {
+      sortButton.dispatchEvent(new (dom.window.Event as typeof Event)('click', { bubbles: true }));
+      nextButton.dispatchEvent(new (dom.window.Event as typeof Event)('click', { bubbles: true }));
+    });
+
+    await waitFor(
+      () =>
+        lastFetchQuery().get('sortBy') === 'google_user_email' &&
+        lastFetchQuery().get('page') === '2',
+      'combined interaction fetch'
+    );
+    expect(lastFetchQuery().get('sortOrder')).toBe('asc');
+    expect(lastFetchQuery().get('page')).toBe('2');
+    expect(lastReplaceUrl().searchParams.get('sortBy')).toBe('google_user_email');
+    expect(lastReplaceUrl().searchParams.get('page')).toBe('2');
+    expect(buttonByText('User').className).toContain('text-primary');
+    expect(buttonByText('User Joined At (UTC)').className).not.toContain('text-primary');
+  });
+
+  it('ignores out-of-order responses and keeps the latest loading state', async () => {
+    root = await renderTable();
+
+    const supersededData = deferredResponse();
+    const supersededError = deferredResponse();
+    const current = deferredResponse();
+    mockAdminFetch
+      .mockImplementationOnce(() => supersededData.promise)
+      .mockImplementationOnce(() => supersededError.promise)
+      .mockImplementationOnce(() => current.promise);
+
+    await click(buttonByText('User'), 'superseded data fetch');
+    await waitFor(() => !!dom.container.querySelector('.animate-spin'), 'search loading state');
+
+    mockSearchParams = new URLSearchParams({ page: '2' });
+    dom.location.search = '?page=2';
+    await rerenderTable(root);
+    await waitFor(() => mockAdminFetch.mock.calls.length >= 3, 'superseded error fetch');
+
+    mockSearchParams = new URLSearchParams({ page: '3' });
+    dom.location.search = '?page=3';
+    await rerenderTable(root);
+    await waitFor(() => mockAdminFetch.mock.calls.length >= 4, 'current fetch');
+
+    await act(async () => {
+      supersededData.resolve(usersResponse('bob@example.com', 'Bob'));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(dom.container.textContent).toContain('alice@example.com');
+    expect(dom.container.textContent).not.toContain('bob@example.com');
+    expect(dom.container.querySelector('.animate-spin')).not.toBeNull();
+
+    await act(async () => {
+      current.resolve(usersResponse('carol@example.com', 'Carol'));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await waitFor(
+      () => (dom.container.textContent ?? '').includes('carol@example.com'),
+      'current rows'
+    );
+    await waitFor(() => !dom.container.querySelector('.animate-spin'), 'search loading cleared');
+
+    await act(async () => {
+      supersededError.reject(new Error('stale request failed'));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(dom.container.textContent).toContain('carol@example.com');
+    expect(dom.container.textContent).not.toContain('Failed to load credit category details');
+    expect(dom.container.querySelector('.animate-spin')).toBeNull();
   });
 
   it('keeps table state updates and fetching working when replaceState throws', async () => {

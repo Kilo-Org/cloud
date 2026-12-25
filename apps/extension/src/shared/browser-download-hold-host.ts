@@ -25,7 +25,7 @@ import type {
 } from './browser-download-hold-listener';
 import {
   mergeReports,
-  readState,
+  readStateResult,
   restoreSessions,
   writeState,
 } from './browser-download-hold-record';
@@ -88,6 +88,8 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
   const pending: { apply: () => boolean; session: string; tabId?: number }[] = [];
   /** Restored once, before the first write: a write must not erase a record this worker has not read yet. */
   const { promise: hydration, resolve: hydrated } = Promise.withResolvers<void>();
+  /** A record this worker could not read: it must never be replaced with this worker's partial view of it. */
+  let hydrationFailed = false;
 
   /**
    * Whether a decision may read the hold: `restoring` until the record is applied, so no decision and no write is
@@ -160,42 +162,50 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
   let writeInFlight: Promise<void> | undefined = undefined;
   let writeDirty = false;
 
-  const runWrites = async (): Promise<void> => {
-    // A write before the record is read would replace it with this worker's partial view of it.
-    await hydration;
-
-    while (writeDirty) {
+  const write = (): Promise<void> => {
+    if (hydrationFailed) {
       writeDirty = false;
 
-      try {
-        await writeState(storageOf(), state);
-      } catch {
-        // A record that cannot be written leaves the live hold: the next write saves the whole state again.
-      }
+      return Promise.resolve();
     }
-  };
 
-  const write = (): Promise<void> => {
     writeDirty = true;
 
     if (writeInFlight !== undefined) {
       return writeInFlight;
     }
 
-    const running = runWrites();
+    writeInFlight = (async (): Promise<void> => {
+      // A write before the record is read would replace it with this worker's partial view of it.
+      await hydration;
 
-    writeInFlight = running;
-    void running.finally(() => {
-      if (writeInFlight === running) {
+      try {
+        if (hydrationFailed) {
+          writeDirty = false;
+
+          return;
+        }
+
+        while (writeDirty) {
+          writeDirty = false;
+
+          try {
+            // eslint-disable-next-line no-await-in-loop -- one whole-record write per pass; a mutation during it queues the next
+            await writeState(storageOf(), state);
+          } catch {
+            // A record that cannot be written leaves the live hold: the next write saves the whole state again.
+          }
+        }
+      } finally {
         writeInFlight = undefined;
-      }
 
-      if (writeDirty) {
-        void write();
+        if (writeDirty && !hydrationFailed) {
+          void write();
+        }
       }
-    });
+    })();
 
-    return running;
+    return writeInFlight;
   };
 
   /**
@@ -284,20 +294,28 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
     let stored: HoldState = {};
 
     try {
-      stored = await readState(storageOf());
+      const read = await readStateResult(storageOf());
 
-      // A registration that arrived while the record was being read is this worker's newest fact, so it lands first
-      // And the record merges into it — never over it. The drain reads `closed`/`detached` again, so a close or a
-      // Detach during the read still wins over a call that started before it.
-      applyPending();
-      restoreSessions({ closed, detached, hold, state, stored });
+      if (read.ok) {
+        stored = read.state;
+
+        // A registration that arrived while the record was being read is this worker's newest fact, so it lands first
+        // And the record merges into it — never over it. The drain reads `closed`/`detached` again, so a close or a
+        // Detach during the read still wins over a call that started before it.
+        applyPending();
+        restoreSessions({ closed, detached, hold, state, stored });
+      } else {
+        hydrationFailed = true;
+      }
     } catch {
       // A record that cannot be applied leaves the live hold: fewer tabs are owned, never more.
+      hydrationFailed = true;
     } finally {
       // Whatever was registered while the record was applied lands last, over the record's older copy.
       applyPending();
-      // A record that already matches the mirror is left alone: a worker that only restored has nothing new to save.
-      if (!sameValue(state, stored)) {
+      // A record that could not be read or applied is left untouched: a partial view must never replace it. A record
+      // That already matches the mirror is also left alone, since a worker that only restored has nothing new to save.
+      if (!hydrationFailed && !sameValue(state, stored)) {
         void write();
       }
       detached.clear();

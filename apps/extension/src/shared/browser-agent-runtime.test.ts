@@ -3769,14 +3769,14 @@ describe('agent browser calls', () => {
 
   it('coalesces multi-tab interceptor restore and disarm into at most one write per sweep', async () => {
     const tabs = [7, 8, 9];
-    let writes = 0;
+    const records: PersistedResponseInterceptState[] = [];
     const persistence: ResponseInterceptPersistence = {
       read: async () => ({
         armed: tabs.map(tabId => ({ ownerSession: 'session-1', tabId })),
         late: {},
       }),
-      write: async () => {
-        writes += 1;
+      write: async state => {
+        records.push(state);
       },
     };
     const { cdp, runtime } = await createHarness({
@@ -3784,18 +3784,36 @@ describe('agent browser calls', () => {
       responseInterceptPersistence: persistence,
     });
 
+    await vi.waitFor(() => {
+      expect([
+        ...new Set(
+          cdp
+            .sent()
+            .filter(command => command.method === 'Fetch.enable')
+            .map(command => command.tabId)
+        ),
+      ]).toStrictEqual(tabs);
+      expect(records).toHaveLength(1);
+    });
+
+    const restoreWrites = records.length;
+
     await runtime.suspend();
 
-    expect([
-      ...new Set(
-        cdp
-          .sent()
-          .filter(command => command.method === 'Fetch.enable')
-          .map(command => command.tabId)
-      ),
-    ]).toStrictEqual(tabs);
-    expect(writes).toBeLessThanOrEqual(2);
-    expect(writes).toBeGreaterThanOrEqual(1);
+    // The disarm sweep persisted its dormant tabs in one write, and released every restored watcher.
+    expect(records.length - restoreWrites).toBe(1);
+    expect(
+      cdp
+        .sent()
+        .filter(command => command.method === 'Fetch.disable')
+        .map(command => command.tabId)
+        .toSorted((left, right) => left - right)
+    ).toStrictEqual(tabs);
+    const finalArmed = records.at(-1)?.armed ?? [];
+    expect(
+      finalArmed.map(entry => entry.tabId).toSorted((left, right) => left - right)
+    ).toStrictEqual(tabs);
+    expect(finalArmed.every(entry => entry.ownerSession === 'session-1')).toBe(true);
   });
 
   it('defers a sweep write until a staggered disarm settles', async () => {
@@ -3866,7 +3884,7 @@ describe('agent browser calls', () => {
           .sent()
           .filter(command => command.method === 'Fetch.disable')
           .map(command => command.tabId)
-          .sort((left, right) => left - right)
+          .toSorted((left, right) => left - right)
       ).toStrictEqual([7, 8]);
     });
 
@@ -3959,9 +3977,10 @@ describe('agent browser calls', () => {
     expect(records[1]?.late).toStrictEqual({ 'session-1': stops });
 
     let suspended = false;
-    const suspending = runtime.suspend().then(() => {
+    const suspending = (async (): Promise<void> => {
+      await runtime.suspend();
       suspended = true;
-    });
+    })();
 
     await vi.waitFor(() => {
       expect(cdp.sent().filter(command => command.method === 'Fetch.disable')).toHaveLength(1);
@@ -4016,6 +4035,31 @@ describe('agent browser calls', () => {
     await runtime.closeSession({ sessionHandle: 'session-1' });
 
     expect(writes - base).toBe(1);
+  });
+
+  it('does not write an empty interceptor record after hydration', async () => {
+    let writes = 0;
+    const readDone = Promise.withResolvers<void>();
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => {
+        readDone.resolve();
+
+        return { armed: [], late: {} };
+      },
+      write: async () => {
+        writes += 1;
+      },
+    };
+    const { runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      share: false,
+    });
+
+    await readDone.promise;
+    await runtime.suspend();
+
+    expect(writes).toBe(0);
   });
 
   it('restores an armed interceptor after a worker restart and reports its delayed stop', async () => {

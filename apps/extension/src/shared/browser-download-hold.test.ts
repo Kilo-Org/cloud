@@ -1522,6 +1522,7 @@ describe('the recorded state', () => {
     const storage = makeStorage({});
     const downloads = makeDownloads();
     const hold = startChrome(downloads, storage);
+    const need = armedNeed({ url: 'https://app.example/reports/q4.pdf' });
 
     await vi.advanceTimersByTimeAsync(0);
 
@@ -1530,17 +1531,25 @@ describe('the recorded state', () => {
     hold.tab(agentTab({ tabId: 7 }));
     hold.tab(agentTab({ tabId: 8 }));
     hold.tab(agentTab({ tabId: 9 }));
-    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
+    hold.arm(need);
     await vi.advanceTimersByTimeAsync(0);
 
     expect(storage.writeCount()).toBe(writes + 1);
     expect(storage.recordKeys()).toStrictEqual(['session-1']);
+    // The one coalesced write carries every fact in the burst, not just the first mutation.
+    expect(storage.store()).toMatchObject({
+      'session-1': {
+        need,
+        tabs: [agentTab({ tabId: 7 }), agentTab({ tabId: 8 }), agentTab({ tabId: 9 })],
+      },
+    });
   });
 
   it('coalesces mirror mutations arriving during an in-flight write into one follow-up write', async () => {
     const storage = makeStorage({ deferredWrites: true });
     const downloads = makeDownloads();
     const hold = startChrome(downloads, storage);
+    const need = armedNeed({ url: 'https://app.example/reports/q4.pdf' });
 
     await vi.advanceTimersByTimeAsync(0);
     hold.tab(agentTab());
@@ -1551,22 +1560,33 @@ describe('the recorded state', () => {
 
     hold.tab(agentTab({ tabId: 8 }));
     hold.tab(agentTab({ tabId: 9 }));
-    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
+    hold.arm(need);
     storage.releaseWrites();
     await vi.advanceTimersByTimeAsync(0);
 
     expect(storage.writeCount()).toBe(2);
     expect(storage.recordKeys()).toStrictEqual(['session-1']);
+    // The follow-up write persists the whole burst over the stale snapshot the first write held.
+    expect(storage.store()).toMatchObject({
+      'session-1': {
+        need,
+        tabs: [agentTab(), agentTab({ tabId: 8 }), agentTab({ tabId: 9 })],
+      },
+    });
   });
 
   it('does not write before hydration settles', async () => {
     const storage = makeStorage({ deferred: true, initial: {} });
     const downloads = makeDownloads();
     const hold = startChrome(downloads, storage);
+    const attachment = 'https://app.example/reports/q4.pdf';
+    const need = armedNeed({ url: attachment });
 
     hold.tab(agentTab());
-    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
-    await vi.advanceTimersByTimeAsync(0);
+    hold.arm(need);
+    // A tripwire report mutates the mirror and asks for a write while the record read is still held open.
+    hold.announce({ suggestedFilename: 'q4.pdf', tabId: 7, url: attachment });
+    await vi.advanceTimersByTimeAsync(TRIPWIRE_MS + 20);
 
     expect(storage.writeCount()).toBe(0);
 
@@ -1574,6 +1594,65 @@ describe('the recorded state', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(storage.writeCount()).toBe(1);
+    expect(storage.store()).toMatchObject({
+      'session-1': {
+        need,
+        owed: [{ filename: 'q4.pdf', kept: true, tabId: 7, url: attachment }],
+        tabs: [agentTab()],
+      },
+    });
+  });
+
+  it('keeps the stored record untouched when the record cannot be read', async () => {
+    const stored = {
+      'session-1': {
+        need: armedNeed({ url: 'https://app.example/reports/q4.pdf' }),
+        owed: [],
+        tabs: [agentTab()],
+      },
+    };
+    const read = Promise.withResolvers<void>();
+    let storedValue: unknown = stored;
+    let writes = 0;
+    const storage: FakeStorage = {
+      getItem: async () => {
+        await read.promise;
+        throw new Error('the browser refused the read');
+      },
+      keys: [DOWNLOAD_HOLD_STATE_KEY],
+      recordKeys: () => Object.keys(stored),
+      release: () => {
+        read.resolve();
+      },
+      releaseWrites: () => {},
+      setItem: async (_key, value) => {
+        writes += 1;
+        storedValue = value;
+      },
+      store: () => storedValue,
+      writeCount: () => writes,
+    };
+    const hold = startChrome(makeDownloads(), storage);
+    const attachment = 'https://app.example/reports/other.pdf';
+
+    // A call registers its tab and arms an approval while the record read is still held open.
+    hold.tab(agentTab({ tabId: 8 }));
+    hold.arm(armedNeed({ tabId: 8, url: attachment }));
+
+    read.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The failed read never becomes an empty record the partial view can replace.
+    expect(writes).toBe(0);
+    expect(storage.store()).toBe(stored);
+
+    // A mutation after hydration must not replace the record this worker could not read either.
+    hold.tab(agentTab({ tabId: 9 }));
+    hold.closeSession('session-1');
+    await hold.flush?.();
+
+    expect(writes).toBe(0);
+    expect(storage.store()).toBe(stored);
   });
 
   it('lets a detach during the read win over a queued registration', async () => {

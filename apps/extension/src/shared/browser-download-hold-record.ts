@@ -141,18 +141,35 @@ export interface SessionStorageApi {
   readonly setItem: (key: typeof DOWNLOAD_HOLD_STATE_KEY, value: unknown) => Promise<void> | void;
 }
 
-export const readState = async (api: SessionStorageApi | undefined): Promise<HoldState> => {
+/** Whether the record was read; a failed read must not be mistaken for an empty one. */
+export type HoldStateRead =
+  | { readonly ok: true; readonly state: HoldState }
+  | { readonly ok: false };
+
+/**
+ * Reads the record and tells a storage failure apart from one that is missing or malformed, so a waking worker never
+ * replaces a record it could not read with its partial view.
+ */
+export const readStateResult = async (
+  api: SessionStorageApi | undefined
+): Promise<HoldStateRead> => {
   if (api === undefined) {
-    return {};
+    return { ok: true, state: {} };
   }
 
   try {
     const parsed = stateSchema.safeParse(await api.getItem(DOWNLOAD_HOLD_STATE_KEY));
 
-    return parsed.success ? parsed.data : {};
+    return { ok: true, state: parsed.success ? parsed.data : {} };
   } catch {
-    return {};
+    return { ok: false };
   }
+};
+
+export const readState = async (api: SessionStorageApi | undefined): Promise<HoldState> => {
+  const result = await readStateResult(api);
+
+  return result.ok ? result.state : {};
 };
 
 /** The record without its approvals: a restarted worker still guards every tab and owes every report, and arms nothing. */

@@ -2491,28 +2491,6 @@ export const createBrowserRuntime = ({
     };
   };
 
-  const runInterceptWrites = async (): Promise<void> => {
-    // A write before the record is read would replace it with this worker's partial view of it.
-    await interceptHydration.promise;
-
-    while (interceptWriteDirty && !interceptHydrationFailed) {
-      // A batch sweep owns the record until it settles: write its changes once, after every tab update lands.
-      if (interceptPersistenceBatchDepth > 0) {
-        return;
-      }
-
-      interceptWriteDirty = false;
-
-      try {
-        if (responseInterceptPersistence !== undefined) {
-          await responseInterceptPersistence.write(snapshotInterceptState());
-        }
-      } catch {
-        // A write that fails leaves the previous record: a later change retries the whole record.
-      }
-    }
-  };
-
   /** Starts the single-flight writer when none is running and no batch sweep is suppressing writes. */
   const startInterceptWrite = (): void => {
     if (
@@ -2524,18 +2502,40 @@ export const createBrowserRuntime = ({
       return;
     }
 
-    const running = runInterceptWrites();
+    interceptWriteInFlight = (async (): Promise<void> => {
+      // A write before the record is read would replace it with this worker's partial view of it.
+      await interceptHydration.promise;
 
-    interceptWriteInFlight = running;
-    void running.finally(() => {
-      if (interceptWriteInFlight === running) {
+      try {
+        if (interceptHydrationFailed) {
+          return;
+        }
+
+        while (interceptWriteDirty) {
+          // A batch sweep owns the record until it settles: write its changes once, after every tab update lands.
+          if (interceptPersistenceBatchDepth > 0) {
+            return;
+          }
+
+          interceptWriteDirty = false;
+
+          try {
+            if (responseInterceptPersistence !== undefined) {
+              // eslint-disable-next-line no-await-in-loop -- one whole-record write per pass; a mutation during it queues the next
+              await responseInterceptPersistence.write(snapshotInterceptState());
+            }
+          } catch {
+            // A write that fails leaves the previous record: a later change retries the whole record.
+          }
+        }
+      } finally {
         interceptWriteInFlight = undefined;
-      }
 
-      if (interceptWriteDirty && !interceptHydrationFailed) {
-        startInterceptWrite();
+        if (interceptWriteDirty && !interceptHydrationFailed) {
+          startInterceptWrite();
+        }
       }
-    });
+    })();
   };
 
   /** Marks the record dirty and starts one write after hydration unless a batch sweep will write it. */
@@ -2581,21 +2581,24 @@ export const createBrowserRuntime = ({
 
     for (;;) {
       if (interceptPersistenceBatchDepth > 0) {
-        // eslint-disable-next-line no-await-in-loop -- wait for an in-progress batch sweep to release its write
+        // eslint-disable-next-line no-await-in-loop, promise/avoid-new -- wait for an in-progress batch sweep to release its write
         await new Promise<void>(resolve => {
           interceptPersistenceBatchWaiters.push(resolve);
         });
+        // eslint-disable-next-line no-continue -- the loop re-checks the batch before waiting on a write
         continue;
       }
 
       if (interceptWriteInFlight !== undefined) {
         // eslint-disable-next-line no-await-in-loop -- wait for the in-flight write and any follow-up it starts
         await interceptWriteInFlight;
+        // eslint-disable-next-line no-continue -- the loop re-checks for a follow-up write the finished one started
         continue;
       }
 
       if (interceptWriteDirty && !interceptHydrationFailed) {
         startInterceptWrite();
+        // eslint-disable-next-line no-continue -- the loop waits for the write just started
         continue;
       }
 
@@ -4034,17 +4037,19 @@ export const createBrowserRuntime = ({
    * Restores the record a stopped worker left: queued late stops and the tabs whose watcher must answer Document
    * pauses. Called once when the runtime is built, before a tool call reads the late queue.
    */
-  const hydrateResponseInterceptState = async (): Promise<void> =>
+  const hydrateResponseInterceptState = (): Promise<void> =>
     withBatchedInterceptPersistence(async () => {
       let hydrated = false;
+      let stored: PersistedResponseInterceptState = { armed: [], late: {} };
 
       try {
-        const stored =
+        const read =
           responseInterceptPersistence === undefined
             ? undefined
             : await responseInterceptPersistence.read();
 
-        if (stored !== undefined) {
+        if (read !== undefined) {
+          stored = read;
           queuePersistedLateStops(stored.late);
 
           const permissionGranted = downloadsApi?.() !== undefined;
@@ -4065,7 +4070,17 @@ export const createBrowserRuntime = ({
         interceptHydration.resolve();
 
         if (hydrated) {
-          persistInterceptState();
+          const snapshot = snapshotInterceptState();
+          const storedHasFacts =
+            stored.armed.length > 0 || Object.values(stored.late).some(stops => stops.length > 0);
+          const snapshotHasFacts =
+            snapshot.armed.length > 0 ||
+            Object.values(snapshot.late).some(stops => stops.length > 0);
+
+          // An empty record with nothing restored has nothing to save; every other hydration writes the reconciled record.
+          if (storedHasFacts || snapshotHasFacts) {
+            persistInterceptState();
+          }
         }
 
         pruneSessionIncarnations();

@@ -121,7 +121,15 @@ function scopesNameIssuerServices(): boolean {
 
 const ALLOWED_MOBILE_ENVIRONMENTS = ['production', 'development'] as const;
 
-export function mobileUtsConfig() {
+let cachedMobileUtsConfig:
+  | {
+      readonly dev: boolean;
+      readonly unattested: string | undefined;
+      readonly config: ReturnType<typeof resolveMobileUtsConfig>;
+    }
+  | undefined = undefined;
+
+function resolveMobileUtsConfig() {
   const environment =
     ALLOWED_MOBILE_ENVIRONMENTS.find(
       candidate =>
@@ -144,4 +152,15 @@ export function mobileUtsConfig() {
       environment === 'development' &&
       process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED === 'true',
   };
+}
+
+export function mobileUtsConfig() {
+  const dev = __DEV__;
+  const unattested = process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED;
+  if (cachedMobileUtsConfig?.dev === dev && cachedMobileUtsConfig.unattested === unattested) {
+    return cachedMobileUtsConfig.config;
+  }
+  const config = resolveMobileUtsConfig();
+  cachedMobileUtsConfig = { dev, unattested, config };
+  return config;
 }

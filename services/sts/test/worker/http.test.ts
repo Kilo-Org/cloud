@@ -91,6 +91,62 @@ describe('manager login key set', () => {
     }
   });
 
+  it('answers 503 to followers waiting on a failed owner instead of issuing another signer call', async () => {
+    vi.useFakeTimers();
+    try {
+      const ownerStarted = Promise.withResolvers<void>();
+      const releaseOwner = Promise.withResolvers<void>();
+      let calls = 0;
+      const getJwks = vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) {
+          ownerStarted.resolve();
+          await releaseOwner.promise;
+          throw new TypeError('signer down');
+        }
+        return { keys: [] };
+      });
+      const namespace = new Proxy(env.STS_SIGNER_DO, {
+        get(target, property): unknown {
+          if (property === 'getByName') return () => ({ getJwks });
+          return Reflect.get(target, property);
+        },
+      });
+      // A separate environment keeps this cold miss out of the development isolate cache; the
+      // capability key keeps that environment usable without turning the key check malformed.
+      const overrides = {
+        STS_ENVIRONMENT: 'production' as const,
+        STS_DO_CAPABILITY_KEY: 'test-failed-owner-capability-key-0123456789',
+        STS_SIGNER_DO: namespace,
+      };
+      const pending = Array.from({ length: 4 }, () =>
+        handleRequest(
+          new Request(`${config.issuer}/manager-auth/.well-known/jwks.json`),
+          { ...env, ...overrides },
+          createExecutionContext()
+        )
+      );
+      await ownerStarted.promise;
+      // Let the followers reach the miss path and begin polling before the owner fails.
+      await vi.advanceTimersByTimeAsync(20);
+      releaseOwner.resolve();
+      await vi.advanceTimersByTimeAsync(500);
+      const responses = await Promise.all(pending);
+      expect(responses.map(response => response.status)).toEqual([503, 503, 503, 503]);
+      expect(getJwks).toHaveBeenCalledOnce();
+      // The failed owner cleared the marker; the next request after the burst recovers.
+      const recovered = await handleRequest(
+        new Request(`${config.issuer}/manager-auth/.well-known/jwks.json`),
+        { ...env, ...overrides },
+        createExecutionContext()
+      );
+      expect(recovered.status).toBe(200);
+      expect(getJwks).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('coalesces concurrent cold key-set misses into one signer call', async () => {
     vi.useFakeTimers();
     try {

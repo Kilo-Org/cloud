@@ -46,6 +46,7 @@ import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { isSecurityFindingAnalyzable, type SecurityFinding } from '@/lib/security-agent';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
+import { useFindingAnalysisStarts } from '@/components/security-agent/use-finding-analysis-starts';
 
 type FindingListScreenProps = {
   scope: string;
@@ -102,6 +103,7 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
   const repositories = useSecurityAgentRepositories(scope);
   const query = useMemo(() => toSecurityFindingQuery(filters), [filters]);
   const findings = useSecurityFindings(scope, query);
+  const { pendingFindingIds, startFindingAnalysis } = useFindingAnalysisStarts(scope);
   const slaEnabled = config.data?.slaEnabled ?? true;
   const filtersActive = hasActiveSecurityFindingFilters(filters);
   // Memoized so a pull-to-refresh (`refreshing`) or a filter change does not
@@ -186,14 +188,16 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
         scope={scope}
         slaEnabled={slaEnabled}
         capacityState={capacity.state}
+        isStartingAnalysis={pendingFindingIds.has(item.id)}
+        onStartAnalysis={startFindingAnalysis}
         last={index === items.length - 1}
       />
     ),
-    [scope, slaEnabled, capacity.state, items.length]
+    [scope, slaEnabled, capacity.state, items.length, pendingFindingIds, startFindingAnalysis]
   );
   const rowExtraData = useMemo(
-    () => ({ scope, slaEnabled, capacityState: capacity.state }),
-    [scope, slaEnabled, capacity.state]
+    () => ({ scope, slaEnabled, capacityState: capacity.state, pendingFindingIds }),
+    [scope, slaEnabled, capacity.state, pendingFindingIds]
   );
   const handleRefresh = () => {
     void (async () => {

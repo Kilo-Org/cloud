@@ -16,7 +16,6 @@ import { RowChevron } from '@/components/ui/row-chevron';
 import { SpinningIcon } from '@/components/ui/spinning-icon';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
-import { useStartSecurityAnalysis } from '@/lib/hooks/use-security-findings';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
@@ -100,11 +99,12 @@ function getNextActionLabel(finding: SecurityFinding): string | null {
 
 type FindingRowQuickActionProps = {
   finding: SecurityFinding;
-  scope: string;
   prUrl: string | null;
   isAnalyzable: boolean;
   capacityState: SecurityAnalysisCapacityState;
   nextAction: string | null;
+  isStartingAnalysis: boolean;
+  onStartAnalysis: (finding: SecurityFinding) => void;
 };
 
 // Extracted to avoid a nested ternary (prUrl / isAnalyzable / nextAction
@@ -120,16 +120,16 @@ type FindingRowQuickActionProps = {
 // in light and the `dark:border-neutral-700` hairline in dark.
 function FindingRowQuickAction({
   finding,
-  scope,
   prUrl,
   isAnalyzable,
   capacityState,
   nextAction,
+  isStartingAnalysis,
+  onStartAnalysis,
 }: Readonly<FindingRowQuickActionProps>) {
   const colors = useThemeColors();
   const router = useRouter();
   const { t } = useTranslation();
-  const startAnalysis = useStartSecurityAnalysis(scope);
   const analysisFailed = finding.analysis_status === 'failed';
 
   if (prUrl) {
@@ -156,14 +156,11 @@ function FindingRowQuickAction({
         className="mt-1 self-start px-3"
         // Loading covers both the in-flight start and the capacity read, so the
         // control never looks idle while the action cannot run yet.
-        loading={startAnalysis.isPending || capacityState === 'loading'}
+        loading={isStartingAnalysis || capacityState === 'loading'}
         disabled={capacityState !== 'available'}
         accessibilityHint={getAnalysisCapacityBlockedHint(capacityState)}
         onPress={() => {
-          startAnalysis.mutate({
-            findingId: finding.id,
-            retrySandboxOnly: analysisFailed && Boolean(finding.analysis?.triage),
-          });
+          onStartAnalysis(finding);
         }}
       >
         <Text className="text-xs font-medium">
@@ -192,6 +189,10 @@ type FindingRowProps = {
   slaEnabled: boolean;
   /** From useSecurityAnalysisCapacity(scope) — disables (not hides) the row's quick Analyze action. */
   capacityState: SecurityAnalysisCapacityState;
+  /** Whether the list screen has an in-flight analysis start for this finding. */
+  isStartingAnalysis: boolean;
+  /** Starts analysis for this finding; the list screen owns the mutation. */
+  onStartAnalysis: (finding: SecurityFinding) => void;
   /** Last row of the list, which drops the hairline under it. */
   last?: boolean;
 };
@@ -201,6 +202,8 @@ export function FindingRow({
   scope,
   slaEnabled,
   capacityState,
+  isStartingAnalysis,
+  onStartAnalysis,
   last = false,
 }: Readonly<FindingRowProps>) {
   const pushOnce = useSinglePushRoute();
@@ -298,11 +301,12 @@ export function FindingRow({
           Analyze would otherwise fall through to the row's own press. */}
       <FindingRowQuickAction
         finding={finding}
-        scope={scope}
         prUrl={prUrl}
         isAnalyzable={isAnalyzable}
         capacityState={capacityState}
         nextAction={nextAction}
+        isStartingAnalysis={isStartingAnalysis}
+        onStartAnalysis={onStartAnalysis}
       />
     </View>
   );

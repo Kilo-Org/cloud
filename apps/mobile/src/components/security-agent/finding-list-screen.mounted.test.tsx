@@ -19,6 +19,7 @@ type FindingFixture = {
   id: string;
   status?: string;
   analysis_status?: string | null;
+  analysis?: { triage?: unknown } | null;
   remediationSummary?: { status: string; prUrl: string | null } | null;
 };
 type FindingPages = { pages: { findings: FindingFixture[] }[] };
@@ -49,6 +50,11 @@ const capacity = vi.hoisted(() => ({
   state: 'available' as 'loading' | 'error' | 'available' | 'full',
   refetch: vi.fn(),
 }));
+const analysisStart = vi.hoisted(() => ({
+  mutateAsync: vi.fn(),
+  isPending: false,
+}));
+const useStartSecurityAnalysis = vi.hoisted(() => vi.fn((_scope: string) => analysisStart));
 
 /** Records the `(scope, enabled)` each mount hands the capacity read. */
 const useSecurityAnalysisCapacity = vi.hoisted(() =>
@@ -141,6 +147,7 @@ vi.mock('@/lib/hooks/use-security-findings', () => ({
     mocks.query(...args);
     return findings;
   },
+  useStartSecurityAnalysis: (scope: string) => useStartSecurityAnalysis(scope),
 }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   useCommittedConnectivityStatus: () => (connectivity.known ? 'online' : 'unknown'),
@@ -167,6 +174,21 @@ async function refresh(control: ReactElement<{ onRefresh: () => void }>) {
   });
 }
 
+/** Reads the element the list would render for the row at `index`. */
+function rowElement(root: Root, index: number): ReactElement<Record<string, unknown>> {
+  const list = root.findByType(FlashList);
+  const data = list.props.data as FindingFixture[];
+  const item = data[index];
+  if (!item) {
+    throw new Error(`no row at index ${index}`);
+  }
+  const renderItem = list.props.renderItem as (info: {
+    item: FindingFixture;
+    index: number;
+  }) => ReactElement<Record<string, unknown>>;
+  return renderItem({ item, index });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -187,6 +209,8 @@ beforeEach(() => {
   connectivity.known = true;
   capacity.state = 'available';
   capacity.refetch.mockReset();
+  analysisStart.mutateAsync.mockReset();
+  analysisStart.mutateAsync.mockResolvedValue(undefined);
 });
 afterEach(() => {
   mounted?.unmount();
@@ -485,5 +509,129 @@ describe('Security Agent list surfaces', () => {
     const header = await mountListHeader();
     expect(capacityCopy(header, 'capacityFull')).toHaveLength(0);
     expect(capacityCopy(header, 'couldNotCheckCapacity')).toHaveLength(0);
+  });
+});
+
+describe('FindingListScreen analysis starts', () => {
+  it('mounts the mutation once and isolates pending starts per finding', async () => {
+    const findingA = analyzableFinding('a');
+    const findingB = analyzableFinding('b');
+    findings.data = { pages: [{ findings: [findingA, findingB] }] };
+    let resolveA: () => void = () => undefined;
+    let resolveB: () => void = () => undefined;
+    analysisStart.mutateAsync.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveA = resolve;
+        })
+    );
+    analysisStart.mutateAsync.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveB = resolve;
+        })
+    );
+    const root = await mount();
+
+    // The screen owns one mutation hook regardless of how many rows exist.
+    expect(useStartSecurityAnalysis).toHaveBeenCalledTimes(1);
+    expect(useStartSecurityAnalysis).toHaveBeenCalledWith('personal');
+
+    const rowA = rowElement(root, 0);
+    const rowB = rowElement(root, 1);
+    expect(rowA.props.isStartingAnalysis).toBe(false);
+    expect(rowB.props.isStartingAnalysis).toBe(false);
+    expect(rowA.props.onStartAnalysis).toBe(rowB.props.onStartAnalysis);
+    const firstExtraData = root.findByType(FlashList).props.extraData;
+    const start = (row: ReactElement<Record<string, unknown>>, finding: FindingFixture) => {
+      (row.props.onStartAnalysis as (finding: FindingFixture) => void)(finding);
+    };
+
+    act(() => {
+      start(rowA, findingA);
+    });
+    expect(analysisStart.mutateAsync).toHaveBeenCalledWith({
+      findingId: 'a',
+      retrySandboxOnly: false,
+    });
+    expect(rowElement(root, 0).props.isStartingAnalysis).toBe(true);
+    expect(rowElement(root, 1).props.isStartingAnalysis).toBe(false);
+    expect(root.findByType(FlashList).props.extraData).not.toBe(firstExtraData);
+
+    // A duplicate press on the same pending row is ignored.
+    act(() => {
+      start(rowElement(root, 0), findingA);
+    });
+    expect(analysisStart.mutateAsync).toHaveBeenCalledTimes(1);
+
+    // A second row can start while the first is still in flight.
+    act(() => {
+      start(rowElement(root, 1), findingB);
+    });
+    expect(analysisStart.mutateAsync).toHaveBeenCalledTimes(2);
+    expect(rowElement(root, 1).props.isStartingAnalysis).toBe(true);
+
+    await act(async () => {
+      resolveA();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rowElement(root, 0).props.isStartingAnalysis).toBe(false);
+    expect(rowElement(root, 1).props.isStartingAnalysis).toBe(true);
+
+    await act(async () => {
+      resolveB();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rowElement(root, 1).props.isStartingAnalysis).toBe(false);
+  });
+
+  it('releases the pending row when the start rejects', async () => {
+    findings.data = { pages: [{ findings: [analyzableFinding('a')] }] };
+    analysisStart.mutateAsync.mockRejectedValueOnce(new Error('failed'));
+    const root = await mount();
+
+    await act(async () => {
+      (rowElement(root, 0).props.onStartAnalysis as (finding: FindingFixture) => void)(
+        analyzableFinding('a')
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rowElement(root, 0).props.isStartingAnalysis).toBe(false);
+  });
+
+  it('retries with the sandbox-only flag only for triaged failed findings', async () => {
+    const failed = {
+      ...analyzableFinding('a'),
+      analysis_status: 'failed',
+      analysis: { triage: { suggestedAction: 'manual_review' } },
+    };
+    findings.data = { pages: [{ findings: [failed] }] };
+    const root = await mount();
+
+    await act(async () => {
+      (rowElement(root, 0).props.onStartAnalysis as (finding: FindingFixture) => void)(failed);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(analysisStart.mutateAsync).toHaveBeenCalledWith({
+      findingId: 'a',
+      retrySandboxOnly: true,
+    });
+  });
+
+  it('keeps row render props stable across an unrelated refresh', async () => {
+    findings.data = { pages: [{ findings: [analyzableFinding('a')] }] };
+    const root = await mount();
+    const list = root.findByType(FlashList);
+    const renderItem = list.props.renderItem;
+    const extraData = list.props.extraData;
+
+    await refresh(list.props.refreshControl as ReactElement<{ onRefresh: () => void }>);
+    const after = root.findByType(FlashList);
+    expect(after.props.renderItem).toBe(renderItem);
+    expect(after.props.extraData).toBe(extraData);
   });
 });

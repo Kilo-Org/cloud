@@ -16,6 +16,7 @@ import { i18n } from '@/i18n';
 import ar from '@/i18n/locales/ar.json';
 import en from '@/i18n/locales/en.json';
 import ur from '@/i18n/locales/ur.json';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   NOTIFICATION_CATEGORY_SETTINGS,
   NOTIFICATION_DEVICE_SETTING,
@@ -548,6 +549,31 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
     expect(afterNewer?.agentUpdates).toBe(true);
     expect(afterNewer?.agentAttention).toBe(true);
     expect(toastError).toHaveBeenCalledTimes(2);
+  });
+
+  it('a failing category mutation does not roll back into the next account cache', async () => {
+    prefsQueryFn.mockResolvedValue(fullPrefs({ agentUpdates: true }));
+    const { renderer, queryClient } = await renderScreen();
+    await waitForEnabledSwitch(renderer, 'Agent updates');
+
+    const opts = setPreferenceOptions.mock.calls[0]?.[0] as
+      | {
+          onMutate?: (vars: Record<string, unknown>) => Promise<unknown>;
+          onError?: (error: Error, vars: Record<string, unknown>, context: unknown) => void;
+        }
+      | undefined;
+    if (!opts?.onMutate || !opts.onError) {
+      throw new Error('setNotificationPreferences options not captured');
+    }
+
+    const context = await opts.onMutate({ agentUpdates: false });
+    bumpAuthEpoch();
+    const nextAccount = fullPrefs({ agentUpdates: false, agentAttention: false });
+    queryClient.setQueryData(['getNotificationPreferences'], nextAccount);
+
+    opts.onError(new Error('boom'), { agentUpdates: false }, context);
+    expect(queryClient.getQueryData(['getNotificationPreferences'])).toEqual(nextAccount);
+    expect(toastError).toHaveBeenCalledWith('boom');
   });
 
   it('a stale category success does not overwrite a newer optimistic toggle', async () => {

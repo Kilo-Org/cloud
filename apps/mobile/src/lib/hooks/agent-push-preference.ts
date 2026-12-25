@@ -9,6 +9,8 @@ import {
   type NotificationCategoryKey as CanonicalNotificationCategoryKey,
 } from '@kilocode/notifications/schemas';
 
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { nextMutationGeneration } from '@/lib/hooks/mutation-generations';
 
 /**
@@ -202,6 +204,10 @@ type OptimisticContext = Readonly<{
   // Generation stamped atomically with the optimistic write, so a later
   // rollback only fires when this write is still the latest one.
   generation: number;
+  // Auth epoch that made the write. A rollback settling after sign-out or an
+  // account switch must not write the previous account's snapshot into the
+  // next account's cache.
+  epoch: number;
   // When the legacy single-key snapshot was the cache value, also remember
   // whether we materialized it into the full per-category shape so the
   // rollback can restore the original shape.
@@ -220,6 +226,7 @@ export async function applyAgentPushOptimistic(args: OptimisticArgs): Promise<Op
   // write below. Stamping before the await lets a second mutation take the
   // newer generation while this one still owns the newer cache write.
   const generation = nextMutationGeneration(hashKey(args.queryKey));
+  const epoch = currentAuthEpoch();
   const rawPrevious = args.queryClient.getQueryData(
     args.queryKey
   ) as NotificationPreferencesSnapshot;
@@ -235,6 +242,7 @@ export async function applyAgentPushOptimistic(args: OptimisticArgs): Promise<Op
       previous: undefined,
       previousWasLegacy: false,
       generation,
+      epoch,
       category: args.category,
       optimistic,
     };
@@ -252,6 +260,7 @@ export async function applyAgentPushOptimistic(args: OptimisticArgs): Promise<Op
       previous: rawPrevious,
       previousWasLegacy: true,
       generation,
+      epoch,
       category: args.category,
       optimistic,
     };
@@ -266,6 +275,7 @@ export async function applyAgentPushOptimistic(args: OptimisticArgs): Promise<Op
     previous: rawPrevious,
     previousWasLegacy: false,
     generation,
+    epoch,
     category: args.category,
     optimistic,
   };
@@ -309,6 +319,10 @@ type RollbackArgs = Readonly<{
  * the cache to the state it held before this write, restore the exact
  * previous shape (absent or legacy) instead of a promoted full row.
  *
+ * A rollback that settles after an account switch or while sign-out is active
+ * is a no-op: the query cache is shared by accounts, so restoring the previous
+ * account's snapshot would corrupt the current account's cache.
+ *
  * If `context` itself is undefined (e.g. the caller never set a pending
  * category, so onMutate short-circuited), this is a defensive no-op rather
  * than an unconditional `removeQueries` — we must not destroy an existing
@@ -316,7 +330,7 @@ type RollbackArgs = Readonly<{
  */
 export function rollbackAgentPushOptimistic(args: RollbackArgs): void {
   const context = args.context;
-  if (!context) {
+  if (!context || !isCurrentAuthEpoch(context.epoch) || isSignOutActive()) {
     return;
   }
   const current = args.queryClient.getQueryData(args.queryKey) as

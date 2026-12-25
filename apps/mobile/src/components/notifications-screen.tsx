@@ -527,7 +527,8 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   // only touches the column the user is flipping; the optimistic helper
   // scopes its in-memory flip to that same key.
   // onError policy: reconcile only the category this call flipped (so a
-  // concurrent mutation's category or field survives) and toast error.message.
+  // concurrent mutation's category or field survives), leaving the cache
+  // untouched after an account switch or sign-out, and toast error.message.
   const setPreference = useMutation(
     trpc.user.setNotificationPreferences.mutationOptions({
       // async so the optimistic write commits before the mutation body runs.

@@ -1,4 +1,8 @@
-import { INTERNAL_READ_PROXY_AUDIT_STREAMS, type AuditEvent } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_AUDIT_STREAMS,
+  type AuditEvent,
+  type InternalReadProxyQueryAuditShard,
+} from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
@@ -30,7 +34,7 @@ export class AuditDO extends DurableObject<Env> {
   }
 
   async record(
-    shard: 0 | 1 | 2 | 3,
+    shard: InternalReadProxyQueryAuditShard,
     rawEvent: AuditEvent,
     auth?: string
   ): Promise<
@@ -47,7 +51,7 @@ export class AuditDO extends DurableObject<Env> {
     if (authz.mode === 'refused') return { ok: false, reason: 'do_rpc_auth_refused' };
     if (authz.mode === 'unavailable') return { ok: false, reason: 'do_rpc_auth_unavailable' };
     // Check-and-pin shard synchronously via SQLite KV (zero await gap between read and write).
-    const existingShard = this.ctx.storage.kv.get<0 | 1 | 2 | 3>(SHARD_KEY);
+    const existingShard = this.ctx.storage.kv.get<InternalReadProxyQueryAuditShard>(SHARD_KEY);
     if (existingShard !== undefined && existingShard !== shard) {
       throw new Error('audit shard mismatch');
     }
@@ -62,7 +66,7 @@ export class AuditDO extends DurableObject<Env> {
 
   override async alarm(): Promise<void> {
     this.#outbox.clearScheduledAlarm();
-    const shard = this.ctx.storage.kv.get<0 | 1 | 2 | 3>(SHARD_KEY);
+    const shard = this.ctx.storage.kv.get<InternalReadProxyQueryAuditShard>(SHARD_KEY);
     if (shard === undefined) return;
     const stream = INTERNAL_READ_PROXY_AUDIT_STREAMS.query(this.#config.environment, shard);
     let failed = false;

@@ -8,8 +8,9 @@ import { useTRPC } from '@/lib/trpc';
 
 /**
  * The paging state a ledger section reads and drives. The screen holds this
- * value so a ledger's first page lands before the page prints; a section that
- * owned it would grow under the first frame and push everything below it.
+ * value so it can mount both ledger sections only after each shown ledger's
+ * first page has settled, instead of replacing a fixed placeholder with
+ * variable-height rows and pushing the content below it.
  */
 type KiloPassLedgerQuery = {
   readonly isPending: boolean;

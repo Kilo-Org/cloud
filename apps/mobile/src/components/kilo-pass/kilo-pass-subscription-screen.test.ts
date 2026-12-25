@@ -277,12 +277,10 @@ describe('KiloPassSubscriptionScreen', () => {
     expect(allText(renderer)).toContain('Pro · Monthly');
     expect(allText(renderer)).toContain('Ended Nov 8, 2026');
     expect(nodesOfType(renderer, 'Skeleton')).toHaveLength(0);
-    const creditSections = nodesOfType(renderer, 'KiloPassCreditHistorySection');
-    const billingSections = nodesOfType(renderer, 'KiloPassBillingHistorySection');
-    expect(creditSections).toHaveLength(1);
-    expect(billingSections).toHaveLength(1);
-    expect(creditSections[0]?.props.history).toBe(mocks.ledgers.credit);
-    expect(billingSections[0]?.props.history).toBe(mocks.ledgers.billing);
+    // A pending ledger paints no placeholder that variable-height rows would
+    // later replace and shift the page.
+    expect(nodesOfType(renderer, 'KiloPassCreditHistorySection')).toHaveLength(0);
+    expect(nodesOfType(renderer, 'KiloPassBillingHistorySection')).toHaveLength(0);
     expect(mocks.ledgers.enabled).toEqual({ credit: true, billing: true });
     renderer.unmount();
   });
@@ -346,10 +344,8 @@ describe('KiloPassSubscriptionScreen', () => {
     expect(allText(renderer)).toContain('Pro · Monthly');
     expect(nodesOfType(renderer, 'KvRow')).toHaveLength(3);
     expect(nodesOfType(renderer, 'Skeleton')).toHaveLength(0);
-    const creditSections = nodesOfType(renderer, 'KiloPassCreditHistorySection');
-    const billingSections = nodesOfType(renderer, 'KiloPassBillingHistorySection');
-    expect(creditSections[0]?.props.history).toBe(mocks.ledgers.credit);
-    expect(billingSections[0]?.props.history).toBe(mocks.ledgers.billing);
+    expect(nodesOfType(renderer, 'KiloPassCreditHistorySection')).toHaveLength(0);
+    expect(nodesOfType(renderer, 'KiloPassBillingHistorySection')).toHaveLength(0);
     expect(mocks.ledgers.enabled).toEqual({ credit: true, billing: true });
     renderer.unmount();
   });
@@ -377,6 +373,38 @@ describe('KiloPassSubscriptionScreen', () => {
     renderer.unmount();
   });
 
+  it.each(['credit', 'billing'] as const)(
+    'holds both ledger sections until the %s ledger settles',
+    async pendingLedger => {
+      mocks.state.data = {
+        subscription: stripeSubscription(),
+        isEligibleForFirstMonthPromo: false,
+      };
+      mocks.ledgers[pendingLedger].query.isPending = true;
+      const renderer = await renderScreen();
+
+      // A section mounted while its sibling waits could move later: the billing
+      // section sits under the credit section, so neither may paint until both
+      // have their final geometry.
+      expect(nodesOfType(renderer, 'KiloPassCreditHistorySection')).toHaveLength(0);
+      expect(nodesOfType(renderer, 'KiloPassBillingHistorySection')).toHaveLength(0);
+      expect(nodesOfType(renderer, 'KiloPassManagementSections')).toHaveLength(1);
+
+      mocks.ledgers[pendingLedger].query.isPending = false;
+      act(() => {
+        renderer.update(createElement(KiloPassSubscriptionScreen));
+      });
+
+      const creditSections = nodesOfType(renderer, 'KiloPassCreditHistorySection');
+      const billingSections = nodesOfType(renderer, 'KiloPassBillingHistorySection');
+      expect(creditSections).toHaveLength(1);
+      expect(billingSections).toHaveLength(1);
+      expect(creditSections[0]?.props.history).toBe(mocks.ledgers.credit);
+      expect(billingSections[0]?.props.history).toBe(mocks.ledgers.billing);
+      renderer.unmount();
+    }
+  );
+
   it('hands each resolved block the value the page already read', async () => {
     mocks.state.data = { subscription: stripeSubscription(), isEligibleForFirstMonthPromo: false };
     const renderer = await renderScreen();
@@ -396,7 +424,7 @@ describe('KiloPassSubscriptionScreen', () => {
     renderer.unmount();
   });
 
-  it('keeps both ledgers disabled for a pass a store sold', async () => {
+  it('disables only the billing ledger for a pass a store sold', async () => {
     mocks.state.data = {
       subscription: {
         ...subscription(),

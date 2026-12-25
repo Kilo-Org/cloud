@@ -126,6 +126,38 @@ function KiloPassErrorScreen({ onRetry }: { onRetry: () => void }) {
 }
 
 /**
+ * Both ledgers mount together once every shown ledger has its first page. A
+ * section that swapped in from a fixed placeholder would replace it with
+ * variable-height rows (or a one-line empty message) and push the sections
+ * below it, so the details above stay immediate while the ledgers wait for
+ * their final geometry.
+ */
+function KiloPassLedgerSections({
+  subscription,
+  creditHistory,
+  billingHistory,
+  settled,
+}: Readonly<{
+  subscription: KiloPassSubscriptionState;
+  creditHistory: KiloPassCreditHistory;
+  billingHistory: KiloPassBillingHistory;
+  settled: boolean;
+}>) {
+  if (!settled) {
+    return null;
+  }
+  return (
+    <>
+      <KiloPassCreditHistorySection history={creditHistory} />
+      {/* A store-sold pass has no Stripe invoices, and the read rejects one. */}
+      {!isStoreManagedPass(subscription) && (
+        <KiloPassBillingHistorySection history={billingHistory} />
+      )}
+    </>
+  );
+}
+
+/**
  * A resolved pass: the same details the web console prints, the actions the
  * subscriber can take from the phone, and both ledgers.
  */
@@ -134,11 +166,13 @@ function KiloPassDetailBody({
   detail,
   creditHistory,
   billingHistory,
+  ledgersSettled,
 }: Readonly<{
   subscription: KiloPassSubscriptionState;
   detail: Extract<KiloPassDetail, { kind: 'active' }>;
   creditHistory: KiloPassCreditHistory;
   billingHistory: KiloPassBillingHistory;
+  ledgersSettled: boolean;
 }>) {
   return (
     <KiloPassFrame>
@@ -169,11 +203,12 @@ function KiloPassDetailBody({
           subscription={subscription}
           scheduledChange={subscription.scheduledChange}
         />
-        <KiloPassCreditHistorySection history={creditHistory} />
-        {/* A store-sold pass has no Stripe invoices, and the read rejects one. */}
-        {!isStoreManagedPass(subscription) && (
-          <KiloPassBillingHistorySection history={billingHistory} />
-        )}
+        <KiloPassLedgerSections
+          subscription={subscription}
+          creditHistory={creditHistory}
+          billingHistory={billingHistory}
+          settled={ledgersSettled}
+        />
       </DetailScreenScrollView>
     </KiloPassFrame>
   );
@@ -205,11 +240,13 @@ function KiloPassEndedBody({
   detail,
   creditHistory,
   billingHistory,
+  ledgersSettled,
 }: Readonly<{
   subscription: KiloPassSubscriptionState;
   detail: Extract<KiloPassDetail, { kind: 'ended' }>;
   creditHistory: KiloPassCreditHistory;
   billingHistory: KiloPassBillingHistory;
+  ledgersSettled: boolean;
 }>) {
   return (
     <KiloPassFrame>
@@ -218,11 +255,12 @@ function KiloPassEndedBody({
           <Text variant="large">{detail.planLabel}</Text>
           <Text variant="muted">{detail.endedLabel}</Text>
         </View>
-        <KiloPassCreditHistorySection history={creditHistory} />
-        {/* A store-sold pass has no Stripe invoices, and the read rejects one. */}
-        {!isStoreManagedPass(subscription) && (
-          <KiloPassBillingHistorySection history={billingHistory} />
-        )}
+        <KiloPassLedgerSections
+          subscription={subscription}
+          creditHistory={creditHistory}
+          billingHistory={billingHistory}
+          settled={ledgersSettled}
+        />
       </DetailScreenScrollView>
     </KiloPassFrame>
   );
@@ -239,13 +277,17 @@ export function KiloPassSubscriptionScreen() {
   });
   const { t } = useTranslation();
 
-  // A resolved pass renders immediately; the two ledgers load independently
-  // and show their own section-level pending states. A store-managed pass has
-  // no Stripe invoices, so its billing read stays disabled.
+  // A resolved pass renders its details immediately. Both ledger sections mount
+  // together once every shown ledger's first page has settled, so their
+  // variable-height bodies never replace a fixed placeholder and shift the
+  // content below them. A store-managed pass has no Stripe invoices, so its
+  // billing read stays disabled and does not hold the gate.
   const hasDetail = (detail.kind === 'active' || detail.kind === 'ended') && subscription != null;
   const storeManaged = subscription != null && isStoreManagedPass(subscription);
   const creditHistory = useKiloPassCreditHistory(hasDetail);
   const billingHistory = useKiloPassBillingHistory(hasDetail && !storeManaged);
+  const ledgersSettled =
+    !creditHistory.query.isPending && (storeManaged || !billingHistory.query.isPending);
 
   if (detail.kind === 'loading') {
     return <KiloPassLoadingScreen />;
@@ -277,6 +319,7 @@ export function KiloPassSubscriptionScreen() {
         detail={detail}
         creditHistory={creditHistory}
         billingHistory={billingHistory}
+        ledgersSettled={ledgersSettled}
       />
     );
   }
@@ -286,6 +329,7 @@ export function KiloPassSubscriptionScreen() {
       detail={detail}
       creditHistory={creditHistory}
       billingHistory={billingHistory}
+      ledgersSettled={ledgersSettled}
     />
   );
 }

@@ -750,8 +750,10 @@ const sandboxTrpc = vi.hoisted(() => {
   const options = { queryOptions: () => ({}), queryKey: () => [] };
   return { getSandboxStatus: options, getWorkspaceSnapshotRecovery: options };
 });
+const cliGetWithRuntimeStateQuery = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
+    cliSessionsV2: { getWithRuntimeState: { query: cliGetWithRuntimeStateQuery } },
     cloudAgentNext: { removeWorkspaceSnapshot: { mutate: () => Promise.resolve({}) } },
     organizations: {
       cloudAgentNext: { removeWorkspaceSnapshot: { mutate: () => Promise.resolve({}) } },
@@ -1042,6 +1044,7 @@ beforeEach(() => {
   hideThinking.loaded = true;
   goalMountOptions = {};
   associatedPrMountOption = null;
+  cliGetWithRuntimeStateQuery.mockReset();
   fetchedCloudAgentSessionId = null;
   globalContext.organizationId = 'global-org';
   globalContext.setOrganizationId.mockClear();
@@ -1085,6 +1088,12 @@ type MountDetailsOptions = {
    * route-keyed provider does.
    */
   keepInstanceOnSwitch?: boolean;
+  /** The route query's shared refresh state, when the route owns focus refresh. */
+  routeMetadataRefresh?: ComponentProps<typeof SessionDetailContent>['routeMetadataRefresh'];
+  /** Mutable route refresh prop, for rerendering the same screen with new data. */
+  routeMetadataRefreshRef?: {
+    current: ComponentProps<typeof SessionDetailContent>['routeMetadataRefresh'];
+  };
 };
 
 async function mountDetails(
@@ -1199,6 +1208,10 @@ async function mountDetails(
     connection.destroy();
   });
   let currentRootId: KiloSessionId = ROOT_ID;
+  const routeMetadataRefreshProp = () =>
+    options.routeMetadataRefreshRef
+      ? options.routeMetadataRefreshRef.current
+      : options.routeMetadataRefresh;
   const element = (id: KiloSessionId, at: string | null | undefined = resumeAt) =>
     createElement(
       // The real screen publishes the manager so the in-transcript subagent
@@ -1215,6 +1228,7 @@ async function mountDetails(
           displayScope,
           ...(cachedTitle === undefined ? {} : { cachedTitle }),
           ...(at === undefined ? {} : { resumeAt: at }),
+          routeMetadataRefresh: routeMetadataRefreshProp(),
         })
       )
     );
@@ -1256,6 +1270,14 @@ async function mountDetails(
         currentRootId = id;
         view.renderer.update(
           createElement(QueryClientProvider, { client: view.queryClient }, element(id))
+        );
+        await Promise.resolve();
+      });
+    },
+    rerenderRouteMetadata: async () => {
+      await act(async () => {
+        view.renderer.update(
+          createElement(QueryClientProvider, { client: view.queryClient }, element(currentRootId))
         );
         await Promise.resolve();
       });
@@ -3537,6 +3559,56 @@ describe('session detail cached metadata refresh', () => {
     });
     expect(switchSession).toHaveBeenCalledTimes(1);
     expect(connectionHealth.retryConnection).not.toHaveBeenCalled();
+  });
+});
+
+describe('session detail route-owned metadata refresh', () => {
+  it('syncs the associated PR from route metadata and does not refetch it on focus', async () => {
+    const refetch = vi.fn(() => Promise.resolve({ isError: false }));
+    const routeMetadataRefresh: {
+      current: NonNullable<ComponentProps<typeof SessionDetailContent>['routeMetadataRefresh']>;
+    } = {
+      current: {
+        associatedPr: ASSOCIATED_PR,
+        updatedAt: 1,
+        refetch,
+      },
+    };
+    const view = await mountDetails([], {
+      displayScope: PERSONAL_DISPLAY_SCOPE,
+      routeMetadataRefreshRef: routeMetadataRefresh,
+    });
+    await waitFor(
+      () => view.store.get(view.manager.atoms.fetchedSessionData)?.kiloSessionId === ROOT_ID
+    );
+
+    const focusEffectsBefore = vi.mocked(useFocusEffect).mock.calls.length;
+    const mergedPr = { ...ASSOCIATED_PR, state: 'merged' as const };
+    routeMetadataRefresh.current = {
+      associatedPr: mergedPr,
+      updatedAt: 2,
+      refetch,
+    };
+    await view.rerenderRouteMetadata();
+    await waitFor(
+      () => view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr?.state === 'merged'
+    );
+    expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toEqual(mergedPr);
+
+    const focusEffects = vi
+      .mocked(useFocusEffect)
+      .mock.calls.slice(0, focusEffectsBefore)
+      .map(([effect]) => effect);
+    act(() => {
+      for (const effect of focusEffects) {
+        effect();
+      }
+      for (const effect of focusEffects) {
+        effect();
+      }
+    });
+
+    expect(cliGetWithRuntimeStateQuery).not.toHaveBeenCalled();
   });
 });
 

@@ -130,10 +130,10 @@ export default function SessionDetailScreen() {
   // `cliSessionsV2` procedure prefix would also invalidate the stored
   // `cliSessionsV2.list` pages behind this pushed route, so returning to the app
   // (or refocusing the route) refetched every retained list page alongside the
-  // metadata. `SessionDetailContent` already refetches `getWithRuntimeState` on
-  // focus, and this key still refreshes the opened session's metadata.
+  // metadata. `SessionDetailContent` follows this route query's refresh instead
+  // of issuing its own `getWithRuntimeState`, so this key is the single refresh.
   useRouteForegroundRefresh([
-    trpc.cliSessionsV2.get.queryKey({ session_id: sessionId ?? '' }),
+    trpc.cliSessionsV2.getWithRuntimeState.queryKey({ session_id: sessionId ?? '' }),
     [['modelPreferences']],
   ]);
 
@@ -149,7 +149,7 @@ export default function SessionDetailScreen() {
   const restoredUserId = useRestoredAccountId(owner.authEpoch, owner.restored);
   const sessionQuery = useQuery(
     {
-      ...trpc.cliSessionsV2.get.queryOptions(
+      ...trpc.cliSessionsV2.getWithRuntimeState.queryOptions(
         { session_id: sessionId ?? '' },
         {
           retry: (failureCount, error) => {
@@ -181,7 +181,7 @@ export default function SessionDetailScreen() {
       ),
       // Isolate account metadata while preserving the typed tRPC key and prefix invalidation.
       queryHash: hashKey([
-        ...trpc.cliSessionsV2.get.queryKey({ session_id: sessionId ?? '' }),
+        ...trpc.cliSessionsV2.getWithRuntimeState.queryKey({ session_id: sessionId ?? '' }),
         owner.authEpoch,
         owner.generation,
         owner.userId,
@@ -409,6 +409,15 @@ export default function SessionDetailScreen() {
       organizationId={organizationId}
       restoredUserId={restoredUserId ?? undefined}
       clonedSessionId={cloned === '1' ? (sessionId as KiloSessionId) : undefined}
+      initialSessionMetadata={
+        sessionQuery.data != null
+          ? {
+              sessionId: sessionId as KiloSessionId,
+              data: sessionQuery.data,
+              fetchedAt: sessionQuery.dataUpdatedAt,
+            }
+          : undefined
+      }
     >
       <SessionDetailContent
         sessionId={sessionId as KiloSessionId}
@@ -420,6 +429,18 @@ export default function SessionDetailScreen() {
         spawnedMode={spawnedMode}
         openStartedAt={openStart.current.startedAt}
         resumeAt={resumeAt}
+        routeMetadataRefresh={
+          routeOrganizationId === undefined
+            ? {
+                associatedPr: sessionQuery.data?.associatedPr ?? null,
+                updatedAt: sessionQuery.dataUpdatedAt,
+                refetch: async () => {
+                  const result = await sessionQuery.refetch();
+                  return { isError: result.isError };
+                },
+              }
+            : undefined
+        }
       />
     </AgentSessionProvider>
   );

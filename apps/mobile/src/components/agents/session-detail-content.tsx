@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- Session orchestration and its render paths are kept together. */
 import {
+  type AssociatedPrData,
   type KiloSessionId,
   type MessageDeliveryState,
   type PreparationAttempt,
@@ -296,6 +297,16 @@ type SessionDetailContentProps = {
   openStartedAt?: number;
   /** Message id the opening `?at=` deep link named; the list scrolls to it. */
   resumeAt?: string | null;
+  /**
+   * When the route's own metadata query owns focus refresh, its latest
+   * associated PR and refetch callback replace this screen's direct metadata
+   * request on subsequent focuses.
+   */
+  routeMetadataRefresh?: {
+    associatedPr: AssociatedPrData | null;
+    updatedAt: number;
+    refetch: () => Promise<{ isError: boolean }>;
+  };
 };
 
 type CancelQueuedStatus = {
@@ -331,6 +342,7 @@ export function SessionDetailContent({
   cachedTitle,
   openStartedAt,
   resumeAt,
+  routeMetadataRefresh,
 }: Readonly<SessionDetailContentProps>) {
   const manager = useSessionManager();
   const { t } = useTranslation();
@@ -1018,6 +1030,68 @@ export function SessionDetailContent({
 
   const store = useStore();
 
+  // Route-owned metadata refresh: the route query has already fetched (and
+  // foreground-invalidates) `getWithRuntimeState`, so this screen only mirrors
+  // its associated PR and schedules the one 4s pending-decision follow-up
+  // through the route refetch instead of issuing a second metadata request.
+  const routeMetadataRefreshRef = useRef(routeMetadataRefresh);
+  routeMetadataRefreshRef.current = routeMetadataRefresh;
+  const routeMetadataRefreshEnabled = routeMetadataRefresh !== undefined;
+  const routeMetadataUpdatedAt = routeMetadataRefresh?.updatedAt ?? 0;
+  const routeFollowUpRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const skipNextRouteFollowUpRef = useRef(false);
+  const clearRouteFollowUp = useCallback(() => {
+    if (routeFollowUpRef.current !== null) {
+      clearTimeout(routeFollowUpRef.current);
+      routeFollowUpRef.current = null;
+    }
+  }, []);
+  const scheduleRouteFollowUp = useCallback(() => {
+    if (routeFollowUpRef.current !== null) {
+      return;
+    }
+    routeFollowUpRef.current = setTimeout(() => {
+      routeFollowUpRef.current = null;
+      const latest = routeMetadataRefreshRef.current;
+      if (!latest) {
+        return;
+      }
+      skipNextRouteFollowUpRef.current = true;
+      void (async () => {
+        try {
+          const result = await latest.refetch();
+          if (result.isError) {
+            skipNextRouteFollowUpRef.current = false;
+          }
+        } catch {
+          skipNextRouteFollowUpRef.current = false;
+        }
+      })();
+    }, 4000);
+  }, []);
+
+  useEffect(() => {
+    const route = routeMetadataRefreshRef.current;
+    clearRouteFollowUp();
+    if (!route || routeMetadataUpdatedAt <= 0) {
+      return;
+    }
+    manager.updateFetchedAssociatedPr(route.associatedPr);
+    if (skipNextRouteFollowUpRef.current) {
+      skipNextRouteFollowUpRef.current = false;
+      return;
+    }
+    if (route.associatedPr?.reviewDecisionPending) {
+      scheduleRouteFollowUp();
+    }
+  }, [manager, routeMetadataUpdatedAt, clearRouteFollowUp, scheduleRouteFollowUp]);
+  useEffect(
+    () => () => {
+      clearRouteFollowUp();
+    },
+    [clearRouteFollowUp]
+  );
+
   // Refetch the linked PR on every focus so a link, unlink, or mid-session
   // decision change surfaces without reopening the session. A pending review
   // decision gets one 4s follow-up refetch — no polling loop.
@@ -1027,6 +1101,12 @@ export function SessionDetailContent({
   const seededSessionIdRef = useRef<string | null>(null);
   useFocusEffect(
     useCallback(() => {
+      if (routeMetadataRefreshEnabled) {
+        skipNextRouteFollowUpRef.current = false;
+        return () => {
+          clearRouteFollowUp();
+        };
+      }
       let cancelled = false;
       let pendingTimeout: ReturnType<typeof setTimeout> | null = null;
       let unsubscribe: (() => void) | null = null;
@@ -1099,7 +1179,7 @@ export function SessionDetailContent({
           clearTimeout(pendingTimeout);
         }
       };
-    }, [manager, sessionId, store])
+    }, [manager, sessionId, store, routeMetadataRefreshEnabled, clearRouteFollowUp])
   );
 
   useEffect(() => {

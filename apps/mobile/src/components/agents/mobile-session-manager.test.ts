@@ -1086,6 +1086,175 @@ describe('createMobileAgentSessionManager metadata memo', () => {
   });
 });
 
+describe('createMobileAgentSessionManager seeded route metadata', () => {
+  const OTHER_SESSION_ID = 'ses_other_session_id_00000002' as KiloSessionId;
+  const ASSOCIATED_PR = {
+    url: 'https://github.com/example/repo/pull/7',
+    number: 7,
+    state: 'open',
+    title: 'Seeded PR',
+    headSha: 'abc123',
+    lastSyncedAt: '2026-01-01T00:00:00.000Z',
+    reviewDecision: null,
+    reviewDecisionPending: false,
+  };
+
+  beforeEach(() => {
+    configHolder.current = null;
+    mockCreateSessionManager.mockClear();
+    getSessionQuery.mockReset();
+    getWithRuntimeStateQuery.mockReset();
+    getSessionMessagesPageQuery.mockReset();
+    activeSessionsListQuery.mockReset();
+  });
+
+  function setup(initialSessionMetadata?: {
+    sessionId: KiloSessionId;
+    data: ReturnType<typeof runtimeRow>;
+    fetchedAt: number;
+  }) {
+    const options = { store: {}, userWebConnection: {}, initialSessionMetadata };
+    const manager = createMobileAgentSessionManager(options as never);
+    const config = configHolder.current;
+    if (config === null) {
+      throw new Error('createSessionManager did not capture a config');
+    }
+    return { config, manager };
+  }
+
+  it('reuses the route metadata for resolveSession and fetchSession without network reads', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow());
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+    const seeded = runtimeRow({
+      title: 'Route title',
+      associatedPr: ASSOCIATED_PR,
+      runtimeState: { upstreamBranch: 'route-branch', model: 'route-model' },
+    });
+    const { config } = setup({
+      sessionId: SESSION_ID,
+      data: seeded,
+      fetchedAt: Date.now(),
+    });
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      type: 'cloud-agent',
+      kiloSessionId: SESSION_ID,
+      cloudAgentSessionId: 'agent_1',
+    });
+    const fetched = await config.fetchSession(SESSION_ID);
+
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+    expect(fetched).toMatchObject({
+      kiloSessionId: SESSION_ID,
+      cloudAgentSessionId: 'agent_1',
+      title: 'Route title',
+      organizationId: ORGANIZATION_ID,
+      gitBranch: 'route-branch',
+      model: 'route-model',
+      associatedPr: ASSOCIATED_PR,
+    });
+  });
+
+  it('consumes the seed once so a later fetch reads fresh runtime state', async () => {
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow({ title: 'Fresh title' }));
+    const { config } = setup({
+      sessionId: SESSION_ID,
+      data: runtimeRow({ title: 'Route title' }),
+      fetchedAt: Date.now(),
+    });
+
+    await config.resolveSession(SESSION_ID);
+    await config.fetchSession(SESSION_ID);
+    const next = await config.fetchSession(SESSION_ID);
+
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(getWithRuntimeStateQuery).toHaveBeenCalledTimes(1);
+    expect(next.title).toBe('Fresh title');
+  });
+
+  it('ignores a seed for another session id', async () => {
+    getSessionQuery.mockResolvedValue(catalogRow());
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+    const { config } = setup({
+      sessionId: OTHER_SESSION_ID,
+      data: runtimeRow(),
+      fetchedAt: Date.now(),
+    });
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      cloudAgentSessionId: 'agent_1',
+    });
+    await config.fetchSession(SESSION_ID);
+
+    expect(getSessionQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores an expired seed based on the route query read time', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      getSessionQuery.mockResolvedValue(catalogRow());
+      getWithRuntimeStateQuery.mockResolvedValue(runtimeRow());
+      const { config } = setup({
+        sessionId: SESSION_ID,
+        data: runtimeRow({ title: 'Stale route title' }),
+        fetchedAt: Date.now() - 60_000,
+      });
+
+      await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+        cloudAgentSessionId: 'agent_1',
+      });
+      expect(getSessionQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the seed on destroy so a later fetch reads network metadata', async () => {
+    getWithRuntimeStateQuery.mockResolvedValue(runtimeRow({ title: 'Fresh title' }));
+    const { config, manager } = setup({
+      sessionId: SESSION_ID,
+      data: runtimeRow({ title: 'Route title' }),
+      fetchedAt: Date.now(),
+    });
+
+    manager.destroy();
+    const fetched = await config.fetchSession(SESSION_ID);
+
+    expect(getWithRuntimeStateQuery).toHaveBeenCalledTimes(1);
+    expect(fetched.title).toBe('Fresh title');
+  });
+
+  it('consumes a workspace seed on resolveSession instead of reading the catalog', async () => {
+    const workspaceId = 'workspace_route_seed';
+    getSessionQuery.mockResolvedValue(
+      catalogRow({
+        cloud_agent_session_id: workspaceId,
+        pr_url: 'https://example.test/pr/1',
+        pr_link_verified_at: '2026-01-01T00:00:00.000Z',
+      })
+    );
+    const { config } = setup({
+      sessionId: SESSION_ID,
+      data: runtimeRow({ cloud_agent_session_id: workspaceId }),
+      fetchedAt: Date.now(),
+    });
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      type: 'cloud-agent',
+      cloudAgentSessionId: workspaceId,
+    });
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      type: 'cloud-agent',
+      cloudAgentSessionId: workspaceId,
+    });
+
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+  });
+});
+
 describe('createMobileAgentSessionManager cold open', () => {
   beforeEach(() => {
     configHolder.current = null;

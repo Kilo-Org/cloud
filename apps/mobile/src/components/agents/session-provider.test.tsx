@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+import { type ComponentProps, createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getLiveSessionManager } from '@/components/agents/live-session-manager-registry';
@@ -14,7 +14,12 @@ import {
 
 import { AgentSessionProvider } from './session-provider';
 
-type ManagerFactoryOptions = { store: unknown; userId: string; organizationId?: string };
+type ManagerFactoryOptions = {
+  store: unknown;
+  userId: string;
+  organizationId?: string;
+  initialSessionMetadata?: { sessionId: string; data: unknown; fetchedAt: number };
+};
 
 const mocks = vi.hoisted(() => {
   const manager = {
@@ -126,6 +131,26 @@ describe('AgentSessionProvider live manager registry', () => {
 
     expect(mocks.createManager.mock.calls[0]?.[0].userId).toBe('');
     expect(mocks.manager.destroy).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('forwards route metadata into the manager factory', async () => {
+    mocks.route.params = { 'session-id': 'provider-session-metadata' };
+    const initialSessionMetadata = {
+      sessionId: 'provider-session-metadata',
+      data: { title: 'Route metadata' },
+      fetchedAt: 123,
+    };
+
+    const props: ComponentProps<typeof AgentSessionProvider> = {
+      initialSessionMetadata: initialSessionMetadata as never,
+      children: null,
+    };
+    const { unmount } = await renderWithProviders(createElement(AgentSessionProvider, props));
+
+    expect(mocks.createManager.mock.calls[0]?.[0].initialSessionMetadata).toBe(
+      initialSessionMetadata
+    );
     unmount();
   });
 

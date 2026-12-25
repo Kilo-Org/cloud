@@ -57,9 +57,17 @@ function assertInteractionPending(result: { success: boolean } | undefined): voi
   }
 }
 
-type SessionWithRuntimeState =
+export type SessionWithRuntimeState =
   inferRouterOutputs<MobileRouter>['cliSessionsV2']['getWithRuntimeState'];
 type CatalogSession = inferRouterOutputs<MobileRouter>['cliSessionsV2']['get'];
+
+/** Fresh route metadata handed to a newly created manager so the open reuses it. */
+export type InitialSessionMetadata = {
+  sessionId: KiloSessionId;
+  data: SessionWithRuntimeState;
+  /** Epoch ms the route query last read this metadata. */
+  fetchedAt: number;
+};
 
 const SESSION_METADATA_TTL_MS = 30_000;
 
@@ -283,6 +291,8 @@ type CreateMobileAgentSessionManagerOptions = {
   userId?: string;
   /** A session just cloned onto a remote CLI: its first page waits for the synced transcript. */
   clonedSessionId?: KiloSessionId;
+  /** Route metadata already read for this session, consumed once within the TTL. */
+  initialSessionMetadata?: InitialSessionMetadata;
 };
 
 const skipBatchOptions = { context: { skipBatch: true } };
@@ -293,6 +303,7 @@ export function createMobileAgentSessionManager({
   organizationId: initialOrganizationId,
   userId,
   clonedSessionId,
+  initialSessionMetadata,
 }: Readonly<CreateMobileAgentSessionManagerOptions>): SessionManager {
   // Cleared by the first successful read, so reconnect replays never wait.
   let awaitingClonedHistory = clonedSessionId ?? null;
@@ -308,6 +319,20 @@ export function createMobileAgentSessionManager({
   // a UUID, and an invalid value would fail them all with a permanent
   // `BAD_REQUEST` that no retry can fix.
   let organizationId = parseOrganizationScope(initialOrganizationId);
+  // Route metadata read before the manager mounted. Bounded to one entry and
+  // TTL-expiring from the route query's own read time, consumed once so a later
+  // open or retry reads fresh network metadata.
+  let seededRuntimeMetadata: {
+    sessionId: KiloSessionId;
+    data: SessionWithRuntimeState;
+    expiresAt: number;
+  } | null = initialSessionMetadata
+    ? {
+        sessionId: initialSessionMetadata.sessionId,
+        data: initialSessionMetadata.data,
+        expiresAt: initialSessionMetadata.fetchedAt + SESSION_METADATA_TTL_MS,
+      }
+    : null;
   // The manager's read scope: aborted by `destroy`, so a cloned-session first
   // page that is still waiting between re-reads stops instead of spending its
   // remaining delay and request budget for a caller that has already moved on,
@@ -428,6 +453,52 @@ export function createMobileAgentSessionManager({
       }
     }
   };
+  const peekSeededRuntimeMetadata = (sessionId: KiloSessionId): SessionWithRuntimeState | null => {
+    if (seededRuntimeMetadata?.sessionId !== sessionId) {
+      return null;
+    }
+    if (seededRuntimeMetadata.expiresAt <= Date.now()) {
+      seededRuntimeMetadata = null;
+      return null;
+    }
+    return seededRuntimeMetadata.data;
+  };
+  const takeSeededRuntimeMetadata = (sessionId: KiloSessionId): SessionWithRuntimeState | null => {
+    if (seededRuntimeMetadata?.sessionId !== sessionId) {
+      return null;
+    }
+    const entry = seededRuntimeMetadata;
+    seededRuntimeMetadata = null;
+    return entry.expiresAt > Date.now() ? entry.data : null;
+  };
+  const sessionDataFromRuntime = (
+    kiloSessionId: KiloSessionId,
+    sessionResult: SessionWithRuntimeState
+  ): FetchedSessionData => {
+    const cloudAgentSessionId = parseCloudAgentSessionId(sessionResult.cloud_agent_session_id);
+    const rs = sessionResult.runtimeState;
+    return {
+      kiloSessionId,
+      cloudAgentSessionId,
+      title: sessionResult.title,
+      organizationId: parseOrganizationScope(sessionResult.organization_id) ?? null,
+      profileId: sessionResult.profile_id,
+      gitUrl: sessionResult.git_url,
+      gitBranch: rs?.upstreamBranch ?? sessionResult.git_branch,
+      mode: rs?.mode ?? null,
+      model: rs?.model ?? null,
+      variant: rs?.variant ?? null,
+      repository: rs?.githubRepo ?? null,
+      isInitiated: Boolean(rs?.initiatedAt),
+      isPreparingAsync: Boolean(rs && !rs.preparedAt),
+      prompt: rs?.prompt ?? null,
+      initialMessageId: rs?.initialMessageId ?? null,
+      associatedPr: sessionResult.associatedPr,
+      runtimeAgents: rs?.runtimeAgents,
+      totalCostMicrodollars: sessionResult.total_cost_microdollars,
+      createdOnPlatform: sessionResult.created_on_platform,
+    };
+  };
   const isReusableCatalogRow = (row: CatalogSession): boolean => {
     const record = row as Record<string, unknown>;
     const cloudAgentSessionId = parseCloudAgentSessionId(record.cloud_agent_session_id);
@@ -533,6 +604,22 @@ export function createMobileAgentSessionManager({
           } else {
             clearResolvedReadOnly(kiloSessionId);
           }
+        }
+      }
+      if (!fromMemo) {
+        const seeded = peekSeededRuntimeMetadata(kiloSessionId);
+        if (seeded) {
+          organizationId ??= parseOrganizationScope(seeded.organization_id);
+          cloudAgentSessionId = parseCloudAgentSessionId(seeded.cloud_agent_session_id);
+          if (cloudAgentSessionId?.startsWith('workspace_')) {
+            takeSeededRuntimeMetadata(kiloSessionId);
+            rememberFetchedMetadata(kiloSessionId, cloudAgentSessionId);
+          } else if (cloudAgentSessionId === null) {
+            rememberResolvedReadOnly(kiloSessionId, null);
+          } else {
+            clearResolvedReadOnly(kiloSessionId);
+          }
+          fromMemo = true;
         }
       }
       if (!fromMemo) {
@@ -804,6 +891,13 @@ export function createMobileAgentSessionManager({
     // oxlint-disable-next-line no-empty-function -- the SDK's status indicator owns the failed-send surface
     onSendFailed: () => {},
     fetchSession: async (kiloSessionId: KiloSessionId): Promise<FetchedSessionData> => {
+      const seeded = takeSeededRuntimeMetadata(kiloSessionId);
+      if (seeded) {
+        organizationId ??= parseOrganizationScope(seeded.organization_id);
+        const cloudAgentSessionId = parseCloudAgentSessionId(seeded.cloud_agent_session_id);
+        rememberFetchedMetadata(kiloSessionId, cloudAgentSessionId);
+        return sessionDataFromRuntime(kiloSessionId, seeded);
+      }
       let catalogRow = takeCatalogSession(kiloSessionId);
       if (catalogRow === null) {
         const pending = inFlightCatalog.get(kiloSessionId);
@@ -859,28 +953,7 @@ export function createMobileAgentSessionManager({
       const cloudAgentSessionId = parseCloudAgentSessionId(sessionResult.cloud_agent_session_id);
       // Memoize the metadata `resolveSession` needs so it never re-reads the row.
       rememberFetchedMetadata(kiloSessionId, cloudAgentSessionId);
-      const rs = sessionResult.runtimeState;
-      return {
-        kiloSessionId,
-        cloudAgentSessionId,
-        title: sessionResult.title,
-        organizationId: parseOrganizationScope(sessionResult.organization_id) ?? null,
-        profileId: sessionResult.profile_id,
-        gitUrl: sessionResult.git_url,
-        gitBranch: rs?.upstreamBranch ?? sessionResult.git_branch,
-        mode: rs?.mode ?? null,
-        model: rs?.model ?? null,
-        variant: rs?.variant ?? null,
-        repository: rs?.githubRepo ?? null,
-        isInitiated: Boolean(rs?.initiatedAt),
-        isPreparingAsync: Boolean(rs && !rs.preparedAt),
-        prompt: rs?.prompt ?? null,
-        initialMessageId: rs?.initialMessageId ?? null,
-        associatedPr: sessionResult.associatedPr,
-        runtimeAgents: rs?.runtimeAgents,
-        totalCostMicrodollars: sessionResult.total_cost_microdollars,
-        createdOnPlatform: sessionResult.created_on_platform,
-      };
+      return sessionDataFromRuntime(kiloSessionId, sessionResult);
     },
   });
   // The provider destroys this manager when the route unmounts, the owner
@@ -893,6 +966,7 @@ export function createMobileAgentSessionManager({
       catalogCache = null;
       resolvedReadOnly = null;
       fetchedMetadata = null;
+      seededRuntimeMetadata = null;
       inFlightCatalog.clear();
       manager.destroy();
     },

@@ -45,7 +45,9 @@ const useRouterMock = vi.hoisted(() => vi.fn());
 const useQueryMock = vi.hoisted(() => vi.fn());
 const queryOptionsMock = vi.hoisted(() => vi.fn());
 // The route builds its narrowed foreground key from this session-scoped input.
-const cliSessionGetQueryKeyMock = vi.hoisted(() => vi.fn(() => [['cliSessionsV2', 'get']]));
+const cliSessionGetQueryKeyMock = vi.hoisted(() =>
+  vi.fn(() => [['cliSessionsV2', 'getWithRuntimeState']])
+);
 const organizations = vi.hoisted(() => [
   {
     organizationId: '3f6c1d9a-8b2e-4c7f-9a1d-5e8b2c4f6a10',
@@ -249,7 +251,7 @@ vi.mock('@/lib/trpc', () => ({
       },
     },
     cliSessionsV2: {
-      get: {
+      getWithRuntimeState: {
         queryOptions: queryOptionsMock,
         queryKey: cliSessionGetQueryKeyMock,
       },
@@ -1218,7 +1220,7 @@ describe('SessionDetailScreen foreground refresh scope', () => {
     });
     expect(useRouteForegroundRefreshMock).toHaveBeenCalled();
     const keys = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[0];
-    expect(keys).toEqual([[['cliSessionsV2', 'get']], [['modelPreferences']]]);
+    expect(keys).toEqual([[['cliSessionsV2', 'getWithRuntimeState']], [['modelPreferences']]]);
     // The whole-procedure prefix would refetch every retained `cliSessionsV2`
     // query — the stored `cliSessionsV2.list` pages behind this pushed route.
     expect(keys).not.toContainEqual([['cliSessionsV2']]);
@@ -1494,7 +1496,7 @@ describe('SessionDetailScreen owner-scoped metadata and recovery', () => {
     useQueryMock.mockImplementation(actual.useQuery);
     const metadata = Promise.withResolvers<{ organization_id: string }>();
     queryOptionsMock.mockImplementation(() => ({
-      queryKey: [['cliSessionsV2', 'get']],
+      queryKey: [['cliSessionsV2', 'getWithRuntimeState']],
       queryFn: async () => {
         const account = requestAccount;
         await Promise.resolve();
@@ -1939,7 +1941,7 @@ describe.each([
       const identity = Promise.withResolvers<{ id: string }>();
       confirmationRequests.getMe.mockReturnValueOnce(identity.promise);
       queryOptionsMock.mockImplementation(() => ({
-        queryKey: [['cliSessionsV2', 'get']],
+        queryKey: [['cliSessionsV2', 'getWithRuntimeState']],
         queryFn: async () => {
           const account = requestAccount;
           await Promise.resolve();

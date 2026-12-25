@@ -1422,6 +1422,72 @@ describe('fetchSessionMessagesPage', () => {
     expect(init.headers.Authorization).toBe('Bearer mock-jwt-token');
   });
 
+  it('returns a page whose assistant error names are ContentFilterError or not yet listed', async () => {
+    const assistantMessage = (id: string, error: unknown) => ({
+      info: {
+        id,
+        sessionID: validSessionId,
+        role: 'assistant',
+        time: { created: 1761000000100, completed: 1761000000200 },
+        parentID: 'msg_user_01',
+        modelID: 'claude',
+        providerID: 'anthropic',
+        mode: 'code',
+        agent: 'build',
+        path: { cwd: '/', root: '/' },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        error,
+      },
+      parts: [],
+    });
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          success: true,
+          kiloSessionId: validSessionId,
+          history: {
+            messages: [
+              assistantMessage('msg_asst_01', {
+                name: 'ContentFilterError',
+                data: { message: 'blocked by policy' },
+              }),
+              assistantMessage('msg_asst_02', {
+                name: 'FutureQuotaError',
+                data: { message: 'quota hit' },
+              }),
+            ],
+            nextCursor: null,
+            omittedItemCount: 0,
+          },
+        }),
+    });
+
+    const result = await fetchSessionMessagesPage(validSessionId, 'user_123', { limit: 50 });
+
+    expect(result?.history).toMatchObject({
+      messages: [
+        {
+          info: {
+            error: { name: 'ContentFilterError', data: { message: 'blocked by policy' } },
+          },
+        },
+        {
+          info: {
+            error: {
+              name: 'UnknownError',
+              data: { message: 'quota hit', originalName: 'FutureQuotaError' },
+            },
+          },
+        },
+      ],
+      omittedItemCount: 0,
+    });
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
   it('forwards a continuation cursor in the query string', async () => {
     mockFetch.mockResolvedValue({
       ok: true,

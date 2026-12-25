@@ -254,6 +254,9 @@ export function useSetSecurityAgentEnabled(scope: string) {
           queryClient.invalidateQueries({
             queryKey: trpc.securityAgent.getRepositories.queryKey(),
           }),
+          queryClient.invalidateQueries({
+            queryKey: trpc.securityAgent.getRepositoryCount.queryKey(),
+          }),
         ]);
         return;
       }
@@ -266,6 +269,11 @@ export function useSetSecurityAgentEnabled(scope: string) {
         queryClient.invalidateQueries({ queryKey: configQueryKey }),
         queryClient.invalidateQueries({
           queryKey: trpc.organizations.securityAgent.getRepositories.queryKey({
+            organizationId: scope,
+          }),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: trpc.organizations.securityAgent.getRepositoryCount.queryKey({
             organizationId: scope,
           }),
         }),

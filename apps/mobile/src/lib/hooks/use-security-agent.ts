@@ -73,6 +73,21 @@ export function useSecurityAgentRepositories(scope: string) {
   return isPersonalSecurityScope(scope) ? personal : organization;
 }
 
+export function useSecurityAgentRepositoryCount(scope: string) {
+  const trpc = useTRPC();
+  const personal = useQuery({
+    ...trpc.securityAgent.getRepositoryCount.queryOptions(),
+    enabled: isPersonalSecurityScope(scope),
+  });
+  const organization = useQuery({
+    ...trpc.organizations.securityAgent.getRepositoryCount.queryOptions({
+      organizationId: scope,
+    }),
+    enabled: !isPersonalSecurityScope(scope),
+  });
+  return isPersonalSecurityScope(scope) ? personal : organization;
+}
+
 export function useRetrySecurityAgentSettings(scope: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -93,11 +108,15 @@ export function useRetrySecurityAgentSettings(scope: string) {
           trpc.securityAgent.getPermissionStatus.queryKey(),
           trpc.securityAgent.getConfig.queryKey(),
           trpc.securityAgent.getRepositories.queryKey(),
+          trpc.securityAgent.getRepositoryCount.queryKey(),
         ]
       : [
           trpc.organizations.securityAgent.getPermissionStatus.queryKey({ organizationId: scope }),
           trpc.organizations.securityAgent.getConfig.queryKey({ organizationId: scope }),
           trpc.organizations.securityAgent.getRepositories.queryKey({ organizationId: scope }),
+          trpc.organizations.securityAgent.getRepositoryCount.queryKey({
+            organizationId: scope,
+          }),
           trpc.organizations.list.queryKey(),
         ];
     const attempts = await Promise.allSettled(

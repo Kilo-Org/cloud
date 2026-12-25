@@ -112,6 +112,9 @@ function host(root: ReactTestInstance, type: string) {
 function texts(root: ReactTestInstance) {
   return host(root, 'Text').map(node => node.props.children);
 }
+function procedureFor(input: RequestInfo | URL) {
+  return new URL(input instanceof Request ? input.url : input).pathname.split('.').at(-1) ?? '';
+}
 async function advanceBy(ms = 10) {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -134,8 +137,8 @@ const failureCases = [
   ['personal', 'getConfig', 'Could not load Security Agent settings'],
   ['org_123', 'getConfig', 'Could not load Security Agent settings'],
   ['org_123', 'list', 'Could not load permissions'],
-  ['personal', 'getRepositories', 'Could not load repositories'],
-  ['org_123', 'getRepositories', 'Could not load repositories'],
+  ['personal', 'getRepositoryCount', 'Could not load repositories'],
+  ['org_123', 'getRepositoryCount', 'Could not load repositories'],
   ['personal', 'getPermissionStatus', 'Could not load permissions'],
   ['org_123', 'getPermissionStatus', 'Could not load permissions'],
 ] as const;
@@ -164,6 +167,7 @@ beforeEach(() => {
       getPermissionStatus: { hasIntegration: true, hasPermissions: true },
       getConfig: configData,
       getRepositories: repositoriesData,
+      getRepositoryCount: { count: repositoriesData.length },
       list: roles,
       mintHandoff: { path: '/app-shell/handoff?token=handoff-token' },
     };
@@ -194,8 +198,16 @@ describe.each([
     return renderer.root;
   }
 
+  it('reads only the lightweight repository count on mount', async () => {
+    const root = await mount('personal');
+    const procedures = transport.mock.calls.map(([input]) => procedureFor(input));
+    expect(procedures).toContain('getRepositoryCount');
+    expect(procedures).not.toContain('getRepositories');
+    expect(host(root, 'TabScreenScrollView')).toHaveLength(1);
+  });
+
   it.each([
-    ['personal', 'getRepositories', 'Select repositories'],
+    ['personal', 'getRepositoryCount', 'Select repositories'],
     ['org_123', 'list', undefined],
   ] as const)(
     'keeps unresolved %s %s distinct from empty or denied',
@@ -226,7 +238,7 @@ describe.each([
       gates.set(procedure, response.promise);
       const root = await mount(scope);
       await retry(root);
-      if (procedure === 'getRepositories') {
+      if (procedure === 'getRepositoryCount') {
         const progress = presentation === 'inline' ? 'Skeleton' : 'ActivityIndicator';
         expect(host(root, progress).length).toBeGreaterThan(0);
       } else if (presentation === 'inline') {
@@ -245,7 +257,7 @@ describe.each([
       await advanceBy();
       const error = host(root, 'PlatformErrorScreen')[0];
       expect([error?.props.message, error?.props.errorTitle, ...texts(root)]).toContain(
-        presentation === 'inline' && procedure !== 'getRepositories'
+        presentation === 'inline' && procedure !== 'getRepositoryCount'
           ? 'Could not load Security Agent'
           : message
       );
@@ -281,7 +293,7 @@ describe.each([
     async ({ scope, procedure, message, connectivity }) => {
       committedConnectivity.status = connectivity;
       const root = await mount(scope);
-      failures.add('getRepositories');
+      failures.add('getRepositoryCount');
       act(() => {
         void queryClient.refetchQueries({ type: 'active' });
       });
@@ -296,7 +308,7 @@ describe.each([
       const response = Promise.withResolvers<undefined>();
       const failedProcedures =
         procedure === 'all'
-          ? ['getConfig', 'getPermissionStatus', 'getRepositories', 'list']
+          ? ['getConfig', 'getPermissionStatus', 'getRepositoryCount', 'list']
           : [procedure];
       for (const failed of failedProcedures) {
         failures.add(failed);
@@ -463,7 +475,7 @@ describe.each([
     }
     configData.isEnabled = true;
     configData.repositorySelectionMode = 'all';
-    gates.set('getRepositories', Promise.withResolvers<undefined>().promise);
+    gates.set('getRepositoryCount', Promise.withResolvers<undefined>().promise);
     const root = await mount('personal');
     const row = host(root, 'ConfigureRow').find(node => node.props.title === 'Repositories');
     expect(row?.props.subtitle).toBe('All repositories');
@@ -476,7 +488,7 @@ describe.each([
     }
     configData.isEnabled = true;
     configData.repositorySelectionMode = 'all';
-    failures.add('getRepositories');
+    failures.add('getRepositoryCount');
     const root = await mount('personal');
     await advanceBy(60_000);
     expect(texts(root)).toContain('Could not load repositories');

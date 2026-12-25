@@ -116,6 +116,7 @@ export function invalidateSecurityQueryScopes(
     }
     if (scopeSet.has('repositories')) {
       void queryClient.invalidateQueries({ queryKey: agent.getRepositories.queryKey() });
+      void queryClient.invalidateQueries({ queryKey: agent.getRepositoryCount.queryKey() });
     }
     if (scopeSet.has('permissionStatus')) {
       void queryClient.invalidateQueries({ queryKey: agent.getPermissionStatus.queryKey() });
@@ -147,6 +148,9 @@ export function invalidateSecurityQueryScopes(
   }
   if (scopeSet.has('repositories')) {
     void queryClient.invalidateQueries({ queryKey: agent.getRepositories.queryKey(ownerInput) });
+    void queryClient.invalidateQueries({
+      queryKey: agent.getRepositoryCount.queryKey(ownerInput),
+    });
   }
   if (scopeSet.has('permissionStatus')) {
     void queryClient.invalidateQueries({

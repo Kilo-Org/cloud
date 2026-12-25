@@ -75,7 +75,7 @@ export function ScopeEntryReauthorizeFixture() {
   useState(() => {
     queryClient.setQueryData(trpc.securityAgent.getPermissionStatus.queryKey(), permissionStatus);
     queryClient.setQueryData(trpc.securityAgent.getConfig.queryKey(), config);
-    queryClient.setQueryData(trpc.securityAgent.getRepositories.queryKey(), []);
+    queryClient.setQueryData(trpc.securityAgent.getRepositoryCount.queryKey(), { count: 0 });
     return true;
   });
 

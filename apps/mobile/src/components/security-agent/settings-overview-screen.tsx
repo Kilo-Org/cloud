@@ -28,7 +28,7 @@ import {
   useRetrySecurityAgentSettings,
   useSecurityAgentCapability,
   useSecurityAgentConfig,
-  useSecurityAgentRepositories,
+  useSecurityAgentRepositoryCount,
   useSetSecurityAgentEnabled,
   useTrackSecurityAgentInteraction,
 } from '@/lib/hooks/use-security-agent';
@@ -65,7 +65,7 @@ export function SettingsOverviewScreen({
   const isConnectivityKnown = connectivity !== 'unknown';
   const setEnabled = useSetSecurityAgentEnabled(scope);
   const trackInteraction = useTrackSecurityAgentInteraction(scope);
-  const repositories = useSecurityAgentRepositories(scope);
+  const repositoryCount = useSecurityAgentRepositoryCount(scope);
   const recovery = useRetrySecurityAgentSettings(scope);
 
   // Ref indirection keeps the tracking effect independent of the mutation
@@ -94,10 +94,10 @@ export function SettingsOverviewScreen({
   // state that names a connection.
   const capabilityUnavailable =
     capability.status === 'error' || (capability.status === 'loading' && recovery.isRetrying);
-  const repositoriesLoading = repositories.isLoading || recovery.isRetrying;
+  const repositoriesLoading = repositoryCount.isLoading || recovery.isRetrying;
   const repositoriesError =
-    repositories.isError ||
-    (!repositories.data && repositories.fetchStatus === 'paused' && isConnectivityKnown);
+    repositoryCount.isError ||
+    (!repositoryCount.data && repositoryCount.fetchStatus === 'paused' && isConnectivityKnown);
   let recoveryError: string | undefined = undefined;
   if (configUnavailable || config.isError) {
     recoveryError = t('securityAgent.settingsOverview.couldNotLoadSettings');
@@ -144,7 +144,7 @@ export function SettingsOverviewScreen({
 
   const data = config.data;
   // A loading or failed repository query must not read as zero repositories.
-  const repositoriesEmpty = repositories.data?.length === 0;
+  const repositoriesEmpty = repositoryCount.data?.count === 0;
   // Only a settled empty answer names the grant as the next step: a stale `[]`
   // under a failed refetch, or a read still in flight, keeps the recovery
   // status and the generic picker copy instead.
@@ -154,7 +154,7 @@ export function SettingsOverviewScreen({
   // mode with zero selected ids, or `all` mode with zero integration repos.
   const hasEffectiveRepo =
     data.repositorySelectionMode === 'all'
-      ? (repositories.data?.length ?? 0) > 0
+      ? (repositoryCount.data?.count ?? 0) > 0
       : data.selectedRepositoryIds.length > 0;
   // A disabled agent with no effective selection is the first-enable deadlock:
   // the switch is disabled (the server would refuse an empty effective set) and

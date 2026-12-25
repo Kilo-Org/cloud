@@ -458,6 +458,38 @@ describe('trackUiInteraction', () => {
   });
 });
 
+describe('getRepositoryCount', () => {
+  it('counts the stored repository snapshot without syncing or probing Dependabot', async () => {
+    await expect(createHandlers().getRepositoryCount({ ctx: context, input: {} })).resolves.toEqual(
+      { count: 1 }
+    );
+
+    expect(mockFetchGitHubRepositories).not.toHaveBeenCalled();
+    expect(mockUpdateRepositoriesForIntegration).not.toHaveBeenCalled();
+    expect(mockCheckDependabotAlertsAvailability).not.toHaveBeenCalled();
+  });
+
+  it('returns zero when the integration is absent or inactive', async () => {
+    await expect(
+      createHandlersWithUnhealthyStatusIntegration().getRepositoryCount({
+        ctx: context,
+        input: {},
+      })
+    ).resolves.toEqual({ count: 0 });
+    await expect(
+      createHandlersWithIntegrationFields({
+        id: 'integration-123',
+        integration_status: 'inactive',
+        repositories: [{ id: 1, full_name: 'kilo/repo', name: 'repo', private: true }],
+      }).getRepositoryCount({ ctx: context, input: {} })
+    ).resolves.toEqual({ count: 0 });
+
+    expect(mockFetchGitHubRepositories).not.toHaveBeenCalled();
+    expect(mockUpdateRepositoriesForIntegration).not.toHaveBeenCalled();
+    expect(mockCheckDependabotAlertsAvailability).not.toHaveBeenCalled();
+  });
+});
+
 describe('getRepositories', () => {
   it('includes Dependabot alerts availability for each repository', async () => {
     mockCheckDependabotAlertsAvailability.mockResolvedValueOnce([{ id: 1, status: 'disabled' }]);

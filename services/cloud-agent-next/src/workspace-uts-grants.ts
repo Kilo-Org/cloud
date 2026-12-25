@@ -14,6 +14,7 @@ import {
 } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { TRPCError } from '@trpc/server';
 import {
   CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
@@ -50,30 +51,35 @@ export async function callWorkspaceUtsGrant(
   } as const;
   const environment = UtsEnvironmentSchema.safeParse(env.ENVIRONMENT);
   if (!environment.success) throw new TRPCError(unavailable);
-  // One budget covers both minting the service token and calling the grant service.
-  const deadline = AbortSignal.timeout(WORKSPACE_GRANT_TIMEOUT_MS);
-  const caller = await readStsToken(
-    env.STS,
-    { audience: 'uts', scope: UTS_RUNTIME_DELEGATION_STS_SCOPE },
-    executionCtx,
-    { brokerProof: stsBrokerProof(env), signal: deadline }
-  );
-  if (caller.kind !== 'token' || deadline.aborted) throw new TRPCError(unavailable);
+  // One budget covers minting the service token and receiving the grant response headers. It is
+  // cleared as soon as that settles: callers run their atomic authority guard before consuming the
+  // body, and the response body must not be aborted if that guard or the parse takes past 5 s.
   let response: Response;
   try {
-    response = await fetch(new URL(path, UTS_ENDPOINTS[environment.data].issuer), {
-      method: 'POST',
-      headers: { authorization: `Bearer ${caller.token}`, 'content-type': 'application/json' },
-      // workerd rejects `redirect: 'error'`; a 3xx is not ok and fails closed below.
-      redirect: 'manual',
-      signal: deadline,
-      body: JSON.stringify(body),
+    response = await withTimeoutSignal(WORKSPACE_GRANT_TIMEOUT_MS, async signal => {
+      const caller = await readStsToken(
+        env.STS,
+        { audience: 'uts', scope: UTS_RUNTIME_DELEGATION_STS_SCOPE },
+        executionCtx,
+        { brokerProof: stsBrokerProof(env), signal }
+      );
+      if (caller.kind !== 'token' || signal.aborted) throw new TRPCError(unavailable);
+      const grantResponse = await fetch(new URL(path, UTS_ENDPOINTS[environment.data].issuer), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${caller.token}`, 'content-type': 'application/json' },
+        // workerd rejects `redirect: 'error'`; a 3xx is not ok and fails closed below.
+        redirect: 'manual',
+        signal,
+        body: JSON.stringify(body),
+      });
+      if (signal.aborted) {
+        discardResponseBody(grantResponse);
+        throw new TRPCError(unavailable);
+      }
+      return grantResponse;
     });
-  } catch {
-    throw new TRPCError(unavailable);
-  }
-  if (deadline.aborted) {
-    discardResponseBody(response);
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
     throw new TRPCError(unavailable);
   }
   if (response.status === 403) {

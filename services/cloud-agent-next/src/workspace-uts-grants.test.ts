@@ -141,7 +141,6 @@ async function runWithTimers<T>(promise: Promise<T>) {
 }
 
 describe('workspace grant deadlines and response bodies', () => {
-  let deadline: AbortController;
   let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 
   beforeEach(() => {
@@ -151,16 +150,11 @@ describe('workspace grant deadlines and response bodies', () => {
     vi.spyOn(crypto.subtle, 'digest').mockResolvedValue(new ArrayBuffer(32));
     vi.spyOn(crypto.subtle, 'importKey').mockResolvedValue({} as CryptoKey);
     vi.spyOn(crypto.subtle, 'sign').mockResolvedValue(new ArrayBuffer(32));
-    deadline = new AbortController();
-    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
     fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal('fetch', fetchMock);
   });
 
-  afterEach(async () => {
-    // Settle any in-flight call before restoring globals so it cannot touch the next test's stubs.
-    deadline.abort(new DOMException('test finished', 'AbortError'));
-    await vi.advanceTimersByTimeAsync(10);
+  afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -189,8 +183,7 @@ describe('workspace grant deadlines and response bodies', () => {
     await mintStarted.promise;
     expect(fetchMock).not.toHaveBeenCalled();
 
-    deadline.abort(new DOMException('deadline exceeded', 'TimeoutError'));
-    for (let flush = 0; flush < 20; flush += 1) await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(5_000);
     const outcome = await Promise.race([
       outcomePromise,
       Promise.resolve({ status: 'pending' as const }),
@@ -201,12 +194,9 @@ describe('workspace grant deadlines and response bodies', () => {
     }
     expect(fetchMock).not.toHaveBeenCalled();
     expect(execution.waitUntil).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(AbortSignal.timeout)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(AbortSignal.timeout)).toHaveBeenCalledWith(5_000);
 
     minted.resolve(mintedResult(requests[0]!));
     await Promise.all(execution.waitUntil.mock.calls.map(([handed]) => handed));
-    vi.mocked(AbortSignal.timeout).mockReturnValue(new AbortController().signal);
     fetchMock.mockResolvedValueOnce(Response.json({ allowed: true }));
     const recovered = await callWorkspaceUtsGrant(envWithSts, execution, SIDEBAR_GRANT_PATH, {
       action: 'status',
@@ -243,11 +233,11 @@ describe('workspace grant deadlines and response bodies', () => {
     await fetchStarted.promise;
     expect(mintTokens).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(deadline.signal);
-    expect(vi.mocked(AbortSignal.timeout)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(AbortSignal.timeout)).toHaveBeenCalledWith(5_000);
+    const requestSignal = fetchMock.mock.calls[0]?.[1]?.signal;
+    expect(requestSignal).toBeInstanceOf(AbortSignal);
+    expect(requestSignal?.aborted).toBe(false);
 
-    deadline.abort(new DOMException('deadline exceeded', 'TimeoutError'));
+    await vi.advanceTimersByTimeAsync(5_000);
     const outcome = await outcomePromise;
     expect(outcome.status).toBe('rejected');
     if (outcome.status === 'rejected') {
@@ -256,7 +246,6 @@ describe('workspace grant deadlines and response bodies', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(mintTokens).toHaveBeenCalledTimes(1);
 
-    vi.mocked(AbortSignal.timeout).mockReturnValue(new AbortController().signal);
     fetchMock.mockResolvedValueOnce(Response.json({ allowed: true }));
     const recovered = await callWorkspaceUtsGrant(envWithSts, execution, SIDEBAR_GRANT_PATH, {
       action: 'status',
@@ -304,6 +293,45 @@ describe('workspace grant deadlines and response bodies', () => {
       expect(cancelCalls()).toBe(1);
     }
   );
+
+  it('clears the deadline timer on an early token failure', async () => {
+    const outcome = await callWorkspaceUtsGrant(env, ctx, SIDEBAR_GRANT_PATH, {
+      action: 'status',
+    }).then(
+      () => ({ status: 'fulfilled' as const }),
+      (reason: unknown) => ({ status: 'rejected' as const, reason })
+    );
+    expect(outcome.status).toBe('rejected');
+    if (outcome.status === 'rejected') {
+      expect(outcome.reason).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps a successful response body readable past the deadline', async () => {
+    const { binding } = readySts();
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
+    });
+    fetchMock.mockResolvedValueOnce(new Response(stream, { status: 200 }));
+
+    const outcome = await runWithTimers(
+      callWorkspaceUtsGrant(grantEnv(binding), undefined, SIDEBAR_GRANT_PATH, {
+        action: 'status',
+      })
+    );
+    expect(outcome.status).toBe('fulfilled');
+    if (outcome.status !== 'fulfilled') return;
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    streamController?.enqueue(new TextEncoder().encode(JSON.stringify({ allowed: true })));
+    streamController?.close();
+    await expect(outcome.value.json()).resolves.toEqual({ allowed: true });
+  });
 
   it('returns a successful response for its JSON consumer', async () => {
     const { binding } = readySts();

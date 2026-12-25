@@ -101,12 +101,18 @@ export function answerParts({
       });
     }
     case 'toolResult': {
-      const index = parts.findLastIndex(
-        part =>
-          part.type === 'tool' &&
+      let index = -1;
+      for (let position = parts.length - 1; position >= 0; position -= 1) {
+        const part = parts[position];
+        if (
+          part?.type === 'tool' &&
           part.callID === event.result.callId &&
           (part.state.status === 'pending' || part.state.status === 'running')
-      );
+        ) {
+          index = position;
+          break;
+        }
+      }
       return parts.map((part, position) =>
         position === index && part.type === 'tool' ? resolvedTool(part, event.result, now) : part
       );

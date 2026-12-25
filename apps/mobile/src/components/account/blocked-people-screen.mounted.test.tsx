@@ -547,4 +547,117 @@ describe('BlockedPeopleScreen', () => {
       mutedLogins: ['loudmouth', 'other'],
     });
   });
+
+  it.each([
+    ['unblock', { githubLogin: 'spammer' }],
+    ['unmute', { githubLogin: 'loudmouth' }],
+  ] as const)('reconciles a failed %s that cleared a paused list', async (kind, input) => {
+    state.queryData = {
+      blockedLogins: ['spammer'],
+      mutedLogins: ['loudmouth'],
+    };
+    state.fetchStatus = 'paused';
+    await mount();
+    const mutation = state.mutations[kind];
+    if (!mutation) {
+      throw new Error(`the ${kind} mutation was never created`);
+    }
+
+    const revealInput = { githubLogin: input.githubLogin };
+    const context = await mutation.onMutate?.(revealInput);
+    expect(context?.stale).toBe(true);
+    expect(state.fetchStatus).toBe('idle');
+
+    await act(async () => {
+      mutation.onError?.(new Error('reveal failed'), revealInput, context);
+      mutation.onSettled?.();
+      await Promise.resolve();
+    });
+
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.toastError).toHaveBeenCalledWith('reveal failed');
+    expect(state.queryData).toEqual({
+      blockedLogins: ['spammer'],
+      mutedLogins: ['loudmouth'],
+    });
+  });
+
+  it('reconciles both reveals when unblock and unmute overlap on a paused list', async () => {
+    state.queryData = {
+      blockedLogins: ['spammer'],
+      mutedLogins: ['loudmouth'],
+    };
+    state.fetchStatus = 'paused';
+    await mount();
+    const unblock = state.mutations.unblock;
+    const unmute = state.mutations.unmute;
+    if (!unblock || !unmute) {
+      throw new Error('the reveal mutations were never created');
+    }
+
+    const unblockInput = { githubLogin: 'spammer' };
+    const unmuteInput = { githubLogin: 'loudmouth' };
+    const unblockContext = await unblock.onMutate?.(unblockInput);
+    const unmuteContext = await unmute.onMutate?.(unmuteInput);
+    expect(unblockContext?.stale).toBe(true);
+    expect(unmuteContext?.stale).toBe(true);
+    expect(state.client.cancelQueries).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await unblock.onSuccess?.({ ok: true }, unblockInput, unblockContext);
+      await unmute.onSuccess?.({ ok: true }, unmuteInput, unmuteContext);
+    });
+
+    expect(state.client.invalidateQueries).toHaveBeenCalledTimes(2);
+    expect(state.client.cancelQueries).toHaveBeenCalledTimes(1);
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.queryData).toEqual({
+      blockedLogins: ['spammer'],
+      mutedLogins: ['loudmouth'],
+    });
+  });
+
+  it('stays reconciling while an earlier reveal refetch is still settling', async () => {
+    state.queryData = {
+      blockedLogins: ['spammer'],
+      mutedLogins: ['loudmouth'],
+    };
+    state.fetchStatus = 'paused';
+    await mount();
+    const unblock = state.mutations.unblock;
+    const unmute = state.mutations.unmute;
+    if (!unblock || !unmute) {
+      throw new Error('the reveal mutations were never created');
+    }
+    let finishRefetch: () => void = () => undefined;
+    state.client.invalidateQueries.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          finishRefetch = resolve;
+        })
+    );
+
+    const unblockInput = { githubLogin: 'spammer' };
+    const unblockContext = await unblock.onMutate?.(unblockInput);
+    expect(unblockContext?.stale).toBe(true);
+    await act(async () => {
+      await unblock.onSuccess?.({ ok: true }, unblockInput, unblockContext);
+    });
+    expect(state.client.invalidateQueries).toHaveBeenCalledTimes(1);
+
+    const unmuteInput = { githubLogin: 'loudmouth' };
+    const unmuteContext = await unmute.onMutate?.(unmuteInput);
+    expect(unmuteContext?.stale).toBe(true);
+    expect(state.client.cancelQueries).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await unmute.onSuccess?.({ ok: true }, unmuteInput, unmuteContext);
+    });
+
+    expect(state.client.invalidateQueries).toHaveBeenCalledTimes(2);
+    expect(state.client.cancelQueries).toHaveBeenCalledTimes(1);
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    finishRefetch();
+  });
 });

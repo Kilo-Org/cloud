@@ -36,6 +36,11 @@ import {
 import { announceTestOutcome } from '@/lib/byok/key-test-outcome';
 import { providerKeyName } from '@/lib/byok/provider-key-name';
 import {
+  isListReconciling,
+  markListNeedsReconcile,
+  reconcileList,
+} from '@/lib/hooks/list-reconciliation';
+import {
   assertCurrentMutationEpoch,
   isCurrentMutationEpoch,
   settleCurrentMutation,
@@ -183,7 +188,12 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     if (track.confirmedGeneration !== context.generation || superseded) {
       return false;
     }
-    const stale = context.stale || isListStale();
+    const reconciling = isListReconciling(queryClient, listHash);
+    const stale = context.stale || reconciling || isListStale();
+    if (stale) {
+      markListNeedsReconcile(queryClient, listHash);
+      return true;
+    }
     await queryClient.cancelQueries({ queryKey: listKey });
     if (
       toggleTracks.get(trackKey) !== track ||
@@ -193,7 +203,8 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     ) {
       return false;
     }
-    if (stale || isListStale()) {
+    if (isListReconciling(queryClient, listHash) || isListStale()) {
+      markListNeedsReconcile(queryClient, listHash);
       return true;
     }
     queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
@@ -216,18 +227,34 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     ) {
       return false;
     }
-    const stale = context.stale || isListStale();
-    await queryClient.cancelQueries({ queryKey: listKey });
-    if (
-      toggleTracks.get(trackKey) !== track ||
-      track.authEpoch !== context.authEpoch ||
-      !isCurrentMutationEpoch(context.authEpoch) ||
-      !isLatestMutationGeneration(rowMutationKey(input.id), context.generation)
-    ) {
-      return false;
+    // Sample staleness before cancellation so a list that turns failed or
+    // paused mid-flight still rolls back its optimistic row.
+    const reconciling = isListReconciling(queryClient, listHash);
+    const wasStale = reconciling || isListStale();
+    if (!reconciling) {
+      await queryClient.cancelQueries({ queryKey: listKey });
+      if (
+        toggleTracks.get(trackKey) !== track ||
+        track.authEpoch !== context.authEpoch ||
+        !isCurrentMutationEpoch(context.authEpoch) ||
+        !isLatestMutationGeneration(rowMutationKey(input.id), context.generation)
+      ) {
+        return false;
+      }
     }
+    const stale =
+      context.stale || wasStale || isListStale() || isListReconciling(queryClient, listHash);
     const baseline = track.baseline;
-    if (stale || isListStale()) {
+    if (stale) {
+      // Only skip the rollback when no optimistic row was written. A fresh
+      // mutation that became stale mid-flight still restores the confirmed row
+      // before reconciling, so a paused refresh cannot keep the rejected value.
+      if (!context.stale && baseline) {
+        queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+          rows?.map(row => (row.id === input.id ? baseline : row))
+        );
+      }
+      markListNeedsReconcile(queryClient, listHash);
       return true;
     }
     if (!baseline) {
@@ -246,10 +273,22 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
-      const stale = isListStale();
-      await queryClient.cancelQueries({ queryKey: listKey });
-      if (!isCurrentMutationEpoch(authEpoch)) {
-        return undefined;
+      const reconciling = isListReconciling(queryClient, listHash);
+      const stale = reconciling || isListStale();
+      if (stale) {
+        markListNeedsReconcile(queryClient, listHash);
+      }
+      // Cancelling when another mutation owns a reconciliation read would
+      // abort it; this mutation is already on the reconciliation path.
+      if (!reconciling) {
+        await queryClient.cancelQueries({ queryKey: listKey });
+        if (!isCurrentMutationEpoch(authEpoch)) {
+          return undefined;
+        }
+      }
+      const staleAfter = stale || isListStale() || isListReconciling(queryClient, listHash);
+      if (staleAfter) {
+        markListNeedsReconcile(queryClient, listHash);
       }
       const generation = nextMutationGeneration(rowMutationKey(input.id));
       const trackKey = toggleTrackKey(input.id, authEpoch);
@@ -267,12 +306,12 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       // Writing the optimistic row would mark a failed or paused read as
       // successful and clear its notice before any recovery; keep the cached
       // rows untouched and reconcile once the request settles.
-      if (!stale) {
+      if (!staleAfter) {
         queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
           rows?.map(row => (row.id === input.id ? { ...row, is_enabled: input.is_enabled } : row))
         );
       }
-      return { previousRow: track.baseline, generation, authEpoch, stale };
+      return { previousRow: track.baseline, generation, authEpoch, stale: staleAfter };
     },
     onSuccess: async (updated, input, context) => {
       if (!context) {
@@ -289,7 +328,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
         reconcile = true;
       }
       if (reconcile && isCurrentMutationEpoch(context.authEpoch)) {
-        void queryClient.invalidateQueries({ queryKey: listKey });
+        reconcileList(queryClient, listHash, listKey);
       }
     },
     onError: async (error, input, context) => {
@@ -305,7 +344,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
           reconcile = true;
         }
         if (reconcile && isCurrentMutationEpoch(context.authEpoch)) {
-          void queryClient.invalidateQueries({ queryKey: listKey });
+          reconcileList(queryClient, listHash, listKey);
         }
       }
       if (isCurrentMutationEpoch(context?.authEpoch ?? operationEpochs.get(input))) {
@@ -347,24 +386,39 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
-      const stale = isListStale();
-      await queryClient.cancelQueries({ queryKey: listKey });
-      if (!isCurrentMutationEpoch(authEpoch)) {
-        return undefined;
+      const reconciling = isListReconciling(queryClient, listHash);
+      const stale = reconciling || isListStale();
+      if (stale) {
+        markListNeedsReconcile(queryClient, listHash);
       }
-      return { authEpoch, stale };
+      if (!reconciling) {
+        await queryClient.cancelQueries({ queryKey: listKey });
+        if (!isCurrentMutationEpoch(authEpoch)) {
+          return undefined;
+        }
+      }
+      const staleAfter = stale || isListStale() || isListReconciling(queryClient, listHash);
+      if (staleAfter) {
+        markListNeedsReconcile(queryClient, listHash);
+      }
+      return { authEpoch, stale: staleAfter };
     },
     onSuccess: async (_result, input, context) => {
       if (context && isCurrentMutationEpoch(context.authEpoch)) {
-        const stale = context.stale || isListStale();
-        await queryClient.cancelQueries({ queryKey: listKey });
-        if (isCurrentMutationEpoch(context.authEpoch)) {
-          if (stale || isListStale()) {
-            void queryClient.invalidateQueries({ queryKey: listKey });
-          } else {
-            queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
-              rows?.filter(row => row.id !== input.id)
-            );
+        const needsReconcile =
+          context.stale || isListStale() || isListReconciling(queryClient, listHash);
+        if (needsReconcile) {
+          reconcileList(queryClient, listHash, listKey);
+        } else {
+          await queryClient.cancelQueries({ queryKey: listKey });
+          if (isCurrentMutationEpoch(context.authEpoch)) {
+            if (isListStale() || isListReconciling(queryClient, listHash)) {
+              reconcileList(queryClient, listHash, listKey);
+            } else {
+              queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+                rows?.filter(row => row.id !== input.id)
+              );
+            }
           }
         }
       }
@@ -374,6 +428,9 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     },
     onError: (error, input, context) => {
       if (isCurrentMutationEpoch(context?.authEpoch ?? operationEpochs.get(input))) {
+        if (context?.stale || isListReconciling(queryClient, listHash)) {
+          reconcileList(queryClient, listHash, listKey);
+        }
         toast.error(error.message);
       }
     },

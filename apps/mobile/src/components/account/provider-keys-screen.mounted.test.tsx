@@ -1123,4 +1123,72 @@ describe('ProviderKeysScreen', () => {
     expect(state.client.setQueryData).not.toHaveBeenCalled();
     expect(state.queryData.map(row => row.id)).toEqual(['key-1', 'key-2b']);
   });
+
+  it.each(['paused', 'error'] as const)(
+    'rolls back a failed toggle that became %s mid-flight and reconciles',
+    async staleKind => {
+      state.queryData = state.keys.map(row => ({ ...row }));
+      await mount();
+      const setEnabled = mutationFor('setEnabled');
+      const input = { id: 'key-1', is_enabled: false };
+      const context = await setEnabled.onMutate?.(input);
+      expect(context?.stale).toBe(false);
+      expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+      if (staleKind === 'paused') {
+        state.fetchStatus = 'paused';
+      } else {
+        state.error = true;
+      }
+
+      await act(async () => {
+        await setEnabled.onError?.(new Error('toggle failed'), input, context);
+        await Promise.resolve();
+      });
+
+      expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(true);
+      expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+    }
+  );
+
+  it('keeps toggles on different rows reconciling instead of canceling each other', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    state.fetchStatus = 'paused';
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const key1Input = { id: 'key-1', is_enabled: false };
+    const key2Input = { id: 'key-2b', is_enabled: true };
+
+    const firstContext = await setEnabled.onMutate?.(key1Input);
+    expect(firstContext?.stale).toBe(true);
+    expect(state.client.cancelQueries).toHaveBeenCalledTimes(1);
+    expect(state.fetchStatus).toBe('idle');
+
+    const secondContext = await setEnabled.onMutate?.(key2Input);
+    expect(secondContext?.stale).toBe(true);
+    expect(state.client.cancelQueries).toHaveBeenCalledTimes(1);
+    expect(state.queryData.map(row => [row.id, row.is_enabled])).toEqual([
+      ['key-1', true],
+      ['key-2b', false],
+    ]);
+
+    const [firstKey, secondKey] = state.keys;
+    if (!firstKey || !secondKey) {
+      throw new Error('missing seeded keys');
+    }
+    const updatedKey1: Key = { ...firstKey, is_enabled: false };
+    const updatedKey2: Key = { ...secondKey, is_enabled: true };
+    await act(async () => {
+      await setEnabled.onSuccess?.(updatedKey1, key1Input, firstContext);
+      await setEnabled.onSuccess?.(updatedKey2, key2Input, secondContext);
+    });
+
+    expect(state.client.invalidateQueries).toHaveBeenCalledTimes(2);
+    expect(state.client.cancelQueries).toHaveBeenCalledTimes(1);
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+    expect(state.queryData.map(row => [row.id, row.is_enabled])).toEqual([
+      ['key-1', true],
+      ['key-2b', false],
+    ]);
+  });
 });

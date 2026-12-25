@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- the 'widget' layout function is stringified whole, so its helpers cannot be extracted to module scope; the surface stays in one function */
 import {
   Button,
+  type ButtonProps,
   Circle,
   HStack,
   Image,
@@ -61,8 +62,8 @@ type ContentState = Partial<SessionLiveActivityContentState> & {
   approving?: boolean;
   notice?: string;
 };
-type WidgetButtonProps = React.ComponentProps<typeof Button> & {
-  /** expo-widgets requires device unlock before the press intent runs when set. */
+type WidgetButtonProps = ButtonProps & {
+  /** expo-widgets opens the app for the press intent when set. */
   openAppWhenRun?: boolean;
 };
 
@@ -80,7 +81,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   'widget';
 
   // `expo-widgets` reads `openAppWhenRun` on a button; cast adds it to the
-  // SwiftUI button props, matching the Home widget.
+  // button props, matching the Home widget.
   const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
 
   // The literal, not an imported constant: see the note at the top of the file.

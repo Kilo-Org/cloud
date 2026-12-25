@@ -521,7 +521,7 @@ describe('needs input', () => {
     );
   });
 
-  it.each(HOME_FAMILIES)('requires device unlock on the Approve button in %s', family => {
+  it.each(HOME_FAMILIES)('opens the app from the Approve button in %s', family => {
     const tree = render(propsFor([PERMISSION]), family);
     const approveButtons = collect(tree).filter(
       node =>

@@ -39,6 +39,8 @@ const widgetState = vi.hoisted(() => ({
    * modelling a native read still in flight when the running pass ends.
    */
   timelineReadGate: null as Promise<unknown> | null,
+  /** Gates for specific reads in order, for races with more than one held read. */
+  timelineReadGates: [] as Promise<unknown>[],
 }));
 
 /** A swift-ui primitive stand-in: the kind tag rides on the function itself. */
@@ -68,9 +70,11 @@ vi.mock('expo-widgets', () => ({
       // The read answers with the timeline as of the read, never with the
       // writes that land while a held read waits.
       const timeline = widgetState.timeline;
-      const gate = widgetState.timelineReadGate;
+      const gate = widgetState.timelineReadGates.shift() ?? widgetState.timelineReadGate;
       if (gate !== null) {
-        widgetState.timelineReadGate = null;
+        if (gate === widgetState.timelineReadGate) {
+          widgetState.timelineReadGate = null;
+        }
         await gate;
       }
       return timeline;
@@ -248,6 +252,7 @@ describe('runPendingWidgetActions', () => {
     widgetState.listeners = [];
     widgetState.removals = 0;
     widgetState.timelineReadGate = null;
+    widgetState.timelineReadGates = [];
     mocks.runWidgetApprove.mockReset();
     mocks.linkingOpenURL.mockReset();
     mocks.lastSnapshot = null;
@@ -461,6 +466,35 @@ describe('runPendingWidgetActions', () => {
 
     expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
     expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/new');
+  });
+
+  it('answers a press once when a foreground pass and late delivery read the same marker', async () => {
+    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
+    mocks.runWidgetApprove.mockResolvedValue({ kind: 'approved' });
+    const foregroundRead = Promise.withResolvers<null>();
+    const deliveryRead = Promise.withResolvers<null>();
+    widgetState.timelineReadGates = [foregroundRead.promise, deliveryRead.promise];
+
+    // A foreground sweep starts first and reads the pending marker. The live
+    // event arrives while that read is in flight, so its delivery read
+    // snapshots the same marker before the first pass clears it.
+    const foreground = runPendingWidgetActions();
+    const live = runPendingWidgetActions({ source: WIDGET_NAME });
+
+    foregroundRead.resolve(null);
+    await vi.waitFor(() => {
+      expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+    });
+    expect(widgetState.timeline[0]?.props).not.toHaveProperty('pendingAction');
+
+    // The delivery read settles after the foreground pass already took its
+    // carried presses. The follow-up pass reads a marker-less timeline, so it
+    // must not answer the same press the foreground pass already ran.
+    deliveryRead.resolve(null);
+    await Promise.all([foreground, live]);
+
+    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+    expect(mocks.linkingOpenURL).not.toHaveBeenCalled();
   });
 
   it('revalidates the timeline before clearing a live widget press', async () => {
@@ -779,6 +813,7 @@ describe('registerWidgetActionHandling', () => {
     widgetState.listeners = [];
     widgetState.removals = 0;
     widgetState.timelineReadGate = null;
+    widgetState.timelineReadGates = [];
     mocks.runWidgetApprove.mockReset();
     mocks.lastSnapshot = null;
     const widgetActions = await import('./widget-actions');

@@ -94,11 +94,27 @@ function stripPendingAction(props: WidgetProps | null | undefined): WidgetProps 
 }
 
 /**
- * One press: the action its entry carries, the approval it displayed, and the
- * entry's date, which identifies the entry — the App Intent merges the press
- * marker into the pressed entry's props and never touches its date.
+ * One press: the action its entry carries, the approval it displayed, when it
+ * was recorded, and the entry's date, which identifies the entry — the App
+ * Intent merges the press marker into the pressed entry's props and never
+ * touches its date.
  */
-type PressedEntry = { date: number; action: GlanceableWidgetAction; approvalKey: string | null };
+type PressedEntry = {
+  date: number;
+  action: GlanceableWidgetAction;
+  approvalKey: string | null;
+  pendingActionAt: number | null;
+};
+
+/** The same stored press marker, matched across the reads that saw it. */
+function samePress(left: PressedEntry, right: PressedEntry): boolean {
+  return (
+    left.date === right.date &&
+    left.action === right.action &&
+    left.approvalKey === right.approvalKey &&
+    left.pendingActionAt === right.pendingActionAt
+  );
+}
 
 /**
  * The pressed entry a user-interaction event maps to, or null when the event
@@ -123,6 +139,7 @@ function pressedEntryForEvent(
         date: entry.date?.getTime() ?? 0,
         action,
         approvalKey: entry.props?.pendingApprovalKey ?? null,
+        pendingActionAt: entry.props?.pendingActionAt ?? null,
       };
     }
   }
@@ -252,6 +269,14 @@ let carriedPresses: PressedEntry[] = [];
 let carriesInFlight: Promise<void>[] = [];
 
 /**
+ * Every press this sweep has already read and answered, including one a pass
+ * cleared while a delivery read was still snapshotting the same marker. A
+ * follow-up pass compares its carried presses against these so a late delivery
+ * read can never answer a press an earlier pass already ran.
+ */
+let handledPresses: PressedEntry[] = [];
+
+/**
  * Wait out every delivery read started so far, plus any that start while
  * waiting: a press that lands during the wait is still owed this sweep a pass.
  */
@@ -285,15 +310,7 @@ async function carryPendingPress(
   }
   try {
     const press = pressedEntryForEvent(event, await ActiveAgentsWidget.getTimeline());
-    if (
-      press !== null &&
-      !carriedPresses.some(
-        carried =>
-          carried.date === press.date &&
-          carried.action === press.action &&
-          carried.approvalKey === press.approvalKey
-      )
-    ) {
+    if (press !== null && !carriedPresses.some(carried => samePress(carried, press))) {
       carriedPresses.push(press);
     }
   } catch {
@@ -348,12 +365,15 @@ async function sweepPendingActions(): Promise<void> {
           date: entry.date.getTime(),
           action,
           approvalKey: entry.props.pendingApprovalKey ?? null,
+          pendingActionAt: entry.props.pendingActionAt ?? null,
         });
       }
     }
   }
   const carried = takeCarriedPresses().filter(
-    press => !pressed.some(read => read.date === press.date && read.action === press.action)
+    press =>
+      !pressed.some(read => samePress(read, press)) &&
+      !handledPresses.some(handled => samePress(handled, press))
   );
   if (pending.size > 0) {
     ActiveAgentsWidget.updateTimeline(
@@ -362,7 +382,9 @@ async function sweepPendingActions(): Promise<void> {
       )
     );
   }
-  for (const press of [...pressed, ...carried]) {
+  const answerable = [...pressed, ...carried];
+  handledPresses.push(...answerable);
+  for (const press of answerable) {
     // Sequential by design: each action can republish the surface, and two
     // overlapping republishes could push the props out of order.
     // eslint-disable-next-line no-await-in-loop -- one answer on screen at a time
@@ -405,6 +427,7 @@ export async function runPendingWidgetActions(
     return;
   }
   sweeping = true;
+  handledPresses = [];
   try {
     if (event !== undefined) {
       // Validation only: the sweep reads the timeline again before clearing,
@@ -433,6 +456,7 @@ export async function runPendingWidgetActions(
     // the next launch or foreground sweep retries.
   } finally {
     sweeping = false;
+    handledPresses = [];
   }
 }
 

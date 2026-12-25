@@ -1,5 +1,15 @@
 /* eslint-disable max-lines -- the 'widget' layout function is stringified whole, so its helpers cannot be extracted to module scope; the surface stays in one function */
-import { Button, Circle, HStack, Image, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
+import {
+  Button,
+  type ButtonProps,
+  Circle,
+  HStack,
+  Image,
+  Spacer,
+  Text,
+  VStack,
+  ZStack,
+} from '@expo/ui/swift-ui';
 import {
   accessibilityElement,
   accessibilityLabel,
@@ -55,8 +65,8 @@ type ContentState = Partial<GlanceableLiveActivityContentState> & {
   notice?: string;
   approving?: boolean;
 };
-type WidgetButtonProps = React.ComponentProps<typeof Button> & {
-  /** expo-widgets requires device unlock before the press intent runs when set. */
+type WidgetButtonProps = ButtonProps & {
+  /** expo-widgets opens the app for the press intent when set. */
   openAppWhenRun?: boolean;
 };
 
@@ -75,7 +85,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   'widget';
 
   // `expo-widgets` reads `openAppWhenRun` on a button; cast adds it to the
-  // SwiftUI button props, matching the Home widget.
+  // button props, matching the Home widget.
   const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
 
   // The literal, not an imported constant: the widget transform stringifies

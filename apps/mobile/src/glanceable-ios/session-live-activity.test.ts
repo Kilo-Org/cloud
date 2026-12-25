@@ -777,7 +777,7 @@ describe('session card layout: surfaces', () => {
     expect(collect(banner).some(item => item.kind === 'Link')).toBe(true);
   });
 
-  it('requires device unlock on every Approve button', () => {
+  it('opens the app for every Approve button', () => {
     const layout = render({
       ...BASE,
       statusKind: 'needsInput',

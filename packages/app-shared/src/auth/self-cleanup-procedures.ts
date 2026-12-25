@@ -15,7 +15,7 @@
  * Every entry therefore names the call kind it is declared as, and the
  * admission accepts nothing but a `mutation`: the exemption covers self-scoped
  * writes only, so a read never enters it even if its path were listed here.
- * `apps/web/src/routers/user-router.test.ts` asserts each listed path is really
+ * `apps/web/src/routers/user-router.sessions.test.ts` asserts each listed path is really
  * declared a mutation of the user router, so a cleanup whose kind changes fails
  * a test instead of quietly needing a wider exemption.
  *

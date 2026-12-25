@@ -4,6 +4,10 @@ import { i18n } from '@/i18n';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { dateTimeFormat } from '@/lib/intl-cache';
 
+import {
+  getChildSessionCallbackCopyText,
+  parseChildSessionCallbackPrompt,
+} from './child-session-callback';
 import { collectCopyableText, messageTextParts } from './collect-copyable-text';
 import { formatCost } from './context-usage-display';
 import { type MessageDeliveryStatement, selectMessageFailure } from './message-failure-state';
@@ -52,14 +56,18 @@ export function getMessageDetailsContent(
       ? i18n.t('agentChat.messageDetails.roleUser')
       : i18n.t('agentChat.messageDetails.roleAssistant');
   const sentTimeLabel = formatMessageSentTime(message.info.time.created);
-  // The select-text view renders every copyable part — the thinking block and
-  // the tool output included — so manual selection still sees the whole
-  // message. Only the Copy action (below) is scoped to the message's own text.
-  const selectable = collectCopyableText(message);
   // Copy message copies the message's own text only. The details sheet shows
   // the thinking block above an assistant reply as its own row; the clipboard
   // must start with the reply, so reasoning and tool parts are not collected.
-  const copyable = collectCopyableText({ parts: messageTextParts(message.parts) });
+  const rawCopyable = collectCopyableText({ parts: messageTextParts(message.parts) });
+  const callback =
+    message.info.role === 'user' ? parseChildSessionCallbackPrompt(rawCopyable) : null;
+  const copyable = callback ? getChildSessionCallbackCopyText(callback) : rawCopyable;
+  // The select-text view renders every copyable part — the thinking block and
+  // the tool output included — so manual selection still sees the whole
+  // message. Only the Copy action (below) is scoped to the message's own text.
+  // A child session callback exposes only its structured result or failure text.
+  const selectable = callback ? copyable : collectCopyableText(message);
   const failureCopyDetail =
     selectMessageFailure({ deliveryState, info: message.info })?.copyDetail ?? '';
   const copyableText = selectable.length > 0 ? selectable : null;

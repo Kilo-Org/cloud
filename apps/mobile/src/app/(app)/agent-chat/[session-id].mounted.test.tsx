@@ -127,6 +127,7 @@ vi.mock('react-native', () => ({
   // EmptyState reads the scheme for its dark disc and glyph ink.
   useColorScheme: () => 'light',
   I18nManager: { isRTL: false },
+  StyleSheet: { create: (styles: unknown) => styles, flatten: (style: unknown) => style },
   Platform: { OS: 'android' },
   // The session route's system Back listener registers on mount. These tests
   // never press Android Back, so the subscription stays inert.
@@ -164,13 +165,17 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@/components/ui/icons', () => ({
   RotateCcw: 'RotateCcw',
   AlertCircle: 'AlertCircle',
+  Bot: 'Bot',
+  CheckCircle2: 'CheckCircle2',
   ChevronDown: 'ChevronDown',
   Clock: 'Clock',
+  GitBranch: 'GitBranch',
   Link2: 'Link2',
   Lock: 'Lock',
   SearchX: 'SearchX',
   ServerCrash: 'ServerCrash',
   WifiOff: 'WifiOff',
+  XCircle: 'XCircle',
 }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: clipboardSetStringAsync }));
 vi.mock('expo-haptics', () => ({ selectionAsync: hapticsSelection }));

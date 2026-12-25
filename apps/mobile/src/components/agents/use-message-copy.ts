@@ -8,14 +8,24 @@ import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 
+import { resolveChildSessionCallbackCopyText } from './child-session-callback';
 import { collectCopyableText, messageTextParts } from './collect-copyable-text';
 import { COPY_TOAST_DURATION_MS } from './copy-toast-duration';
+
+/**
+ * The message's own text for Copy message: a child session callback contributes
+ * its structured result or failure message instead of the raw prompt.
+ */
+export function getMessageCopyText(message: StoredMessage): string {
+  const text = collectCopyableText({ parts: messageTextParts(message.parts) });
+  return message.info.role === 'user' ? resolveChildSessionCallbackCopyText(text) : text;
+}
 
 export function useMessageCopy() {
   const copyMessage = useCallback(async (message: StoredMessage) => {
     // Copy message puts the message's own text on the clipboard: the thinking
     // block above a reply and its tool calls are not message content.
-    const text = collectCopyableText({ parts: messageTextParts(message.parts) });
+    const text = getMessageCopyText(message);
     if (!text) {
       return;
     }

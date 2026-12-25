@@ -369,6 +369,20 @@ export function redirectSystemPath({
     if (kiloPassFixture) {
       return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
     }
+    // Dev-only subagent completion callback cards
+    // (`kiloapp:///dev/child-session-callback-fixture/<state>`): one link opens
+    // a single card state, and a bare link opens every state beside a standard
+    // user message.
+    const childSessionCallbackFixture =
+      /(?:^|\/)dev\/child-session-callback-fixture(?:\/(completed|failed|interrupted|truncated))?\/?(?:[?#].*)?$/.exec(
+        path
+      );
+    if (childSessionCallbackFixture) {
+      const state = childSessionCallbackFixture[1];
+      return state
+        ? `/(auth)/child-session-callback-fixture?state=${state}`
+        : '/(auth)/child-session-callback-fixture';
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

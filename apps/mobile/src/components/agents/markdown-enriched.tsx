@@ -46,6 +46,8 @@ type MarkdownEnrichedProps = {
   palette: MarkdownPalette;
   /** Base direction of the document body; see `MarkdownTextProps`. */
   documentDirection?: 'ltr';
+  /** Align paragraphs and headings to the interface start edge; see `MarkdownTextProps`. */
+  alignToInterface?: boolean;
   selectable: boolean;
   onLongPressLink?: MarkdownLinkLongPressHandler;
   onPressLink?: MarkdownLinkPressHandler;
@@ -56,10 +58,16 @@ const CODE_FONT = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
 
 const BODY_LINE_HEIGHT = 24;
 
-function enrichedStyle(palette: MarkdownPalette): MarkdownStyle {
+function enrichedStyle(palette: MarkdownPalette, alignToInterface: boolean): MarkdownStyle {
   const { textColor, mutedTextColor, codeBackground, borderColor } = palette;
   const half = palette.codeTokenScheme === 'onLight' ? 'light' : 'dark';
   const headings = getMarkdownHeadingStyles(palette);
+  // The native renderer's `right` alignment is the physical right edge on
+  // both platforms, which is the interface's start edge in a right-to-left
+  // interface. Only a card body asks for it; chat copy keeps its per-paragraph
+  // direction so English replies keep their left edge.
+  const interfaceAlignment =
+    alignToInterface && I18nManager.isRTL ? { textAlign: 'right' as const } : {};
   // The native renderer resolves each paragraph's direction from its first
   // strong character. That is the rule for markdown, which is always copy the
   // app did not write: an English reply keeps its left edge and the punctuation
@@ -74,6 +82,7 @@ function enrichedStyle(palette: MarkdownPalette): MarkdownStyle {
       fontWeight: style.fontWeight,
       marginTop: style.marginTop,
       marginBottom: style.marginBottom,
+      ...interfaceAlignment,
     };
   };
   return {
@@ -87,6 +96,7 @@ function enrichedStyle(palette: MarkdownPalette): MarkdownStyle {
       lineHeight: BODY_LINE_HEIGHT,
       marginTop: 0,
       marginBottom: 4,
+      ...interfaceAlignment,
     },
     h1: heading('h1'),
     h2: heading('h2'),
@@ -170,6 +180,7 @@ export const MarkdownEnriched = memo(function MarkdownEnriched({
   value: source,
   palette,
   documentDirection,
+  alignToInterface = false,
   selectable,
   onLongPressLink,
   onPressLink,
@@ -179,7 +190,10 @@ export const MarkdownEnriched = memo(function MarkdownEnriched({
   const [viewer, setViewer] = useState<{ uri: string; filename: string } | null>(null);
   // Markdown is always copy the app did not write, so every block keeps the
   // renderer's own per-paragraph direction (`enrichedStyle`).
-  const markdownStyle = useMemo(() => enrichedStyle(palette), [palette]);
+  const markdownStyle = useMemo(
+    () => enrichedStyle(palette, alignToInterface),
+    [palette, alignToInterface]
+  );
   // The renderer's own screen-reader strings (table rows, list items,
   // blockquotes, math, and the iOS rotor) so a translation is spoken in the
   // app language instead of the library's English default. `t` changes

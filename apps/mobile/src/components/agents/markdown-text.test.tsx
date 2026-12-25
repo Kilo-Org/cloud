@@ -2108,6 +2108,34 @@ describe('MarkdownText document direction', () => {
     }
   });
 
+  it('aligns card blocks to the interface start edge in a right-to-left interface', async () => {
+    rnStub.I18nManager.isRTL = true;
+    rnStub.Platform.OS = 'android';
+    try {
+      const renderer = await mount(<MarkdownText value={value} alignment="interface" />);
+      const props = enrichedProps(renderer);
+
+      expect(props.markdownStyle.paragraph).toMatchObject({ textAlign: 'right' });
+      expect(props.markdownStyle.h1).toMatchObject({ textAlign: 'right' });
+
+      const htmlRenderer = await mount(
+        <MarkdownText value="> <u>quoted</u>" alignment="interface" />
+      );
+      expect(htmlProps(htmlRenderer).baseStyle).toMatchObject({ textAlign: 'left' });
+    } finally {
+      rnStub.I18nManager.isRTL = false;
+      rnStub.Platform.OS = 'ios';
+    }
+  });
+
+  it('keeps card blocks on their own direction in a left-to-right interface', async () => {
+    const renderer = await mount(<MarkdownText value={value} alignment="interface" />);
+    const props = enrichedProps(renderer);
+
+    expect(props.markdownStyle.paragraph).not.toHaveProperty('textAlign');
+    expect(props.markdownStyle.h1).not.toHaveProperty('textAlign');
+  });
+
   it('renders an image alt fallback in the body direction on both platforms', async () => {
     // A scheme the image view cannot draw leaves the alt text as plain text.
     rnStub.I18nManager.isRTL = true;

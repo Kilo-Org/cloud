@@ -4,6 +4,7 @@ import { marked, type Token } from 'marked';
 import {
   type AccessibilityActionEvent,
   type GestureResponderEvent,
+  I18nManager,
   type LayoutChangeEvent,
   Platform,
   Text,
@@ -741,6 +742,8 @@ type MarkdownHtmlProps = {
   palette: MarkdownPalette;
   /** Base direction of the document body; see `MarkdownTextProps`. */
   documentDirection?: 'ltr';
+  /** Align blocks to the interface start edge; see `MarkdownTextProps`. */
+  alignToInterface?: boolean;
   selectable: boolean;
   onLongPressLink?: MarkdownLinkLongPressHandler;
   onPressLink?: MarkdownLinkPressHandler;
@@ -750,6 +753,7 @@ export const MarkdownHtml = memo(function MarkdownHtml({
   html,
   palette,
   documentDirection,
+  alignToInterface = false,
   selectable,
   onLongPressLink,
   onPressLink,
@@ -781,8 +785,12 @@ export const MarkdownHtml = memo(function MarkdownHtml({
       // omits it and the engine resolves each paragraph from its own first
       // strong character.
       ...(documentDirection === 'ltr' ? LTR_BASE_DIRECTION : {}),
+      // React Native mirrors `textAlign` under RTL, so `left` resolves to the
+      // interface's physical right edge there. A structured card body aligns
+      // its text with the surrounding native rows; chat copy keeps its own.
+      ...(alignToInterface && I18nManager.isRTL ? { textAlign: 'left' as const } : {}),
     }),
-    [palette, documentDirection]
+    [alignToInterface, palette, documentDirection]
   );
   // Most keys, subscripts and superscripts become markdown before they reach
   // this renderer (`markdown-html-inline.ts`). What is left draws as smaller

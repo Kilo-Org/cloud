@@ -18,6 +18,11 @@ import { cn } from '@/lib/utils';
 
 import { InMessageBubbleContext } from './bubble-text-selection-context';
 import { ChatMarkdownText } from './chat-markdown-text';
+import { ChildSessionCallbackCard } from './child-session-callback-card';
+import {
+  getChildSessionCallbackCopyText,
+  parseChildSessionCallbackPrompt,
+} from './child-session-callback';
 import { CompactionSeparator } from './compaction-separator';
 import { hasCopyableText, messageTextParts } from './collect-copyable-text';
 import { FilePartRenderer } from './file-part-renderer';
@@ -154,14 +159,6 @@ function MessageBubbleImpl({
   const { copyMessage } = useMessageCopy();
   const colors = useThemeColors();
   const { t } = useTranslation();
-  // Copy message offers only the message's own text, so a reasoning-only or
-  // tool-only row exposes no copy action.
-  const canCopy = hasCopyableText({ parts: messageTextParts(message.parts) });
-  const a11y = buildAgentMessageBubbleAccessibilityProps({
-    isUser,
-    canCopy,
-    canOpenDetails: onLongPressDetails !== undefined,
-  });
 
   const handleLongPress = useCallback(() => {
     onLongPressDetails?.(message);
@@ -188,13 +185,32 @@ function MessageBubbleImpl({
         : '',
     [isUser, parts]
   );
+  const callback = isUser ? parseChildSessionCallbackPrompt(userTextContent) : null;
+  const hasCallback = callback !== null;
+  const callbackCopyText = callback ? getChildSessionCallbackCopyText(callback) : '';
+  // Copy message offers only the message's own text, so a reasoning-only or
+  // tool-only row exposes no copy action. A child session callback copies its
+  // structured result or failure message instead of the raw prompt.
+  const canCopy = hasCallback
+    ? callbackCopyText.length > 0
+    : hasCopyableText({ parts: messageTextParts(message.parts) });
+  const a11y = buildAgentMessageBubbleAccessibilityProps({
+    isUser,
+    canCopy,
+    canOpenDetails: onLongPressDetails !== undefined,
+  });
   // Copy-to-composer re-sends only the first human-authored text part, so a
   // synthesized attachment notice is not copied and a file-only row hides the
   // button entirely. A row that states another row's failure names its text.
-  const copyText = useMemo(
-    () => composerText ?? (isUser ? firstHumanText(parts) : ''),
-    [composerText, isUser, parts]
-  );
+  const copyText = useMemo(() => {
+    if (composerText !== undefined) {
+      return composerText;
+    }
+    if (!isUser) {
+      return '';
+    }
+    return hasCallback ? callbackCopyText : firstHumanText(parts);
+  }, [callbackCopyText, composerText, hasCallback, isUser, parts]);
 
   // Keep actions on the separate host so interactive descendants remain reachable.
   // Accessible Copy retains the existing ActionSheet path; details matches long-press.
@@ -414,8 +430,23 @@ function MessageBubbleImpl({
                 pointerEvents="none"
               />
             ) : null}
-            <View className="items-end gap-1">
-              {drawsBubble ? (
+            <View className={hasCallback ? 'gap-1' : 'items-end gap-1'}>
+              {drawsBubble && callback ? (
+                <>
+                  <ChildSessionCallbackCard
+                    callback={callback}
+                    onOpenChildSession={onOpenChildSession}
+                  />
+                  {fileParts.map(part => (
+                    <FilePartRenderer
+                      key={part.id}
+                      part={part}
+                      onLongPress={onLongPressDetails ? handleLongPress : undefined}
+                    />
+                  ))}
+                </>
+              ) : null}
+              {drawsBubble && !callback ? (
                 <Bubble side="user">
                   <InMessageBubbleContext.Provider value>
                     {userTextContent ? (

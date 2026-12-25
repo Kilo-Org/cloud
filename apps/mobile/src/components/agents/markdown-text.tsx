@@ -274,6 +274,14 @@ export type MarkdownTextProps = {
    * left edge and Arabic content sits on the right in either interface.
    */
   documentDirection?: 'ltr';
+  /**
+   * Which edge the rendered blocks align to. `content` (the default) lets each
+   * paragraph resolve from its own first strong character, the rule for chat
+   * copy. `interface` pins paragraphs and headings to the interface's start
+   * edge so a structured card body shares the alignment of the surrounding
+   * native rows in a right-to-left interface.
+   */
+  alignment?: 'content' | 'interface';
   selectable?: boolean;
   onLongPressLink?: MarkdownLinkLongPressHandler;
   /**
@@ -297,6 +305,7 @@ export const MarkdownText = memo(function MarkdownText({
   value,
   variant = 'assistant',
   documentDirection,
+  alignment = 'content',
   selectable = true,
   onLongPressLink,
   onPressLink,
@@ -412,6 +421,7 @@ export const MarkdownText = memo(function MarkdownText({
             html={segment.raw}
             palette={palette}
             documentDirection={documentDirection}
+            alignToInterface={alignment === 'interface'}
             selectable={selectable}
             onLongPressLink={stableLongPressLink}
             onPressLink={stablePressLink}
@@ -422,6 +432,7 @@ export const MarkdownText = memo(function MarkdownText({
             raw={segment.raw}
             palette={palette}
             documentDirection={documentDirection}
+            alignToInterface={alignment === 'interface'}
             selectable={selectable}
             onLongPressLink={stableLongPressLink}
             onPressLink={stablePressLink}
@@ -437,6 +448,7 @@ type MarkdownRunProps = {
   raw: string;
   palette: MarkdownPalette;
   documentDirection?: 'ltr';
+  alignToInterface?: boolean;
   selectable: boolean;
   onLongPressLink?: MarkdownLinkLongPressHandler;
   onPressLink?: MarkdownLinkPressHandler;
@@ -454,6 +466,7 @@ const MarkdownRun = memo(function MarkdownRun({
   raw,
   palette,
   documentDirection,
+  alignToInterface = false,
   selectable,
   onLongPressLink,
   onPressLink,
@@ -478,6 +491,7 @@ const MarkdownRun = memo(function MarkdownRun({
               value={run.raw}
               palette={palette}
               documentDirection={documentDirection}
+              alignToInterface={alignToInterface}
               selectable={selectable}
               onLongPressLink={onLongPressLink}
               onPressLink={onPressLink}

@@ -25,7 +25,9 @@ vi.mock('react-i18next', async importOriginal => {
   return { ...actual, useTranslation: () => ({ t: actual.getI18n().t.bind(actual.getI18n()) }) };
 });
 vi.mock('react-native', () => ({
+  I18nManager: { isRTL: false },
   Pressable: 'Pressable',
+  StyleSheet: { create: (styles: unknown) => styles, flatten: (style: unknown) => style },
   View: 'View',
   Platform: { OS: 'android' },
 }));
@@ -39,7 +41,15 @@ vi.mock('expo-haptics', () => ({
   NotificationFeedbackType: { Success: 'success' },
 }));
 vi.mock('sonner-native', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock('@/components/ui/icons', () => ({ AlertCircle: 'AlertCircle', Clock: 'Clock' }));
+vi.mock('@/components/ui/icons', () => ({
+  AlertCircle: 'AlertCircle',
+  Bot: 'Bot',
+  CheckCircle2: 'CheckCircle2',
+  Clock: 'Clock',
+  GitBranch: 'GitBranch',
+  XCircle: 'XCircle',
+}));
+vi.mock('@/components/ui/row-chevron', () => ({ RowChevron: 'RowChevron' }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ mutedForeground: '#666' }),
 }));

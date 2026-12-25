@@ -35,10 +35,11 @@ import { MobileToolbarPopover } from './MobileToolbarPopover';
 import { BrowseCommandsDialog } from './BrowseCommandsDialog';
 
 import {
-  useProfileMetadata,
-  useCombinedProfileMetadata,
   useProfile,
+  type ProfileAgent,
+  type ProfileKiloCommand,
 } from '@/hooks/useCloudAgentProfiles';
+import { useSessionProfileLayers } from '@/hooks/useSessionProfileLayers';
 import { useRefreshRepositories } from '@/hooks/useRefreshRepositories';
 import { useSlashCommandAutocomplete } from '@/hooks/useSlashCommandAutocomplete';
 import { commandsOrDefault } from '@cloud-agent-shared';
@@ -468,29 +469,6 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     [model, persistServerLastSelected]
   );
 
-  const { data: combinedProfilesData } = useCombinedProfileMetadata({
-    organizationId: organizationId ?? '',
-    enabled: !!organizationId,
-  });
-  const { data: personalProfiles } = useProfileMetadata({
-    organizationId: undefined,
-    enabled: !organizationId,
-  });
-
-  const allProfiles = organizationId
-    ? [
-        ...(combinedProfilesData?.orgProfiles ?? []),
-        ...(combinedProfilesData?.personalProfiles ?? []),
-      ]
-    : (personalProfiles ?? []);
-
-  useEffect(() => {
-    if (!selectedProfileId || allProfiles.length === 0) return;
-    if (!allProfiles.some(p => p.id === selectedProfileId)) {
-      setSelectedProfileId(null);
-    }
-  }, [allProfiles, selectedProfileId, setSelectedProfileId]);
-
   const {
     data: githubRepoData,
     isLoading: isLoadingGitHubRepos,
@@ -645,37 +623,70 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
         ? 'Select an environment to start the session.'
         : null;
 
-  // Resolve the profile whose custom agents should appear in the mode picker.
-  // Prefers an explicit selection; otherwise falls back to the effective
-  // default (personal default wins over org default). This mirrors the
-  // server-side resolution in mergeProfileConfiguration for a useful preview.
-  const effectiveAgentProfileId =
-    selectedProfileId ??
-    (organizationId
-      ? combinedProfilesData?.effectiveDefaultId
-      : (personalProfiles?.find(p => p.isDefault)?.id ?? null)) ??
-    null;
-  const effectiveAgentProfileOrg =
-    effectiveAgentProfileId && organizationId
-      ? combinedProfilesData?.orgProfiles.some(p => p.id === effectiveAgentProfileId)
-        ? organizationId
-        : undefined
-      : undefined;
-  const { data: selectedProfileDetails } = useProfile(effectiveAgentProfileId ?? '', {
-    organizationId: effectiveAgentProfileOrg,
-    enabled: !!effectiveAgentProfileId,
+  const { allProfiles, baseProfile, topProfile } = useSessionProfileLayers({
+    organizationId,
+    selectedOverrideProfileId: selectedProfileId,
+    repoFullName: selectedRepo || undefined,
+    platform: profileBindingPlatform,
+    environment: repositoryEnvironment,
   });
-  // Expose only agents that would actually surface in the chat picker:
-  // not disabled, not hidden, not subagent-only, and carrying an id of its own,
-  // because the profile read keeps reserved ids out of a session.
-  // Matches the extension's `session.agents().filter(a => a.mode !== 'subagent' && !a.hidden)`.
-  const visibleCustomAgents = (selectedProfileDetails?.agents ?? []).filter(
-    a =>
-      !a.config.disable &&
-      !a.config.hidden &&
-      a.config.mode !== 'subagent' &&
-      !isReservedAgentSlug(a.slug)
-  );
+
+  useEffect(() => {
+    if (!selectedProfileId || allProfiles.length === 0) return;
+    if (!allProfiles.some(p => p.id === selectedProfileId)) {
+      setSelectedProfileId(null);
+    }
+  }, [allProfiles, selectedProfileId, setSelectedProfileId]);
+
+  // Resolve the profile layers (repo-binding base and explicit/default top)
+  // with the same rules as the server-side merge in mergeProfileConfiguration.
+  const layerOrganizationId = (profile: typeof baseProfile) => {
+    if (!organizationId || !profile) return undefined;
+    const summary = allProfiles.find(p => p.id === profile.id);
+    return summary?.ownerType === 'organization' ? organizationId : undefined;
+  };
+  const { data: baseProfileDetails } = useProfile(baseProfile?.id ?? '', {
+    organizationId: layerOrganizationId(baseProfile),
+    enabled: !!baseProfile,
+  });
+  const { data: topProfileDetails } = useProfile(topProfile?.id ?? '', {
+    organizationId: layerOrganizationId(topProfile),
+    enabled: !!topProfile,
+  });
+
+  const visibleCustomAgents = useMemo(() => {
+    const agentsBySlug = new Map<string, ProfileAgent>();
+    for (const agent of baseProfileDetails?.agents ?? []) {
+      agentsBySlug.set(agent.slug, agent);
+    }
+    for (const agent of topProfileDetails?.agents ?? []) {
+      agentsBySlug.set(agent.slug, agent);
+    }
+    // Expose only agents that would actually surface in the chat picker:
+    // not disabled, not hidden, not subagent-only, and carrying an id of its own,
+    // because the profile read keeps reserved ids out of a session.
+    // Matches the extension's `session.agents().filter(a => a.mode !== 'subagent' && !a.hidden)`.
+    return Array.from(agentsBySlug.values()).filter(
+      a =>
+        !a.config.disable &&
+        !a.config.hidden &&
+        a.config.mode !== 'subagent' &&
+        !isReservedAgentSlug(a.slug)
+    );
+  }, [baseProfileDetails?.agents, topProfileDetails?.agents]);
+
+  const profileKiloCommands = useMemo(() => {
+    const commandsByName = new Map<string, ProfileKiloCommand>();
+    // Match getKiloCommandsForSession: each layer loads only enabled commands
+    // before merging, so a disabled command never shadows a lower-layer entry.
+    for (const command of baseProfileDetails?.kiloCommands ?? []) {
+      if (command.enabled) commandsByName.set(command.name, command);
+    }
+    for (const command of topProfileDetails?.kiloCommands ?? []) {
+      if (command.enabled) commandsByName.set(command.name, command);
+    }
+    return Array.from(commandsByName.values());
+  }, [baseProfileDetails?.kiloCommands, topProfileDetails?.kiloCommands]);
   const customModeOptions: ModeOption<AgentMode>[] = visibleCustomAgents.map(a => ({
     value: a.slug as AgentMode,
     label: a.name,
@@ -1136,16 +1147,14 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
       description: cmd.description ?? '',
       expansion: '',
     }));
-    const profileCommands = (selectedProfileDetails?.kiloCommands ?? [])
-      .filter(cmd => cmd.enabled)
-      .map(cmd => ({
-        trigger: cmd.name,
-        label: cmd.name,
-        description: cmd.description ?? '',
-        expansion: '',
-      }));
+    const profileCommands = profileKiloCommands.map(cmd => ({
+      trigger: cmd.name,
+      label: cmd.name,
+      description: cmd.description ?? '',
+      expansion: '',
+    }));
     return [...defaults, ...profileCommands];
-  }, [selectedProfileDetails?.kiloCommands]);
+  }, [profileKiloCommands]);
 
   const handleSelectCommand = useCallback((command: SlashCommand, autoSend = false) => {
     if (autoSend) {

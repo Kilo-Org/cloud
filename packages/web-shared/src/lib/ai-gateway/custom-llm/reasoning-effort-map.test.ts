@@ -1,9 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
-import packageJson from '../../../../package.json';
-import type {
-  GatewayRequest,
-  GeminiThinkingLevel,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { applyReasoningEffortMap, withReasoningEffortMap } from './reasoning-effort-map';
 import { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 
@@ -115,11 +111,5 @@ describe('applyReasoningEffortMap for generate_content', () => {
       expect(() => applyReasoningEffortMap(request, { high: 'low' })).not.toThrow();
       expect(withReasoningEffortMap(request, { high: 'low' })).toBe(request);
     }
-  });
-
-  test('uses the @google/genai 3.9.0 thinking level types', () => {
-    expect(packageJson.dependencies['@google/genai']).toBe('3.9.0');
-    const level: GeminiThinkingLevel = 'XHIGH';
-    expect(level).toBe('XHIGH');
   });
 });

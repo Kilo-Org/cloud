@@ -133,6 +133,8 @@ it('refreshes non-paginated organization reads while page lists keep their own r
     ['organizations', 'settings', 'listAvailableModels'],
     ['organizations', 'settings', 'getGatewaySettings'],
     ['organizations', 'requestLogs', 'list'],
+    ['organizations', 'cloudAgentNext', 'listGitHubRepositories'],
+    ['organizations', 'cloudAgentNext', 'listGitLabRepositories'],
   ];
   const paginatedOrganizationPaths = [
     ['organizations', 'creditTransactionsPage'],

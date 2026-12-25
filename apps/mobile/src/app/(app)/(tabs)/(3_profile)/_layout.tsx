@@ -50,10 +50,10 @@ const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
 /**
  * The non-paginated organization reads the screens under this stack render:
  * the profile tab's organization rows and balance, the organization hub,
- * billing, members, groups, modes, guardrails, model access, request logs and
- * the credits card. Organization sub-screens own the paginated organization
- * reads (credit activity, invoices) so this stack layout never replays every
- * retained page on foreground or focus regain.
+ * billing, members, groups, modes, guardrails, model access, request logs, the
+ * credits card and the profile repository pickers. Organization sub-screens own
+ * the paginated organization reads (credit activity, invoices) so this stack
+ * layout never replays every retained page on foreground or focus regain.
  */
 const PROFILE_ORGANIZATION_REFRESH_KEYS: readonly (readonly unknown[])[] = [
   [['organizations', 'list']],
@@ -71,6 +71,8 @@ const PROFILE_ORGANIZATION_REFRESH_KEYS: readonly (readonly unknown[])[] = [
   [['organizations', 'settings', 'listAvailableModels']],
   [['organizations', 'settings', 'getGatewaySettings']],
   [['organizations', 'requestLogs', 'list']],
+  [['organizations', 'cloudAgentNext', 'listGitHubRepositories']],
+  [['organizations', 'cloudAgentNext', 'listGitLabRepositories']],
 ];
 
 export default function ProfileLayout() {

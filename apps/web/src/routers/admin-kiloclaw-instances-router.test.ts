@@ -33,6 +33,22 @@ const mockGetKiloCliRunStatus: jest.Mock<any, any> = jest.fn();
 const mockCancelKiloCliRun: jest.Mock<any, any> = jest.fn();
 const mockStartKiloCliRun: jest.Mock<any, any> = jest.fn();
 const mockStart: jest.Mock<any, any> = jest.fn();
+const mockStop: jest.Mock<any, any> = jest.fn();
+const mockListVolumeSnapshots: jest.Mock<any, any> = jest.fn();
+const mockGetControllerVersion: jest.Mock<any, any> = jest.fn();
+const mockGetGatewayStatus: jest.Mock<any, any> = jest.fn();
+const mockStartGateway: jest.Mock<any, any> = jest.fn();
+const mockStopGateway: jest.Mock<any, any> = jest.fn();
+const mockRestartGatewayProcess: jest.Mock<any, any> = jest.fn();
+const mockRunDoctor: jest.Mock<any, any> = jest.fn();
+const mockRestoreConfig: jest.Mock<any, any> = jest.fn();
+const mockWriteFile: jest.Mock<any, any> = jest.fn();
+const mockWriteOpenclawConfigFile: jest.Mock<any, any> = jest.fn();
+const mockForceRetryRecovery: jest.Mock<any, any> = jest.fn();
+const mockCleanupRecoveryPreviousVolume: jest.Mock<any, any> = jest.fn();
+const mockListCandidateVolumes: jest.Mock<any, any> = jest.fn();
+const mockReassociateVolume: jest.Mock<any, any> = jest.fn();
+const mockRestoreVolumeFromSnapshot: jest.Mock<any, any> = jest.fn();
 const mockUserClientRestartMachine: jest.Mock<any, any> = jest.fn();
 const mockWakeScheduledAction: jest.Mock<any, any> = jest.fn();
 const startedResponse = {
@@ -56,6 +72,22 @@ function mockKiloClawInternalClient() {
     cancelKiloCliRun: mockCancelKiloCliRun,
     startKiloCliRun: mockStartKiloCliRun,
     start: mockStart,
+    stop: mockStop,
+    listVolumeSnapshots: mockListVolumeSnapshots,
+    getControllerVersion: mockGetControllerVersion,
+    getGatewayStatus: mockGetGatewayStatus,
+    startGateway: mockStartGateway,
+    stopGateway: mockStopGateway,
+    restartGatewayProcess: mockRestartGatewayProcess,
+    runDoctor: mockRunDoctor,
+    restoreConfig: mockRestoreConfig,
+    writeFile: mockWriteFile,
+    writeOpenclawConfigFile: mockWriteOpenclawConfigFile,
+    forceRetryRecovery: mockForceRetryRecovery,
+    cleanupRecoveryPreviousVolume: mockCleanupRecoveryPreviousVolume,
+    listCandidateVolumes: mockListCandidateVolumes,
+    reassociateVolume: mockReassociateVolume,
+    restoreVolumeFromSnapshot: mockRestoreVolumeFromSnapshot,
     wakeScheduledAction: mockWakeScheduledAction,
   }));
 }
@@ -72,6 +104,22 @@ jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
     cancelKiloCliRun: mockCancelKiloCliRun,
     startKiloCliRun: mockStartKiloCliRun,
     start: mockStart,
+    stop: mockStop,
+    listVolumeSnapshots: mockListVolumeSnapshots,
+    getControllerVersion: mockGetControllerVersion,
+    getGatewayStatus: mockGetGatewayStatus,
+    startGateway: mockStartGateway,
+    stopGateway: mockStopGateway,
+    restartGatewayProcess: mockRestartGatewayProcess,
+    runDoctor: mockRunDoctor,
+    restoreConfig: mockRestoreConfig,
+    writeFile: mockWriteFile,
+    writeOpenclawConfigFile: mockWriteOpenclawConfigFile,
+    forceRetryRecovery: mockForceRetryRecovery,
+    cleanupRecoveryPreviousVolume: mockCleanupRecoveryPreviousVolume,
+    listCandidateVolumes: mockListCandidateVolumes,
+    reassociateVolume: mockReassociateVolume,
+    restoreVolumeFromSnapshot: mockRestoreVolumeFromSnapshot,
     wakeScheduledAction: mockWakeScheduledAction,
   })),
   KiloClawApiError: class KiloClawApiError extends Error {
@@ -178,6 +226,22 @@ beforeEach(async () => {
   mockStartKiloCliRun.mockReset();
   mockStart.mockReset();
   mockStart.mockResolvedValue(startedResponse);
+  mockStop.mockReset();
+  mockListVolumeSnapshots.mockReset();
+  mockGetControllerVersion.mockReset();
+  mockGetGatewayStatus.mockReset();
+  mockStartGateway.mockReset();
+  mockStopGateway.mockReset();
+  mockRestartGatewayProcess.mockReset();
+  mockRunDoctor.mockReset();
+  mockRestoreConfig.mockReset();
+  mockWriteFile.mockReset();
+  mockWriteOpenclawConfigFile.mockReset();
+  mockForceRetryRecovery.mockReset();
+  mockCleanupRecoveryPreviousVolume.mockReset();
+  mockListCandidateVolumes.mockReset();
+  mockReassociateVolume.mockReset();
+  mockRestoreVolumeFromSnapshot.mockReset();
   mockUserClientRestartMachine.mockReset();
   mockUserClientRestartMachine.mockResolvedValue({ success: true, message: 'restarting' });
   mockWakeScheduledAction.mockReset();
@@ -4014,5 +4078,194 @@ describe('admin.kiloclawInstances.destroyOrphanVolume', () => {
 
     expect(result).toMatchObject({ success: true });
     expect(mockDestroyOrphanVolume).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('admin.kiloclawInstances ownership enforcement in resolveInstance', () => {
+  it('rejects cross-user instanceId across all 13 mutations and 4 queries without calling the worker or polluting audit metadata', async () => {
+    const ownerUser = await insertTestUser({
+      google_user_email: `resolve-owner-${Math.random()}@example.com`,
+      is_admin: false,
+    });
+    const otherUser = await insertTestUser({
+      google_user_email: `resolve-other-${Math.random()}@example.com`,
+      is_admin: false,
+    });
+    const instanceId = crypto.randomUUID();
+    await db.insert(kiloclaw_instances).values({
+      id: instanceId,
+      user_id: ownerUser.id,
+      sandbox_id: `ki_${instanceId.replace(/-/g, '')}`,
+    });
+
+    try {
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      const cases: Array<{
+        name: string;
+        invoke: () => Promise<unknown>;
+        clientMock: jest.Mock;
+      }> = [
+        // 4 queries
+        {
+          name: 'volumeSnapshots',
+          invoke: () =>
+            caller.admin.kiloclawInstances.volumeSnapshots({ userId: otherUser.id, instanceId }),
+          clientMock: mockListVolumeSnapshots,
+        },
+        {
+          name: 'controllerVersion',
+          invoke: () =>
+            caller.admin.kiloclawInstances.controllerVersion({ userId: otherUser.id, instanceId }),
+          clientMock: mockGetControllerVersion,
+        },
+        {
+          name: 'gatewayStatus',
+          invoke: () =>
+            caller.admin.kiloclawInstances.gatewayStatus({ userId: otherUser.id, instanceId }),
+          clientMock: mockGetGatewayStatus,
+        },
+        {
+          name: 'candidateVolumes',
+          invoke: () =>
+            caller.admin.kiloclawInstances.candidateVolumes({ userId: otherUser.id, instanceId }),
+          clientMock: mockListCandidateVolumes,
+        },
+        // 13 mutations
+        {
+          name: 'gatewayStart',
+          invoke: () =>
+            caller.admin.kiloclawInstances.gatewayStart({ userId: otherUser.id, instanceId }),
+          clientMock: mockStartGateway,
+        },
+        {
+          name: 'gatewayStop',
+          invoke: () =>
+            caller.admin.kiloclawInstances.gatewayStop({ userId: otherUser.id, instanceId }),
+          clientMock: mockStopGateway,
+        },
+        {
+          name: 'gatewayRestart',
+          invoke: () =>
+            caller.admin.kiloclawInstances.gatewayRestart({ userId: otherUser.id, instanceId }),
+          clientMock: mockRestartGatewayProcess,
+        },
+        {
+          name: 'runDoctor',
+          invoke: () =>
+            caller.admin.kiloclawInstances.runDoctor({ userId: otherUser.id, instanceId }),
+          clientMock: mockRunDoctor,
+        },
+        {
+          name: 'restoreConfig',
+          invoke: () =>
+            caller.admin.kiloclawInstances.restoreConfig({ userId: otherUser.id, instanceId }),
+          clientMock: mockRestoreConfig,
+        },
+        {
+          name: 'writeFile',
+          invoke: () =>
+            caller.admin.kiloclawInstances.writeFile({
+              userId: otherUser.id,
+              instanceId,
+              path: 'openclaw.json',
+              content: '{}',
+            }),
+          clientMock: mockWriteFile,
+        },
+        {
+          name: 'machineStart',
+          invoke: () =>
+            caller.admin.kiloclawInstances.machineStart({ userId: otherUser.id, instanceId }),
+          clientMock: mockStart,
+        },
+        {
+          name: 'forceRetryRecovery',
+          invoke: () =>
+            caller.admin.kiloclawInstances.forceRetryRecovery({ userId: otherUser.id, instanceId }),
+          clientMock: mockForceRetryRecovery,
+        },
+        {
+          name: 'cleanupRecoveryPreviousVolume',
+          invoke: () =>
+            caller.admin.kiloclawInstances.cleanupRecoveryPreviousVolume({
+              userId: otherUser.id,
+              instanceId,
+            }),
+          clientMock: mockCleanupRecoveryPreviousVolume,
+        },
+        {
+          name: 'machineStop',
+          invoke: () =>
+            caller.admin.kiloclawInstances.machineStop({ userId: otherUser.id, instanceId }),
+          clientMock: mockStop,
+        },
+        {
+          name: 'destroyFlyMachine',
+          invoke: () =>
+            caller.admin.kiloclawInstances.destroyFlyMachine({
+              userId: otherUser.id,
+              instanceId,
+              appName: testAppName,
+              machineId: testMachineId,
+            }),
+          clientMock: mockGetDebugStatus,
+        },
+        {
+          name: 'reassociateVolume',
+          invoke: () =>
+            caller.admin.kiloclawInstances.reassociateVolume({
+              userId: otherUser.id,
+              instanceId,
+              newVolumeId: 'vol_new123',
+              reason: 'Admin reassociate volume ownership test',
+            }),
+          clientMock: mockReassociateVolume,
+        },
+        {
+          name: 'restoreVolumeSnapshot',
+          invoke: () =>
+            caller.admin.kiloclawInstances.restoreVolumeSnapshot({
+              userId: otherUser.id,
+              instanceId,
+              snapshotId: 'snap_test123',
+              reason: 'Admin restore snapshot ownership test',
+            }),
+          clientMock: mockRestoreVolumeFromSnapshot,
+        },
+      ];
+
+      for (const testCase of cases) {
+        await expect(testCase.invoke()).rejects.toMatchObject({
+          code: 'NOT_FOUND',
+          message: 'Instance not found',
+        });
+        expect(testCase.clientMock).not.toHaveBeenCalled();
+      }
+      expect(mockWriteOpenclawConfigFile).not.toHaveBeenCalled();
+      expect(mockDestroyFlyMachine).not.toHaveBeenCalled();
+
+      // Ownership check runs before addAdminAuditMetadata, so rejected attempts
+      // never record the foreign instanceId in admin_action_audit_logs metadata,
+      // and no manual kiloclaw_admin_audit_logs rows are inserted.
+      const actionAuditRows = await db
+        .select({ metadata: admin_action_audit_logs.metadata })
+        .from(admin_action_audit_logs)
+        .where(eq(admin_action_audit_logs.actor_id, adminUser.id));
+      for (const row of actionAuditRows) {
+        expect(JSON.stringify(row.metadata ?? {})).not.toContain(instanceId);
+      }
+
+      const manualAuditRows = await db
+        .select({ id: kiloclaw_admin_audit_logs.id })
+        .from(kiloclaw_admin_audit_logs)
+        .where(eq(kiloclaw_admin_audit_logs.actor_id, adminUser.id));
+      expect(manualAuditRows).toHaveLength(0);
+    } finally {
+      await db.delete(kiloclaw_instances).where(eq(kiloclaw_instances.id, instanceId));
+      await db
+        .delete(kilocode_users)
+        .where(inArray(kilocode_users.id, [ownerUser.id, otherUser.id]));
+    }
   });
 });

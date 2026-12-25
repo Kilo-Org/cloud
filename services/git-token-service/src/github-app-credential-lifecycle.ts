@@ -38,8 +38,7 @@ import {
   newRefreshLeaseAttemptId,
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
-
-const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
+import { hasGitHubTokenExpiryBuffer } from './lib/github-token-expiry.js';
 const RefreshErrorResponseSchema = z.object({ error: z.literal('bad_refresh_token') });
 
 const DEFAULT_GITHUB_KMS_DEK_CACHE_MAX_ENTRIES = 1000;
@@ -681,11 +680,7 @@ export class GitHubAppCredentialLifecycle {
       // credential rather than failing: the caller re-reads the current row.
       return 'refreshed';
     }
-    if (
-      !options.force &&
-      new Date(authorization.access_token_expires_at ?? 0).getTime() - Date.now() >=
-        EXPIRY_BUFFER_MS
-    ) {
+    if (!options.force && hasGitHubTokenExpiryBuffer(authorization.access_token_expires_at)) {
       return 'refreshed';
     }
     return { authorization };

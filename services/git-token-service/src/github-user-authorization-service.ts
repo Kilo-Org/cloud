@@ -16,6 +16,7 @@ import { and, eq, exists, getTableColumns, isNull, lte, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { buildGitHubRepositoryApiUrl, resolveGitHubApiBaseUrl } from './lib/github-api-url.js';
+import { hasGitHubTokenExpiryBuffer } from './lib/github-token-expiry.js';
 import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
 import {
   claimRefreshLease,
@@ -111,7 +112,6 @@ export type GitHubUserAccessTokenResult = GitHubUserAccessTokenResponse;
 
 export type GitHubUserAccessTokenTransientReason = 'temporarily_unavailable';
 
-const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_REPO_PUSH_PERMISSION_CACHE_MAX_ENTRIES = 1000;
 const DEFAULT_REPO_PUSH_PERMISSION_CACHE_TTL_MS = 60_000;
@@ -270,8 +270,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     try {
       if (
         authorization.credential_source === 'github_app' &&
-        new Date(authorization.access_token_expires_at ?? 0).getTime() - Date.now() <
-          EXPIRY_BUFFER_MS
+        !hasGitHubTokenExpiryBuffer(authorization.access_token_expires_at)
       ) {
         const refreshResult = await this.refreshAuthorizationWithLock(db, authorization);
         if (refreshResult === 'terminal_rejection') {
@@ -687,9 +686,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
 
     if (
       authorization.credential_source === 'github_app' &&
-      (forceRefresh ||
-        new Date(authorization.access_token_expires_at ?? 0).getTime() - Date.now() <
-          EXPIRY_BUFFER_MS)
+      (forceRefresh || !hasGitHubTokenExpiryBuffer(authorization.access_token_expires_at))
     ) {
       const refreshResult = await this.refreshAuthorizationWithLock(db, authorization, {
         force: forceRefresh,

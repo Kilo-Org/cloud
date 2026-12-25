@@ -10,6 +10,10 @@ import {
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { createGitHubEgressRoutes, type GitHubEgressRoutes } from './github-egress.js';
 import { readGitTokenServiceSecret } from './secrets';
+import {
+  GITHUB_TOKEN_EXPIRY_BUFFER_MS,
+  hasGitHubTokenExpiryBuffer,
+} from './lib/github-token-expiry.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 type Token = z.infer<typeof Token>;
@@ -113,7 +117,6 @@ export function narrowSessionRepositoryPermissions(
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const CACHE_KEY_PREFIX = 'gh-token:';
 const MIN_TTL_SECONDS = 60;
-const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const INSTALLATION_LOGIN_REFRESH_CACHE_KEY_PREFIX = 'gh-installation-login-refresh:v1:';
 const ISOLATE_TOKEN_CACHE_MAX_ENTRIES = 1_000;
 const ISOLATE_TOKEN_CACHE_MAX_TTL_MS = 60_000;
@@ -979,7 +982,7 @@ export class GitHubTokenService {
     const entry = state.tokensL1.get(cacheKey);
     if (!entry) return null;
     const now = Date.now();
-    if (now >= entry.cachedUntil || entry.expiresAt - EXPIRY_BUFFER_MS <= now) {
+    if (now >= entry.cachedUntil || !hasGitHubTokenExpiryBuffer(entry.expiresAt, now)) {
       state.tokensL1.delete(cacheKey);
       return null;
     }
@@ -998,7 +1001,7 @@ export class GitHubTokenService {
     const now = Date.now();
     const cachedUntil = Math.min(
       now + ISOLATE_TOKEN_CACHE_MAX_TTL_MS,
-      expiresAt - EXPIRY_BUFFER_MS
+      expiresAt - GITHUB_TOKEN_EXPIRY_BUFFER_MS
     );
     if (cachedUntil <= now) return;
     setBoundedMapEntry(
@@ -1028,7 +1031,7 @@ export class GitHubTokenService {
     }
 
     const entry = parsed.data;
-    if (entry.expiresAt - Date.now() < EXPIRY_BUFFER_MS) {
+    if (!hasGitHubTokenExpiryBuffer(entry.expiresAt)) {
       return null;
     }
 

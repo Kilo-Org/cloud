@@ -6,6 +6,7 @@ on:
       - 'infra/**'
       - '.github/workflows/infra-plan.yml'
       - '.github/workflows/infra-apply.yml'
+      - '.github/workflows/infra-self-serve-apply.yml'
   workflow_dispatch:
 
 permissions:

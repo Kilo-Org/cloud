@@ -1,0 +1,118 @@
+name: Infra Self-serve Create
+
+# Creates the merged requests of infra/self-serve/resources.auto.tfvars.json. A person starts it on
+# main, and a reviewer of the production-infra-apply environment approves it before any step runs.
+# It stays off until Google sign-in accepts that environment (infra/README.md, "Switch on").
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: infra-self-serve-apply
+  cancel-in-progress: false
+
+jobs:
+  create:
+    name: Create self-serve resources
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    environment: production-infra-apply
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Install OpenTofu 1.9.1 (SHA256 verified)
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          case "$(uname -m)" in
+            x86_64) ARCH=amd64; SHA=ebb3eb2d12833422543c3f04a7ec21d9fd260e893ad221c63dbcf0a319ff563a ;;
+            aarch64|arm64) ARCH=arm64; SHA=a0a64db5f1e38f4374f2dd11fb82b6038ece465ee3b60d3938ef44ff14cc92e1 ;;
+            *) echo "Unsupported arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSL -o /tmp/tofu.tar.gz "https://github.com/opentofu/opentofu/releases/download/v1.9.1/tofu_1.9.1_linux_${ARCH}.tar.gz"
+          echo "${SHA}  /tmp/tofu.tar.gz" | sha256sum -c -
+          tar -xz -C /usr/local/bin -f /tmp/tofu.tar.gz tofu
+          rm -f /tmp/tofu.tar.gz
+          tofu version
+
+      - name: Authenticate to Google Cloud (GCS state)
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/1000529458754/locations/global/workloadIdentityPools/opentofu-cloud-iac/providers/github-actions
+          service_account: opentofu-cloud-iac@kilocode.iam.gserviceaccount.com
+
+      # Without a refresh the plan compares only the request file with the state, so no Cloudflare
+      # token exists yet. The digest binds the apply to the plan that the guard checked.
+      - name: Plan and check that it only creates
+        id: plan
+        env:
+          TF_CLI_ARGS_plan: '-refresh=false'
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          plan_dir="$(mktemp -d "${RUNNER_TEMP:?RUNNER_TEMP is required}/infra-plan-XXXXXX")"
+          echo "plan_dir=$plan_dir" >> "$GITHUB_OUTPUT"
+          code=0
+          node infra/scripts/plan-report.mjs plan --root infra/self-serve --plan-dir "$plan_dir" || code=$?
+          if [ "$code" -eq 0 ]; then
+            echo 'Every request already exists: nothing to create.'
+            exit 0
+          fi
+          [ "$code" -eq 2 ] || exit "$code"
+          node infra/scripts/check-plan-create-only.mjs "$plan_dir/tfplan.json" infra/self-serve
+          sha256="$(sha256sum "$plan_dir/tfplan" | cut -d ' ' -f 1)"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Mint 15-minute Cloudflare token from STS
+        id: sts
+        if: steps.plan.outputs.sha256 != ''
+        env:
+          STS_ENVIRONMENT: production
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
+      - name: Apply the checked plan
+        if: steps.plan.outputs.sha256 != ''
+        env:
+          PLAN_DIR: ${{ steps.plan.outputs.plan_dir }}
+          PLAN_SHA256: ${{ steps.plan.outputs.sha256 }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          if ! echo "$PLAN_SHA256  $PLAN_DIR/tfplan" | sha256sum --check --status; then
+            echo '::error::The plan changed after the check. Start a new run.'
+            exit 1
+          fi
+          node infra/scripts/plan-report.mjs apply --root infra/self-serve --plan-dir "$PLAN_DIR"
+
+      - name: Revoke STS token
+        if: always() && steps.sts.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: production
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+      - name: Remove private plan files
+        if: always()
+        env:
+          PLAN_DIR: ${{ steps.plan.outputs.plan_dir }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PLAN_DIR:-}" ] && [ -d "$PLAN_DIR" ]; then
+            rm -rf -- "$PLAN_DIR"
+          fi

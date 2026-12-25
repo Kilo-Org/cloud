@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one screen: the paged list, its state scroller with the refresh band, the chip filter and the push banner share the read state */
 import { FlashList } from '@shopify/flash-list';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { onlineManager, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -56,10 +56,19 @@ const MAX_PAGES = 10;
 const listStyle = { flex: 1 } satisfies ViewStyle;
 
 /**
+ * A reconnect retry of a cold open asks for page one only. The option is only
+ * typed on `queryClient.infiniteQuery`, so it joins the fetch options by spread
+ * rather than as a written property.
+ */
+const FIRST_PAGE_ONLY = { pages: 1 };
+
+/**
  * Space under the list's last element, past the tab bar's own clearance, so the
  * cap notice and the next-page retry sit above the band rather than against it.
  */
 const FOOTER_BOTTOM_GAP = 32;
+
+type NotificationHistoryCategory = NotificationHistoryFilter['category'];
 
 /**
  * The pushes this account received, newest first: one row per recorded
@@ -71,6 +80,27 @@ const FOOTER_BOTTOM_GAP = 32;
  * what arrived before they were, with a banner that leads to the switch.
  */
 export function NotificationHistoryScreen() {
+  const [category, setCategory] = useState<NotificationHistoryCategory>(null);
+  return (
+    <NotificationHistoryView
+      // A category switch remounts the list so the observer mounts on the new
+      // entry and obeys `refetchOnMount: false`; an observer whose key changes
+      // in place reads the stale entry through React Query's optional fetch,
+      // which re-requests every retained page.
+      key={category ?? 'all'}
+      category={category}
+      onCategoryChange={setCategory}
+    />
+  );
+}
+
+function NotificationHistoryView({
+  category,
+  onCategoryChange,
+}: {
+  category: NotificationHistoryCategory;
+  onCategoryChange: (category: NotificationHistoryCategory) => void;
+}) {
   const trpc = useTRPC();
   const router = useRouter();
   const colors = useThemeColors();
@@ -81,7 +111,6 @@ export function NotificationHistoryScreen() {
   const queryClient = useQueryClient();
   const paddingBottom = useTabBarBottomPadding();
   const sideInsetStyle = useSideInsetStyle();
-  const [category, setCategory] = useState<NotificationHistoryFilter['category']>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const preferences = useQuery({
@@ -98,6 +127,11 @@ export function NotificationHistoryScreen() {
         { category: category ?? undefined, limit: PAGE_SIZE },
         {
           enabled: hasSession,
+          // A cached entry's reopen reads page one through the reconcile
+          // effect below, not React Query's mount refetch: on an entry that
+          // holds pages, the mount refetch re-requests every retained page (up
+          // to the bound), one after another.
+          refetchOnMount: false,
           // A newest-first list reaches its retention bound by refusing the
           // next page: `maxPages` alone would drop index 0, which is the newest
           // page.
@@ -107,11 +141,65 @@ export function NotificationHistoryScreen() {
               : undefined,
           // A paused first load leaves the skeleton on screen with no retry.
           ...SETTLE_WHILE_OFFLINE,
+          // Reconnect is owned by the online-manager subscription below, which
+          // reconciles page one instead of letting React Query re-request every
+          // retained page serially.
+          refetchOnReconnect: false,
         }
       ),
       MAX_PAGES
     )
   );
+
+  // Returning to a stale cached screen or category reads the server, and reads
+  // one page of it. The helper keeps the retained rows until that page arrives,
+  // so a paused or failed refresh never blanks the list into its empty or
+  // full-screen error state; a cold open or fresh cache hit is left alone.
+  useEffect(() => {
+    if (!hasSession) {
+      return undefined;
+    }
+    const key = trpc.user.getNotificationHistory.infiniteQueryKey({
+      category: category ?? undefined,
+      limit: PAGE_SIZE,
+    });
+    const entry = queryClient.getQueryCache().find({ queryKey: key, exact: true });
+    if (entry?.state.data !== undefined && entry.isStale()) {
+      void reconcileFirstPage(queryClient, key);
+    }
+    return onlineManager.subscribe(online => {
+      if (!online) {
+        return;
+      }
+      const current = queryClient.getQueryCache().find({ queryKey: key, exact: true });
+      if (current === undefined) {
+        return;
+      }
+      if (current.state.data !== undefined) {
+        if (current.isStale()) {
+          // A reconnect over retained pages is the same refresh as a reopen:
+          // page one replaces the pages only when it arrives, so the rows stay
+          // put.
+          void reconcileFirstPage(queryClient, key);
+        }
+        return;
+      }
+      if (current.state.status !== 'error') {
+        // A first load still in flight is left to finish; retrying here would
+        // cancel or duplicate the request the screen is already waiting on.
+        return;
+      }
+      const retryFirstPage = async () => {
+        try {
+          await current.fetch({ ...current.options, ...FIRST_PAGE_ONLY }, { cancelRefetch: false });
+        } catch {
+          // A failed reconnect keeps the failure surface as it was; the next
+          // reconnect or Retry asks again.
+        }
+      };
+      void retryFirstPage();
+    });
+  }, [category, hasSession, queryClient, trpc]);
 
   const flatItems = useMemo(
     () => query.data?.pages.flatMap(page => page.items) ?? [],
@@ -304,7 +392,7 @@ export function NotificationHistoryScreen() {
                 selected={filter.category === category}
                 label={t(filter.labelKey)}
                 onPress={() => {
-                  setCategory(filter.category);
+                  onCategoryChange(filter.category);
                 }}
               />
             ))}

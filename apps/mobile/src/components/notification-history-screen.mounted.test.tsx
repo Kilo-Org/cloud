@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one mounted harness: the paged list, its states, the chip filter, the row tap and the push banner share one fake tRPC surface */
 import { createElement, type ReactElement, useState } from 'react';
-import { onlineManager } from '@tanstack/react-query';
+import { onlineManager, QueryClient } from '@tanstack/react-query';
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -58,6 +58,10 @@ const state = vi.hoisted(() => {
     pageError: undefined as Error | undefined,
     /** Cursors requested after page one; an unbounded read-on would grow this. */
     pageRequests: 0,
+    /** Every history request, in order, with its input and page cursor. */
+    requests: [] as { category?: string; pageParam?: string }[],
+    /** Holds a history request open so a test can observe the in-flight state. */
+    historyGate: undefined as Promise<void> | undefined,
     /** The rendered list's paging hook, so a test can drive a next page. */
     listProps: undefined as { onEndReached?: () => void; onRefresh?: () => void } | undefined,
   };
@@ -139,8 +143,10 @@ vi.mock('@/lib/deep-link-launch', () => ({
 vi.mock('@/lib/notification-actions', () => ({
   pendingDeepLinkOptionsForData: () => ({ sessionBound: false }),
 }));
-vi.mock('@/lib/trpc', () => ({
-  useTRPC: () => ({
+vi.mock('@/lib/trpc', () => {
+  // One stable client object, like the real provider: the screen's reconcile
+  // effect depends on it and must not re-run on every render.
+  const trpc = {
     user: {
       getNotificationHistory: {
         // tRPC's real shapes: the path is the first element, and only the path
@@ -156,9 +162,14 @@ vi.mock('@/lib/trpc', () => ({
           return {
             queryKey: [HISTORY_PATH, { input, type: 'infinite' }],
             initialPageParam: undefined,
-            queryFn: ({ pageParam }: { pageParam: string | undefined }) => {
+            queryFn: async ({ pageParam }: { pageParam: string | undefined }) => {
+              state.requests.push({ category: input.category, pageParam });
               if (pageParam !== undefined) {
                 state.pageRequests += 1;
+              }
+              const gate = state.historyGate;
+              if (gate) {
+                await gate;
               }
               if (pageParam !== undefined && state.pageError) {
                 throw state.pageError;
@@ -196,8 +207,9 @@ vi.mock('@/lib/trpc', () => ({
         }),
       },
     },
-  }),
-}));
+  };
+  return { useTRPC: () => trpc };
+});
 
 function row(overrides: Partial<Row> = {}): Row {
   return {
@@ -220,6 +232,38 @@ async function mount(): Promise<Awaited<ReturnType<typeof renderWithProviders>>>
   view = await renderWithProviders(<NotificationHistoryScreen />);
   await waitFor(() => view?.renderer.root.findAllByType('Skeleton').length === 0);
   return view;
+}
+
+/** Mount over a client the test keeps, so a remount meets the cache left behind. */
+async function mountWith(queryClient: QueryClient) {
+  view = await renderWithProviders(<NotificationHistoryScreen />, { queryClient });
+  return view;
+}
+
+/** Drop the tree without clearing the client, as a tab switch does. */
+function unload() {
+  act(() => {
+    view?.renderer.unmount();
+  });
+  view = undefined;
+}
+
+/** Let a zero-delay macrotask pass inside `act`, so scheduled work can land. */
+async function flushMacrotask() {
+  await act(async () => {
+    const tick = Promise.withResolvers<undefined>();
+    setTimeout(() => {
+      tick.resolve(undefined);
+    }, 0);
+    await tick.promise;
+  });
+}
+
+/** A client whose cached entries become stale immediately, like the app's default. */
+function staleQueryClient() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: 0 } },
+  });
 }
 
 function byType(type: string) {
@@ -284,6 +328,8 @@ beforeEach(() => {
   state.pageSize = undefined;
   state.pageError = undefined;
   state.pageRequests = 0;
+  state.requests = [];
+  state.historyGate = undefined;
   state.listProps = undefined;
   vi.clearAllMocks();
 });
@@ -636,5 +682,213 @@ describe('NotificationHistoryScreen', () => {
     await mount();
 
     expect(state.historyOptions.at(-1)).toMatchObject({ networkMode: 'always' });
+  });
+
+  it('turns off mount and native reconnect refetches while keeping the offline network mode', async () => {
+    state.rows = [row()];
+    await mount();
+
+    expect(state.historyOptions.at(-1)).toMatchObject({
+      networkMode: 'always',
+      refetchOnMount: false,
+      refetchOnReconnect: false,
+    });
+  });
+
+  it('reconciles only page one when the screen reopens over stale retained pages', async () => {
+    state.pageSize = 3;
+    state.rows = [1, 2, 3, 4, 5].map(index =>
+      row({ id: `row-${index}`, title: `stored ${index}` })
+    );
+    const queryClient = staleQueryClient();
+
+    await mountWith(queryClient);
+    await waitFor(() => byType('Cell').length === 3);
+    act(() => {
+      state.listProps?.onEndReached?.();
+    });
+    await waitFor(() => byType('Cell').length === 5);
+    await waitFor(() => queryClient.isFetching() === 0);
+    unload();
+
+    state.requests = [];
+    const gate = Promise.withResolvers<undefined>();
+    state.historyGate = gate.promise;
+    await mountWith(queryClient);
+    await waitFor(() => state.requests.length === 1);
+
+    // The retained rows stay visible while page one is in flight, and the
+    // reopen asked only for page one.
+    expect(byType('Cell')).toHaveLength(5);
+    expect(state.requests).toEqual([{ category: undefined, pageParam: undefined }]);
+
+    state.historyGate = undefined;
+    await act(async () => {
+      gate.resolve(undefined);
+      await Promise.resolve();
+    });
+    await waitFor(() => queryClient.isFetching() === 0);
+    await flushMacrotask();
+    expect(state.requests).toEqual([{ category: undefined, pageParam: undefined }]);
+    expect(byType('Cell')).toHaveLength(3);
+  });
+
+  it('reconciles only page one when returning to a stale cached category', async () => {
+    state.pageSize = 1;
+    state.rows = [
+      row({ id: 'balance-1', category: 'balanceAlerts' }),
+      row({ id: 'balance-2', category: 'balanceAlerts' }),
+      row({ id: 'session-1', category: 'sessionStatus' }),
+    ];
+    const queryClient = staleQueryClient();
+
+    await mountWith(queryClient);
+    await waitFor(
+      () =>
+        byType('Cell').length === 1 && withText(byType('Button'), 'Session status') !== undefined
+    );
+    act(() => {
+      state.listProps?.onEndReached?.();
+    });
+    await waitFor(() => byType('Cell').length === 3);
+    await waitFor(() => queryClient.isFetching() === 0);
+
+    press(withText(byType('Button'), 'Session status'));
+    await waitFor(
+      () => byType('Cell').length === 1 && state.historyInputs.at(-1)?.category === 'sessionStatus'
+    );
+    await waitFor(() => queryClient.isFetching() === 0);
+
+    state.requests = [];
+    const gate = Promise.withResolvers<undefined>();
+    state.historyGate = gate.promise;
+    press(withText(byType('Button'), 'All'));
+    await waitFor(() => state.requests.length === 1);
+
+    expect(state.requests).toEqual([{ category: undefined, pageParam: undefined }]);
+    expect(byType('Cell')).toHaveLength(3);
+
+    state.historyGate = undefined;
+    await act(async () => {
+      gate.resolve(undefined);
+      await Promise.resolve();
+    });
+    await waitFor(() => queryClient.isFetching() === 0);
+    await flushMacrotask();
+    expect(state.requests).toEqual([{ category: undefined, pageParam: undefined }]);
+    expect(byType('Cell')).toHaveLength(1);
+  });
+
+  it('reconciles page one on reconnect instead of refetching every retained page', async () => {
+    state.pageSize = 3;
+    state.rows = [1, 2, 3, 4, 5].map(index =>
+      row({ id: `row-${index}`, title: `stored ${index}` })
+    );
+    const queryClient = staleQueryClient();
+
+    await mountWith(queryClient);
+    await waitFor(() => byType('Cell').length === 3);
+    act(() => {
+      state.listProps?.onEndReached?.();
+    });
+    await waitFor(() => byType('Cell').length === 5);
+    await waitFor(() => queryClient.isFetching() === 0);
+    state.requests = [];
+
+    act(() => {
+      onlineManager.setOnline(false);
+    });
+    const gate = Promise.withResolvers<undefined>();
+    state.historyGate = gate.promise;
+    act(() => {
+      onlineManager.setOnline(true);
+    });
+    await waitFor(() => state.requests.length === 1);
+
+    expect(state.requests).toEqual([{ category: undefined, pageParam: undefined }]);
+    expect(byType('Cell')).toHaveLength(5);
+    expect(byType('QueryError')).toHaveLength(0);
+
+    state.historyGate = undefined;
+    await act(async () => {
+      gate.resolve(undefined);
+      await Promise.resolve();
+    });
+    await waitFor(() => queryClient.isFetching() === 0);
+    await flushMacrotask();
+    expect(state.requests).toEqual([{ category: undefined, pageParam: undefined }]);
+    expect(byType('Cell')).toHaveLength(3);
+  });
+
+  it('retries page one when a reconnect follows a failed cold open', async () => {
+    state.historyError = new Error('offline');
+    state.preferencesError = new Error('offline');
+    const queryClient = staleQueryClient();
+
+    act(() => {
+      onlineManager.setOnline(false);
+    });
+    await mountWith(queryClient);
+    await waitFor(() => byType('QueryError').length === 1);
+    await waitFor(() => queryClient.isFetching() === 0);
+
+    state.historyError = undefined;
+    state.preferencesError = undefined;
+    state.rows = [row()];
+    state.requests = [];
+    act(() => {
+      onlineManager.setOnline(true);
+    });
+
+    await waitFor(() => state.requests.length === 1);
+    await waitFor(() => byType('Cell').length === 1);
+    expect(state.requests).toEqual([{ category: undefined, pageParam: undefined }]);
+  });
+
+  it('leaves an in-flight cold open alone when connectivity returns', async () => {
+    const gate = Promise.withResolvers<undefined>();
+    state.historyGate = gate.promise;
+    const queryClient = staleQueryClient();
+
+    act(() => {
+      onlineManager.setOnline(false);
+    });
+    await mountWith(queryClient);
+    await waitFor(() => state.requests.length === 1);
+
+    act(() => {
+      onlineManager.setOnline(true);
+    });
+    await flushMacrotask();
+    expect(state.requests).toEqual([{ category: undefined, pageParam: undefined }]);
+
+    state.historyGate = undefined;
+    state.rows = [row()];
+    await act(async () => {
+      gate.resolve(undefined);
+      await Promise.resolve();
+    });
+    await waitFor(() => byType('Cell').length === 1);
+    expect(state.requests).toEqual([{ category: undefined, pageParam: undefined }]);
+  });
+
+  it('stops reconciling on reconnect after the screen unmounts', async () => {
+    state.rows = [row()];
+    const queryClient = staleQueryClient();
+
+    await mountWith(queryClient);
+    await waitFor(() => byType('Cell').length === 1);
+    await waitFor(() => queryClient.isFetching() === 0);
+
+    act(() => {
+      onlineManager.setOnline(false);
+    });
+    unload();
+    state.requests = [];
+    act(() => {
+      onlineManager.setOnline(true);
+    });
+    await flushMacrotask();
+    expect(state.requests).toEqual([]);
   });
 });

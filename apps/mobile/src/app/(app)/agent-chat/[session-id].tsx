@@ -48,7 +48,7 @@ export default function SessionDetailScreen() {
     via,
     spawned,
     cloned,
-    shareId: shareIdParam,
+    shareId: rawShareId,
     autoSend: autoSendRaw,
     mode: modeParam,
     at: resumeAtRaw,
@@ -93,7 +93,7 @@ export default function SessionDetailScreen() {
   // param) must read as "no route scope" so the metadata read resolves the real
   // one, instead of failing every org-scoped request with a permanent 400.
   const routeOrganizationId = parseOrganizationScope(rawOrganizationId);
-  const shareId = Array.isArray(shareIdParam) ? shareIdParam[0] : shareIdParam;
+  const shareId = parseParam(rawShareId) ?? undefined;
   const autoSendParam = Array.isArray(autoSendRaw) ? autoSendRaw[0] : autoSendRaw;
   const spawnedMode = Array.isArray(modeParam) ? modeParam[0] : modeParam;
   const resumeAt = parseResumeAnchor(resumeAtRaw);

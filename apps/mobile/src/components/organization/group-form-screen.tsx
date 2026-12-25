@@ -14,6 +14,7 @@ import { ScreenHeader } from '@/components/screen-header';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useOrgGroup } from '@/lib/hooks/use-org-groups-queries';
 import { isMoneyRole, useOrgBoundary } from '@/lib/hooks/use-organization-queries';
+import { parseParam } from '@/lib/route-params';
 
 const GROUPS_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/groups';
 /**
@@ -35,12 +36,13 @@ const GROUPS_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/groups';
  * edit the group.
  */
 export function OrganizationGroupFormScreen() {
-  const { groupId } = useLocalSearchParams<{ groupId?: string }>();
+  const { groupId: rawGroupId } = useLocalSearchParams<{ groupId?: string }>();
   const { t } = useTranslation();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
   const enterprise = org?.plan === 'enterprise';
   const canManage = canManageOrganization(role);
-  const groupQuery = useOrgGroup(organizationId, groupId ?? null, enterprise && canManage);
+  const groupId = parseParam(rawGroupId);
+  const groupQuery = useOrgGroup(organizationId, groupId, enterprise && canManage);
 
   if (isResolving || organizationId == null || org == null) {
     return <OrganizationBoundary title={t('organization.settingsOnWeb.groups')} />;
@@ -71,7 +73,7 @@ export function OrganizationGroupFormScreen() {
     );
   }
 
-  if (groupId !== undefined && groupQuery.isPending) {
+  if (groupId !== null && groupQuery.isPending) {
     return (
       <View className="flex-1 bg-background">
         <ScreenHeader title={t('organization.settingsOnWeb.groups')} />
@@ -105,9 +107,9 @@ export function OrganizationGroupFormScreen() {
     );
   }
 
-  const group = groupId === undefined ? undefined : groupQuery.data?.group;
+  const group = groupId === null ? undefined : groupQuery.data?.group;
 
-  if (groupId !== undefined && group === undefined) {
+  if (groupId !== null && group === undefined) {
     return <GroupNotFound />;
   }
 

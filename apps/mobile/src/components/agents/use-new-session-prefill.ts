@@ -12,6 +12,7 @@ import {
   resolveStoredRepoSelection,
   shouldAbandonRepoSeed,
 } from '@/components/agents/new-session-prefill';
+import { parseParam } from '@/lib/route-params';
 
 /**
  * Read prefill values from the current route's search params. Memoized on
@@ -35,8 +36,9 @@ export function useNewSessionPrefill(): NewSessionPrefill {
     prefillVariant,
     prefillPrompt,
     prefillTodoTitle,
-    todoId,
+    todoId: rawTodoId,
   } = raw;
+  const todoId = parseParam(rawTodoId) ?? undefined;
 
   const prefill = useMemo(
     () =>

@@ -75,9 +75,11 @@ const mockWaitUntil = jest.mocked(waitUntil);
 const mockResolveSsoPolicies = jest.mocked(resolveEffectiveOrganizationSsoPolicies);
 
 const OWNER_EMAIL = 'data-export-owner@admin.example.com';
+const EMAIL_CANARY = 'canary-pii-marker@example.com';
 
 let owner: User;
 let stranger: User;
+let canaryUser: User;
 
 beforeAll(async () => {
   owner = await insertTestUser({
@@ -85,6 +87,7 @@ beforeAll(async () => {
     is_admin: true,
   });
   stranger = await insertTestUser({ google_user_email: 'data-export-stranger@example.com' });
+  canaryUser = await insertTestUser({ google_user_email: EMAIL_CANARY });
 });
 
 beforeEach(() => {
@@ -167,7 +170,7 @@ describe('user export UI access', () => {
   });
 
   it.each([true, false])(
-    'evaluates %s for the authenticated email, not the user ID',
+    'evaluates %s for the authenticated opaque user ID, not the email',
     async enabled => {
       jest.mocked(isCloudDataExportUIEnabled).mockResolvedValueOnce(enabled);
       const caller = await createCallerForUser(stranger.id);
@@ -176,9 +179,18 @@ describe('user export UI access', () => {
         enabled,
         email: stranger.google_user_email,
       });
-      expect(isCloudDataExportUIEnabled).toHaveBeenCalledWith(stranger.google_user_email);
+      expect(isCloudDataExportUIEnabled).toHaveBeenCalledWith(stranger.id);
+      expect(isCloudDataExportUIEnabled).not.toHaveBeenCalledWith(stranger.google_user_email);
     }
   );
+
+  it('never forwards an email-shaped canary to the flag evaluation', async () => {
+    const caller = await createCallerForUser(canaryUser.id);
+
+    await expect(caller.userExports.uiAccess()).resolves.toMatchObject({ email: EMAIL_CANARY });
+    expect(isCloudDataExportUIEnabled).toHaveBeenCalledWith(canaryUser.id);
+    expect(isCloudDataExportUIEnabled).not.toHaveBeenCalledWith(EMAIL_CANARY);
+  });
 
   it('keeps existing export APIs available when the UI flag is off', async () => {
     const caller = await createCallerForUser(stranger.id);

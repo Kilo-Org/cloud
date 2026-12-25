@@ -159,6 +159,10 @@ const ACTIVE_SECRET_CHANGE_REQUEST_STATUSES: ReadonlySet<SecretChangeRequestStat
 export const SECRET_CHANGE_REQUEST_ACTIVE_STATUSES = SECRET_CHANGE_REQUEST_STATUSES.filter(status =>
   ACTIVE_SECRET_CHANGE_REQUEST_STATUSES.has(status)
 );
+/** Whether a request status is still active (pending, awaiting write, or executing). */
+export function isActiveSecretChangeRequestStatus(status: SecretChangeRequestStatus): boolean {
+  return ACTIVE_SECRET_CHANGE_REQUEST_STATUSES.has(status);
+}
 
 /** One production change request as the BFF may see it: subjects and metadata, never a value. */
 export const SecretChangeRequestViewSchema = z.strictObject({

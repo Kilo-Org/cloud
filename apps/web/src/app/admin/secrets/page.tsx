@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import * as z from 'zod';
 import {
+  isActiveSecretChangeRequestStatus,
   SECRET_CHANGE_REASON_CODES,
   SecretFolderSchema,
   SecretKeySchema,
@@ -1065,18 +1066,8 @@ function ProdTab({
       ),
     [requests.data]
   );
-  const pending = allRequests.filter(
-    r =>
-      r.status === 'pending_approvals' ||
-      r.status === 'approved_awaiting_write' ||
-      r.status === 'executing'
-  );
-  const history = allRequests.filter(
-    r =>
-      r.status !== 'pending_approvals' &&
-      r.status !== 'approved_awaiting_write' &&
-      r.status !== 'executing'
-  );
+  const pending = allRequests.filter(r => isActiveSecretChangeRequestStatus(r.status));
+  const history = allRequests.filter(r => !isActiveSecretChangeRequestStatus(r.status));
   // STS accepts a blind write only from the request's requester, so the page offers the form to
   // that staff member alone. An unknown viewer (the list has not loaded) offers nothing.
   const viewerSub = requests.data?.pages[0]?.viewerSub ?? null;

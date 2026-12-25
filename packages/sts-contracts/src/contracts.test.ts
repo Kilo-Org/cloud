@@ -63,6 +63,7 @@ import {
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
   SECRET_CHANGE_REQUEST_STATUSES,
   SecretCrudResultSchema,
+  isActiveSecretChangeRequestStatus,
 } from './secret-crud';
 import { MintResultSchema } from './token';
 import {
@@ -577,5 +578,15 @@ describe('secret CRUD lifecycle contract', () => {
         SECRET_CHANGE_REQUEST_STATUSES.includes(status)
       )
     ).toBe(true);
+  });
+
+  it('classifies every lifecycle status as active or history through the shared predicate', () => {
+    const expectedActive = new Set(['pending_approvals', 'approved_awaiting_write', 'executing']);
+    for (const status of SECRET_CHANGE_REQUEST_STATUSES) {
+      expect(isActiveSecretChangeRequestStatus(status)).toBe(expectedActive.has(status));
+      expect(isActiveSecretChangeRequestStatus(status)).toBe(
+        SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.includes(status)
+      );
+    }
   });
 });

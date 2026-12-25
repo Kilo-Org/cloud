@@ -154,6 +154,7 @@ import { AuthorityHoldPrepareSchema } from './authority-holds';
 import {
   UTS_ACCESS_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
+  UtsAmrSchema,
   UtsClientAccessTokenClaimsSchema,
 } from './token';
 import {
@@ -3450,6 +3451,14 @@ describe('client vs server UTS access-token claim schemas', () => {
       { ...valid, action: 'read_proxy_mint' },
     ]) {
       expect(BrowserReadProxyMintTargetSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('validates the shared amr claim shape', () => {
+    expect(UtsAmrSchema.safeParse(['passkey']).success).toBe(true);
+    expect(UtsAmrSchema.safeParse(['passkey', 'sso']).success).toBe(true);
+    for (const invalid of [[], [''], Array.from({ length: 9 }, () => 'passkey'), 'passkey']) {
+      expect(UtsAmrSchema.safeParse(invalid).success).toBe(false);
     }
   });
 

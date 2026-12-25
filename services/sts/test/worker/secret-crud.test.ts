@@ -1645,6 +1645,15 @@ describe('UTS staff token verification', () => {
     await expect(
       verify(approveWithWriteBinding, sources, STS_SECRET_CRUD_APPROVE.scope)
     ).resolves.toEqual({ ok: false, kind: 'rejected' });
+
+    const wrongClient = await sign(
+      sources.tokenSigner,
+      staffClaims({ client_id: 'another-client' })
+    );
+    await expect(verify(wrongClient, sources)).resolves.toEqual({ ok: false, kind: 'rejected' });
+
+    const futureClaim = await sign(sources.tokenSigner, staffClaims({ future_claim: 'preserved' }));
+    await expect(verify(futureClaim, sources)).resolves.toMatchObject({ ok: true });
   });
 
   it.each<[string, (sources: Sources, iat: number) => void]>([

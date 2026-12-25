@@ -3,17 +3,15 @@ import {
   DpopConfirmationSchema,
   InternalReadProxyMintDecisionBindingSchema,
   NumericDateSchema as StsNumericDateSchema,
+  SecretCrudApprovalDecisionBindingSchema,
+  SecretCrudExecuteWriteDecisionBindingSchema,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
   StrictActorSchema,
+  isValidSecretCrudDecisionBindingForScope,
 } from '@kilocode/sts-contracts';
 import {
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
-  SECRET_CRUD_APPROVAL_ACTIONS,
-  SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
-  SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
-  SECRET_CRUD_EXECUTE_WRITE_ACTION,
-  SECRET_CRUD_VALUE_SHA256_PATTERN,
-  STS_SECRET_CRUD,
-  STS_SECRET_CRUD_APPROVE,
   STS_UTS_RECOVERY_CLEAR,
   UTS_SCOPE_PATTERN,
   UTS_SERVICE_NAME_PATTERN,
@@ -76,6 +74,9 @@ export const UtsAudienceSchema = z.string().regex(UTS_SERVICE_NAME_PATTERN);
 
 /** One permission on one service, `<audience>:<permission>`, such as `gateway:models.read`. */
 export const UtsScopeSchema = z.string().regex(UTS_SCOPE_PATTERN);
+
+/** Authentication methods reference values (`amr`): one to eight non-empty entries. */
+export const UtsAmrSchema = z.array(z.string().min(1)).min(1).max(8);
 
 /** Longest procedure target the exchange accepts: far above the longest catalog path. */
 export const UTS_PROCEDURE_TARGET_MAX_LENGTH = 200;
@@ -190,19 +191,8 @@ const UtsAccessTokenClaimShape = {
    */
   decision_binding: z
     .discriminatedUnion('action', [
-      z.strictObject({
-        action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
-        request_id: z.uuid(),
-        nonce: z
-          .string()
-          .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
-          .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
-      }),
-      z.strictObject({
-        action: z.literal(SECRET_CRUD_EXECUTE_WRITE_ACTION),
-        request_id: z.uuid(),
-        value_sha256: z.string().regex(SECRET_CRUD_VALUE_SHA256_PATTERN),
-      }),
+      SecretCrudApprovalDecisionBindingSchema,
+      SecretCrudExecuteWriteDecisionBindingSchema,
       z.strictObject({
         action: z.literal('recovery_clear'),
         subject: z.string().min(1),
@@ -216,7 +206,7 @@ const UtsAccessTokenClaimShape = {
     ])
     .optional(),
   auth_time: NumericDateSchema.optional(),
-  amr: z.array(z.string().min(1)).min(1).max(8).optional(),
+  amr: UtsAmrSchema.optional(),
   /**
    * RFC 9068 section 2.2.1: the level the sign-in reached (`acrOfAmr`), on every token minted
    * from a sign-in. Any reference is accepted, so a later level never breaks an
@@ -278,14 +268,11 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
     .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
     .refine(claims => {
       const binding = claims.decision_binding;
-      if (claims.scope === STS_SECRET_CRUD_APPROVE.scope) {
-        return (
-          binding !== undefined &&
-          (binding.action === 'secret_crud_approve' || binding.action === 'secret_crud_reject')
-        );
-      }
-      if (claims.scope === STS_SECRET_CRUD.scope) {
-        return binding === undefined || binding.action === SECRET_CRUD_EXECUTE_WRITE_ACTION;
+      if (
+        claims.scope === STS_SECRET_CRUD_APPROVE.scope ||
+        claims.scope === STS_SECRET_CRUD.scope
+      ) {
+        return isValidSecretCrudDecisionBindingForScope(claims.scope, binding);
       }
       if (claims.scope === STS_UTS_RECOVERY_CLEAR.scope) {
         return binding !== undefined && binding.action === 'recovery_clear';

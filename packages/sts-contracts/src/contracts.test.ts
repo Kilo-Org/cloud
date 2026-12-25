@@ -62,8 +62,12 @@ import { WorkloadNameSchema } from './service-names';
 import {
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
   SECRET_CHANGE_REQUEST_STATUSES,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
+  SecretCrudDecisionBindingSchema,
   SecretCrudResultSchema,
   isActiveSecretChangeRequestStatus,
+  isValidSecretCrudDecisionBindingForScope,
 } from './secret-crud';
 import { MintResultSchema } from './token';
 import {
@@ -588,5 +592,43 @@ describe('secret CRUD lifecycle contract', () => {
         SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.includes(status)
       );
     }
+  });
+
+  it('validates secret-CRUD decision bindings and binds them to their scope', () => {
+    const approval = {
+      action: 'secret_crud_approve',
+      request_id: '00000000-0000-4000-8000-000000000001',
+      nonce: 'n'.repeat(32),
+    };
+    const reject = { ...approval, action: 'secret_crud_reject' };
+    const write = {
+      action: 'secret_crud_execute_write',
+      request_id: '00000000-0000-4000-8000-000000000002',
+      value_sha256: 'a'.repeat(64),
+    };
+    for (const binding of [approval, reject, write]) {
+      expect(SecretCrudDecisionBindingSchema.safeParse(binding).success).toBe(true);
+    }
+    for (const invalid of [
+      { ...approval, request_id: 'not-a-uuid' },
+      { ...approval, nonce: 'short' },
+      { ...approval, extra: true },
+      { ...write, value_sha256: 'A'.repeat(64) },
+      { ...write, action: 'secret_crud_other' },
+    ]) {
+      expect(SecretCrudDecisionBindingSchema.safeParse(invalid).success).toBe(false);
+    }
+
+    const approveScope = STS_SECRET_CRUD_APPROVE.scope;
+    const baseScope = STS_SECRET_CRUD.scope;
+    expect(isValidSecretCrudDecisionBindingForScope(approveScope, approval)).toBe(true);
+    expect(isValidSecretCrudDecisionBindingForScope(approveScope, reject)).toBe(true);
+    expect(isValidSecretCrudDecisionBindingForScope(approveScope, write)).toBe(false);
+    expect(isValidSecretCrudDecisionBindingForScope(approveScope, undefined)).toBe(false);
+    expect(isValidSecretCrudDecisionBindingForScope(baseScope, undefined)).toBe(true);
+    expect(isValidSecretCrudDecisionBindingForScope(baseScope, write)).toBe(true);
+    expect(isValidSecretCrudDecisionBindingForScope(baseScope, approval)).toBe(false);
+    expect(isValidSecretCrudDecisionBindingForScope('sts:feed.read', undefined)).toBe(true);
+    expect(isValidSecretCrudDecisionBindingForScope('sts:feed.read', approval)).toBe(false);
   });
 });

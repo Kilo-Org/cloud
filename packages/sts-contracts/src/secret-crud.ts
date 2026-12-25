@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { RetryAfterSchema } from './bundle';
 import {
+  SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
   SECRET_CRUD_DECISIONS,
@@ -96,6 +97,50 @@ export const APPROVER_STEP_UP_MAX_AGE_SECONDS = 10 * 60;
 export const PENDING_REQUEST_TTL_MS = 72 * 60 * 60 * 1000;
 /** Most active (pending/approved/executing) requests one requester may hold at once. */
 export const MAX_ACTIVE_REQUESTS_PER_REQUESTER = 5;
+
+/** Signed `decision_binding` for an STS secret-CRUD approve or reject decision. */
+export const SecretCrudApprovalDecisionBindingSchema = z.strictObject({
+  action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
+  request_id: z.uuid(),
+  nonce: z
+    .string()
+    .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
+    .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
+});
+
+/** Signed `decision_binding` for an STS secret-CRUD blind write. */
+export const SecretCrudExecuteWriteDecisionBindingSchema = z.strictObject({
+  action: z.literal(SECRET_CRUD_EXECUTE_WRITE_ACTION),
+  request_id: z.uuid(),
+  value_sha256: z.string().regex(SECRET_CRUD_VALUE_SHA256_PATTERN),
+});
+
+/** Canonical secret-CRUD decision binding shared by token issuers and verifiers. */
+export const SecretCrudDecisionBindingSchema = z.discriminatedUnion('action', [
+  SecretCrudApprovalDecisionBindingSchema,
+  SecretCrudExecuteWriteDecisionBindingSchema,
+]);
+export type SecretCrudDecisionBinding = z.infer<typeof SecretCrudDecisionBindingSchema>;
+
+/**
+ * Whether a token's `decision_binding` matches its secret-CRUD scope: approve/reject on the
+ * approve scope, no binding or a blind-write digest on the base scope, and no binding elsewhere.
+ */
+export function isValidSecretCrudDecisionBindingForScope(
+  scope: string,
+  binding: { readonly action: string } | undefined
+): boolean {
+  if (scope === STS_SECRET_CRUD_APPROVE.scope) {
+    return (
+      binding !== undefined &&
+      (binding.action === 'secret_crud_approve' || binding.action === 'secret_crud_reject')
+    );
+  }
+  if (scope === STS_SECRET_CRUD.scope) {
+    return binding === undefined || binding.action === SECRET_CRUD_EXECUTE_WRITE_ACTION;
+  }
+  return binding === undefined;
+}
 
 const utf8Encoder = new TextEncoder();
 /** Secret values are bounded by UTF-8 byte length, not UTF-16 code units. */

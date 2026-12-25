@@ -253,6 +253,9 @@ describe('KiloPassSubscriptionScreen', () => {
       },
       isEligibleForFirstMonthPromo: false,
     };
+    // A disabled infinite query with no cached page stays pending, so the
+    // store-managed bypass must not wait on the disabled billing read.
+    mocks.ledgers.billing.query.isPending = true;
     const renderer = await renderScreen();
 
     expect(nodesOfType(renderer, 'KiloPassCreditHistorySection')).toHaveLength(1);
@@ -433,12 +436,41 @@ describe('KiloPassSubscriptionScreen', () => {
       },
       isEligibleForFirstMonthPromo: false,
     };
+    // The disabled billing read reports pending with no cached page; the
+    // credit section must still mount once its own first page settles.
+    mocks.ledgers.billing.query.isPending = true;
     const renderer = await renderScreen();
 
     expect(nodesOfType(renderer, 'KiloPassCreditHistorySection')).toHaveLength(1);
     expect(nodesOfType(renderer, 'KiloPassBillingHistorySection')).toHaveLength(0);
     expect(mocks.ledgers.enabled).toEqual({ credit: true, billing: false });
     expect(mocks.scheduledOptions).toHaveLength(0);
+    renderer.unmount();
+  });
+
+  it('holds the credit ledger of a store-managed pass until it settles', async () => {
+    mocks.state.data = {
+      subscription: {
+        ...subscription(),
+        paymentProvider: 'google_play',
+        scheduledChange: null,
+      },
+      isEligibleForFirstMonthPromo: false,
+    };
+    mocks.ledgers.credit.query.isPending = true;
+    mocks.ledgers.billing.query.isPending = true;
+    const renderer = await renderScreen();
+
+    expect(nodesOfType(renderer, 'KiloPassCreditHistorySection')).toHaveLength(0);
+    expect(nodesOfType(renderer, 'KiloPassBillingHistorySection')).toHaveLength(0);
+
+    mocks.ledgers.credit.query.isPending = false;
+    act(() => {
+      renderer.update(createElement(KiloPassSubscriptionScreen));
+    });
+
+    expect(nodesOfType(renderer, 'KiloPassCreditHistorySection')).toHaveLength(1);
+    expect(nodesOfType(renderer, 'KiloPassBillingHistorySection')).toHaveLength(0);
     renderer.unmount();
   });
 

@@ -461,15 +461,18 @@ describe('IdleAuth text action affordance', () => {
     providers.googleConfigured = false;
   });
 
-  it('draws "More sign-in options" as a secondary action with a direction-aware chevron', async () => {
+  it('draws "More sign-in options" as a bordered Focus surface disclosure with a direction-aware chevron', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const more = findButton(renderer.root, 'More sign-in options');
 
-    // The chevron gives the action its tappable affordance without an underline
-    // that clips Arabic diacritics, and the muted ink keeps tertiary chrome
-    // behind the primary Continue action.
+    // The bordered Focus surface and chevron give the disclosure a tappable
+    // affordance without an underline that clips Arabic diacritics, while the
+    // secondary ink keeps it behind the primary Continue action. Button's
+    // default size supplies the 44px minimum height.
     expect(more.props.variant).toBe('ghost');
-    expect(more.props.className as string).toContain('active:opacity-60');
+    expect(String(more.props.className).split(/\s+/)).toEqual(
+      expect.arrayContaining(['border', 'border-border', 'bg-secondary', 'active:opacity-80'])
+    );
     const label = more.findAll(n => typeof n.type === 'string' && (n.type as string) === 'Text')[0];
     const labelClass = String(label?.props.className);
     expect(labelClass).toContain('text-ink2');
@@ -487,6 +490,7 @@ describe('IdleAuth text action affordance', () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const more = findButton(renderer.root, 'More sign-in options');
 
+    expect(String(more.props.className)).toContain('bg-secondary');
     expect(more.findAll(n => Object.is(n.type, 'ChevronLeft'))).toHaveLength(1);
     expect(more.findAll(n => Object.is(n.type, 'ChevronRight'))).toHaveLength(0);
 
@@ -817,7 +821,7 @@ describe('IdleAuth email continue emphasis', () => {
     providers.googleConfigured = false;
   });
 
-  it('keeps Continue on the primary Button with a disabled-primary fill until an address is entered', async () => {
+  it('recedes Continue onto the Focus muted pair until an address is entered', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const field = renderer.root.findByType('FormField');
 
@@ -830,7 +834,8 @@ describe('IdleAuth email continue emphasis', () => {
     expect(empty.props.variant).toBe('default');
     expect(empty.props.size).toBe('lg');
     expect(empty.props.disabled).toBe(false);
-    expect(empty.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(empty.props.className).toBe('bg-muted shadow-none');
+    expect(String(labelText(empty).props.className)).toContain('text-muted-foreground');
     expect(await compiledNumber(String(empty.props.className), 'borderWidth')).toBeUndefined();
 
     act(() => {
@@ -839,7 +844,8 @@ describe('IdleAuth email continue emphasis', () => {
     const whitespace = findButton(renderer.root, 'Continue with email');
     expect(whitespace.props.variant).toBe('default');
     expect(whitespace.props.size).toBe('lg');
-    expect(whitespace.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(whitespace.props.className).toBe('bg-muted shadow-none');
+    expect(String(labelText(whitespace).props.className)).toContain('text-muted-foreground');
 
     act(() => {
       (field.props.onChangeText as (value: string) => void)('user@example.com');
@@ -848,6 +854,7 @@ describe('IdleAuth email continue emphasis', () => {
     expect(populated.props.variant).toBe('default');
     expect(populated.props.size).toBe('lg');
     expect(populated.props.className).toBeUndefined();
+    expect(labelText(populated).props.className).toBeUndefined();
 
     act(() => {
       (field.props.onChangeText as (value: string) => void)('');
@@ -855,7 +862,8 @@ describe('IdleAuth email continue emphasis', () => {
     const cleared = findButton(renderer.root, 'Continue with email');
     expect(cleared.props.variant).toBe('default');
     expect(cleared.props.size).toBe('lg');
-    expect(cleared.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(cleared.props.className).toBe('bg-muted shadow-none');
+    expect(String(labelText(cleared).props.className)).toContain('text-muted-foreground');
 
     act(() => {
       renderer.unmount();
@@ -873,22 +881,23 @@ describe('IdleAuth email continue emphasis', () => {
     const continueButton = findButton(renderer.root, 'Continue with email');
     expect(continueButton.props.variant).toBe('default');
     expect(continueButton.props.className).toBeUndefined();
+    expect(labelText(continueButton).props.className).toBeUndefined();
 
     act(() => {
       renderer.unmount();
     });
   });
 
-  it('keeps the empty Continue label on the primary ink when another action disables it', async () => {
+  it('keeps the empty Continue on the muted pair when another action disables it', async () => {
     nativeAuth.busy = 'passkey';
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
     const button = findButton(renderer.root, 'Continue with email');
     expect(button.props.variant).toBe('default');
     expect(button.props.disabled).toBe(true);
-    expect(button.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(button.props.className).toBe('bg-muted shadow-none');
     const label = button.find(n => typeof n.type === 'string' && (n.type as string) === 'Text');
-    expect(String(label.props.className)).toContain('text-primary-foreground');
+    expect(String(label.props.className)).toContain('text-muted-foreground');
 
     act(() => {
       renderer.unmount();
@@ -905,6 +914,7 @@ describe('IdleAuth email continue emphasis', () => {
     expect(button.props.className).toBeUndefined();
     expect(button.props.disabled).toBe(true);
     expect(button.props.loading).toBe(true);
+    expect(labelText(button).props.className).toBeUndefined();
 
     act(() => {
       renderer.unmount();
@@ -1469,13 +1479,15 @@ describe('IdleAuth sign-in hierarchy', () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const field = renderer.root.findByType('FormField');
 
-    // Empty email: the neutral Continue action is the field's next step, and
-    // the tertiary link chrome stays out of the brand accent.
+    // Empty email: the inactive Continue recedes onto the Focus muted pair
+    // while the active disclosure and legal links stay out of the brand accent.
     const continueButton = findButton(renderer.root, 'Continue with email');
     expect(continueButton.props.variant).toBe('default');
-    expect(continueButton.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(continueButton.props.className).toBe('bg-muted shadow-none');
 
-    const moreLabel = findButton(renderer.root, 'More sign-in options').find(
+    const moreButton = findButton(renderer.root, 'More sign-in options');
+    expect(String(moreButton.props.className)).toContain('bg-secondary');
+    const moreLabel = moreButton.find(
       n => typeof n.type === 'string' && (n.type as string) === 'Text'
     );
     expect(String(moreLabel.props.className)).toContain('text-ink2');
@@ -1520,7 +1532,7 @@ describe('IdleAuth sign-in hierarchy', () => {
 
     expect(column.props.className).toBe('gap-6');
     expect(controls.props.className).toBe('gap-4');
-    expect(footer.props.className).toBe('gap-1');
+    expect(footer.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
 
     const field = renderer.root.findByType('FormField');
     const below = belowFieldBlock(renderer.root);
@@ -1633,7 +1645,35 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(emailSection).toBe(emailForm);
 
     const footer = directViewChildren(column)[1];
-    expect(footer?.props.className).toBe('gap-1');
+    expect(footer?.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps the disclosure surface and legal footer divider in RTL and compact layouts', async () => {
+    i18nManager.isRTL = true;
+    const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, { compact: true });
+
+    const more = findButton(renderer.root, 'More sign-in options');
+    expect(String(more.props.className).split(/\s+/)).toEqual(
+      expect.arrayContaining(['border', 'border-border', 'bg-secondary'])
+    );
+    expect(more.findAll(n => Object.is(n.type, 'ChevronLeft'))).toHaveLength(1);
+    expect(more.findAll(n => Object.is(n.type, 'ChevronRight'))).toHaveLength(0);
+
+    const footer = legalCaption(renderer.root).parent;
+    if (!footer) {
+      throw new Error('expected the legal footer group');
+    }
+    expect(footer.props.className).toBe('gap-1 border-t-[0.5px] border-hair-soft pt-3');
+    expect(footer.findAll(n => n === more)).toHaveLength(0);
+
+    for (const link of linkPressables(renderer.root)) {
+      expect(String(link.props.className)).toContain(LEGAL_LINK_BOX_CLASS);
+      expect(boxDp(String(link.props.className)).height).toBeGreaterThanOrEqual(TOUCH_TARGET_DP);
+    }
 
     act(() => {
       renderer.unmount();

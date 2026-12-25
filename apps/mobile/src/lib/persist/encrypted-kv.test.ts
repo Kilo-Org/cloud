@@ -392,6 +392,7 @@ describe('scope and key validation', () => {
     await expect(clearScope('')).rejects.toThrow(TypeError);
     await expect(clearScopePrefix('')).rejects.toThrow(TypeError);
     await expect(listEntries('')).rejects.toThrow(TypeError);
+    await expect(listEntryValues('')).rejects.toThrow(TypeError);
     await expect(listValues('')).rejects.toThrow(TypeError);
   });
 
@@ -1873,6 +1874,27 @@ describe('kv behavior', () => {
       await expect(listValues('s')).resolves.toEqual(['old', 'new']);
       expect(sqlLog).toHaveLength(1);
       await expect(listValues('missing')).resolves.toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('listEntryValues reads only the requested scope with keys, values, and updatedAt in one statement', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(2000);
+      await setItem('s', 'newer', 'new');
+      clock.mockReturnValue(1000);
+      await setItem('s', 'older', 'old');
+      await setItem('other', 'older', 'private');
+      sqlLog.length = 0;
+
+      await expect(listEntryValues('s')).resolves.toEqual([
+        { k: 'older', v: 'old', updatedAt: 1000 },
+        { k: 'newer', v: 'new', updatedAt: 2000 },
+      ]);
+      expect(sqlLog).toHaveLength(1);
+      await expect(listEntryValues('missing')).resolves.toEqual([]);
     } finally {
       clock.mockRestore();
     }

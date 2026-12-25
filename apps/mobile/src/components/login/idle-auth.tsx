@@ -513,37 +513,40 @@ export function IdleAuth({
             <Button
               // Continue stays on the primary Button chrome in every state, so
               // its action role never changes. While the field is empty it
-              // wears the borderless disabled-primary fill, which keeps the
-              // white label above 4.5:1, and promotes to the full primary
-              // accent fill once an address is entered or a send is in flight.
+              // recedes onto the Focus muted pair (bg-muted with muted ink,
+              // matching Button's disabled primary contract and clearing 4.5:1
+              // in both schemes) so the active provider, passkey, and
+              // alternate sign-in controls lead at rest. Entering an address
+              // or starting an OTP send promotes it to the full Focus primary
+              // fill (bg-primary with primary-foreground ink).
               variant="default"
               size="lg"
-              className={
-                hasEmail || busy === 'otp-send' ? undefined : 'bg-primary-disabled shadow-none'
-              }
+              className={hasEmail || busy === 'otp-send' ? undefined : 'bg-muted shadow-none'}
               disabled={authBusy}
               loading={busy === 'otp-send'}
               onPress={() => void handleSendCode(emailRef.current)}
               accessibilityLabel={t('login.continueWithEmail')}
             >
               <Text
-                // Button's generic muted-disabled face swaps the primary label
-                // ink to muted ink, which is the same tone as the disabled
-                // primary fill; keep the primary-foreground ink whenever the
-                // empty field wears that fill so the label stays above 4.5:1.
-                className={hasEmail || busy === 'otp-send' ? undefined : 'text-primary-foreground'}
+                // The receded empty-field state pairs its muted fill with
+                // muted ink; Button's primary label ink would otherwise stay
+                // primary-foreground on bg-muted and out-shine the active
+                // controls above it.
+                className={hasEmail || busy === 'otp-send' ? undefined : 'text-muted-foreground'}
               >
                 {t('common.continue')}
               </Text>
             </Button>
           </View>
           <Button
-            // A secondary text action that opens the browser sign-in options.
-            // The muted ink and direction-aware chevron give it a tappable
-            // affordance without an underline that clips RTL diacritics, and
-            // keep it quieter than the primary Continue action.
+            // A secondary disclosure that opens the browser sign-in options.
+            // The bordered Focus surface and direction-aware chevron give it
+            // a tappable affordance without an underline that clips RTL
+            // diacritics, while its secondary ink keeps it quieter than the
+            // primary Continue action. Button's default size carries the 44px
+            // minimum touch target.
             variant="ghost"
-            className="active:opacity-60"
+            className="border border-border bg-secondary active:opacity-80"
             disabled={authBusy}
             onPress={() => {
               void startBrowserAuth();
@@ -555,10 +558,10 @@ export function IdleAuth({
           </Button>
         </View>
       </View>
-      {/* The legal notice is its own trailing group spaced below the sign-in
-          controls and scrolling clear of the form on compact screens and when
-          the keyboard is open. */}
-      <View className="gap-1">
+      {/* The legal notice is its own trailing group below a hairline divider
+          that separates it from the sign-in controls, scrolling clear of the
+          form on compact screens and when the keyboard is open. */}
+      <View className="gap-1 border-t-[0.5px] border-hair-soft pt-3">
         {/* A concise consent lead-in sits above the two standalone legal links,
             so the document names appear once, on the controls that open them.
             One `Text` lets the platform lay out LTR, RTL, and unspaced scripts

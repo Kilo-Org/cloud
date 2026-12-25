@@ -236,46 +236,41 @@ echo "Deploy artifact SHA-256 checksums:"
 printf '%s\n' "$SUMS"
 
 REMOTE_STAGE="github-app-relay-deploy-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+REMOTE_STAGE_ARCHIVE="${REMOTE_STAGE}.tar.gz"
 cleanup_remote_stage() {
-  gcloud_ssh "rm -rf -- \"\$HOME/${REMOTE_STAGE}\"" 1 < /dev/null || true
+  gcloud_ssh "rm -rf -- \"\$HOME/${REMOTE_STAGE}\" \"\$HOME/${REMOTE_STAGE_ARCHIVE}\"" 1 < /dev/null || true
 }
-echo "Staging artifacts on ${RELAY_GCP_INSTANCE} (~/${REMOTE_STAGE})..."
-gcloud_ssh "rm -rf -- \"\$HOME/${REMOTE_STAGE}\" && mkdir -m 0700 -- \"\$HOME/${REMOTE_STAGE}\"" < /dev/null
 
+if [[ -z "$TMP_DIR" ]]; then
+  TMP_DIR="$(mktemp -d)"
+fi
+LOCAL_STAGE_DIR="$TMP_DIR/stage"
+LOCAL_ARCHIVE="$TMP_DIR/deploy.tar.gz"
+mkdir -m 0700 -p "$LOCAL_STAGE_DIR"
+cp "$SERVER_FILE" "$LOCAL_STAGE_DIR/server.mjs"
+cp "$CADDY_FILE" "$LOCAL_STAGE_DIR/Caddyfile"
+cp "$UNIT_FILE" "$LOCAL_STAGE_DIR/github-app-relay.service"
+cp "$STARTUP_FILE" "$LOCAL_STAGE_DIR/startup.sh"
+(
+  umask 077
+  COPYFILE_DISABLE=1 tar -czf "$LOCAL_ARCHIVE" -C "$LOCAL_STAGE_DIR" \
+    server.mjs Caddyfile github-app-relay.service startup.sh
+)
+chmod 0600 "$LOCAL_ARCHIVE"
+
+echo "Staging deploy archive on ${RELAY_GCP_INSTANCE} (~/${REMOTE_STAGE_ARCHIVE})..."
 scp_rc=0
-gcloud_scp \
-  "$SERVER_FILE" \
-  "$CADDY_FILE" \
-  "$UNIT_FILE" \
-  "$STARTUP_FILE" \
-  "${RELAY_GCP_INSTANCE}:${REMOTE_STAGE}/" || scp_rc=$?
+gcloud_scp "$LOCAL_ARCHIVE" "${RELAY_GCP_INSTANCE}:${REMOTE_STAGE_ARCHIVE}" || scp_rc=$?
 if [[ "$scp_rc" -ne 0 ]]; then
   cleanup_remote_stage
   exit "$scp_rc"
 fi
 
-# Both SSH sessions use the same pre-deploy snapshot, including absence of a local unit.
-RESTORE_CADDY=$(cat <<'EOF'
-restore_caddy() {
-  if sudo test -f "$OPT_DIR/Caddyfile.previous"; then
-    sudo install -m 0644 "$OPT_DIR/Caddyfile.previous" "$CADDY_DIR/Caddyfile.rollback" || return 1
-    sudo mv -f "$CADDY_DIR/Caddyfile.rollback" "$CADDY_DIR/Caddyfile" || return 1
-  fi
-  if sudo test -f "$OPT_DIR/caddy.service.previous"; then
-    sudo install -m 0644 "$OPT_DIR/caddy.service.previous" "$SYSTEMD_DIR/caddy.service" || return 1
-  elif sudo test -f "$OPT_DIR/caddy.service.was-absent"; then
-    sudo rm -f "$SYSTEMD_DIR/caddy.service" || return 1
-  else
-    return 1
-  fi
-  sudo systemctl daemon-reload && sudo systemctl reenable caddy && sudo systemctl restart caddy
-}
-EOF
-)
-
-REMOTE_APPLY_SCRIPT=$(cat <<EOF
+# REMOTE_APPLY_SCRIPT and REMOTE_ROLLBACK_SCRIPT share one preamble and rollback helper.
+REMOTE_COMMON_PREAMBLE=$(cat <<EOF
 set -euo pipefail
 STAGE_DIR="\$HOME/${REMOTE_STAGE}"
+STAGE_ARCHIVE="\$HOME/${REMOTE_STAGE_ARCHIVE}"
 DEPLOY_ID="${REMOTE_STAGE}"
 ATTEMPTS=${RELAY_HEALTH_ATTEMPTS}
 SLEEP_SEC=${RELAY_HEALTH_SLEEP_SECONDS}
@@ -288,19 +283,19 @@ LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
 SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
 
 preserve_stage=false
+cleanup_remote_artifacts() {
+  rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
+}
 cleanup_stage_on_exit() {
   local rc=\$?
   if [[ "\$preserve_stage" == "true" || "\$rc" -eq 255 ]]; then
     return 0
   fi
-  rm -rf -- "\$STAGE_DIR"
+  cleanup_remote_artifacts
 }
 trap cleanup_stage_on_exit EXIT
 trap 'preserve_stage=true; exit 255' HUP INT TERM
 
-cleanup_stage() {
-  rm -rf -- "\$STAGE_DIR"
-}
 snapshot_marker_owned() {
   local current=""
   if sudo test -f "\$SNAPSHOT_MARKER"; then
@@ -309,29 +304,26 @@ snapshot_marker_owned() {
   [[ "\$current" == "\$DEPLOY_ID" ]]
 }
 cleanup_terminal() {
-  cleanup_stage
+  cleanup_remote_artifacts
   if snapshot_marker_owned; then
     sudo rm -f "\$SNAPSHOT_MARKER"
   fi
 }
 
-cd "\$STAGE_DIR"
-sha256sum --check --strict - <<'SHA256SUMS'
-${SUMS}
-SHA256SUMS
-
-sudo install -d -m 0755 "\$OPT_DIR"
-
-backup_if_present() {
-  local src="\$1"
-  local dst="\$2"
-  if sudo test -f "\$src"; then
-    sudo install -m 0644 "\$src" "\${dst}.tmp"
-    sudo mv -f "\${dst}.tmp" "\$dst"
+restore_caddy() {
+  if sudo test -f "\$OPT_DIR/Caddyfile.previous"; then
+    sudo install -m 0644 "\$OPT_DIR/Caddyfile.previous" "\$CADDY_DIR/Caddyfile.rollback" || return 1
+    sudo mv -f "\$CADDY_DIR/Caddyfile.rollback" "\$CADDY_DIR/Caddyfile" || return 1
   fi
+  if sudo test -f "\$OPT_DIR/caddy.service.previous"; then
+    sudo install -m 0644 "\$OPT_DIR/caddy.service.previous" "\$SYSTEMD_DIR/caddy.service" || return 1
+  elif sudo test -f "\$OPT_DIR/caddy.service.was-absent"; then
+    sudo rm -f "\$SYSTEMD_DIR/caddy.service" || return 1
+  else
+    return 1
+  fi
+  sudo systemctl daemon-reload && sudo systemctl reenable caddy && sudo systemctl restart caddy
 }
-
-$RESTORE_CADDY
 
 check_loopback_health() {
   local unit="\$1"
@@ -354,30 +346,68 @@ rollback() {
   echo "Deploy verification failed on VM; rolling back..." >&2
   sudo journalctl -u github-app-relay -n 25 --no-pager >&2 || true
   restore_caddy || echo "::error::Failed to restore Caddy." >&2
+  local target_unit
   if sudo test -f "\${OPT_DIR}/server.mjs.previous" && sudo test -f "\${OPT_DIR}/github-app-relay.service.previous"; then
-    sudo install -m 0644 "\${OPT_DIR}/server.mjs.previous" "\${OPT_DIR}/server.mjs.rollback"
-    sudo mv -f "\${OPT_DIR}/server.mjs.rollback" "\${OPT_DIR}/server.mjs"
-    sudo install -m 0644 "\${OPT_DIR}/github-app-relay.service.previous" "\${SYSTEMD_DIR}/github-app-relay.service.rollback"
-    sudo mv -f "\${SYSTEMD_DIR}/github-app-relay.service.rollback" "\${SYSTEMD_DIR}/github-app-relay.service"
+    if ! {
+      sudo install -m 0644 "\${OPT_DIR}/server.mjs.previous" "\${OPT_DIR}/server.mjs.rollback" &&
+      sudo mv -f "\${OPT_DIR}/server.mjs.rollback" "\${OPT_DIR}/server.mjs" &&
+      sudo install -m 0644 "\${OPT_DIR}/github-app-relay.service.previous" "\${SYSTEMD_DIR}/github-app-relay.service.rollback" &&
+      sudo mv -f "\${SYSTEMD_DIR}/github-app-relay.service.rollback" "\${SYSTEMD_DIR}/github-app-relay.service"
+    }; then
+      echo "::error::Failed to restore previous github-app-relay artifacts." >&2
+      return 1
+    fi
     sudo systemctl daemon-reload || true
     sudo systemctl restart github-app-relay || true
-    if check_loopback_health github-app-relay; then
-      echo "Rollback succeeded: previous github-app-relay is healthy on 127.0.0.1:8080/healthz." >&2
-    else
-      echo "::error::Rollback completed but github-app-relay loopback /healthz is still unhealthy." >&2
-    fi
+    target_unit=github-app-relay
   elif sudo test -f "\$LEGACY_BACKUP"; then
     sudo systemctl disable --now github-app-relay || true
-    sudo rm -f "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/server.mjs"
-    sudo install -m 0644 "\$LEGACY_BACKUP" "\${LEGACY_UNIT}.rollback"
-    sudo mv -f "\${LEGACY_UNIT}.rollback" "\$LEGACY_UNIT"
+    if ! {
+      sudo rm -f "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/server.mjs" &&
+      sudo install -m 0644 "\$LEGACY_BACKUP" "\${LEGACY_UNIT}.rollback" &&
+      sudo mv -f "\${LEGACY_UNIT}.rollback" "\$LEGACY_UNIT"
+    }; then
+      echo "::error::Failed to restore legacy github-relay unit." >&2
+      return 1
+    fi
     sudo systemctl daemon-reload || true
     sudo systemctl enable --now github-relay || true
-    if check_loopback_health github-relay; then
-      echo "Cutover rollback succeeded: legacy github-relay restored on 127.0.0.1:8080/healthz." >&2
-    else
-      echo "::error::Cutover rollback completed but legacy github-relay loopback /healthz is still unhealthy." >&2
-    fi
+    target_unit=github-relay
+  else
+    echo "::error::No previous artifact or legacy unit found to roll back to." >&2
+    return 1
+  fi
+  if check_loopback_health "\$target_unit"; then
+    echo "Rollback succeeded: restored \$target_unit is healthy on 127.0.0.1:8080/healthz." >&2
+    return 0
+  fi
+  echo "::error::Rollback completed but \$target_unit loopback /healthz is still unhealthy." >&2
+  return 1
+}
+EOF
+)
+
+REMOTE_APPLY_SCRIPT=$(cat <<EOF
+$REMOTE_COMMON_PREAMBLE
+
+umask 077
+rm -rf -- "\$STAGE_DIR"
+mkdir -m 0700 -- "\$STAGE_DIR"
+tar -xzf "\$STAGE_ARCHIVE" -C "\$STAGE_DIR"
+
+cd "\$STAGE_DIR"
+sha256sum --check --strict - <<'SHA256SUMS'
+${SUMS}
+SHA256SUMS
+
+sudo install -d -m 0755 "\$OPT_DIR"
+
+backup_if_present() {
+  local src="\$1"
+  local dst="\$2"
+  if sudo test -f "\$src"; then
+    sudo install -m 0644 "\$src" "\${dst}.tmp"
+    sudo mv -f "\${dst}.tmp" "\$dst"
   fi
 }
 
@@ -462,45 +492,7 @@ EOF
 )
 
 REMOTE_ROLLBACK_SCRIPT=$(cat <<EOF
-set -euo pipefail
-STAGE_DIR="\$HOME/${REMOTE_STAGE}"
-DEPLOY_ID="${REMOTE_STAGE}"
-ATTEMPTS=${RELAY_HEALTH_ATTEMPTS}
-SLEEP_SEC=${RELAY_HEALTH_SLEEP_SECONDS}
-CURL_CONNECT_TIMEOUT=${RELAY_CURL_CONNECT_TIMEOUT}
-OPT_DIR=${RELAY_OPT_DIR}
-SYSTEMD_DIR=${RELAY_SYSTEMD_DIR}
-CADDY_DIR=${RELAY_CADDY_DIR}
-LEGACY_UNIT="\${SYSTEMD_DIR}/github-relay.service"
-LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
-SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
-
-preserve_stage=false
-cleanup_stage_on_exit() {
-  local rc=\$?
-  if [[ "\$preserve_stage" == "true" || "\$rc" -eq 255 ]]; then
-    return 0
-  fi
-  rm -rf -- "\$STAGE_DIR"
-}
-trap cleanup_stage_on_exit EXIT
-trap 'preserve_stage=true; exit 255' HUP INT TERM
-
-snapshot_marker_owned() {
-  local current=""
-  if sudo test -f "\$SNAPSHOT_MARKER"; then
-    current="\$(sudo cat "\$SNAPSHOT_MARKER" 2>/dev/null || true)"
-  fi
-  [[ "\$current" == "\$DEPLOY_ID" ]]
-}
-cleanup_rollback() {
-  rm -rf -- "\$STAGE_DIR"
-  if snapshot_marker_owned; then
-    sudo rm -f "\$SNAPSHOT_MARKER"
-  fi
-}
-
-$RESTORE_CADDY
+$REMOTE_COMMON_PREAMBLE
 
 snapshot_id=""
 if sudo test -f "\$SNAPSHOT_MARKER"; then
@@ -508,58 +500,33 @@ if sudo test -f "\$SNAPSHOT_MARKER"; then
 fi
 if [[ "\$snapshot_id" != "\$DEPLOY_ID" ]]; then
   echo "No matching deploy snapshot (\$DEPLOY_ID) on VM; skipping rollback." >&2
-  rm -rf -- "\$STAGE_DIR"
+  cleanup_remote_artifacts
   exit 0
 fi
 
-restore_caddy || echo "::error::Failed to restore Caddy." >&2
-if sudo test -f "\${OPT_DIR}/server.mjs.previous" && sudo test -f "\${OPT_DIR}/github-app-relay.service.previous"; then
-  sudo install -m 0644 "\${OPT_DIR}/server.mjs.previous" "\${OPT_DIR}/server.mjs.rollback"
-  sudo mv -f "\${OPT_DIR}/server.mjs.rollback" "\${OPT_DIR}/server.mjs"
-  sudo install -m 0644 "\${OPT_DIR}/github-app-relay.service.previous" "\${SYSTEMD_DIR}/github-app-relay.service.rollback"
-  sudo mv -f "\${SYSTEMD_DIR}/github-app-relay.service.rollback" "\${SYSTEMD_DIR}/github-app-relay.service"
-  sudo systemctl daemon-reload
-  sudo systemctl restart github-app-relay
-  target_unit=github-app-relay
-elif sudo test -f "\$LEGACY_BACKUP"; then
-  sudo systemctl disable --now github-app-relay || true
-  sudo rm -f "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/server.mjs"
-  sudo install -m 0644 "\$LEGACY_BACKUP" "\${LEGACY_UNIT}.rollback"
-  sudo mv -f "\${LEGACY_UNIT}.rollback" "\$LEGACY_UNIT"
-  sudo systemctl daemon-reload
-  sudo systemctl enable --now github-relay
-  target_unit=github-relay
-else
-  echo "::error::No previous artifact or legacy unit found to roll back to." >&2
-  cleanup_rollback
-  exit 1
-fi
-for attempt in \$(seq 1 "\$ATTEMPTS"); do
-  body="\$(curl -fsS --connect-timeout "\$CURL_CONNECT_TIMEOUT" --max-time 3 http://127.0.0.1:8080/healthz 2>/dev/null || true)"
-  if [[ "\$body" == "ok" ]] && sudo systemctl is-active --quiet "\$target_unit"; then
-    echo "External-check rollback restored healthy loopback /healthz (\$target_unit)." >&2
-    cleanup_rollback
-    exit 0
-  fi
-  if [[ "\$attempt" -lt "\$ATTEMPTS" ]]; then
-    sleep "\$SLEEP_SEC"
-  fi
-done
-echo "::error::External-check rollback did not restore loopback /healthz." >&2
-cleanup_rollback
-exit 1
+rollback_rc=0
+set +e
+rollback
+rollback_rc=\$?
+set -e
+cleanup_terminal
+exit "\$rollback_rc"
 EOF
 )
 
 REMOTE_FINALIZE_LEGACY_SCRIPT=$(cat <<EOF
 set -euo pipefail
 STAGE_DIR="\$HOME/${REMOTE_STAGE}"
+STAGE_ARCHIVE="\$HOME/${REMOTE_STAGE_ARCHIVE}"
 DEPLOY_ID="${REMOTE_STAGE}"
 OPT_DIR=${RELAY_OPT_DIR}
 LEGACY_UNIT="${RELAY_SYSTEMD_DIR}/github-relay.service"
 LEGACY_BACKUP="${RELAY_OPT_DIR}/legacy-github-relay.service.backup"
 SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
-trap 'rm -rf -- "\$STAGE_DIR"' EXIT
+cleanup_finalize() {
+  rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
+}
+trap cleanup_finalize EXIT
 
 snapshot_marker_owned() {
   local current=""
@@ -571,7 +538,7 @@ snapshot_marker_owned() {
 
 if ! snapshot_marker_owned; then
   echo "Deploy snapshot marker no longer matches (\$DEPLOY_ID); skipping legacy unit cleanup." >&2
-  rm -rf -- "\$STAGE_DIR"
+  cleanup_finalize
   exit 0
 fi
 
@@ -591,7 +558,7 @@ fi
 if snapshot_marker_owned; then
   sudo rm -f "\$SNAPSHOT_MARKER"
 fi
-rm -rf -- "\$STAGE_DIR"
+cleanup_finalize
 EOF
 )
 

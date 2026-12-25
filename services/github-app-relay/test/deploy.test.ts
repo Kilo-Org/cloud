@@ -241,14 +241,15 @@ if [[ "$sub" == "scp" ]]; then
   args=("$@")
   dest="\${args[\${#args[@]}-1]}"
   rel="\${dest#*:}"
-  mkdir -p "$VM_HOME/$rel"
-  for ((i=0; i<\${#args[@]}-1; i++)); do
-    if [[ -f "\${args[$i]}" ]]; then
-      cp "\${args[$i]}" "$VM_HOME/$rel/"
-    fi
-  done
-  if [[ -f "$VM_STATE_DIR/corrupt-scp" && -f "$VM_HOME/$rel/server.mjs" ]]; then
-    printf 'corrupt\\n' >> "$VM_HOME/$rel/server.mjs"
+  src="\${args[\${#args[@]}-2]}"
+  mkdir -p "$(dirname "$VM_HOME/$rel")"
+  cp "$src" "$VM_HOME/$rel"
+  if [[ -f "$VM_STATE_DIR/corrupt-scp" ]]; then
+    corrupt_dir="$(mktemp -d)"
+    tar -xzf "$VM_HOME/$rel" -C "$corrupt_dir"
+    printf 'corrupt\\n' >> "$corrupt_dir/server.mjs"
+    tar -czf "$VM_HOME/$rel" -C "$corrupt_dir" .
+    rm -rf "$corrupt_dir"
   fi
   if [[ "\${FAULT_SCP_255:-}" == "1" ]]; then
     exit 255
@@ -402,7 +403,7 @@ describe('github-app-relay deploy resilience', () => {
 
     const log = readLog(fixture);
     const sshLines = log.split('\n').filter(line => line.startsWith('gcloud compute ssh'));
-    assert.ok(sshLines.length >= 3);
+    assert.equal(sshLines.length, 2);
     for (const line of sshLines) {
       assert.match(line, /-o ConnectTimeout=7 -o ServerAliveInterval=11 -o ServerAliveCountMax=2/);
     }
@@ -425,6 +426,25 @@ describe('github-app-relay deploy resilience', () => {
     assert.match(loopback, /--connect-timeout 4 --max-time 3/);
     assert.match(external, /--connect-timeout 4 .*--max-time 10/);
     assert.match(refusal, /--connect-timeout 4 .*--max-time 10/);
+  });
+
+  it('stages one deploy archive and uses only apply and finalize SSH sessions', () => {
+    const fixture = createFixture();
+    const result = runDeploy(fixture);
+    assert.equal(result.status, 0, result.stderr);
+
+    const logLines = readLog(fixture)
+      .split('\n')
+      .filter(line => line.length > 0);
+    const sshLines = logLines.filter(line => line.startsWith('gcloud compute ssh'));
+    const scpLines = logLines.filter(line => line.startsWith('gcloud compute scp'));
+    assert.equal(sshLines.length, 2);
+    assert.equal(scpLines.length, 1);
+    assert.match(scpLines[0], /github-app-relay-deploy-\d{8}T\d{6}Z-\d+\.tar\.gz$/);
+    assert.match(sshLines[0], /tar -xzf/);
+    assert.match(sshLines[1], /Removed retired legacy github-relay\.service unit\./);
+    assert.deepEqual(stagedDirectories(fixture), []);
+    assert.equal(existsSync(join(fixture.optDir, '.deploy-snapshot-id')), false);
   });
 
   it('rejects non-positive SSH timeout settings before invoking gcloud', () => {

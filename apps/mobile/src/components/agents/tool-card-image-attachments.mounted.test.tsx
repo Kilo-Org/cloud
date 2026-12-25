@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- cohesive mounted suite: preview buttons, pending placeholder frame, lazy viewer, and decode-failure recovery share one harness */
 import '@/i18n';
 import { type FilePart, type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { createElement } from 'react';
@@ -123,8 +124,29 @@ function makeToolPart(attachments: FilePart[]): ToolPart {
   };
 }
 
-function seedImageCache(): void {
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+async function flushCacheWrites(): Promise<void> {
+  await new Promise<void>(resolve => {
+    setTimeout(() => {
+      resolve();
+    }, 0);
+  });
+  await flushMicrotasks();
+}
+
+async function seedImageCache(): Promise<void> {
   cacheToolAttachment('part-1', { mime: 'image/png', dataUrl: 'data:image/png;base64,QUJD' });
+  await flushCacheWrites();
 }
 
 beforeEach(() => {
@@ -185,8 +207,7 @@ function texts(root: TestRenderer.ReactTestInstance): string[] {
 describe('ToolCardImageAttachments mounted', () => {
   it('renders one preview for a two-attachment part and mounts the viewer lazily', async () => {
     await act(async () => {
-      await Promise.resolve();
-      seedImageCache();
+      await seedImageCache();
     });
     const part = makeToolPart([
       makeAttachment('att-1', 'image/png', ''),
@@ -219,8 +240,7 @@ describe('ToolCardImageAttachments mounted', () => {
     const write = Promise.withResolvers<undefined>();
     expoFileSystemMock.mockPendingWrite(() => write.promise);
     await act(async () => {
-      await Promise.resolve();
-      seedImageCache();
+      await seedImageCache();
     });
     const renderer = await mount(makeToolPart([makeAttachment('att-1', 'image/png', '')]));
     const root = renderer.root;
@@ -239,8 +259,7 @@ describe('ToolCardImageAttachments mounted', () => {
 
     write.resolve(undefined);
     await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushMicrotasks();
     });
 
     expect(previewButtons(root)).toHaveLength(1);
@@ -276,8 +295,7 @@ describe('ToolCardImageAttachments mounted', () => {
 
   it('shows the decode-failure row after the image reports an error', async () => {
     await act(async () => {
-      await Promise.resolve();
-      seedImageCache();
+      await seedImageCache();
     });
     const renderer = await mount(makeToolPart([makeAttachment('att-1', 'image/png', '')]));
     const root = renderer.root;
@@ -300,8 +318,7 @@ describe('ToolCardImageAttachments mounted', () => {
 
   it('clears a standalone decode failure when the cached URI changes', async () => {
     await act(async () => {
-      await Promise.resolve();
-      seedImageCache();
+      await seedImageCache();
     });
     const renderer = await mount(makeToolPart([makeAttachment('att-1', 'image/png', '')]));
     const image = renderer.root.find(node => (node.type as string) === 'Image');
@@ -316,7 +333,7 @@ describe('ToolCardImageAttachments mounted', () => {
         dataUrl: 'data:image/png;base64,QUJD',
         filename: 'replacement.png',
       });
-      await Promise.resolve();
+      await flushCacheWrites();
     });
     expect(previewButtons(renderer.root)).toHaveLength(1);
     expect(texts(renderer.root)).not.toContain('Image unavailable');
@@ -331,8 +348,7 @@ describe('ToolCardImageAttachments mounted', () => {
     expect(texts(root)).toContain('Image preview unavailable in this session.');
 
     await act(async () => {
-      await Promise.resolve();
-      seedImageCache();
+      await seedImageCache();
     });
 
     expect(previewButtons(root)).toHaveLength(1);

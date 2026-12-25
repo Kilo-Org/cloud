@@ -44,8 +44,8 @@ const FORWARD_TIMEOUT_MS = 10_000;
  * - On startup, the listener first connects to Discord and waits for ClientReady
  * - Only after a healthy connection does it claim the "active listener" slot in Postgres
  * - This prevents a failed startup from killing the previous active listener
- * - Each forward confirms current ownership on the primary database
- * - Heartbeats also check ownership while the connection is idle
+ * - Heartbeats check ownership on the primary database while the connection runs
+ * - Forwarding does not query the primary database on the hot path
  * - Listener shutdown cancels outstanding requests
  * - The webhook admits message IDs through a shared, expiring Redis claim
  * - Forwarding has a fixed in-flight limit and a per-request deadline
@@ -238,16 +238,6 @@ async function runGatewayListener(
     const signal = AbortSignal.any([abortSignal, AbortSignal.timeout(FORWARD_TIMEOUT_MS)]);
     const body = JSON.stringify(event);
     for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        if (!(await isActiveListener(listenerId, signal))) {
-          abortController.abort();
-          return;
-        }
-      } catch (error) {
-        if (!signal.aborted) console.error('[DiscordGateway] Ownership check failed:', error);
-        return;
-      }
-
       if (signal.aborted) return;
 
       try {

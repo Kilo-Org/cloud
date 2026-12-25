@@ -1503,6 +1503,53 @@ describe('receipt reconciliation', () => {
     );
   });
 
+  it('keeps 1+3 polling for direct reads but reads once per background tick', async () => {
+    const usageId = 'aaaa1111-1111-4111-8111-111111111111';
+    seedAdmitted({
+      id: 'pending-1',
+      usageId,
+      assignmentId: 'bbbb2222-2222-4222-8222-222222222222',
+      model: 'vendor/alpha',
+      projectId: benchmarkProjectId({ scope: 'user', slug: 'pool-one', routerId: ROUTER_ID }),
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    let receiptPosts = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.includes(RECEIPT_PATH)) return fetch(input, init);
+      receiptPosts += 1;
+      const body = BenchmarkUsageReceiptRequestSchema.parse(await new Request(input, init).json());
+      return new Response(
+        JSON.stringify({
+          receipts: body.usageIds.map(id => ({
+            ...receipt(id, 'vendor/alpha'),
+            status: 'pending',
+            microdollars: null,
+            payerType: null,
+            payerId: null,
+            projectId: null,
+            requestedModel: null,
+            model: null,
+            createdAt: null,
+          })),
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    };
+
+    const direct = await reconcilePaidUsageReceipts(paidBindings(db), { fetchImpl });
+    expect(direct).toEqual({ recorded: 0, pending: 1, mismatched: 0 });
+    expect(receiptPosts).toBe(4);
+
+    receiptPosts = 0;
+    const tick = await reconcilePaidBenchmarkRequests(paidBindings(db), { fetchImpl });
+    expect(tick.receipts).toEqual({ recorded: 0, pending: 1, mismatched: 0 });
+    expect(receiptPosts).toBe(1);
+    expect(
+      sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get('pending-1')
+    ).toEqual({ state: 'admitted' });
+  }, 30_000);
+
   describe('receipts credential', () => {
     function seedOne(): void {
       seedAdmitted({

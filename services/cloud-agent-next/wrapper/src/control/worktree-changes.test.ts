@@ -752,21 +752,36 @@ describe('scoped worktree capture', () => {
 
   it('does not reuse display records whose diff failed inconsistently', async () => {
     await writeFile(join(directory, 'same.txt'), 'working\n');
+    let patchCalls = 0;
     let hashCalls = 0;
     const injectedGit: typeof runGit = async (args, options) => {
-      if (args.includes('hash-object')) {
-        hashCalls += 1;
-        if (hashCalls === 1) {
-          const stdout = `${'0'.repeat(40)}\n`;
-          return { stdout, stderr: '', exitCode: 0, stdoutBytes: Buffer.from(stdout) };
+      if (args.includes('hash-object')) hashCalls += 1;
+      const result = await runGit(args, options);
+      if (args.includes('--patch') && args.includes('--diff-filter=AMD')) {
+        patchCalls += 1;
+        if (patchCalls === 1 && result.stdoutBytes) {
+          const bytes = Buffer.from(result.stdoutBytes);
+          const separator = bytes.indexOf('\0\0');
+          if (separator < 0) throw new Error('Expected raw header separator');
+          const patch = bytes
+            .subarray(separator + 2)
+            .toString('utf8')
+            .replace(
+              /^(index [0-9a-f]+\.\.)([0-9a-f]+)/m,
+              (_match, prefix: string, hash: string) => `${prefix}${'0'.repeat(hash.length)}`
+            );
+          return {
+            ...result,
+            stdoutBytes: Buffer.concat([bytes.subarray(0, separator + 2), Buffer.from(patch)]),
+          };
         }
       }
-      return runGit(args, options);
+      return result;
     };
 
     const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
     expect(snapshot.files[0]?.diff).toEqual({ status: 'omitted', reason: 'inconsistent' });
-    expect(hashCalls).toBe(2);
+    expect(hashCalls).toBe(1);
     expect(snapshot.recovery?.files).toEqual([
       {
         path: 'same.txt',
@@ -876,7 +891,7 @@ describe('scoped worktree capture', () => {
     };
 
     const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
-    expect(patchCalls).toBe(4);
+    expect(patchCalls).toBe(3);
     expect(collectedPaths).toEqual(['same.txt']);
     expect(snapshot.recovery?.files).toHaveLength(2);
     expect(snapshot.recovery?.files.find(file => file.path === 'same.txt')).toEqual({
@@ -925,7 +940,10 @@ describe('scoped worktree capture', () => {
         const bytes = Buffer.from(result.stdoutBytes);
         const separator = bytes.indexOf('\0\0');
         if (separator < 0) throw new Error('Expected raw header separator');
-        reusedPatchCost = patchCost(bytes.subarray(separator + 2).toString('utf8'));
+        const patches = bytes.subarray(separator + 2).toString('utf8');
+        const zPatchIndex = patches.indexOf('diff --git a/z.txt');
+        if (zPatchIndex < 0) throw new Error('Expected z.txt patch in batched diff');
+        reusedPatchCost = patchCost(patches.slice(zPatchIndex));
       }
       if (
         args.includes('--patch') &&
@@ -972,8 +990,6 @@ describe('scoped worktree capture', () => {
   it('stops recovery patch collection once the remaining recovery budget cannot fit a patch', async () => {
     git('commit', '--allow-empty', '-qm', 'advance');
     const head = git('rev-parse', 'HEAD');
-    await writeFile(join(directory, 'a.txt'), 'a\n');
-    await writeFile(join(directory, 'b.txt'), 'b\n');
     const recoveryBudget =
       MAX_WORKTREE_CHANGES_BYTES -
       Buffer.byteLength(
@@ -984,14 +1000,21 @@ describe('scoped worktree capture', () => {
           ],
         })
       );
-    const patchEncodingBudget = recoveryBudget - Buffer.byteLength(',"patch":') - 5;
-    function syntheticPatch(path: string, encodedLength: number): Buffer {
-      const prefix = `diff --git a/${path} b/${path}\n+x`;
-      const extra = encodedLength - (2 + prefix.length + 2);
-      if (extra < 0) throw new Error('Synthetic patch budget is too small');
-      return Buffer.from(`${prefix}${'x'.repeat(extra)}\n`);
-    }
-    let patchGenerationCalls = 0;
+    const patchPrefixBytes = Buffer.byteLength(',"patch":');
+    const addedHeader =
+      'diff --git a/a.txt b/a.txt\n' +
+      'new file mode 100644\n' +
+      'index 0000000..0000000\n' +
+      '--- /dev/null\n' +
+      '+++ b/a.txt\n' +
+      '@@ -0,0 +1 @@\n' +
+      '+';
+    const addedCost = (length: number) =>
+      patchPrefixBytes + Buffer.byteLength(JSON.stringify(`${addedHeader}${'x'.repeat(length)}\n`));
+    const filler = recoveryBudget - 3 - addedCost(0);
+    if (filler < 0) throw new Error('Recovery patch filler is too small');
+    await writeFile(join(directory, 'a.txt'), `${'x'.repeat(filler)}\n`);
+    await writeFile(join(directory, 'b.txt'), 'b\n');
     const injectedGit: typeof runGit = async (args, options) => {
       if (args.includes('--raw') && args.includes('--numstat') && !args.includes('--patch')) {
         const refs = args.slice(args.indexOf('-z') + 1, args.indexOf('--'));
@@ -1007,20 +1030,11 @@ describe('scoped worktree capture', () => {
           return { stdout, stderr: '', exitCode: 0, stdoutBytes: Buffer.from(stdout) };
         }
       }
-      if (args.includes('--no-index')) {
-        patchGenerationCalls += 1;
-        const bytes =
-          patchGenerationCalls === 1
-            ? syntheticPatch('a.txt', patchEncodingBudget)
-            : Buffer.from('diff --git a/b.txt b/b.txt\n+y\n');
-        return { stdout: '', stderr: '', exitCode: 0, stdoutBytes: bytes };
-      }
       return runGit(args, options);
     };
 
     const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
     expect(snapshot.summary.truncated).toBe(true);
-    expect(patchGenerationCalls).toBe(1);
     expect(snapshot.recovery?.files).toHaveLength(2);
     expect(snapshot.recovery?.files[0]).toMatchObject({
       path: 'a.txt',
@@ -1028,5 +1042,183 @@ describe('scoped worktree capture', () => {
       patch: expect.stringContaining('diff --git a/a.txt b/a.txt'),
     });
     expect(snapshot.recovery?.files[1]).toEqual({ path: 'b.txt', status: 'added' });
+  });
+
+  it('batches snapshot git work to a bounded number of spawns', async () => {
+    const committedPaths = ['committed-1.txt', 'committed-2.txt', 'committed-3.txt'];
+    const modifiedPaths = Array.from({ length: 6 }, (_, index) => `modified-${index}.txt`);
+    const deletedPaths = Array.from({ length: 4 }, (_, index) => `deleted-${index}.txt`);
+    const addedPaths = Array.from({ length: 6 }, (_, index) => `added-${index}.txt`);
+    for (const path of [...committedPaths, ...modifiedPaths, ...deletedPaths]) {
+      await writeFile(join(directory, path), 'base\n');
+    }
+    git('add', '--all');
+    git('commit', '-qm', 'add batch fixtures');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    for (const path of committedPaths) {
+      await writeFile(join(directory, path), 'committed\n');
+    }
+    git('add', '--all');
+    git('commit', '-qm', 'change committed files');
+    for (const path of modifiedPaths) {
+      await writeFile(join(directory, path), 'modified\n');
+    }
+    for (const path of deletedPaths) {
+      await rm(join(directory, path));
+    }
+    for (const path of addedPaths) {
+      await writeFile(join(directory, path), 'added\n');
+    }
+
+    const calls: string[][] = [];
+    const injectedGit: typeof runGit = async (args, options) => {
+      calls.push(args);
+      return runGit(args, options);
+    };
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(snapshot.summary.files).toHaveLength(19);
+    expect(snapshot.files.every(file => file.diff.status === 'available')).toBe(true);
+    const patchCalls = calls.filter(args => args.includes('--patch'));
+    const catFileCalls = calls.filter(args => args.includes('cat-file'));
+    const catFileCheckCalls = catFileCalls.filter(args => args.includes('--batch-check'));
+    const catFileBatchCalls = catFileCalls.filter(args => args.includes('--batch'));
+    const noIndexCalls = calls.filter(args => args.includes('--no-index'));
+    const hashObjectCalls = calls.filter(args => args.includes('hash-object'));
+    expect(patchCalls).toHaveLength(2);
+    expect(catFileCalls.length).toBeLessThanOrEqual(4);
+    expect(catFileCheckCalls).toHaveLength(2);
+    expect(catFileBatchCalls).toHaveLength(2);
+    expect(noIndexCalls).toHaveLength(0);
+    expect(hashObjectCalls).toHaveLength(0);
+    expect(calls.length).toBeLessThanOrEqual(24);
+  });
+
+  it('splits batched diffs by hunk counts when file content looks like a diff header', async () => {
+    await writeFile(join(directory, 'a.txt'), 'base-a\n');
+    await writeFile(join(directory, 'b.txt'), 'base-b\n');
+    git('add', '--all');
+    git('commit', '-qm', 'add diff header fixtures');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const literalHeader = 'diff --git a/decoy.txt b/decoy.txt\n@@ -1 +1 @@\ndecoy\n';
+    await writeFile(join(directory, 'a.txt'), `base-a\n${literalHeader}`);
+    await writeFile(join(directory, 'b.txt'), 'changed-b\n');
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    const a = snapshot.files.find(file => file.path === 'a.txt');
+    const b = snapshot.files.find(file => file.path === 'b.txt');
+    expect(a?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('+diff --git a/decoy.txt b/decoy.txt\n+@@ -1 +1 @@\n+decoy\n'),
+    });
+    expect(b?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('-base-b\n+changed-b\n'),
+    });
+  });
+
+  it('isolates oversized files during batched tracked diff capture', async () => {
+    await writeFile(join(directory, 'a-huge.txt'), `${'a'.repeat(350_000)}\n`);
+    await writeFile(join(directory, 'b-small.txt'), 'small base\n');
+    git('add', '--all');
+    git('commit', '-qm', 'add huge fixture');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await writeFile(join(directory, 'a-huge.txt'), `${'b'.repeat(350_000)}\n`);
+    await writeFile(join(directory, 'b-small.txt'), 'small changed\n');
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    expect(snapshot.files.find(file => file.path === 'a-huge.txt')?.diff).toEqual({
+      status: 'omitted',
+      reason: 'too_large',
+    });
+    expect(snapshot.files.find(file => file.path === 'b-small.txt')?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('-small base\n+small changed\n'),
+    });
+  });
+
+  it('generates added and deleted patches in memory that restore through recovery', async () => {
+    const deletedEmpty = 'deleted-empty.txt';
+    const deletedNonl = 'deleted-nonl.txt';
+    const deletedExec = 'deleted-exec.sh';
+    const addedEmpty = 'added-empty.txt';
+    const addedNonl = 'added-nonl.txt';
+    const addedExec = 'added-exec.sh';
+    const addedSpace = 'added-space name.txt';
+    await writeFile(join(directory, deletedEmpty), '');
+    await writeFile(join(directory, deletedNonl), 'base no newline');
+    await writeFile(join(directory, deletedExec), '#!/bin/sh\necho base\n', { mode: 0o755 });
+    fs.chmodSync(join(directory, deletedExec), 0o755);
+    git('add', '--all');
+    git('commit', '-qm', 'add deleted fixtures');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await rm(join(directory, deletedEmpty));
+    await rm(join(directory, deletedNonl));
+    await rm(join(directory, deletedExec));
+    await writeFile(join(directory, addedEmpty), '');
+    await writeFile(join(directory, addedNonl), 'added no newline');
+    await writeFile(join(directory, addedExec), '#!/bin/sh\necho added\n', { mode: 0o755 });
+    fs.chmodSync(join(directory, addedExec), 0o755);
+    await writeFile(join(directory, addedSpace), 'space\n');
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    expect(snapshot.files.find(file => file.path === addedEmpty)?.diff).toEqual({
+      status: 'available',
+      patch:
+        'diff --git a/added-empty.txt b/added-empty.txt\n' +
+        'new file mode 100644\n' +
+        'index 0000000..e69de29\n',
+    });
+    expect(snapshot.files.find(file => file.path === addedNonl)?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining(
+        '--- /dev/null\n+++ b/added-nonl.txt\n@@ -0,0 +1 @@\n+added no newline\n' +
+          '\\ No newline at end of file\n'
+      ),
+    });
+    expect(snapshot.files.find(file => file.path === addedExec)?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('new file mode 100755\n'),
+    });
+    expect(snapshot.files.find(file => file.path === addedSpace)?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('+++ b/added-space name.txt\t\n'),
+    });
+    expect(snapshot.files.find(file => file.path === deletedEmpty)?.diff).toEqual({
+      status: 'available',
+      patch:
+        'diff --git a/deleted-empty.txt b/deleted-empty.txt\n' +
+        'deleted file mode 100644\n' +
+        'index e69de29..0000000\n',
+    });
+    expect(snapshot.files.find(file => file.path === deletedNonl)?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining(
+        '--- a/deleted-nonl.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-base no newline\n' +
+          '\\ No newline at end of file\n'
+      ),
+    });
+    expect(snapshot.files.find(file => file.path === deletedExec)?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('deleted file mode 100755\n'),
+    });
+
+    const recovery = snapshot.recovery;
+    expect(recovery?.files).toHaveLength(7);
+    git('checkout', '-qf', 'refs/remotes/origin/main');
+    for (const path of [addedEmpty, addedNonl, addedExec, addedSpace]) {
+      await rm(join(directory, path), { force: true });
+    }
+    if (!recovery) throw new Error('Recovery was not captured');
+    expect(
+      await restoreWorktreeRecovery(directory, recovery, env, AbortSignal.timeout(10_000))
+    ).toMatchObject({ applied: 7, skipped: 0 });
+    for (const path of [deletedEmpty, deletedNonl, deletedExec]) {
+      expect(fs.existsSync(join(directory, path))).toBe(false);
+    }
+    expect(await readFile(join(directory, addedEmpty), 'utf8')).toBe('');
+    expect(await readFile(join(directory, addedNonl), 'utf8')).toBe('added no newline');
+    expect(await readFile(join(directory, addedExec), 'utf8')).toBe('#!/bin/sh\necho added\n');
+    expect(fs.statSync(join(directory, addedExec)).mode & 0o111).not.toBe(0);
+    expect(await readFile(join(directory, addedSpace), 'utf8')).toBe('space\n');
   });
 });

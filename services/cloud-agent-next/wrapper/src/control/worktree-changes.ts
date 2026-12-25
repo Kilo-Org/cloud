@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs, { type Stats } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -105,6 +106,7 @@ type SnapshotGit = (
   args: string[],
   options?: {
     cwd?: string;
+    stdin?: string | Buffer;
     stdinFd?: number;
     maxOutputBytes?: number;
     allowDifferences?: boolean;
@@ -406,6 +408,7 @@ async function collectWorktree(
       args: string[],
       options: {
         cwd?: string;
+        stdin?: string | Buffer;
         stdinFd?: number;
         maxOutputBytes?: number;
         allowDifferences?: boolean;
@@ -435,6 +438,7 @@ async function collectWorktree(
         ],
         {
           cwd: options.cwd ?? root,
+          stdin: options.stdin,
           stdinFd: options.stdinFd,
           ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
           inheritEnv: false,
@@ -510,6 +514,7 @@ async function collectWorktree(
       payload.baseRef !== undefined ? Promise.resolve(payload.baseRef) : resolveDefaultBase(),
     ]);
     if (prefix !== '\n') throw new Error(CAPTURE_FAILED);
+    const objectFormat: GitObjectFormat = head.length === 64 ? 'sha256' : 'sha1';
     const [, base] = await Promise.all([
       command(['check-ref-format', '--allow-onelevel', baseRef]),
       resolveCommit(baseRef),
@@ -705,6 +710,7 @@ async function collectWorktree(
           runGit: snapshotGit,
           remainingTime: remainingFileTime,
           reservedBytes: MAX_WORKTREE_CHANGES_BYTES + Buffer.byteLength(',"recovery":'),
+          objectFormat,
           workload,
         })
       : [];
@@ -771,6 +777,7 @@ async function collectWorktree(
           remainingTime: remainingFileTime,
           captureContent: false,
           recoveryBudgetBytes,
+          objectFormat,
           workload,
         });
         for (const [index, record] of collected.entries()) {
@@ -834,6 +841,185 @@ const PATCH_ARGUMENTS = [
   '--no-color',
   '--ignore-submodules=none',
 ];
+const ALLOWED_FILE_MODES = ['000000', '100644', '100755'];
+
+type GitObjectFormat = 'sha1' | 'sha256';
+type BlobRequest = { ref: string; path: string; maxBytes: number };
+type CachedBlob = { size: number; bytes?: Buffer } | { error: unknown };
+type BatchDiffEntry = {
+  file: WorktreeChangesFile;
+  mode: FileModes | undefined;
+  patch: Buffer;
+  outputBytes: number;
+};
+type TrackedPatchEntry = ({ ok: true } & BatchDiffEntry) | { ok: false; error: unknown };
+
+function gitBlobHash(bytes: Buffer, objectFormat: GitObjectFormat): string {
+  return createHash(objectFormat).update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+}
+
+function gitFileMode(mode: number | undefined): string {
+  return ((mode ?? 0o644) & 0o111) !== 0 ? '100755' : '100644';
+}
+
+function needsGitQuoting(path: string): boolean {
+  for (let i = 0; i < path.length; i++) {
+    const code = path.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || code === 0x22 || code === 0x5c) return true;
+  }
+  return false;
+}
+
+function patchInMemory(
+  path: string,
+  bytes: Buffer,
+  mode: number | undefined,
+  deleted: boolean,
+  objectFormat: GitObjectFormat
+): Buffer {
+  const modeText = gitFileMode(mode);
+  const hash = gitBlobHash(bytes, objectFormat).slice(0, 7);
+  const header = deleted
+    ? `diff --git a/${path} b/${path}\ndeleted file mode ${modeText}\nindex ${hash}..0000000\n`
+    : `diff --git a/${path} b/${path}\nnew file mode ${modeText}\nindex 0000000..${hash}\n`;
+  if (bytes.length === 0) return Buffer.from(header);
+  const pathTab = path.includes(' ') ? '\t' : '';
+  const fileHeaders = deleted
+    ? `--- a/${path}${pathTab}\n+++ /dev/null\n`
+    : `--- /dev/null\n+++ b/${path}${pathTab}\n`;
+  const lines = lineCount(bytes);
+  const hunk = deleted
+    ? `@@ -1${lines === 1 ? '' : `,${lines}`} +0,0 @@\n`
+    : `@@ -0,0 +1${lines === 1 ? '' : `,${lines}`} @@\n`;
+  const prefix = Buffer.from(deleted ? '-' : '+');
+  const parts: Buffer[] = [Buffer.from(`${header}${fileHeaders}${hunk}`)];
+  let offset = 0;
+  while (offset < bytes.length) {
+    const newline = bytes.indexOf(0x0a, offset);
+    if (newline < 0) {
+      parts.push(prefix, bytes.subarray(offset), Buffer.from('\n\\ No newline at end of file\n'));
+      break;
+    }
+    parts.push(prefix, bytes.subarray(offset, newline + 1));
+    offset = newline + 1;
+  }
+  return Buffer.concat(parts);
+}
+
+function chunkItems<T>(
+  items: readonly T[],
+  sizeOf: (item: T) => number,
+  maxBytes: number,
+  maxItems: number
+): T[][] {
+  const chunks: T[][] = [];
+  let current: T[] = [];
+  let bytes = 0;
+  for (const item of items) {
+    const size = sizeOf(item);
+    if (current.length > 0 && (current.length >= maxItems || bytes + size > maxBytes)) {
+      chunks.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(item);
+    bytes += size;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+function startsWithBytes(bytes: Buffer, offset: number, text: string): boolean {
+  if (offset + text.length > bytes.length) return false;
+  for (let index = 0; index < text.length; index += 1) {
+    if (bytes[offset + index] !== text.charCodeAt(index)) return false;
+  }
+  return true;
+}
+
+function splitPatchSegments(patch: Buffer): Buffer[] {
+  if (patch.length === 0) return [];
+  const segments: Buffer[] = [];
+  let start = -1;
+  let oldRemaining = 0;
+  let newRemaining = 0;
+  let offset = 0;
+  while (offset < patch.length) {
+    const newline = patch.indexOf(0x0a, offset);
+    if (newline < 0) throw new Error(CAPTURE_FAILED);
+    const lineEnd = newline;
+    const first = patch[offset];
+    if (oldRemaining > 0 || newRemaining > 0) {
+      if (first === 0x20) {
+        oldRemaining -= 1;
+        newRemaining -= 1;
+      } else if (first === 0x2d) {
+        oldRemaining -= 1;
+      } else if (first === 0x2b) {
+        newRemaining -= 1;
+      } else if (first !== 0x5c) {
+        throw new Error(CAPTURE_FAILED);
+      }
+      if (oldRemaining < 0 || newRemaining < 0) throw new Error(CAPTURE_FAILED);
+    } else if (startsWithBytes(patch, offset, '@@ ')) {
+      const header = patch.subarray(offset, lineEnd).toString('utf8');
+      const match = /^@@ -[0-9]+(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? @@/.exec(header);
+      if (!match) throw new Error(CAPTURE_FAILED);
+      oldRemaining = match[1] === undefined ? 1 : parseCount(match[1]);
+      newRemaining = match[2] === undefined ? 1 : parseCount(match[2]);
+    } else if (startsWithBytes(patch, offset, 'diff --git ')) {
+      if (start < 0) start = offset;
+      else {
+        segments.push(patch.subarray(start, offset));
+        start = offset;
+      }
+    } else if (first === 0x5c) {
+      // "\ No newline at end of file" marker
+    } else if (start < 0) {
+      throw new Error(CAPTURE_FAILED);
+    }
+    offset = newline + 1;
+  }
+  if (start < 0) throw new Error(CAPTURE_FAILED);
+  segments.push(patch.subarray(start));
+  return segments;
+}
+
+function parseBatchDiffOutput(output: Buffer): BatchDiffEntry[] {
+  if (output.length === 0) return [];
+  const separator = output.indexOf('\0\0');
+  if (separator < 0) throw new Error(CAPTURE_FAILED);
+  const prefix = decodeWorktreeUtf8(output.subarray(0, separator + 1));
+  const modes = new Map<string, FileModes>();
+  const files = parseWorktreeDiff(prefix, modes);
+  const records = nulRecords(prefix);
+  const recordBytes = new Map<string, number>();
+  let index = 0;
+  while (records[index]?.startsWith(':')) {
+    const header = records[index];
+    const path = parsePath(records[index + 1]);
+    const size = Buffer.byteLength(header) + 1 + Buffer.byteLength(path) + 1;
+    recordBytes.set(path, (recordBytes.get(path) ?? 0) + size);
+    index += 2;
+  }
+  for (; index < records.length; index += 1) {
+    const record = records[index];
+    const firstTab = record.indexOf('\t');
+    const secondTab = record.indexOf('\t', firstTab + 1);
+    if (firstTab <= 0 || secondTab <= firstTab + 1) throw new Error(CAPTURE_FAILED);
+    const path = parsePath(record.slice(secondTab + 1));
+    const size = Buffer.byteLength(record) + 1;
+    recordBytes.set(path, (recordBytes.get(path) ?? 0) + size);
+  }
+  const patches = splitPatchSegments(output.subarray(separator + 2));
+  if (patches.length !== files.length) throw new Error(CAPTURE_FAILED);
+  return files.map((file, fileIndex) => {
+    const pathBytes = recordBytes.get(file.path);
+    const patch = patches[fileIndex];
+    if (pathBytes === undefined || patch === undefined) throw new Error(CAPTURE_FAILED);
+    return { file, mode: modes.get(file.path), patch, outputBytes: pathBytes + 1 + patch.length };
+  });
+}
 
 const COMMON_LOCKFILES = new Set([
   'package-lock.json',
@@ -915,6 +1101,7 @@ async function collectSnapshotFiles({
   captureContent = true,
   reservedBytes = 0,
   recoveryBudgetBytes,
+  objectFormat,
   workload,
 }: {
   root: string;
@@ -929,6 +1116,7 @@ async function collectSnapshotFiles({
   captureContent?: boolean;
   reservedBytes?: number;
   recoveryBudgetBytes?: number;
+  objectFormat: GitObjectFormat;
   workload?: WorkloadIdentity;
 }): Promise<WorktreeFileRecord[]> {
   const records = summary.files.map(file =>
@@ -937,6 +1125,9 @@ async function collectSnapshotFiles({
   let totalBytes = encodedBytes({ summary, files: records }) + reservedBytes;
   const indices = new Map(records.map((record, index) => [worktreeFileIdentity(record), index]));
   const contentInputs = new Map<string, { state?: WorktreeFileState; bytes?: Buffer }>();
+  const blobCache = new Map<string, CachedBlob>();
+  const trackedPatchEntries = new Map<string, TrackedPatchEntry>();
+  const fetchedTrackedGroups = new Set<string>();
   let remainingRecoveryPatchBytes = recoveryBudgetBytes;
 
   function patchCost(patch: string): number {
@@ -946,6 +1137,38 @@ async function collectSnapshotFiles({
   function maxPatchOutputBytes(maxBytes: number): number {
     if (remainingRecoveryPatchBytes === undefined) return maxBytes;
     return Math.max(0, Math.min(maxBytes, remainingRecoveryPatchBytes - PATCH_FIELD_PREFIX_BYTES));
+  }
+
+  function trackedPatchOutputLimit(): number {
+    return remainingRecoveryPatchBytes === undefined
+      ? MAX_WORKTREE_FILE_BYTES + 64 * 1024
+      : Math.max(0, remainingRecoveryPatchBytes - PATCH_FIELD_PREFIX_BYTES + 64 * 1024);
+  }
+
+  function trackedPatchKey(committed: boolean, beforeRef: string, path: string): string {
+    return `${beforeRef}\0${committed ? '1' : '0'}\0${path}`;
+  }
+
+  function basicPatchEligible(file: WorktreeChangesFile): boolean {
+    const committed = file.scope === 'against-base-branch';
+    if (!committed && failedFiles.get(file.path)) return false;
+    if (file.binary) return false;
+    if (file.tracked) {
+      const mode = modes.get(worktreeFileIdentity(file));
+      if (
+        !mode ||
+        !ALLOWED_FILE_MODES.includes(mode.before) ||
+        !ALLOWED_FILE_MODES.includes(mode.after)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function requestsTrackedPatch(file: WorktreeChangesFile): boolean {
+    const committed = file.scope === 'against-base-branch';
+    return file.tracked && (committed || file.status !== 'deleted') && basicPatchEligible(file);
   }
 
   function replace(record: WorktreeFileRecord): FileOmissionReason | undefined {
@@ -977,6 +1200,199 @@ async function collectSnapshotFiles({
     const bytes = await runGit(['cat-file', 'blob', blob], { maxOutputBytes: maxBytes });
     if (bytes.length !== size) throw new WorktreeFileCaptureError('inconsistent');
     return bytes;
+  }
+
+  async function getBlob(ref: string, path: string, maxBytes: number): Promise<Buffer> {
+    const key = `${ref}\0${path}`;
+    const cached = blobCache.get(key);
+    if (cached) {
+      if ('error' in cached) throw cached.error;
+      if (cached.size > maxBytes) throw new WorktreeFileCaptureError('too_large');
+      if (cached.bytes !== undefined) return cached.bytes;
+    }
+    const bytes = await readBlob(ref, path, maxBytes);
+    blobCache.set(key, { size: bytes.length, bytes });
+    return bytes;
+  }
+
+  async function prefetchBlobs(requests: BlobRequest[]): Promise<void> {
+    if (requests.length === 0) return;
+    const pending = new Map<string, BlobRequest & { key: string }>();
+    for (const request of requests) {
+      if (/[\r\n]/.test(request.path)) continue;
+      const key = `${request.ref}\0${request.path}`;
+      const existing = pending.get(key);
+      if (!existing || request.maxBytes > existing.maxBytes) {
+        pending.set(key, { key, ...request });
+      }
+    }
+    for (const chunk of chunkItems(
+      [...pending.values()],
+      entry => Buffer.byteLength(entry.ref) + 1 + Buffer.byteLength(entry.path),
+      32 * 1024,
+      256
+    )) {
+      let lines: string[] = [];
+      try {
+        const inputs = chunk.map(entry => `${entry.ref}:${entry.path}`);
+        const checkBound = chunk.reduce(
+          (sum, entry) =>
+            sum + Buffer.byteLength(entry.ref) + 1 + Buffer.byteLength(entry.path) + 128,
+          0
+        );
+        const output = decodeWorktreeUtf8(
+          await runGit(['cat-file', '--batch-check'], {
+            stdin: `${inputs.join('\n')}\n`,
+            maxOutputBytes: checkBound,
+          })
+        );
+        if (!output.endsWith('\n')) throw new Error(CAPTURE_FAILED);
+        lines = output.slice(0, -1).split('\n');
+        if (lines.length !== chunk.length) throw new Error(CAPTURE_FAILED);
+      } catch {
+        continue;
+      }
+      const toFetch: Array<{ key: string; oid: string; size: number }> = [];
+      for (const [index, entry] of chunk.entries()) {
+        const match = /^([0-9a-f]{40}|[0-9a-f]{64}) (blob|tree|commit|tag) (0|[1-9][0-9]*)$/.exec(
+          lines[index]
+        );
+        if (!match || match[2] !== 'blob') {
+          blobCache.set(entry.key, { error: new Error(CAPTURE_FAILED) });
+          continue;
+        }
+        const size = parseCount(match[3]);
+        if (size > entry.maxBytes) {
+          blobCache.set(entry.key, { size });
+          continue;
+        }
+        toFetch.push({ key: entry.key, oid: match[1], size });
+      }
+      for (const fetchChunk of chunkItems(
+        toFetch,
+        entry => entry.oid.length + 6 + String(entry.size).length + 1 + entry.size + 1,
+        8 * 1024 * 1024,
+        256
+      )) {
+        try {
+          const output = await runGit(['cat-file', '--batch'], {
+            stdin: `${fetchChunk.map(entry => entry.oid).join('\n')}\n`,
+            maxOutputBytes: fetchChunk.reduce(
+              (sum, entry) =>
+                sum + entry.oid.length + 6 + String(entry.size).length + 1 + entry.size + 1,
+              0
+            ),
+          });
+          const fetched: Array<{ key: string; bytes: Buffer }> = [];
+          let offset = 0;
+          for (const entry of fetchChunk) {
+            const headerEnd = output.indexOf(0x0a, offset);
+            if (headerEnd < 0) throw new Error(CAPTURE_FAILED);
+            if (
+              output.subarray(offset, headerEnd).toString('utf8') !==
+              `${entry.oid} blob ${entry.size}`
+            ) {
+              throw new Error(CAPTURE_FAILED);
+            }
+            const start = headerEnd + 1;
+            const end = start + entry.size;
+            if (end >= output.length || output[end] !== 0x0a) throw new Error(CAPTURE_FAILED);
+            fetched.push({ key: entry.key, bytes: output.subarray(start, end) });
+            offset = end + 1;
+          }
+          if (offset !== output.length) throw new Error(CAPTURE_FAILED);
+          for (const entry of fetched) {
+            blobCache.set(entry.key, { size: entry.bytes.length, bytes: entry.bytes });
+          }
+        } catch {
+          // Fall back to single-file readBlob when the batch command fails.
+        }
+      }
+    }
+  }
+
+  async function fetchTrackedChunk(
+    committed: boolean,
+    beforeRef: string,
+    paths: string[],
+    limit: number
+  ): Promise<void> {
+    if (paths.length === 0) return;
+    let output: Buffer;
+    try {
+      output = await runGit(
+        [
+          ...PATCH_ARGUMENTS,
+          '--diff-filter=AMD',
+          '--raw',
+          '--numstat',
+          '--abbrev=64',
+          '-z',
+          beforeRef,
+          ...(committed ? [summary.comparison.head] : []),
+          '--',
+          ...paths,
+        ],
+        { maxOutputBytes: limit }
+      );
+    } catch (error) {
+      if (
+        paths.length > 1 &&
+        error instanceof WorktreeFileCaptureError &&
+        error.reason === 'too_large'
+      ) {
+        const midpoint = Math.ceil(paths.length / 2);
+        await fetchTrackedChunk(committed, beforeRef, paths.slice(0, midpoint), limit);
+        await fetchTrackedChunk(committed, beforeRef, paths.slice(midpoint), limit);
+        return;
+      }
+      for (const path of paths) {
+        trackedPatchEntries.set(trackedPatchKey(committed, beforeRef, path), {
+          ok: false,
+          error,
+        });
+      }
+      return;
+    }
+    let entries: BatchDiffEntry[];
+    try {
+      entries = parseBatchDiffOutput(output);
+      const expected = new Set(paths);
+      const seen = new Set<string>();
+      for (const entry of entries) {
+        if (!expected.has(entry.file.path) || seen.has(entry.file.path)) {
+          throw new Error(CAPTURE_FAILED);
+        }
+        seen.add(entry.file.path);
+      }
+    } catch (error) {
+      if (paths.length > 1) {
+        const midpoint = Math.ceil(paths.length / 2);
+        await fetchTrackedChunk(committed, beforeRef, paths.slice(0, midpoint), limit);
+        await fetchTrackedChunk(committed, beforeRef, paths.slice(midpoint), limit);
+        return;
+      }
+      trackedPatchEntries.set(trackedPatchKey(committed, beforeRef, paths[0]), {
+        ok: false,
+        error,
+      });
+      return;
+    }
+    for (const entry of entries) {
+      trackedPatchEntries.set(trackedPatchKey(committed, beforeRef, entry.file.path), {
+        ok: true,
+        ...entry,
+      });
+    }
+    for (const path of paths) {
+      const key = trackedPatchKey(committed, beforeRef, path);
+      if (!trackedPatchEntries.has(key)) {
+        trackedPatchEntries.set(key, {
+          ok: false,
+          error: new WorktreeFileCaptureError('inconsistent'),
+        });
+      }
+    }
   }
 
   async function patchFromBytes(
@@ -1033,7 +1449,39 @@ async function collectSnapshotFiles({
       (left.path < right.path ? -1 : left.path > right.path ? 1 : 0)
   );
 
-  for (const file of ordered) {
+  if (
+    !(
+      remainingRecoveryPatchBytes !== undefined &&
+      remainingRecoveryPatchBytes < MIN_RECOVERY_PATCH_BYTES
+    )
+  ) {
+    const mainBlobRequests: BlobRequest[] = [];
+    for (const file of ordered) {
+      if (!basicPatchEligible(file)) continue;
+      const committed = file.scope === 'against-base-branch';
+      const beforeRef =
+        file.scope === 'uncommitted' ? summary.comparison.head : summary.comparison.mergeBase;
+      if (file.tracked && (committed || file.status !== 'deleted')) continue;
+      if (file.status === 'deleted') {
+        mainBlobRequests.push({
+          ref: beforeRef,
+          path: file.path,
+          maxBytes: maxPatchOutputBytes(MAX_WORKTREE_FILE_BYTES),
+        });
+      } else if (file.scope === undefined && !file.tracked && file.status === 'modified') {
+        const mode = modes.get(worktreeFileIdentity(file));
+        if (!mode || !['100644', '100755'].includes(mode.before)) continue;
+        mainBlobRequests.push({
+          ref: beforeRef,
+          path: file.path,
+          maxBytes: MAX_WORKTREE_FILE_BYTES,
+        });
+      }
+    }
+    await prefetchBlobs(mainBlobRequests);
+  }
+
+  for (const [fileIndex, file] of ordered.entries()) {
     if (
       remainingRecoveryPatchBytes !== undefined &&
       remainingRecoveryPatchBytes < MIN_RECOVERY_PATCH_BYTES
@@ -1068,38 +1516,42 @@ async function collectSnapshotFiles({
       contentInputs.set(identity, input);
       let patchBytes: Buffer;
       if (file.tracked && (committed || file.status !== 'deleted')) {
-        const output = await runGit(
-          [
-            ...PATCH_ARGUMENTS,
-            '--diff-filter=AMD',
-            '--raw',
-            '--numstat',
-            '--abbrev=64',
-            '-z',
-            beforeRef,
-            ...(committed ? [summary.comparison.head] : []),
-            '--',
-            file.path,
-          ],
-          {
-            maxOutputBytes:
-              remainingRecoveryPatchBytes === undefined
-                ? MAX_WORKTREE_FILE_BYTES + 64 * 1024
-                : remainingRecoveryPatchBytes - PATCH_FIELD_PREFIX_BYTES + 64 * 1024,
+        const groupKey = `${beforeRef}\0${committed ? '1' : '0'}`;
+        if (!fetchedTrackedGroups.has(groupKey)) {
+          fetchedTrackedGroups.add(groupKey);
+          const pathSet = new Set<string>();
+          const paths: string[] = [];
+          for (const candidate of ordered.slice(fileIndex)) {
+            const candidateCommitted = candidate.scope === 'against-base-branch';
+            const candidateBeforeRef =
+              candidate.scope === 'uncommitted'
+                ? summary.comparison.head
+                : summary.comparison.mergeBase;
+            if (candidateCommitted !== committed || candidateBeforeRef !== beforeRef) continue;
+            if (!requestsTrackedPatch(candidate) || pathSet.has(candidate.path)) continue;
+            pathSet.add(candidate.path);
+            paths.push(candidate.path);
           }
-        );
-        const separator = output.indexOf('\0\0');
-        if (separator < 0) throw new WorktreeFileCaptureError('inconsistent');
-        const currentModes = new Map<string, FileModes>();
-        const current = parseWorktreeDiff(
-          decodeWorktreeUtf8(output.subarray(0, separator + 1)),
-          currentModes
-        );
-        const currentFile = current[0];
-        const currentMode = currentModes.get(file.path);
+          if (!pathSet.has(file.path)) paths.push(file.path);
+          const limit = trackedPatchOutputLimit();
+          for (const chunk of chunkItems(
+            paths,
+            path => Buffer.byteLength(path) + 1,
+            32 * 1024,
+            200
+          )) {
+            await fetchTrackedChunk(committed, beforeRef, chunk, limit);
+          }
+        }
+        const entry = trackedPatchEntries.get(trackedPatchKey(committed, beforeRef, file.path));
+        if (!entry) throw new WorktreeFileCaptureError('inconsistent');
+        if (!entry.ok) throw entry.error;
+        if (entry.outputBytes > trackedPatchOutputLimit()) {
+          throw new WorktreeFileCaptureError('too_large');
+        }
+        const currentFile = entry.file;
+        const currentMode = entry.mode;
         if (
-          current.length !== 1 ||
-          !currentFile ||
           currentFile.path !== file.path ||
           currentFile.status !== file.status ||
           currentFile.additions !== file.additions ||
@@ -1110,7 +1562,7 @@ async function collectSnapshotFiles({
         ) {
           throw new WorktreeFileCaptureError('inconsistent');
         }
-        patchBytes = output.subarray(separator + 2);
+        patchBytes = entry.patch;
       } else {
         const deleted = file.status === 'deleted';
         const recreated = file.scope === undefined && !file.tracked && file.status === 'modified';
@@ -1122,7 +1574,7 @@ async function collectSnapshotFiles({
           ? MAX_WORKTREE_FILE_BYTES
           : maxPatchOutputBytes(MAX_WORKTREE_FILE_BYTES);
         const bytes = deleted
-          ? await readBlob(beforeRef, file.path, readLimit)
+          ? await getBlob(beforeRef, file.path, readLimit)
           : (cached?.bytes ??
             (await readWorktreeFile(state, readLimit, remainingTime, {
               preVerified: true,
@@ -1138,7 +1590,7 @@ async function collectSnapshotFiles({
         }
         const original = recreated
           ? {
-              bytes: await readBlob(beforeRef, file.path, MAX_WORKTREE_FILE_BYTES),
+              bytes: await getBlob(beforeRef, file.path, MAX_WORKTREE_FILE_BYTES),
               mode: mode?.before === '100755' ? 0o755 : 0o644,
             }
           : undefined;
@@ -1146,13 +1598,15 @@ async function collectSnapshotFiles({
           if (isBinary(original.bytes)) throw new WorktreeFileCaptureError('binary');
           decodeWorktreeUtf8(original.bytes);
         }
-        patchBytes = await patchFromBytes(
-          file.path,
-          bytes,
-          deleted ? (mode?.before === '100755' ? 0o755 : 0o644) : state?.stat?.mode,
-          deleted,
-          original
-        );
+        const patchMode = deleted ? (mode?.before === '100755' ? 0o755 : 0o644) : state?.stat?.mode;
+        if (original || needsGitQuoting(file.path)) {
+          patchBytes = await patchFromBytes(file.path, bytes, patchMode, deleted, original);
+        } else {
+          patchBytes = patchInMemory(file.path, bytes, patchMode, deleted, objectFormat);
+          if (patchBytes.length > maxPatchOutputBytes(MAX_WORKTREE_FILE_BYTES)) {
+            throw new WorktreeFileCaptureError('too_large');
+          }
+        }
       }
       if (state) await verifyWorktreeFile(state);
       remainingTime();
@@ -1176,19 +1630,35 @@ async function collectSnapshotFiles({
       if (file.tracked && file.status !== 'deleted' && state) {
         const afterHash = /^index [0-9a-f]+\.\.([0-9a-f]+)(?: [0-7]{6})?$/m.exec(patch)?.[1];
         if (afterHash) {
-          const actualHash = await withStableWorktreeFile(
+          const verified = await withStableWorktreeFile(
             state,
             remainingTime,
-            handle =>
-              runGit(['hash-object', `--path=${file.path}`, '--stdin'], {
+            async handle => {
+              const size = state.stat?.size;
+              if (size !== undefined && size <= MAX_WORKTREE_FILE_BYTES) {
+                const hash = createHash(objectFormat);
+                hash.update(`blob ${size}\0`);
+                const chunk = Buffer.alloc(Math.min(Math.max(size, 1), 64 * 1024));
+                let offset = 0;
+                while (offset < size) {
+                  remainingTime();
+                  const length = Math.min(chunk.length, size - offset);
+                  const { bytesRead } = await handle.read(chunk, 0, length, offset);
+                  if (bytesRead === 0) throw new WorktreeFileCaptureError('inconsistent');
+                  hash.update(chunk.subarray(0, bytesRead));
+                  offset += bytesRead;
+                }
+                if (hash.digest('hex') === afterHash) return true;
+              }
+              const actualHash = await runGit(['hash-object', `--path=${file.path}`, '--stdin'], {
                 stdinFd: handle.fd,
                 maxOutputBytes: 65,
-              }),
+              });
+              return decodeWorktreeUtf8(actualHash) === `${afterHash}\n`;
+            },
             { preVerified: true }
           );
-          if (decodeWorktreeUtf8(actualHash) !== `${afterHash}\n`) {
-            throw new WorktreeFileCaptureError('inconsistent');
-          }
+          if (!verified) throw new WorktreeFileCaptureError('inconsistent');
         } else if (file.additions !== 0 || file.deletions !== 0) {
           throw new WorktreeFileCaptureError('inconsistent');
         }
@@ -1212,6 +1682,31 @@ async function collectSnapshotFiles({
     }
   }
 
+  const contentBlobRequests: BlobRequest[] = [];
+  for (const file of captureContent ? ordered : []) {
+    const identity = worktreeFileIdentity(file);
+    const input = contentInputs.get(identity);
+    const index = indices.get(identity);
+    if (!input || index === undefined) continue;
+    if (file.status === 'deleted') {
+      if (input.bytes) continue;
+      const beforeRef =
+        file.scope === 'uncommitted' ? summary.comparison.head : summary.comparison.mergeBase;
+      contentBlobRequests.push({
+        ref: beforeRef,
+        path: file.path,
+        maxBytes: MAX_WORKTREE_CONTENT_BYTES - 1,
+      });
+    } else if (file.scope === 'against-base-branch') {
+      contentBlobRequests.push({
+        ref: summary.comparison.head,
+        path: file.path,
+        maxBytes: MAX_WORKTREE_CONTENT_BYTES - 1,
+      });
+    }
+  }
+  await prefetchBlobs(contentBlobRequests);
+
   for (const file of captureContent ? ordered : []) {
     const identity = worktreeFileIdentity(file);
     const input = contentInputs.get(identity);
@@ -1230,10 +1725,10 @@ async function collectSnapshotFiles({
           bytes = input.bytes;
           stateVerified = true;
         } else {
-          bytes = await readBlob(beforeRef, file.path, MAX_WORKTREE_CONTENT_BYTES - 1);
+          bytes = await getBlob(beforeRef, file.path, MAX_WORKTREE_CONTENT_BYTES - 1);
         }
       } else if (file.scope === 'against-base-branch') {
-        bytes = await readBlob(summary.comparison.head, file.path, MAX_WORKTREE_CONTENT_BYTES - 1);
+        bytes = await getBlob(summary.comparison.head, file.path, MAX_WORKTREE_CONTENT_BYTES - 1);
       } else {
         if (!input.state?.stat || input.state.stat.size >= MAX_WORKTREE_CONTENT_BYTES) {
           throw new WorktreeFileCaptureError('too_large');

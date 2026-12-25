@@ -222,9 +222,6 @@ export function PrReviewCopyFixture() {
             },
             isRetrying: false,
           }}
-          onRefetch={async () => {
-            await queryClient.invalidateQueries();
-          }}
           onDismiss={() => {
             router.back();
           }}

@@ -235,6 +235,7 @@ describe('PrReviewMergeScreen provider-read gating', () => {
     const sheet = oneSheet(renderer);
     expect(sheet.props.mergeState).toEqual({ ...gitlabMergeState, canMerge: true });
     expect(sheet.props.autoMergeCapability).toEqual(autoMergeUnsupported);
+    expect(sheet.props).not.toHaveProperty('onRefetch');
     expect(findError(renderer)).toHaveLength(0);
     unmount();
   });

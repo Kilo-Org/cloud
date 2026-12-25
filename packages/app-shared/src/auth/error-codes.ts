@@ -2,10 +2,15 @@ import { PENDING_LINK_FAILURES } from './native-auth-contract';
 import { SIGN_IN_METHOD_SSO_REQUIRED_ERROR } from './sign-in-methods';
 
 /**
- * Every server auth error code that a sign-in or sign-up surface can show.
+ * The shared app-level server auth error codes a sign-in or sign-up surface can
+ * show.
  *
- * This tuple is the single runtime source for the code contract: web and mobile
- * maps key off `AuthErrorType` so a code added here must be handled everywhere.
+ * This tuple is the single runtime source for the shared code contract: web and
+ * mobile maps key off `AuthErrorType`, so a code added here must be handled
+ * everywhere. Surface-specific codes are outside this contract—NextAuth
+ * redirects such as `OAUTH_ERROR` and `SIGN-IN-UNFINISHED`, the remaining
+ * sign-in method change page errors, and mobile's lowercase native refusal
+ * codes each have their own maps.
  */
 export const AUTH_ERROR_CODES = [
   'BLOCKED',

@@ -26,3 +26,7 @@ it('keeps the existing shared auth error copy', () => {
   expect(mapErrorKey('SSO_ERROR')).toBe('authErrors.ssoError');
   expect(mapErrorKey('ADMISSION_REQUIRED')).toBe('authErrors.admissionRequired');
 });
+
+it('keeps generic copy for a refused sign-in method link instead of the SSO sign-in prompt', () => {
+  expect(mapErrorKey('SIGN-IN-METHOD-SSO-REQUIRED')).toBe('authErrors.default');
+});

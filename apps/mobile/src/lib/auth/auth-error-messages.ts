@@ -49,7 +49,9 @@ export const SHARED_AUTH_ERROR_KEYS = {
   'EMAIL-REQUIRED': 'authErrors.default',
   // Admission: server refuses the device under enforce mode — non-retryable.
   ADMISSION_REQUIRED: 'authErrors.admissionRequired',
-  'SIGN-IN-METHOD-SSO-REQUIRED': 'authErrors.ssoError',
+  // The page error for a refused account-linking change, not a sign-in SSO prompt:
+  // it has no "More sign-in options" CTA to point at, so it keeps generic copy.
+  'SIGN-IN-METHOD-SSO-REQUIRED': 'authErrors.default',
 } satisfies Record<AuthErrorType, AuthErrorMessageKey>;
 
 /** Mobile-only server and client error codes, keeping their existing copy. */

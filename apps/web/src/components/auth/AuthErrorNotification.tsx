@@ -142,7 +142,10 @@ const AUTH_ERROR_COPY: Readonly<Record<Exclude<AuthErrorType, 'BLOCKED'>, ErrorC
   },
   ADMISSION_REQUIRED: {
     title: 'Device Verification Required',
-    body: 'This device could not be verified. Use another sign-in option or sign in on the web.',
+    body: ({ shell }) =>
+      shell
+        ? 'This device could not be verified. Use another sign-in option or sign in with a web browser on another device.'
+        : 'This device could not be verified. Use another sign-in option or try again on another device.',
   },
   SSO_ERROR: {
     title: 'Single Sign-on Required',

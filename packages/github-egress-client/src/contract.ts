@@ -35,6 +35,12 @@ export function githubEgressAudience(host: string): GitHubEgressAudience | null 
   }
 }
 
+/** A lowercase slug: the caller path segment and the scope's permission part. */
+export const GITHUB_EGRESS_CALLER_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+/** The organization and request id formats the egress accepts. */
+export const GITHUB_EGRESS_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Carries the STS service token; `Authorization` carries the GitHub credential. */
 export const GITHUB_EGRESS_AUTHORIZATION_HEADER = 'kilo-egress-authorization';
 /**

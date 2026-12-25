@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { Readable, Transform } from 'node:stream';
 import {
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
+  GITHUB_EGRESS_CALLER_PATTERN,
   GITHUB_EGRESS_DENIED_EVENT,
   GITHUB_EGRESS_ORGANIZATION_HEADER,
   GITHUB_EGRESS_REFUSAL_HEADER,
   GITHUB_EGRESS_REQUEST_EVENT,
   GITHUB_EGRESS_REQUEST_ID_HEADER,
+  GITHUB_EGRESS_UUID_PATTERN,
   githubEgressAudience,
   type GitHubEgressAudience,
   type GitHubEgressReason,
@@ -15,11 +17,6 @@ import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { failureResponse, type Verifier, type VerifyResult } from '@kilocode/verify';
 import { createLimits, type LimitConfig, type Limits } from './limits';
 import { UpstreamError, type Upstream, type UpstreamResponse } from './upstream';
-
-/** The caller slug is the path's first segment and the scope's permission part. */
-const CALLER_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
-/** The organization and the request id are UUIDs; a bad organization is refused, a bad id replaced. */
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Default streamed and declared request body bound (design section 7.6). */
 export const DEFAULT_MAX_REQUEST_BYTES = 8 * 1024 * 1024;
@@ -147,7 +144,7 @@ function parseTarget(target: string): ParsedTarget {
   if (caller === '' || host === '') {
     return { ok: false, status: 400, reason: 'egress_invalid_request', code: 'invalid_target' };
   }
-  if (!CALLER_PATTERN.test(caller)) {
+  if (!GITHUB_EGRESS_CALLER_PATTERN.test(caller)) {
     return { ok: false, status: 400, reason: 'egress_invalid_request', code: 'caller_invalid' };
   }
   const audience = githubEgressAudience(host);
@@ -329,7 +326,8 @@ export function createEgress(
   return async request => {
     const startedAt = now();
     const given = request.headers.get(GITHUB_EGRESS_REQUEST_ID_HEADER);
-    const requestId = given !== null && UUID_PATTERN.test(given) ? given : requestIdOf();
+    const requestId =
+      given !== null && GITHUB_EGRESS_UUID_PATTERN.test(given) ? given : requestIdOf();
     const line: Omit<EgressLogLine, 'event'> = {
       egress_request_id: requestId,
       caller: null,
@@ -387,7 +385,7 @@ export function createEgress(
     if (organizationHeader === null) {
       return refuse(400, 'egress_invalid_request', 'org_missing');
     }
-    if (!UUID_PATTERN.test(organizationHeader)) {
+    if (!GITHUB_EGRESS_UUID_PATTERN.test(organizationHeader)) {
       return refuse(400, 'egress_invalid_request', 'org_malformed');
     }
     // One key per organization whatever its case; the client sends lowercase.

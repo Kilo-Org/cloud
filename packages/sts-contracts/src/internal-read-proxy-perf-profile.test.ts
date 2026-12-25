@@ -19,7 +19,9 @@ import {
   InternalReadProxyPprofResultSchema,
   InternalReadProxyTraceWaterfallRequestSchema,
   InternalReadProxyTraceWaterfallResultSchema,
+  PERF_PROFILE_MAX_DURATION_MS,
   PERF_PROFILE_MAX_FRAMES_PER_PROFILE,
+  PERF_PROFILE_MAX_LINE,
   PERF_PROFILE_MAX_PROFILES,
   PERF_PROFILE_MAX_SPANS,
   PERF_PROFILE_MAX_TRACE_RECORDS,
@@ -255,6 +257,36 @@ describe('perf-profile internal read proxy contracts', () => {
   ];
   it.each(invalidResponses)('rejects invalid response shape: %s', (_label, schema, input) => {
     expect(schema.safeParse(input).success).toBe(false);
+  });
+
+  it('enforces the shared line and duration contract limits on profiles and traces', () => {
+    const frameWithLine = (line: number) => ({
+      profiles: [{ ...PROFILE, frames: [{ ...FRAME, line }] }],
+    });
+    expect(
+      InternalReadProxyPprofFlamegraphSchema.safeParse(frameWithLine(PERF_PROFILE_MAX_LINE)).success
+    ).toBe(true);
+    expect(
+      InternalReadProxyPprofFlamegraphSchema.safeParse(frameWithLine(PERF_PROFILE_MAX_LINE + 1))
+        .success
+    ).toBe(false);
+
+    const resultWithDuration = (p95Ms: number) => ({
+      status: 'ok',
+      durationMs: 1,
+      rowCount: 1,
+      traces: [{ traceId: 'trace-1', spans: [{ ...SPAN, p95Ms }] }],
+    });
+    expect(
+      InternalReadProxyTraceWaterfallResultSchema.safeParse(
+        resultWithDuration(PERF_PROFILE_MAX_DURATION_MS)
+      ).success
+    ).toBe(true);
+    expect(
+      InternalReadProxyTraceWaterfallResultSchema.safeParse(
+        resultWithDuration(PERF_PROFILE_MAX_DURATION_MS + 1)
+      ).success
+    ).toBe(false);
   });
 
   it('accepts perf-profile audit events only with its own operations', () => {

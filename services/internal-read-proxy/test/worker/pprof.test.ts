@@ -1,3 +1,4 @@
+import { PERF_PROFILE_MAX_LINE } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { decodePprofProfile } from '../../src/perf-profile/pprof';
 
@@ -315,6 +316,37 @@ describe('pprof decoder frame caching', () => {
     // hugePath capped at 4,096 chars has ~1,024 "seg" segments + 2 prefix segments + 1 symbol + 1 service;
     // without memoization + raw cap, 200 functions * 5,003 segments would exceed 1,000,000 calls.
     expect(redact.mock.calls.length).toBeLessThan(1_500);
+  });
+
+  it('strips query and hash suffixes from file paths and enforces the shared line limit', async () => {
+    const raw = profile({
+      strings: ['', 'cpu', 'nanoseconds', 'symbol', 'apps/example/src/route.ts?worker=1#L42'],
+      functions: [fn(1n, 3, 4)],
+      locations: [
+        location(1n, 1n, BigInt(PERF_PROFILE_MAX_LINE)),
+        location(2n, 1n, BigInt(PERF_PROFILE_MAX_LINE + 1)),
+      ],
+      samples: [sample([1n], 2n), sample([2n], 1n)],
+    });
+
+    const outcome = await decodePprofProfile(raw, 'cpu', 'service', value => value);
+    expect(outcome.kind).toBe('ok');
+    if (outcome.kind !== 'ok') return;
+    expect(outcome.profile.frames).toEqual([
+      {
+        cumulativeValue: 2,
+        file: 'apps/example/src/route.ts',
+        line: PERF_PROFILE_MAX_LINE,
+        selfValue: 2,
+        symbol: 'symbol',
+      },
+      {
+        cumulativeValue: 1,
+        file: 'apps/example/src/route.ts',
+        selfValue: 1,
+        symbol: 'symbol',
+      },
+    ]);
   });
 
   it('fails closed with [truncated] on oversized raw strings instead of emitting unredacted prefixes', async () => {

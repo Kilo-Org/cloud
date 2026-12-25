@@ -43,6 +43,8 @@ export const PERF_PROFILE_MAX_SYMBOL_CHARS = 240;
 export const PERF_PROFILE_MAX_SERVICE_CHARS = 120;
 export const PERF_PROFILE_MAX_TRACE_ID_CHARS = 128;
 export const PERF_PROFILE_MAX_SPAN_ID_CHARS = 128;
+export const PERF_PROFILE_MAX_LINE = 10_000_000;
+export const PERF_PROFILE_MAX_DURATION_MS = 86_400_000;
 
 const PerfProfileRequestShape = {
   repo: PerfProfileRepoSchema,
@@ -93,7 +95,7 @@ export type InternalReadProxyCloudflarePprofRequest = z.infer<
 export type InternalReadProxyPprofRequest = InternalReadProxyCloudflarePprofRequest;
 export type InternalReadProxyTraceWaterfallRequest = InternalReadProxyPerfProfileRequest;
 
-const positiveLine = z.number().int().positive().max(10_000_000);
+const positiveLine = z.number().int().positive().max(PERF_PROFILE_MAX_LINE);
 
 export const InternalReadProxyPprofFrameSchema = z
   .strictObject({
@@ -138,7 +140,7 @@ export const InternalReadProxyTraceSpanSchema = z
     file: z.string().trim().min(1).max(PERF_PROFILE_MAX_SYMBOL_CHARS).optional(),
     line: positiveLine.optional(),
     name: z.string().trim().min(1).max(PERF_PROFILE_MAX_SYMBOL_CHARS),
-    p95Ms: z.number().finite().nonnegative().max(86_400_000),
+    p95Ms: z.number().finite().nonnegative().max(PERF_PROFILE_MAX_DURATION_MS),
     parentSpanId: z.string().trim().min(1).max(PERF_PROFILE_MAX_SPAN_ID_CHARS).optional(),
     service: z.string().trim().min(1).max(PERF_PROFILE_MAX_SERVICE_CHARS),
     spanId: z.string().trim().min(1).max(PERF_PROFILE_MAX_SPAN_ID_CHARS),

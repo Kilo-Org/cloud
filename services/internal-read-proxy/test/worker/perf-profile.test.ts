@@ -3,6 +3,8 @@ import {
   InternalReadProxyPprofResultSchema,
   InternalReadProxyTraceWaterfallResultSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
+  PERF_PROFILE_MAX_DURATION_MS,
+  PERF_PROFILE_MAX_LINE,
   PERF_PROFILE_MAX_PROFILES,
   STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
   type BundleResult,
@@ -1436,6 +1438,60 @@ describe('projectSentrySpans redaction memoization', () => {
     const result = projectSentrySpans([payload], allowed, redact);
     expect(result).not.toBeNull();
     expect(counts.get(longName)).toBe(3);
+  });
+
+  it('strips query and hash suffixes from file paths and enforces shared line and duration limits', () => {
+    const payload = {
+      data: [
+        row({
+          trace: 'trace-1',
+          span_id: 'span-1',
+          duration: PERF_PROFILE_MAX_DURATION_MS,
+          'code.filepath': 'apps/web/src/route.ts?worker=1#L42',
+          'code.lineno': PERF_PROFILE_MAX_LINE,
+        }),
+        row({
+          trace: 'trace-1',
+          span_id: 'span-2',
+          duration: 1,
+          'code.filepath': 'apps/web/src/second.ts?worker=1',
+          'code.lineno': PERF_PROFILE_MAX_LINE + 1,
+        }),
+        row({
+          trace: 'trace-1',
+          span_id: 'span-3',
+          duration: PERF_PROFILE_MAX_DURATION_MS + 1,
+          'code.filepath': 'apps/web/src/skipped.ts',
+        }),
+      ],
+    };
+    const result = projectSentrySpans([payload], allowed, value => value);
+    expect(result).toEqual({
+      traces: [
+        {
+          traceId: 'trace-1',
+          spans: [
+            {
+              count: 1,
+              file: 'apps/web/src/route.ts',
+              line: PERF_PROFILE_MAX_LINE,
+              name: 'operation',
+              p95Ms: PERF_PROFILE_MAX_DURATION_MS,
+              service: 'kilo',
+              spanId: 'span-1',
+            },
+            {
+              count: 1,
+              file: 'apps/web/src/second.ts',
+              name: 'operation',
+              p95Ms: 1,
+              service: 'kilo',
+              spanId: 'span-2',
+            },
+          ],
+        },
+      ],
+    });
   });
 
   it('does not retain memoized redactions across calls', () => {

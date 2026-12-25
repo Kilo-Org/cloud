@@ -159,6 +159,7 @@ type KiloSdkOversizedItemPolicy = 'skip' | 'fail';
 type KiloSdkHistoryCandidateRead =
   | { kind: 'value'; value: Record<string, unknown> }
   | { kind: 'missing' }
+  | { kind: 'body_missing' }
   | KiloSdkIntrinsicallyTooLarge
   | KiloSdkHistoryReadFailure;
 
@@ -222,7 +223,7 @@ export async function readKiloSdkMessages(
           before,
           includePreviousLayout
         )
-      : await enumerateUnboundedKiloSdkMessageInfos(db, r2, budget);
+      : await enumerateUnboundedKiloSdkMessageInfos(db, r2, budget, includePreviousLayout);
   if (isKiloSdkHistoryReadFailure(enumerated)) {
     return enumerated;
   }
@@ -473,7 +474,7 @@ function resolveKiloSdkHistoryCandidateOutcome(
   oversizedItemPolicy: KiloSdkOversizedItemPolicy,
   phase: KiloSdkHistoryReadPhase
 ): KiloSdkHistoryCandidateOutcome {
-  if (materialized.kind === 'missing') {
+  if (materialized.kind === 'missing' || materialized.kind === 'body_missing') {
     return { kind: 'skip' };
   }
   if (materialized.kind === 'intrinsically_too_large') {
@@ -669,7 +670,10 @@ async function enumerateBoundedKiloSdkMessageInfos(
               'message_scan'
             );
             if (outcome.kind === 'skip') {
-              if (materialized.kind === 'intrinsically_too_large') {
+              if (
+                materialized.kind === 'intrinsically_too_large' ||
+                materialized.kind === 'body_missing'
+              ) {
                 const omittedRows = countOmittedKiloSdkMessageRows(
                   db,
                   row.item_id,
@@ -734,9 +738,11 @@ async function enumerateBoundedKiloSdkMessageInfos(
 async function enumerateUnboundedKiloSdkMessageInfos(
   db: DrizzleSqliteDODatabase,
   r2: R2Bucket,
-  budget: KiloSdkHistoryReadBudget
+  budget: KiloSdkHistoryReadBudget,
+  includePreviousLayout: PreviousPartLayoutChecker
 ): Promise<KiloSdkMessageInfoEnumeration | KiloSdkHistoryReadFailure> {
   const messages: MaterializedKiloSdkMessage[] = [];
+  let omittedItemCount = 0;
   let lastMessageRowId = 0;
   for (;;) {
     const messageRowIds = db
@@ -790,6 +796,16 @@ async function enumerateUnboundedKiloSdkMessageInfos(
               return { kind: 'invalid_data' };
             }
             messages.push({ info: outcome.value, identity });
+          } else if (materialized.kind === 'body_missing') {
+            const omittedRows = countOmittedKiloSdkMessageRows(
+              db,
+              messageRowId.item_id,
+              includePreviousLayout
+            );
+            if (omittedRows.kind === 'invalid_data') {
+              return omittedRows;
+            }
+            omittedItemCount += omittedRows.count;
           }
           lastMessageRowId = messageRowId.id;
         }
@@ -800,7 +816,7 @@ async function enumerateUnboundedKiloSdkMessageInfos(
     if (messageRowIds.length < KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE) break;
   }
   messages.sort(compareKiloSdkMessageInfo).reverse();
-  return { pageNewestFirst: messages, nextCursor: null, omittedItemCount: 0 };
+  return { pageNewestFirst: messages, nextCursor: null, omittedItemCount };
 }
 
 type KiloSdkMessagePartRowCount = { kind: 'count'; count: number } | KiloSdkInvalidData;
@@ -1521,8 +1537,11 @@ export async function readKiloSdkHistoryCandidate(
   }
 
   const current = resolveItem(rowId);
-  if (!current || isSameItemReference(item, current)) {
+  if (!current) {
     return materialized;
+  }
+  if (isSameItemReference(item, current)) {
+    return { kind: 'body_missing' };
   }
   return readKiloSdkHistoryItem(current, r2, budget, phase, prefetch);
 }

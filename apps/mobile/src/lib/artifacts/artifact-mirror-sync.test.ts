@@ -104,7 +104,7 @@ const fakeFs = vi.hoisted(() => {
 
     override get exists(): boolean {
       stats.fileExistsChecks += 1;
-      return super.exists;
+      return createdPaths.has(this.path) && !deletedPaths.has(this.path);
     }
   }
 

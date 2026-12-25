@@ -1,6 +1,12 @@
+/* eslint-disable max-lines -- the retry batching, session queue, and release protocols share one mock set */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import {
+  attemptLogoutReconciliation,
+  awaitLogoutReconciliationSettled,
+  hasPendingActivityUnregister,
+} from '@/lib/auth/logout-reconciliation';
 
 import {
   _androidSessionGenerationCountForTests,
@@ -13,7 +19,7 @@ import {
   retryAndroidSessionTokens,
   setAndroidSessionScope,
 } from './session-activity-tokens-android';
-import { resetTokenMutationQueue } from './token-mutation-queue';
+import { enqueueTokenMutation, resetTokenMutationQueue } from './token-mutation-queue';
 
 const mocks = vi.hoisted(() => ({
   register: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
@@ -141,6 +147,204 @@ describe('registerAndroidSessionToken', () => {
     await retryAndroidSessionTokens();
 
     expect(mocks.register).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('retryAndroidSessionTokens batching', () => {
+  it('reads the device token and checks logout reconciliation once for a batch of pending follows', async () => {
+    mocks.register.mockRejectedValue(new Error('offline'));
+    await Promise.all(
+      ['session-1', 'session-2', 'session-3'].map(sessionId =>
+        registerAndroidSessionToken({ ...FOLLOW, sessionId })
+      )
+    );
+    vi.clearAllMocks();
+    mocks.register.mockResolvedValue({ success: true });
+    let tokenReads = 0;
+    _setDevicePushTokenReaderForTests(() => {
+      tokenReads += 1;
+      return Promise.resolve(mocks.deviceToken);
+    });
+
+    await retryAndroidSessionTokens();
+
+    expect(tokenReads).toBe(1);
+    expect(attemptLogoutReconciliation).toHaveBeenCalledTimes(1);
+    expect(awaitLogoutReconciliationSettled).toHaveBeenCalledTimes(1);
+    expect(hasPendingActivityUnregister).toHaveBeenCalledTimes(1);
+    expect(mocks.register).toHaveBeenCalledTimes(3);
+  });
+
+  it('prunes stale follows without reading the device token or checking logout reconciliation', async () => {
+    mocks.register.mockRejectedValueOnce(new Error('offline'));
+    await registerAndroidSessionToken(FOLLOW);
+    expect(_androidSessionGenerationCountForTests()).toBe(1);
+    bumpAuthEpoch();
+    let tokenReads = 0;
+    _setDevicePushTokenReaderForTests(() => {
+      tokenReads += 1;
+      return Promise.resolve(mocks.deviceToken);
+    });
+    vi.clearAllMocks();
+
+    await retryAndroidSessionTokens();
+
+    expect(tokenReads).toBe(0);
+    expect(attemptLogoutReconciliation).not.toHaveBeenCalled();
+    expect(awaitLogoutReconciliationSettled).not.toHaveBeenCalled();
+    expect(hasPendingActivityUnregister).not.toHaveBeenCalled();
+    expect(mocks.register).not.toHaveBeenCalled();
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+    expect(_androidSessionGenerationCountForTests()).toBe(0);
+  });
+
+  it('drops a follow that left the scope while the batch token was read without reconciling', async () => {
+    mocks.register.mockRejectedValueOnce(new Error('offline'));
+    await registerAndroidSessionToken(FOLLOW);
+    const tokenGate = Promise.withResolvers<string | null>();
+    _setDevicePushTokenReaderForTests(() => tokenGate.promise);
+    vi.clearAllMocks();
+
+    const retry = retryAndroidSessionTokens();
+    bumpAuthEpoch();
+    tokenGate.resolve(mocks.deviceToken);
+    await retry;
+
+    expect(attemptLogoutReconciliation).not.toHaveBeenCalled();
+    expect(awaitLogoutReconciliationSettled).not.toHaveBeenCalled();
+    expect(hasPendingActivityUnregister).not.toHaveBeenCalled();
+    expect(mocks.register).not.toHaveBeenCalled();
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+    expect(_androidSessionGenerationCountForTests()).toBe(0);
+  });
+
+  it('keeps follows pending instead of rejecting when a batch lookup fails', async () => {
+    mocks.register.mockRejectedValueOnce(new Error('offline'));
+    await registerAndroidSessionToken(FOLLOW);
+    vi.mocked(awaitLogoutReconciliationSettled).mockRejectedValueOnce(new Error('locked'));
+
+    await expect(retryAndroidSessionTokens()).resolves.toBeUndefined();
+    expect(isAndroidSessionTokenPending('session-1')).toBe(true);
+    expect(_androidSessionGenerationCountForTests()).toBe(1);
+
+    vi.mocked(hasPendingActivityUnregister).mockRejectedValueOnce(new Error('locked'));
+    await expect(retryAndroidSessionTokens()).resolves.toBeUndefined();
+    expect(isAndroidSessionTokenPending('session-1')).toBe(true);
+    expect(mocks.register).toHaveBeenCalledTimes(1);
+
+    mocks.register.mockResolvedValue({ success: true });
+    await retryAndroidSessionTokens();
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+    expect(mocks.register).toHaveBeenCalledTimes(2);
+  });
+
+  it('registers unrelated followed sessions without waiting for each other', async () => {
+    const gate = Promise.withResolvers<{ success: boolean }>();
+    mocks.register.mockReturnValueOnce(gate.promise);
+    const first = registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-1' });
+    await vi.waitFor(() => {
+      expect(mocks.register).toHaveBeenCalledTimes(1);
+    });
+    const second = registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-2' });
+    await vi.waitFor(() => {
+      expect(mocks.register).toHaveBeenCalledTimes(2);
+    });
+    gate.resolve({ success: true });
+    await Promise.all([first, second]);
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-2')).toBe(false);
+  });
+});
+
+describe('enqueueTokenMutation', () => {
+  it('keeps keyed mutations FIFO while an unkeyed mutation acts as a global barrier', async () => {
+    const events: string[] = [];
+    const firstGate = Promise.withResolvers<undefined>();
+    const globalGate = Promise.withResolvers<undefined>();
+    const first = enqueueTokenMutation(async () => {
+      events.push('first:start');
+      await firstGate.promise;
+      events.push('first:end');
+    }, 'android-session:session-1');
+    await vi.waitFor(() => {
+      expect(events).toEqual(['first:start']);
+    });
+    const global = enqueueTokenMutation(async () => {
+      events.push('global:start');
+      await globalGate.promise;
+      events.push('global:end');
+    });
+    const second = enqueueTokenMutation(() => {
+      events.push('second:start');
+      return Promise.resolve();
+    }, 'android-session:session-2');
+    const sameKey = enqueueTokenMutation(() => {
+      events.push('same:start');
+      return Promise.resolve();
+    }, 'android-session:session-1');
+
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    expect(events).toEqual(['first:start']);
+
+    firstGate.resolve(undefined);
+    await vi.waitFor(() => {
+      expect(events).toEqual(['first:start', 'first:end', 'global:start']);
+    });
+    expect(events).not.toContain('second:start');
+    expect(events).not.toContain('same:start');
+
+    globalGate.resolve(undefined);
+    await Promise.all([first, global, second, sameKey]);
+    expect(events).toEqual([
+      'first:start',
+      'first:end',
+      'global:start',
+      'global:end',
+      'second:start',
+      'same:start',
+    ]);
+  });
+
+  it('cleans up a keyed gate after a rejection so later mutations still run', async () => {
+    const events: string[] = [];
+    const failed = enqueueTokenMutation(async () => {
+      events.push('failed');
+      await Promise.resolve();
+      throw new Error('broken');
+    }, 'android-session:session-1');
+    const queued = enqueueTokenMutation(() => {
+      events.push('queued');
+      return Promise.resolve('ok');
+    }, 'android-session:session-1');
+
+    await expect(failed).rejects.toThrow('broken');
+    await expect(queued).resolves.toBe('ok');
+
+    await expect(
+      enqueueTokenMutation(() => Promise.resolve('later'), 'android-session:session-1')
+    ).resolves.toBe('later');
+    expect(events).toEqual(['failed', 'queued']);
+  });
+
+  it('cleans up the global barrier after a rejection so later mutations still run', async () => {
+    const events: string[] = [];
+    const failed = enqueueTokenMutation(async () => {
+      events.push('failed');
+      await Promise.resolve();
+      throw new Error('broken');
+    });
+    const queued = enqueueTokenMutation(() => {
+      events.push('queued');
+      return Promise.resolve('ok');
+    }, 'android-session:session-1');
+
+    await expect(failed).rejects.toThrow('broken');
+    await expect(queued).resolves.toBe('ok');
+
+    await expect(enqueueTokenMutation(() => Promise.resolve('later'))).resolves.toBe('later');
+    expect(events).toEqual(['failed', 'queued']);
   });
 });
 

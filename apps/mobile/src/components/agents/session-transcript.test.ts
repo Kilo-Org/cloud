@@ -11,6 +11,32 @@ import {
   mergeSessionTranscript,
   TRANSCRIPT_TIME_MARKER_GAP_MS,
 } from '@/components/agents/session-transcript';
+import type * as SessionTranscriptMemo from '@/components/agents/session-transcript-memo';
+
+const transcriptMemoCalls = vi.hoisted(() => ({
+  visibleParts: 0,
+  messageFragment: 0,
+  toolRun: 0,
+}));
+
+vi.mock('@/components/agents/session-transcript-memo', async importOriginal => {
+  const actual = await importOriginal<typeof SessionTranscriptMemo>();
+  return {
+    ...actual,
+    memoizedVisibleParts: (...args: Parameters<typeof actual.memoizedVisibleParts>) => {
+      transcriptMemoCalls.visibleParts += 1;
+      return actual.memoizedVisibleParts(...args);
+    },
+    memoizedMessageFragment: (...args: Parameters<typeof actual.memoizedMessageFragment>) => {
+      transcriptMemoCalls.messageFragment += 1;
+      return actual.memoizedMessageFragment(...args);
+    },
+    memoizedToolRunItem: (...args: Parameters<typeof actual.memoizedToolRunItem>) => {
+      transcriptMemoCalls.toolRun += 1;
+      return actual.memoizedToolRunItem(...args);
+    },
+  };
+});
 
 // `session-transcript` now pulls `session-tool-run`, whose tool-card projection
 // imports the lucide icon barrel. The pure project cannot parse the Flow-sourced
@@ -342,6 +368,12 @@ function isContiguousSuffix(original: string[], next: string[]): boolean {
 
 function messageIdsOf(items: ReturnType<typeof mergeSessionTranscript>): (string | null)[] {
   return items.map(item => getSessionTranscriptItemMessageId(item));
+}
+
+function resetTranscriptMemoCalls(): void {
+  transcriptMemoCalls.visibleParts = 0;
+  transcriptMemoCalls.messageFragment = 0;
+  transcriptMemoCalls.toolRun = 0;
 }
 
 describe('getSessionTranscriptItemMessageId', () => {
@@ -1333,10 +1365,17 @@ describe('condenseTranscriptToolRuns caching', () => {
     const { before, after } = streamingScenario();
 
     const first = condenseTranscriptToolRuns(before);
+    resetTranscriptMemoCalls();
     const second = condenseTranscriptToolRuns(after);
 
     expectPrefixItemsReused(first, second);
     expect(second).not.toBe(first);
+    // The cached prefix is not walked again: only the changed tail is built.
+    expect(transcriptMemoCalls).toEqual({
+      visibleParts: 1,
+      messageFragment: 1,
+      toolRun: 0,
+    });
   });
 
   it('reuses unchanged condensed items when carried keys are passed across a tail delta', () => {
@@ -1345,10 +1384,16 @@ describe('condenseTranscriptToolRuns caching', () => {
 
     const first = condenseTranscriptToolRuns(before);
     const carried = collectTranscriptItemKeysByPart(first);
+    resetTranscriptMemoCalls();
     const second = condenseTranscriptToolRuns(after, carried);
 
     expectPrefixItemsReused(first, second);
     expect(keysOf(second)).toEqual(keysOf(first));
+    expect(transcriptMemoCalls).toEqual({
+      visibleParts: 1,
+      messageFragment: 1,
+      toolRun: 0,
+    });
   });
 
   it('reuses unchanged condensed items across a history prepend', () => {
@@ -1370,6 +1415,29 @@ describe('condenseTranscriptToolRuns caching', () => {
     for (let index = 0; index < first.length; index += 1) {
       expect(prepended[index + 1]).toBe(first[index]);
     }
+
+    // The prepend itself cannot match the cached prefix because index 0 changed;
+    // the next tail delta reuses the prepended prefix from the cache instead.
+    clearCondenseTranscriptCache();
+    const tail = assistantMessageWithTextAt('page_tail', base + 2000);
+    const changedTail = {
+      ...tail,
+      parts: tail.parts.map(part => ({ ...part, text: 'streamed delta' })),
+    };
+    const withTail = condenseTranscriptToolRuns(mergeSessionTranscript([older, ...page, tail], []));
+    resetTranscriptMemoCalls();
+    const withChangedTail = condenseTranscriptToolRuns(
+      mergeSessionTranscript([older, ...page, changedTail], [])
+    );
+
+    for (let index = 0; index < withTail.length - 1; index += 1) {
+      expect(withChangedTail[index]).toBe(withTail[index]);
+    }
+    expect(transcriptMemoCalls).toEqual({
+      visibleParts: 1,
+      messageFragment: 1,
+      toolRun: 0,
+    });
   });
 
   it('does not re-filter unchanged message part arrays on commits or tail deltas', () => {
@@ -1403,6 +1471,39 @@ describe('condenseTranscriptToolRuns caching', () => {
     filterSpy.mockRestore();
   });
 
+  it('reuses every plain fragment when one message splits into more than eight stretches', () => {
+    clearCondenseTranscriptCache();
+    const baseMessage = assistantMessageWithTextAt('msg_many_fragments', base);
+    const parts: ((typeof baseMessage.parts)[number] | ReturnType<typeof toolPart>)[] = [];
+    for (let index = 0; index < 9; index += 1) {
+      parts.push({
+        id: `mf_text_${index}`,
+        sessionID: 'ses_12345678901234567890123456',
+        messageID: 'msg_many_fragments',
+        type: 'text' as const,
+        text: `visible ${index}`,
+      });
+      if (index < 8) {
+        parts.push(toolPart(`mf_tool_${index}a`), toolPart(`mf_tool_${index}b`));
+      }
+    }
+    const manyFragments = { ...baseMessage, parts };
+    const items = mergeSessionTranscript([manyFragments], []);
+
+    const first = condenseTranscriptToolRuns(items);
+    const firstFragments = first.filter(item => item.type === 'message');
+    expect(firstFragments).toHaveLength(9);
+    expect(first.filter(item => item.type === 'tool-run')).toHaveLength(8);
+
+    clearCondenseTranscriptCache();
+    const second = condenseTranscriptToolRuns(items);
+    const secondFragments = second.filter(item => item.type === 'message');
+    expect(secondFragments).toHaveLength(9);
+    for (let index = 0; index < firstFragments.length; index += 1) {
+      expect(secondFragments[index]).toBe(firstFragments[index]);
+    }
+  });
+
   it('skips carried-key lookups for the reused prefix when no suffix key collides', () => {
     clearCondenseTranscriptCache();
     const { before, after } = streamingScenario();
@@ -1431,14 +1532,34 @@ describe('condenseTranscriptToolRuns caching', () => {
       const scenario = streamingScenario();
       const first = condenseTranscriptToolRuns(scenario.before);
       const carried = collectTranscriptItemKeysByPart(first);
+      const prefixPartIds = new Set(['pt1', 'pt2', 'sp1', 'sp2']);
+      const condenseCountingPrefixLookups = (
+        carriedKeys: ReturnType<typeof collectTranscriptItemKeysByPart>
+      ) => {
+        const getSpy = vi.spyOn(Map.prototype, 'get');
+        try {
+          const result = condenseTranscriptToolRuns(scenario.after, carriedKeys);
+          const lookups = getSpy.mock.calls.filter(
+            ([key]) => typeof key === 'string' && prefixPartIds.has(key)
+          ).length;
+          return { result, lookups };
+        } finally {
+          getSpy.mockRestore();
+        }
+      };
 
       vi.setSystemTime(10_000 + CONDENSE_TRANSCRIPT_CACHE_TTL_MS + 1);
-      const expired = condenseTranscriptToolRuns(scenario.after, carried);
-      expect(keysOf(expired)).toEqual(keysOf(first));
+      const expired = condenseCountingPrefixLookups(carried);
+      expect(keysOf(expired.result)).toEqual(keysOf(first));
+      expect(expired.lookups).toBeGreaterThan(0);
 
+      // Provenance matches the expired call's output, so if the explicit clear
+      // were a no-op the fresh entry would still skip the prefix lookups.
       clearCondenseTranscriptCache();
-      const invalidated = condenseTranscriptToolRuns(scenario.after, carried);
-      expect(keysOf(invalidated)).toEqual(keysOf(first));
+      const carriedAfterExpiry = collectTranscriptItemKeysByPart(expired.result);
+      const invalidated = condenseCountingPrefixLookups(carriedAfterExpiry);
+      expect(keysOf(invalidated.result)).toEqual(keysOf(first));
+      expect(invalidated.lookups).toBeGreaterThan(0);
     } finally {
       vi.useRealTimers();
     }

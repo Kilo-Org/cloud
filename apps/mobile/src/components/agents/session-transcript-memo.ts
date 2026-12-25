@@ -101,8 +101,11 @@ type FragmentMemoEntry = {
   item: SessionTranscriptItem;
 };
 
-const fragmentMemo = new WeakMap<StoredMessage, FragmentMemoEntry[]>();
-const FRAGMENT_MEMO_MAX_ENTRIES = 8;
+// Outer key: the source message. Inner key: the fragment's first part, so each
+// plain stretch gets its own bounded recent-history list instead of every
+// stretch sharing one fixed-size FIFO and thrashing each other.
+const fragmentMemo = new WeakMap<StoredMessage, WeakMap<Part, FragmentMemoEntry[]>>();
+const FRAGMENT_MEMO_MAX_ENTRIES_PER_PART = 8;
 
 function sameParts(left: readonly Part[], right: readonly Part[]): boolean {
   if (left.length !== right.length) {
@@ -119,8 +122,9 @@ function sameParts(left: readonly Part[], right: readonly Part[]): boolean {
 /**
  * The identity-stable `message` fragment for one message's plain stretch, or
  * the original input item when the stretch is the whole message (unsplit).
- * Keyed by the immutable source message and compared by part references and
- * marker values so a streaming delta on another row reuses the exact item.
+ * Keyed by the immutable source message and the fragment's first part, and
+ * compared by part references and marker values so a streaming delta on another
+ * row reuses the exact item.
  */
 export function memoizedMessageFragment({
   message,
@@ -135,7 +139,9 @@ export function memoizedMessageFragment({
   marker: SessionTranscriptTimeMarker | undefined;
   sourceItem: MessageItem | undefined;
 }): SessionTranscriptItem {
-  const entries = fragmentMemo.get(message);
+  const firstPart = parts[0];
+  const entriesByPart = firstPart === undefined ? undefined : fragmentMemo.get(message);
+  const entries = firstPart === undefined ? undefined : entriesByPart?.get(firstPart);
   if (entries !== undefined) {
     for (const entry of entries) {
       if (
@@ -166,18 +172,24 @@ export function memoizedMessageFragment({
   ) {
     item = sourceItem;
   }
-  const nextEntries = entries ?? [];
-  nextEntries.push({
-    parts,
-    visibleCount,
-    markerCreated: marker?.created,
-    markerDayChanged: marker?.dayChanged,
-    item,
-  });
-  if (nextEntries.length > FRAGMENT_MEMO_MAX_ENTRIES) {
-    nextEntries.shift();
+  if (firstPart !== undefined) {
+    const byPart = entriesByPart ?? new WeakMap<Part, FragmentMemoEntry[]>();
+    const nextEntries = byPart.get(firstPart) ?? [];
+    nextEntries.push({
+      parts,
+      visibleCount,
+      markerCreated: marker?.created,
+      markerDayChanged: marker?.dayChanged,
+      item,
+    });
+    if (nextEntries.length > FRAGMENT_MEMO_MAX_ENTRIES_PER_PART) {
+      nextEntries.shift();
+    }
+    byPart.set(firstPart, nextEntries);
+    if (entriesByPart === undefined) {
+      fragmentMemo.set(message, byPart);
+    }
   }
-  fragmentMemo.set(message, nextEntries);
   return item;
 }
 

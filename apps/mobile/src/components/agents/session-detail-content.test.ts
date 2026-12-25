@@ -681,7 +681,7 @@ vi.mock('@/lib/hooks/use-condense-tool-calls-preference', () => ({
 }));
 // The part→item-key map is only read back by the condensed build, so the
 // component must not walk the transcript for it while condensing is off.
-const transcriptKeyCollection = vi.hoisted(() => ({ calls: 0 }));
+const transcriptKeyCollection = vi.hoisted(() => ({ calls: 0, clears: 0 }));
 vi.mock('@/components/agents/session-transcript', async importOriginal => {
   const actual = await importOriginal<typeof SessionTranscript>();
   return {
@@ -691,6 +691,10 @@ vi.mock('@/components/agents/session-transcript', async importOriginal => {
     ) => {
       transcriptKeyCollection.calls += 1;
       return actual.collectTranscriptItemKeysByPart(...args);
+    },
+    clearCondenseTranscriptCache: () => {
+      transcriptKeyCollection.clears += 1;
+      actual.clearCondenseTranscriptCache();
     },
   };
 });
@@ -4513,6 +4517,23 @@ describe('session detail zero-render transcript guard (mobile-app e2-open)', () 
 });
 
 describe('SessionDetailContent condensed tool runs', () => {
+  it('clears the cached condensed prefix when the session changes or the screen unmounts', async () => {
+    condensePreference.value = true;
+    const view = await mountDetails([toolRunMessage(ROOT_ID, 'm2', ['t2'])], {
+      keepInstanceOnSwitch: true,
+    });
+    transcriptKeyCollection.clears = 0;
+
+    await view.switchRoot(NEXT_ROOT_ID);
+    expect(transcriptKeyCollection.clears).toBeGreaterThan(0);
+
+    transcriptKeyCollection.clears = 0;
+    act(() => {
+      view.renderer.unmount();
+    });
+    expect(transcriptKeyCollection.clears).toBeGreaterThan(0);
+  });
+
   it('wraps the condensed run row in MessageErrorBoundary like the per-part path', async () => {
     condensePreference.value = true;
     const view = await mountDetails([toolRunMessage(ROOT_ID, 'm-tool-run', ['t1', 't2'])]);

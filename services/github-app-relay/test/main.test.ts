@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import {
   createServer,
   request as httpRequest,
@@ -15,7 +16,7 @@ import {
 import { createVerifier, type JwksSource } from '@kilocode/verify';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { startRelay, type RunningRelay } from '../src/main';
+import { RELAY_DEFAULTS, startRelay, type RunningRelay } from '../src/main';
 import { RELAY_AUTHORIZATION_HEADER, type StsVerifier } from '../src/relay';
 
 const PRODUCTION_ISSUER = 'https://sts.test';
@@ -306,6 +307,19 @@ async function withTimeout(promise: Promise<unknown>, ms: number, message: strin
     if (timer !== undefined) clearTimeout(timer);
   }
 }
+
+describe('relay deployment defaults', () => {
+  it('derives runtime defaults from deploy/config.json', () => {
+    const config = JSON.parse(
+      readFileSync(new URL('../deploy/config.json', import.meta.url), 'utf8')
+    ) as { publicOrigin: string; loopbackHost: string; loopbackPort: number };
+    expect(RELAY_DEFAULTS).toEqual({
+      publicUrl: config.publicOrigin,
+      loopbackHost: config.loopbackHost,
+      port: config.loopbackPort,
+    });
+  });
+});
 
 describe('the relay process shutdown lifecycle', () => {
   it('drains a held compensating revocation before exit and treats duplicate SIGTERM idempotently', async () => {

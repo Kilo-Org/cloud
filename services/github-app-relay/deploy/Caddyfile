@@ -21,7 +21,7 @@
 	}
 }
 
-github-app-relay.kiloapps.io {
+{$RELAY_PUBLIC_HOST} {
 	tls {
 		protocols tls1.3
 		key_type p384
@@ -31,5 +31,5 @@ github-app-relay.kiloapps.io {
 		}
 	}
 	header Strict-Transport-Security "max-age=63072000; includeSubDomains"
-	reverse_proxy 127.0.0.1:8080
+	reverse_proxy {$RELAY_LOOPBACK_ADDR}
 }

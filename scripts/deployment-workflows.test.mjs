@@ -7695,6 +7695,14 @@ test('services/github-app-relay/deploy/deploy.sh verifies artifacts, retires leg
     mkdirSync(join(relayDir, 'dist'), { recursive: true });
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("relay");\n');
+    writeFileSync(
+      join(relayDir, 'deploy', 'config.json'),
+      JSON.stringify({
+        publicOrigin: 'https://github-app-relay.kiloapps.io',
+        loopbackHost: '127.0.0.1',
+        loopbackPort: 8080,
+      })
+    );
     writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
     writeFileSync(join(relayDir, 'deploy', 'startup.sh'), '[[ $1 == --prepare-caddy ]]\n');
     writeFileSync(
@@ -7793,6 +7801,14 @@ test('services/github-app-relay/deploy/deploy.sh preserves legacy github-relay.s
     mkdirSync(join(relayDir, 'dist'), { recursive: true });
     mkdirSync(join(relayDir, 'deploy'), { recursive: true });
     writeFileSync(join(relayDir, 'dist', 'server.mjs'), 'console.log("app-relay-v1");\n');
+    writeFileSync(
+      join(relayDir, 'deploy', 'config.json'),
+      JSON.stringify({
+        publicOrigin: 'https://github-app-relay.kiloapps.io',
+        loopbackHost: '127.0.0.1',
+        loopbackPort: 8080,
+      })
+    );
     writeFileSync(join(relayDir, 'deploy', 'Caddyfile'), 'github-app-relay.kiloapps.io {}\n');
     writeFileSync(
       join(relayDir, 'deploy', 'startup.sh'),

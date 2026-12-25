@@ -9,6 +9,7 @@ import {
 import {
   DIMENSION_LABELS,
   GRANULARITY_LABELS,
+  USAGE_DIMENSIONS,
   metricLabelForCostSource,
   type CostSource,
   type Dimension,
@@ -33,11 +34,7 @@ export const METRIC_OPTIONS: MetricKey[] = [
 
 const GROUP_BY_OPTIONS: (Dimension | 'none')[] = [
   'none',
-  'feature',
-  'model',
-  'mode',
-  'inferenceProvider',
-  'project',
+  ...USAGE_DIMENSIONS.filter(dimension => dimension !== 'user'),
 ];
 
 export type UsageReportControlsProps = {

@@ -1,9 +1,11 @@
+import { DIMENSION_FILTER_FIELDS } from '@/routers/usage-analytics-schemas';
 import {
   deserializeFiltersFromParams,
   parseDashboardStateFromParams,
   serializeFiltersToParams,
 } from './dashboard-state';
 import { EMPTY_FILTERS, type UsageFilters } from './usage-query-inputs';
+import { USAGE_DIMENSIONS } from './types';
 
 describe('inferenceProvider filter URL persistence', () => {
   it('serializes inferenceProvider include and exclude filters as comma-separated params', () => {
@@ -73,6 +75,24 @@ describe('inferenceProvider filter URL persistence', () => {
 
     expect(state.filters.inferenceProviders).toEqual(['provider-a']);
     expect(state.filters.excludedInferenceProviders).toEqual(['provider-b']);
+  });
+
+  it('round-trips every UI dimension filter through URL params', () => {
+    const original: UsageFilters = { ...EMPTY_FILTERS };
+    for (const dimension of USAGE_DIMENSIONS) {
+      const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
+      original[include] = [`${dimension}-included`];
+      original[exclude] = [`${dimension}-excluded`];
+    }
+    const params = new URLSearchParams();
+
+    serializeFiltersToParams(params, original);
+    for (const dimension of USAGE_DIMENSIONS) {
+      const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
+      expect(params.get(`filter.include.${dimension}`)).toBe(original[include].join(','));
+      expect(params.get(`filter.exclude.${dimension}`)).toBe(original[exclude].join(','));
+    }
+    expect(deserializeFiltersFromParams(params)).toEqual(original);
   });
 
   it('round-trips inferenceProvider filters alone and combined with other dimensions', () => {

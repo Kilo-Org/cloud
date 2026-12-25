@@ -160,6 +160,31 @@ const FiltersShape = {
   excludedProjects: FilterValuesSchema,
 } as const;
 
+/**
+ * The include/exclude filter field names on `UsageAnalyticsFiltersSchema` for
+ * every router dimension. Readers and writers of usage filters derive their
+ * keys from this mapping so a new dimension cannot leave one surface behind.
+ */
+export const DIMENSION_FILTER_FIELDS = {
+  feature: { include: 'features', exclude: 'excludedFeatures' },
+  model: { include: 'models', exclude: 'excludedModels' },
+  autoModel: { include: 'autoModels', exclude: 'excludedAutoModels' },
+  mode: { include: 'modes', exclude: 'excludedModes' },
+  provider: { include: 'providers', exclude: 'excludedProviders' },
+  inferenceProvider: {
+    include: 'inferenceProviders',
+    exclude: 'excludedInferenceProviders',
+  },
+  project: { include: 'projects', exclude: 'excludedProjects' },
+  user: { include: 'userIds', exclude: 'excludedUserIds' },
+} as const satisfies Record<
+  Dimension,
+  {
+    include: keyof typeof FiltersShape;
+    exclude: keyof typeof FiltersShape;
+  }
+>;
+
 /** Half-open window refinement shared by every filters-derived input. */
 export const refineUsageWindow = <T extends z.ZodType<{ startDate: string; endDate: string }>>(
   schema: T

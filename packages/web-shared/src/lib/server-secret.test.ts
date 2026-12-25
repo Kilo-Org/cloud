@@ -119,10 +119,11 @@ describe('secret unavailable classification', () => {
     }
   );
 
-  it('overrides retryable=true for a not_granted secret error', () => {
-    expect(
-      isRetryableSecretUnavailableError(secretError({ reason: 'not_granted', retryable: true }))
-    ).toBe(false);
+  it('overrides retryable=true for a not_granted secret error wrapped in a cause chain', () => {
+    const wrapped = new Error('setup failed', {
+      cause: secretError({ reason: 'not_granted', retryable: true }),
+    });
+    expect(isRetryableSecretUnavailableError(wrapped)).toBe(false);
   });
 });
 

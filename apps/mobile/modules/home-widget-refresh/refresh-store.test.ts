@@ -207,3 +207,25 @@ it('invalidates persisted DPoP nonces on clear, retirement and background disabl
   expect(retire).toContain('clearWidgetDataLocked(defaults)');
   expect(UTS_SOURCE).toContain('static func clearServerNoncesLocked(_ defaults: UserDefaults)');
 });
+
+it('revokes queued grants concurrently and rewrites the queue once per batch', () => {
+  const revokeBody = swiftBlock(STORE_SOURCE, 'static func revokeRetired(');
+  const groupBody = swiftBlock(revokeBody, 'withTaskGroup(');
+
+  // The batch runs under structured concurrency with a fixed concurrency bound.
+  expect(revokeBody).toContain('withTaskGroup');
+  expect(revokeBody).toContain('revocationConcurrency');
+  expect(STORE_SOURCE).toMatch(/static let revocationConcurrency = [0-9]+/);
+
+  // No cross-process lock, keychain rewrite or deletion happens per revoked item
+  // inside the task group.
+  expect(groupBody).not.toMatch(/\blocked\b/);
+  expect(groupBody).not.toContain('writeProtected');
+  expect(groupBody).not.toContain('SecItemDelete');
+
+  // The queue is re-read under the lock and written once after the group ends.
+  const groupEnd = revokeBody.indexOf(groupBody) + groupBody.length;
+  const writeIndex = revokeBody.indexOf('writeProtected(revocationQuery');
+  expect(writeIndex).toBeGreaterThan(groupEnd);
+  expect(revokeBody.match(/writeProtected\(revocationQuery/g) ?? []).toHaveLength(1);
+});

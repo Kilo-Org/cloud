@@ -1,8 +1,6 @@
 /* eslint-disable max-lines -- the cold-start restore, allowlist, takeover and cleanup lifecycle keep their shared scope and identity-tracking state together */
 import { type Query, type QueryClient } from '@tanstack/react-query';
-import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
 import {
-  type AsyncStorage,
   type PersistedClient,
   type Persister,
   persistQueryClientRestore,
@@ -17,18 +15,20 @@ import { isForceStateHoldingReadCache } from '@/lib/force-state-fixture';
 import { READ_CACHE_SCOPE_PREFIX, readCacheScope } from '@/lib/persist/cache-scope';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
-import { exceedsUtf8ByteLimit } from '@/lib/utf8-utils';
+import { utf8ByteLength } from '@/lib/utf8-utils';
 
 /**
  * Encrypted read cache over the SQLCipher KV store (DEC-01).
  *
- * One serialized blob per user per schema version, stored under scope
- * `cache:<userId>:<SCHEMA_VERSION>`. Only allowlisted, successful tRPC
- * queries are dehydrated into the blob; every other query shape (including
- * flat application keys) is denied without throwing. A save is fenced on the
- * auth epoch and the cached authoritative user id captured at persister
- * creation, bounded to 2 MB of serialized JSON (an oversized blob is dropped
- * and the previous blob for the scope is removed), and expires after 24 h.
+ * One scope per user per schema version (`cache:<userId>:<SCHEMA_VERSION>`)
+ * holds a metadata row (`read-cache:meta`) plus one row per persisted query
+ * (`read-cache:q:<queryHash>`). Only allowlisted, successful tRPC queries are
+ * dehydrated into the cache; every other query shape (including flat
+ * application keys) is denied without throwing. A save is fenced on the auth
+ * epoch and the cached authoritative user id captured at persister creation,
+ * writes only added or changed queries, and is bounded to 2 MB of UTF-8 JSON
+ * across the metadata row and every active query row (an oversized cache is
+ * removed without partial writes). The cache expires after 24 h.
  */
 
 // Scope derivation and the schema-version constant live in a module with no
@@ -42,6 +42,12 @@ export const READ_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const READ_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 
 const READ_CACHE_KEY = 'read-cache';
+const READ_CACHE_META_KEY = 'read-cache:meta';
+const READ_CACHE_QUERY_KEY_PREFIX = 'read-cache:q:';
+// Matches the async-storage persister's default throttle window: the first
+// save runs immediately and at most one coalesced trailing save follows per
+// window.
+const READ_CACHE_SAVE_THROTTLE_MS = 1000;
 
 /**
  * The longest the cold-start identity-hint lookup waits for SecureStore before
@@ -58,6 +64,7 @@ export function resetReadCacheForTests(): void {
   coldStartRestoredScope = null;
   coldStartHint = { kind: 'none' };
   activeReadCacheUserId = null;
+  scopePersistenceStates.clear();
   setSignOutActive(false);
 }
 
@@ -328,6 +335,186 @@ type ReadCachePersisterOptions = {
   epoch: number;
 };
 
+const readCacheMetaSchema = z.object({
+  timestamp: z.number(),
+  buster: z.string(),
+  queryHashes: z.array(z.string()),
+});
+
+type ReadCacheMeta = z.infer<typeof readCacheMetaSchema>;
+
+type PersistedQuery = PersistedClient['clientState']['queries'][number];
+type PersistedQueryState = PersistedQuery['state'];
+
+type TrackedQuery = {
+  state: PersistedQueryState;
+  rowBytes: number;
+};
+
+type PendingDeferred = {
+  promise: Promise<undefined>;
+  resolve: (value?: undefined) => void;
+};
+
+type ScopeBaseline =
+  | { kind: 'unreconciled' }
+  | {
+      kind: 'reconciled';
+      trackedQueries: Map<string, TrackedQuery>;
+      storedQueryHashes: Set<string>;
+      storedMetaQueryHashes: string[];
+      storedBuster: string | undefined;
+      hasStoredMeta: boolean;
+    };
+
+type ScopePersistenceState = {
+  baseline: ScopeBaseline;
+  queueTail: Promise<void> | undefined;
+  queueToken: symbol | undefined;
+  latestSubmittedSeq: number;
+  clearVersion: number;
+};
+
+const scopePersistenceStates = new Map<string, ScopePersistenceState>();
+
+function getScopePersistenceState(scope: string): ScopePersistenceState {
+  let state = scopePersistenceStates.get(scope);
+  if (!state) {
+    state = {
+      baseline: { kind: 'unreconciled' },
+      queueTail: undefined,
+      queueToken: undefined,
+      latestSubmittedSeq: 0,
+      clearVersion: 0,
+    };
+    scopePersistenceStates.set(scope, state);
+  }
+  return state;
+}
+
+function invalidateScopePersistencePrefix(prefix: string): void {
+  for (const [scope, state] of scopePersistenceStates) {
+    if (scope.startsWith(prefix)) {
+      state.baseline = { kind: 'unreconciled' };
+      state.clearVersion += 1;
+      state.latestSubmittedSeq += 1;
+      if (state.queueTail === undefined) {
+        scopePersistenceStates.delete(scope);
+      }
+    }
+  }
+}
+
+function enqueueOnScope(
+  scopeState: ScopePersistenceState,
+  operation: () => Promise<void>
+): Promise<void> {
+  const previous = scopeState.queueTail;
+  const token = Symbol('read-cache scope persistence');
+  const run = (async () => {
+    try {
+      if (previous !== undefined) {
+        try {
+          await previous;
+        } catch {
+          // A caller of an earlier explicit removal observes its own failure;
+          // keep the scope queue moving so later operations still settle.
+        }
+      }
+      await operation();
+    } finally {
+      if (scopeState.queueToken === token) {
+        scopeState.queueToken = undefined;
+        scopeState.queueTail = undefined;
+      }
+    }
+  })();
+  scopeState.queueTail = run;
+  scopeState.queueToken = token;
+  return run;
+}
+
+const persistedQueryStateSchema = z.object({
+  data: z.unknown(),
+  dataUpdateCount: z.number(),
+  dataUpdatedAt: z.number(),
+  error: z.custom<Error>().nullable(),
+  errorUpdateCount: z.number(),
+  errorUpdatedAt: z.number(),
+  fetchFailureCount: z.number(),
+  fetchFailureReason: z.custom<Error>().nullable(),
+  fetchMeta: z
+    .object({ fetchMore: z.object({ direction: z.enum(['forward', 'backward']) }).optional() })
+    .nullable(),
+  isInvalidated: z.boolean(),
+  status: z.enum(['pending', 'error', 'success']),
+  fetchStatus: z.enum(['fetching', 'paused', 'idle']),
+});
+
+const persistedQueryRowSchema = z.looseObject({
+  queryHash: z.string(),
+  queryKey: z.array(z.unknown()),
+  dehydratedAt: z.number().optional(),
+  state: persistedQueryStateSchema,
+});
+
+function readCacheQueryRowKey(queryHash: string): string {
+  return `${READ_CACHE_QUERY_KEY_PREFIX}${queryHash}`;
+}
+
+function isReadCacheKey(key: string): boolean {
+  return (
+    key === READ_CACHE_KEY ||
+    key === READ_CACHE_META_KEY ||
+    key.startsWith(READ_CACHE_QUERY_KEY_PREFIX)
+  );
+}
+
+function parseReadCacheMeta(raw: string): ReadCacheMeta {
+  return readCacheMetaSchema.parse(JSON.parse(raw) as unknown);
+}
+
+function parsePersistedQueryRow(raw: string): PersistedQuery | null {
+  try {
+    const parsed = persistedQueryRowSchema.safeParse(JSON.parse(raw) as unknown);
+    if (!parsed.success) {
+      return null;
+    }
+    return { ...parsed.data, dehydratedAt: parsed.data.dehydratedAt ?? 0 };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when a query state carries the same fields the persister serializes.
+ * Keeping the previous state lets a save skip serializing unchanged entries
+ * without ever invoking `JSON.stringify` on their data.
+ */
+function queryStateUnchanged(previous: PersistedQueryState, next: PersistedQueryState): boolean {
+  if (previous === next) {
+    return true;
+  }
+  return (
+    Object.is(previous.data, next.data) &&
+    previous.dataUpdatedAt === next.dataUpdatedAt &&
+    previous.dataUpdateCount === next.dataUpdateCount &&
+    previous.status === next.status &&
+    previous.isInvalidated === next.isInvalidated &&
+    Object.is(previous.error, next.error) &&
+    previous.errorUpdatedAt === next.errorUpdatedAt &&
+    previous.errorUpdateCount === next.errorUpdateCount &&
+    previous.fetchStatus === next.fetchStatus &&
+    previous.fetchFailureCount === next.fetchFailureCount &&
+    Object.is(previous.fetchFailureReason, next.fetchFailureReason) &&
+    Object.is(previous.fetchMeta, next.fetchMeta)
+  );
+}
+
+function queryHashListsEqual(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((hash, index) => hash === right[index]);
+}
+
 /**
  * Creates a `Persister` bound to one user's scope. The epoch and the cached
  * authoritative user id are captured at creation; a mismatch at write time
@@ -347,46 +534,396 @@ export function createReadCachePersister(options: ReadCachePersisterOptions): Pe
   // clearing scopes — even from a persister created at the current epoch while
   // the old user id is cached.
   // A dev-only forced data state (`force-state-fixture.ts`) holds every write
-  // until the app restarts, so the blob keeps the snapshot from before it.
+  // until the app restarts, so the cache keeps the snapshot from before it.
   const isPublicationAllowed = (): boolean =>
     !isSignOutActive() &&
     isCurrentAuthEpoch(epoch) &&
     readCachedUserId(queryClient) === userId &&
     !(__DEV__ && isForceStateHoldingReadCache());
 
-  const storage: AsyncStorage = {
-    getItem: async k => {
-      const value = await encryptedKv.getItem(scope, k);
-      return value;
-    },
-    setItem: async (k, v) => {
-      // The fence also guards the storage write: the async-storage persister
-      // throttles saves, so the actual write can happen after teardown.
-      if (!isPublicationAllowed()) {
-        return;
+  // Coordinate writes, removals, and the dirty-row baseline per scope so the
+  // mounted subscription and one-off writers (such as briefing prunes) never
+  // interleave SQLCipher mutations or publish against a stale baseline.
+  const scopeState = getScopePersistenceState(scope);
+
+  const collectReadCacheKeys = async (
+    extraQueryHashes: readonly string[] = []
+  ): Promise<{ keys: string[]; listedCleanly: boolean }> => {
+    const keys = new Set<string>([READ_CACHE_KEY, READ_CACHE_META_KEY]);
+    if (scopeState.baseline.kind === 'reconciled') {
+      for (const hash of scopeState.baseline.trackedQueries.keys()) {
+        keys.add(readCacheQueryRowKey(hash));
       }
-      // The budget is enforced here, on the string the library already
-      // serialized for this throttled save, so the un-throttled per-change
-      // path never serializes the blob or scans it for its byte length.
-      if (exceedsUtf8ByteLimit(v, READ_CACHE_MAX_BYTES)) {
-        // Oversized blobs are never written partially: the previous blob for
-        // this scope is removed so a stale snapshot cannot survive the write
-        // that replaced it.
-        await encryptedKv.removeItem(scope, k);
-        return;
+      for (const hash of scopeState.baseline.storedQueryHashes) {
+        keys.add(readCacheQueryRowKey(hash));
       }
-      await encryptedKv.setItem(scope, k, v);
-    },
-    removeItem: async k => {
-      await encryptedKv.removeItem(scope, k);
-    },
+      for (const hash of scopeState.baseline.storedMetaQueryHashes) {
+        keys.add(readCacheQueryRowKey(hash));
+      }
+    }
+    for (const hash of extraQueryHashes) {
+      keys.add(readCacheQueryRowKey(hash));
+    }
+    let listedCleanly = false;
+    try {
+      // Enumerating the scope removes any row a crash left outside the
+      // metadata row, while still leaving sibling key families untouched.
+      const entries = await encryptedKv.listEntries(scope);
+      for (const entry of entries) {
+        if (isReadCacheKey(entry.k)) {
+          keys.add(entry.k);
+        }
+      }
+      listedCleanly = true;
+    } catch {
+      // Best effort: the known keys still cover every row this persister
+      // could have written.
+    }
+    return { keys: [...keys], listedCleanly };
   };
 
-  // The library's `persistClient` is the throttle itself and is the only
-  // serializer: it serializes once per save and hands that string to `setItem`,
-  // which holds the publication fence and the 2 MB budget. No wrapper may
-  // serialize on the un-throttled per-change path.
-  return createAsyncStoragePersister({ storage, key: READ_CACHE_KEY });
+  const removeAllReadCacheRows = async (
+    extraQueryHashes: readonly string[] = [],
+    canRemove: () => boolean = () => true
+  ): Promise<{ executed: boolean; listedCleanly: boolean }> => {
+    const { keys, listedCleanly } = await collectReadCacheKeys(extraQueryHashes);
+    if (!canRemove()) {
+      return { executed: false, listedCleanly };
+    }
+    try {
+      await encryptedKv.removeItems(scope, keys);
+    } catch (error: unknown) {
+      scopeState.baseline = { kind: 'unreconciled' };
+      throw error;
+    }
+    return { executed: true, listedCleanly };
+  };
+
+  const restoreClient = async (): Promise<PersistedClient | undefined> => {
+    const metaRaw = await encryptedKv.getItem(scope, READ_CACHE_META_KEY);
+    if (metaRaw === null) {
+      // Legacy single-blob cache written before per-query rows existed.
+      const legacyRaw = await encryptedKv.getItem(scope, READ_CACHE_KEY);
+      if (legacyRaw === null) {
+        return undefined;
+      }
+      return JSON.parse(legacyRaw) as PersistedClient;
+    }
+
+    const meta = parseReadCacheMeta(metaRaw);
+    const queryKeys = meta.queryHashes.map(hash => readCacheQueryRowKey(hash));
+    const rows =
+      queryKeys.length === 0
+        ? new Map<string, string>()
+        : await encryptedKv.getItems(scope, queryKeys);
+    const queries: PersistedQuery[] = [];
+    for (const hash of meta.queryHashes) {
+      const raw = rows.get(readCacheQueryRowKey(hash));
+      if (raw !== undefined) {
+        const query = parsePersistedQueryRow(raw);
+        if (query !== null) {
+          queries.push(query);
+        }
+      }
+    }
+    return {
+      timestamp: meta.timestamp,
+      buster: meta.buster,
+      clientState: { mutations: [], queries },
+    };
+  };
+
+  const persistNow = async (client: PersistedClient): Promise<void> => {
+    if (!isPublicationAllowed()) {
+      return;
+    }
+    const startClearVersion = scopeState.clearVersion;
+    const activeByHash = new Map<string, PersistedQuery>();
+    for (const query of client.clientState.queries) {
+      activeByHash.set(query.queryHash, query);
+    }
+    const activeHashes = [...activeByHash.keys()];
+    const activeSet = new Set(activeHashes);
+
+    const reconciledBaseline =
+      scopeState.baseline.kind === 'reconciled' ? scopeState.baseline : undefined;
+    const nextTracked = new Map<string, TrackedQuery>();
+    const dirtyItems: { k: string; value: string }[] = [];
+    for (const [hash, query] of activeByHash) {
+      const previous = reconciledBaseline?.trackedQueries.get(hash);
+      if (previous && queryStateUnchanged(previous.state, query.state)) {
+        nextTracked.set(hash, { state: query.state, rowBytes: previous.rowBytes });
+      } else {
+        const serialized = JSON.stringify(query);
+        const rowBytes = utf8ByteLength(serialized);
+        dirtyItems.push({ k: readCacheQueryRowKey(hash), value: serialized });
+        nextTracked.set(hash, { state: query.state, rowBytes });
+      }
+    }
+
+    const needsMetaWrite =
+      reconciledBaseline === undefined ||
+      dirtyItems.length > 0 ||
+      !reconciledBaseline.hasStoredMeta ||
+      !queryHashListsEqual(reconciledBaseline.storedMetaQueryHashes, activeHashes) ||
+      reconciledBaseline.storedBuster !== client.buster;
+
+    let metaItem: { k: string; value: string } | undefined = undefined;
+    if (needsMetaWrite) {
+      const metaSerialized = JSON.stringify({
+        timestamp: client.timestamp,
+        buster: client.buster,
+        queryHashes: activeHashes,
+      } satisfies ReadCacheMeta);
+      metaItem = { k: READ_CACHE_META_KEY, value: metaSerialized };
+      let totalBytes = utf8ByteLength(metaSerialized);
+      for (const entry of nextTracked.values()) {
+        totalBytes += entry.rowBytes;
+      }
+      if (totalBytes > READ_CACHE_MAX_BYTES) {
+        if (!isPublicationAllowed()) {
+          return;
+        }
+        // Oversized caches are never written partially: remove every
+        // read-cache row for this scope so no stale snapshot survives.
+        const removal = await removeAllReadCacheRows(activeHashes, isPublicationAllowed);
+        if (!removal.executed) {
+          return;
+        }
+        scopeState.baseline =
+          removal.listedCleanly && scopeState.clearVersion === startClearVersion
+            ? {
+                kind: 'reconciled',
+                trackedQueries: new Map(),
+                storedQueryHashes: new Set(),
+                storedMetaQueryHashes: [],
+                storedBuster: undefined,
+                hasStoredMeta: false,
+              }
+            : { kind: 'unreconciled' };
+        return;
+      }
+    }
+
+    let removedKeys: string[] = [];
+    if (reconciledBaseline !== undefined) {
+      removedKeys = [...reconciledBaseline.storedQueryHashes]
+        .filter(hash => !activeSet.has(hash))
+        .map(hash => readCacheQueryRowKey(hash));
+    } else {
+      // Reconcile the actual keys currently in SQLCipher rather than trusting
+      // `read-cache:meta`, so rows left behind by a failed deletion, a crash,
+      // or a legacy single-blob cache are discovered and cleaned up while
+      // sibling key families remain untouched.
+      const entries = await encryptedKv.listEntries(scope);
+      for (const entry of entries) {
+        if (entry.k === READ_CACHE_KEY) {
+          removedKeys.push(READ_CACHE_KEY);
+        } else if (entry.k.startsWith(READ_CACHE_QUERY_KEY_PREFIX)) {
+          const hash = entry.k.slice(READ_CACHE_QUERY_KEY_PREFIX.length);
+          if (!activeSet.has(hash)) {
+            removedKeys.push(entry.k);
+          }
+        }
+      }
+    }
+
+    if (removedKeys.length === 0 && metaItem === undefined) {
+      return;
+    }
+
+    if (!isPublicationAllowed()) {
+      return;
+    }
+
+    // Remove obsolete rows before writing the new metadata so a failed
+    // deletion cannot leave removed rows undiscoverable behind updated
+    // metadata, and a failure after deletion never leaves pruned entries
+    // behind. Any failure or mid-commit fence stop invalidates the in-memory
+    // baseline so the next save reconciles actual scope keys via `listEntries`.
+    let removedExecuted = false;
+    try {
+      if (removedKeys.length > 0) {
+        await encryptedKv.removeItems(scope, [...new Set(removedKeys)]);
+        removedExecuted = true;
+      }
+      if (metaItem !== undefined) {
+        if (!isPublicationAllowed()) {
+          if (removedExecuted) {
+            scopeState.baseline = { kind: 'unreconciled' };
+          }
+          return;
+        }
+        await encryptedKv.setItems(scope, [metaItem, ...dirtyItems]);
+      }
+    } catch (error: unknown) {
+      scopeState.baseline = { kind: 'unreconciled' };
+      throw error;
+    }
+
+    scopeState.baseline =
+      scopeState.clearVersion === startClearVersion
+        ? {
+            kind: 'reconciled',
+            trackedQueries: nextTracked,
+            storedQueryHashes: new Set(activeHashes),
+            storedMetaQueryHashes: activeHashes,
+            storedBuster: client.buster,
+            hasStoredMeta: metaItem !== undefined || reconciledBaseline?.hasStoredMeta === true,
+          }
+        : { kind: 'unreconciled' };
+  };
+
+  const persistNowBestEffort = async (client: PersistedClient): Promise<void> => {
+    try {
+      await persistNow(client);
+    } catch {
+      // Best effort: TanStack's `persistQueryClientSubscribe` invokes
+      // `persistQueryClientSave` without awaiting or catching it, matching
+      // `createAsyncStoragePersister`'s non-rejecting save contract while
+      // keeping the next snapshot retryable.
+    }
+  };
+
+  let lastSaveAt = -Infinity;
+  let trailingTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+  let pendingSave: { client: PersistedClient; seq: number } | undefined = undefined;
+  let pendingDeferred: PendingDeferred | undefined = undefined;
+  let inFlightCount = 0;
+
+  const createDeferred = (): PendingDeferred => {
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+    return {
+      promise,
+      resolve: value => {
+        resolve(value);
+      },
+    };
+  };
+
+  const clearTrailingTimer = (): void => {
+    if (trailingTimer !== undefined) {
+      clearTimeout(trailingTimer);
+      trailingTimer = undefined;
+    }
+  };
+
+  function runPersisterOperation(operation: () => Promise<void>): Promise<void> {
+    inFlightCount += 1;
+    const run = enqueueOnScope(scopeState, operation);
+    return (async () => {
+      try {
+        await run;
+      } finally {
+        inFlightCount -= 1;
+        if (inFlightCount === 0 && pendingSave !== undefined && trailingTimer === undefined) {
+          startPendingSave();
+        }
+      }
+    })();
+  }
+
+  function startPendingSave(): void {
+    if (inFlightCount > 0 || trailingTimer !== undefined || pendingSave === undefined) {
+      return;
+    }
+    const { client, seq } = pendingSave;
+    const deferred = pendingDeferred;
+    pendingSave = undefined;
+    pendingDeferred = undefined;
+    if (seq < scopeState.latestSubmittedSeq) {
+      deferred?.resolve(undefined);
+      return;
+    }
+    lastSaveAt = Date.now();
+    void (async () => {
+      try {
+        await runPersisterOperation(() => persistNowBestEffort(client));
+      } finally {
+        deferred?.resolve(undefined);
+      }
+    })();
+  }
+
+  function onTrailingTimer(): void {
+    trailingTimer = undefined;
+    if (inFlightCount > 0) {
+      // An earlier operation on this persister is still running; its
+      // completion drains the coalesced snapshot once it is safe to write.
+      return;
+    }
+    if (pendingSave === undefined) {
+      const deferred = pendingDeferred;
+      pendingDeferred = undefined;
+      deferred?.resolve(undefined);
+      return;
+    }
+    startPendingSave();
+  }
+
+  const persistClientThrottled = (client: PersistedClient): Promise<void> => {
+    const now = Date.now();
+    const elapsed = now - lastSaveAt;
+    scopeState.latestSubmittedSeq += 1;
+    const seq = scopeState.latestSubmittedSeq;
+    if (
+      inFlightCount === 0 &&
+      trailingTimer === undefined &&
+      pendingSave === undefined &&
+      elapsed >= READ_CACHE_SAVE_THROTTLE_MS
+    ) {
+      lastSaveAt = now;
+      return runPersisterOperation(() => persistNowBestEffort(client));
+    }
+    pendingSave = { client, seq };
+    const deferred = pendingDeferred ?? (pendingDeferred = createDeferred());
+    if (trailingTimer === undefined) {
+      if (elapsed >= READ_CACHE_SAVE_THROTTLE_MS) {
+        if (inFlightCount === 0) {
+          startPendingSave();
+        }
+        // Otherwise the running operation's completion drains the snapshot.
+      } else {
+        trailingTimer = setTimeout(onTrailingTimer, READ_CACHE_SAVE_THROTTLE_MS - elapsed);
+      }
+    }
+    return deferred.promise;
+  };
+
+  const removeClient = (): Promise<void> => {
+    clearTrailingTimer();
+    pendingSave = undefined;
+    const droppedDeferred = pendingDeferred;
+    pendingDeferred = undefined;
+    droppedDeferred?.resolve(undefined);
+    scopeState.latestSubmittedSeq += 1;
+    return runPersisterOperation(async () => {
+      const startClearVersion = scopeState.clearVersion;
+      const removal = await removeAllReadCacheRows();
+      scopeState.baseline =
+        removal.listedCleanly && scopeState.clearVersion === startClearVersion
+          ? {
+              kind: 'reconciled',
+              trackedQueries: new Map(),
+              storedQueryHashes: new Set(),
+              storedMetaQueryHashes: [],
+              storedBuster: undefined,
+              hasStoredMeta: false,
+            }
+          : { kind: 'unreconciled' };
+    });
+  };
+
+  const persistClient = (client: PersistedClient): Promise<void> => {
+    // The fence also guards the throttled write: a save queued before teardown
+    // must not land in the previous account's scope once the session changes.
+    if (!isPublicationAllowed()) {
+      return Promise.resolve();
+    }
+    return persistClientThrottled(client);
+  };
+
+  return { persistClient, restoreClient, removeClient };
 }
 
 // ── Cold-start restore ─────────────────────────────────────────────────────
@@ -653,12 +1190,16 @@ export function recordActiveReadCacheUser(userId: string): string | null {
  * switched back to must not forget that account is active.
  */
 export async function clearCacheScopeForAccount(knownUserId: string | null): Promise<void> {
+  const prefix = knownUserId
+    ? `${READ_CACHE_SCOPE_PREFIX}${knownUserId}:`
+    : READ_CACHE_SCOPE_PREFIX;
+  invalidateScopePersistencePrefix(prefix);
   try {
-    await encryptedKv.clearScopePrefix(
-      knownUserId ? `${READ_CACHE_SCOPE_PREFIX}${knownUserId}:` : READ_CACHE_SCOPE_PREFIX
-    );
+    await encryptedKv.clearScopePrefix(prefix);
   } catch {
     // Best effort: query and auth state reset still run after this returns.
+  } finally {
+    invalidateScopePersistencePrefix(prefix);
   }
 }
 

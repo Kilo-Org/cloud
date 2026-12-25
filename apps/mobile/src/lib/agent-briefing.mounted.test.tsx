@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useBriefingInvalidation, useBriefings } from '@/lib/agent-briefing';
 import { readCacheScope } from '@/lib/persist/cache-scope';
+import { resetReadCacheForTests } from '@/lib/persist/read-cache';
 import { act, TestRenderer } from '@/test/renderer';
 
 // The prune is best-effort and runs off-render, so the only things to observe
@@ -38,13 +39,43 @@ const storage = vi.hoisted(() => {
       await Promise.resolve();
       return values.get(`${scope}/${key}`) ?? null;
     }),
+    getItems: vi.fn(async (scope: string, keys: string[]) => {
+      await Promise.resolve();
+      const found = new Map<string, string>();
+      for (const key of new Set(keys)) {
+        const value = values.get(`${scope}/${key}`);
+        if (value !== undefined) {
+          found.set(key, value);
+        }
+      }
+      return found;
+    }),
     setItem: vi.fn(async (scope: string, key: string, value: string) => {
       values.set(`${scope}/${key}`, value);
+      await Promise.resolve();
+    }),
+    setItems: vi.fn(async (scope: string, items: { k: string; value: string }[]) => {
+      for (const item of items) {
+        values.set(`${scope}/${item.k}`, item.value);
+      }
       await Promise.resolve();
     }),
     removeItem: vi.fn(async (scope: string, key: string) => {
       values.delete(`${scope}/${key}`);
       await Promise.resolve();
+    }),
+    removeItems: vi.fn(async (scope: string, keys: string[]) => {
+      for (const key of new Set(keys)) {
+        values.delete(`${scope}/${key}`);
+      }
+      await Promise.resolve();
+    }),
+    listEntries: vi.fn(async (scope: string) => {
+      await Promise.resolve();
+      const prefix = `${scope}/`;
+      return [...values.keys()]
+        .filter(key => key.startsWith(prefix))
+        .map(key => ({ k: key.slice(prefix.length), updatedAt: 0 }));
     }),
   };
 });
@@ -245,6 +276,7 @@ describe('useBriefingInvalidation', () => {
   beforeEach(() => {
     storage.values.clear();
     vi.clearAllMocks();
+    resetReadCacheForTests();
     state.memberships = {
       isSuccess: true,
       data: [{ organizationId: 'allowed', role: 'member' }],
@@ -256,19 +288,22 @@ describe('useBriefingInvalidation', () => {
     const mounted = await mount(client, forbidden);
 
     await flushEffect();
-    expect(storage.removeItem).not.toHaveBeenCalled();
     // A prune that changes anything re-persists the remaining snapshot, which is
     // how the hook's off-render work announces it finished.
     await vi.waitFor(() => {
-      expect(storage.setItem).toHaveBeenCalled();
+      expect(storage.setItems).toHaveBeenCalled();
     });
 
     expect(client.getQueryData(LIST_KEY)).toEqual(seededList);
     expect(client.getQueryData(PERSONAL_REPORT_KEY)).toEqual(PERSONAL_REPORT);
     expect(client.getQueryData(ALLOWED_LIST_KEY)).toEqual(seededAllowedList);
     expect(client.getQueryData(DENIED_LIST_KEY)).toBeUndefined();
-    const persisted = storage.values.get(`${readCacheScope(USER_ID)}/read-cache`);
-    expect(persisted).toContain('personal-report-private-summary');
+    const scopePrefix = `${readCacheScope(USER_ID)}/`;
+    const persistedRows = [...storage.values.entries()]
+      .filter(([key]) => key.startsWith(scopePrefix))
+      .map(([, value]) => value)
+      .join('\n');
+    expect(persistedRows).toContain('personal-report-private-summary');
     mounted.unmount();
   });
 
@@ -286,7 +321,9 @@ describe('useBriefingInvalidation', () => {
     expect(client.getQueryData(ALLOWED_LIST_KEY)).toEqual(seededAllowedList);
     expect(client.getQueryData(DENIED_LIST_KEY)).toEqual(seededDeniedList);
     expect(storage.removeItem).not.toHaveBeenCalled();
+    expect(storage.removeItems).not.toHaveBeenCalled();
     expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.setItems).not.toHaveBeenCalled();
     mounted.unmount();
   });
 
@@ -303,7 +340,9 @@ describe('useBriefingInvalidation', () => {
     expect(client.getQueryData(ALLOWED_LIST_KEY)).toEqual(seededAllowedList);
     expect(client.getQueryData(DENIED_LIST_KEY)).toEqual(seededDeniedList);
     expect(storage.removeItem).not.toHaveBeenCalled();
+    expect(storage.removeItems).not.toHaveBeenCalled();
     expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.setItems).not.toHaveBeenCalled();
     mounted.unmount();
   });
 });
@@ -318,6 +357,7 @@ describe('useBriefings polling', () => {
     vi.useFakeTimers();
     storage.values.clear();
     vi.clearAllMocks();
+    resetReadCacheForTests();
     state.memberships = {
       isSuccess: true,
       data: [{ organizationId: 'allowed', role: 'member' }],

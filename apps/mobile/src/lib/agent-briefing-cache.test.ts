@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one cohesive suite covers the encrypted briefing read-cache save, restore, and purge contract */
 import { type BriefingPreferences, type BriefingReport } from '@kilocode/app-shared/agent-briefing';
 import { QueryClient } from '@tanstack/react-query';
 import {
@@ -12,6 +13,7 @@ import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   createReadCachePersister,
   readCacheScope,
+  resetReadCacheForTests,
   shouldPersistReadCacheQuery,
 } from '@/lib/persist/read-cache';
 
@@ -23,13 +25,43 @@ const storage = vi.hoisted(() => {
       await Promise.resolve();
       return values.get(`${scope}/${key}`) ?? null;
     }),
+    getItems: vi.fn(async (scope: string, keys: string[]) => {
+      await Promise.resolve();
+      const found = new Map<string, string>();
+      for (const key of new Set(keys)) {
+        const value = values.get(`${scope}/${key}`);
+        if (value !== undefined) {
+          found.set(key, value);
+        }
+      }
+      return found;
+    }),
     setItem: vi.fn(async (scope: string, key: string, value: string) => {
       values.set(`${scope}/${key}`, value);
+      await Promise.resolve();
+    }),
+    setItems: vi.fn(async (scope: string, items: { k: string; value: string }[]) => {
+      for (const item of items) {
+        values.set(`${scope}/${item.k}`, item.value);
+      }
       await Promise.resolve();
     }),
     removeItem: vi.fn(async (scope: string, key: string) => {
       values.delete(`${scope}/${key}`);
       await Promise.resolve();
+    }),
+    removeItems: vi.fn(async (scope: string, keys: string[]) => {
+      for (const key of new Set(keys)) {
+        values.delete(`${scope}/${key}`);
+      }
+      await Promise.resolve();
+    }),
+    listEntries: vi.fn(async (scope: string) => {
+      await Promise.resolve();
+      const prefix = `${scope}/`;
+      return [...values.keys()]
+        .filter(key => key.startsWith(prefix))
+        .map(key => ({ k: key.slice(prefix.length), updatedAt: 0 }));
     }),
   };
 });
@@ -151,6 +183,7 @@ describe('scoped briefing cache access loss', () => {
   beforeEach(() => {
     storage.values.clear();
     vi.clearAllMocks();
+    resetReadCacheForTests();
     setSignOutActive(false);
   });
 
@@ -180,13 +213,16 @@ describe('scoped briefing cache access loss', () => {
         .getQueryData<BriefingPreferences>(preferencesKey)
         ?.contexts.map(item => item.context.organizationId)
     ).toEqual([null, 'allowed']);
-    const persisted = storage.values.get(`${readCacheScope('user-1')}/read-cache`);
-    expect(persisted).toBeDefined();
-    expect(persisted).toContain('personal-report-private-summary');
-    expect(persisted).not.toContain('denied-report-private-summary');
+    const scopePrefix = `${readCacheScope('user-1')}/`;
+    const persistedRows = [...storage.values.entries()]
+      .filter(([key]) => key.startsWith(scopePrefix))
+      .map(([, value]) => value)
+      .join('\n');
+    expect(persistedRows).toContain('personal-report-private-summary');
+    expect(persistedRows).not.toContain('denied-report-private-summary');
     // An organization payload is read from the server after a cold start, so it
     // is never part of the restored snapshot.
-    expect(persisted).not.toContain('allowed-report-private-summary');
+    expect(persistedRows).not.toContain('allowed-report-private-summary');
     const restored = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
     await persistQueryClientRestore({
       queryClient: restored,
@@ -277,7 +313,9 @@ describe('scoped briefing cache access loss', () => {
     expect(client.getQueryData(reportKey(allowed.id))).toEqual(allowed);
     expect(storage.values.get(diskKey)).toBe('existing-offline-cache');
     expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.setItems).not.toHaveBeenCalled();
     expect(storage.removeItem).not.toHaveBeenCalled();
+    expect(storage.removeItems).not.toHaveBeenCalled();
     client.clear();
   });
 
@@ -292,6 +330,7 @@ describe('scoped briefing cache access loss', () => {
       )
     ).resolves.toBe(false);
     expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.setItems).not.toHaveBeenCalled();
     client.clear();
   });
 });

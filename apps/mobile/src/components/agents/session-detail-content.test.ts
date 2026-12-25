@@ -3908,6 +3908,107 @@ describe('session detail route-owned metadata refresh', () => {
       vi.useRealTimers();
     }
   });
+
+  it('compares PostgreSQL-shaped lastSyncedAt timestamps when guarding route PR adoption', async () => {
+    const staleRoutePr = {
+      ...ASSOCIATED_PR,
+      title: 'Stale cached route PR',
+      lastSyncedAt: '2026-04-29 01:16:12.945+00',
+    };
+    const fresherPr = {
+      ...ASSOCIATED_PR,
+      title: 'Fresher from manager',
+      lastSyncedAt: '2026-04-29 02:16:12.945+00',
+    };
+    associatedPrMountOption = fresherPr;
+    const refetch = vi.fn(() => Promise.resolve({ isError: false }));
+    // Hermes' `Date.parse` rejects PostgreSQL's space-separated timestamp shape.
+    const realDateParse = Date.parse;
+    const dateParse = vi
+      .spyOn(Date, 'parse')
+      .mockImplementation(value =>
+        /^\d{4}-\d{2}-\d{2} \d/.test(value) ? Number.NaN : realDateParse.call(Date, value)
+      );
+    try {
+      const view = await mountDetails([], {
+        routeMetadataRefresh: {
+          associatedPr: staleRoutePr,
+          updatedAt: 1,
+          refetch,
+        },
+      });
+      await waitFor(
+        () => view.store.get(view.manager.atoms.fetchedSessionData)?.kiloSessionId === ROOT_ID
+      );
+      expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toEqual(
+        fresherPr
+      );
+    } finally {
+      dateParse.mockRestore();
+    }
+  });
+
+  it('re-arms the pending-review follow-up when an in-flight route refresh settles without new metadata', async () => {
+    associatedPrMountOption = null;
+    const refetch = vi.fn(() => Promise.resolve({ isError: false }));
+    const routeMetadataRefresh: {
+      current: NonNullable<ComponentProps<typeof SessionDetailContent>['routeMetadataRefresh']>;
+    } = {
+      current: {
+        associatedPr: { ...ASSOCIATED_PR, reviewDecisionPending: true },
+        updatedAt: 5,
+        isFetching: false,
+        refetch,
+      },
+    };
+    const focusEffectsBefore = vi.mocked(useFocusEffect).mock.calls.length;
+    const view = await mountDetails([], {
+      routeMetadataRefreshRef: routeMetadataRefresh,
+    });
+    await waitFor(
+      () => view.store.get(view.manager.atoms.fetchedSessionData)?.kiloSessionId === ROOT_ID
+    );
+    const focusEffects = vi
+      .mocked(useFocusEffect)
+      .mock.calls.slice(focusEffectsBefore)
+      .map(([effect]) => effect);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      act(() => {
+        for (const effect of focusEffects) {
+          effect();
+        }
+      });
+      // The route refresh starts before the follow-up timer fires.
+      routeMetadataRefresh.current = {
+        ...routeMetadataRefresh.current,
+        isFetching: true,
+      };
+      await view.rerenderRouteMetadata();
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(refetch).not.toHaveBeenCalled();
+
+      // The in-flight refresh fails without advancing updatedAt. Watching the
+      // settle still re-arms the one-shot follow-up.
+      routeMetadataRefresh.current = {
+        ...routeMetadataRefresh.current,
+        isFetching: false,
+      };
+      await view.rerenderRouteMetadata();
+      await act(async () => {
+        vi.advanceTimersByTime(4000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(refetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('session detail connection latch', () => {

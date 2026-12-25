@@ -264,7 +264,7 @@ import {
   type ModelPickerSelectionScope,
 } from '@/lib/picker-bridge';
 import { trpcClient } from '@/lib/trpc';
-import { cn } from '@/lib/utils';
+import { cn, parseTimestamp } from '@/lib/utils';
 import { SessionHandoffAdvertiser } from '@/lib/session-handoff';
 
 const GOAL_ACTION_LABEL_KEY = {
@@ -327,8 +327,8 @@ function shouldAdoptRouteAssociatedPr(
   if (fetchedPr === null) {
     return true;
   }
-  const routeSyncedAt = Date.parse(routePr.lastSyncedAt);
-  const fetchedSyncedAt = Date.parse(fetchedPr.lastSyncedAt);
+  const routeSyncedAt = parseTimestamp(routePr.lastSyncedAt).getTime();
+  const fetchedSyncedAt = parseTimestamp(fetchedPr.lastSyncedAt).getTime();
   if (Number.isNaN(routeSyncedAt) || Number.isNaN(fetchedSyncedAt)) {
     return true;
   }
@@ -1064,10 +1064,13 @@ export function SessionDetailContent({
   routeMetadataRefreshRef.current = routeMetadataRefresh;
   const routeMetadataRefreshEnabled = routeMetadataRefresh !== undefined;
   const routeMetadataUpdatedAt = routeMetadataRefresh?.updatedAt ?? 0;
+  const routeMetadataIsFetching = routeMetadataRefresh?.isFetching ?? false;
   const routeFocusedRef = useRef(false);
   const routeFollowUpRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const routeFollowUpAttemptedRef = useRef(false);
   const skipNextRouteFollowUpRef = useRef(false);
+  const awaitingRouteRefreshSettleRef = useRef(false);
+  const routeMetadataWasFetchingRef = useRef(routeMetadataIsFetching);
   const lastRouteMetadataSessionIdRef = useRef(sessionId);
   const lastSeenRouteMetadataUpdatedAtRef = useRef(routeMetadataUpdatedAt);
   const pendingRouteMetadataUpdateRef = useRef<KiloSessionId | null>(null);
@@ -1097,6 +1100,7 @@ export function SessionDetailContent({
       // The route refetch started after this timer was armed and is still in
       // flight: let its result decide, instead of cancelling and restarting it.
       if (latest.isFetching) {
+        awaitingRouteRefreshSettleRef.current = true;
         return;
       }
       routeFollowUpAttemptedRef.current = true;
@@ -1168,6 +1172,50 @@ export function SessionDetailContent({
     };
   }, [manager, sessionId, store, routeMetadataRefreshEnabled, scheduleRouteFollowUp]);
 
+  // A route refresh that was already in flight when the 4s follow-up timer
+  // fired (or when focus re-armed) may settle without changing `updatedAt`, so
+  // the metadata effect below never runs. Observe the in-flight flag settling
+  // and arm the follow-up from the still-current metadata when no fresh
+  // snapshot landed.
+  useEffect(() => {
+    const wasFetching = routeMetadataWasFetchingRef.current;
+    routeMetadataWasFetchingRef.current = routeMetadataIsFetching;
+    if (!routeMetadataRefreshEnabled || routeMetadataIsFetching || !wasFetching) {
+      return;
+    }
+    if (!awaitingRouteRefreshSettleRef.current) {
+      return;
+    }
+    awaitingRouteRefreshSettleRef.current = false;
+    if (!routeFocusedRef.current) {
+      return;
+    }
+    if (routeMetadataUpdatedAt !== lastSeenRouteMetadataUpdatedAtRef.current) {
+      // A fresh route snapshot landed; the metadata effect below owns arming
+      // (or skipping) for it.
+      return;
+    }
+    const route = routeMetadataRefreshRef.current;
+    if (route && route.updatedAt > 0) {
+      if (route.associatedPr?.reviewDecisionPending) {
+        scheduleRouteFollowUp();
+      }
+      return;
+    }
+    const fetched = store.get(manager.atoms.fetchedSessionData);
+    if (fetched?.kiloSessionId === sessionId && fetched.associatedPr?.reviewDecisionPending) {
+      scheduleRouteFollowUp();
+    }
+  }, [
+    manager,
+    sessionId,
+    store,
+    routeMetadataIsFetching,
+    routeMetadataUpdatedAt,
+    routeMetadataRefreshEnabled,
+    scheduleRouteFollowUp,
+  ]);
+
   useEffect(() => {
     if (!routeMetadataRefreshEnabled) {
       return;
@@ -1176,6 +1224,7 @@ export function SessionDetailContent({
     if (routeSessionChanged) {
       lastRouteMetadataSessionIdRef.current = sessionId;
       pendingRouteMetadataUpdateRef.current = null;
+      awaitingRouteRefreshSettleRef.current = false;
     }
     const routeMetadataChanged =
       !routeSessionChanged && routeMetadataUpdatedAt !== lastSeenRouteMetadataUpdatedAtRef.current;
@@ -1204,10 +1253,16 @@ export function SessionDetailContent({
     if (skipNextRouteFollowUpRef.current) {
       skipNextRouteFollowUpRef.current = false;
       routeFollowUpAttemptedRef.current = false;
+      awaitingRouteRefreshSettleRef.current = false;
       return;
     }
     routeFollowUpAttemptedRef.current = false;
-    if (!route.isFetching && route.associatedPr?.reviewDecisionPending) {
+    if (route.isFetching) {
+      awaitingRouteRefreshSettleRef.current = Boolean(route.associatedPr?.reviewDecisionPending);
+      return;
+    }
+    awaitingRouteRefreshSettleRef.current = false;
+    if (route.associatedPr?.reviewDecisionPending) {
       scheduleRouteFollowUp();
     }
   }, [
@@ -1239,21 +1294,31 @@ export function SessionDetailContent({
         routeFocusedRef.current = true;
         skipNextRouteFollowUpRef.current = false;
         routeFollowUpAttemptedRef.current = false;
+        awaitingRouteRefreshSettleRef.current = false;
         const route = routeMetadataRefreshRef.current;
         if (route && route.updatedAt > 0) {
           // A foreground refresh is already fetching fresh metadata; its result
           // will arm the one-shot follow-up when it lands.
-          if (!route.isFetching && route.associatedPr?.reviewDecisionPending) {
+          if (route.isFetching) {
+            awaitingRouteRefreshSettleRef.current = Boolean(
+              route.associatedPr?.reviewDecisionPending
+            );
+          } else if (route.associatedPr?.reviewDecisionPending) {
             scheduleRouteFollowUp();
           }
-        } else if (!route?.isFetching) {
+        } else {
           const fetched = store.get(manager.atoms.fetchedSessionData);
           if (fetched?.kiloSessionId === sessionId && fetched.associatedPr?.reviewDecisionPending) {
-            scheduleRouteFollowUp();
+            if (route?.isFetching) {
+              awaitingRouteRefreshSettleRef.current = true;
+            } else {
+              scheduleRouteFollowUp();
+            }
           }
         }
         return () => {
           routeFocusedRef.current = false;
+          awaitingRouteRefreshSettleRef.current = false;
           clearRouteFollowUp();
         };
       }

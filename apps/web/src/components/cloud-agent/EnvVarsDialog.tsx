@@ -23,9 +23,6 @@ type EnvVarsDialogProps = {
   onChange: (value: Record<string, string>) => void;
 };
 
-const MAX_VARS = 50;
-const MAX_VALUE_LENGTH = 256;
-
 const EXAMPLE_JSON = `{
   "NODE_ENV": "production",
   "API_KEY": "your-api-key",
@@ -55,8 +52,8 @@ export function EnvVarsDialog({ value, onChange }: EnvVarsDialogProps) {
       }
 
       const keys = Object.keys(parsed);
-      if (keys.length > MAX_VARS) {
-        setError(`Maximum ${MAX_VARS} environment variables allowed`);
+      if (keys.length > ENVIRONMENT_LIMITS.MAX_VARS) {
+        setError(`Maximum ${ENVIRONMENT_LIMITS.MAX_VARS} environment variables allowed`);
         return;
       }
 
@@ -70,8 +67,10 @@ export function EnvVarsDialog({ value, onChange }: EnvVarsDialogProps) {
           setError(`Value for "${key}" must be a string`);
           return;
         }
-        if (val.length > MAX_VALUE_LENGTH) {
-          setError(`Value for "${key}" exceeds ${MAX_VALUE_LENGTH} characters`);
+        if (val.length > ENVIRONMENT_LIMITS.MAX_PLAINTEXT_VALUE_LENGTH) {
+          setError(
+            `Value for "${key}" exceeds ${ENVIRONMENT_LIMITS.MAX_PLAINTEXT_VALUE_LENGTH} characters`
+          );
           return;
         }
       }
@@ -124,8 +123,9 @@ export function EnvVarsDialog({ value, onChange }: EnvVarsDialogProps) {
         <div className="grid gap-4 py-4">
           <div className="grid gap-2">
             <Label htmlFor="envVars">
-              JSON Configuration (max {MAX_VARS} variables, {ENVIRONMENT_LIMITS.MAX_KEY_LENGTH}{' '}
-              chars per key, {MAX_VALUE_LENGTH} per value)
+              JSON Configuration (max {ENVIRONMENT_LIMITS.MAX_VARS} variables,{' '}
+              {ENVIRONMENT_LIMITS.MAX_KEY_LENGTH} chars per key,{' '}
+              {ENVIRONMENT_LIMITS.MAX_PLAINTEXT_VALUE_LENGTH} per value)
             </Label>
             <MonacoJsonEditor
               value={jsonText}

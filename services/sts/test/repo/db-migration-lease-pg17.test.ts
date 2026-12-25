@@ -1191,6 +1191,7 @@ async function runProductionShapedAppFixture(
     expect(restored.rows.every(row => row.has_temp)).toBe(true);
   });
   await withClient(roUrl, async ro => {
+    await ro.query('SET default_transaction_read_only = off');
     await ro.query('CREATE TEMP TABLE ro_tmp_after_rerun (id int)');
   });
 

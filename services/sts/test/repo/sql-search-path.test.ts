@@ -30,12 +30,11 @@ function linesOf(name: string): string[] {
   return readFileSync(join(serviceRoot, 'sql', name), 'utf8').split('\n');
 }
 
-function statementOutsideBodies(sql: string): string {
+function maskedSql(sql: string): string {
   let clauses = '';
   let index = 0;
   while (index < sql.length) {
     const char = sql[index];
-    if (char === ';') break;
     if (char === '-' && sql[index + 1] === '-') {
       const newline = sql.indexOf('\n', index);
       if (newline === -1) break;
@@ -77,6 +76,25 @@ function statementOutsideBodies(sql: string): string {
     index++;
   }
   return clauses;
+}
+
+function statementOutsideBodies(sql: string): string {
+  const clauses = maskedSql(sql);
+  const terminator = clauses.indexOf(';');
+  return terminator === -1 ? clauses : clauses.slice(0, terminator);
+}
+
+function searchPathPins(clauses: string): string[] {
+  return [
+    ...clauses.matchAll(
+      /\bSET(?:\s+LOCAL)?\s+search_path\s*=\s*([\s\S]*?)(?=\s*;|\s+AS\b|\s+SET\b|$)/gi
+    ),
+  ].map(match =>
+    (match[1] ?? '')
+      .split(',')
+      .map(part => part.trim())
+      .join(', ')
+  );
 }
 
 const PGSODIUM_ALLOWLIST_SCRIPTS = [
@@ -139,11 +157,8 @@ describe('operator SQL search_path pins', () => {
   it.each(ALL_SQL)(
     '%s pins every function and local search_path to pg_catalog or pg_catalog, pg_temp',
     name => {
-      const offenders = linesOf(name).filter(line => {
-        if (line.trim().startsWith('--') || line.includes('ALTER ROLE')) return false;
-        const pinned = /SET (?:LOCAL )?search_path = ([^;]+?)(?:;| AS )/.exec(line);
-        return pinned !== null && !ALLOWED_PINS.has(pinned[1].trim());
-      });
+      const sql = readFileSync(join(serviceRoot, 'sql', name), 'utf8');
+      const offenders = searchPathPins(maskedSql(sql)).filter(pin => !ALLOWED_PINS.has(pin));
       expect(offenders).toEqual([]);
     }
   );
@@ -164,7 +179,8 @@ describe('operator SQL search_path pins', () => {
     for (const match of definitions) {
       const start = match.index ?? 0;
       const clauses = statementOutsideBodies(sql.slice(start));
-      if (!/\bSET\s+search_path\s*=\s*pg_catalog,\s*pg_temp\b/i.test(clauses)) {
+      const pins = searchPathPins(clauses);
+      if (pins.length === 0 || pins.some(pin => pin !== 'pg_catalog, pg_temp')) {
         const lineEnd = sql.indexOf('\n', start);
         unpinned.push(sql.slice(start, lineEnd === -1 ? undefined : lineEnd));
       }

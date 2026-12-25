@@ -528,11 +528,6 @@ export const CLOUDFLARE_DEPLOY_PERMISSION_GROUPS = {
     name: 'Access: Identity Providers Read',
     scope: 'account',
   },
-  turnstileSitesRead: {
-    id: '5d78fd7895974fd0bdbbbb079482721b',
-    name: 'Turnstile Sites Read',
-    scope: 'account',
-  },
   dnsRead: {
     id: '82e64a83756745bbbb1c9c2701bf816b',
     name: 'DNS Read',

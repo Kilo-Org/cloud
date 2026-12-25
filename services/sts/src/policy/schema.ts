@@ -566,6 +566,7 @@ export const INFRA_PLAN_POLICIES = [
 export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity): boolean {
   const pin = INFRA_PLAN_POLICIES.find(candidate => candidate.workload === policy.workload);
   if (pin === undefined) return false;
+  const grant = cloudflareDeployGrant(policy);
   return (
     identity.repository === pin.repository &&
     identity.repositoryId === pin.repositoryId &&
@@ -582,6 +583,8 @@ export function isPinnedInfraPlanPolicy(policy: Policy, identity: GithubIdentity
     identity.repoContextRef === undefined &&
     sameList(policy.environments, ['production']) &&
     policy.dynamic.length === 1 &&
+    grant !== undefined &&
+    grant.permissionGroups.every(group => group.name.endsWith(' Read')) &&
     policy.secrets.length === 0 &&
     policy.audiences.length === 0 &&
     policy.scopes.length === 0 &&
@@ -674,7 +677,7 @@ const CloudflareRoutePatternSchema = z
 export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
   permissionSet: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
-  permissionGroups: z.array(CloudflarePermissionGroupSchema).min(1).max(12),
+  permissionGroups: z.array(CloudflarePermissionGroupSchema).min(1).max(8),
   zones: z
     .array(CloudflareIdSchema)
     .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
@@ -2394,7 +2397,7 @@ function appliedPolicyProblems(
     !(policy.identity.kind === 'github-oidc' && isPinnedInfraPlanPolicy(policy, policy.identity))
   ) {
     problems.push(
-      `workload ${policy.workload}: an infra plan policy must match its pinned repository, production environment, main-only refs, direct protected infra-apply.yml workflow, pinned events, and no extra grants`
+      `workload ${policy.workload}: an infra plan policy must match its pinned repository, production environment, main-only refs, direct protected infra-apply.yml workflow, pinned events, read-only permission groups, and no extra grants`
     );
   }
   if (policy.identity.kind === 'github-oidc') {

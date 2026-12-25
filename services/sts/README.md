@@ -2395,9 +2395,11 @@ from the token's creation to its deletion or expiry, widened by 2 minutes on eac
   availability; and without one real entry for a `wrangler deploy`, a check cannot tell a
   script upload from other actions. It is recorded as the stronger option in design Q65.
 
-The minting token's `Workers Scripts Write` covers the script list. Its `Workers Routes Write`
-must be on **every** zone `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists for the environment, so a
-route list of any zone a grant may name can be read: the six production zones for production.
+The minting token's `Workers Scripts Write` covers the script list. Its `Workers Routes` Edit
+must be on the six deploy zones, and `Workers Routes` Read on `pinchbench.com`: the route audit
+calls `GET /zones/{zone_id}/workers/routes` (`DeployTokenDO.#checkWindowsIfDue` and
+`cloudflare/client.ts` `listRoutes`), which accepts `Workers Routes Read`, for every zone a grant
+may name: the seven production zones for production.
 
 **Minting credential.** Only `DeployTokenDO` reads `/ci/minting`, and that read logs in as its own
 `minting` identity (`MINTING_MANAGER_IDENTITY_ID`; subject `sts:<environment>:minting`, audience
@@ -2452,11 +2454,13 @@ production deploy policy (step 5) follows the proof.
 2. **Minting token.** In **Manage account > Account API tokens > Create Token**, create
    `sts-minting-<env>` (`sts-minting-production`) with exactly these
    permissions: on the account (`Kilo Code`, `e115e769bcdd4c3d66af59d3332cb394`) `Account API
-   Tokens` Edit, `Workers Scripts` Edit and `Containers` Edit; on every zone the environment's
-   `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists `Workers Routes` Edit (and `Zone` Read):
-   `kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`, `kilosessions.ai`, `kilousercontent.com`,
-   `kilo-sts.dev` (reserved for `ci-deploy-sts` and pinned `ci-infra-*` read plans) and
-   `pinchbench.com` for production. No other permission, zone or account; no IP filter (Workers have no fixed egress
+   Tokens` Edit, `Workers Scripts` Edit, `Containers` Edit, `Access: Apps and Policies Read` and
+   `Access: Identity Providers Read`; on every zone the environment's
+   `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists `Zone Read`, `DNS Read`, `Zone Settings Read`,
+   `Zone WAF Read` and `Dynamic URL Redirects Read`; and `Workers Routes` Edit on
+   `kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`, `kilosessions.ai`, `kilousercontent.com` and
+   `kilo-sts.dev` (reserved for `ci-deploy-sts` and pinned `ci-infra-*` read plans), but
+   `Workers Routes` Read (not Edit) on `pinchbench.com` for production. No other permission, zone or account; no IP filter (Workers have no fixed egress
    address); expiry 90 days from creation. The dashboard's Edit is the API's Write. This fixed
    policy replaces the member role: it is what the deploy rights of every minted token are
    expected to stay within, and setup check 6 confirms Cloudflare enforces it.

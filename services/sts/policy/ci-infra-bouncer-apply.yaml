@@ -23,9 +23,6 @@ dynamic:
       - id: 9c35051ed89842839a637f81448d8c7c
         name: 'Access: Identity Providers Read'
         scope: account
-      - id: 5d78fd7895974fd0bdbbbb079482721b
-        name: 'Turnstile Sites Read'
-        scope: account
       - id: c8fed203ed3043cba015a93ad1616f1f
         name: 'Zone Read'
         scope: zone

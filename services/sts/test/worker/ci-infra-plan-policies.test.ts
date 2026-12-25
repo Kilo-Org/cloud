@@ -112,13 +112,29 @@ describe('shipped infra plan policies', () => {
     expect(grant.permissionGroups.map(group => group.name)).toEqual([
       'Access: Apps and Policies Read',
       'Access: Identity Providers Read',
-      'Turnstile Sites Read',
       'Zone Read',
       'DNS Read',
       'Zone Settings Read',
       'Zone WAF Read',
       'Dynamic URL Redirects Read',
     ]);
+  });
+
+  it('refuses a write group in a pinned infra plan policy on kilo-sts.dev', () => {
+    const source = SOURCES['ci-infra-bouncer-apply'];
+    if (source === undefined) throw new Error('missing bouncer source');
+    const withWrite = source.replace(
+      `      - id: 7ea222f6d5064cfa89ea366d7c1fee89
+        name: 'Access: Apps and Policies Read'
+        scope: account`,
+      `      - id: 28f4b596e7d643029c524985477ae49a
+        name: Workers Routes Write
+        scope: zone`
+    );
+    expect(withWrite).not.toBe(source);
+    expect(() => loadPolicies({ 'ci-infra-bouncer-apply.yaml': withWrite })).toThrow(
+      /infra plan policy must match/
+    );
   });
 
   it('grants no infra plan policy a Write or Edit permission group', () => {

@@ -71,7 +71,7 @@ const selfServe = (type, actions, extra = {}, name = 'a') => ({
   change: { actions, ...extra },
 });
 const createOnly = (...changes) =>
-  checkPlanNoDestroy({ resource_changes: changes }, { createOnly: true });
+  checkPlanNoDestroy({ format_version: '1.2', resource_changes: changes }, { createOnly: true });
 
 test('create-only mode allows creates of the four types, no-op and read', () => {
   const result = createOnly(
@@ -109,7 +109,10 @@ test('CLI create-only mode prints the sorted creates with their request names', 
   const root = mkdtempSync(join(tmpdir(), 'guard-create-'));
   const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));
   const run = (args, ...changes) => {
-    writeFileSync(join(root, 'plan.json'), JSON.stringify({ resource_changes: changes }));
+    writeFileSync(
+      join(root, 'plan.json'),
+      JSON.stringify({ format_version: '1.2', resource_changes: changes })
+    );
     return spawnSync(
       process.execPath,
       [script, join(root, 'plan.json'), '--root', root, '--create-only', ...args],
@@ -154,6 +157,7 @@ test('CLI create-only mode includes the validated request fields', () => {
     writeFileSync(
       planPath,
       JSON.stringify({
+        format_version: '1.2',
         resource_changes: [
           selfServe('cloudflare_workers_kv_namespace', ['create'], {}, 'cache'),
           selfServe('cloudflare_r2_bucket', ['create'], {}, 'bucket'),
@@ -194,6 +198,7 @@ test('CLI create-only output excludes provider values', () => {
     writeFileSync(
       planPath,
       JSON.stringify({
+        format_version: '1.2',
         resource_changes: [
           selfServe(
             'cloudflare_queue',
@@ -229,6 +234,12 @@ test('fails closed on malformed plan objects', () => {
   assert.equal(checkPlanNoDestroy(null).ok, false);
   assert.equal(checkPlanNoDestroy([]).ok, false);
   assert.equal(checkPlanNoDestroy({ resource_changes: 'bad' }).ok, false);
+  assert.equal(checkPlanNoDestroy({ errored: true }).ok, false);
+  assert.equal(checkPlanNoDestroy({ resource_changes: [] }, { createOnly: true }).ok, false);
+  assert.equal(
+    checkPlanNoDestroy({ format_version: '1.2', errored: true }, { createOnly: true }).ok,
+    false
+  );
   assert.equal(checkPlanNoDestroy({ resource_changes: [{ address: 'x', change: {} }] }).ok, false);
 });
 

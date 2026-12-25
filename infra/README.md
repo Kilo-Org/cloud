@@ -110,7 +110,7 @@ Cloudflare has no create-only permission, so this token can also delete. These c
 
 ### Switch on
 
-Do these steps in order. Only the last one switches creation on.
+Do these steps in order. The `github-actions` change in step 4 switches creation on.
 
 1. Deploy the STS policy `ci-cloud-self-serve-create`.
 2. Merge `infra-self-serve-apply.yml`. Creation stays off because neither Google sign-in provider accepts it yet.
@@ -118,7 +118,7 @@ Do these steps in order. Only the last one switches creation on.
 4. Apply the sign-in changes in the `Kilo-Org/bouncer` root `infra/gcp-private/wif_providers.tf`, keeping the condition text identical:
    - `github-actions-drift`: add this repository with workflow `infra-self-serve-apply.yml` on `refs/heads/main`, event `workflow_dispatch`, environment `production`. Existing scheduled runs of `infra-apply.yml` stay schedule-only. This lets the `plan` job list requests. The read-only account cannot write the first empty state, so run `infra-apply.yml` with root `infra/self-serve` and mode `plan` once first; that uses the existing writing account and creates the empty state.
    - `github-actions`: add this repository with workflow `infra-self-serve-apply.yml` on `refs/heads/main`, event `workflow_dispatch`, environment `production-infra-apply`. Keep the `workflow_dispatch` requirement on every clause, so a scheduled run can never reach the writing account. Read the environment back after applying: it must still have the four settings of step 3.
-5. Test with one empty KV namespace (`infra/self-serve/resources.auto.tfvars.json`), approve the `production-infra-apply` run, verify the namespace in Cloudflare, then remove the test namespace and its state/request entry. Do not print a provider value in a public log.
+5. Test with one empty KV namespace (`infra/self-serve/resources.auto.tfvars.json`), approve the `production-infra-apply` run, and verify the namespace in Cloudflare. Then remove it by hand: delete the namespace in Cloudflare, run `tofu state rm` for its address, and merge a PR that removes the request entry. The additions-only check of that PR is red by design. It is not a required check, so the PR merges in the normal way after a code owner review. Do not print a provider value in a public log.
 
 To switch creation off, remove the `production-infra-apply` clause from the `github-actions` condition (step 4); keep the environment and existing resources.
 

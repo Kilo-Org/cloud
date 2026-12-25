@@ -152,6 +152,14 @@ export function checkPlanNoDestroy(plan, { importOnly = false, createOnly = fals
     };
   }
 
+  if (plan.errored === true || (createOnly && typeof plan.format_version !== 'string')) {
+    return {
+      ok: false,
+      violations: [],
+      error: 'Invalid plan JSON: the plan is errored or has no format_version',
+    };
+  }
+
   const changes = plan.resource_changes;
   if (changes !== undefined && !Array.isArray(changes)) {
     return {

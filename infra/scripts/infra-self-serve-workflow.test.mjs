@@ -63,6 +63,7 @@ function runJobs(planned, { atCreate = planned, beforeApply = () => {} } = {}) {
     writeFileSync(
       at('plan.json'),
       JSON.stringify({
+        format_version: '1.2',
         resource_changes: changes.map(([name, actions]) => ({
           address: `cloudflare_queue.${name}`,
           type: 'cloudflare_queue',

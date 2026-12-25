@@ -289,7 +289,7 @@ test('tofu test reads resources.auto.tfvars.json via -var-file', t => {
     const dest = join(root, 'self-serve');
     cpSync(fileURLToPath(new URL('../self-serve/', import.meta.url)), dest, {
       recursive: true,
-      filter: src => !/\/(?:\.terraform|imports\.tf)$/.test(src),
+      filter: src => !/[\\/](?:\.terraform|imports\.tf)$/.test(src),
     });
     writeFileSync(
       join(dest, 'resources.auto.tfvars.json'),

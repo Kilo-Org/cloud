@@ -1,11 +1,15 @@
 import { promoCategoriesOld } from '@kilocode/web-shared/lib/promoCreditCategoriesOld';
-import { has_Payment } from '@kilocode/web-shared/lib/promoCustomerRequirement';
+import {
+  has_Payment,
+  has_used1usd_andHoldOrPayment,
+} from '@kilocode/web-shared/lib/promoCustomerRequirement';
 import {
   buildSelfServicePromos,
   getFirstTopupMultiplierCategories,
   getPromoCreditCategories,
   getRevenueKpiMultiplierCategories,
   getRevenueKpiMultiplierCategoryLists,
+  inAppSurveyCreditPromo,
 } from './promoCreditCategories';
 import type { PromoCreditCategoryConfig } from './PromoCreditCategoryConfig';
 
@@ -106,6 +110,18 @@ describe('promoCreditCategories', () => {
     for (const promo of promoCreditCategories) {
       expect(PromoCreditCategoryConfigSchema.safeParse(promo).success).toBe(true);
     }
+  });
+
+  it('uses the canonical in-app survey promo in the catalogue', () => {
+    expect(inAppSurveyCreditPromo).toMatchObject({
+      credit_category: 'in-app-5usd',
+      amount_usd: 5,
+      is_idempotent: true,
+      customer_requirement: has_used1usd_andHoldOrPayment,
+    });
+    expect(promoCreditCategories.find(promo => promo.credit_category === 'in-app-5usd')).toBe(
+      inAppSurveyCreditPromo
+    );
   });
 
   it('derives revenue KPI multiplier categories from the catalogue', async () => {

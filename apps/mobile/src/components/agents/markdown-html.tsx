@@ -619,8 +619,9 @@ function splitFromSnapshot(
 
   // Fast path: `hasDirectHtml` and `routesNestedHtml` both need a `<` in the
   // raw token text, so a `<`-free value can never produce an html segment and
-  // needs no lex at all. Keeping the whole value as the head means the next
-  // publish lexes only the appended suffix.
+  // needs no lex at all. The snapshot keeps `tailStart === value.length`, which
+  // the reuse guard rejects, so the first publish that adds HTML re-lexes the
+  // whole value once to establish a token boundary; later publishes reuse it.
   if (!hasLessThan) {
     const segment: MarkdownHtmlSegment = { type: 'markdown', raw: value };
     return {

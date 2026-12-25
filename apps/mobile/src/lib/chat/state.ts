@@ -181,6 +181,29 @@ export function resolveSessionId(sessionId: string): string {
  */
 const listWatchers = new Set<() => void>();
 
+let listNotificationScheduled = false;
+
+function scheduleListNotification(): void {
+  if (listNotificationScheduled) {
+    return;
+  }
+  listNotificationScheduled = true;
+  queueMicrotask(() => {
+    listNotificationScheduled = false;
+    for (const watcher of listWatchers) {
+      watcher();
+    }
+  });
+}
+
+/**
+ * Tells the list of chats to read the database again, for a change that is not
+ * a working transition: a chat started, moved, or named for the first time.
+ */
+export function notifyChatsChanged(): void {
+  scheduleListNotification();
+}
+
 export function watchChats(watcher: () => void): () => void {
   listWatchers.add(watcher);
   return () => {
@@ -225,7 +248,9 @@ function publish(sessionId: string): void {
 /** Changes what a chat looks like, and tells whoever is watching. */
 export function change(sessionId: string, into: Partial<ChatState>): void {
   const target = resolveSessionId(sessionId);
-  states.set(target, { ...snapshotOf(target), ...into });
+  const previous = snapshotOf(target);
+  const next = { ...previous, ...into };
+  states.set(target, next);
   publish(target);
   if (target !== sessionId) {
     // A screen still watching the id the chat moved off reads the state above,
@@ -234,19 +259,26 @@ export function change(sessionId: string, into: Partial<ChatState>): void {
   }
   // Only when a chat starts or stops working: every word of an answer is a
   // change too, and a list that read the database once per word would read it
-  // hundreds of times for one answer.
-  if (into.status !== undefined) {
-    for (const watcher of listWatchers) {
-      watcher();
-    }
+  // hundreds of times for one answer. Opening a chat settles to idle without
+  // changing anything the list shows, so that transition is left alone too.
+  const startedOrStoppedWorking =
+    previous.status !== next.status && (previous.status === 'working' || next.status === 'working');
+  if (startedOrStoppedWorking) {
+    scheduleListNotification();
   }
 }
 
-/** Points a chat that moved at the one it became, and drops the state it left. */
+/**
+ * Points a chat that moved at the one it became, and drops the state it left.
+ *
+ * A move renames and reorders the list row even when the chat stays idle, so
+ * the list is told here rather than waiting for a working transition.
+ */
 export function moveState(from: string, to: string): void {
   movedTo.set(from, to);
   states.delete(from);
   publish(from);
+  scheduleListNotification();
 }
 
 /** The state a screen draws, whether or not the chat has opened yet. */

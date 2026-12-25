@@ -91,7 +91,25 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
     state.rows.delete(`${scope}\u0000${key}`);
     return Promise.resolve();
   },
+  removeItems: (scope: string, keys: readonly string[]) => {
+    for (const key of keys) {
+      state.rows.delete(`${scope}\u0000${key}`);
+    }
+    return Promise.resolve();
+  },
   listEntries: () => Promise.resolve([]),
+  countEntries: (scope: string) => {
+    const prefix = `${scope}\u0000`;
+    let count = 0;
+    for (const key of state.rows.keys()) {
+      if (key.startsWith(prefix)) {
+        count += 1;
+      }
+    }
+    return Promise.resolve(count);
+  },
+  listOldestKeys: () => Promise.resolve([]),
+  listBlankStringCandidates: () => Promise.resolve([]),
 }));
 vi.mock('@/lib/pr-review/merge/use-pr-merge-mutations', () => ({
   useMergePullRequestMutation: () => state.merge,

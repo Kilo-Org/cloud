@@ -206,6 +206,11 @@ describe('o11y worker', () => {
       '0',
       'user_123',
       '',
+      'org_456',
+      'kilo-auto/frontier',
+      'build',
+      '1',
+      '0',
     ]);
     expect(call.doubles).toEqual([45, 123, 200]);
 
@@ -223,8 +228,70 @@ describe('o11y worker', () => {
         complete_request_ms: 123,
         status_code: 200,
         created_at: expect.any(Number) as number,
+        organization_id: 'org_456',
+        requested_model: 'kilo-auto/frontier',
+        mode: 'build',
+        is_streaming: true,
+        is_anonymous: false,
+        stream_outcome: undefined,
       },
     ]);
+  });
+
+  it('normalizes omitted optional API metrics attributes in AE and stream records', async () => {
+    const aeSpy = makeWriteDataPointSpy();
+    const pipelineSpy = makePipelineSpy();
+    const env = makeTestEnv({
+      O11Y_API_METRICS: aeSpy as unknown as AnalyticsEngineDataset,
+      API_METRICS_STREAM: pipelineSpy as unknown as Env['API_METRICS_STREAM'],
+    });
+    const {
+      organizationId: _organizationId,
+      mode: _mode,
+      ...body
+    } = makeValidApiMetricsBody({ isStreaming: false, isAnonymous: true });
+    const request = new IncomingRequest('https://example.com/ingest/api-metrics', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
+      },
+      body: JSON.stringify(body),
+    });
+
+    const ctx = createExecutionContext();
+    await workerFetch(request, env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    expect(aeSpy.writeDataPoint).toHaveBeenCalledOnce();
+    const call = aeSpy.writeDataPoint.mock.calls[0][0];
+    expect(call.blobs).toEqual([
+      'openai',
+      'anthropic/claude-sonnet-4.5',
+      'kilo-gateway',
+      '0',
+      'openai',
+      '0',
+      'user_123',
+      '',
+      '',
+      'kilo-auto/frontier',
+      '',
+      '0',
+      '1',
+    ]);
+    expect(call.doubles).toEqual([45, 123, 200]);
+
+    expect(pipelineSpy.send).toHaveBeenCalledOnce();
+    const [record] = pipelineSpy.send.mock.calls[0][0];
+    expect(record).toMatchObject({
+      requested_model: 'kilo-auto/frontier',
+      is_streaming: false,
+      is_anonymous: true,
+    });
+    expect(record.organization_id).toBeUndefined();
+    expect(record.mode).toBeUndefined();
+    expect(record.stream_outcome).toBeUndefined();
   });
 
   it('returns 204 and logs a rejected Pipeline send for api metrics', async () => {
@@ -327,6 +394,11 @@ describe('o11y worker', () => {
       '0',
       'user_123',
       'upstream_error',
+      'org_456',
+      'kilo-auto/frontier',
+      'build',
+      '1',
+      '0',
     ]);
     expect(call.doubles).toEqual([45, 123, 502]);
   });

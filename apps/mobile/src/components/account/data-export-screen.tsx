@@ -86,7 +86,9 @@ export function DataExportScreen() {
   const access = useQuery(trpc.userExports.uiAccess.queryOptions());
   const exportsQuery = useQuery({
     ...trpc.userExports.list.queryOptions(),
-    enabled: access.data?.enabled === true,
+    // Start the list alongside the access check so a cold open takes one round
+    // trip; only skip the fetch once access is known to be disabled.
+    enabled: access.data?.enabled !== false,
   });
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: listKey });
 

@@ -65,6 +65,9 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItem: vi.fn().mockResolvedValue(null),
   setItem: vi.fn().mockResolvedValue(undefined),
+  listEntryValues: vi.fn().mockResolvedValue([]),
+  setItems: vi.fn().mockResolvedValue(undefined),
+  removeItems: vi.fn().mockResolvedValue(undefined),
   clearScope: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('@/components/ui/icons', () => ({

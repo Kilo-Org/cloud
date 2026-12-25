@@ -32,6 +32,8 @@ const {
   _setSecureStoreForTests,
   getWaitingAsk,
 } = await import('./waiting-ask');
+const { resolveCloudAgentSessionId } = await import('./cloud-agent-session');
+const { resolveLeadingPendingPermissionId } = await import('./pending-permission');
 
 const NOW = 1_750_000_000_000;
 const STORED_AT = '2026-01-01T00:00:00.000Z';
@@ -102,6 +104,54 @@ afterEach(() => {
 });
 
 describe('recordSelectedAsk', () => {
+  it('uses the tray cloudAgentSessionId directly without resolving it', async () => {
+    vi.mocked(resolveLeadingPendingPermissionId).mockResolvedValue('perm_1');
+    _setAskBindingForTests({
+      now: () => clock,
+      session: { resolveCloudAgentSessionId },
+      pending: { resolveLeadingPendingPermissionId },
+    });
+
+    recordSelectedAsk(askFor({ cloudAgentSessionId: 'agent_known' }));
+    await whenAskBindingSettled();
+
+    expect(resolveCloudAgentSessionId).not.toHaveBeenCalled();
+    expect(resolveLeadingPendingPermissionId).toHaveBeenCalledWith({
+      cloudAgentSessionId: 'agent_known',
+      organizationId: null,
+    });
+    expect(getWaitingAsk()).toMatchObject({
+      boundPermissionId: 'perm_1',
+      boundCloudAgentSessionId: 'agent_known',
+    });
+  });
+
+  it.each([undefined, null, '', '   '])(
+    'falls back to resolving the cloudAgentSessionId when the ask carries %j',
+    async cloudAgentSessionId => {
+      vi.mocked(resolveCloudAgentSessionId).mockResolvedValue('agent_resolved');
+      vi.mocked(resolveLeadingPendingPermissionId).mockResolvedValue('perm_1');
+      _setAskBindingForTests({
+        now: () => clock,
+        session: { resolveCloudAgentSessionId },
+        pending: { resolveLeadingPendingPermissionId },
+      });
+
+      recordSelectedAsk(askFor({ cloudAgentSessionId }));
+      await whenAskBindingSettled();
+
+      expect(resolveCloudAgentSessionId).toHaveBeenCalledWith('ses_1');
+      expect(resolveLeadingPendingPermissionId).toHaveBeenCalledWith({
+        cloudAgentSessionId: 'agent_resolved',
+        organizationId: null,
+      });
+      expect(getWaitingAsk()).toMatchObject({
+        boundPermissionId: 'perm_1',
+        boundCloudAgentSessionId: 'agent_resolved',
+      });
+    }
+  );
+
   it('records a new ask unbound, then binds it once the read lands', async () => {
     const read = deferredRead();
     _setAskBindingForTests({ read: read.read, now: () => clock });
@@ -200,6 +250,7 @@ describe('recordSelectedAsk', () => {
   });
 
   it('clears both binding ids when the ask identity changes before the next read lands', async () => {
+    // A different ask identity cannot inherit the previous binding's ids.
     const next = deferredRead();
     let calls = 0;
     const read = vi.fn(async () => {
@@ -207,11 +258,12 @@ describe('recordSelectedAsk', () => {
       return calls === 1 ? binding('perm_1') : next.read();
     });
     _setAskBindingForTests({ read, now: () => clock });
-    recordSelectedAsk(askFor());
+    recordSelectedAsk(askFor({ cloudAgentSessionId: 'agent_previous' }));
     await whenAskBindingSettled();
     expect(getWaitingAsk()).toMatchObject({
       boundPermissionId: 'perm_1',
       boundCloudAgentSessionId: 'agent_1',
+      cloudAgentSessionId: 'agent_previous',
     });
 
     recordSelectedAsk(
@@ -225,6 +277,7 @@ describe('recordSelectedAsk', () => {
       boundPermissionId: null,
       boundCloudAgentSessionId: null,
     });
+    expect(getWaitingAsk()).not.toHaveProperty('cloudAgentSessionId');
 
     next.resolve('perm_2');
     await whenAskBindingSettled();

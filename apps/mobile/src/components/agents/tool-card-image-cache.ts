@@ -286,7 +286,7 @@ export function extensionForImageMime(mime: string): string {
  *  `apps/mobile/src/lib/artifacts/artifact-crawl.ts` carries the same
  *  arithmetic; duplicated locally because importing that module would pull an
  *  unrelated heavy dependency into this import graph. */
-function base64DecodedByteLength(payload: string): number {
+export function base64DecodedByteLength(payload: string): number {
   let padding = 0;
   if (payload.endsWith('==')) {
     padding = 2;

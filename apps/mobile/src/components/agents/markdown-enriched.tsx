@@ -231,8 +231,10 @@ export const MarkdownEnriched = memo(function MarkdownEnriched({
   );
   // Android resolves each paragraph from its own first strong character and
   // gives a list no alignment, so a bullet's marker and text stay on the
-  // physical left while the heading and every other block name the interface
-  // start edge. The iOS renderer indents a list from the paragraph's own
+  // physical left. Only list items are marked to the interface start edge, and
+  // only in a right-to-left interface whose document direction is not `ltr`;
+  // headings, paragraphs, and other blocks keep resolving from their own first
+  // strong character. The iOS renderer indents a list from the paragraph's own
   // direction, so only Android needs the mark. A body with its own base
   // direction wants its markers on the physical left, where it already puts
   // them.

@@ -3,11 +3,9 @@
 import { useTRPC } from '@/lib/trpc/utils';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { PageSize } from '@kilocode/web-shared/types/pagination';
+import type { BotRequestsCursor } from '@/routers/admin-bot-requests-schemas';
 
-export type BotRequestsCursor = {
-  createdAt: string;
-  id: string;
-};
+export type { BotRequestsCursor } from '@/routers/admin-bot-requests-schemas';
 
 export function useWeeklyActiveUsers(days: number) {
   const trpc = useTRPC();

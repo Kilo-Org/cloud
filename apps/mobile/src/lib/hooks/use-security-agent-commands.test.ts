@@ -11,11 +11,16 @@ import {
   invalidateSecurityAgentCommandObserver,
 } from './use-security-agent-commands';
 import {
+  makeCommand,
+  makeIds,
+  makeTrpcStub,
+  reconcile,
+  trpcError,
+} from './use-security-agent-commands.test-helpers';
+import {
   BATCH_COMMAND_LIMIT,
   chunkCommandIds,
   isMissingBatchProcedureError,
-  reconcileCommandStatuses,
-  type SecurityCommand,
   splitTrackedCommandIds,
 } from '@/lib/security-agent';
 
@@ -28,73 +33,6 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
 }));
 
 vi.mock('@/lib/query/schedule-cache-maintenance', () => ({ scheduleCacheMaintenance: vi.fn() }));
-
-function makeCommand(overrides: Partial<SecurityCommand> = {}): SecurityCommand {
-  return {
-    id: 'cmd-1',
-    commandType: 'sync',
-    origin: 'manual',
-    findingId: null,
-    repoFullName: null,
-    status: 'accepted',
-    resultCode: null,
-    resultMetadata: null,
-    lastErrorRedacted: null,
-    acceptedAt: null,
-    startedAt: null,
-    completedAt: null,
-    updatedAt: null,
-    ...overrides,
-  };
-}
-
-function makeIds(count: number): string[] {
-  return Array.from({ length: count }, (_, i) => `id-${i}`);
-}
-
-function trpcError(code: string, message: string): unknown {
-  return { message, data: { code } };
-}
-
-type QueryKeyStub = { queryKey: (input?: unknown) => readonly unknown[] };
-type SecurityAgentQueryKeyStub = Record<'getCommandStatuses' | 'listActiveCommands', QueryKeyStub>;
-type InvalidationTrpcStub = {
-  securityAgent: SecurityAgentQueryKeyStub;
-  organizations: { securityAgent: SecurityAgentQueryKeyStub };
-};
-
-const makeStub = (key: string[]): QueryKeyStub => ({
-  queryKey: (input?: unknown) => (input === undefined ? key : [...key, input]),
-});
-
-function makeTrpcStub(): InvalidationTrpcStub {
-  return {
-    securityAgent: {
-      getCommandStatuses: makeStub(['securityAgent', 'getCommandStatuses']),
-      listActiveCommands: makeStub(['securityAgent', 'listActiveCommands']),
-    },
-    organizations: {
-      securityAgent: {
-        getCommandStatuses: makeStub(['organizations', 'securityAgent', 'getCommandStatuses']),
-        listActiveCommands: makeStub(['organizations', 'securityAgent', 'listActiveCommands']),
-      },
-    },
-  };
-}
-
-function reconcile(
-  trackedIds: readonly string[],
-  overrides: Partial<Parameters<typeof reconcileCommandStatuses>[0]> = {}
-) {
-  return reconcileCommandStatuses({
-    trackedIds,
-    batchIds: trackedIds,
-    batchSettled: true,
-    perCommandResults: [],
-    processedTerminalIds: new Set(),
-    ...overrides,
-  });
-}
 
 describe('splitTrackedCommandIds (100-id slice)', () => {
   it('slices the first 100 ids into the batch and the rest into overflow', () => {
@@ -324,16 +262,29 @@ describe('invalidateSecurityAgentCommandObserver (push hint)', () => {
 
   it('invalidates only the pushed organization command-observer cache', async () => {
     const queryClient = new QueryClient();
-    const org = (name: string, organizationId: string): readonly unknown[] => [
+    const commandStatusesKey = (
+      organizationId: string,
+      commandIds: string[]
+    ): readonly unknown[] => [
       'organizations',
       'securityAgent',
-      name,
+      'getCommandStatuses',
+      { organizationId, commandIds },
+    ];
+    const activeCommandsKey = (organizationId: string): readonly unknown[] => [
+      'organizations',
+      'securityAgent',
+      'listActiveCommands',
       { organizationId },
     ];
-    const targeted = [org('getCommandStatuses', 'org_1'), org('listActiveCommands', 'org_1')];
+    const targeted = [
+      commandStatusesKey('org_1', ['cmd-1']),
+      commandStatusesKey('org_1', ['cmd-2', 'cmd-3']),
+      activeCommandsKey('org_1'),
+    ];
     const untouched = [
-      org('getCommandStatuses', 'org_2'),
-      org('listActiveCommands', 'org_2'),
+      commandStatusesKey('org_2', ['cmd-4']),
+      activeCommandsKey('org_2'),
       ['securityAgent', 'getCommandStatuses'],
       ['securityAgent', 'listActiveCommands'],
     ];
@@ -347,7 +298,7 @@ describe('invalidateSecurityAgentCommandObserver (push hint)', () => {
     const cache = queryClient.getQueryCache();
     const invalidated = (queryKey: readonly unknown[]) =>
       cache.find({ queryKey })?.state.isInvalidated;
-    expect(targeted.map(queryKey => invalidated(queryKey))).toEqual([true, true]);
+    expect(targeted.map(queryKey => invalidated(queryKey))).toEqual([true, true, true]);
     expect(untouched.map(queryKey => invalidated(queryKey))).toEqual([false, false, false, false]);
     queryClient.clear();
   });

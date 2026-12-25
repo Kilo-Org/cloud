@@ -53,6 +53,12 @@ export function trackSecurityAgentCommand(
   );
 }
 
+type OrganizationCommandStatusesInput = NonNullable<
+  Parameters<
+    ReturnType<typeof useTRPC>['organizations']['securityAgent']['getCommandStatuses']['queryKey']
+  >[0]
+>;
+
 // Invalidation target for `security_lifecycle` pushes: refetch batch status and active commands
 // immediately for the affected scope.
 export function invalidateSecurityAgentCommandObserver(
@@ -67,8 +73,16 @@ export function invalidateSecurityAgentCommandObserver(
     return;
   }
   const agent = trpc.organizations.securityAgent;
+  // React Query matches the query key's input object partially, so an
+  // organization-only filter invalidates every cached command-status batch in
+  // that scope. The procedure input also requires `commandIds`, which an
+  // all-batches invalidation does not know.
+  const scopeInput = { organizationId: scope };
+  // SAFETY: the assertion only widens the filter object consumed by `queryKey`;
+  // `commandIds` is never sent because no request uses this key.
+  const commandStatusFilter = scopeInput as OrganizationCommandStatusesInput;
   void queryClient.invalidateQueries({
-    queryKey: agent.getCommandStatuses.queryKey({ organizationId: scope }),
+    queryKey: agent.getCommandStatuses.queryKey(commandStatusFilter),
   });
   void queryClient.invalidateQueries({
     queryKey: agent.listActiveCommands.queryKey({ organizationId: scope }),

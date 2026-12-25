@@ -28,7 +28,9 @@ import {
 import { z } from 'zod';
 import compiledPolicies from './compiled.generated.json';
 import {
+  CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
   CLOUDFLARE_DEPLOY_PINS,
+  CLOUDFLARE_PRODUCTION_ZONES,
   CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
   type CloudflareDeployPins,
   DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
@@ -644,6 +646,49 @@ const CloudflarePermissionGroupSchema = z.strictObject({
   scope: z.enum(['account', 'zone']),
 });
 
+/** Symbolic permission-group keys a policy may use instead of inlining a catalog record. */
+const CloudflarePermissionGroupKeySchema = z.enum(
+  Object.keys(CLOUDFLARE_DEPLOY_PERMISSION_GROUPS) as [
+    keyof typeof CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
+    ...(keyof typeof CLOUDFLARE_DEPLOY_PERMISSION_GROUPS)[],
+  ]
+);
+
+/** A permission-group catalog key resolves to its canonical `{ id, name, scope }` record. */
+const CloudflarePermissionGroupEntrySchema = z
+  .union([CloudflarePermissionGroupSchema, CloudflarePermissionGroupKeySchema])
+  .transform(value =>
+    typeof value === 'string' ? CLOUDFLARE_DEPLOY_PERMISSION_GROUPS[value] : value
+  );
+
+/** A per-script entry may name a catalog key, which resolves to the group's id. */
+const CloudflarePermissionGroupIdOrKeySchema = z
+  .union([CloudflareIdSchema, CloudflarePermissionGroupKeySchema])
+  .transform(value =>
+    typeof value === 'string' && Object.hasOwn(CLOUDFLARE_DEPLOY_PERMISSION_GROUPS, value)
+      ? CLOUDFLARE_DEPLOY_PERMISSION_GROUPS[
+          value as keyof typeof CLOUDFLARE_DEPLOY_PERMISSION_GROUPS
+        ].id
+      : value
+  );
+
+/** Symbolic production-zone names a policy may use instead of raw zone ids. */
+const CloudflareProductionZoneNameSchema = z.enum(
+  Object.keys(CLOUDFLARE_PRODUCTION_ZONES) as [
+    keyof typeof CLOUDFLARE_PRODUCTION_ZONES,
+    ...(keyof typeof CLOUDFLARE_PRODUCTION_ZONES)[],
+  ]
+);
+
+/** A zone entry may name the canonical production zone, which resolves to its pinned id. */
+const CloudflareZoneSchema = z
+  .union([CloudflareIdSchema, CloudflareProductionZoneNameSchema])
+  .transform(value =>
+    typeof value === 'string' && Object.hasOwn(CLOUDFLARE_PRODUCTION_ZONES, value)
+      ? CLOUDFLARE_PRODUCTION_ZONES[value as keyof typeof CLOUDFLARE_PRODUCTION_ZONES]
+      : value
+  );
+
 // https://developers.cloudflare.com/workers/configuration/routing/routes/#validity
 const CloudflareRoutePatternSchema = z
   .string()
@@ -664,9 +709,9 @@ const CloudflareRoutePatternSchema = z
 export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
   permissionSet: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
-  permissionGroups: z.array(CloudflarePermissionGroupSchema).min(1).max(8),
+  permissionGroups: z.array(CloudflarePermissionGroupEntrySchema).min(1).max(8),
   zones: z
-    .array(CloudflareIdSchema)
+    .array(CloudflareZoneSchema)
     .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
     .default([]),
   intendedScripts: z
@@ -681,13 +726,16 @@ export const CloudflareDeployGrantSchema = z.strictObject({
    * outside `intendedScripts`/`scriptTags` and any id outside the pins or the base groups.
    */
   permissionGroupsByScript: z
-    .record(CloudflareDeployScriptSchema, z.array(CloudflareIdSchema))
+    .record(CloudflareDeployScriptSchema, z.array(CloudflarePermissionGroupIdOrKeySchema))
     .optional(),
   /** When set, narrows `zones` for every tagged script with an effective zone-scoped group. */
   zonesByScript: z
     .record(
       CloudflareDeployScriptSchema,
-      z.array(CloudflareIdSchema).min(1).max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
+      z
+        .array(CloudflareZoneSchema)
+        .min(1)
+        .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
     )
     .optional(),
   allowAllScripts: z.literal(true).optional(),

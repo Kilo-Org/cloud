@@ -7,7 +7,9 @@ import {
 import { parse } from 'yaml';
 import { z } from 'zod';
 import {
+  CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
   CLOUDFLARE_DEPLOY_PINS,
+  CLOUDFLARE_PRODUCTION_ZONES,
   DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
   FLY_OIDC_ISSUER_PREFIX,
   GCP_OIDC_ISSUER,
@@ -327,6 +329,62 @@ function bindingKeys(policy: Policy): string[] {
 }
 
 /**
+ * Resolves symbolic Cloudflare catalog references in a raw policy document to the exact explicit
+ * records the schema and compiler use, so YAML sources and `compiled.generated.json` compare equal
+ * and policy hashes match pre-catalog policies. Unknown symbols are left untouched for the schema
+ * to reject closed.
+ */
+function resolveCloudflareCatalogReferences(document: unknown): void {
+  if (typeof document !== 'object' || document === null || Array.isArray(document)) return;
+  const dynamic: unknown = Reflect.get(document, 'dynamic');
+  if (!Array.isArray(dynamic)) return;
+  for (const entry of dynamic) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
+    if (Reflect.get(entry, 'grant') !== CLOUDFLARE_DEPLOY_GRANT) continue;
+    const record = entry as Record<string, unknown>;
+    const resolvePermissionGroup = (group: unknown): unknown =>
+      typeof group === 'string' && Object.hasOwn(CLOUDFLARE_DEPLOY_PERMISSION_GROUPS, group)
+        ? {
+            ...CLOUDFLARE_DEPLOY_PERMISSION_GROUPS[
+              group as keyof typeof CLOUDFLARE_DEPLOY_PERMISSION_GROUPS
+            ],
+          }
+        : group;
+    const resolveZone = (zone: unknown): unknown =>
+      typeof zone === 'string' && Object.hasOwn(CLOUDFLARE_PRODUCTION_ZONES, zone)
+        ? CLOUDFLARE_PRODUCTION_ZONES[zone as keyof typeof CLOUDFLARE_PRODUCTION_ZONES]
+        : zone;
+    if (Array.isArray(record.permissionGroups)) {
+      record.permissionGroups = (record.permissionGroups as unknown[]).map(resolvePermissionGroup);
+    }
+    if (Array.isArray(record.zones)) {
+      record.zones = (record.zones as unknown[]).map(resolveZone);
+    }
+    for (const key of ['permissionGroupsByScript', 'zonesByScript'] as const) {
+      const mapping = record[key];
+      if (typeof mapping !== 'object' || mapping === null || Array.isArray(mapping)) continue;
+      const resolved: Record<string, unknown> = {};
+      for (const [script, values] of Object.entries(mapping as Record<string, unknown>)) {
+        resolved[script] = Array.isArray(values)
+          ? (values as unknown[]).map((value): unknown => {
+              if (typeof value !== 'string') return value;
+              if (key === 'permissionGroupsByScript') {
+                return Object.hasOwn(CLOUDFLARE_DEPLOY_PERMISSION_GROUPS, value)
+                  ? CLOUDFLARE_DEPLOY_PERMISSION_GROUPS[
+                      value as keyof typeof CLOUDFLARE_DEPLOY_PERMISSION_GROUPS
+                    ].id
+                  : value;
+              }
+              return resolveZone(value);
+            })
+          : values;
+      }
+      record[key] = resolved;
+    }
+  }
+}
+
+/**
  * `scopeRegistry` is the registry token grants are checked against, and `cloudflareDeployPins` the
  * Cloudflare permission groups and zones deploy grants are checked against (default
  * `CLOUDFLARE_DEPLOY_PINS`); tests pass their own.
@@ -335,7 +393,9 @@ export function parsePolicySources(sources: Record<string, string>): Record<stri
   const documents: Record<string, unknown> = {};
   for (const [file, source] of Object.entries(sources)) {
     try {
-      documents[file] = parse(source) as unknown;
+      const document = parse(source) as unknown;
+      resolveCloudflareCatalogReferences(document);
+      documents[file] = document;
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'unknown parse error';
       throw new Error(`${file} is not valid YAML: ${detail}`);

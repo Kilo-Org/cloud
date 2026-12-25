@@ -20,6 +20,7 @@ function resolveDts(base) {
 // implementation package declarations into @kilocode/trpc's single d.ts.
 const external = [
   'pg',
+  /^drizzle-orm(\/|$)/,
   '@tanstack/react-query',
   '@trpc/client',
   'next/server',

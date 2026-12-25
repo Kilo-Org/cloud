@@ -1860,6 +1860,26 @@ describe('kv behavior', () => {
     }
   });
 
+  it('listEntryValues orders entries sharing updated_at by key ascending', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(1500);
+      await setItem('s', 'z', 'last');
+      await setItem('s', 'a', 'first');
+      await setItem('s', 'm', 'middle');
+
+      const entries = await listEntryValues('s');
+
+      expect(entries).toEqual([
+        { k: 'a', v: 'first', updatedAt: 1500 },
+        { k: 'm', v: 'middle', updatedAt: 1500 },
+        { k: 'z', v: 'last', updatedAt: 1500 },
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('listValues reads only the requested scope oldest-first with one statement', async () => {
     const clock = vi.spyOn(Date, 'now');
     try {

@@ -1130,7 +1130,8 @@ export async function listBlankStringCandidates(
 }
 
 /**
- * Lists one scope's entries with their values, oldest-first (by `updated_at`).
+ * Lists one scope's entries with their values, oldest-first (by `updated_at`,
+ * then `k` so rows sharing a timestamp have a deterministic order).
  * `session-attention.ts` calls it through a lazy import with a structural type.
  */
 export async function listEntryValues(scope: string): Promise<KVValuePair[]> {
@@ -1140,7 +1141,7 @@ export async function listEntryValues(scope: string): Promise<KVValuePair[]> {
     .select({ k: kv.k, v: kv.v, updatedAt: kv.updatedAt })
     .from(kv)
     .where(eq(kv.scope, scope))
-    .orderBy(asc(kv.updatedAt))
+    .orderBy(asc(kv.updatedAt), asc(kv.k))
     .all();
 }
 

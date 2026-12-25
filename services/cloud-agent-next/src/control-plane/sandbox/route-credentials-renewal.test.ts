@@ -597,6 +597,34 @@ describe('commitReissuedRouteGrant', () => {
     ).resolves.toEqual({ kind: 'stale' });
     expect(h.retire).not.toHaveBeenCalled();
   });
+
+  it('retires a route that failed in the same attempt after a proven revocation', async () => {
+    const { db, storage } = await sqliteFixture();
+    const h = commitHarness(db, storage);
+    const snapshot = makeRoute({ grant: makeGrant(), credentialSource: credentialSource() });
+    seedRoute(
+      db,
+      makeRoute({
+        grant: snapshot.grant,
+        state: 'failed',
+        credentialSource: credentialSource(),
+      })
+    );
+
+    await expect(
+      commitReissuedRouteGrant(
+        h.platform,
+        storage,
+        db,
+        h.cred,
+        h.owners as never,
+        snapshot,
+        h.allocation,
+        { kind: 'revoked' }
+      )
+    ).resolves.toEqual({ kind: 'released' });
+    expect(h.retire).toHaveBeenCalledExactlyOnceWith(SESSION_ID);
+  });
 });
 
 describe('renewDue admission refusal', () => {
@@ -666,6 +694,27 @@ describe('concurrent route grant renewal', () => {
     await expect(alarmRenewal).resolves.toBeUndefined();
     await expect(deliveryRenewal).resolves.toEqual({ kind: 'released' });
     expect(membershipMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails expired members on a rejected scope so the alarm does not re-arm immediately', async () => {
+    const { db, storage } = await sqliteFixture();
+    const now = Date.now();
+    const grant = makeGrant({ preparedAt: now - 120_000, expiresAt: now - 60_000 });
+    seedRoute(db, makeRoute({ grant, credentialSource: credentialSource() }));
+    const failure = new Error('route retirement failed');
+    const membershipMock = vi.fn(async () => false);
+    const h = credentialsHarness(db, storage, { membership: membershipMock });
+    h.retire.mockRejectedValueOnce(failure);
+
+    await expect(h.creds.renewDue(h.state)).resolves.toBeUndefined();
+
+    expect(h.retire).toHaveBeenCalledWith(SESSION_ID);
+    expect((await readRoute(db, SESSION_ID))?.state).toBe('failed');
+    expect(h.creds.nextRenewalAt(await listRoutes(db))).toBeNull();
+    expect(h.routeNotify).toHaveBeenCalledWith(
+      SESSION_ID,
+      expect.objectContaining({ state: 'failed', reason: 'workspace_setup_failed' })
+    );
   });
 
   it('isolates a rejecting scope while committing the other scopes', async () => {

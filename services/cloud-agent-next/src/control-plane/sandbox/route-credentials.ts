@@ -674,8 +674,9 @@ export function isSameRenewalRoute(
 }
 
 /**
- * A revocation may still retire a route whose shared scope membership changed, but only the
- * attempt and credential source that proved it; a released or replaced route is not touched.
+ * A revocation may still retire a route whose shared scope membership changed or that failed
+ * in the same attempt, but only the attempt and credential source that proved it; a released
+ * (deleted) or replaced (new attempt) route is not touched.
  */
 function isSameRevocationRoute(
   snapshot: RouteRecord,
@@ -684,7 +685,6 @@ function isSameRevocationRoute(
   return (
     current !== null &&
     current.sessionId === snapshot.sessionId &&
-    current.state === 'ready' &&
     current.attemptId === snapshot.attemptId &&
     sameCredentialSourceContents(current.credentialSource, snapshot.credentialSource)
   );
@@ -990,7 +990,7 @@ async function renewDueRouteGrants(
     if (outcome.status !== 'rejected') continue;
     const entry = entries[index];
     if (entry === undefined) continue;
-    const [scopeId] = entry;
+    const [scopeId, members] = entry;
     // Keep the healthy scopes' commits intact, log the failed scope, and
     // retry it later instead of backing off the whole alarm obligation.
     cred.renewalRetries.set(scopeId, Date.now() + platform.timers().credentialGrantRenewalRetryMs);
@@ -1001,6 +1001,17 @@ async function renewDueRouteGrants(
         ...errorLogFields(outcome.reason),
       })
       .error('Route grant renewal failed for scope');
+    // A retry time cannot defer an already-expired grant: its due time stays
+    // clamped to the past expiry, so re-arming would retry the failing scope in
+    // a tight loop. Fail those members now, as an unrenewable grant does.
+    for (const listed of members) {
+      if (listed.grant === null || Date.now() < listed.grant.expiresAt) continue;
+      await platform.enqueue(async () => {
+        const current = await readRoute(db, listed.sessionId);
+        if (!isSameRenewalRoute(listed, current)) return;
+        await failUnrenewableRoute(owners, listed.sessionId, state);
+      });
+    }
   }
 }
 

@@ -498,15 +498,30 @@ describe('expired route notifications', () => {
     const { db } = fakeDb([first, second]);
     const failure = new Error('session notification failed');
     const pending = deferred<void>();
+    let secondSettled = false;
     const notify = vi.fn((sessionId: string) => {
       if (sessionId === 'workspace_first') return Promise.reject(failure);
-      return pending.promise;
+      return pending.promise.then(() => {
+        secondSettled = true;
+      });
     });
     const running = notifyWorkspacePreparationSettled({ db, notify });
+    let observed: 'pending' | 'resolved' | { reason: unknown } = 'pending';
+    void running.then(
+      () => {
+        observed = 'resolved';
+      },
+      reason => {
+        observed = { reason };
+      }
+    );
     await flushMicrotasks();
     expect(notify).toHaveBeenCalledTimes(2);
+    expect(observed).toBe('pending');
     pending.resolve();
     await expect(running).rejects.toBe(failure);
+    expect(secondSettled).toBe(true);
+    expect(observed).toEqual({ reason: failure });
   });
 
   it('commits all expiries before notifying concurrently and settles workspace preparation once', async () => {

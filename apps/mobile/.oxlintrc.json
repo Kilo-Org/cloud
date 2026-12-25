@@ -653,6 +653,15 @@
       "rules": {
         "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }
+    },
+    {
+      // The importer plans and atomically writes an SSH config batch in one
+      // module so the preview and the import share the same validation and
+      // ordering rules.
+      "files": ["src/lib/ssh/config-import.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
     }
   ]
 }

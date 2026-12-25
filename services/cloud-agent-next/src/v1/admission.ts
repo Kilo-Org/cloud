@@ -20,6 +20,7 @@ import { validateBalanceOnly } from '../balance-validation.js';
 import { billingPolicyForOwner, billingAllowsManagedSelection } from '../sandbox-selection.js';
 import { containersBillingIdentity } from '../container-usage-context.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { errorDetails } from '../telemetry/error-diagnostics.js';
 import type { SandboxProviderBinding } from '../sandbox-provider-binding.js';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import { byocOwnerFields, enrolledByocOwner, type ByocOwner } from '../byoc/owner.js';
@@ -93,7 +94,10 @@ export async function assertAccountHealthy(env: Env, userId: string): Promise<vo
   let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
   try {
     account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
-  } catch {
+  } catch (error) {
+    logRefusal('cloud_agent_sandbox_v1_account_lookup_failed', {
+      ...errorDetails(error),
+    });
     throw new V1Failure(503, 'account_check_unavailable', 'Account status is unavailable', {
       retryable: true,
       retryAfterSeconds: 2,

@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as AwsResolver from '../byoc/aws-credential-resolver.js';
 import type * as ByocOwner from '../byoc/owner.js';
 import type * as KiloTokenAuthModule from '@kilocode/worker-utils/kilo-token-auth';
 import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
 import type * as SandboxSelectionModule from '../sandbox-selection.js';
+import { logger } from '../logger.js';
 import { V1Failure } from './errors.js';
 
 const billingPolicyForOwner = vi.fn();
@@ -38,6 +39,7 @@ vi.mock('../byoc/aws-credential-resolver.js', async importOriginal => ({
 const {
   admitEnvironmentBuildTarget,
   admitLiveEnvironmentBuildTarget,
+  assertAccountHealthy,
   environmentBuildTargetPolicy,
 } = await import('./admission.js');
 
@@ -59,6 +61,101 @@ beforeEach(() => {
   enrolledByocOwner.mockReturnValue({ userId: 'enrolled-user' });
   findKiloUserPepper.mockResolvedValue({ pepper: null, blocked: false });
   hasEffectiveOrganizationAccess.mockResolvedValue(true);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+function captureLogRecords(): () => Record<string, unknown>[] {
+  const withFields = vi.spyOn(logger, 'withFields');
+  return () => withFields.mock.calls.map(([fields]) => fields as Record<string, unknown>);
+}
+
+function accountLookupFailures(records: Record<string, unknown>[]) {
+  return records.filter(
+    record => record.diagnosticEvent === 'cloud_agent_sandbox_v1_account_lookup_failed'
+  );
+}
+
+describe('assertAccountHealthy', () => {
+  it('keeps the retryable 503 and attributes a direct lookup rejection without leaking details', async () => {
+    const records = captureLogRecords();
+    const userId = '00000000-0000-4000-8000-000000000001';
+    findKiloUserPepper.mockRejectedValue(
+      new Error(`lookup failed for ${userId} at https://example.test/account`)
+    );
+
+    const error = await refusal(assertAccountHealthy(env, userId));
+
+    expect(error.status).toBe(503);
+    expect(error.code).toBe('account_check_unavailable');
+    expect(error.message).toBe('Account status is unavailable');
+    expect(error.options).toEqual({ retryable: true, retryAfterSeconds: 2 });
+    const response = error.response();
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('2');
+    expect(await response.json()).toMatchObject({
+      error: {
+        code: 'account_check_unavailable',
+        message: 'Account status is unavailable',
+        retryable: true,
+      },
+    });
+
+    const failures = accountLookupFailures(records());
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({
+      diagnosticEvent: 'cloud_agent_sandbox_v1_account_lookup_failed',
+      errorName: 'Error',
+    });
+    expect(failures[0]).not.toHaveProperty('sqlState');
+    const logged = JSON.stringify(failures);
+    expect(logged).not.toContain(userId);
+    expect(logged).not.toContain('example.test');
+    expect(logged).not.toContain('lookup failed');
+  });
+
+  it('attributes a wrapped PostgreSQL SQLSTATE without leaking messages', async () => {
+    const records = captureLogRecords();
+    class DatabaseError extends Error {
+      readonly code: string;
+
+      constructor(code: string) {
+        super('relation lookup failed');
+        this.name = 'error';
+        this.code = code;
+      }
+    }
+    const wrapped = new Error('outer database detail', { cause: new DatabaseError('57014') });
+    findKiloUserPepper.mockRejectedValue(wrapped);
+
+    await expect(assertAccountHealthy(env, 'user-wrapped')).rejects.toBeInstanceOf(V1Failure);
+
+    const failures = accountLookupFailures(records());
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({
+      diagnosticEvent: 'cloud_agent_sandbox_v1_account_lookup_failed',
+      errorName: 'Error',
+      sqlState: '57014',
+    });
+    const logged = JSON.stringify(failures);
+    expect(logged).not.toContain('outer database detail');
+    expect(logged).not.toContain('relation lookup failed');
+    expect(logged).not.toContain('user-wrapped');
+  });
+
+  it('keeps healthy and blocked accounts unchanged', async () => {
+    const records = captureLogRecords();
+    await expect(assertAccountHealthy(env, 'user-healthy')).resolves.toBeUndefined();
+    expect(accountLookupFailures(records())).toEqual([]);
+
+    findKiloUserPepper.mockResolvedValue({ pepper: null, blocked: true });
+    const error = await refusal(assertAccountHealthy(env, 'user-blocked'));
+    expect(error.status).toBe(403);
+    expect(error.code).toBe('account_blocked');
+    expect(accountLookupFailures(records())).toEqual([]);
+  });
 });
 
 describe('admitEnvironmentBuildTarget', () => {
@@ -334,6 +431,7 @@ describe('admitLiveEnvironmentBuildTarget', () => {
   });
 
   it('treats an unavailable account lookup as retryable, not a denial', async () => {
+    const records = captureLogRecords();
     findKiloUserPepper.mockRejectedValue(new Error('postgres unavailable'));
     await expect(
       admitLiveEnvironmentBuildTarget(
@@ -343,6 +441,7 @@ describe('admitLiveEnvironmentBuildTarget', () => {
         { recordedAdmission: true }
       )
     ).resolves.toEqual({ ok: false, reason: 'account_check_unavailable', retryable: true });
+    expect(accountLookupFailures(records())).toHaveLength(1);
   });
 
   it('stops a revoked organization member from renewing a recorded managed admission', async () => {

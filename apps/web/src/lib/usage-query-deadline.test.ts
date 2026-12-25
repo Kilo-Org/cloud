@@ -254,3 +254,73 @@ describe('timedUsageQuery under a deadline-bounded read scope', () => {
     });
   });
 });
+
+describe('timedUsageQuery statement timeout classification without a deadline', () => {
+  function statementTimeout(): Error {
+    return Object.assign(new Error('canceling statement'), { code: '57014' });
+  }
+
+  test('maps a statement timeout outside any read scope to an internal error', async () => {
+    const { db: fake } = fakeDb();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(
+      timedUsageQuery({ ...params, db: fake }, async () => {
+        throw statementTimeout();
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'usage_query_error',
+      reason: 'timeout',
+    });
+  });
+
+  test('maps a statement timeout inside an unbounded read scope to an internal error', async () => {
+    const { db: fake } = fakeDb();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(
+      withUsageReadScope(
+        async () => {
+          await timedUsageQuery({ ...params, db: fake }, async () => {
+            throw statementTimeout();
+          });
+        },
+        { now: () => 1000 }
+      )
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'usage_query_error',
+      reason: 'timeout',
+    });
+  });
+
+  test('maps a statement timeout with ignoreReadScopeDeadline to an internal error', async () => {
+    const { db: fake } = fakeDb();
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(
+      withUsageReadScope(
+        async () => {
+          await timedUsageQuery(
+            { ...params, db: fake, ignoreReadScopeDeadline: true },
+            async () => {
+              throw statementTimeout();
+            }
+          );
+        },
+        { now: () => 1000, deadlineAt: 1800 }
+      )
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+    expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'usage_query_error',
+      reason: 'timeout',
+    });
+  });
+});

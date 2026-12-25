@@ -1,12 +1,15 @@
 import 'server-only';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_sso_domains,
   organizations,
   type User,
 } from '@kilocode/db/schema';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  hasPunycodeLabel,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import { isGmailDomain } from '@kilocode/web-shared/lib/auth/constants';
 import {
   ASCII_SSO_DOMAIN,
@@ -14,7 +17,7 @@ import {
   type SsoAuthorityRow,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { getDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 
 /** The one-row claim projection every fast-path SSO read aggregates, matched by `matchedDomain`. */
@@ -39,8 +42,8 @@ export function ssoAuthorityForUser(
   sqlDomain: string | null
 ): SsoDomainAuthority | undefined {
   if (user === null) return undefined;
-  const domain = getLowerDomainFromEmail(user.google_user_email);
-  if (domain === null || isGmailDomain(domain)) return undefined;
+  const domain = getDomainFromEmail(user.google_user_email);
+  if (domain === null) return undefined;
   const normalized = normalizeSsoDomain(domain);
   if (normalized === null)
     return {
@@ -48,14 +51,22 @@ export function ssoAuthorityForUser(
       domain: domain.trim().toLowerCase(),
       reason: 'invalid_domain',
     };
+  if (isGmailDomain(normalized)) return undefined;
   // Verify PostgreSQL's own `lower(substring(...))` matched the exact JS-normalized ASCII
   // domain (catches Unicode characters such as U+212A Kelvin `K` that JS lowercases to ASCII
   // `k` while PostgreSQL C collation leaves unchanged).
-  if (domain.trim() !== domain || !ASCII_SSO_DOMAIN.test(domain) || sqlDomain !== normalized)
+  if (
+    domain.trim() !== domain ||
+    !ASCII_SSO_DOMAIN.test(domain) ||
+    sqlDomain !== normalized ||
+    hasPunycodeLabel(normalized)
+  )
     return undefined;
   return domainAuthorityFromClaims(
     normalized,
-    (claims ?? []).filter(claim => claim.matchedDomain === normalized)
+    (claims ?? []).filter(
+      claim => (normalizeSsoDomain(claim.domain) ?? claim.matchedDomain) === normalized
+    )
   );
 }
 
@@ -85,7 +96,10 @@ export function ssoClaimsLateral(connection: DrizzleConnection = db) {
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
       and(
-        eq(organization_sso_domains.domain, userEmailDomain),
+        or(
+          eq(organization_sso_domains.domain, userEmailDomain),
+          sql`${organization_sso_domains.domain} ~ '[^[:ascii:]]'`
+        ),
         isNull(organizations.deleted_at),
         sql`${kilocode_users.google_user_email} is not null`,
         sql`${userEmailDomain} <> 'gmail.com'`

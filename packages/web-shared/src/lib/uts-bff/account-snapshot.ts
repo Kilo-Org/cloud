@@ -37,10 +37,13 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  hasPunycodeLabel,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import {
   getDeliveredEmailAddress,
-  getLowerDomainFromEmail,
+  getDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import {
   ASCII_SSO_DOMAIN,
@@ -569,6 +572,12 @@ type HoldRow = {
   observedAt: string;
 };
 
+type ClaimingMembership = {
+  organizationId: string;
+  domain: string;
+  role: string;
+};
+
 /** The rows one account's decision reads, loaded with a whole wave at once. */
 type SnapshotRows = {
   authority?: UserAuthorityRecord;
@@ -654,7 +663,7 @@ async function readSnapshotRows(
     passkeys: PasskeyRow[] | null;
     sso_domain: string | null;
     sso_claims: SsoAuthorityRow[] | null;
-    membership_role: string | null;
+    claiming_memberships: ClaimingMembership[] | null;
   };
   const ownerRows = (
     await tx.execute<CombinedOwnerRow>(sql`
@@ -689,7 +698,7 @@ async function readSnapshotRows(
         COALESCE(p.passkeys, '[]'::jsonb) AS passkeys,
         (${domainSql}) AS sso_domain,
         ssoClaims.claims AS sso_claims,
-        claimingMembership.membership_role AS membership_role
+        claimingMemberships.memberships AS claiming_memberships
       FROM unnest(ARRAY[${idsSql}]::text[]) AS owner(user_id)
       LEFT JOIN ${kilocode_users}
         ON ${kilocode_users.id} = owner.user_id
@@ -698,23 +707,28 @@ async function readSnapshotRows(
         FROM ${organization_sso_domains}
         INNER JOIN ${organizations}
           ON ${organizations.id} = ${organization_sso_domains.organization_id}
-        WHERE ${organization_sso_domains.domain} = (${domainSql})
+        WHERE (${organization_sso_domains.domain} = (${domainSql})
+            OR ${organization_sso_domains.domain} ~ '[^[:ascii:]]')
           AND (${domainSql}) ~ '^[a-z0-9.-]+$'
           AND ${organizations.deleted_at} IS NULL
       ) AS ssoClaims ON true
       LEFT JOIN LATERAL (
-        SELECT ${organization_memberships.role} AS membership_role
+        SELECT jsonb_agg(jsonb_build_object(
+          'organizationId', ${organizations.id},
+          'domain', ${organization_sso_domains.domain},
+          'role', ${organization_memberships.role}
+        )) AS memberships
         FROM ${organization_sso_domains}
         INNER JOIN ${organizations}
           ON ${organizations.id} = ${organization_sso_domains.organization_id}
         INNER JOIN ${organization_memberships}
           ON ${organization_memberships.organization_id} = ${organizations.id}
           AND ${organization_memberships.kilo_user_id} = owner.user_id
-        WHERE ${organization_sso_domains.domain} = (${domainSql})
+        WHERE (${organization_sso_domains.domain} = (${domainSql})
+            OR ${organization_sso_domains.domain} ~ '[^[:ascii:]]')
           AND (${domainSql}) ~ '^[a-z0-9.-]+$'
           AND ${organizations.deleted_at} IS NULL
-        LIMIT 1
-      ) AS claimingMembership ON true
+      ) AS claimingMemberships ON true
       ${
         authorityOn
           ? sql`LEFT JOIN ${uts_web_authority_versions}
@@ -801,11 +815,11 @@ async function readSnapshotRows(
   const domainByUser = new Map<string, string>();
   const sqlDomainByUser = new Map<string, string | null>();
   const claimsByUser = new Map<string, SsoAuthorityRow[]>();
-  const roleByUser = new Map<string, string | null>();
+  const membershipsByUser = new Map<string, ClaimingMembership[]>();
   for (const r of ownerRows) {
     sqlDomainByUser.set(r.owner_id, r.sso_domain);
     claimsByUser.set(r.owner_id, r.sso_claims ?? []);
-    roleByUser.set(r.owner_id, r.membership_role);
+    membershipsByUser.set(r.owner_id, r.claiming_memberships ?? []);
     const entry = rowsFor(rows, r.owner_id);
     if (r.auth_present) {
       entry.authority = {
@@ -830,7 +844,7 @@ async function readSnapshotRows(
         blocked_at: r.blocked_at,
         account_deletion_requested_at: r.account_deletion_requested_at,
       };
-      const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(r.google_user_email));
+      const domain = getDomainFromEmail(r.google_user_email.trim());
       if (domain !== null) domainByUser.set(r.user_id, domain);
     }
     entry.correctionPending = Boolean(r.correction_pending);
@@ -848,16 +862,24 @@ async function readSnapshotRows(
       normalized !== null &&
       normalized === domain &&
       ASCII_SSO_DOMAIN.test(domain) &&
+      !hasPunycodeLabel(normalized) &&
       sqlDomainByUser.get(userId) === domain
     ) {
       const authority = domainAuthorityFromClaims(
         domain,
-        (claimsByUser.get(userId) ?? []).filter(claim => claim.matchedDomain === domain)
+        (claimsByUser.get(userId) ?? []).filter(
+          claim => (normalizeSsoDomain(claim.domain) ?? claim.matchedDomain) === domain
+        )
       );
       const entry = rowsFor(rows, userId);
       entry.sso = authority;
       if (authority.status === 'required') {
-        const role = OrgRoleSchema.safeParse(roleByUser.get(userId)).data;
+        const membership = (membershipsByUser.get(userId) ?? []).find(
+          candidate =>
+            candidate.organizationId === authority.sourceOrganizationId &&
+            normalizeSsoDomain(candidate.domain) === domain
+        );
+        const role = membership ? OrgRoleSchema.safeParse(membership.role).data : undefined;
         if (role !== undefined) entry.ssoAdmission = true;
       }
     } else {
@@ -994,7 +1016,9 @@ function buildSnapshot(
   if (mirror && rows.pendingSessionEnd)
     return { outcome: 'unsupported_snapshot', reason: 'authority_effect_pending' } as const;
   const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
-  const domain = getLowerDomainFromEmail(primaryEmail);
+  const rawDomain = getDomainFromEmail(user.google_user_email.trim());
+  const domain =
+    rawDomain === null ? null : (normalizeSsoDomain(rawDomain) ?? rawDomain.toLowerCase());
   if (domain === null) return { outcome: 'unsupported_snapshot', reason: 'invalid_primary_email' };
   const sso = rows.sso;
   if (sso === undefined) throw new Error('Missing SSO authority');
@@ -1033,7 +1057,7 @@ function buildSnapshot(
         !proof.workosOrganizationId ||
         (continuity.sourceEnvironment === 'production' &&
           proof.sourceEnvironment !== 'production') ||
-        getLowerDomainFromEmail(row.email) !== domain ||
+        normalizeSsoDomain(getDomainFromEmail(row.email.trim()) ?? '') !== domain ||
         (company !== null &&
           (company.workos_connection_id !== proof.workosConnectionId ||
             company.workos_organization_id !== proof.workosOrganizationId))

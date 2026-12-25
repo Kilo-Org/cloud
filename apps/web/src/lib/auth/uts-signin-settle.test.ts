@@ -2,7 +2,7 @@ import type * as DrizzleOrm from 'drizzle-orm';
 import type { WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import type { SsoAuthorityRow } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
-import { deliverSnapshot, settleMirror } from './uts-signin-settle';
+import { deliverSnapshot, settleMirror, ssoRequiredForEmail } from './uts-signin-settle';
 
 const mockExecute = jest.fn<Promise<{ rows: unknown[] }>, [unknown]>();
 const mockTransaction = jest.fn<Promise<unknown>, [unknown, unknown?]>();
@@ -234,6 +234,62 @@ it.each([
     expect(mockDeliverAccountImport).not.toHaveBeenCalled();
   }
 );
+
+it('enforces the WorkOS organization binding on the punycode fallback', async () => {
+  mockResolveSsoAuthority.mockResolvedValue({
+    status: 'required',
+    domain: 'xn--mnchen-3ya.test',
+    sourceOrganizationId: APP_ORGANIZATION_ID,
+    workosOrganizationId: WORKOS_ORGANIZATION_ID,
+  });
+  mockExecute.mockResolvedValue({
+    rows: [evaluationRow('xn--mnchen-3ya.test', 'org_row_stale')],
+  });
+  await expect(deliverSnapshot(SUBJECT, snapshotFor('xn--mnchen-3ya.test'))).resolves.toEqual({
+    outcome: 'ready',
+    accountId: SUBJECT,
+  });
+  expect(mockResolveSsoAuthority).toHaveBeenCalledWith('xn--mnchen-3ya.test', expect.anything());
+});
+
+it('uses the canonical resolver when a raw domain normalizes to ASCII', async () => {
+  mockResolveSsoAuthority.mockResolvedValue({
+    status: 'required',
+    domain: 'acme.test',
+    sourceOrganizationId: APP_ORGANIZATION_ID,
+    workosOrganizationId: WORKOS_ORGANIZATION_ID,
+  });
+  mockExecute.mockResolvedValue({
+    rows: [evaluationRow('acme.test', WORKOS_ORGANIZATION_ID)],
+  });
+  await expect(deliverSnapshot(SUBJECT, snapshotFor('ａｃｍｅ.test'))).resolves.toEqual({
+    outcome: 'ready',
+    accountId: SUBJECT,
+  });
+  expect(mockResolveSsoAuthority).toHaveBeenCalledWith('ａｃｍｅ.test', expect.anything());
+});
+
+it('matches a legacy fullwidth claim for its canonical ASCII domain', async () => {
+  mockExecute.mockResolvedValue({
+    rows: [evaluationRow('ａｃｍｅ.test', WORKOS_ORGANIZATION_ID)],
+  });
+  await expect(deliverSnapshot(SUBJECT, snapshotFor('acme.test'))).resolves.toEqual({
+    outcome: 'ready',
+    accountId: SUBJECT,
+  });
+  expect(mockResolveSsoAuthority).not.toHaveBeenCalled();
+});
+
+it('resolves SSO for a Greek email without lowercasing the domain first', async () => {
+  mockResolveSsoAuthority.mockResolvedValue({
+    status: 'required',
+    domain: 'xn--0xai.test',
+    sourceOrganizationId: APP_ORGANIZATION_ID,
+    workosOrganizationId: WORKOS_ORGANIZATION_ID,
+  });
+  await expect(ssoRequiredForEmail(['member', 'ΟΣ.test'].join('@'))).resolves.toBe(true);
+  expect(mockResolveSsoAuthority).toHaveBeenCalledWith('ΟΣ.test');
+});
 
 it('retries when the live WorkOS organization binding rotates during delivery', async () => {
   mockExecute

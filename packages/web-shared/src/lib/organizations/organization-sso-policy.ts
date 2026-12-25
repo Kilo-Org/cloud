@@ -185,8 +185,11 @@ export async function resolveSsoAuthoritySnapshotForDomain(
     parentOrganizationId: row.parentOrganizationId,
     workosOrganizationId: row.workosOrganizationId,
   }));
-  // Bucket by PostgreSQL's own lowercase, matching `resolveSsoAuthoritiesForDomains`.
-  const matches = claims.filter(claim => claim.matchedDomain === normalizedDomain);
+  // Bucket by the canonical IDN form, matching `resolveSsoAuthoritiesForDomains`, so a
+  // legacy U-label row and its A-label query collapse to one authority.
+  const matches = claims.filter(
+    claim => (normalizeSsoDomain(claim.domain) ?? claim.matchedDomain) === normalizedDomain
+  );
   const authority = domainAuthorityFromClaims(normalizedDomain, matches);
   if (authority.status === 'not_required') {
     return { status: 'not_required', domain: normalizedDomain };
@@ -235,14 +238,14 @@ export async function resolveSsoAuthoritiesForDomains(
   if (rawByNormalized.size === 0) return authorities;
 
   const rows = await loadLiveDomainAuthorities(dbOrTx, [...rawByNormalized.keys()]);
-  // Bucket by PostgreSQL's own lowercase of the stored domain: the same expression the query
-  // matched with, so a database case mapping that differs from the JavaScript one cannot split
-  // or merge authorities that this read answered for.
+  // Bucket by the canonical IDN form of the stored domain, so legacy U-label rows and
+  // A-label rows for the same domain are decided together.
   const matchesByDomain = new Map<string, SsoAuthorityRow[]>();
   for (const row of rows) {
-    const matches = matchesByDomain.get(row.matchedDomain) ?? [];
+    const key = normalizeSsoDomain(row.domain) ?? row.matchedDomain;
+    const matches = matchesByDomain.get(key) ?? [];
     matches.push(row);
-    matchesByDomain.set(row.matchedDomain, matches);
+    matchesByDomain.set(key, matches);
   }
   for (const [normalized, raws] of rawByNormalized) {
     const authority = domainAuthorityFromClaims(normalized, matchesByDomain.get(normalized) ?? []);

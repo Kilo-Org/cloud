@@ -7,14 +7,14 @@ import {
   user_deletion_requests,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  hasPunycodeLabel,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import type { AccountImportContinuityRead, WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { runAfterResponse } from '@/lib/after-response';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import {
-  getDeliveredEmailAddress,
-  getLowerDomainFromEmail,
-} from '@kilocode/web-shared/lib/email-address';
+import { getDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
@@ -70,7 +70,7 @@ export type MirrorAnswer =
 
 /** Whether the organization that claims the address's domain requires SSO. */
 export async function ssoRequiredForEmail(email: string) {
-  const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(email));
+  const domain = getDomainFromEmail(email.trim());
   return !!domain && (await resolveSsoAuthorityForDomain(domain)).status === 'required';
 }
 
@@ -155,7 +155,8 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
           FROM ${organization_sso_domains}
           INNER JOIN ${organizations}
             ON ${organizations.id} = ${organization_sso_domains.organization_id}
-          WHERE ${organization_sso_domains.domain} = (${ownerDomainSql})
+          WHERE (${organization_sso_domains.domain} = (${ownerDomainSql})
+              OR ${organization_sso_domains.domain} ~ '[^[:ascii:]]')
             AND (${ownerDomainSql}) ~ '^[a-z0-9.-]+$'
             AND ${organizations.deleted_at} IS NULL
         ) AS ssoClaims ON true`
@@ -170,7 +171,7 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
       return { outcome: 'refused', reason: 'account_deleted' };
     if (isBlockedAccount(owner)) return { outcome: 'refused', reason: 'account_blocked' };
     if (input.sso) {
-      const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(owner.google_user_email));
+      const domain = getDomainFromEmail(owner.google_user_email.trim());
       const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
       // Trust the inline lateral only when PostgreSQL derived the exact same ASCII domain
       // as JS (guards U+212A Kelvin-sign folding and non-space whitespace differences).
@@ -178,10 +179,14 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
         normalizedDomain !== null &&
         normalizedDomain === domain &&
         owner.sso_domain === normalizedDomain &&
-        ASCII_SSO_DOMAIN.test(normalizedDomain)
+        ASCII_SSO_DOMAIN.test(normalizedDomain) &&
+        !hasPunycodeLabel(normalizedDomain)
           ? domainAuthorityFromClaims(
               normalizedDomain,
-              (owner.sso_claims ?? []).filter(claim => claim.matchedDomain === normalizedDomain)
+              (owner.sso_claims ?? []).filter(
+                claim =>
+                  (normalizeSsoDomain(claim.domain) ?? claim.matchedDomain) === normalizedDomain
+              )
             ).status === 'required'
           : await ssoRequiredForEmail(owner.google_user_email);
       if (ssoRequired) return { outcome: 'sso_required' };
@@ -251,10 +256,15 @@ export async function deliverSnapshot(
   const ssoOrgId = snapshot.sso_authority?.app_organization_id ?? null;
   const checkRestoration = ssoOrgId !== null && ssoOrgId === pendingWorkosRestorationFor;
   const authorityOn = webAuthorityEnabled();
-  const domain = getLowerDomainFromEmail(snapshot.primary_email);
+  const domain = getDomainFromEmail(snapshot.primary_email.trim());
   const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
   const inlineSsoDomain =
-    normalizedDomain !== null && ASCII_SSO_DOMAIN.test(normalizedDomain) ? normalizedDomain : null;
+    normalizedDomain !== null &&
+    normalizedDomain === domain &&
+    ASCII_SSO_DOMAIN.test(normalizedDomain) &&
+    !hasPunycodeLabel(normalizedDomain)
+      ? normalizedDomain
+      : null;
 
   // Precompute the deletion-fence HMAC outside each snapshot read so periodic STS secret
   // revalidation never blocks inside a check or the locked compensation writer, while
@@ -320,7 +330,8 @@ export async function deliverSnapshot(
                 FROM ${organization_sso_domains}
                 INNER JOIN ${organizations}
                   ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                WHERE (${organization_sso_domains.domain} = ${inlineSsoDomain}
+                    OR ${organization_sso_domains.domain} ~ '[^[:ascii:]]')
                   AND ${organizations.deleted_at} IS NULL
               )`
         } AS sso_claims
@@ -357,7 +368,9 @@ export async function deliverSnapshot(
       inlineSsoDomain !== null
         ? domainAuthorityFromClaims(
             inlineSsoDomain,
-            (row.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
+            (row.sso_claims ?? []).filter(
+              claim => (normalizeSsoDomain(claim.domain) ?? claim.matchedDomain) === inlineSsoDomain
+            )
           )
         : await resolveSsoAuthorityForDomain(domain, txForFallback);
     if (snapshot.sso_authority === null)

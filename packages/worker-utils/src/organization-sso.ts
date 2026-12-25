@@ -13,8 +13,11 @@ import {
   type SsoAuthorityRow,
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
-import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
+import {
+  hasPunycodeLabel,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
+import { and, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   organizationMembershipJoinCondition,
@@ -39,12 +42,16 @@ export function ssoDomainClaimProjection() {
   };
 }
 
-/** Matches stored domains directly while excluding claims from soft-deleted organizations. */
+/**
+ * Matches stored domains directly while excluding claims from soft-deleted organizations.
+ * Legacy non-ASCII rows are also read for every query because WHATWG canonicalization can
+ * map a non-ASCII stored label to any ASCII domain (Punycode A-labels and fullwidth labels
+ * alike); callers bucket the rows by `normalizeSsoDomain`.
+ */
 export function liveSsoDomainClaimPredicate(domains: readonly string[]) {
-  return and(
-    inArray(organization_sso_domains.domain, [...domains]),
-    isNull(organizations.deleted_at)
-  );
+  const exact = inArray(organization_sso_domains.domain, [...domains]);
+  const legacy = sql`${organization_sso_domains.domain} ~ '[^[:ascii:]]'`;
+  return and(or(exact, legacy), isNull(organizations.deleted_at));
 }
 
 /**
@@ -96,7 +103,9 @@ export function organizationSsoAuthorityRowsSql(organizationId: SQLWrapper) {
           WHERE requested_org.id = ${organizationId}
         )
     ) requested
-    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
+    INNER JOIN ${organization_sso_domains} claimed
+      ON claimed.domain = requested.domain
+      OR claimed.domain ~ '[^[:ascii:]]'
     INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
     WHERE authority_org.deleted_at IS NULL
   ), '[]'::jsonb)`;
@@ -141,10 +150,11 @@ export function collectOrganizationSsoDomains(
       const domain = normalizeSsoDomain(rawDomain);
       if (!domain) continue;
       normalizedDomains.add(domain);
-      // The inline authority read matches stored domains, while the previous two-query
-      // implementation matched JavaScript-normalized domains. A stored value whose
-      // normalization changes it keeps the exact old lookup through the fallback.
-      if (domain !== rawDomain) edgeNormalizedDomains.add(domain);
+      // The inline authority read matches stored domains directly (and also reads legacy
+      // non-ASCII rows), while policy decisions use normalized keys. A stored value whose
+      // normalization changes it, or any Punycode domain, keeps the canonical resolver
+      // fallback for a complete authority read.
+      if (domain !== rawDomain || hasPunycodeLabel(domain)) edgeNormalizedDomains.add(domain);
     }
   }
   return { normalizedDomains, edgeNormalizedDomains };
@@ -162,12 +172,13 @@ export function buildSsoAuthoritiesByDomain(
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
   const seenAuthorityDomains = new Set<string>();
   const addAuthority = (authority: SsoAuthorityRow) => {
-    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    const canonicalDomain = normalizeSsoDomain(authority.domain) ?? authority.matchedDomain;
+    if (!normalizedDomains.has(canonicalDomain)) return;
     if (seenAuthorityDomains.has(authority.domain)) return;
     seenAuthorityDomains.add(authority.domain);
-    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
+    const matches = authoritiesByDomain.get(canonicalDomain) ?? [];
     matches.push(authority);
-    authoritiesByDomain.set(authority.matchedDomain, matches);
+    authoritiesByDomain.set(canonicalDomain, matches);
   };
   for (const row of rows) {
     for (const authority of row.authorityRows ?? row.domainAuthorities ?? []) {

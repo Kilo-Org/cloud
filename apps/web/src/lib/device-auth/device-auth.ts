@@ -7,7 +7,7 @@ import {
   organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
-import { eq, and, gt, gte, inArray, isNull, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { eq, and, gt, gte, inArray, isNull, isNotNull, or, sql, type SQL } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { createHash, randomInt, randomBytes } from 'node:crypto';
 import {
@@ -19,7 +19,7 @@ import { hashOpaqueSecret } from '@/lib/auth/secret-hash';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { getDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   requestingClientColumns,
   requestingClientOfRow,
@@ -695,21 +695,23 @@ async function ssoEnforcedSinceApproval(
   email: string,
   approvedAt: string | null
 ): Promise<boolean> {
-  const domain = normalizeSsoDomain(getLowerDomainFromEmail(email) ?? '');
+  const domain = normalizeSsoDomain(getDomainFromEmail(email) ?? '');
   if (!domain) return false;
-  const [claim] = await tx
-    .select({ id: organization_sso_domains.id })
+  const claims = await tx
+    .select({ domain: organization_sso_domains.domain })
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
       and(
-        eq(organization_sso_domains.domain, domain),
+        or(
+          eq(organization_sso_domains.domain, domain),
+          sql`${organization_sso_domains.domain} ~ '[^[:ascii:]]'`
+        ),
         isNull(organizations.deleted_at),
         approvedAt === null ? undefined : gte(organization_sso_domains.created_at, approvedAt)
       )
-    )
-    .limit(1);
-  return claim !== undefined;
+    );
+  return claims.some(claim => normalizeSsoDomain(claim.domain) === domain);
 }
 
 /**

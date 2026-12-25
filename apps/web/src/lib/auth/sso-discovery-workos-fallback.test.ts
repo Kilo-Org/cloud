@@ -75,6 +75,27 @@ describe('resolveSsoDiscoveryWorkosOrganization', () => {
     );
   });
 
+  it('canonicalizes IDN domains in lookup keys and invalidations', async () => {
+    const now = () => 1_000_000;
+    mockGetWorkOSOrganization.mockResolvedValue(organization('workos-org-idn'));
+
+    await expect(resolveSsoDiscoveryWorkosOrganization('München.Test', { now })).resolves.toEqual({
+      id: 'workos-org-idn',
+    });
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledWith('xn--mnchen-3ya.test');
+
+    await expect(
+      resolveSsoDiscoveryWorkosOrganization('xn--mnchen-3ya.test', { now })
+    ).resolves.toEqual({ id: 'workos-org-idn' });
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledTimes(1);
+
+    invalidateSsoDiscoveryWorkosFallbackDomain('münchen.test');
+    await expect(
+      resolveSsoDiscoveryWorkosOrganization('xn--mnchen-3ya.test', { now })
+    ).resolves.toEqual({ id: 'workos-org-idn' });
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledTimes(2);
+  });
+
   it('coalesces concurrent lookups for the same domain', async () => {
     const pending = deferred<WorkosOrganization>();
     mockGetWorkOSOrganization.mockReturnValue(pending.promise);

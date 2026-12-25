@@ -292,6 +292,53 @@ describe('the shared organization SSO domain helpers', () => {
     ]);
   });
 
+  it('includes legacy non-ASCII rows for every queried domain', () => {
+    for (const domain of ['xn--mnchen-3ya.test', 'example.test', 'acme.test']) {
+      const predicate = compiledSql(liveSsoDomainClaimPredicate([domain])!);
+      expect(predicate).toMatch(/\[\^\[:ascii:\]\]/i);
+    }
+  });
+
+  it('collects punycode domains as edge-normalized and buckets legacy U-label rows canonically', () => {
+    const collected = collectOrganizationSsoDomains([
+      { domains: ['xn--mnchen-3ya.test'], parentDomains: [] },
+    ]);
+    expect([...collected.normalizedDomains]).toEqual(['xn--mnchen-3ya.test']);
+    expect([...collected.edgeNormalizedDomains]).toEqual(['xn--mnchen-3ya.test']);
+
+    const legacy = {
+      id: 'id-legacy',
+      domain: 'münchen.test',
+      matchedDomain: 'münchen.test',
+      parentOrganizationId: null,
+      workosOrganizationId: null,
+    };
+    const canonical = authority('id-canonical', 'xn--mnchen-3ya.test');
+    const byDomain = buildSsoAuthoritiesByDomain([], new Set(['xn--mnchen-3ya.test']), [
+      legacy,
+      canonical,
+    ]);
+    expect(byDomain.get('xn--mnchen-3ya.test')).toEqual([legacy, canonical]);
+  });
+
+  it('buckets a legacy fullwidth claim with its canonical ASCII domain', () => {
+    const legacy = {
+      id: 'id-legacy-fullwidth',
+      domain: 'ａｃｍｅ.test',
+      matchedDomain: 'ａｃｍｅ.test',
+      parentOrganizationId: null,
+      workosOrganizationId: null,
+    };
+    const canonical = authority('id-canonical-ascii', 'acme.test');
+    const byDomain = buildSsoAuthoritiesByDomain([], new Set(['acme.test']), [
+      legacy,
+      canonical,
+      authority('id-other', 'other.test'),
+    ]);
+    expect(byDomain.get('acme.test')).toEqual([legacy, canonical]);
+    expect(byDomain.has('other.test')).toBe(false);
+  });
+
   it('buckets inline and fallback authorities with deduplication', () => {
     const inline = authority('id-a', 'a.test');
     const duplicate = {

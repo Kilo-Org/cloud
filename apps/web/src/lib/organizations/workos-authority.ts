@@ -1,4 +1,5 @@
 import { OrganizationDomainState, type WorkOS } from '@workos-inc/node';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { getWorkOsClient } from '@/lib/workos';
 import { resolveRequestSsoPolicy } from '@/lib/organizations/request-sso-policy';
 
@@ -74,7 +75,7 @@ function verifiedDomainsOf(organization: {
 }): string[] {
   return (organization.domains ?? [])
     .filter(item => item.state === OrganizationDomainState.Verified)
-    .map(item => item.domain.toLowerCase());
+    .map(item => normalizeSsoDomain(item.domain) ?? item.domain.trim().toLowerCase());
 }
 
 /** A provider organization's authority read, without its mapping or absence. */

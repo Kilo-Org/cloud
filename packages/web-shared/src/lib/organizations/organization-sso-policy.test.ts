@@ -49,7 +49,7 @@ function edgeSnapshotRow() {
   return {
     id: EDGE_SNAPSHOT_ORGANIZATION_ID,
     deletedAt: null,
-    domains: ['example.οΣ'],
+    domains: ['example.ΟΣ'],
     parentOrganizationId: null,
     parentId: null,
     parentDeletedAt: null,
@@ -67,8 +67,8 @@ function edgeSnapshotRow() {
 
 const edgeAuthorityRow = {
   id: EDGE_SNAPSHOT_ORGANIZATION_ID,
-  domain: 'example.ος',
-  matchedDomain: 'example.ος',
+  domain: 'example.ΟΣ',
+  matchedDomain: 'example.οσ',
   parentOrganizationId: null,
   workosOrganizationId: EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
 };
@@ -78,7 +78,7 @@ const expectedEdgeSnapshot = {
   organizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
   source: 'self',
   sourceOrganizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
-  domains: ['example.ος'],
+  domains: ['example.xn--0xai'],
   workosOrganizationId: EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
   orgName: 'Mixed Case Snapshot',
   organizationAuthorityVersion: 777,
@@ -643,18 +643,17 @@ describe('organization SSO policy', () => {
     ).rejects.toMatchObject({ cause: { code: '23505' } });
   });
 
-  test('keeps a claim matched by the database lowercase authoritative over JavaScript folding', async () => {
+  test('keeps a Greek claim authoritative across the A-label and lowercase spellings', async () => {
     const organization = await createOrganization({ name: 'Greek Case Organization' }, [
       'example.οσ',
     ]);
 
-    // PostgreSQL lower() maps the final sigma to σ (example.οσ), while JavaScript maps it to ς
-    // (example.ος). The claim matches the query through the database expression, so it stays
-    // authoritative; bucketing by a JavaScript fold would drop it.
+    // Both the stored U-label and the query normalize to the same A-label, regardless of the
+    // database's own lowercase mapping.
     const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ']);
     expect(authorities.get('Example.Οσ')).toEqual({
       status: 'required',
-      domain: 'example.οσ',
+      domain: 'example.xn--0xai',
       sourceOrganizationId: organization.id,
       workosOrganizationId: null,
     });
@@ -662,9 +661,9 @@ describe('organization SSO policy', () => {
 
   test('resolves a fallback authority when normalization changes the stored domain', async () => {
     const organizationId = '00000000-0000-0000-0000-000000000001';
-    // PostgreSQL lower() maps the final sigma of 'example.οΣ' to σ, while JavaScript
-    // lowercases it to the final ς. The inline read cannot answer for the
-    // JavaScript-normalized domain, so the fallback looks up 'example.ος' directly.
+    // An explicitly lowercase final sigma canonicalizes to a different A-label than a normal
+    // sigma. Because normalization changes the stored value, the inline read cannot answer for
+    // it, so the fallback looks up the canonical domain.
     const authorityRow = {
       id: organizationId,
       domain: 'example.ος',
@@ -677,7 +676,7 @@ describe('organization SSO policy', () => {
         {
           id: organizationId,
           deletedAt: null,
-          domains: ['example.οΣ'],
+          domains: ['example.ος'],
           parentOrganizationId: null,
           parentId: null,
           parentDeletedAt: null,
@@ -714,7 +713,7 @@ describe('organization SSO policy', () => {
         organizationId,
         source: 'self',
         sourceOrganizationId: organizationId,
-        domains: ['example.ος'],
+        domains: ['example.xn--0xag'],
         workosOrganizationId: 'org_sso_policy_mixed_case',
       });
       expect(select).toHaveBeenCalledTimes(2);

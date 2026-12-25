@@ -59,7 +59,7 @@ import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-c
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
-  getLowerDomainFromEmail,
+  getDomainFromEmail,
   normalizeEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import {
@@ -80,7 +80,10 @@ import {
   hasPendingDeletionRequest,
   isBlockedAccount,
 } from '@kilocode/web-shared/lib/user/account-status';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  hasPunycodeLabel,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { ssoClaimsJsonAgg } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
@@ -308,7 +311,7 @@ async function collisionOutcome(emailHint: string, stepUp: boolean, servingProdu
   if (enrollState?.auth_deleted || enrollState?.auth_mailbox_unconfirmed)
     return enrollmentRefused('mailbox_quarantined');
   if (enrollState?.pending_authority) return retry;
-  const domain = getLowerDomainFromEmail(email);
+  const domain = getDomainFromEmail(emailHint.trim());
   if (enrollState?.correction_pending) return enrollmentRefused('mailbox_quarantined');
   if (!domain || (await resolveSsoAuthorityForDomain(domain)).status !== 'not_required')
     return enrollmentRefused('sso_required');
@@ -386,7 +389,8 @@ function enrollmentRefused(reason: EnrollmentRefusal) {
 async function enrollMailbox(
   email: string,
   recovery: RecoveryOwner | undefined,
-  servingProduction: boolean
+  servingProduction: boolean,
+  rawEmail: string = email
 ): Promise<
   | { id: string }
   | { outcome: 'step_up'; accountId: string; providers: UtsOAuthProvider[] }
@@ -485,7 +489,7 @@ async function enrollMailbox(
     if (enrollState?.auth_deleted || enrollState?.auth_mailbox_unconfirmed)
       return enrollmentRefused('mailbox_quarantined');
     if (enrollState?.pending_authority) return retry;
-    const domain = getLowerDomainFromEmail(email);
+    const domain = getDomainFromEmail(rawEmail.trim());
     if (enrollState?.correction_pending) return enrollmentRefused('mailbox_quarantined');
     if (!domain || (await resolveSsoAuthorityForDomain(domain, tx)).status !== 'not_required')
       return enrollmentRefused('sso_required');
@@ -564,8 +568,10 @@ type ExistingAccount = {
 
 /** The proof of the WorkOS identity UTS authenticated, when WorkOS still ties it to this org. */
 async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
-  if (getLowerDomainFromEmail(getDeliveredEmailAddress(input.email)) !== input.domain) return null;
-  const policy = await resolveSsoAuthorityForDomain(input.domain);
+  const domain = normalizeSsoDomain(input.domain);
+  const emailDomain = normalizeSsoDomain(getDomainFromEmail(input.email.trim()) ?? '');
+  if (domain === null || emailDomain !== domain) return null;
+  const policy = await resolveSsoAuthorityForDomain(domain);
   if (policy.status !== 'required' || policy.sourceOrganizationId !== input.appOrganizationId)
     return null;
   const workos = await lookupWorkosConnection(input.appOrganizationId, input.connection);
@@ -573,7 +579,7 @@ async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['e
     !workos ||
     workos.id !== input.organization ||
     !workos.connectionIds.includes(input.connection) ||
-    !workos.verifiedDomains.includes(input.domain)
+    !workos.verifiedDomains.includes(domain)
   )
     return null;
   return utsAuthMethodProofSchema.parse({
@@ -684,7 +690,11 @@ function workosIdentityRefusal(account: ExistingAccount, input: WorkosSignIn) {
   if (isGoneOrDeletingBlockedReason(account.blocked_reason)) return 'account_deleted';
   if (isBlockedAccount(account)) return 'account_blocked';
   if (hasPendingDeletionRequest(account)) return 'account_deletion_requested';
-  if (getLowerDomainFromEmail(account.google_user_email) !== input.domain) return 'domain_mismatch';
+  const accountDomain = normalizeSsoDomain(
+    getDomainFromEmail(account.google_user_email.trim()) ?? ''
+  );
+  if (accountDomain === null || accountDomain !== normalizeSsoDomain(input.domain))
+    return 'domain_mismatch';
   return null;
 }
 
@@ -780,7 +790,8 @@ async function reconcileWorkosSignIn(
         const inlineSsoDomain =
           normalizedInputDomain !== null &&
           normalizedInputDomain === input.domain &&
-          ASCII_SSO_DOMAIN.test(normalizedInputDomain)
+          ASCII_SSO_DOMAIN.test(normalizedInputDomain) &&
+          !hasPunycodeLabel(normalizedInputDomain)
             ? normalizedInputDomain
             : null;
         const { rows: checkRows } = await tx.execute<{
@@ -872,7 +883,8 @@ async function reconcileWorkosSignIn(
                   FROM ${organization_sso_domains}
                   INNER JOIN ${organizations}
                     ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                  WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                  WHERE (${organization_sso_domains.domain} = ${inlineSsoDomain}
+                      OR ${organization_sso_domains.domain} ~ '[^[:ascii:]]')
                     AND ${organizations.deleted_at} IS NULL
                 )`
           } AS sso_claims
@@ -883,7 +895,10 @@ async function reconcileWorkosSignIn(
           inlineSsoDomain !== null
             ? domainAuthorityFromClaims(
                 inlineSsoDomain,
-                (check.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
+                (check.sso_claims ?? []).filter(
+                  claim =>
+                    (normalizeSsoDomain(claim.domain) ?? claim.matchedDomain) === inlineSsoDomain
+                )
               )
             : await resolveSsoAuthorityForDomain(input.domain, tx);
         if (
@@ -1209,7 +1224,8 @@ async function resolve(
     const enrolled = await enrollMailbox(
       getDeliveredEmailAddress(input.subject),
       recovery,
-      environment === 'production'
+      environment === 'production',
+      input.subject
     );
     if ('outcome' in enrolled) {
       if (enrolled.outcome === 'refused') return refuse(enrolled.reason);
@@ -1362,12 +1378,17 @@ async function resolve(
       if (!exact) return refuse('method_not_in_snapshot');
       const sso = snapshot.sso_authority;
       if (input.provider === 'workos') {
+        const snapshotDomain = normalizeSsoDomain(
+          getDomainFromEmail(snapshot.primary_email.trim()) ?? ''
+        );
+        const inputDomain = normalizeSsoDomain(input.domain);
         if (
           sso === null ||
           sso.app_organization_id !== input.appOrganizationId ||
           sso.workos_connection_id !== input.connection ||
           sso.workos_organization_id !== input.organization ||
-          getLowerDomainFromEmail(snapshot.primary_email) !== input.domain
+          snapshotDomain === null ||
+          snapshotDomain !== inputDomain
         )
           return refuse('sso_authority_mismatch');
       } else if (sso !== null) return ssoRequired;

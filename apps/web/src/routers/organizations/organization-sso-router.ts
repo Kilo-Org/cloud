@@ -16,8 +16,11 @@ import { GenerateLinkIntent } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { and, eq, isNull } from 'drizzle-orm';
-import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
+import {
+  OrganizationSSODomainSchema,
+  normalizeSsoDomain,
+} from '@kilocode/web-shared/lib/organizations/company-domain';
 import type { OrganizationSsoConfigView } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -460,6 +463,9 @@ export const organizationSsoRouter = createTRPCRouter({
         }
 
         await lockSsoDomainAuthorities(tx, [domain]);
+        // The authority read also finds legacy non-ASCII rows and buckets them by
+        // normalizeSsoDomain, so a canonical claim conflicts with any live organization's
+        // legacy representation of the same domain.
         const existingAuthority = await resolveSsoAuthorityForDomain(domain, tx);
         if (
           existingAuthority.status === 'misconfigured' ||
@@ -473,9 +479,15 @@ export const organizationSsoRouter = createTRPCRouter({
         }
 
         const claimedDomains = await readSsoDomains(tx, organizationId);
+        const canonicalClaimedDomains = claimedDomains.map(
+          claimed => normalizeSsoDomain(claimed) ?? claimed
+        );
+        const existingLegacyClaims = claimedDomains.filter(
+          claimed => claimed !== domain && normalizeSsoDomain(claimed) === domain
+        );
         if (
           claimedDomains.length >= MAX_SSO_DOMAINS_PER_ORGANIZATION &&
-          !claimedDomains.includes(domain)
+          !canonicalClaimedDomains.includes(domain)
         ) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
@@ -487,7 +499,7 @@ export const organizationSsoRouter = createTRPCRouter({
         // organization's sign-in is one WorkOS must have verified.
         if (
           provider &&
-          ![...new Set([...claimedDomains, domain])].every(claimed =>
+          ![...new Set([...canonicalClaimedDomains, domain])].every(claimed =>
             provider.verifiedDomains.includes(claimed)
           )
         ) {
@@ -541,6 +553,18 @@ export const organizationSsoRouter = createTRPCRouter({
           }
           return;
         }
+        if (existingLegacyClaims.length > 0) {
+          // Canonicalize the organization's legacy U-label claims by replacing every
+          // representation with the canonical row instead of leaving duplicates.
+          await tx
+            .delete(organization_sso_domains)
+            .where(
+              and(
+                eq(organization_sso_domains.organization_id, organizationId),
+                inArray(organization_sso_domains.domain, existingLegacyClaims)
+              )
+            );
+        }
 
         await advanceOrganizationAuthorityVersion(tx, organizationId);
         await createAuditLog({
@@ -585,9 +609,14 @@ export const organizationSsoRouter = createTRPCRouter({
         if (organization.deleted_at) return;
 
         await lockSsoDomainAuthorities(tx, [domain]);
+        const normalizedTarget = normalizeSsoDomain(domain);
+        const matchesDomain = (claimed: string) =>
+          claimed === domain ||
+          (normalizedTarget !== null && normalizeSsoDomain(claimed) === normalizedTarget);
         const claimedDomains = await readSsoDomains(tx, organizationId);
-        const remainingDomains = claimedDomains.filter(claimed => claimed !== domain);
-        if (claimedDomains.includes(domain) && remainingDomains.length > 0) {
+        const matchedDomains = claimedDomains.filter(matchesDomain);
+        const remainingDomains = claimedDomains.filter(claimed => !matchesDomain(claimed));
+        if (matchedDomains.length > 0 && remainingDomains.length > 0) {
           const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
             organizationId,
             allowedDomains: remainingDomains,
@@ -600,15 +629,18 @@ export const organizationSsoRouter = createTRPCRouter({
             });
           }
         }
-        const removed = await tx
-          .delete(organization_sso_domains)
-          .where(
-            and(
-              eq(organization_sso_domains.organization_id, organizationId),
-              eq(organization_sso_domains.domain, domain)
-            )
-          )
-          .returning({ domain: organization_sso_domains.domain });
+        const removed =
+          matchedDomains.length === 0
+            ? []
+            : await tx
+                .delete(organization_sso_domains)
+                .where(
+                  and(
+                    eq(organization_sso_domains.organization_id, organizationId),
+                    inArray(organization_sso_domains.domain, matchedDomains)
+                  )
+                )
+                .returning({ domain: organization_sso_domains.domain });
         if (removed.length === 0) return;
 
         await advanceOrganizationAuthorityVersion(tx, organizationId);
@@ -617,8 +649,8 @@ export const organizationSsoRouter = createTRPCRouter({
           actor_email: opts.ctx.user.google_user_email,
           actor_id: opts.ctx.user.id,
           actor_name: opts.ctx.user.google_user_name,
-          details: { id: 'sso.domainRemoved', domain },
-          message: `Removed SSO domain ${domain}`,
+          details: { id: 'sso.domainRemoved', domain: removed[0].domain },
+          message: `Removed SSO domain ${removed[0].domain}`,
           organization_id: organizationId,
           tx,
         });

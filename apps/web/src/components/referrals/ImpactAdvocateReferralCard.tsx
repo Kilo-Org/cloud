@@ -155,18 +155,49 @@ function AuthenticatedImpactAdvocateWidget({
     ? isImpactAdvocateTokenExpired(tokenQuery.data, Date.now(), cachedAtMs)
     : false;
 
+  const readyToken = tokenQuery.data && !tokenExpired ? tokenQuery.data : null;
+  const readyTokenValue = readyToken?.token ?? null;
+  const [publishedToken, setPublishedToken] = useState<string | null>(null);
+
+  // Publish the token to the browser global before gating the embed on it. The ready state only
+  // renders once the published token matches the query token, so an embed never mounts with a
+  // stale or missing global, and a token change unmounts the previous embed before replacing it.
   useEffect(() => {
-    if (tokenQuery.data && !tokenExpired) {
-      window.impactToken = tokenQuery.data.token;
-    } else {
-      delete window.impactToken;
+    if (readyTokenValue === null) {
+      if (publishedToken !== null) {
+        if (window.impactToken === publishedToken) {
+          delete window.impactToken;
+        }
+        setPublishedToken(null);
+      }
+      return;
     }
 
-    return () => {
-      delete window.impactToken;
-    };
-  }, [tokenQuery.data, tokenExpired]);
+    if (publishedToken !== readyTokenValue) {
+      if (publishedToken !== null && window.impactToken === publishedToken) {
+        delete window.impactToken;
+      }
+      window.impactToken = readyTokenValue;
+      setPublishedToken(readyTokenValue);
+      return;
+    }
 
+    if (window.impactToken !== readyTokenValue) {
+      window.impactToken = readyTokenValue;
+    }
+  }, [readyTokenValue, publishedToken]);
+
+  // Only clear the global if this instance still owns the token it published.
+  useEffect(() => {
+    if (publishedToken === null) return;
+    return () => {
+      if (window.impactToken === publishedToken) {
+        delete window.impactToken;
+      }
+    };
+  }, [publishedToken]);
+
+  const isPublished = readyToken !== null && publishedToken === readyToken.token;
   const state: WidgetState = tokenQuery.isPending
     ? { status: 'loading' }
     : tokenQuery.isError
@@ -177,9 +208,9 @@ function AuthenticatedImpactAdvocateWidget({
               ? tokenQuery.error.message
               : 'Failed to load referral sharing.',
         }
-      : !tokenQuery.data || tokenExpired
+      : !readyToken || !isPublished
         ? { status: 'loading' }
-        : { status: 'ready', token: tokenQuery.data.token, widgetId: tokenQuery.data.widgetId };
+        : { status: 'ready', token: readyToken.token, widgetId: readyToken.widgetId };
 
   return (
     <div className="w-full">

@@ -28,6 +28,8 @@ import {
   type CustomRouterListResponse,
   type CustomRouterResponse,
   type CustomRouterBenchmarkContext,
+  type CustomRouterStatusRequest,
+  type CustomRouterStatusResponse,
   type OwnerType,
   type PlatformMeasurementsResponse,
   type CustomRouterSummary,
@@ -515,32 +517,41 @@ export function needsClientEval(
 function customRouterStatusContext(
   router: CustomRouterDefinition,
   clientEvalKeys: string[]
-): CustomRouterBenchmarkContext {
+): CustomRouterStatusRequest {
   return {
     ownerType: router.ownerType,
     ownerId: router.ownerId,
     baseRouter: router.baseRouter,
     entries: router.entries,
     clientEvalEntryKeys: clientEvalKeys,
+    routerId: router.id,
   };
 }
 
-function statusMapFromEntries(
-  entries: readonly { key: string; variants: CustomRouterVariantStatus[] }[]
-): Map<string, CustomRouterVariantStatus[]> {
-  return new Map(entries.map(entry => [entry.key, entry.variants]));
+type CustomRouterStatusSnapshot = {
+  variants: Map<string, CustomRouterVariantStatus[]>;
+  pausedBenchmark: CustomRouterStatusResponse['pausedBenchmark'];
+};
+
+function statusSnapshotFromResponse(
+  response: CustomRouterStatusResponse
+): CustomRouterStatusSnapshot {
+  return {
+    variants: new Map(response.entries.map(entry => [entry.key, entry.variants])),
+    pausedBenchmark: response.pausedBenchmark,
+  };
 }
 
 async function fetchVariantStatuses(
   router: CustomRouterDefinition,
   clientEvalKeys: string[]
-): Promise<Map<string, CustomRouterVariantStatus[]> | null> {
+): Promise<CustomRouterStatusSnapshot | null> {
   try {
     const result = await getCustomRouterStatus(customRouterStatusContext(router, clientEvalKeys));
     if (result.status !== 200 || !('entries' in result.body)) {
       throw new Error(`Custom router status request failed: ${result.status}`);
     }
-    return statusMapFromEntries(result.body.entries);
+    return statusSnapshotFromResponse(result.body);
   } catch (error) {
     captureException(error, {
       tags: { source: 'auto_routing_custom_router_status' },
@@ -557,7 +568,7 @@ async function fetchVariantStatuses(
  */
 async function fetchVariantStatusesBatch(
   routers: readonly CustomRouterDefinition[]
-): Promise<(Map<string, CustomRouterVariantStatus[]> | null)[]> {
+): Promise<(CustomRouterStatusSnapshot | null)[]> {
   const entries = routers.map((router, index) => {
     const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
     return {
@@ -567,9 +578,7 @@ async function fetchVariantStatusesBatch(
       context: customRouterStatusContext(router, clientEvalKeys),
     };
   });
-  const results: (Map<string, CustomRouterVariantStatus[]> | null)[] = new Array(
-    routers.length
-  ).fill(null);
+  const results: (CustomRouterStatusSnapshot | null)[] = new Array(routers.length).fill(null);
   const chunks: (typeof entries)[] = [];
   for (let offset = 0; offset < entries.length; offset += MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE) {
     chunks.push(entries.slice(offset, offset + MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE));
@@ -604,7 +613,7 @@ async function fetchVariantStatusesBatch(
             results[item.index] = null;
             return;
           }
-          results[item.index] = statusMapFromEntries(entry.entries);
+          results[item.index] = statusSnapshotFromResponse(entry);
         });
       } catch (error) {
         captureException(error, {
@@ -621,13 +630,13 @@ async function fetchVariantStatusesBatch(
 function toSummaryFromStatuses(
   router: CustomRouterDefinition,
   canEdit: boolean,
-  statuses: Map<string, CustomRouterVariantStatus[]> | null
+  statuses: CustomRouterStatusSnapshot | null
 ): CustomRouterSummary {
   const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
   const clientEval = new Set(clientEvalKeys);
   const entries = router.entries.map((entry): CustomRouterListEntry => {
     const key = customRouterEntryKey(entry);
-    const variants = statuses?.get(key) ?? [];
+    const variants = statuses?.variants.get(key) ?? [];
     return {
       key,
       entry,
@@ -646,6 +655,9 @@ function toSummaryFromStatuses(
     defaultEntryKey: router.defaultEntryKey,
     canEdit,
     entries,
+    ...(statuses?.pausedBenchmark === undefined
+      ? {}
+      : { pausedBenchmark: statuses.pausedBenchmark }),
   };
 }
 

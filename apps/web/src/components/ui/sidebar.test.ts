@@ -1,12 +1,15 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import React, { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { parseSidebarOpenCookie, serializeSidebarOpenCookie } from './sidebar-state';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 jest.mock('next/navigation', () => ({
   usePathname: () => '/dashboard',
 }));
+
+jest.mock('next/headers', () => ({ cookies: jest.fn() }));
 
 jest.mock('next/link', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
@@ -24,6 +27,63 @@ jest.mock('next/link', () => {
       [key: string]: unknown;
     }) => ReactActual.createElement('a', { href, ...props }, children),
   };
+});
+
+describe('sidebar_state cookie contract', () => {
+  it('parses persisted open state and defaults to open for missing or unrecognized values', () => {
+    expect(parseSidebarOpenCookie('true')).toBe(true);
+    expect(parseSidebarOpenCookie('false')).toBe(false);
+    expect(parseSidebarOpenCookie(undefined)).toBe(true);
+    expect(parseSidebarOpenCookie('')).toBe(true);
+    expect(parseSidebarOpenCookie('0')).toBe(true);
+  });
+
+  it('serializes the cookie with the canonical name, path, and max-age', () => {
+    expect(serializeSidebarOpenCookie(false)).toBe('sidebar_state=false; path=/; max-age=604800');
+    expect(serializeSidebarOpenCookie(true)).toBe('sidebar_state=true; path=/; max-age=604800');
+  });
+
+  it('reads the default open state from the server cookie store', async () => {
+    type CookieStore = { get: (name: string) => { value: string } | undefined };
+    const mockCookies = (
+      jest.requireMock('next/headers') as { cookies: jest.Mock<() => Promise<CookieStore>> }
+    ).cookies;
+    const { getSidebarDefaultOpen } = await import('@/components/ui/sidebar-state.server');
+
+    mockCookies.mockResolvedValueOnce({
+      get: (name: string) => (name === 'sidebar_state' ? { value: 'false' } : undefined),
+    });
+    await expect(getSidebarDefaultOpen()).resolves.toBe(false);
+
+    mockCookies.mockResolvedValueOnce({
+      get: () => undefined,
+    });
+    await expect(getSidebarDefaultOpen()).resolves.toBe(true);
+
+    mockCookies.mockResolvedValueOnce({
+      get: (name: string) => (name === 'sidebar_state' ? { value: 'unexpected' } : undefined),
+    });
+    await expect(getSidebarDefaultOpen()).resolves.toBe(true);
+  });
+
+  it('renders SidebarProvider initial state from defaultOpen', async () => {
+    const { SidebarProvider, useSidebar } = await import('@/components/ui/sidebar');
+
+    function Probe() {
+      const { state } = useSidebar();
+      return createElement('span', null, state);
+    }
+
+    const collapsed = renderToStaticMarkup(
+      createElement(SidebarProvider, { defaultOpen: false }, createElement(Probe))
+    );
+    expect(collapsed).toContain('>collapsed<');
+
+    const expanded = renderToStaticMarkup(
+      createElement(SidebarProvider, { defaultOpen: true }, createElement(Probe))
+    );
+    expect(expanded).toContain('>expanded<');
+  });
 });
 
 describe('Sidebar section labels', () => {

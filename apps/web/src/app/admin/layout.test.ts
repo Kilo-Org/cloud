@@ -31,11 +31,20 @@ jest.mock('react', () => {
     },
   };
 });
+jest.mock('next/headers', () => ({ cookies: jest.fn() }));
 jest.mock('./unauthorized/page', () => ({ __esModule: true, default: () => null }));
-jest.mock('@/components/ui/sidebar', () => ({
-  SidebarProvider: ({ children }: { children: unknown }) => children,
-  SidebarInset: ({ children }: { children: unknown }) => children,
-}));
+jest.mock('@/components/ui/sidebar', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  return {
+    SidebarProvider: ({ children, defaultOpen }: { children: unknown; defaultOpen?: boolean }) =>
+      ReactActual.createElement(
+        'div',
+        { 'data-sidebar-default-open': String(defaultOpen) },
+        children as React.ReactNode
+      ),
+    SidebarInset: ({ children }: { children: unknown }) => children,
+  };
+});
 jest.mock('./components/AppSidebar', () => ({ AppSidebar: () => null }));
 jest.mock('@/components/ui/sonner', () => ({ Toaster: () => null }));
 jest.mock('@/app/admin/components/BuildInfo', () => ({ BuildInfo: () => null }));
@@ -54,13 +63,17 @@ jest.mock('@/components/admin/step-up/AdminStepUpInterstitial', () => {
   };
 });
 
-import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const mockGetUserFromAuth = (
   jest.requireMock('@kilocode/web-shared/lib/user/server') as { getUserFromAuth: jest.Mock }
 ).getUserFromAuth;
+type CookieStore = { get: (name: string) => { value: string } | undefined };
+const mockCookies = (
+  jest.requireMock('next/headers') as { cookies: jest.Mock<() => Promise<CookieStore>> }
+).cookies;
 
 import type AdminLayoutDefault from './layout';
 import type { requireAdminPage as requireAdminPageFn } from '@/lib/admin/require-admin-page';
@@ -92,6 +105,10 @@ async function render(children: React.ReactNode): Promise<string> {
 beforeAll(async () => {
   ({ default: AdminLayout } = await import('./layout'));
   ({ requireAdminPage } = await import('@/lib/admin/require-admin-page'));
+});
+
+beforeEach(() => {
+  mockCookies.mockResolvedValue({ get: () => undefined });
 });
 
 afterEach(() => {
@@ -143,6 +160,35 @@ describe('AdminLayout staff admission', () => {
 
     expect(html).not.toContain('INTERSTITIAL');
     expect(html).not.toContain('PAGE_CONTENT');
+  });
+});
+
+describe('AdminLayout sidebar state', () => {
+  it('passes defaultOpen=false when the sidebar_state cookie is false', async () => {
+    mockGetUserFromAuth.mockResolvedValue({ user, credential: 'session' } as never);
+    mockCookies.mockResolvedValue({
+      get: (name: string) => (name === 'sidebar_state' ? { value: 'false' } : undefined),
+    });
+
+    const html = await render(React.createElement('div', null, 'PAGE_CONTENT'));
+
+    expect(html).toContain('PAGE_CONTENT');
+    expect(html).toContain('data-sidebar-default-open="false"');
+  });
+
+  it('defaults defaultOpen to true when the cookie is missing or unrecognized', async () => {
+    mockGetUserFromAuth.mockResolvedValue({ user, credential: 'session' } as never);
+    mockCookies.mockResolvedValue({ get: () => undefined });
+
+    const html = await render(React.createElement('div', null, 'PAGE_CONTENT'));
+    expect(html).toContain('data-sidebar-default-open="true"');
+
+    mockCookies.mockResolvedValue({
+      get: (name: string) => (name === 'sidebar_state' ? { value: 'unexpected' } : undefined),
+    });
+
+    const unrecognized = await render(React.createElement('div', null, 'PAGE_CONTENT'));
+    expect(unrecognized).toContain('data-sidebar-default-open="true"');
   });
 });
 

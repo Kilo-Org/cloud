@@ -97,7 +97,10 @@ import {
 import { SessionPrBadge } from '@/components/agents/session-pr-badge';
 import { SessionTasksChip, SessionTasksRow } from '@/components/agents/session-tasks-indicator';
 import { VisibleSessionPublisher } from '@/components/agents/visible-session-publisher';
-import { selectSessionTodoSummary } from '@/components/agents/session-todo-summary';
+import {
+  createSessionTodoSummaryTracker,
+  type SessionTodoSummaryTracker,
+} from '@/components/agents/session-todo-summary';
 import { selectSessionCostInputs } from '@/components/agents/session-list-helpers';
 import { buildRemoteAttachmentParts } from '@/components/agents/mobile-session-manager-helpers';
 import { isCancelQueuedUpgradeRequired } from '@/components/agents/mobile-session-manager';
@@ -413,6 +416,11 @@ export function SessionDetailContent({
   // way `liveModelPickerSelectionScopeRef` below is.
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
+  // Per-screen incremental tracker for the header's todo chip. Kept in a ref so
+  // mounted screens never share the retained snapshot and unmounting drops it.
+  const todoSummaryTrackerRef = useRef<SessionTodoSummaryTracker | null>(null);
+  const todoSummaryTracker = todoSummaryTrackerRef.current ?? createSessionTodoSummaryTracker();
+  todoSummaryTrackerRef.current = todoSummaryTracker;
   const isLoading = useAtomValue(manager.atoms.isLoading);
   const error = useAtomValue(manager.atoms.error);
   // The typed kind of the transcript-read failure that set `error`, when the
@@ -2441,7 +2449,10 @@ export function SessionDetailContent({
   const prBadge = associatedPr ? <SessionPrBadge pr={associatedPr} loading={false} /> : null;
   // The model's latest todo list. With a goal it is a chip under the PR pill;
   // without one it is a one-line row under the header.
-  const todoSummary = useMemo(() => selectSessionTodoSummary(messages), [messages]);
+  const todoSummary = useMemo(
+    () => todoSummaryTracker.select(messages),
+    [messages, todoSummaryTracker]
+  );
   const goalTrailing =
     prBadge || todoSummary ? (
       <>

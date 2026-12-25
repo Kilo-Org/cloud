@@ -123,6 +123,42 @@ describe('reconcileStoredGitLabWebhooks', () => {
     expect(summary).toMatchObject({ created: 0, updated: 1, errors: [] });
   });
 
+  it('keeps a recorded hook addressable when created_at is missing', async () => {
+    const legacy = makeWebhook(5, 123, KILO_GITLAB_WEBHOOK_URL);
+    mockFetch.mockResolvedValueOnce(hookListResponse([legacy]));
+    mockUpdateProjectWebhook.mockResolvedValueOnce(
+      makeWebhook(5, 123, projectUrl(integrationId, 123))
+    );
+    const persistConfiguredWebhooks = jest.fn().mockResolvedValue(undefined);
+
+    const summary = await reconcileStoredGitLabWebhooks({
+      integration: {
+        id: integrationId,
+        metadata: {
+          webhook_secret: 'webhook-secret',
+          configured_webhooks: { '123': { hook_id: 5 } },
+        },
+      },
+      userId: 'user-1',
+      storedSelectedRepositoryIds: [123],
+      persistConfiguredWebhooks,
+    });
+
+    expect(mockUpdateProjectWebhook).toHaveBeenCalledWith(
+      'token',
+      123,
+      5,
+      projectUrl(integrationId, 123),
+      expect.any(String),
+      'https://gitlab.com'
+    );
+    expect(mockCreateProjectWebhook).not.toHaveBeenCalled();
+    expect(summary).toMatchObject({ created: 0, updated: 1, errors: [] });
+    expect(persistConfiguredWebhooks).toHaveBeenCalledWith({
+      '123': expect.objectContaining({ hook_id: 5, created_at: legacy.created_at }),
+    });
+  });
+
   it('creates a hook when the repository has no record', async () => {
     mockCreateProjectWebhook.mockResolvedValueOnce(
       makeWebhook(9001, 123, projectUrl(integrationId, 123))
@@ -619,7 +655,6 @@ describe('removeManagedGitLabWebhooks', () => {
               },
               '404': {
                 hook_id: 55,
-                created_at: '2026-01-02T00:00:00.000Z',
                 signing_key_version: currentSigningKeyVersion,
               },
             },
@@ -639,7 +674,6 @@ describe('removeManagedGitLabWebhooks', () => {
             '{configured_webhooks,505}',
             ${JSON.stringify({
               hook_id: 66,
-              created_at: '2026-01-02T00:00:01.000Z',
               signing_key_version: currentSigningKeyVersion,
             })}::jsonb
           )`,
@@ -693,13 +727,12 @@ describe('malformed GitLab webhook metadata', () => {
           configured_webhooks: {
             '123': { hook_id: 0, created_at: '2026-01-01T00:00:00.000Z' },
             '456': { hook_id: 1.5, created_at: '2026-01-01T00:00:00.000Z' },
-            '789': { hook_id: 9 },
             'not-a-project': { hook_id: 5, created_at: '2026-01-01T00:00:00.000Z' },
           },
         },
       },
       userId: 'user-1',
-      projectIds: [123, 456, 789],
+      projectIds: [123, 456],
       removeConfiguredWebhookEntries,
     });
 
@@ -707,6 +740,30 @@ describe('malformed GitLab webhook metadata', () => {
     expect(mockGetValidGitLabToken).not.toHaveBeenCalled();
     expect(mockDeleteProjectWebhook).not.toHaveBeenCalled();
     expect(removeConfiguredWebhookEntries).not.toHaveBeenCalled();
+  });
+
+  it('deletes hooks whose recorded entry has a valid hook_id but no created_at', async () => {
+    mockDeleteProjectWebhook.mockResolvedValueOnce(undefined);
+    const removeConfiguredWebhookEntries = jest.fn().mockResolvedValue(undefined);
+
+    const result = await removeManagedGitLabWebhooks({
+      integration: {
+        id: integrationId,
+        metadata: {
+          webhook_secret: 'webhook-secret',
+          configured_webhooks: {
+            '789': { hook_id: 9 },
+          },
+        },
+      },
+      userId: 'user-1',
+      projectIds: [789],
+      removeConfiguredWebhookEntries,
+    });
+
+    expect(result).toEqual({ deletedProjectIds: [789], failedProjectIds: [] });
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledWith('token', 789, 9, 'https://gitlab.com');
+    expect(removeConfiguredWebhookEntries).toHaveBeenCalledWith([{ projectId: 789, hookId: 9 }]);
   });
 
   it('treats non-object configured_webhooks values as empty maps', async () => {

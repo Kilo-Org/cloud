@@ -262,6 +262,33 @@ describe('syncWebhooksForRepositories', () => {
     });
   });
 
+  it('updates a recorded hook missing created_at using the provider timestamp', async () => {
+    const signing = await readGitLabProjectWebhookSigningKey();
+    const existing = makeWebhook(42, 123);
+    mockUpdateProjectWebhook.mockResolvedValueOnce(existing);
+
+    const { result, updatedWebhooks } = await syncWebhooksForRepositories(
+      'token',
+      webhook,
+      [123],
+      [],
+      {
+        '123': {
+          hook_id: 42,
+          signing_key_version: signing.version,
+        },
+      }
+    );
+
+    expect(result.updated).toEqual([{ projectId: 123, hookId: 42 }]);
+    expect(result.errors).toEqual([]);
+    expect(updatedWebhooks['123']).toMatchObject({
+      hook_id: 42,
+      created_at: existing.created_at,
+      signing_key_version: signing.version,
+    });
+  });
+
   it('falls back to discovery when the recorded hook was deleted in GitLab', async () => {
     const signing = await readGitLabProjectWebhookSigningKey();
     const discovered = makeWebhook(77, 123);
@@ -428,6 +455,9 @@ describe('parseConfiguredGitLabWebhooks', () => {
         signing_key_version: 'v1',
       },
       '124': { hook_id: 6, created_at: '2026-01-01T00:00:00.000Z' },
+      // Valid hook IDs stay addressable even when optional metadata is missing or malformed.
+      '127': { hook_id: 9 },
+      '128': { hook_id: 10 },
     });
   });
 });

@@ -49,15 +49,17 @@ export const KILO_GITLAB_WEBHOOK_URL = encodeWebhookUrl(`${APP_URL}/api/webhooks
 
 export type ConfiguredWebhook = {
   hook_id: number;
-  created_at: string;
+  created_at?: string;
   updated_at?: string;
   signing_key_version?: string;
 };
 
 /**
  * Validates a stored `configured_webhooks` map. Non-object values and malformed entries (non-numeric
- * project keys, non-positive or non-integer hook IDs, or missing string creation timestamps) are
- * dropped so callers never issue provider requests for unusable records.
+ * project keys, non-positive or non-integer hook IDs) are dropped so callers never issue provider
+ * requests for unusable records. Entries with a valid hook ID are retained even when optional
+ * metadata such as `created_at` is missing, so cleanup, rotation, and restore can still target
+ * the live provider hook.
  */
 export function parseConfiguredGitLabWebhooks(value: unknown): Record<string, ConfiguredWebhook> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return {};
@@ -69,15 +71,14 @@ export function parseConfiguredGitLabWebhooks(value: unknown): Record<string, Co
     if (
       typeof entry.hook_id !== 'number' ||
       !Number.isInteger(entry.hook_id) ||
-      entry.hook_id <= 0 ||
-      typeof entry.created_at !== 'string'
+      entry.hook_id <= 0
     ) {
       continue;
     }
     const parsed: ConfiguredWebhook = {
       hook_id: entry.hook_id,
-      created_at: entry.created_at,
     };
+    if (typeof entry.created_at === 'string') parsed.created_at = entry.created_at;
     if (typeof entry.updated_at === 'string') parsed.updated_at = entry.updated_at;
     if (typeof entry.signing_key_version === 'string') {
       parsed.signing_key_version = entry.signing_key_version;
@@ -273,7 +274,7 @@ export async function syncWebhooksForRepositories(
                   kind: 'updated',
                   projectId,
                   hookId: updated.id,
-                  createdAt: recorded.created_at,
+                  createdAt: recorded.created_at ?? updated.created_at,
                   signingKeyVersion: activeSigning.version,
                 };
               } catch (error) {

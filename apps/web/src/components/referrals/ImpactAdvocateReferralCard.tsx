@@ -155,18 +155,32 @@ function AuthenticatedImpactAdvocateWidget({
     ? isImpactAdvocateTokenExpired(tokenQuery.data, Date.now(), cachedAtMs)
     : false;
 
+  const readyToken = tokenQuery.data && !tokenExpired ? tokenQuery.data : null;
+  const readyTokenValue = readyToken?.token ?? null;
+  const [publishedToken, setPublishedToken] = useState<string | null>(null);
+
+  // Publish the token to the browser global before gating the embed on it. The ready state only
+  // renders once the published token matches the query token, so an embed never mounts with a
+  // stale or missing global, and a token change unmounts the previous embed before replacing it.
+  // The cleanup is keyed on the published token value, so unmounting before the state update
+  // commits still clears the global this effect actually wrote.
   useEffect(() => {
-    if (tokenQuery.data && !tokenExpired) {
-      window.impactToken = tokenQuery.data.token;
-    } else {
-      delete window.impactToken;
+    if (readyTokenValue === null) {
+      setPublishedToken(null);
+      return;
     }
 
-    return () => {
-      delete window.impactToken;
-    };
-  }, [tokenQuery.data, tokenExpired]);
+    window.impactToken = readyTokenValue;
+    setPublishedToken(readyTokenValue);
 
+    return () => {
+      if (window.impactToken === readyTokenValue) {
+        delete window.impactToken;
+      }
+    };
+  }, [readyTokenValue]);
+
+  const isPublished = readyToken !== null && publishedToken === readyToken.token;
   const state: WidgetState = tokenQuery.isPending
     ? { status: 'loading' }
     : tokenQuery.isError
@@ -177,9 +191,9 @@ function AuthenticatedImpactAdvocateWidget({
               ? tokenQuery.error.message
               : 'Failed to load referral sharing.',
         }
-      : !tokenQuery.data || tokenExpired
+      : !readyToken || !isPublished
         ? { status: 'loading' }
-        : { status: 'ready', token: tokenQuery.data.token, widgetId: tokenQuery.data.widgetId };
+        : { status: 'ready', token: readyToken.token, widgetId: readyToken.widgetId };
 
   return (
     <div className="w-full">

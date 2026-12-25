@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle } from 'lucide-react';
 import React, { createElement, useEffect, useState } from 'react';
 
+import { useIsomorphicLayoutEffect } from '@/hooks/useIsomorphicLayoutEffect';
 import { useUser } from '@/hooks/useUser';
 import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import {
@@ -155,18 +156,6 @@ function AuthenticatedImpactAdvocateWidget({
     ? isImpactAdvocateTokenExpired(tokenQuery.data, Date.now(), cachedAtMs)
     : false;
 
-  useEffect(() => {
-    if (tokenQuery.data && !tokenExpired) {
-      window.impactToken = tokenQuery.data.token;
-    } else {
-      delete window.impactToken;
-    }
-
-    return () => {
-      delete window.impactToken;
-    };
-  }, [tokenQuery.data, tokenExpired]);
-
   const state: WidgetState = tokenQuery.isPending
     ? { status: 'loading' }
     : tokenQuery.isError
@@ -181,9 +170,40 @@ function AuthenticatedImpactAdvocateWidget({
         ? { status: 'loading' }
         : { status: 'ready', token: tokenQuery.data.token, widgetId: tokenQuery.data.widgetId };
 
+  const readyToken = state.status === 'ready' ? state.token : null;
+  const readyWidgetId = state.status === 'ready' ? state.widgetId : null;
+  const [published, setPublished] = useState<{ token: string; widgetId: string } | null>(null);
+
+  // Publish the rendered token in a client-only commit effect before mounting the embed, so the
+  // custom element only connects once window.impactToken matches its widget. Token changes render
+  // the loading state first, unmounting the old embed before publishing the new token.
+  useIsomorphicLayoutEffect(() => {
+    if (readyToken === null || readyWidgetId === null) {
+      setPublished(null);
+      return;
+    }
+
+    window.impactToken = readyToken;
+    setPublished({ token: readyToken, widgetId: readyWidgetId });
+
+    return () => {
+      if (window.impactToken === readyToken) {
+        delete window.impactToken;
+      }
+    };
+  }, [readyToken, readyWidgetId]);
+
+  const isPublished =
+    state.status === 'ready' &&
+    published !== null &&
+    published.token === state.token &&
+    published.widgetId === state.widgetId;
+  const displayedState: WidgetState =
+    state.status === 'ready' && !isPublished ? { status: 'loading' } : state;
+
   return (
     <div className="w-full">
-      <WidgetContent state={state} />
+      <WidgetContent state={displayedState} />
     </div>
   );
 }

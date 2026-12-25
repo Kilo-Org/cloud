@@ -71,6 +71,31 @@ type TestDom = {
   restore: () => void;
 };
 
+let restoreImpactTokenSpy: (() => void) | undefined;
+
+function spyOnImpactToken(dom: TestDom) {
+  let currentToken: string | undefined;
+  const publications: Array<{ token: string; embedCount: number }> = [];
+  const originalPrototype = Object.getPrototypeOf(dom.window);
+  const prototype = Object.create(originalPrototype) as object;
+  Object.defineProperty(prototype, 'impactToken', {
+    configurable: true,
+    get: () => currentToken,
+    set: (token: string) => {
+      currentToken = token;
+      publications.push({
+        token,
+        embedCount: dom.document.querySelectorAll('impact-embed').length,
+      });
+    },
+  });
+  Object.setPrototypeOf(dom.window, prototype);
+  restoreImpactTokenSpy = () => {
+    Object.setPrototypeOf(dom.window, originalPrototype);
+  };
+  return { publications };
+}
+
 function installDom(): TestDom {
   const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
   const globals = globalThis as unknown as Record<string, unknown>;
@@ -191,6 +216,7 @@ describe('ImpactAdvocateReferralWidget token cache', () => {
   let client: QueryClient | undefined;
   let fetchMock: jest.SpiedFunction<typeof fetch> | undefined;
   let fetchCount = 0;
+  let issuedTokens: string[] = [];
   const isServerAtImport = environmentManager.isServer();
 
   afterEach(async () => {
@@ -207,8 +233,11 @@ describe('ImpactAdvocateReferralWidget token cache', () => {
     fetchMock?.mockRestore();
     fetchMock = undefined;
     fetchCount = 0;
+    issuedTokens = [];
     mockUser = undefined;
     jest.useRealTimers();
+    restoreImpactTokenSpy?.();
+    restoreImpactTokenSpy = undefined;
     dom?.restore();
     dom = undefined;
   });
@@ -219,9 +248,12 @@ describe('ImpactAdvocateReferralWidget token cache', () => {
       fetchCount += 1;
       const nowMs = Date.now();
       const expiresIn = options.expiresIn === null ? undefined : (options.expiresIn ?? 3600);
+      const token = makeJwt(Math.floor((nowMs + (expiresIn ?? 3600) * 1000) / 1000));
+      const widgetId = 'widget-1';
+      issuedTokens.push(token);
       return Response.json({
-        token: makeJwt(Math.floor((nowMs + (expiresIn ?? 3600) * 1000) / 1000)),
-        widgetId: 'widget-1',
+        token,
+        widgetId,
         ...(expiresIn === undefined
           ? {}
           : {
@@ -450,6 +482,117 @@ describe('ImpactAdvocateReferralWidget token cache', () => {
     ).toHaveLength(0);
     expect(window.impactToken).toBeUndefined();
     expect(fetchCount).toBe(2);
+  });
+
+  it('publishes the rendered token before mounting the referral embed', async () => {
+    jest.useFakeTimers({ now: START });
+    environmentManager.setIsServer(() => false);
+    dom = installDom();
+    const { publications } = spyOnImpactToken(dom);
+    mockUser = USER_A;
+    installTokenFetch();
+
+    await renderWidget();
+    await settle(
+      () => dom!.container.querySelector('impact-embed') !== null,
+      'the referral embed to mount'
+    );
+
+    expect(fetchCount).toBe(1);
+    expect(publications).toEqual([{ token: issuedTokens[0]!, embedCount: 0 }]);
+    expect(window.impactToken).toBe(issuedTokens[0]!);
+    expect(dom.container.querySelector('impact-embed')?.getAttribute('widget')).toBe('widget-1');
+  });
+
+  it('unmounts and remounts the embed when the token changes, publishing first', async () => {
+    jest.useFakeTimers({ now: START });
+    environmentManager.setIsServer(() => false);
+    dom = installDom();
+    const { publications } = spyOnImpactToken(dom);
+    mockUser = USER_A;
+    installTokenFetch();
+
+    await renderWidget();
+    await settle(
+      () => dom!.container.querySelector('impact-embed') !== null,
+      'the first referral embed to mount'
+    );
+    const firstEmbed = dom.container.querySelector('impact-embed');
+    if (!firstEmbed) throw new Error('Missing first embed');
+    const firstToken = issuedTokens[0]!;
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(
+        TOKEN_TTL_SECONDS * 1000 - IMPACT_ADVOCATE_TOKEN_REFRESH_BUFFER_MS + 1000
+      );
+    });
+    await toggleFocus();
+    await settle(
+      () =>
+        fetchCount === 2 &&
+        dom!.container.querySelector('impact-embed') !== null &&
+        window.impactToken !== firstToken,
+      'the refreshed referral embed to mount'
+    );
+
+    const secondEmbed = dom.container.querySelector('impact-embed');
+    if (!secondEmbed) throw new Error('Missing refreshed embed');
+    expect(publications).toEqual([
+      { token: firstToken, embedCount: 0 },
+      { token: issuedTokens[1]!, embedCount: 0 },
+    ]);
+    expect(issuedTokens[1]!).not.toBe(firstToken);
+    expect(window.impactToken).toBe(issuedTokens[1]!);
+    expect(secondEmbed).not.toBe(firstEmbed);
+    expect(dom.container.contains(firstEmbed)).toBe(false);
+  });
+
+  it('clears only its own window token on unmount', async () => {
+    jest.useFakeTimers({ now: START });
+    environmentManager.setIsServer(() => false);
+    dom = installDom();
+    mockUser = USER_A;
+    installTokenFetch();
+
+    await renderWidget();
+    await settle(() => window.impactToken !== undefined, 'the widget token');
+    const publishedToken = window.impactToken;
+
+    window.impactToken = 'other-publisher-token';
+    await unmountWidget();
+    expect(window.impactToken).toBe('other-publisher-token');
+
+    await renderWidget();
+    await settle(() => window.impactToken === publishedToken, 'the widget token to republish');
+    await unmountWidget();
+    expect(window.impactToken).toBeUndefined();
+  });
+
+  it('does not emit the embed during server rendering before publication', () => {
+    environmentManager.setIsServer(() => true);
+    mockUser = USER_A;
+    const nowMs = Date.now();
+    const serverClient = new QueryClient();
+    serverClient.setQueryData(
+      [IMPACT_ADVOCATE_TOKEN_QUERY_KEY, USER_A.id, USER_A.google_user_email],
+      {
+        token: makeJwt(Math.floor((nowMs + TOKEN_TTL_SECONDS * 1000) / 1000)),
+        widgetId: 'widget-1',
+        expiresIn: TOKEN_TTL_SECONDS,
+      }
+    );
+    client = serverClient;
+
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: serverClient },
+        createElement(ImpactAdvocateReferralWidget)
+      )
+    );
+
+    expect(html).toContain('Loading referral sharing');
+    expect(html).not.toContain('impact-embed');
   });
 
   it('evicts cached tokens and clears the widget token on a peer sign-out notice', async () => {

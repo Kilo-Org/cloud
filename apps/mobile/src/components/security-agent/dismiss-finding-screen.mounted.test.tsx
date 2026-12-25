@@ -103,6 +103,7 @@ const dismissDraft = vi.hoisted(() => ({
   draft: null as unknown,
   hydrated: true,
   persist: vi.fn(),
+  save: vi.fn(),
   clear: vi.fn(),
 }));
 const currentUser = vi.hoisted(() => ({
@@ -347,6 +348,7 @@ describe('DismissFindingScreen dismissal CTA states', () => {
     dismissDraft.draft = null;
     dismissDraft.hydrated = true;
     dismissDraft.persist.mockClear();
+    dismissDraft.save.mockClear();
     dismissDraft.clear.mockClear();
     routerBack.mockClear();
     currentUser.userId = 'user-1';
@@ -1009,6 +1011,7 @@ describe('DismissFindingScreen draft persistence on type', () => {
     dismissDraft.draft = null;
     dismissDraft.hydrated = true;
     dismissDraft.persist.mockClear();
+    dismissDraft.save.mockClear();
     currentUser.userId = 'user-1';
     currentUser.isLoading = false;
   });
@@ -1017,7 +1020,7 @@ describe('DismissFindingScreen draft persistence on type', () => {
     renderScreen();
     selectReason();
 
-    expect(dismissDraft.persist).toHaveBeenCalledWith({
+    expect(dismissDraft.save).toHaveBeenCalledWith({
       reason: 'not_used',
       comment: '',
       lastError: null,
@@ -1033,7 +1036,7 @@ describe('DismissFindingScreen draft persistence on type', () => {
       (findCommentInput(root.root).props.onChangeText as (value: string) => void)('some context');
     });
 
-    expect(dismissDraft.persist).toHaveBeenCalledWith({
+    expect(dismissDraft.save).toHaveBeenCalledWith({
       reason: '',
       comment: 'some context',
       lastError: null,
@@ -1098,15 +1101,26 @@ describe('DismissFindingScreen draft persistence on type', () => {
   });
 
   it('preserves the last failure when typing after a failure', () => {
-    dismissDraft.draft = { reason: 'not_used', comment: '', lastError: 'boom', retryable: true };
+    dismissDraft.draft = {
+      reason: 'not_used',
+      comment: '',
+      lastError: 'boom',
+      lastErrorKey: 'securityAgent.mutations.actionBlocked',
+      retryable: true,
+    };
     const root = renderScreen();
 
     act(() => {
       (findCommentInput(root.root).props.onChangeText as (value: string) => void)('edited');
     });
 
-    expect(dismissDraft.persist).toHaveBeenCalledWith(
-      expect.objectContaining({ comment: 'edited', lastError: 'boom', retryable: true })
+    expect(dismissDraft.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        comment: 'edited',
+        lastError: 'boom',
+        lastErrorKey: 'securityAgent.mutations.actionBlocked',
+        retryable: true,
+      })
     );
   });
 });

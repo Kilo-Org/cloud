@@ -141,8 +141,10 @@ describe('listSecurityDismissFailures', () => {
 type HookResult = ReturnType<typeof useSecurityDismissDraft>;
 
 let latest: HookResult | undefined = undefined;
+let probeRenderCount = 0;
 
 function Probe({ scope, findingId }: Readonly<{ scope: string; findingId: string }>) {
+  probeRenderCount += 1;
   const result = useSecurityDismissDraft(scope, findingId);
   useEffect(() => {
     latest = result;
@@ -295,6 +297,72 @@ describe('useSecurityDismissDraft remount', () => {
     await waitForHydrated();
 
     expect(latest?.draft).toBeNull();
+  });
+});
+
+describe('useSecurityDismissDraft save', () => {
+  it('saves the draft without re-rendering once hydrated', async () => {
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(
+        createElement(Probe, { scope: 'personal', findingId: 'f1' })
+      );
+    });
+    await waitForHydrated();
+
+    probeRenderCount = 0;
+    act(() => {
+      latest?.save({
+        reason: 'not_used',
+        comment: 'typed note',
+        lastError: null,
+        lastErrorKey: null,
+        retryable: null,
+      });
+    });
+
+    expect(probeRenderCount).toBe(0);
+
+    await flushDraft('u1', 'security-dismiss:personal:f1');
+    act(() => {
+      holder.current?.unmount();
+    });
+    act(() => {
+      holder.current = TestRenderer.create(
+        createElement(Probe, { scope: 'personal', findingId: 'f1' })
+      );
+    });
+    await waitForHydrated();
+
+    expect(latest?.draft?.comment).toBe('typed note');
+  });
+
+  it('hydrates and supersedes a pending read when saved before hydration settles', async () => {
+    const pendingRead = deferred<string | null>();
+    kvMock.getItem.mockImplementation(() => pendingRead.promise);
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(
+        createElement(Probe, { scope: 'personal', findingId: 'f1' })
+      );
+    });
+    expect(latest?.hydrated).toBe(false);
+
+    act(() => {
+      latest?.save({
+        reason: 'not_used',
+        comment: 'typed over pending read',
+        lastError: null,
+        lastErrorKey: null,
+        retryable: null,
+      });
+    });
+    expect(latest?.draft?.comment).toBe('typed over pending read');
+    expect(latest?.hydrated).toBe(true);
+
+    await settleDeferred(pendingRead, storedDraft('stale stored read'));
+    expect(latest?.draft?.comment).toBe('typed over pending read');
+    expect(latest?.hydrated).toBe(true);
   });
 });
 

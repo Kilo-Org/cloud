@@ -1,5 +1,4 @@
 import {
-  AuditEventSchema,
   INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   INTERNAL_READ_PROXY_PATHS,
   InternalReadProxyAeSqlResultSchema,
@@ -9,17 +8,13 @@ import {
   type BundleResult,
 } from '@kilocode/sts-contracts';
 import type * as StsContractsModule from '@kilocode/sts-contracts';
-import {
-  createExecutionContext,
-  env,
-  runInDurableObject,
-  waitOnExecutionContext,
-} from 'cloudflare:test';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { readConfig, type Env } from '../../src/env';
 import { BoundedUtf8Writer } from '../../src/analytics-engine/query';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
+import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps, withMintBindingFor } from './fake-auth';
 
 const mockContractState = vi.hoisted(() => ({ maxResultRows: 1_000 }));
@@ -129,30 +124,6 @@ async function query(body: unknown, fetchImpl: typeof fetch, secret?: NonNullabl
   };
 }
 
-async function queryAuditEvents(tokenId: string) {
-  const events = [];
-  // Admitted events commit in the ledger outbox; executed/failed events stay in the audit shards.
-  const sources = [
-    tokenLedgerStub(env, config, 'analytics-engine'),
-    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, config, shard)),
-  ];
-  for (const source of sources) {
-    const entries = await runInDurableObject(source, (_instance, state) =>
-      state.storage.sql
-        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
-        .toArray()
-    );
-    for (const { event } of entries) {
-      const parsed = AuditEventSchema.parse(JSON.parse(event));
-      if (parsed.data.attributes.tokenId === tokenId && parsed.type.includes('.query.')) {
-        events.push(parsed);
-      }
-    }
-  }
-  events.sort((a, b) => a.time.localeCompare(b.time));
-  return events;
-}
-
 describe('Analytics Engine data plane', () => {
   it('sends one bounded read, transposes columns, redacts cells, truncates, and audits metadata', async () => {
     const sql =
@@ -200,7 +171,7 @@ describe('Analytics Engine data plane', () => {
       signal: expect.any(AbortSignal),
     });
 
-    const events = await queryAuditEvents(result.tokenId);
+    const events = await queryAuditEvents(env, config, 'analytics-engine', result.tokenId);
     const admitted = events.find(
       event => event.type === 'ai.kilo.internal_read_proxy.query.admitted'
     );
@@ -239,7 +210,7 @@ describe('Analytics Engine data plane', () => {
       const result = await query({ sql }, fetchImpl);
       expect(result.status).toBe(200);
       expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(`${sql} LIMIT 1001 FORMAT JSON`);
-      const events = await queryAuditEvents(result.tokenId);
+      const events = await queryAuditEvents(env, config, 'analytics-engine', result.tokenId);
       expect(events.map(event => event.data.attributes.requestPreview)).toEqual([
         'SELECT ? FROM o11y_api_metrics',
         'SELECT ? FROM o11y_api_metrics',
@@ -546,7 +517,7 @@ describe('Analytics Engine data plane', () => {
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ status: 'ok', rows: [['value']], truncated: false });
     expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(expectedBody);
-    const events = await queryAuditEvents(result.tokenId);
+    const events = await queryAuditEvents(env, config, 'analytics-engine', result.tokenId);
     for (const event of events) {
       expect(event.data.attributes.requestSha256).toBe(await sha256Hex(sql));
     }
@@ -602,7 +573,7 @@ describe('Analytics Engine data plane', () => {
       rows: [['café 😀 [email] [ip]'], ['café 😀 [email] [ip]'], ['café 😀 [email] [ip]']],
       rowCount: 3,
     });
-    const events = await queryAuditEvents(result.tokenId);
+    const events = await queryAuditEvents(env, config, 'analytics-engine', result.tokenId);
     const executed = events.find(
       event => event.type === 'ai.kilo.internal_read_proxy.query.executed'
     );

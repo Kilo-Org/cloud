@@ -1,11 +1,13 @@
 /**
- * Every code point the Unicode `\p{Diacritic}` property matches, excluding
- * surrogates, precomputed as one string for PostgreSQL's `translate()` to
- * delete. Keeping the set checked in avoids scanning the Unicode range when
- * the organization router loads.
+ * The fixed set of diacritic code points both the JavaScript query and
+ * PostgreSQL's `translate()` delete after NFKD normalization. Checking it in
+ * avoids scanning the Unicode range when the organization router loads and
+ * keeps both folds identical regardless of the runtime's Unicode data
+ * version: this string is the single source of truth, so do not substitute
+ * `\p{Diacritic}` at runtime.
  *
- * Regenerate if the runtime's Unicode property data changes; the companion
- * test asserts this string still matches `\p{Diacritic}`.
+ * Regenerate deliberately when adopting a newer Unicode version; the
+ * companion test checks the set's structural invariants.
  */
 export const COMBINING_MARKS =
   '\u005e\u0060\u00a8\u00af\u00b4\u00b7\u00b8\u02b0\u02b1\u02b2\u02b3\u02b4\u02b5\u02b6\u02b7' +

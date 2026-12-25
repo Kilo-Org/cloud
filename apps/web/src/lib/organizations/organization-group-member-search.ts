@@ -40,19 +40,25 @@ function clampOffset(offset: number | null | undefined): number {
   return Math.max(Math.trunc(offset), 0);
 }
 
-const DIACRITIC_GLOBAL = /\p{Diacritic}/gu;
+const DIACRITIC_MARKS = new Set(Array.from(COMBINING_MARKS));
+
+function stripDiacritics(value: string): string {
+  let stripped = '';
+  for (const character of value) {
+    if (!DIACRITIC_MARKS.has(character)) {
+      stripped += character;
+    }
+  }
+  return stripped;
+}
 
 /**
  * JavaScript lowercases a word-final Greek sigma to `ς` while PostgreSQL's
  * `lower()` always maps it to `σ`, so both sides map `ς` to `σ` after folding
  * case. Without this, `ΓΙΩΡΓΟΣ` and `γιωργος` would fold differently.
  */
-function foldForSearch(value: string): string {
-  return value
-    .normalize('NFKD')
-    .replaceAll(DIACRITIC_GLOBAL, '')
-    .toLowerCase()
-    .replaceAll('ς', 'σ');
+export function foldForSearch(value: string): string {
+  return stripDiacritics(value.normalize('NFKD')).toLowerCase().replaceAll('ς', 'σ');
 }
 
 /** The PostgreSQL fold matching `foldForSearch`: NFKD, strip marks, fold case and sigma. */

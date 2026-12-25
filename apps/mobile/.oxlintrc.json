@@ -604,6 +604,15 @@
       }
     },
     {
+      // The mounted suite keeps scope-shape, per-chunk settlement, async
+      // settlement, fallback latch/dependency, and stable hook-order assertions
+      // on one harness.
+      "files": ["src/lib/hooks/use-security-agent-commands.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 620, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The remote MCP module owns the discovery, revocation fence and open
       // bridge lifecycle together so a server's active-attempt check cannot
       // drift from the state that fences it.

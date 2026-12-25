@@ -109,6 +109,13 @@ describe('chunkTrackedCommandIds (100-id chunks)', () => {
     expect(chunkTrackedCommandIds(['a', 'b'])).toEqual([['a', 'b']]);
     expect(chunkTrackedCommandIds(makeIds(100))).toHaveLength(1);
   });
+
+  it('keeps a single id past the cap in its own trailing chunk', () => {
+    const chunks = chunkTrackedCommandIds(makeIds(101));
+
+    expect(chunks.map(chunk => chunk.length)).toEqual([100, 1]);
+    expect(chunks[1]).toEqual(['id-100']);
+  });
 });
 
 describe('isMissingBatchProcedureError (fallback signature)', () => {

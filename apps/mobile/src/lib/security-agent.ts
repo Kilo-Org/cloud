@@ -87,9 +87,11 @@ export function chunkTrackedCommandIds(trackedIds: readonly string[]): string[][
     return [];
   }
   const chunks: string[][] = [];
-  for (let start = 0; start < trackedIds.length; start += BATCH_COMMAND_LIMIT) {
+  let start = 0;
+  do {
     chunks.push(trackedIds.slice(start, start + BATCH_COMMAND_LIMIT));
-  }
+    start += BATCH_COMMAND_LIMIT;
+  } while (start < trackedIds.length);
   return chunks;
 }
 

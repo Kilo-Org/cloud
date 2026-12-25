@@ -237,9 +237,9 @@ export function useSecurityAgentCommands(scope: string): void {
   const useBatchPath = !batchUnavailable;
   const perCommandIds = useMemo(() => (useBatchPath ? [] : trackedIds), [useBatchPath, trackedIds]);
 
-  // One bounded batch query per 100-id chunk. Both personal and org shapes
-  // stay mounted unconditionally; `enabled` and the `isPersonal` branch pick
-  // the active one, and `useQueries` keeps the hook call count constant.
+  // One bounded batch query per 100-id chunk. Each chunk selects the active
+  // scope's shape through the `isPersonal` branch; `enabled` gates only the
+  // batch-vs-fallback path, and `useQueries` keeps the hook call count constant.
   const batchStatusQueries = useQueries({
     queries: commandIdChunks.map(commandIds => ({
       ...(isPersonal
@@ -331,9 +331,8 @@ export function useSecurityAgentCommands(scope: string): void {
 
     const terminalIds = new Set(terminalCommands.map(command => command.id));
     const completedIds = new Set([...terminalIds, ...unavailableIds]);
-    queryClient.setQueryData(
-      trackedIdsKey,
-      trackedIds.filter(id => !completedIds.has(id))
+    queryClient.setQueryData<string[]>(trackedIdsKey, old =>
+      (old ?? trackedIds).filter(id => !completedIds.has(id))
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- trpc/queryClient are stable; trackedIds/scope drive the effect body directly
   }, [

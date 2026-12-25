@@ -262,6 +262,310 @@ describe('model validation', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  describe('failure attribution', () => {
+    it.each<[string, () => Error, 'fetch-timeout' | 'fetch-error']>([
+      [
+        'timeout',
+        () => new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+        'fetch-timeout',
+      ],
+      ['network error', () => new Error('connect ECONNREFUSED'), 'fetch-error'],
+    ])(
+      'retains %s attribution across exhausted retries',
+      async (_case, createError, expectedKind) => {
+        vi.useFakeTimers();
+        fetchMock.mockRejectedValue(createError());
+
+        const errorPromise = assertKiloModelAvailable({
+          env: {
+            KILOCODE_BACKEND_BASE_URL: 'https://catalog-secret.test',
+            KILOCODE_ORG_ID_OVERRIDE: 'secret-org-value',
+          } as Env,
+          submittedModel: 'available/model',
+          originalToken: 'secret-token-value',
+          procedure: 'send',
+        }).catch((error: unknown) => error);
+        await vi.runAllTimersAsync();
+        const error: unknown = await errorPromise;
+
+        expect(error).toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          cause: { error: 'MODEL_VALIDATION_UNAVAILABLE', retryable: true },
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        const attemptLogs = logRecords.entries.filter(entry => entry.level === 'warn');
+        expect(attemptLogs.map(entry => entry.fields)).toEqual([
+          expect.objectContaining({
+            procedure: 'send',
+            catalogSource: 'official',
+            organizationPresent: true,
+            model: 'available/model',
+            attempt: 1,
+            failureKind: expectedKind,
+          }),
+          expect.objectContaining({
+            procedure: 'send',
+            catalogSource: 'official',
+            organizationPresent: true,
+            model: 'available/model',
+            attempt: 2,
+            failureKind: expectedKind,
+          }),
+          expect.objectContaining({
+            procedure: 'send',
+            catalogSource: 'official',
+            organizationPresent: true,
+            model: 'available/model',
+            attempt: 3,
+            failureKind: expectedKind,
+          }),
+        ]);
+        const finalLog = logRecords.entries.find(entry => entry.level === 'error');
+        expect(finalLog?.fields).toEqual(
+          expect.objectContaining({
+            procedure: 'send',
+            catalogSource: 'official',
+            organizationPresent: true,
+            model: 'available/model',
+            responseClass: 'validation-unavailable',
+            attempt: 3,
+            failureKind: expectedKind,
+          })
+        );
+        expect(finalLog?.fields).not.toHaveProperty('httpStatus');
+        const serialized = JSON.stringify(logRecords.entries);
+        expect(serialized).not.toContain('catalog-secret.test');
+        expect(serialized).not.toContain('secret-org-value');
+        expect(serialized).not.toContain('secret-token-value');
+        expect(serialized).not.toContain('ECONNREFUSED');
+        expect(serialized).not.toContain('aborted due to timeout');
+      }
+    );
+
+    it.each<[string, () => Response, 'invalid-json' | 'invalid-response']>([
+      [
+        'malformed JSON',
+        () => new Response('{"valid":tr secret-response-text', { status: 200 }),
+        'invalid-json',
+      ],
+      [
+        'invalid response schema',
+        () => Response.json({ unexpected: true, marker: 'secret-response-text' }),
+        'invalid-response',
+      ],
+    ])(
+      'retains %s attribution across exhausted retries',
+      async (_case, createResponse, expectedKind) => {
+        vi.useFakeTimers();
+        fetchMock.mockImplementation(async () => createResponse());
+
+        const errorPromise = assertKiloModelAvailable({
+          env: officialEnv,
+          submittedModel: 'available/model',
+          procedure: 'send',
+        }).catch((error: unknown) => error);
+        await vi.runAllTimersAsync();
+        const error: unknown = await errorPromise;
+
+        expect(error).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        const attemptLogs = logRecords.entries.filter(entry => entry.level === 'warn');
+        expect(attemptLogs.map(entry => entry.fields)).toEqual([
+          expect.objectContaining({ attempt: 1, failureKind: expectedKind }),
+          expect.objectContaining({ attempt: 2, failureKind: expectedKind }),
+          expect.objectContaining({ attempt: 3, failureKind: expectedKind }),
+        ]);
+        for (const entry of attemptLogs) {
+          expect(entry.fields).not.toHaveProperty('httpStatus');
+        }
+        const finalLog = logRecords.entries.find(entry => entry.level === 'error');
+        expect(finalLog?.fields).toEqual(
+          expect.objectContaining({
+            responseClass: 'validation-unavailable',
+            attempt: 3,
+            failureKind: expectedKind,
+          })
+        );
+        expect(JSON.stringify(logRecords.entries)).not.toContain('secret-response-text');
+      }
+    );
+
+    it('retains transient HTTP attribution after a retry succeeds', async () => {
+      vi.useFakeTimers();
+      fetchMock
+        .mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValueOnce(Response.json({ valid: true }));
+
+      const validation = assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'available/model',
+        procedure: 'send',
+      });
+      await vi.runAllTimersAsync();
+      await expect(validation).resolves.toBeUndefined();
+
+      expect(logRecords.entries).toEqual([
+        {
+          level: 'warn',
+          fields: expect.objectContaining({
+            procedure: 'send',
+            catalogSource: 'official',
+            attempt: 1,
+            failureKind: 'http-error',
+            httpStatus: 503,
+          }),
+        },
+        {
+          level: 'info',
+          fields: expect.objectContaining({
+            procedure: 'send',
+            catalogSource: 'official',
+            responseClass: 'valid',
+          }),
+        },
+      ]);
+    });
+
+    it('retains override attribution after anonymous fallback succeeds', async () => {
+      fetchMock
+        .mockResolvedValueOnce(new Response(null, { status: 401 }))
+        .mockResolvedValueOnce(Response.json({ valid: true }));
+
+      await assertKiloModelAvailable({
+        env: {
+          KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.test',
+          KILO_OPENROUTER_BASE: 'https://override.example.test/api',
+        } as Env,
+        submittedModel: 'available/model',
+        originalToken: 'secret-token-value',
+        originalOrganizationId: 'secret-org-value',
+        procedure: 'send',
+      });
+
+      expect(logRecords.entries).toEqual([
+        {
+          level: 'warn',
+          fields: expect.objectContaining({
+            catalogSource: 'override',
+            organizationPresent: true,
+            attempt: 1,
+            failureKind: 'http-error',
+            httpStatus: 401,
+          }),
+        },
+        {
+          level: 'info',
+          fields: expect.objectContaining({
+            catalogSource: 'official',
+            responseClass: 'valid',
+          }),
+        },
+      ]);
+      const serialized = JSON.stringify(logRecords.entries);
+      expect(serialized).not.toContain('override.example.test');
+      expect(serialized).not.toContain('secret-token-value');
+      expect(serialized).not.toContain('secret-org-value');
+    });
+
+    it('records definitive HTTP status attribution on the final unavailable log', async () => {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 400 }));
+
+      await expect(
+        assertKiloModelAvailable({
+          env: officialEnv,
+          submittedModel: 'available/model',
+          procedure: 'send',
+        })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(logRecords.entries).toEqual([
+        {
+          level: 'warn',
+          fields: expect.objectContaining({
+            catalogSource: 'official',
+            attempt: 1,
+            failureKind: 'http-error',
+            httpStatus: 400,
+          }),
+        },
+        {
+          level: 'error',
+          fields: expect.objectContaining({
+            catalogSource: 'official',
+            responseClass: 'validation-unavailable',
+            attempt: 1,
+            failureKind: 'http-error',
+            httpStatus: 400,
+          }),
+        },
+      ]);
+    });
+
+    it('distinguishes cooldown suppression from an HTTP response', async () => {
+      vi.useFakeTimers({ now: 1_000 });
+      fetchMock.mockResolvedValueOnce(
+        new Response(null, { status: 429, headers: { 'Retry-After': '120' } })
+      );
+
+      const input = {
+        env: officialEnv,
+        submittedModel: 'available/model',
+        procedure: 'send',
+      };
+      await expect(assertKiloModelAvailable(input)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+      expect(logRecords.entries).toEqual([
+        {
+          level: 'warn',
+          fields: expect.objectContaining({
+            attempt: 1,
+            failureKind: 'http-error',
+            httpStatus: 429,
+          }),
+        },
+        {
+          level: 'error',
+          fields: expect.objectContaining({
+            responseClass: 'validation-unavailable',
+            attempt: 1,
+            failureKind: 'http-error',
+            httpStatus: 429,
+          }),
+        },
+      ]);
+
+      logRecords.entries.length = 0;
+      await expect(assertKiloModelAvailable(input)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(logRecords.entries).toEqual([
+        {
+          level: 'warn',
+          fields: expect.objectContaining({
+            catalogSource: 'official',
+            attempt: 1,
+            failureKind: 'cooldown',
+          }),
+        },
+        {
+          level: 'error',
+          fields: expect.objectContaining({
+            catalogSource: 'official',
+            responseClass: 'validation-unavailable',
+            attempt: 1,
+            failureKind: 'cooldown',
+          }),
+        },
+      ]);
+      for (const entry of logRecords.entries) {
+        expect(entry.fields).not.toHaveProperty('httpStatus');
+      }
+    });
+  });
+
   it('retries a rate-limited validation response', async () => {
     vi.useFakeTimers();
     fetchMock

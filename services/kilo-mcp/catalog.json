@@ -21848,12 +21848,21 @@
     "path": "kiloPass.getState",
     "kind": "query",
     "summary": "Get the user's current Kilo Pass subscription state, including billing period, next billing date, spend window, and whether they qualify for a first-month promo.",
-    "inputSchema": {},
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "includeAverageMonthlyUsage": {
+          "type": "boolean"
+        }
+      }
+    },
     "tags": [
       "kilopass",
-      "getstate"
+      "getstate",
+      "includeaveragemonthlyusage"
     ],
-    "searchBlob": "kiloPass.getState Get the user's current Kilo Pass subscription state, including billing period, next billing date, spend window, and whether they qualify for a first-month promo. kilopass getstate"
+    "searchBlob": "kiloPass.getState Get the user's current Kilo Pass subscription state, including billing period, next billing date, spend window, and whether they qualify for a first-month promo. kilopass getstate includeaveragemonthlyusage includeAverageMonthlyUsage"
   },
   "kiloPass.resumeCancelledSubscription": {
     "path": "kiloPass.resumeCancelledSubscription",

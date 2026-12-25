@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
 import type Stripe from 'stripe';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilo_pass_subscriptions } from '@kilocode/db/schema';
@@ -213,6 +214,91 @@ describe('kiloPass.getState average usage', () => {
         message: 'Usage data temporarily unavailable',
       })
     );
+  });
+
+  it('degrades to null usage within the state budget when usage history is slow', async () => {
+    const slowCoverage = Promise.withResolvers<unknown>();
+    const coverageCalled = Promise.withResolvers<void>();
+    mockGetUsageCoverage.mockImplementation(() => {
+      coverageCalled.resolve();
+      return slowCoverage.promise;
+    });
+    const user = await insertTestUser();
+    const caller = (await createCallerForUser(user.id)) as GetStateCaller;
+
+    jest.useFakeTimers();
+    try {
+      const resultPromise = caller.kiloPass.getState({ includeAverageMonthlyUsage: true });
+      await coverageCalled.promise;
+      await jest.advanceTimersByTimeAsync(1200);
+
+      await expect(resultPromise).resolves.toEqual({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+        averageMonthlyUsageUsd: null,
+      });
+      expect(mockReadProfileUsage).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+      slowCoverage.resolve(null);
+    }
+  });
+
+  it('does not leak a late usage rejection after the state budget timeout', async () => {
+    const slowCoverage = Promise.withResolvers<unknown>();
+    const coverageCalled = Promise.withResolvers<void>();
+    mockGetUsageCoverage.mockImplementation(() => {
+      coverageCalled.resolve();
+      return slowCoverage.promise;
+    });
+    const user = await insertTestUser();
+    const caller = (await createCallerForUser(user.id)) as GetStateCaller;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    jest.useFakeTimers();
+    try {
+      const resultPromise = caller.kiloPass.getState({ includeAverageMonthlyUsage: true });
+      await coverageCalled.promise;
+      await jest.advanceTimersByTimeAsync(1200);
+
+      await expect(resultPromise).resolves.toEqual({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+        averageMonthlyUsageUsd: null,
+      });
+
+      jest.useRealTimers();
+      slowCoverage.reject(new Error('late usage failure'));
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(unhandled).toEqual([]);
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('treats a usage query timeout as an expected degradation', async () => {
+    mockReadProfileUsage.mockRejectedValue(
+      new TRPCError({ code: 'TIMEOUT', message: 'Usage data temporarily unavailable' })
+    );
+    const user = await insertTestUser();
+    const caller = (await createCallerForUser(user.id)) as GetStateCaller;
+
+    const result = await caller.kiloPass.getState({ includeAverageMonthlyUsage: true });
+
+    expect(result).toEqual({
+      subscription: null,
+      isEligibleForFirstMonthPromo: true,
+      averageMonthlyUsageUsd: null,
+    });
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it('skips usage for an active subscription and omits the field', async () => {

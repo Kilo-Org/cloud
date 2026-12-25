@@ -125,6 +125,7 @@ import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/consta
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { readProfileUsage } from '@/lib/profile-usage';
 import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
+import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { timedUsageQuery } from '@/lib/usage-query';
 import {
   billingHistoryResponseSchema,
@@ -1697,6 +1698,10 @@ const personalKiloPassProcedure = baseProcedure.use(({ ctx, next }) => {
   return next();
 });
 
+// Stays comfortably below the profile page's 1.5s prefetch budget so slow usage
+// can degrade to null instead of blocking subscription-state hydration.
+const KILO_PASS_STATE_USAGE_TIMEOUT_MS = 1200;
+
 async function getAverageMonthlyUsageForKiloPass(params: {
   kiloUserId: string;
   route: string;
@@ -1739,17 +1744,41 @@ async function getAverageMonthlyUsageForKiloPass(params: {
   return roundToCents(fromMicrodollars(totalCost_mUsd) / 3);
 }
 
-async function resolveAverageMonthlyUsageForState(kiloUserId: string): Promise<number | null> {
-  try {
-    return await getAverageMonthlyUsageForKiloPass({
-      kiloUserId,
-      route: 'kiloPass.getState',
-    });
-  } catch (error) {
-    if (!(error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE')) {
+async function resolveAverageMonthlyUsageForState(
+  kiloUserId: string,
+  deadlineAt: number
+): Promise<number | null> {
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) return null;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  // Attach the rejection handler before racing: the timeout branch can win
+  // while the usage query is still pending, and its later rejection must not
+  // escape as an unhandled rejection.
+  const usage = withUsageReadScope(
+    () =>
+      getAverageMonthlyUsageForKiloPass({
+        kiloUserId,
+        route: 'kiloPass.getState',
+      }),
+    { deadlineAt }
+  ).catch(error => {
+    const expected =
+      error instanceof TRPCError &&
+      (error.code === 'SERVICE_UNAVAILABLE' || error.code === 'TIMEOUT');
+    if (!expected) {
       captureException(error);
     }
     return null;
+  });
+  try {
+    return await Promise.race([
+      usage,
+      new Promise<null>(resolve => {
+        timeout = setTimeout(() => resolve(null), remainingMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -1900,10 +1929,13 @@ export const kiloPassRouter = createTRPCRouter({
     .output(GetStateOutputSchema)
     .query(async ({ ctx, input }) => {
       const includeAverageMonthlyUsage = input?.includeAverageMonthlyUsage === true;
+      // Anchor the budget to the start of the state lookup so slow usage cannot
+      // push the combined response past the profile page's prefetch timeout.
+      const usageDeadlineAt = Date.now() + KILO_PASS_STATE_USAGE_TIMEOUT_MS;
       const subscriptionBase = await resolveKiloPassStateForQuery(ctx);
       if (!subscriptionBase) {
         const averageMonthlyUsageUsd = includeAverageMonthlyUsage
-          ? await resolveAverageMonthlyUsageForState(ctx.user.id)
+          ? await resolveAverageMonthlyUsageForState(ctx.user.id, usageDeadlineAt)
           : undefined;
         return {
           subscription: null,
@@ -1924,7 +1956,7 @@ export const kiloPassRouter = createTRPCRouter({
             status: subscriptionBase.status,
           }),
           includeAverageMonthlyUsage
-            ? resolveAverageMonthlyUsageForState(ctx.user.id)
+            ? resolveAverageMonthlyUsageForState(ctx.user.id, usageDeadlineAt)
             : Promise.resolve(undefined),
         ]);
         return {
@@ -2006,7 +2038,7 @@ export const kiloPassRouter = createTRPCRouter({
               preloaded.welcomePromoAccountContext.isFirstTimeSubscriberEver,
           }),
           includeAverageMonthlyUsage
-            ? resolveAverageMonthlyUsageForState(ctx.user.id)
+            ? resolveAverageMonthlyUsageForState(ctx.user.id, usageDeadlineAt)
             : Promise.resolve(undefined),
         ]);
         return {

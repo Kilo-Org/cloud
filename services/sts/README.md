@@ -2459,20 +2459,17 @@ production deploy policy (step 5) follows the proof.
    and so obtain a working value; the value itself is shown once, at creation. The tokens act in
    the one account production uses.
 2. **Minting token.** In **Manage account > Account API tokens > Create Token**, create
-    `sts-minting-<env>` (`sts-minting-production`) with these first
-    permissions: on the account (`Kilo Code`, `e115e769bcdd4c3d66af59d3332cb394`) `Account API
-   Tokens` Edit, `Workers Scripts` Edit, `Containers` Edit, `Access: Apps and Policies Read`,
-   `Access: Identity Providers Read`, `D1 Read`, `Hyperdrive Read`, `Queues Read`,
-   `Workers KV Storage Read` and `Workers R2 Storage Read`; on every zone the environment's
-   `CLOUDFLARE_DEPLOY_PINS.allowedZones` lists `Zone Read`, `DNS Read`, `Zone Settings Read`,
-   `Zone WAF Read` and `Dynamic URL Redirects Read`; and `Workers Routes` Edit on
-   `kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`, `kilosessions.ai`, `kilousercontent.com` and
-   `kilo-sts.dev` (reserved for `ci-deploy-sts` and pinned `ci-infra-*` read plans), but
-    `Workers Routes` Read (not Edit) on `pinchbench.com` for production. The live production token
-    also holds the write groups that were added for later deploy policies. If a token already
-    exists, add the missing permissions to it and keep every other one; never rebuild it from this
-    list. No permission, zone or account that no policy needs; no IP filter (Workers have no fixed
-    egress address); expiry 90 days from creation. The dashboard's Edit is the API's Write. This fixed
+   `sts-minting-<env>` (`sts-minting-production`) with these first
+   permissions: on the account (`Kilo Code`, `e115e769bcdd4c3d66af59d3332cb394`) `Account API
+   Tokens` Edit, `Workers Scripts` Edit and `Containers` Edit; for production, `Workers Routes`
+   Edit on `kiloapps.io`, `kiloapps.ai`, `kiloclaw.ai`, `kilosessions.ai`, `kilousercontent.com`
+   and `kilo-sts.dev` (reserved for `ci-deploy-sts` and pinned `ci-infra-*` read plans), and
+   `Workers Routes` Read (not Edit) on `pinchbench.com`. The live production token also holds the
+   groups that were added for later deploy policies. If a token already exists, add only what is
+   missing and keep the rest; never rebuild it from this list. Do not add the read groups that
+   `ci-infra-*` policies grant: Cloudflare creates such tokens without them (setup check 6). No other
+   permission, zone or account; no IP filter (Workers have no fixed egress address); expiry 90 days
+   from creation. The dashboard's Edit is the API's Write. This fixed
    policy replaces the member role: it is what the deploy rights of every minted token are
    expected to stay within, and setup check 6 confirms Cloudflare enforces it.
 3. **Permission-group ids.** In the same dashboard session (Super Administrator), read `GET
@@ -2509,7 +2506,7 @@ production deploy policy (step 5) follows the proof.
    both answers in Q65 before setup goes on. If either works, a follow-up switches minting to
    per-Worker scope (the script resource key still to be confirmed) and reopens Q65; until then
    the pins keep the account-wide groups of step 3. Asking Cloudflare
-   with the minting token for a group outside its own policy (for example `DNS Write`) is refused,
+   with the minting token for a group outside its own policy (for example `DNS Read`) is refused,
    so its policy is the ceiling; if it is not, the pinned ids and the returned-grant check are the
    only limit and Q65 is reopened. A minted token cannot create a token (`POST
    /accounts/<account>/tokens` with it answers 403). The minting token cannot list, roll or delete

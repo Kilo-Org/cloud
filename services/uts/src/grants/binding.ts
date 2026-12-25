@@ -70,7 +70,17 @@ export function grantsAccess(
       ) => scopedSession.access(inner => inner.transaction(run, transactionOptions)),
     };
     return scopedSession.scope(() =>
-      work(identityStoreGrants(store, ports, options, () => scopedSession.release()))
+      work(
+        identityStoreGrants(
+          store,
+          ports,
+          {
+            ...options,
+            waitUntil: options.waitUntil ?? context,
+          },
+          () => scopedSession.release()
+        )
+      )
     );
   };
 }

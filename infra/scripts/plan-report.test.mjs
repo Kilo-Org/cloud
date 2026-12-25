@@ -770,7 +770,9 @@ test('only tofu plan and tofu apply receive the provider tokens', () => {
     SUPABASE_ACCESS_TOKEN: 'sb-test',
     VERCEL_API_TOKEN: 'vc-test',
   };
-  const all = Object.entries(tokens).map(([name, value]) => `${name}=${value}`).join(' ');
+  const all = Object.entries(tokens)
+    .map(([name, value]) => `${name}=${value}`)
+    .join(' ');
   const env = { FAKE_ENV_LOG: log, ...tokens };
   const args = ['--root', fixture.root, '--plan-dir', fixture.planDir];
   try {

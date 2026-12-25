@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { act, createElement, type ReactNode } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type { UseMutationOptions } from '@tanstack/react-query';
+import { adminUserCreditTransactionsUserKey } from './credit-transactions-query-key';
 import type { UserAdminUsageBilling as UserAdminUsageBillingComponent } from './UserAdminUsageBilling';
 
 type MutationCallbacks<TData, TVariables> = {
@@ -238,7 +239,7 @@ describe('UserAdminUsageBilling', () => {
 
     expect(mockRefresh).toHaveBeenCalledTimes(1);
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
-      queryKey: ['admin-user-credit-transactions', 'user-1'],
+      queryKey: adminUserCreditTransactionsUserKey('user-1'),
     });
     expect(mockToast.success).toHaveBeenCalledWith('Fixed: ');
   });
@@ -257,7 +258,7 @@ describe('UserAdminUsageBilling', () => {
 
     expect(mockRefresh).toHaveBeenCalledTimes(1);
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
-      queryKey: ['admin-user-credit-transactions', 'user-1'],
+      queryKey: adminUserCreditTransactionsUserKey('user-1'),
     });
     expect(mockToast.success).toHaveBeenCalledWith('Inserted usage record');
   });

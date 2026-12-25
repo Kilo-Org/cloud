@@ -1,6 +1,7 @@
 'use client';
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
+import { adminUserCreditTransactionsUserKey } from './credit-transactions-query-key';
 
 import { Card, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -126,7 +127,7 @@ export function UserAdminCreditGrant({
         setExpiryHours('');
         setNeverExpire(false);
         setCreditKind('promotional');
-        await queryClient.invalidateQueries({ queryKey: ['admin-user-credit-transactions', id] });
+        await queryClient.invalidateQueries({ queryKey: adminUserCreditTransactionsUserKey(id) });
       } else {
         setCreditMessage({
           type: 'error',

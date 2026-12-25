@@ -4,6 +4,10 @@ import { createRequire } from 'node:module';
 import React, { act, createElement, type ComponentProps } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type { AdminCreditTransactionsPage } from '@/types/admin';
+import {
+  adminUserCreditTransactionsPageKey,
+  adminUserCreditTransactionsUserKey,
+} from './credit-transactions-query-key';
 import type { UserAdminCreditTransactions as UserAdminCreditTransactionsComponent } from './UserAdminCreditTransactions';
 
 // The component is compiled with the classic JSX transform in the Jest SWC pipeline.
@@ -252,12 +256,32 @@ describe('UserAdminCreditTransactions', () => {
       .getQueryCache()
       .getAll()
       .map(query => query.queryKey);
-    expect(
-      queryKeys.some(
-        key =>
-          Array.isArray(key) && key[0] === 'admin-user-credit-transactions' && key[1] === 'user-1'
+    expect(queryKeys).toContainEqual(adminUserCreditTransactionsPageKey('user-1', 'cursor-2'));
+    expect(adminUserCreditTransactionsPageKey('user-1', 'cursor-2').slice(0, 2)).toEqual(
+      adminUserCreditTransactionsUserKey('user-1')
+    );
+  });
+
+  it('invalidates paginated credit transaction queries via the user-scoped key', async () => {
+    mockAdminFetch.mockResolvedValue(
+      jsonResponse(
+        page({
+          credit_transactions: [transaction('tx-1')],
+          summary: { total_count: 1, total_microdollars: 1_000_000 },
+        })
       )
-    ).toBe(true);
+    );
+
+    await settle(() => renderFor('user-1'));
+    await waitFor(() => containerText().includes('tx-1'), 'transactions');
+    expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+
+    await settle(() => {
+      void queryClient.invalidateQueries({
+        queryKey: adminUserCreditTransactionsUserKey('user-1'),
+      });
+    });
+    await waitFor(() => mockAdminFetch.mock.calls.length > 1, 'invalidation refetch');
   });
 
   it('resets cursor history when the user id prop changes', async () => {

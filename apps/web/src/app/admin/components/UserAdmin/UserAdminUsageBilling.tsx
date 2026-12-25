@@ -1,6 +1,7 @@
 'use client';
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
+import { adminUserCreditTransactionsUserKey } from './credit-transactions-query-key';
 
 import React, { useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -81,7 +82,9 @@ export function UserAdminUsageBilling({
         } else {
           setBalanceResult(null);
           router.refresh();
-          void queryClient.invalidateQueries({ queryKey: ['admin-user-credit-transactions', id] });
+          void queryClient.invalidateQueries({
+            queryKey: adminUserCreditTransactionsUserKey(id),
+          });
           const fixes = [];
           if (data.accounting_error_mUsd !== 0)
             fixes.push(`${(data.accounting_error_mUsd / 1_000_000).toFixed(4)} USD adjustment`);
@@ -163,7 +166,7 @@ export function UserAdminUsageBilling({
     onSuccess: () => {
       setBalanceResult(null);
       router.refresh();
-      void queryClient.invalidateQueries({ queryKey: ['admin-user-credit-transactions', id] });
+      void queryClient.invalidateQueries({ queryKey: adminUserCreditTransactionsUserKey(id) });
       toast.success('Inserted usage record');
     },
     onError: err => {

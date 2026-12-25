@@ -1,6 +1,7 @@
 'use client';
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
+import { adminUserCreditTransactionsPageKey } from './credit-transactions-query-key';
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -30,7 +31,7 @@ export function UserAdminCreditTransactions({ id }: UserDetailProps) {
   const currentCursor = cursorStack[cursorStack.length - 1] ?? null;
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['admin-user-credit-transactions', id, currentCursor],
+    queryKey: adminUserCreditTransactionsPageKey(id, currentCursor),
     queryFn: async (): Promise<AdminCreditTransactionsPage> => {
       const params = new URLSearchParams({ kilo_user_id: id });
       if (currentCursor) params.set('cursor', currentCursor);

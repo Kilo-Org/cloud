@@ -635,6 +635,8 @@ export const UserDeletionStepKey = {
   Posthog: 'posthog',
   Substack: 'substack',
   Iterable: 'iterable',
+  Kfactory: 'kfactory',
+  ApiRequestLogs: 'api_request_logs',
   Anonymize: 'anonymize',
   PylonReply: 'pylon_reply',
   PylonFinalize: 'pylon_finalize',

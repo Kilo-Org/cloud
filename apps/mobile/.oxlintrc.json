@@ -575,6 +575,14 @@
       }
     },
     {
+      // The Hugging Face catalog keeps tree parsing, quantization selection and
+      // projector pairing beside their regression suite.
+      "files": ["src/lib/chat/hf-catalog.ts", "src/lib/chat/hf-catalog.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The remote MCP module owns the discovery, revocation fence and open
       // bridge lifecycle together so a server's active-attempt check cannot
       // drift from the state that fences it.

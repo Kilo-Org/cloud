@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { GGUF_CATALOG } from './gguf-catalog';
 import {
@@ -188,6 +188,28 @@ describe('a Hugging Face model detail', () => {
     expect(detail.quants).toEqual([]);
   });
 
+  it('lists quantizations smallest first regardless of tree order', () => {
+    const detail = readModelDetail(info({ gguf: { context_length: 32_768 } }), [
+      file('Model-Q8_0.gguf', 900, '1'),
+      file('Model-Q2_K.gguf', 300, '2'),
+      file('Model-Q4_K_M.gguf', 600, '3'),
+    ]);
+    expect(detail.quants.map(quant => quant.label)).toEqual(['Q2_K', 'Q4_K_M', 'Q8_0']);
+  });
+
+  it('keeps tree order on equal-sized quantizations when pairing projectors', () => {
+    const detail = readModelDetail(info({ gguf: { context_length: 32_768 } }), [
+      file('Model-Q8_0.gguf', 500, '1'),
+      file('Model-Q4_K_M.gguf', 500, '2'),
+      file('mmproj-Model-Q8_0.gguf', 50, '3'),
+      file('mmproj-Model-Q4_K_M.gguf', 10, '4'),
+    ]);
+    expect(detail.quants.map(quant => [quant.label, quant.model.projector?.sha256])).toEqual([
+      ['Q8_0', sha('3')],
+      ['Q4_K_M', sha('4')],
+    ]);
+  });
+
   it('offers nothing runnable when sharded files leave only an unlabeled draft', () => {
     const detail = readModelDetail(info({ gguf: { total: 27_000_000_000 } }), [
       file('Model-27B-Q4_K_M-00001-of-00002.gguf', 9_000_000_000, '1'),
@@ -312,6 +334,53 @@ describe('the size a list entry is rated by', () => {
     expect(smallestDownloadBytes([file('Big-Q4_K_M-00001-of-00002.gguf', 500, '1')])).toBe(
       undefined
     );
+  });
+
+  it('picks the smallest matching projector regardless of tree order', () => {
+    expect(
+      smallestDownloadBytes([
+        file('Vis-Q4_K_M.gguf', 500, '1'),
+        file('mmproj-Big-Q4_K_M.gguf', 300, '2'),
+        file('mmproj-Small-Q4_K_M.gguf', 100, '3'),
+      ])
+    ).toBe(600);
+  });
+
+  it('picks the smallest projector when none matches the model label', () => {
+    expect(
+      smallestDownloadBytes([
+        file('Vis-Q8_0.gguf', 500, '1'),
+        file('mmproj-Big-Q4_K_M.gguf', 300, '2'),
+        file('mmproj-Small-Q6_K.gguf', 100, '3'),
+      ])
+    ).toBe(600);
+  });
+
+  it('keeps the first equal-sized model in tree order when choosing a projector', () => {
+    expect(
+      smallestDownloadBytes([
+        file('Model-Q8_0.gguf', 500, '1'),
+        file('Model-Q4_K_M.gguf', 500, '2'),
+        file('mmproj-Model-Q8_0.gguf', 50, '3'),
+        file('mmproj-Model-Q4_K_M.gguf', 10, '4'),
+      ])
+    ).toBe(550);
+  });
+
+  it('finds the smallest download without sorting', () => {
+    const sort = vi.spyOn(Array.prototype, 'sort');
+    let result: number | undefined = undefined;
+    try {
+      result = smallestDownloadBytes([
+        file('Model-Q8_0.gguf', 900, '1'),
+        file('Model-Q4_K_M.gguf', 600, '2'),
+        file('Model-Q2_K.gguf', 300, '3'),
+      ]);
+    } finally {
+      sort.mockRestore();
+    }
+    expect(result).toBe(300);
+    expect(sort).not.toHaveBeenCalled();
   });
 
   it('still validates every runnable GGUF entry while skipping other tree entries', () => {

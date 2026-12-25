@@ -329,6 +329,7 @@ import {
   isValidDbKey,
   listBlankStringCandidates,
   listEntries,
+  listEntryValues,
   listOldestKeys,
   listValues,
   MissingSQLCipherError,
@@ -1852,6 +1853,30 @@ describe('kv behavior', () => {
       await expect(listValues('s')).resolves.toEqual(['old', 'new']);
       expect(sqlLog).toHaveLength(1);
       await expect(listValues('missing')).resolves.toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('listEntryValues reads the requested scope with values oldest-first in one statement', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(2000);
+      await setItem('s', 'newer', 'new');
+      clock.mockReturnValue(1000);
+      await setItem('s', 'older', 'old');
+      await setItem('other', 'older', 'private');
+      sqlLog.length = 0;
+
+      const rows = await listEntryValues('s');
+      expect(rows.map(({ k, v }) => ({ k, v }))).toEqual([
+        { k: 'older', v: 'old' },
+        { k: 'newer', v: 'new' },
+      ]);
+      expect(rows.every(row => typeof row.updatedAt === 'number')).toBe(true);
+      expect(sqlLog).toHaveLength(1);
+      await expect(listEntryValues('missing')).resolves.toEqual([]);
+      await expect(listEntryValues('')).rejects.toThrow(TypeError);
     } finally {
       clock.mockRestore();
     }

@@ -1747,7 +1747,7 @@
   "ci-infra-bouncer-drift.yaml": {
     "workload": "ci-infra-bouncer-drift",
     "environments": [
-      "infra-drift"
+      "production"
     ],
     "identity": {
       "kind": "github-oidc",

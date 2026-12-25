@@ -3,7 +3,7 @@
 # never wait; the identity below still pins repository, main ref, environment and workflow file.
 # The drift plan itself signs in to Google Cloud via WIF and needs no Cloudflare token.
 workload: ci-infra-bouncer-drift
-environments: [infra-drift]
+environments: [production]
 identity:
   kind: github-oidc
   repository: Kilo-Org/bouncer

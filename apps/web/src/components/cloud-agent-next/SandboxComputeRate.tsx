@@ -2,7 +2,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import { computePolicyLabel, formatComputePrice } from '@/lib/cloud-agent/compute-price';
+import { resolveComputePrice } from '@/lib/cloud-agent/compute-price';
 import { useComputePolicy } from '@/hooks/useComputePolicy';
 import { sandboxComputeInstance } from './sandbox-status';
 import { computeInstanceLabel } from './compute-runs';
@@ -28,7 +28,7 @@ export function SandboxComputeRate({
       <dl className="flex items-baseline justify-between gap-4">
         <dt className="text-muted-foreground">{computeInstanceLabel(instance)}</dt>
         <dd className="text-right tabular-nums">
-          {status ? (computePolicyLabel(status) ?? formatComputePrice(rate?.hourlyUsd)) : '—'}
+          {status ? resolveComputePrice(status, rate).price : '—'}
         </dd>
       </dl>
       <p className="text-muted-foreground">

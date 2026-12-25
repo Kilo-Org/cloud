@@ -49,6 +49,29 @@ export function computePolicyLabel(status: {
   return undefined;
 }
 
+export type ComputePriceRate = { hourlyUsd: number | null; available: boolean };
+
+export type ComputePriceResolution =
+  | { kind: 'policy'; price: string }
+  | { kind: 'price'; price: string }
+  | { kind: 'unavailable'; price: 'Price unavailable' };
+
+/** Resolve a compute price once for every surface: policy labels win, then available rates. */
+export function resolveComputePrice(
+  status: {
+    policy?: 'charged' | 'shadow' | 'exempt';
+    admitted?: boolean;
+  },
+  rate: ComputePriceRate | undefined
+): ComputePriceResolution {
+  const label = computePolicyLabel(status);
+  if (label) return { kind: 'policy', price: label };
+  if (rate?.available === true && isKnownHourlyRate(rate.hourlyUsd)) {
+    return { kind: 'price', price: formatComputePrice(rate.hourlyUsd) };
+  }
+  return { kind: 'unavailable', price: 'Price unavailable' };
+}
+
 export type ComputeBillingMode = 'shadow' | 'paid';
 
 /** Shadow-mode usage is metered but not charged yet, so its price is an upcoming one. */
@@ -59,8 +82,10 @@ export function computePriceLabel(billingMode: ComputeBillingMode): string {
 /** The price to show before a session starts, or null when the billing mode or price is unknown. */
 export function computePriceNote(
   billingMode: ComputeBillingMode | undefined,
-  rate: { hourlyUsd: number | null; available: boolean } | undefined
+  rate: ComputePriceRate | undefined
 ): { label: string; price: string } | null {
-  if (!billingMode || !rate?.available || !isKnownHourlyRate(rate.hourlyUsd)) return null;
-  return { label: computePriceLabel(billingMode), price: formatComputePrice(rate.hourlyUsd) };
+  if (!billingMode) return null;
+  const resolution = resolveComputePrice({ policy: 'charged' }, rate);
+  if (resolution.kind !== 'price') return null;
+  return { label: computePriceLabel(billingMode), price: resolution.price };
 }

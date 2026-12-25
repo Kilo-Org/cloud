@@ -8,11 +8,7 @@ import type {
   SandboxDestination,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { useComputePolicy } from './useComputePolicy';
-import {
-  computePolicyLabel,
-  formatComputePrice,
-  kiloContainersInstance,
-} from '@/lib/cloud-agent/compute-price';
+import { kiloContainersInstance, resolveComputePrice } from '@/lib/cloud-agent/compute-price';
 
 /** Prices Kilo-hosted containers. Other providers bill compute themselves, so they get no price. */
 export function useComputePrice(
@@ -26,10 +22,7 @@ export function useComputePrice(
     const instance = kiloContainersInstance(destination);
     if (!instance || !rates.data) return undefined;
     if (!status) return undefined;
-    const label = computePolicyLabel(status);
-    if (label) return label;
     const rate = rates.data.find(rate => rate.instance === instance);
-    if (rate?.available === false) return 'Price unavailable';
-    return formatComputePrice(rate?.hourlyUsd);
+    return resolveComputePrice(status, rate).price;
   };
 }

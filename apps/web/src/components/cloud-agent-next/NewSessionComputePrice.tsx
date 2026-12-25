@@ -4,9 +4,9 @@ import { Box } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
-  computePolicyLabel,
   computePriceNote,
   kiloContainersInstance,
+  resolveComputePrice,
 } from '@/lib/cloud-agent/compute-price';
 import { useComputePolicy } from '@/hooks/useComputePolicy';
 import type { EnvironmentRepository, EnvironmentSummary } from '@/hooks/useCloudAgentEnvironments';
@@ -43,13 +43,12 @@ export function NewSessionComputePrice({
     trpc.computeBilling.rates.queryOptions(undefined, { enabled: instance !== null })
   );
   const status = useComputePolicy(instance, organizationId);
-  const label = status && computePolicyLabel(status);
-  const note = label
-    ? { label: 'Compute', price: label }
-    : computePriceNote(
-        status?.billingMode,
-        rates.data?.find(rate => rate.instance === instance)
-      );
+  const rate = rates.data?.find(rate => rate.instance === instance);
+  const resolution = status ? resolveComputePrice(status, rate) : undefined;
+  const note =
+    resolution?.kind === 'policy'
+      ? { label: 'Compute', price: resolution.price }
+      : computePriceNote(status?.billingMode, rate);
   if (!note || !destination) return null;
 
   return (

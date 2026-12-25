@@ -1,6 +1,11 @@
 import { describe, expect, it } from '@jest/globals';
 import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
-import { computePolicyLabel, computePriceNote, kiloContainersInstance } from './compute-price';
+import {
+  computePolicyLabel,
+  computePriceNote,
+  kiloContainersInstance,
+  resolveComputePrice,
+} from './compute-price';
 
 describe('kiloContainersInstance', () => {
   it('returns the instance of a Kilo-hosted container only', () => {
@@ -34,6 +39,39 @@ describe('computePriceNote', () => {
     ['the price is zero', 'paid', { hourlyUsd: 0, available: true }],
   ] as const)('shows nothing when %s', (_case, billingMode, candidate) => {
     expect(computePriceNote(billingMode, candidate)).toBeNull();
+  });
+});
+
+describe('resolveComputePrice', () => {
+  it('prefers explicit policy labels over rates', () => {
+    expect(resolveComputePrice({ policy: 'exempt' }, rate)).toEqual({
+      kind: 'policy',
+      price: 'Included',
+    });
+    expect(resolveComputePrice({ policy: 'shadow', admitted: false }, rate)).toEqual({
+      kind: 'policy',
+      price: 'Unavailable',
+    });
+  });
+
+  it('formats an available rate', () => {
+    expect(resolveComputePrice({ policy: 'charged' }, rate)).toEqual({
+      kind: 'price',
+      price: '~$0.18/hr',
+    });
+  });
+
+  it.each([
+    ['the rate is missing', undefined],
+    ['the SKU accepts no new usage', { hourlyUsd: 0.18, available: false }],
+    ['the SKU has no price', { hourlyUsd: null, available: true }],
+    ['the price is zero', { hourlyUsd: 0, available: true }],
+    ['the price is not finite', { hourlyUsd: Number.POSITIVE_INFINITY, available: true }],
+  ] as const)('reports unavailable when %s', (_case, candidate) => {
+    expect(resolveComputePrice({ policy: 'charged' }, candidate)).toEqual({
+      kind: 'unavailable',
+      price: 'Price unavailable',
+    });
   });
 });
 

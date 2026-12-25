@@ -1,10 +1,19 @@
 import { inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
-import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import { signModernKiloToken } from '../../src/kilo-token-policy';
 import { hasEffectiveOrganizationAccess } from '../../src/organization-membership';
-import { createRuntimeAuthorization } from '../../src/runtime-authorization';
+import {
+  createRuntimeAuthorization,
+  renewRuntimeAuthorization,
+  RuntimeAuthorizationRevokedError,
+} from '../../src/runtime-authorization';
 
 const secret = 'organization-session-authority-test-secret';
 
@@ -29,6 +38,9 @@ beforeAll(async () => {
 afterAll(async () => {
   if (!client) return;
   if (createdOrganizationIds.length > 0) {
+    await client.db
+      .delete(organization_service_accounts)
+      .where(inArray(organization_service_accounts.organization_id, createdOrganizationIds));
     await client.db
       .delete(organization_memberships)
       .where(inArray(organization_memberships.organization_id, createdOrganizationIds));
@@ -87,6 +99,17 @@ async function insertMembership(
   const id = rows.rows[0]?.id;
   if (!id) throw new Error('The membership insert returned no row');
   return id;
+}
+
+async function insertServiceAccount(
+  organizationId: string,
+  kiloUserId: string,
+  status: 'active' | 'suspended' = 'active'
+): Promise<void> {
+  await client.db.execute(sql`
+    INSERT INTO organization_service_accounts (organization_id, kilo_user_id, name, status)
+    VALUES (${organizationId}, ${kiloUserId}, 'Runtime delegation service account', ${status})
+  `);
 }
 
 /** Mint a human-api admission credential for the user and the organization. */
@@ -254,5 +277,55 @@ describe('organization session authority', () => {
         )
       ).rejects.toThrow('Invalid runtime admission');
     });
+  });
+
+  describe('service accounts', () => {
+    it.each(['suspended', 'deleted'] as const)(
+      'a %s service account loses read access and cannot delegate or renew',
+      async state => {
+        const pepper = `pepper-${crypto.randomUUID()}`;
+        const userId = await insertUser(pepper);
+        await insertMembership(childOrganizationId, userId, 'member');
+        await insertServiceAccount(childOrganizationId, userId);
+
+        await expectReadAccess(userId, true);
+        const created = await delegate(
+          await mintToken({ userId, pepper, organizationId: childOrganizationId }),
+          childOrganizationId
+        );
+
+        if (state === 'suspended') {
+          await client.db.execute(sql`
+            UPDATE organization_service_accounts
+            SET status = 'suspended'
+            WHERE kilo_user_id = ${userId}
+          `);
+        } else {
+          await client.db.execute(sql`
+            UPDATE organization_service_accounts
+            SET deleted_at = now()
+            WHERE kilo_user_id = ${userId}
+          `);
+        }
+
+        await expectReadAccess(userId, false);
+        await expect(
+          delegate(
+            await mintToken({ userId, pepper, organizationId: childOrganizationId }),
+            childOrganizationId
+          )
+        ).rejects.toThrow('Invalid runtime admission');
+        const reasons: string[] = [];
+        await expect(
+          renewRuntimeAuthorization({
+            authorization: created.authorization,
+            secret,
+            connectionString: process.env.POSTGRES_URL!,
+            onBindingRejected: reason => reasons.push(reason),
+          })
+        ).rejects.toBeInstanceOf(RuntimeAuthorizationRevokedError);
+        expect(reasons).toEqual(['membership_missing']);
+      }
+    );
   });
 });

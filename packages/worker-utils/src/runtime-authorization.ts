@@ -7,6 +7,7 @@ import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 import { isBlockedAccount } from './account-access.js';
 import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-policy.js';
+import { activeMembershipAccountCondition } from './organization-membership.js';
 import { sha256Hex } from './sha256.js';
 import type {
   RuntimeAuthorization,
@@ -187,7 +188,8 @@ async function getMembership(
     .where(
       and(
         eq(organization_memberships.kilo_user_id, userId),
-        eq(organization_memberships.organization_id, organizationId)
+        eq(organization_memberships.organization_id, organizationId),
+        activeMembershipAccountCondition(organization_memberships)
       )
     );
   return row ? membershipSchema.parse(row) : null;

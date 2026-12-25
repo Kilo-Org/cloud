@@ -37,7 +37,7 @@ import { MAX_LOG_EXPORT_IDS, splitIdList } from '@/lib/admin/log-export-ids';
 // extract it ("Error 79 - Inappropriate file type or format").
 export const maxDuration = 1800;
 
-const BATCH_SIZE = 10;
+const BATCH_SIZE = 100;
 const BLOB_LOAD_CONCURRENCY = 2;
 
 type Row = { id: string; created_at: string };
@@ -158,9 +158,16 @@ export const GET = auditedAdminRoute(
     }
     const { filters } = parsedFilters;
     const filter = buildFilter(filters, ids, generationIds);
+    const fetchBatch = (lastRow: Row | null): Promise<Row[]> =>
+      db
+        .select({ id: api_request_log_2.id, created_at: api_request_log_2.created_at })
+        .from(api_request_log_2)
+        .where(lastRow ? and(filter, after(lastRow)) : filter)
+        .orderBy(asc(api_request_log_2.created_at), asc(api_request_log_2.id))
+        .limit(BATCH_SIZE);
 
-    const [result] = await db.select({ total: count() }).from(api_request_log_2).where(filter);
-    if (result.total === 0) {
+    const firstBatch = await fetchBatch(null);
+    if (firstBatch.length === 0) {
       return jsonError('No records found for the given criteria', 404);
     }
 
@@ -178,7 +185,6 @@ export const GET = auditedAdminRoute(
           logIds: ids.length > 0 ? ids : null,
           generationIdCount: generationIds.length,
           ...audit.metadata,
-          matchingRows: result.total,
         },
       }
     );
@@ -187,13 +193,8 @@ export const GET = auditedAdminRoute(
       startedAt,
       maxDurationSeconds: maxDuration,
       order: 'creation time',
-      fetchBatch: lastRow =>
-        db
-          .select({ id: api_request_log_2.id, created_at: api_request_log_2.created_at })
-          .from(api_request_log_2)
-          .where(lastRow ? and(filter, after(lastRow)) : filter)
-          .orderBy(asc(api_request_log_2.created_at), asc(api_request_log_2.id))
-          .limit(BATCH_SIZE),
+      firstBatch,
+      fetchBatch,
       remainingRows: async lastRow => {
         const [remaining] = await db
           .select({ total: count() })

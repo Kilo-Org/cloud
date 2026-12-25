@@ -820,6 +820,64 @@ describe('POST /admin/api/users/add-credit', () => {
       invalidateCreditCategoryStatsCache();
     });
 
+    async function addOverdueCreditLot(
+      userId: string,
+      amountMicrodollars = 5_000_000,
+      totalMicrodollarsAcquired = amountMicrodollars
+    ) {
+      await db.insert(credit_transactions).values({
+        kilo_user_id: userId,
+        amount_microdollars: amountMicrodollars,
+        is_free: true,
+        expiry_date: '2024-01-01T00:00:00.000Z',
+        expiration_baseline_microdollars_used: 0,
+        original_baseline_microdollars_used: 0,
+        description: 'Overdue credits',
+      });
+      await db
+        .update(kilocode_users)
+        .set({ total_microdollars_acquired: totalMicrodollarsAcquired })
+        .where(eq(kilocode_users.id, userId));
+    }
+
+    async function warmUnrelatedCategory() {
+      const key = `warm-${crypto.randomUUID()}`;
+      await getCachedCreditCategoryStats(key);
+      return key;
+    }
+
+    async function expectCategoryStillWarm(key: string) {
+      const loader = jest.fn(async () => []);
+      await getCachedCreditCategoryStats(key, loader);
+      expect(loader).not.toHaveBeenCalled();
+    }
+
+    async function warmExpirationStats() {
+      const beforeExpired = statsFor(
+        await getCachedCreditCategoryStats('credits_expired'),
+        'credits_expired'
+      );
+      const beforeAll = statsFor(await getCachedCreditCategoryStats(null), 'credits_expired');
+      return { beforeExpired, beforeAll };
+    }
+
+    async function expectExpirationStatsRefreshed(
+      before: Awaited<ReturnType<typeof warmExpirationStats>>,
+      expiredDollars: number
+    ) {
+      const afterExpired = statsFor(
+        await getCachedCreditCategoryStats('credits_expired'),
+        'credits_expired'
+      );
+      const afterAll = statsFor(await getCachedCreditCategoryStats(null), 'credits_expired');
+      expect(afterExpired.credit_count - before.beforeExpired.credit_count).toBe(1);
+      expect(afterExpired.total_dollars - before.beforeExpired.total_dollars).toBeCloseTo(
+        expiredDollars
+      );
+      expect(afterAll.credit_count - before.beforeAll.credit_count).toBe(1);
+      expect(afterAll.total_dollars - before.beforeAll.total_dollars).toBeCloseTo(expiredDollars);
+    }
+
     it('reflects a successful grant in warmed category-specific and all-categories stats caches', async () => {
       const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
       const recipient = await insertTestUser();
@@ -871,6 +929,130 @@ describe('POST /admin/api/users/add-credit', () => {
       expect(afterCategory.total_dollars - beforeCategory.total_dollars).toBeCloseTo(amountUsd);
       expect(afterAll.credit_count - beforeAll.credit_count).toBe(1);
       expect(afterAll.total_dollars - beforeAll.total_dollars).toBeCloseTo(amountUsd);
+    });
+
+    it('reflects reconciled overdue lots in warmed expiration stats after a grant', async () => {
+      const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+      const recipient = await insertTestUser();
+      mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+      await addOverdueCreditLot(recipient.id);
+      const warmCategory = await warmUnrelatedCategory();
+      const before = await warmExpirationStats();
+
+      const response = await POST(
+        request({
+          email: recipient.google_user_email,
+          credit_category: 'custom',
+          amount_usd: 10,
+        })
+      );
+
+      expect(response.status).toBe(200);
+      await expectExpirationStatsRefreshed(before, -5);
+      await expectCategoryStillWarm(warmCategory);
+    });
+
+    it('reflects reconciled overdue lots in warmed expiration stats after a debit', async () => {
+      const recipient = await fundedRecipient();
+      await addOverdueCreditLot(recipient.id, 5_000_000, 15_000_000);
+      const warmCategory = await warmUnrelatedCategory();
+      const before = await warmExpirationStats();
+
+      const response = await POST(
+        request({
+          email: recipient.google_user_email,
+          credit_category: 'manual_decrement',
+          amount_usd: -2,
+          description: 'Correction',
+        })
+      );
+
+      expect(response.status).toBe(200);
+      await expectExpirationStatsRefreshed(before, -5);
+      await expectCategoryStillWarm(warmCategory);
+    });
+
+    it('reflects reconciled overdue lots when an idempotent debit replay is refused', async () => {
+      const categoryKey = `stats-debit-replay-${crypto.randomUUID()}`;
+      const lookup = promoCategories.getPromoCreditCategory;
+      const template = await lookup('manual_decrement');
+      const spy = jest
+        .spyOn(promoCategories, 'getPromoCreditCategory')
+        .mockImplementation(async key =>
+          key === categoryKey && template
+            ? {
+                ...template,
+                credit_category: categoryKey,
+                adminUI_label: 'Stats replay debit',
+                expect_negative_amount: true,
+                is_idempotent: true,
+              }
+            : lookup(key)
+        );
+      try {
+        const recipient = await fundedRecipient();
+        const debit = {
+          email: recipient.google_user_email,
+          credit_category: categoryKey,
+          amount_usd: -2,
+          description: 'Correction',
+        };
+        expect((await POST(request(debit))).status).toBe(200);
+        await addOverdueCreditLot(recipient.id, 5_000_000, 15_000_000);
+        const warmCategory = await warmUnrelatedCategory();
+        const before = await warmExpirationStats();
+
+        const replay = await POST(request(debit));
+
+        expect(replay.status).toBe(400);
+        await expectExpirationStatsRefreshed(before, -5);
+        await expectCategoryStillWarm(warmCategory);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('reflects reconciled overdue lots when an idempotent grant replay is refused', async () => {
+      const categoryKey = `stats-replay-${crypto.randomUUID()}`;
+      const lookup = promoCategories.getPromoCreditCategory;
+      const template = await lookup('custom');
+      const spy = jest
+        .spyOn(promoCategories, 'getPromoCreditCategory')
+        .mockImplementation(async key =>
+          key === categoryKey && template
+            ? {
+                ...template,
+                credit_category: categoryKey,
+                adminUI_label: 'Stats replay grant',
+                expect_negative_amount: false,
+                is_idempotent: true,
+              }
+            : lookup(key)
+        );
+      try {
+        const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+        const recipient = await insertTestUser();
+        mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+        const grant = {
+          email: recipient.google_user_email,
+          credit_category: categoryKey,
+          amount_usd: 10,
+          creditKind: 'promotional',
+          credit_expiry_date: '2030-01-01T00:00:00.000Z',
+        };
+        expect((await POST(request(grant))).status).toBe(200);
+        await addOverdueCreditLot(recipient.id, 5_000_000, 15_000_000);
+        const warmCategory = await warmUnrelatedCategory();
+        const before = await warmExpirationStats();
+
+        const replay = await POST(request(grant));
+
+        expect(replay.status).toBe(400);
+        await expectExpirationStatsRefreshed(before, -5);
+        await expectCategoryStillWarm(warmCategory);
+      } finally {
+        spy.mockRestore();
+      }
     });
   });
 });

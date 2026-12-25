@@ -102,7 +102,7 @@ function setup(options: { beforeCommit?: () => Promise<void>; refreshError?: Err
       (value): value is string | number => typeof value === 'string' || typeof value === 'number'
     );
     if (defined.length === 0) return null;
-    return defined.reduce((best, value) => (value > best ? value : best));
+    return defined.reduce((best, value) => (String(value) > String(best) ? value : best));
   });
   for (const table of [
     cli_sessions_v2,
@@ -122,7 +122,6 @@ function setup(options: { beforeCommit?: () => Promise<void>; refreshError?: Err
       query
         .replace(/\$\d+/g, '?')
         .replace(/\bleft join lateral\b/gi, 'left join')
-        .replace(/=\s*ANY\s*\(\s*ARRAY\s*\(([^()]+)\)\s*\)/gi, 'IN ($1)')
         .replace(/\bdefault\b/gi, 'null')
         .replaceAll(
           "now() - interval '15 minutes'",

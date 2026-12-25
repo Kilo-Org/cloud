@@ -651,15 +651,21 @@ export function cloudCandidateQuery({
 
   const live_s = alias(cli_sessions_v2, 'live_s');
   const liveRoot = sql`${live_s.kilo_user_id} = ${userId} AND ${live_s.parent_session_id} IS NULL AND ${live_s.cloud_agent_session_id} IS NOT NULL`;
+  // Express branch A as EXISTS (semi-join) rather than ANY(ARRAY(...)) so Postgres
+  // picks the cheaper side per caller: callers with zero/few cloud sessions probe
+  // by `kilo_user_id` without scanning other tenants' open runs, while heavy-history
+  // callers invert the semi-join via `IDX_cloud_agent_session_runs_session_active` ->
+  // `UQ_cli_sessions_v2_cloud_agent_session_id`.
   const boundedLivePredicate = sql`${cli_sessions_v2.session_id} IN (
     SELECT ${live_s.session_id}
     FROM ${cli_sessions_v2} AS ${live_s}
     WHERE ${liveRoot}
-      AND ${live_s.cloud_agent_session_id} = ANY(ARRAY(
-        SELECT ${cloud_agent_session_runs.cloud_agent_session_id}
+      AND EXISTS (
+        SELECT 1
         FROM ${cloud_agent_session_runs}
-        WHERE ${cloud_agent_session_runs.terminal_at} IS NULL
-      ))
+        WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${live_s.cloud_agent_session_id}
+          AND ${cloud_agent_session_runs.terminal_at} IS NULL
+      )
     UNION
     SELECT ${live_s.session_id}
     FROM ${cli_sessions_v2} AS ${live_s}

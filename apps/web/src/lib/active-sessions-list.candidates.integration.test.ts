@@ -10,7 +10,9 @@ type PlanNode = {
   'Relation Name'?: string;
   'Index Name'?: string;
   'Actual Rows'?: number;
+  'Actual Loops'?: number;
   'Rows Removed by Filter'?: number;
+  'Rows Removed by Index Recheck'?: number;
   Plans?: PlanNode[];
 };
 
@@ -324,7 +326,12 @@ describe('cloudCandidateQuery', () => {
     const nodes = collectPlanNodes(plan);
     const sessionScans = nodes.filter(node => node['Relation Name'] === 'cli_sessions_v2');
     const scanned = sessionScans.reduce(
-      (total, node) => total + (node['Actual Rows'] ?? 0) + (node['Rows Removed by Filter'] ?? 0),
+      (total, node) =>
+        total +
+        ((node['Actual Rows'] ?? 0) +
+          (node['Rows Removed by Filter'] ?? 0) +
+          (node['Rows Removed by Index Recheck'] ?? 0)) *
+          (node['Actual Loops'] ?? 1),
       0
     );
 
@@ -333,5 +340,30 @@ describe('cloudCandidateQuery', () => {
       nodes.some(node => node['Index Name'] === 'IDX_cli_sessions_v2_user_cloud_agent_live_recency')
     ).toBe(true);
     expect(plan).toBeDefined();
+
+    // A caller with zero cloud sessions must not scan other tenants' open runs.
+    const emptyUser = await insertTestUser();
+    trackCleanup(`${prefix}-empty`, [emptyUser.id], []);
+    const emptyCompiled = cloudCandidateQuery({
+      userId: emptyUser.id,
+      organizationId: null,
+    }).toSQL();
+    const { rows: emptyRows } = await pool.query<{ 'QUERY PLAN': unknown }>(
+      `EXPLAIN (ANALYZE, FORMAT JSON) ${emptyCompiled.sql}`,
+      emptyCompiled.params
+    );
+    const emptyNodes = collectPlanNodes(parsePlan(emptyRows));
+    const openRunScanRows = emptyNodes
+      .filter(node => node['Relation Name'] === 'cloud_agent_session_runs')
+      .reduce(
+        (total, node) =>
+          total +
+          ((node['Actual Rows'] ?? 0) +
+            (node['Rows Removed by Filter'] ?? 0) +
+            (node['Rows Removed by Index Recheck'] ?? 0)) *
+            (node['Actual Loops'] ?? 1),
+        0
+      );
+    expect(openRunScanRows).toBe(0);
   });
 });

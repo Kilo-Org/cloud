@@ -731,6 +731,51 @@ async function triggerTerminalWidgetClear(): Promise<void> {
   }
 }
 
+/**
+ * Update only the Live Activity from a snapshot, without touching the Home
+ * widget. `ctx` is present only when the caller may raise a card.
+ */
+function updateLiveActivityFromSnapshot(
+  snapshot: GlanceableAgentsSnapshot,
+  ctx?: GlanceableSinkContext
+): void {
+  // The Live Activity counts only the sessions this device does not follow.
+  const card = withoutFollowedSessions(snapshot);
+
+  const contentState = liveActivityContentState(card);
+  if (!isEligibleGlanceableWork(card)) {
+    // ActivityKit owns removal after this call, even if JavaScript stops.
+    // The after-date retains Lock Screen content, not the Dynamic Island.
+    const immediate = isTerminalGlanceableStatus(snapshot.status);
+    // `reachEnded`: work can go empty while an idle card is already counting
+    // down its 10 minute window. That card is still on screen and still shows
+    // the idle counts, so the terminal window has to reach it.
+    void endNow(immediate ? null : GLANCEABLE_TERMINAL_MS, contentState, true);
+    return;
+  }
+  if (
+    pendingStart !== null &&
+    snapshot.revision >= pendingStartAt &&
+    !isStartableGlanceableWork(card)
+  ) {
+    // A follow change can reduce the work to idle-only while a deferred start
+    // waits out its dismissal; idle-only work must not raise a stale card.
+    cancelPendingStart();
+  }
+  // Recheck cached native work and preserve update/end ordering.
+  if (refreshActivity() && liveCard !== null) {
+    submitLiveCardUpdate(liveCard, contentState, card);
+    return;
+  }
+  // No live card. A follow change can make the reduced card startable again
+  // with no tray update behind it, so raise the card here when the caller
+  // carries a context; `startOrUpdate` owns the replacement of a card that is
+  // still waiting out its dismissal.
+  if (ctx !== undefined && isStartableGlanceableWork(card)) {
+    iosSink.startOrUpdate(snapshot, ctx);
+  }
+}
+
 export const iosSink: GlanceableSink = {
   async waitForNativeTerminal() {
     await Promise.all(
@@ -778,41 +823,7 @@ export const iosSink: GlanceableSink = {
     if (frames !== null) {
       ActiveAgentsWidget.updateTimeline(frames);
     }
-    // The Live Activity counts only the sessions this device does not follow.
-    const card = withoutFollowedSessions(snapshot);
-
-    const contentState = liveActivityContentState(card);
-    if (!isEligibleGlanceableWork(card)) {
-      // ActivityKit owns removal after this call, even if JavaScript stops.
-      // The after-date retains Lock Screen content, not the Dynamic Island.
-      const immediate = isTerminalGlanceableStatus(snapshot.status);
-      // `reachEnded`: work can go empty while an idle card is already counting
-      // down its 10 minute window. That card is still on screen and still shows
-      // the idle counts, so the terminal window has to reach it.
-      void endNow(immediate ? null : GLANCEABLE_TERMINAL_MS, contentState, true);
-      return;
-    }
-    if (
-      pendingStart !== null &&
-      snapshot.revision >= pendingStartAt &&
-      !isStartableGlanceableWork(card)
-    ) {
-      // A follow change can reduce the work to idle-only while a deferred start
-      // waits out its dismissal; idle-only work must not raise a stale card.
-      cancelPendingStart();
-    }
-    // Recheck cached native work and preserve update/end ordering.
-    if (refreshActivity() && liveCard !== null) {
-      submitLiveCardUpdate(liveCard, contentState, card);
-      return;
-    }
-    // No live card. A follow change can make the reduced card startable again
-    // with no tray update behind it, so raise the card here when the caller
-    // carries a context; `startOrUpdate` owns the replacement of a card that is
-    // still waiting out its dismissal.
-    if (ctx !== undefined && isStartableGlanceableWork(card)) {
-      iosSink.startOrUpdate(snapshot, ctx);
-    }
+    updateLiveActivityFromSnapshot(snapshot, ctx);
   },
 
   startOrUpdate(rawSnapshot, ctx) {
@@ -922,21 +933,26 @@ export const iosSink: GlanceableSink = {
 };
 
 /**
- * Re-render the surface the app last published, so a press that cannot reach
- * the backend still shows its pending notice. The snapshot comes from the
- * persisted mirror — a background press may have launched this process with no
- * in-memory state — and it already carries the counts the card shows, so the
- * update adds only the failure line. Reusing `publish` keeps the one render
- * path: the adoption of a card this process did not start, the notice prune,
- * and the content-state build.
+ * Re-render the Live Activity from the snapshot the app last published, so a
+ * press that cannot reach the backend still shows its pending notice. The
+ * snapshot comes from the persisted mirror — a background press may have
+ * launched this process with no in-memory state — and it already carries the
+ * counts the card shows, so the update adds only the failure line. Home widget
+ * snapshots and timelines are not republished: Home widgets do not render the
+ * approving or notice states. Callers that already restored persisted state
+ * pass `skipRestore` to avoid repeated keychain reads.
  */
-export async function renderStoredSnapshotWithNotice(): Promise<void> {
-  await restorePersistedGlanceable();
+export async function renderStoredSnapshotWithNotice(
+  options: { skipRestore?: boolean } = {}
+): Promise<void> {
+  if (!options.skipRestore) {
+    await restorePersistedGlanceable();
+  }
   const snapshot = getGlanceableSnapshotForSignedInScope();
   if (snapshot === null) {
     return;
   }
-  iosSink.publish(snapshot);
+  updateLiveActivityFromSnapshot(snapshot);
   // Keep the background press alive until ActivityKit has applied its notice.
   await liveCard?.pendingUpdate;
 }

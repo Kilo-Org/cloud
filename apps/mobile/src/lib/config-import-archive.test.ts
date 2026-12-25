@@ -15,6 +15,16 @@ function readArchive(archive: string): Record<string, string> {
   return Object.fromEntries(Object.entries(entries).map(([path, data]) => [path, strFromU8(data)]));
 }
 
+/** Read the members of a packaged archive result, failing on a refusal. */
+function readPackagedMembers(
+  result: ReturnType<typeof configImportArchiveFromText>
+): Record<string, string> {
+  if (!result.ok) {
+    throw new Error(`expected a packaged archive, got ${result.error}`);
+  }
+  return readArchive(result.archive);
+}
+
 describe('configImportArchiveFromText', () => {
   it('refuses blank input', () => {
     expect(configImportArchiveFromText('   ')).toEqual({ ok: false, error: 'empty' });
@@ -49,8 +59,11 @@ describe('configImportArchiveFromText', () => {
 describe('configImportArchiveFromTextAsync', () => {
   it('produces the same archive as the synchronous packager', async () => {
     const text = '{"agent":{"review":{}}}\n';
-    await expect(configImportArchiveFromTextAsync(text)).resolves.toEqual(
-      configImportArchiveFromText(text)
+    const result = await configImportArchiveFromTextAsync(text);
+    // Compare decoded members, not base64 strings: each ZIP entry records the
+    // current time with DOS resolution, so two builds can carry different mtimes.
+    expect(readPackagedMembers(result)).toEqual(
+      readPackagedMembers(configImportArchiveFromText(text))
     );
   });
 
@@ -80,7 +93,10 @@ describe('configImportArchiveFromTextAsync', () => {
       expect(settled).toBe(false);
 
       await vi.runAllTimersAsync();
-      await expect(pending).resolves.toEqual(configImportArchiveFromText('{"agent":{}}'));
+      const result = await pending;
+      expect(readPackagedMembers(result)).toEqual(
+        readPackagedMembers(configImportArchiveFromText('{"agent":{}}'))
+      );
       expect(settled).toBe(true);
     } finally {
       vi.useRealTimers();

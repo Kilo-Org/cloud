@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { encodeBase64 } from '@/lib/base64';
+
+/** Largest spread the encoder may pass to `String.fromCodePoint` at once. */
+const MAX_FROM_CODE_POINT_ARGUMENTS = 8192;
 
 function reference(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64');
@@ -41,5 +44,19 @@ describe('encodeBase64', () => {
       const bytes = patternedBytes(length);
       expect(encodeBase64(bytes)).toBe(reference(bytes));
     }
+  });
+
+  it('bounds every String.fromCodePoint call to the chunk size', () => {
+    const fromCodePoint = vi.spyOn(String, 'fromCodePoint');
+    let callSizes: number[] = [];
+    try {
+      const bytes = patternedBytes(20_000);
+      expect(encodeBase64(bytes)).toBe(reference(bytes));
+      callSizes = fromCodePoint.mock.calls.map(args => args.length);
+    } finally {
+      fromCodePoint.mockRestore();
+    }
+    expect(callSizes.length).toBeGreaterThan(1);
+    expect(callSizes.every(size => size > 0 && size <= MAX_FROM_CODE_POINT_ARGUMENTS)).toBe(true);
   });
 });

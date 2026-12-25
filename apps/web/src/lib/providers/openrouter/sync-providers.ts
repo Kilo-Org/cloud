@@ -244,11 +244,8 @@ function applyOpenRouterPolicies(
         delete endpoint.provider_slug;
         endpoint.data_policy = { noTraining: false, zdr: false };
       }
-      // Models only Vercel serves through this provider keep Vercel's policy.
-      data.trainingPolicySource = 'endpoints';
       continue;
     }
-    const mixed = new Set<string>();
     for (const [id, cards] of Map.groupBy(models, getSnapshotModelVariantId)) {
       const { restricted, retention } = openRouterModelPolicy(
         id,
@@ -258,7 +255,6 @@ function applyOpenRouterPolicies(
         zdrRoutes
       );
       if (restricted) {
-        mixed.add(id);
         const slugs = mixedProvidersByModel.get(id) ?? [];
         slugs.push(provider.slug);
         mixedProvidersByModel.set(id, slugs);
@@ -273,7 +269,6 @@ function applyOpenRouterPolicies(
         };
       }
     }
-    data.mixedTrainingModelIds = mixed;
   }
   return mixedProvidersByModel;
 }
@@ -301,11 +296,6 @@ function addExtraModels(
     );
     if (existing) {
       existing.models.unshift(...models);
-      // Kilo calls these upstreams directly, so the provider's own training policy does not apply.
-      existing.mixedTrainingModelIds = new Set([
-        ...(existing.mixedTrainingModelIds ?? []),
-        ...models.map(getSnapshotModelVariantId),
-      ]);
       continue;
     }
     const { name } = extras[0].provider;
@@ -327,8 +317,6 @@ function addExtraModels(
         },
       },
       models,
-      // The provider policy summarizes all its models, so each model keeps its own.
-      trainingPolicySource: 'endpoints',
     });
   }
 }
@@ -418,13 +406,8 @@ export async function renderProviders(params: {
     // Keep distinct alias variants even when the same provider serves their base.
     const uniqueModelsMap = new Map<string, OpenRouterModel>();
     data.models.forEach(model => {
-      const id = getSnapshotModelVariantId(model);
-      const target = getOpenRouterAliasTarget(openRouterModels, id) ?? id;
-      const source = data.mixedTrainingModelIds?.has(target)
-        ? 'endpoints'
-        : data.trainingPolicySource;
       const normalizedModel = withDisplayPricing(
-        withSnapshotDataPolicy(model, data.provider.dataPolicy, source)
+        withSnapshotDataPolicy(model, data.provider.dataPolicy)
       );
       uniqueModelsMap.set(snapshotModelKey(model), normalizedModel);
     });

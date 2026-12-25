@@ -13,7 +13,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0571_cloud_usage_segment_interval_received_index';
+const MIGRATION_TAG = '0572_cloud_usage_segment_interval_received_index';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const INDEX_NAME = 'IDX_container_usage_segment_interval_received';
 const EXISTING_INDEX_NAME = 'IDX_container_usage_segment_received';
@@ -147,10 +147,10 @@ describe('container_usage_segment interval_received index', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(571);
+    expect(entry.idx).toBe(572);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
-    expect(previous.tag).toBe('0570_organization_seats_purchases_lookup_indexes');
+    expect(previous.tag).toBe('0571_workspace_folder_lookup_indexes');
     for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
       expect(entry.when).toBeGreaterThan(earlier.when);
     }

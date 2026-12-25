@@ -1,6 +1,14 @@
 import { describe, expect, it } from '@jest/globals';
 
 import {
+  USER_DATA_EXPORT_DEFAULT_HEALTH_FILTER,
+  USER_DATA_EXPORT_EMAIL_STATUSES,
+  USER_DATA_EXPORT_HEALTH_FILTERS,
+  USER_DATA_EXPORT_MAX_PAGE,
+  USER_DATA_EXPORT_MAX_SEARCH_LENGTH,
+} from '@kilocode/uts-contracts';
+
+import {
   applyDataExportFilters,
   MAX_PAGE,
   parseDataExportFilters,
@@ -148,5 +156,25 @@ describe('applyDataExportFilters', () => {
     });
     expect(params.get('tab')).toBe('other');
     expect(params.get('q')).toBe('user@example.com');
+  });
+});
+
+describe('shared contract alignment', () => {
+  it('accepts every shared health filter and uses the shared default', () => {
+    expect(parseHealthFilter(null)).toBe(USER_DATA_EXPORT_DEFAULT_HEALTH_FILTER);
+    for (const filter of USER_DATA_EXPORT_HEALTH_FILTERS) {
+      expect(parseHealthFilter(filter)).toBe(filter);
+    }
+  });
+
+  it('accepts every shared email status and applies the shared bounds', () => {
+    for (const status of USER_DATA_EXPORT_EMAIL_STATUSES) {
+      expect(parseEmailStatusFilter(status)).toBe(status);
+    }
+    expect(MAX_PAGE).toBe(USER_DATA_EXPORT_MAX_PAGE);
+    expect(parsePage(String(USER_DATA_EXPORT_MAX_PAGE + 1))).toBe(USER_DATA_EXPORT_MAX_PAGE);
+    expect(parseSearch('x'.repeat(USER_DATA_EXPORT_MAX_SEARCH_LENGTH + 10))).toHaveLength(
+      USER_DATA_EXPORT_MAX_SEARCH_LENGTH
+    );
   });
 });

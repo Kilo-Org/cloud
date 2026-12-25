@@ -141,13 +141,13 @@ function serializeRecord(userId: string): string {
   // The record lists the newest name first and stamps each one counting down
   // from the write instant, so a load restores the order without reading a
   // clock per name.
-  const entries: ScopeNameEntry[] = [...names]
-    .toReversed()
-    .map(([organizationId, organizationName], index) => ({
-      organizationId,
-      organizationName,
-      seenAt: now - index,
-    }));
+  // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+  const ordered = [...names].reverse();
+  const entries: ScopeNameEntry[] = ordered.map(([organizationId, organizationName], index) => ({
+    organizationId,
+    organizationName,
+    seenAt: now - index,
+  }));
   return JSON.stringify({ version: 1, userId, entries });
 }
 
@@ -220,10 +220,11 @@ async function restore(): Promise<void> {
     // The names already in memory were painted this run, so they are fresher
     // than anything the record holds: the restored ones fill in behind them,
     // taking the newest slots the cap leaves and landing oldest first.
-    const restored = parsed.entries
+    const retained = parsed.entries
       .filter(entry => !names.has(entry.organizationId))
-      .slice(0, MAX_REMEMBERED_SCOPE_NAMES - names.size)
-      .toReversed();
+      .slice(0, MAX_REMEMBERED_SCOPE_NAMES - names.size);
+    // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+    const restored = retained.reverse();
     if (restored.length === 0) {
       return;
     }

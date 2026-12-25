@@ -1,20 +1,17 @@
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
 /**
- * A provider policy is only a fallback for Vercel-only providers (it summarizes all models)
- * and OpenRouter offerings restricted to non-training endpoints at dispatch.
+ * Resolves the offering's own data policy. The provider policy only fills in what the offering
+ * does not report. A provider cannot train on prompts it does not store, so an offering that
+ * trains loses its ZDR guarantee.
  */
 export function withSnapshotDataPolicy(
   model: OpenRouterModel,
-  providerPolicy: { noTraining: boolean; zdr: boolean },
-  trainingPolicySource: 'provider' | 'endpoints' = 'provider'
+  providerPolicy: { noTraining: boolean; zdr: boolean }
 ): OpenRouterModel {
   if (!model.endpoint) return model;
-  const noTraining =
-    trainingPolicySource === 'endpoints'
-      ? modelHasNoTraining(model, providerPolicy.noTraining)
-      : providerPolicy.noTraining && model.endpoint.data_policy?.noTraining !== false;
-  const zdr = modelHasZdr(model, providerPolicy.zdr);
+  const noTraining = modelHasNoTraining(model, providerPolicy.noTraining);
+  const zdr = noTraining && modelHasZdr(model, providerPolicy.zdr);
 
   return {
     ...model,

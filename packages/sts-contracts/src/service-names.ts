@@ -544,3 +544,6 @@ export const SECRET_CRUD_EXECUTE_WRITE_ACTION = 'secret_crud_execute_write' as c
 /** Lowercase hex SHA-256 digest (64 chars) binding a blind-write staff token to one value. */
 export const SECRET_CRUD_VALUE_SHA256_PATTERN = /^[0-9a-f]{64}$/;
 export const SECRET_CRUD_DECISIONS = ['approve', 'reject'] as const;
+
+/** An approver's passkey step-up (`auth_time`) must be no older than this. */
+export const APPROVER_STEP_UP_MAX_AGE_SECONDS = 10 * 60;

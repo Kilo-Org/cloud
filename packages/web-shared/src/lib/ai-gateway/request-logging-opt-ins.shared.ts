@@ -2,6 +2,8 @@ import * as z from 'zod';
 
 export const MAX_REQUEST_LOGGING_OPT_INS = 10;
 export const MAX_REQUEST_LOGGING_OPT_IN_DURATION_DAYS = 30;
+export const MAX_REQUEST_LOGGING_OPT_IN_TARGET_ID_LENGTH = 255;
+export const MAX_REQUEST_LOGGING_OPT_IN_REASON_LENGTH = 1000;
 const MAX_OPT_IN_DURATION_MS = MAX_REQUEST_LOGGING_OPT_IN_DURATION_DAYS * 24 * 60 * 60 * 1000;
 export const REQUEST_LOGGING_OPT_IN_MESSAGES = {
   missingExpiry: 'Choose an end date.',
@@ -12,8 +14,8 @@ export const REQUEST_LOGGING_OPT_IN_MESSAGES = {
 } as const;
 const optInFields = {
   target_type: z.enum(['account', 'organization']),
-  target_id: z.string().trim().min(1).max(255),
-  reason: z.string().trim().min(1).max(1000),
+  target_id: z.string().trim().min(1).max(MAX_REQUEST_LOGGING_OPT_IN_TARGET_ID_LENGTH),
+  reason: z.string().trim().min(1).max(MAX_REQUEST_LOGGING_OPT_IN_REASON_LENGTH),
   errors_only: z.boolean().default(false),
   starts_at: z.string().datetime().optional(),
   expires_at: z.string().datetime().optional(),

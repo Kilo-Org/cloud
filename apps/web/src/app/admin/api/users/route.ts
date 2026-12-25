@@ -3,7 +3,14 @@ import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { emailDomainSuffixes, findBlacklistedDomains } from '@kilocode/worker-utils/account-access';
 import type { UsersApiResponse, SortableField, UserTableProps } from '@/types/admin';
-import { sortableFields } from '@/types/admin';
+import {
+  parseAutoTopUpFilter,
+  parseBlockedStatusFilter,
+  parseHasValidationFilter,
+  parseOrgMembershipFilter,
+  parsePaymentStatusFilter,
+  sortableFields,
+} from '@/types/admin';
 import { toClientUser } from '@/lib/user/client-user';
 import {
   describePaymentMethods,
@@ -54,19 +61,20 @@ export async function GET(
   const sortOrder = searchParams.get('sortOrder') === 'asc' ? 'asc' : 'desc';
   const searchTerm = searchParams.get('search')?.trim() || '';
   const notesSearchTerm = searchParams.get('notesSearch')?.trim() || '';
-  const blockedStatus = searchParams.get('blockedStatus');
-  const orgMembership = searchParams.get('orgMembership');
-  const paymentStatus = searchParams.get('paymentStatus');
-  const autoTopUp = searchParams.get('autoTopUp');
+  const hasValidationStytch = parseHasValidationFilter(searchParams.get('hasValidationStytch'));
+  const hasValidationNovelCard = parseHasValidationFilter(
+    searchParams.get('hasValidationNovelCard')
+  );
+  const blockedStatus = parseBlockedStatusFilter(searchParams.get('blockedStatus'));
+  const orgMembership = parseOrgMembershipFilter(searchParams.get('orgMembership'));
+  const paymentStatus = parsePaymentStatusFilter(searchParams.get('paymentStatus'));
+  const autoTopUp = parseAutoTopUpFilter(searchParams.get('autoTopUp'));
 
   try {
     const { authFailedResponse } = await getUserFromAuth({ adminOnly: true });
     if (authFailedResponse) {
       return authFailedResponse;
     }
-
-    const hasValidationStytch = searchParams.get('hasValidationStytch');
-    const hasValidationNovelCard = searchParams.get('hasValidationNovelCard');
 
     const sortField = sortableFields.includes(sortBy) ? sortBy : 'created_at';
 

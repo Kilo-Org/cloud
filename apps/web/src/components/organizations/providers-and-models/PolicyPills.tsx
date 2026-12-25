@@ -26,8 +26,9 @@ export function DataPrivacyLegend() {
       <span className="md:hidden">A badge</span> means the protection applies on every route.{' '}
       <span className="max-md:hidden">A dash</span>
       <span className="md:hidden">No badge</span> means unknown or not guaranteed. ZDR means zero
-      data retention. “Safety only” allows retention for abuse monitoring. Legal exceptions may
-      apply. Based on public sources. Not verified by Anaconda.
+      data retention. “Safety only” allows retention for abuse monitoring.{' '}
+      <span className="md:hidden">Both include no training. </span>Legal exceptions may apply. Based
+      on public sources. Not verified by Anaconda.
     </p>
   );
 }
@@ -53,8 +54,9 @@ export function ListPrivacyDescription({
         <strong className="text-foreground font-medium">No training:</strong> the provider does not
         use prompts or responses to train models.{' '}
         <strong className="text-foreground font-medium">ZDR (zero data retention):</strong> the
-        provider does not routinely store them. “Safety only” means they may be kept for abuse
-        monitoring. Legal exceptions may apply.
+        provider does not routinely store them, so it does not train on them either. “Safety only”
+        means they may be kept for abuse monitoring, but not for training. Legal exceptions may
+        apply.
       </p>
       <p>{LIST_PRIVACY_SCOPE[list]} Based on public sources. Not verified by Anaconda.</p>
     </>
@@ -154,7 +156,10 @@ export function ProviderPolicyTags({
   return (
     <>
       {showScope && <span className="text-muted-foreground text-xs">Enabled models:</span>}
-      {provider.noTraining && <span className={tag}>No training</span>}
+      {provider.noTraining && (!provider.zdr || showScope) && (
+        // ZDR and "Safety only" both imply no training.
+        <span className={cn(tag, provider.zdr && 'max-md:hidden')}>No training</span>
+      )}
       {provider.zdr &&
         (provider.safetyRetention ? (
           <SafetyOnlyPill />

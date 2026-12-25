@@ -18,10 +18,11 @@ import {
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useTRPC } from '@/lib/trpc/utils';
-import { UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE } from '@/lib/admin/uts-recovery-messages';
+import {
+  UTS_RECOVERY_CLEAR_REASON_MAX,
+  UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE,
+} from '@/lib/admin/uts-recovery-messages';
 import { forgetOperationId, readOrMintOperationId } from './uts-recovery-operation-id';
-
-const REASON_MAX = 500;
 
 export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
   const trpc = useTRPC();
@@ -60,7 +61,8 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
   };
 
   const trimmedReason = reason.trim();
-  const reasonValid = trimmedReason.length > 0 && trimmedReason.length <= REASON_MAX;
+  const reasonValid =
+    trimmedReason.length > 0 && trimmedReason.length <= UTS_RECOVERY_CLEAR_REASON_MAX;
 
   return (
     <Dialog open={isDialogOpen} onOpenChange={onOpenChange}>
@@ -85,12 +87,12 @@ export default function ClearUtsRecoveryButton({ userId }: { userId: string }) {
             id="uts-recovery-clear-reason"
             value={reason}
             onChange={event => setReason(event.target.value)}
-            maxLength={REASON_MAX}
+            maxLength={UTS_RECOVERY_CLEAR_REASON_MAX}
             placeholder="Why the quarantine is safe to clear"
             disabled={clearMutation.isPending}
           />
           <p className="text-muted-foreground text-xs">
-            {trimmedReason.length}/{REASON_MAX}
+            {trimmedReason.length}/{UTS_RECOVERY_CLEAR_REASON_MAX}
           </p>
         </div>
 

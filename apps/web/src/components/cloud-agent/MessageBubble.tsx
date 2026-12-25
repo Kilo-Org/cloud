@@ -6,6 +6,7 @@ import { TimeAgo } from '@/components/shared/TimeAgo';
 import type { Message } from './types';
 import { MessageContent } from './MessageContent';
 import { CopyMessageButton } from '@/components/shared/CopyMessageButton';
+import { isToolAskSubtype } from '@/lib/cloud-agent/message-utils';
 
 type MessageBubbleProps = {
   message: Message & {
@@ -64,8 +65,7 @@ export function MessageBubble({
   // System message (includes tool messages which are type='system' with ask='tool')
   if (message.role === 'system') {
     // Tool messages should render as "Kilo Code" not "System"
-    const isToolMessage =
-      message.ask === 'tool' || message.ask === 'use_mcp_tool' || message.ask === 'command';
+    const isToolMessage = isToolAskSubtype(message.ask);
 
     if (isToolMessage) {
       return (

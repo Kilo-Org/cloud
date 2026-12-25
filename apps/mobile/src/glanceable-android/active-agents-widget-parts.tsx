@@ -370,7 +370,8 @@ export function textRow(
       />
     )
   );
-  const ordered = f.paint.rtl ? children.toReversed() : children;
+  // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+  const ordered = f.paint.rtl ? [...children].reverse() : children;
   const row = { flexDirection: 'row', alignItems: 'center', flexGap: spec.gap } as const;
   const rect = place(f, {
     x: spec.x,

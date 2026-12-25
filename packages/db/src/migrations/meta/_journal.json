@@ -4002,8 +4002,15 @@
     {
       "idx": 571,
       "version": "7",
-      "when": 1798214400000,
-      "tag": "0571_cloud_usage_segment_interval_received_index",
+      "when": 1798218000000,
+      "tag": "0571_workspace_folder_lookup_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 572,
+      "version": "7",
+      "when": 1798220000000,
+      "tag": "0572_cloud_usage_segment_interval_received_index",
       "breakpoints": true
     }
   ]

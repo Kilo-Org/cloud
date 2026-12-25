@@ -18,7 +18,7 @@ import {
 } from '@/lib/webhook-trigger-validation';
 import {
   getWorkerTrigger,
-  listWorkerRequests,
+  listWorkerAdminRequestSummaries,
   buildInboundUrl,
 } from '@/lib/webhook-agent/webhook-agent-client';
 import {
@@ -224,7 +224,7 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
       }
 
-      const result = await listWorkerRequests(
+      const result = await listWorkerAdminRequestSummaries(
         scope === 'user' ? id : undefined,
         scope === 'org' ? id : undefined,
         input.triggerId,

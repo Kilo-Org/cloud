@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import {
   FORWARDED_UPSTREAM_HEADERS,
   RETRY_HEADERS,
+  buildUpstreamOutputHeaders,
 } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { isKiloAutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 
@@ -27,21 +28,11 @@ const CLIENT_CONTENT_TYPE =
 const PLAIN_TEXT = 'text/plain; charset=utf-8';
 
 export function getOutputHeaders(response: Response) {
-  const outputHeaders = new Headers();
-
-  for (const headerKey of FORWARDED_UPSTREAM_HEADERS) {
-    const value = response.headers.get(headerKey);
-    if (value) outputHeaders.set(headerKey, value);
-  }
+  const outputHeaders = buildUpstreamOutputHeaders(response);
   const contentType = outputHeaders.get('content-type');
   if (contentType !== null && !CLIENT_CONTENT_TYPE.test(contentType)) {
     outputHeaders.set('content-type', PLAIN_TEXT);
   }
-  outputHeaders.set('Content-Encoding', 'identity');
-  // Content-Encoding: identity is here because Vercel modifies encoding/compression and causes issues
-  // no-transform keeps a proxy in front of the gateway, such as the web app's rewrite to the
-  // ai-gateway app in local dev, from compressing a stream and holding it until the end.
-  outputHeaders.set('Cache-Control', 'no-cache, no-transform');
 
   return outputHeaders;
 }

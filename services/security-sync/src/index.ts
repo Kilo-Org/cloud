@@ -24,7 +24,7 @@ import {
 } from '@kilocode/db';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { agent_configs, operation_ledgers } from '@kilocode/db/schema';
-import { settleOperation } from '@kilocode/db/operation-ledger';
+import { settleOperation, type SecurityLedgerIntent } from '@kilocode/db/operation-ledger';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
@@ -44,6 +44,8 @@ import {
   type SecurityNotificationOwnerKey,
 } from './notifications/recipients';
 import { redactedRepoRef } from './log-redaction.js';
+
+type SecurityCommandLedgerIntent = Extract<SecurityLedgerIntent, 'manual_sync' | 'dismiss_finding'>;
 
 const SecuritySyncOwnerSchema = z
   .object({
@@ -404,7 +406,7 @@ type CommandCorrelation = {
   ownerType?: 'org' | 'user';
   ledger?: {
     actor: { id: string; email?: string | null };
-    intent: 'manual_sync' | 'dismiss_finding';
+    intent: SecurityCommandLedgerIntent;
     dispatchedAt: string;
   };
 };
@@ -485,7 +487,7 @@ async function settleSecurityLedgerForTerminalCommand(
   command: SecurityAgentCommand | null,
   params: {
     actor: { id: string; email?: string | null };
-    intent: 'manual_sync' | 'dismiss_finding';
+    intent: SecurityCommandLedgerIntent;
     dispatchedAt: string;
     counts?: { repo_count: number; error_count: number };
   }

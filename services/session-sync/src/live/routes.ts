@@ -28,6 +28,7 @@ import {
   mintTicket,
 } from './ticket';
 import { phase } from '../metrics';
+import { parseTraceContext, sanitizeTraceRequest, traceLogFields } from '../trace';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
 type C = Context<{ Bindings: Env }>;
@@ -125,7 +126,10 @@ live.get('/sessions/:id/live', async c => {
     c.env,
     'relayConnect',
     'rpc',
-    () => getRelayStub(c.env, ticket.tenant, ticket.sessionID as string).fetch(request),
+    () =>
+      getRelayStub(c.env, ticket.tenant, ticket.sessionID as string).fetch(
+        sanitizeTraceRequest(request)
+      ),
     ticket.tenant.type
   );
 });
@@ -193,6 +197,7 @@ live.post('/presence/ticket', async c => {
           code: denied.status === 429 ? 'rate_limited' : 'service_overloaded',
           status: denied.status,
           ...(await clientGeoContext(c.req.raw, { hashKey: await clientGeoHashKey(c.env) })),
+          ...traceLogFields(parseTraceContext(c.req.raw.headers)),
         });
       })();
       if (ctx !== undefined) ctx.waitUntil(log);
@@ -236,7 +241,7 @@ live.get('/presence', async c => {
     c.env,
     'presenceConnect',
     'rpc',
-    () => getPresenceStub(c.env, ticket.userID).fetch(request),
+    () => getPresenceStub(c.env, ticket.userID).fetch(sanitizeTraceRequest(request)),
     ticket.tenant.type
   );
 });
@@ -291,6 +296,7 @@ live.post('/presence/instances/:instanceID/commands', async c => {
       cause: failureCause(err),
       errorClass: err instanceof Error ? err.name : typeof err,
       retryable: isRetryableDurableObjectFailure(err),
+      ...traceLogFields(parseTraceContext(c.req.raw.headers)),
     });
     return json(
       {

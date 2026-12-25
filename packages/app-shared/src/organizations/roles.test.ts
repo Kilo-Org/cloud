@@ -9,6 +9,7 @@ import {
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
   ORGANIZATION_PARENT_ACCESS_ROLES,
+  ORGANIZATION_ROLE_LABELS,
   ORGANIZATION_ROLE_PRIORITY,
   ORGANIZATION_ROLES,
   ORGANIZATION_SESSION_ACCESS_ROLES,
@@ -18,6 +19,17 @@ import {
 describe('ORGANIZATION_ROLES', () => {
   it('is exactly owner, admin, member, billing_manager', () => {
     expect(ORGANIZATION_ROLES).toEqual(['owner', 'admin', 'member', 'billing_manager']);
+  });
+});
+
+describe('ORGANIZATION_ROLE_LABELS', () => {
+  it('labels every canonical role', () => {
+    expect(ORGANIZATION_ROLE_LABELS).toEqual({
+      owner: 'Owner',
+      admin: 'Admin',
+      member: 'Member',
+      billing_manager: 'Billing Manager',
+    });
   });
 });
 

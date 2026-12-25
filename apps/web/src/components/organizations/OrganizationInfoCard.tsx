@@ -53,6 +53,7 @@ import { useExpiringCredits } from './useExpiringCredits';
 import { useAdminOrganizationHierarchy } from '@/app/admin/api/organizations/hooks';
 import { OrganizationSalesDemoResetButton } from './OrganizationSalesDemoResetButton';
 import { isSalesDemoOrganizationSettings } from '@/lib/organizations/sales-demo-sort';
+import { OSS_TIER_CONFIG, isOssTier } from '@/lib/oss-sponsorship/constants';
 
 const formatDate = (dateString: string) => {
   return new Date(dateString).toLocaleDateString('en-US', {
@@ -62,13 +63,6 @@ const formatDate = (dateString: string) => {
     hour: '2-digit',
     minute: '2-digit',
   });
-};
-
-// OSS Tier names: 1 = Premier, 2 = Growth, 3 = Seed
-const OSS_TIER_NAMES: Record<number, string> = {
-  1: 'Premier',
-  2: 'Growth',
-  3: 'Seed',
 };
 
 type InnerProps = {
@@ -628,8 +622,9 @@ function Inner(props: InnerProps) {
                 {info.settings?.oss_sponsorship_tier ? (
                   <>
                     <Badge className="bg-green-500/20 text-green-400">
-                      {OSS_TIER_NAMES[info.settings.oss_sponsorship_tier] ||
-                        `Tier ${info.settings.oss_sponsorship_tier}`}
+                      {isOssTier(info.settings.oss_sponsorship_tier)
+                        ? OSS_TIER_CONFIG[info.settings.oss_sponsorship_tier].name
+                        : `Tier ${info.settings.oss_sponsorship_tier}`}
                     </Badge>
                     {info.settings.oss_monthly_credit_amount_microdollars !== null &&
                       info.settings.oss_monthly_credit_amount_microdollars !== undefined &&

@@ -15,7 +15,8 @@ import {
 import { formatDate } from '@/lib/admin-utils';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
-import type { UserDetailProps } from '@/types/admin';
+import { STYTCH_FINGERPRINT_TYPES } from '@/types/admin';
+import type { StytchFingerprintType, UserDetailProps } from '@/types/admin';
 
 function renderValidationBadge(value: boolean | null, className?: string) {
   const baseClasses = `font-semibold ${className ?? ''}`;
@@ -57,14 +58,16 @@ function renderVerdictWithReasons(verdictAction: string, reasons: string[] | nul
   );
 }
 
-type FingerprintType =
-  | 'visitor_fingerprint'
-  | 'browser_fingerprint'
-  | 'network_fingerprint'
-  | 'hardware_fingerprint';
+const fingerprintLabels: Record<StytchFingerprintType, string> = {
+  visitor_fingerprint: 'Visitor fingerprint',
+  browser_fingerprint: 'Browser fingerprint',
+  network_fingerprint: 'Network fingerprint',
+  hardware_fingerprint: 'Hardware fingerprint',
+};
 
 export function UserAdminStytchFingerprints({ id, has_validation_stytch }: UserDetailProps) {
-  const [fingerprintType, setFingerprintType] = useState<FingerprintType>('visitor_fingerprint');
+  const [fingerprintType, setFingerprintType] =
+    useState<StytchFingerprintType>('visitor_fingerprint');
   const trpc = useTRPC();
   const { data, isLoading, isError, refetch } = useQuery(
     trpc.admin.users.getStytchFingerprints.queryOptions({
@@ -86,10 +89,11 @@ export function UserAdminStytchFingerprints({ id, has_validation_stytch }: UserD
           </TooltipTrigger>
           <TooltipContent className="max-w-md">
             <div className="space-y-1 text-xs">
-              <div className="font-mono">{fp.visitor_fingerprint}</div>
-              <div className="font-mono">{fp.browser_fingerprint}</div>
-              <div className="font-mono">{fp.network_fingerprint}</div>
-              <div className="font-mono">{fp.hardware_fingerprint}</div>
+              {STYTCH_FINGERPRINT_TYPES.map(type => (
+                <div key={type} className="font-mono">
+                  {fp[type]}
+                </div>
+              ))}
             </div>
           </TooltipContent>
         </Tooltip>
@@ -213,16 +217,17 @@ export function UserAdminStytchFingerprints({ id, has_validation_stytch }: UserD
               </span>
               <Select
                 value={fingerprintType}
-                onValueChange={value => setFingerprintType(value as FingerprintType)}
+                onValueChange={value => setFingerprintType(value as StytchFingerprintType)}
               >
                 <SelectTrigger size="sm" className="w-[180px]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="visitor_fingerprint">Visitor fingerprint</SelectItem>
-                  <SelectItem value="browser_fingerprint">Browser fingerprint</SelectItem>
-                  <SelectItem value="network_fingerprint">Network fingerprint</SelectItem>
-                  <SelectItem value="hardware_fingerprint">Hardware fingerprint</SelectItem>
+                  {STYTCH_FINGERPRINT_TYPES.map(type => (
+                    <SelectItem key={type} value={type}>
+                      {fingerprintLabels[type]}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </label>

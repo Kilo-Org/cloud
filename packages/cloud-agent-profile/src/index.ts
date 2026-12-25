@@ -28,11 +28,18 @@ export { MASKED_SECRET_VALUE } from './types';
 // Pure resolution helpers
 export {
   appliesRepoBindings,
+  canonicalRepoFullName,
+  canApplyRepoBinding,
+  isSupportedRepoBindingPlatform,
   resolveProfileLayers,
+  resolveRepoBindingProfileId,
   type ProfileLayer,
   type ProfileLayerSource,
+  type RepoBindingCandidate,
+  type RepoBindingContext,
   type ResolvedProfileLayers,
   type ResolveProfileLayersInput,
+  type ResolveRepoBindingProfileIdInput,
 } from './profile-resolution';
 
 // Session-config merge (main entry point for callers)
@@ -300,7 +307,6 @@ export {
   getBindingForRepo,
   listBindings,
 } from './repo-binding-service';
-export { canonicalRepoFullName } from './repo-binding-db';
 
 // Combined repository settings (profile binding + allocation override)
 export {

@@ -16,10 +16,19 @@ jest.mock('@/components/ui/dialog', () => ({
   DialogFooter: ({ children }: { children: ReactNode }) => children,
 }));
 
+jest.mock('@kilocode/app-shared/organizations', () => {
+  const actual = jest.requireActual(
+    '@kilocode/app-shared/organizations'
+  ) as typeof AppSharedOrganizations;
+  return { ...actual, canManageOrganization: jest.fn(actual.canManageOrganization) };
+});
+
 import { describe, expect, it, jest } from '@jest/globals';
+import type * as AppSharedOrganizations from '@kilocode/app-shared/organizations';
 import type { ReactNode } from 'react';
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { CHATGPT_USAGE_SETTINGS_URL } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
+import { ORGANIZATION_ROLES, canManageOrganization } from '@kilocode/app-shared/organizations';
 import {
   canManageSharedServices,
   type ChatGptSharedServicesCardViewProps,
@@ -191,11 +200,22 @@ describe('ChatGptSharedServicesCardView', () => {
 });
 
 describe('canManageSharedServices', () => {
-  it('is true only for an owner or an admin', () => {
-    expect(canManageSharedServices('owner')).toBe(true);
-    expect(canManageSharedServices('admin')).toBe(true);
-    expect(canManageSharedServices('member')).toBe(false);
-    expect(canManageSharedServices('billing_manager')).toBe(false);
-    expect(canManageSharedServices(undefined)).toBe(false);
+  it('matches the canonical organization-management role rule', () => {
+    for (const role of ORGANIZATION_ROLES) {
+      expect(canManageSharedServices(role)).toBe(canManageOrganization(role));
+    }
+    expect(canManageSharedServices(undefined)).toBe(canManageOrganization(undefined));
+    expect(canManageSharedServices('unknown')).toBe(false);
+  });
+
+  it('follows the canonical organization-management role rule when it changes', async () => {
+    jest.resetModules();
+    const organizations = await import('@kilocode/app-shared/organizations');
+    const canManage = jest.mocked(organizations.canManageOrganization);
+    canManage.mockReturnValueOnce(true);
+    const card = await import('./ChatGptSharedServicesCard');
+
+    expect(card.canManageSharedServices('member')).toBe(true);
+    expect(canManage).toHaveBeenCalledWith('member');
   });
 });

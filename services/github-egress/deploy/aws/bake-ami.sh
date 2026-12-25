@@ -25,8 +25,6 @@ POLL_INTERVAL_SECONDS="${POLL_INTERVAL_SECONDS:-5}"
 POWEROFF_FLUSH_SECONDS="${POWEROFF_FLUSH_SECONDS:-25}"
 STALE_BUILDER_MINUTES="${STALE_BUILDER_MINUTES:-30}"
 
-NODE_VERSION="24.24.0"
-NODE_TARBALL_SHA256="1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31"
 BASE_AMI_SSM_PARAM="/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
 
 log() {
@@ -60,6 +58,68 @@ fi
 
 if [[ ! -f "$BUNDLE_PATH" ]]; then
   die "bundle not found at ${BUNDLE_PATH}"
+fi
+
+# Node runtime metadata is owned by the repository (.nvmrc and the shared pnpm-store checksum
+# manifest). Local and copied-script invocations read them from the repository root or the current
+# directory; CI runs from a sparse .ci-helpers checkout whose git objects still hold the files.
+REPO_ROOT="${SCRIPT_DIR}/../../../.."
+NODE_METADATA_GIT_DIR=""
+if [[ -d "${REPO_ROOT}/.git" || -f "${REPO_ROOT}/.git" ]]; then
+  NODE_METADATA_GIT_DIR="$REPO_ROOT"
+elif [[ -d ".git" || -f ".git" ]]; then
+  NODE_METADATA_GIT_DIR="."
+fi
+
+if [[ -z "${NVMRC_PATH:-}" ]]; then
+  if [[ -f "${REPO_ROOT}/.nvmrc" ]]; then
+    NVMRC_PATH="${REPO_ROOT}/.nvmrc"
+  elif [[ -f ".nvmrc" ]]; then
+    NVMRC_PATH=".nvmrc"
+  fi
+fi
+if [[ -n "${NVMRC_PATH:-}" ]]; then
+  if [[ ! -f "$NVMRC_PATH" ]]; then
+    die "Node version file not found at ${NVMRC_PATH}"
+  fi
+  NODE_VERSION="$(tr -d '[:space:]' < "$NVMRC_PATH")"
+  NODE_VERSION_SOURCE="$NVMRC_PATH"
+elif [[ -n "$NODE_METADATA_GIT_DIR" ]] && git -C "$NODE_METADATA_GIT_DIR" show "HEAD:.nvmrc" >/dev/null 2>&1; then
+  NODE_VERSION="$(git -C "$NODE_METADATA_GIT_DIR" show "HEAD:.nvmrc" | tr -d '[:space:]')"
+  NODE_VERSION_SOURCE="git HEAD:.nvmrc"
+else
+  die "Node version file not found at ${REPO_ROOT}/.nvmrc"
+fi
+
+if [[ -z "${NODE_CHECKSUMS_PATH:-}" ]]; then
+  if [[ -f "${REPO_ROOT}/.github/actions/pnpm-store/node-cache/checksums.json" ]]; then
+    NODE_CHECKSUMS_PATH="${REPO_ROOT}/.github/actions/pnpm-store/node-cache/checksums.json"
+  elif [[ -f ".github/actions/pnpm-store/node-cache/checksums.json" ]]; then
+    NODE_CHECKSUMS_PATH=".github/actions/pnpm-store/node-cache/checksums.json"
+  fi
+fi
+if [[ -n "${NODE_CHECKSUMS_PATH:-}" ]]; then
+  if [[ ! -f "$NODE_CHECKSUMS_PATH" ]]; then
+    die "Node checksum manifest not found at ${NODE_CHECKSUMS_PATH}"
+  fi
+  NODE_CHECKSUMS_SOURCE="$NODE_CHECKSUMS_PATH"
+  NODE_CHECKSUMS_JSON="$(cat "$NODE_CHECKSUMS_PATH")"
+elif [[ -n "$NODE_METADATA_GIT_DIR" ]] && git -C "$NODE_METADATA_GIT_DIR" show "HEAD:.github/actions/pnpm-store/node-cache/checksums.json" >/dev/null 2>&1; then
+  NODE_CHECKSUMS_SOURCE="git HEAD:.github/actions/pnpm-store/node-cache/checksums.json"
+  NODE_CHECKSUMS_JSON="$(git -C "$NODE_METADATA_GIT_DIR" show "HEAD:.github/actions/pnpm-store/node-cache/checksums.json")"
+else
+  die "Node checksum manifest not found at ${REPO_ROOT}/.github/actions/pnpm-store/node-cache/checksums.json"
+fi
+
+if [[ ! "$NODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  die "invalid Node version in ${NODE_VERSION_SOURCE}: ${NODE_VERSION}"
+fi
+NODE_TARBALL_KEY="node-v${NODE_VERSION}-linux-arm64.tar.xz"
+if ! NODE_TARBALL_SHA256="$(jq -er --arg key "$NODE_TARBALL_KEY" '.[$key] | select(type == "string")' <<<"$NODE_CHECKSUMS_JSON")"; then
+  die "missing Node arm64 checksum for ${NODE_TARBALL_KEY} in ${NODE_CHECKSUMS_SOURCE}"
+fi
+if [[ ! "$NODE_TARBALL_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+  die "invalid Node arm64 checksum for ${NODE_TARBALL_KEY} in ${NODE_CHECKSUMS_SOURCE}: ${NODE_TARBALL_SHA256}"
 fi
 
 # CI runs the scripts from a sparse checkout that omits the candidate template, which is checked

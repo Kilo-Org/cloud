@@ -16,6 +16,7 @@ import type {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   assignableOrganizationRoles,
+  ORGANIZATION_ROLE_LABELS,
   ORGANIZATION_ROLES,
 } from '@kilocode/app-shared/organizations';
 import {
@@ -35,13 +36,6 @@ const getRoleBadgeVariant = (role: string) => {
       return 'outline';
   }
 };
-
-const ROLE_LABELS = {
-  owner: 'Owner',
-  admin: 'Admin',
-  member: 'Member',
-  billing_manager: 'Billing Manager',
-} as const;
 
 type MemberRoleDropdownProps = {
   organizationId: string;
@@ -72,7 +66,7 @@ export function MemberRoleDropdown({
       {
         onSuccess: () => {
           toast.success(
-            `Successfully updated ${member.name || member.email}'s role to ${ROLE_LABELS[newRole]}`
+            `Successfully updated ${member.name || member.email}'s role to ${ORGANIZATION_ROLE_LABELS[newRole]}`
           );
         },
         onError: error => {
@@ -100,7 +94,7 @@ export function MemberRoleDropdown({
   ) {
     return (
       <Badge variant={getRoleBadgeVariant(member.role)} className="h-8 px-3 text-sm font-normal">
-        {ROLE_LABELS[member.role]}
+        {ORGANIZATION_ROLE_LABELS[member.role]}
       </Badge>
     );
   }
@@ -114,7 +108,7 @@ export function MemberRoleDropdown({
           className="flex items-center gap-2"
           disabled={mutation.isPending}
         >
-          {ROLE_LABELS[member.role]}
+          {ORGANIZATION_ROLE_LABELS[member.role]}
           <ChevronDown className="h-3 w-3" />
         </Button>
       </DropdownMenuTrigger>
@@ -130,7 +124,7 @@ export function MemberRoleDropdown({
               onClick={() => handleRoleChange(role)}
               disabled={isDisabled}
             >
-              {ROLE_LABELS[role]}
+              {ORGANIZATION_ROLE_LABELS[role]}
               {isCurrentRole && <span className="text-muted-foreground ml-2">(current)</span>}
             </DropdownMenuItem>
           );

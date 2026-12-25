@@ -1145,6 +1145,7 @@ export async function listValues(scope: string): Promise<string[]> {
 /**
  * Lists one scope's entries with their stored values oldest-first in one
  * statement, for callers that restore per-entry state from both key and value.
+ * `session-attention.ts` calls it through a lazy import with a structural type.
  */
 export async function listEntryValues(scope: string): Promise<KVValuePair[]> {
   validateScope(scope);

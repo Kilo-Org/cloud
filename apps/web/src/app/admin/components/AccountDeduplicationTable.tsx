@@ -21,6 +21,7 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatRelativeTime, formatMicrodollars } from '@/lib/admin-utils';
 import { CopyTextButton } from '@/components/admin/CopyEmailButton';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type { AccountDeduplicationResponse } from '../api/account-deduplication/route';
 
 const PAGE_SIZE = 20;
@@ -252,7 +253,7 @@ function DuplicateGroupRows({
       {users.map((user, i) => (
         <TableRow
           key={user.id}
-          className={`${user.blocked_reason ? 'bg-red-950/30' : ''} ${i === users.length - 1 ? 'border-b-2 border-b-border' : ''}`}
+          className={`${isBlockedAccount(user) ? 'bg-red-950/30' : ''} ${i === users.length - 1 ? 'border-b-2 border-b-border' : ''}`}
         >
           {i === 0 ? (
             <TableCell rowSpan={users.length} className="align-top font-mono text-xs">
@@ -309,7 +310,7 @@ function DuplicateGroupRows({
             {formatMicrodollars(user.microdollars_used)}
           </TableCell>
           <TableCell>
-            {user.blocked_reason ? (
+            {isBlockedAccount(user) ? (
               <Badge variant="destructive">Blocked</Badge>
             ) : (
               <Badge variant="default" className="bg-green-600">

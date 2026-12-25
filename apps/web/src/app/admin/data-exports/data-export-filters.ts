@@ -1,8 +1,18 @@
-import { USER_DATA_EXPORT_STATUSES, type UserDataExportStatus } from '@kilocode/uts-contracts';
+import {
+  USER_DATA_EXPORT_DEFAULT_HEALTH_FILTER,
+  USER_DATA_EXPORT_EMAIL_STATUSES,
+  USER_DATA_EXPORT_HEALTH_FILTERS,
+  USER_DATA_EXPORT_MAX_PAGE,
+  USER_DATA_EXPORT_MAX_SEARCH_LENGTH,
+  USER_DATA_EXPORT_STATUSES,
+  type UserDataExportEmailStatus,
+  type UserDataExportHealthFilter,
+  type UserDataExportStatus,
+} from '@kilocode/uts-contracts';
 
-export type DataExportHealthFilter = 'needs_attention' | 'active' | 'terminal' | 'all';
+export type DataExportHealthFilter = UserDataExportHealthFilter;
 export type DataExportStatusFilter = UserDataExportStatus;
-export type DataExportEmailStatusFilter = 'pending' | 'sending' | 'sent' | 'failed';
+export type DataExportEmailStatusFilter = UserDataExportEmailStatus;
 
 export type DataExportFilters = {
   health: DataExportHealthFilter;
@@ -12,23 +22,14 @@ export type DataExportFilters = {
   page: number;
 };
 
-export const DEFAULT_HEALTH_FILTER: DataExportHealthFilter = 'needs_attention';
-export const MAX_SEARCH_LENGTH = 320;
-export const MAX_PAGE = 400;
+export const DEFAULT_HEALTH_FILTER: DataExportHealthFilter = USER_DATA_EXPORT_DEFAULT_HEALTH_FILTER;
+export const MAX_SEARCH_LENGTH = USER_DATA_EXPORT_MAX_SEARCH_LENGTH;
+export const MAX_PAGE = USER_DATA_EXPORT_MAX_PAGE;
 
-const HEALTH_FILTERS: readonly DataExportHealthFilter[] = [
-  'needs_attention',
-  'active',
-  'terminal',
-  'all',
-];
+const HEALTH_FILTERS: readonly DataExportHealthFilter[] = USER_DATA_EXPORT_HEALTH_FILTERS;
 const STATUS_FILTERS: readonly DataExportStatusFilter[] = USER_DATA_EXPORT_STATUSES;
-const EMAIL_STATUS_FILTERS: readonly DataExportEmailStatusFilter[] = [
-  'pending',
-  'sending',
-  'sent',
-  'failed',
-];
+const EMAIL_STATUS_FILTERS: readonly DataExportEmailStatusFilter[] =
+  USER_DATA_EXPORT_EMAIL_STATUSES;
 
 export function parsePage(value: string | null): number {
   if (!value || !/^\d+$/.test(value)) return 1;

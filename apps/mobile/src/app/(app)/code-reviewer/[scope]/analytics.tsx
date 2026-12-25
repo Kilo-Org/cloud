@@ -1,3 +1,4 @@
+import { parseCodeReviewAnalyticsPeriodDays } from '@kilocode/app-shared/code-review';
 import { useQuery } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams } from 'expo-router';
 import { type ReactNode } from 'react';
@@ -297,8 +298,8 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
             value={String(period)}
             accessibilityLabel={t('usage.rangePicker')}
             onChange={value => {
-              const next = Number(value);
-              if (next === 7 || next === 30 || next === 90) {
+              const next = parseCodeReviewAnalyticsPeriodDays(value);
+              if (next !== undefined) {
                 setPeriod(next);
               }
             }}

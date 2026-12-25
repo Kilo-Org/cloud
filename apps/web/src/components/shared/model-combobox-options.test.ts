@@ -13,6 +13,7 @@ import {
   MODEL_OPTION_ROW_HEIGHT,
 } from './model-combobox-options';
 import { isFavoriteOption } from './model-favorites';
+import { catalogModelToOption } from './model-option';
 
 describe('model combobox options', () => {
   it('groups CLI options by provider and searches provider/model names and exact ids', () => {
@@ -272,5 +273,39 @@ describe('model combobox options', () => {
     expect(buildModelOptionGroups([kiloCliModel, otherKiloModel], [])).toEqual([
       { id: 'provider:kilo', heading: 'Kilo', models: [kiloCliModel, otherKiloModel] },
     ]);
+  });
+});
+
+describe('catalogModelToOption', () => {
+  it('maps catalog metadata, retirement labels, and present variants', () => {
+    expect(
+      catalogModelToOption({
+        id: 'anthropic/claude-sonnet-4',
+        name: 'Claude Sonnet 4',
+        retires_on: '2025-11-20',
+        isFree: false,
+        mayTrainOnYourPrompts: false,
+        hasUserByokAvailable: true,
+        opencode: { variants: { low: {}, high: {} } },
+      })
+    ).toEqual({
+      id: 'anthropic/claude-sonnet-4',
+      name: 'Claude Sonnet 4 (retires Nov 20)',
+      isFree: false,
+      mayTrainOnYourPrompts: false,
+      hasUserByokAvailable: true,
+      variants: ['low', 'high'],
+    });
+  });
+
+  it('leaves variants undefined when the catalog model defines none', () => {
+    const option = catalogModelToOption({
+      id: 'openai/gpt-5',
+      name: 'GPT-5',
+      isFree: true,
+    });
+
+    expect(option.name).toBe('GPT-5');
+    expect(option.variants).toBeUndefined();
   });
 });

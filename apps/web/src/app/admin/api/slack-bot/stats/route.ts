@@ -13,81 +13,15 @@ import {
   setAdminAuditActor,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { adminSlackBotStatsViewAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
-
-type OverviewStats = {
-  totalRequests: number;
-  successfulRequests: number;
-  failedRequests: number;
-  successRate: number;
-  avgResponseTimeMs: number;
-  uniqueTeams: number;
-  uniqueUsers: number;
-  cloudAgentSessions: number;
-  requestsLast24h: number;
-  requestsLast7d: number;
-  weeklyActiveUsers: number;
-};
-
-type DailyStats = {
-  date: string;
-  totalRequests: number;
-  successfulRequests: number;
-  failedRequests: number;
-  avgResponseTimeMs: number;
-};
-
-type UsageByOrg = {
-  organizationId: string;
-  organizationName: string;
-  totalRequests: number;
-  successfulRequests: number;
-  failedRequests: number;
-  uniqueUsers: number;
-  lastRequestAt: string;
-};
-
-type UsageByUser = {
-  slackUserId: string;
-  slackTeamId: string;
-  slackTeamName: string | null;
-  totalRequests: number;
-  successfulRequests: number;
-  failedRequests: number;
-  lastRequestAt: string;
-};
-
-type RequestLog = {
-  id: string;
-  createdAt: string;
-  slackTeamId: string;
-  slackTeamName: string | null;
-  slackChannelId: string;
-  slackUserId: string;
-  eventType: string;
-  userMessageTruncated: string | null;
-  status: string;
-  errorMessage: string | null;
-  responseTimeMs: number | null;
-  modelUsed: string | null;
-  toolCallsMade: string[] | null;
-  cloudAgentSessionId: string | null;
-  organizationName: string | null;
-};
-
-type ErrorSummary = {
-  errorMessage: string;
-  count: number;
-  lastOccurrence: string;
-};
-
-type SlackBotStatsResponse = {
-  overview: OverviewStats;
-  dailyStats: DailyStats[];
-  usageByOrg: UsageByOrg[];
-  usageByUser: UsageByUser[];
-  recentRequests: RequestLog[];
-  errorSummary: ErrorSummary[];
-};
+import type {
+  DailyStats,
+  ErrorSummary,
+  OverviewStats,
+  RequestLog,
+  SlackBotStatsResponse,
+  UsageByOrg,
+  UsageByUser,
+} from '@/lib/admin/slack-bot-stats';
 
 function clampQueryInt(value: string | null, fallback: number, min: number, max: number): number {
   const parsed = value === null ? Number.NaN : Number.parseInt(value, 10);

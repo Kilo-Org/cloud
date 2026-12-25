@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
+import {
+  MAX_REQUEST_LOGGING_OPT_IN_REASON_LENGTH,
+  MAX_REQUEST_LOGGING_OPT_IN_TARGET_ID_LENGTH,
+  REQUEST_LOGGING_OPT_IN_MESSAGES,
+} from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins.shared';
 import type RequestLoggingOptInsContentComponent from './RequestLoggingOptInsContent';
 
 const startTime = new Date('2026-11-02T12:00:00Z').getTime();
@@ -117,6 +122,22 @@ describe('RequestLoggingOptInsContent expiry', () => {
     jest.useRealTimers();
   });
 
+  it('uses the shared form limits and start-date message', () => {
+    const targetId = container.querySelector<HTMLInputElement>('#target-id');
+    const reason = container.querySelector<HTMLTextAreaElement>('#reason');
+    expect(MAX_REQUEST_LOGGING_OPT_IN_TARGET_ID_LENGTH).toBe(255);
+    expect(MAX_REQUEST_LOGGING_OPT_IN_REASON_LENGTH).toBe(1000);
+    expect(targetId?.getAttribute('maxlength') ?? targetId?.getAttribute('maxLength')).toBe(
+      String(MAX_REQUEST_LOGGING_OPT_IN_TARGET_ID_LENGTH)
+    );
+    expect(reason?.getAttribute('maxlength') ?? reason?.getAttribute('maxLength')).toBe(
+      String(MAX_REQUEST_LOGGING_OPT_IN_REASON_LENGTH)
+    );
+    expect(REQUEST_LOGGING_OPT_IN_MESSAGES.startNotBeforeExpiry).toBe(
+      'Start date must be before the end date.'
+    );
+  });
+
   it('releases capacity after expiration without user interaction or a query update', () => {
     const targetId = container.querySelector<HTMLInputElement>('#target-id');
     const reason = container.querySelector<HTMLTextAreaElement>('#reason');
@@ -179,7 +200,7 @@ describe('RequestLoggingOptInsContent expiry', () => {
 
     expect(submit.disabled).toBe(true);
     expect(container.querySelector('#starts-at-help')?.textContent).toBe(
-      'Start date must be before the end date.'
+      REQUEST_LOGGING_OPT_IN_MESSAGES.startNotBeforeExpiry
     );
 
     act(() => setValue(expiresAt, '2026-11-03T13:00'));

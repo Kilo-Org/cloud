@@ -88,6 +88,7 @@ group by 1, 2, 3, 4, 5;
   - Reopen every linked page and read the current text; do not only check that the link works. Then
     update the date, even when nothing changed. Never update a date without rereading the source.
   - Check training and retention separately. A no-training promise says nothing about retention.
+    ZDR implies no training, so never set `zdr: true` with `noTraining: false`.
   - Confirm that the text covers this product: API rather than chat app, and the right plan or tier.
     Personal plans often allow training where team plans do not.
   - Look for exceptions such as opt-ins, caching, safety filters and abuse logs. Name them in the

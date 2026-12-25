@@ -1,0 +1,1 @@
+export const GITHUB_TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;

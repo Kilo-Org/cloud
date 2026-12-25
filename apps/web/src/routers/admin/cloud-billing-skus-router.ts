@@ -2,10 +2,14 @@ import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isUniqueViolation } from '@/lib/db-errors';
 import {
+  BILLING_HEALTH_WINDOW_MS,
   cloudBillingSkuIdSchema,
   cloudBillingAmountMicrodollars,
   createCloudBillingSkuInputSchema,
   normalizeCloudBillingSkuRate,
+  STALE_OPEN_INTERVAL_MS,
+  validateChargeFilterExclusivity,
+  validateUsageWindowBounds,
 } from '@/lib/cloud-billing-sku';
 import {
   ContainerUsageAnalyticsError,
@@ -23,6 +27,7 @@ import {
   type ContainerUsageInterval,
   type ContainerUsageSegment,
 } from '@kilocode/db/schema';
+import { CONTAINER_USAGE_CLOSE_REASONS } from '@kilocode/db/schema-types';
 import { TRPCError } from '@trpc/server';
 import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { and, asc, desc, eq, gt, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
@@ -60,16 +65,7 @@ const usageSearchSchema = z
       }),
     ]),
     status: z.enum(['open', 'closed']).optional(),
-    closeReason: z
-      .enum([
-        'exit',
-        'runtime_signal',
-        'activity_expired',
-        'reconciled',
-        'unconfirmed',
-        'superseded',
-      ])
-      .optional(),
+    closeReason: z.enum(CONTAINER_USAGE_CLOSE_REASONS).optional(),
     skuId: cloudBillingSkuIdSchema.optional(),
     cursor: z
       .object({ startedAt: z.iso.datetime(), id: z.string().min(1).max(512) })
@@ -102,11 +98,15 @@ const chargeSearchSchema = z
   .strict()
   .superRefine((input, context) => {
     validateUsageWindow(input.start, input.end, context);
-    if (input.userId && input.organizationId) {
+    const exclusivityError = validateChargeFilterExclusivity(
+      input.userId ?? '',
+      input.organizationId ?? ''
+    );
+    if (exclusivityError) {
       context.addIssue({
         code: 'custom',
         path: ['organizationId'],
-        message: 'Filter by either a user or an organization, not both',
+        message: exclusivityError,
       });
     }
   });
@@ -146,8 +146,6 @@ const usageReconciliationSchema = z
     validateUsageWindow(input.start, input.end, context);
   });
 
-const BILLING_HEALTH_WINDOW_MS = 24 * 60 * 60 * 1_000;
-const STALE_OPEN_INTERVAL_MS = 15 * 60 * 1_000;
 const PROVIDER_BOUNDARY_PADDING_MS = 5_000;
 const CAPACITY_CROSS_CHECK_RELATIVE_TOLERANCE = 1e-6;
 const COMPARISON_METHOD =
@@ -160,18 +158,12 @@ const usageMetadataSchema = z
   );
 
 function validateUsageWindow(startValue: string, endValue: string, context: z.RefinementCtx): void {
-  const start = new Date(startValue).getTime();
-  const end = new Date(endValue).getTime();
-  if (end <= start) {
-    context.addIssue({ code: 'custom', path: ['end'], message: 'End must be after start' });
-    return;
-  }
-  if (end - start > 31 * 24 * 60 * 60 * 1_000) {
-    context.addIssue({
-      code: 'custom',
-      path: ['end'],
-      message: 'Usage windows may not exceed 31 days',
-    });
+  const error = validateUsageWindowBounds(
+    new Date(startValue).getTime(),
+    new Date(endValue).getTime()
+  );
+  if (error) {
+    context.addIssue({ code: 'custom', path: ['end'], message: error });
   }
 }
 

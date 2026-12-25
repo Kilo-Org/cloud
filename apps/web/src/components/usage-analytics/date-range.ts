@@ -1,3 +1,4 @@
+import { COMPUTE_CHARGES_MAX_RANGE_MS } from '@kilocode/app-shared/cloud-agent';
 import type { PeriodOption } from './types';
 
 export type DateRange = {
@@ -6,8 +7,6 @@ export type DateRange = {
 };
 
 const HOUR_MS = 60 * 60 * 1000;
-
-const MAX_RANGE_MS = 366 * 24 * HOUR_MS;
 
 /**
  * Day buckets are aligned to UTC calendar days, and the server widens day and
@@ -52,7 +51,7 @@ export function periodToDateRange(period: PeriodOption, now: Date = new Date()):
     case '1y':
       start.setUTCFullYear(start.getUTCFullYear() - 1);
       // Compute charges accept at most 366 days, which the extra hour exceeds across a leap day.
-      start.setTime(Math.max(start.getTime(), end.getTime() - MAX_RANGE_MS));
+      start.setTime(Math.max(start.getTime(), end.getTime() - COMPUTE_CHARGES_MAX_RANGE_MS));
       break;
   }
   return { startDate: start.toISOString(), endDate: end.toISOString() };

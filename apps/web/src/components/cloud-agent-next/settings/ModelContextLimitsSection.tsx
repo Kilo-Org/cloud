@@ -1,6 +1,5 @@
 'use client';
 
-import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { RotateCcw } from 'lucide-react';
@@ -9,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
+import { catalogModelToOption } from '@/components/shared/model-option';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { formatShortModelDisplayName } from '@/lib/format-model-name';
 import {
@@ -66,14 +66,7 @@ export function ModelContextLimitsSection({
             !(model.id in limits) &&
             maxContextLimit(model.context_length) >= MIN_MODEL_CONTEXT_TOKENS
         )
-        .map(model => ({
-          id: model.id,
-          name: modelNameWithRetirement(model),
-          isFree: model.isFree,
-          mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-          hasUserByokAvailable: model.hasUserByokAvailable,
-          variants: findModelVariantKeys(model.opencode, model.id),
-        })),
+        .map(catalogModelToOption),
     [catalog, limits]
   );
 

@@ -80,6 +80,26 @@ export function traceHeaders(trace: TraceContext | undefined): Record<string, st
   };
 }
 
+/** Closed vocabulary for the OTel `error.type` log attribute (ToolErrorClass plus method_not_found). */
+const TRACE_ERROR_TYPES = new Set([
+  'auth_failure',
+  'unknown_path',
+  'schema_invalid',
+  'invalid_params',
+  'unknown_tool',
+  'upstream_unreachable',
+  'upstream_unreachable_ambiguous',
+  'upstream_error',
+  'internal_error',
+  'unknown',
+  'method_not_found',
+]);
+
+/** Normalize an error classification to the bounded trace vocabulary. */
+export function boundedTraceErrorType(errorType: string): string {
+  return TRACE_ERROR_TYPES.has(errorType) ? errorType : 'unknown';
+}
+
 /** Emit one OpenTelemetry GenAI/MCP semantic-convention log line for a traced MCP request. */
 export function logTracedMcpOperation(input: {
   trace: TraceContext;
@@ -88,6 +108,7 @@ export function logTracedMcpOperation(input: {
   toolName?: string;
   success: boolean;
   durationMs: number;
+  errorType?: string;
 }): void {
   console.info(
     JSON.stringify({
@@ -97,6 +118,9 @@ export function logTracedMcpOperation(input: {
       'mcp.protocol.version': input.protocolVersion,
       ...(input.toolName !== undefined ? { 'gen_ai.tool.name': input.toolName } : {}),
       success: input.success,
+      ...(input.success === false && input.errorType !== undefined
+        ? { 'error.type': boundedTraceErrorType(input.errorType) }
+        : {}),
       durationMs: Math.round(input.durationMs * 100) / 100,
     })
   );

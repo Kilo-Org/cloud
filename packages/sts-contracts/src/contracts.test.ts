@@ -58,8 +58,9 @@ import {
   type PatRecord,
 } from './index';
 import { InternalReadProxyManageResultSchema } from './internal-read-proxy';
-import { WorkloadNameSchema } from './service-names';
+import { APPROVER_STEP_UP_MAX_AGE_SECONDS, WorkloadNameSchema } from './service-names';
 import {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS as SecretCrudApproverStepUpMaxAgeSeconds,
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
   SECRET_CHANGE_REQUEST_STATUSES,
   SecretCrudResultSchema,
@@ -578,6 +579,11 @@ describe('secret CRUD lifecycle contract', () => {
         SECRET_CHANGE_REQUEST_STATUSES.includes(status)
       )
     ).toBe(true);
+  });
+
+  it('re-exports the approver step-up window from service-names by identity', () => {
+    expect(SecretCrudApproverStepUpMaxAgeSeconds).toBe(APPROVER_STEP_UP_MAX_AGE_SECONDS);
+    expect(APPROVER_STEP_UP_MAX_AGE_SECONDS).toBe(600);
   });
 
   it('classifies every lifecycle status as active or history through the shared predicate', () => {

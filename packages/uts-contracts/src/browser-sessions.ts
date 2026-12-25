@@ -5,6 +5,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { EdDsaPublicJwkSchema, Es384PublicJwkSchema } from '@kilocode/sts-contracts/assertion-keys';
 import {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
@@ -129,7 +130,7 @@ export { SECRET_CRUD_EXECUTE_WRITE_ACTION };
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 /** The staff-mint step-up window: a passkey proof this recent, bound to the staff purpose. */
-export const UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS = UTS_BROWSER_REAUTH_MAX_AGE_SECONDS;
+export const UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS = APPROVER_STEP_UP_MAX_AGE_SECONDS;
 /** Design 5.3: a browser session's idle lifetime. */
 export const UTS_BROWSER_SESSION_IDLE_SECONDS = 14 * 24 * 60 * 60;
 /** Design 5.3: a browser session's absolute lifetime, and its cookie's. */

@@ -1,6 +1,5 @@
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import { JWKS_PATH } from '@kilocode/sts-contracts';
-import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   TOKEN_JWKS_CACHE_MS,
@@ -9,26 +8,26 @@ import {
   TOKEN_KEY_SET_RETRY_MS,
   TOKEN_SIGNER_SHARDS,
 } from '../../src/constants';
-import { getTokenKeySetStub, getTokenSignerStub } from '../../src/dos/stubs';
-import {
-  DOCUMENT_PREFIX,
-  TokenKeySetDO,
-  documentName,
-  type TokenKeySetRead,
-} from '../../src/dos/TokenKeySetDO';
+import { getTokenSignerStub } from '../../src/dos/stubs';
+import { TokenKeySetDO, documentName, type TokenKeySetRead } from '../../src/dos/TokenKeySetDO';
 import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import type { Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import type { KeyRing, TokenJwk } from '../../src/tokens/key-ring';
-import { stubOfflineNetwork } from './manager';
-import { resetTokenKeySetObject, resetTokenSignerObject } from './reset';
 import { config, env } from './test-env';
+import {
+  deleteKeySetAlarm,
+  keySet,
+  resetTokenKeySetState,
+  storedAlarm,
+  storedLists,
+  unusedKid,
+} from './token-key-set-support';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PUBLIC_FIELDS = ['alg', 'kid', 'kty', 'pub', 'use'];
 const OKP_PUBLIC_FIELDS = ['alg', 'crv', 'kid', 'kty', 'use', 'x'];
 
-const keySet = () => getTokenKeySetStub(env, config);
 const shard = (index: number) => getTokenSignerStub(env, config, index);
 const shardIndexes = Array.from({ length: TOKEN_SIGNER_SHARDS }, (_, index) => index);
 
@@ -40,22 +39,13 @@ type StoredDocument = {
   read: boolean;
 };
 
-beforeEach(async () => {
-  stubOfflineNetwork();
-  for (const index of shardIndexes) await resetTokenSignerObject(shard(index));
-  await resetTokenKeySetObject(keySet());
-});
+beforeEach(resetTokenKeySetState);
 
 afterEach(async () => {
   vi.restoreAllMocks();
   // No key-set alarm may fire after the file's storage is gone (see setup.ts).
-  await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
+  await deleteKeySetAlarm();
 });
-
-/** A well-formed kid no ring holds: each test's list differs, so no isolate copy answers it. */
-function unusedKid(): string {
-  return bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
-}
 
 /** The key set as STS served it before the key-set object: every shard's keys, in shard order. */
 async function perShardKeys(revoked: readonly string[]): Promise<TokenJwk[]> {
@@ -94,18 +84,6 @@ async function storedDocument(revoked: readonly string[] = []) {
   return runInDurableObject(keySet(), (_instance, state) =>
     state.storage.get<StoredDocument>(name)
   );
-}
-
-function storedLists(): Promise<string[]> {
-  return runInDurableObject(keySet(), async (_instance, state) =>
-    [...(await state.storage.list<StoredDocument>({ prefix: DOCUMENT_PREFIX })).values()].map(
-      document => document.revokedKids
-    )
-  );
-}
-
-function storedAlarm(): Promise<number | null> {
-  return runInDurableObject(keySet(), (_instance, state) => state.storage.getAlarm());
 }
 
 /**

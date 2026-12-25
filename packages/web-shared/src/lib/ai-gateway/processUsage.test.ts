@@ -3452,10 +3452,7 @@ describe('logMicrodollarUsage', () => {
         .from(microdollar_usage_metadata)
         .where(eq(microdollar_usage_metadata.id, usage.id)),
       db.select().from(microdollar_usage_v2).where(eq(microdollar_usage_v2.id, usage.id)),
-      db
-        .select()
-        .from(http_user_agent)
-        .where(eq(http_user_agent.http_user_agent, duplicateAgent)),
+      db.select().from(http_user_agent).where(eq(http_user_agent.http_user_agent, duplicateAgent)),
     ]);
     expect(usageRows).toHaveLength(1);
     expect(metadataRows).toHaveLength(1);

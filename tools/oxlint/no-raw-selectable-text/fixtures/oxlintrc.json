@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "no-raw-selectable-text", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "no-raw-selectable-text/no-raw-selectable-text": "error"
+  }
+}

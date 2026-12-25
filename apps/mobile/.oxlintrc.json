@@ -38,6 +38,14 @@
     {
       "name": "no-date-parse",
       "specifier": "../../tools/oxlint/no-date-parse/index.ts"
+    },
+    {
+      "name": "no-raw-selectable-text",
+      "specifier": "../../tools/oxlint/no-raw-selectable-text/index.ts"
+    },
+    {
+      "name": "require-reduced-motion",
+      "specifier": "../../tools/oxlint/require-reduced-motion/index.ts"
     }
   ],
   "options": {
@@ -378,6 +386,8 @@
     "validated-route-params/require-parsed-param": "error",
     "hermes-compat/no-es2023-array-methods": "error",
     "no-date-parse/no-date-parse": "error",
+    "no-raw-selectable-text/no-raw-selectable-text": "error",
+    "require-reduced-motion/require-reduced-motion": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -539,6 +549,8 @@
         "hermes-compat/no-es2023-array-methods": "off",
         "no-date-parse/no-date-parse": "off",
         "no-literal-copy/no-literal-copy": "off",
+        "no-raw-selectable-text/no-raw-selectable-text": "off",
+        "require-reduced-motion/require-reduced-motion": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
         "zod-utils/no-inline-zod-schema": "off"
@@ -736,6 +748,69 @@
       "files": ["src/components/agent-briefing/briefing-list-screen.mounted.test.tsx"],
       "rules": {
         "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Legacy raw selectable Text call sites predate SelectableText. Keep the
+      // rule at error for new code while these files are migrated separately;
+      // row-value.tsx is the shared RowValue wrapper whose callers pass
+      // `selectable` through.
+      "files": [
+        "src/components/agent-briefing/briefing-detail-screen.tsx",
+        "src/components/agent-briefing/briefing-metadata-rows.tsx",
+        "src/components/agent-briefing/briefing-summary.tsx",
+        "src/components/agents/code-block.tsx",
+        "src/components/agents/environment-build-detail-parts.tsx",
+        "src/components/agents/markdown-html.tsx",
+        "src/components/agents/model-selector.tsx",
+        "src/components/agents/mono-scroll-block.tsx",
+        "src/components/agents/preparation-group.tsx",
+        "src/components/agents/preparation-step-details.tsx",
+        "src/components/agents/reasoning-part-renderer.tsx",
+        "src/components/agents/sheet-focus-sink.tsx",
+        "src/components/code-reviewer/review-memory-proposal-sheet.tsx",
+        "src/components/native-remote/native-remote-transcript.tsx",
+        "src/components/pr-review/diff/diff-line.tsx",
+        "src/components/pr-review/diff/pr-diff-side-by-side-row.tsx",
+        "src/components/security-agent/finding-analysis-panel.tsx",
+        "src/components/security-agent/finding-details-panel.tsx",
+        "src/components/security-agent/finding-remediation-panel.tsx",
+        "src/components/ssh/files/file-preview-sheet.tsx",
+        "src/components/ui/row-value.tsx"
+      ],
+      "rules": {
+        "no-raw-selectable-text/no-raw-selectable-text": "off"
+      }
+    },
+    {
+      // Legacy Animated layout call sites predate reduced-motion gating. Keep
+      // the rule at error for new code; instructions.tsx carries the code
+      // reviewer edit-screen transitions.
+      "files": [
+        "src/app/(app)/code-reviewer/*/*/(edit)/instructions.tsx",
+        "src/components/agents/child-session-section.tsx",
+        "src/components/agents/session-detail-content.tsx",
+        "src/components/agents/session-message-list.tsx",
+        "src/components/agents/working-indicator.tsx",
+        "src/components/code-reviewer/bitbucket-overview.tsx",
+        "src/components/code-reviewer/platform-overview-screen.tsx",
+        "src/components/code-reviewer/platform-overview-skeleton.tsx",
+        "src/components/code-reviewer/review-detail-screen.tsx",
+        "src/components/code-reviewer/review-list-screen.tsx",
+        "src/components/credits/credit-history-screen.tsx",
+        "src/components/home/home-agent-sessions-section.tsx",
+        "src/components/home/home-screen.tsx",
+        "src/components/integrations/integrations-screen.tsx",
+        "src/components/invoice-list-screen.tsx",
+        "src/components/offline-banner.tsx",
+        "src/components/organization/credit-activity-screen.tsx",
+        "src/components/organization/hub-screen.tsx",
+        "src/components/pr-review/pr-review-checks-status-row.tsx",
+        "src/components/profile-balance-block.tsx",
+        "src/components/profile-screen.tsx"
+      ],
+      "rules": {
+        "require-reduced-motion/require-reduced-motion": "off"
       }
     }
   ]

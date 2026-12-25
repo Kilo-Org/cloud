@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "require-reduced-motion", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "require-reduced-motion/require-reduced-motion": "error"
+  }
+}

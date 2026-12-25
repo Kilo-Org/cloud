@@ -175,6 +175,56 @@ describe('metrics stream schema contracts', () => {
     });
   });
 
+  it('hashes the API metrics user ID in AE blob7 while preserving the stream value', async () => {
+    const makeParams = (kiloUserId: string) => ({
+      ...ApiMetricsParamsSchema.parse({
+        kiloUserId: 'user-1',
+        isAnonymous: false,
+        isStreaming: false,
+        userByok: false,
+        provider: 'anthropic',
+        requestedModel: 'claude',
+        resolvedModel: 'claude-sonnet',
+        toolsAvailable: [],
+        toolsUsed: [],
+        ttfbMs: 10,
+        completeRequestMs: 20,
+        statusCode: 200,
+      }),
+      kiloUserId,
+    });
+    const write = async (kiloUserId: string) => {
+      const { records, waitUntilPromises, aeDataPoints } = captureStreamRecord((env, waitUntil) =>
+        writeApiMetricsDataPoint(makeParams(kiloUserId), 'kilo-gateway', env, waitUntil)
+      );
+      await Promise.all(waitUntilPromises);
+      expect(aeDataPoints).toHaveLength(1);
+      expect(records).toHaveLength(1);
+      return {
+        blob7: aeDataPoints[0].blobs?.[6],
+        aeDataPoint: aeDataPoints[0],
+        record: records[0][0] as Record<string, unknown>,
+      };
+    };
+
+    const first = await write('user-1');
+    expect(first.blob7).toBe('c6c289e49e9c05b2145860387b73bcb18df43fb09a1e4a4a9713c76c88bb541b');
+    expect(first.blob7).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.record.kilo_user_id).toBe('user-1');
+    expect(JSON.stringify(first.aeDataPoint)).not.toContain('user-1');
+
+    const second = await write('user-2');
+    expect(second.blob7).toBe('d92b69cfb82cecab45c753f56002b2c0e6d01f132fe39f2c878858dc9528e10b');
+    expect(second.blob7).not.toBe(first.blob7);
+
+    const repeated = await write('user-1');
+    expect(repeated.blob7).toBe(first.blob7);
+
+    const empty = await write('');
+    expect(empty.blob7).toBe('');
+    expect(empty.record.kilo_user_id).toBe('');
+  });
+
   it('bounds oversized tool lists while preserving full counts in both outputs', async () => {
     const oversizedTool = `function:${'y'.repeat(10_000)}`;
     const toolsAvailable = Array.from(

@@ -213,7 +213,7 @@ export const initAnalytics = (
 ): Promise<boolean> => {
   const epochAtStart = ++lifecycleEpoch;
   const done = Promise.withResolvers<void>();
-  const pending: PendingAnalyticsInit = { epoch: epochAtStart, done: done.promise };
+  const pending: PendingAnalyticsInit = { done: done.promise, epoch: epochAtStart };
   pendingInit = pending;
 
   return runInitAnalytics(storageArea, email, epochAtStart).finally(() => {
@@ -338,8 +338,8 @@ export const resetAnalyticsUser = async ({ reason }: ResetAnalyticsUserOptions):
     return;
   }
 
-  // Only a newer sign-in that actually publishes an identity may suppress the
-  // scrub; a newer lifecycle call that is gated off must still clear stale state.
+  // Only a newer sign-in that actually publishes an identity may suppress the scrub.
+  // A newer lifecycle call that is gated off must still clear stale state.
   if (lifecycleEpoch !== epochAtStart) {
     const newer = pendingInit;
     if (newer !== undefined && newer.epoch > epochAtStart && newer.epoch === lifecycleEpoch) {

@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- lazy SDK loading, lifecycle races, and fallback behavior share the same module mocks */
+/* eslint-disable max-lines, vitest/max-expects -- lazy SDK loading, lifecycle races, and fallback behavior share the same module mocks, and the race tests assert the full client lifecycle together */
 import { describe, expect, it, vi } from 'vitest';
 
 interface MockClient {
@@ -19,7 +19,8 @@ const mocks = vi.hoisted(() => {
   const gates: DeferredGate[] = [];
   let evaluationCount = 0;
   let evaluationWaiters: (() => void)[] = [];
-  let initError: Error | undefined;
+  // eslint-disable-next-line unicorn/no-useless-undefined -- explicit unset sentinel
+  let initError: Error | undefined = undefined;
 
   class MockPostHog {
     capture = vi.fn();
@@ -337,7 +338,8 @@ describe('lazy PostHog SDK loading', () => {
       expect(ephemeral?.init).toHaveBeenCalledWith(API_KEY, EXPECTED_INIT_OPTIONS);
       expect(ephemeral?.identify).not.toHaveBeenCalled();
       expect(ephemeral?.capture).not.toHaveBeenCalled();
-      expect(ephemeral?.reset).toHaveBeenCalledOnce();
+      // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+      expect(ephemeral?.reset).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -354,7 +356,8 @@ describe('lazy PostHog SDK loading', () => {
 
         await expect(initPromise).resolves.toBe(false);
         expect(mocks.clients).toHaveLength(0);
-        expect(warn).toHaveBeenCalledOnce();
+        // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+        expect(warn).toHaveBeenCalledTimes(1);
       } finally {
         warn.mockRestore();
       }
@@ -372,7 +375,8 @@ describe('lazy PostHog SDK loading', () => {
         await expect(analytics.initAnalytics(storage, EMAIL)).resolves.toBe(false);
         expect(mocks.clients).toHaveLength(1);
         expect(mocks.clients[0]?.identify).not.toHaveBeenCalled();
-        expect(warn).toHaveBeenCalledOnce();
+        // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+        expect(warn).toHaveBeenCalledTimes(1);
       } finally {
         warn.mockRestore();
       }
@@ -391,7 +395,8 @@ describe('lazy PostHog SDK loading', () => {
 
         await expect(resetPromise).resolves.toBeUndefined();
         expect(mocks.clients).toHaveLength(0);
-        expect(warn).toHaveBeenCalledOnce();
+        // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+        expect(warn).toHaveBeenCalledTimes(1);
       } finally {
         warn.mockRestore();
       }
@@ -408,7 +413,8 @@ describe('lazy PostHog SDK loading', () => {
         await expect(analytics.resetAnalyticsUser({ reason: 'explicit' })).resolves.toBeUndefined();
         expect(mocks.clients).toHaveLength(1);
         expect(mocks.clients[0]?.reset).not.toHaveBeenCalled();
-        expect(warn).toHaveBeenCalledOnce();
+        // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+        expect(warn).toHaveBeenCalledTimes(1);
       } finally {
         warn.mockRestore();
       }
@@ -429,7 +435,8 @@ describe('lazy PostHog SDK loading', () => {
         await expect(optOutPromise).resolves.toBeUndefined();
         expect(storage.getItem(analytics.ANALYTICS_OPT_OUT_STORAGE_KEY)).toBe(false);
         expect(mocks.clients).toHaveLength(0);
-        expect(warn).toHaveBeenCalledOnce();
+        // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+        expect(warn).toHaveBeenCalledTimes(1);
       } finally {
         warn.mockRestore();
       }

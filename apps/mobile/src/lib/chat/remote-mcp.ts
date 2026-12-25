@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the scoped per-server pass shares the cache, generation fence and snapshot state of the unscoped pass. */
 import { Effect } from 'effect';
 import { type Tool } from '@kilocode/harness-sdk';
 import {
@@ -84,6 +85,12 @@ import { type ChatPlace } from './scope';
  */
 export type RemoteMcpRequest = {
   readonly retry?: boolean;
+  /**
+   * The one server a person's action is about. When present, only that enabled
+   * server is discovered and waited on, so an action on one row never fans out
+   * to unrelated rows.
+   */
+  readonly serverId?: string;
 };
 
 const AUTOMATIC_TIMEOUT_MS = 4000;
@@ -112,6 +119,9 @@ let scopeKey: string | undefined = undefined;
 
 /** The discovery already running for one key, so two callers do not both connect. */
 let inFlight: { readonly key: string; readonly promise: Promise<void> } | undefined = undefined;
+
+/** The discovery running for each server, so a scoped ask waits only on its own server. */
+const inFlightByServer = new Map<string, Promise<void>>();
 
 /** The open MCP App bridges, keyed by server id, so revocation can close them. */
 const openApps = new Map<string, Set<RemoteMcpApp>>();
@@ -279,6 +289,7 @@ function dropStaleAnswers(): void {
   for (const id of reconcile(listRemoteMcpServers())) {
     discovered.delete(id);
     closeAppsFor(id);
+    inFlightByServer.delete(id);
   }
 }
 
@@ -354,6 +365,22 @@ function failOffline(servers: readonly StoredRemoteMcpServer[]): readonly Remote
   return snapshot;
 }
 
+/** Tracks one server's running discovery and clears only its own entry when it settles. */
+function trackServerDiscovery(id: string, discovery: Promise<void>): Promise<void> {
+  let tracked: Promise<void> = Promise.resolve();
+  tracked = (async () => {
+    try {
+      await discovery;
+    } finally {
+      if (inFlightByServer.get(id) === tracked) {
+        inFlightByServer.delete(id);
+      }
+    }
+  })();
+  inFlightByServer.set(id, tracked);
+  return tracked;
+}
+
 /**
  * The pass an ask gets: the one already running for this key, or a new one.
  *
@@ -399,7 +426,7 @@ async function ensurePass(
   });
   publish();
   const discoveries = planned.map(({ server, attempt }) =>
-    discover(server, deadlineFor(request), attempt)
+    trackServerDiscovery(server.id, discover(server, deadlineFor(request), attempt))
   );
   const promise = (async () => {
     await Promise.all(discoveries);
@@ -413,6 +440,42 @@ async function ensurePass(
       inFlight = undefined;
     }
   }
+  return snapshot;
+}
+
+/**
+ * The pass a scoped ask gets: only the named server, wait for that server's
+ * running discovery if there is one, and never touching the unscoped pass state.
+ */
+async function ensureServerPass(
+  scope: string,
+  serverId: string,
+  request: RemoteMcpRequest
+): Promise<readonly RemoteMcpServerState[]> {
+  const running = inFlightByServer.get(serverId);
+  if (running !== undefined) {
+    await running;
+    if (scope !== scopeKey) {
+      return snapshot;
+    }
+    return request.retry === true ? ensureServerPass(scope, serverId, request) : snapshot;
+  }
+  const server = listRemoteMcpServers().find(entry => entry.id === serverId && entry.enabled);
+  if (server === undefined) {
+    return snapshot;
+  }
+  if (reusable(server.id, discovered.get(server.id), request.retry === true)) {
+    return snapshot;
+  }
+  if (request.retry !== true && connectionRefusesWrites()) {
+    return failOffline([server]);
+  }
+  const attempt = { generation, config: configOf(server) };
+  discovered.delete(server.id);
+  clearCooldown(server.id);
+  beginAttempt(server.id, attempt);
+  publish();
+  await trackServerDiscovery(server.id, discover(server, deadlineFor(request), attempt));
   return snapshot;
 }
 
@@ -459,10 +522,14 @@ export async function ensureRemoteMcp(
     discovered = new Map();
     forgetCallResults();
     inFlight = undefined;
+    inFlightByServer.clear();
     closeAllApps();
     publish();
   }
   dropStaleAnswers();
+  if (request.serverId !== undefined) {
+    return ensureServerPass(scope, request.serverId, request);
+  }
   return ensurePass(scope, keyFor(place), request);
 }
 
@@ -566,6 +633,7 @@ export function forgetRemoteMcp(): void {
   discovered = new Map();
   forgetCallResults();
   inFlight = undefined;
+  inFlightByServer.clear();
   closeAllApps();
   publish();
 }

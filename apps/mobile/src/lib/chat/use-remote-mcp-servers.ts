@@ -111,7 +111,7 @@ export function useRemoteMcpServers(place: ChatPlace | null): RemoteMcpServers {
         /* A server turned on may never have been discovered — a chat that had
            it off never asked it — so it is reached now rather than leaving the
            chat on the tools it already had. */
-        void ensureRemoteMcp(place, { retry: true });
+        void ensureRemoteMcp(place, { retry: true, serverId: id });
       }
     },
     [place]
@@ -135,7 +135,7 @@ export function useRemoteMcpServers(place: ChatPlace | null): RemoteMcpServers {
       setRetryingIds(current => new Set(current).add(id));
       void (async () => {
         try {
-          await ensureRemoteMcp(place, { retry: true });
+          await ensureRemoteMcp(place, { retry: true, serverId: id });
           await refreshChatTools();
         } catch (error) {
           failed(error);
@@ -164,7 +164,7 @@ export function useRemoteMcpServers(place: ChatPlace | null): RemoteMcpServers {
           if (outcome === 'failed') {
             toast.error(t('modelChat.mcpOAuth.signInFailed', { name: server.name }));
           }
-          await ensureRemoteMcp(place, { retry: true });
+          await ensureRemoteMcp(place, { retry: true, serverId: id });
           await refreshChatTools();
         } catch (error) {
           failed(error);
@@ -198,9 +198,9 @@ export function useRemoteMcpServers(place: ChatPlace | null): RemoteMcpServers {
     async (draft: RemoteMcpServerDraft): Promise<boolean> => {
       setSaving(true);
       try {
-        addRemoteMcpServer(draft);
+        const added = addRemoteMcpServer(draft);
         if (place !== null) {
-          await ensureRemoteMcp(place, { retry: true });
+          await ensureRemoteMcp(place, { retry: true, serverId: added.id });
         }
         await refreshChatTools();
         return true;
@@ -219,7 +219,7 @@ export function useRemoteMcpServers(place: ChatPlace | null): RemoteMcpServers {
       try {
         updateRemoteMcpServer(id, draft);
         if (place !== null) {
-          await ensureRemoteMcp(place, { retry: true });
+          await ensureRemoteMcp(place, { retry: true, serverId: id });
         }
         await refreshChatTools();
         return true;

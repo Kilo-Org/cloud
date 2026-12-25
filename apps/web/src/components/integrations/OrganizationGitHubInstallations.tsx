@@ -8,6 +8,7 @@ import { ChevronDown, ExternalLink, Github, MoreHorizontal, RefreshCw } from 'lu
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { buildGitHubInstallState } from './github-install-state';
+import { getGitHubAppName } from '@/lib/integrations/platforms/github/github-app-name';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
@@ -55,10 +56,9 @@ export function OrganizationGitHubInstallations({
   const input = { organizationId };
   const query = useQuery(trpc.githubApps.listOrganizationInstallations.queryOptions(input));
   const organization = query.data?.organization;
-  const githubAppName =
-    organization?.githubAppType === 'lite'
-      ? process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite'
-      : process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect';
+  const githubAppName = getGitHubAppName(
+    organization?.githubAppType === 'lite' ? 'lite' : 'standard'
+  );
   const { data: openRouterModels, isLoading: isLoadingModels } =
     useModelSelectorList(organizationId);
   const modelOptions = useMemo<ModelOption[]>(

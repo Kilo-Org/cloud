@@ -24,6 +24,7 @@ import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { buildGitHubInstallState } from './github-install-state';
+import { getGitHubAppName } from '@/lib/integrations/platforms/github/github-app-name';
 import { useConfirm } from '@/components/ui/confirm';
 import { OrganizationGitHubInstallations } from './OrganizationGitHubInstallations';
 import { GitHubIdentityCard } from './GitHubIdentityCard';
@@ -337,10 +338,7 @@ function GitHubIntegrationDetailsContent({
     const isLiteApp = appReturnPath
       ? onboardingAppType === 'lite'
       : organizationData?.settings?.github_app_type === 'lite';
-    if (isLiteApp) {
-      return process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite';
-    }
-    return process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect';
+    return getGitHubAppName(isLiteApp ? 'lite' : 'standard');
   }, [appReturnPath, onboardingAppType, organizationData?.settings?.github_app_type]);
 
   // Check if user has pending installation in another org.

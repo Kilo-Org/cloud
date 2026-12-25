@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the sheet states and connected search contracts share one mounted suite */
-import { createElement } from 'react';
+import { createElement, Fragment, type ReactNode } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +8,7 @@ import { type UsageScope, useUsageFilterSuggestions } from '@/lib/hooks/use-usag
 import { act } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
+import { foldForSearch } from '../../i18n/fold-for-search';
 import { UsageFilterSheet, UsageFilterSheetView } from './usage-filter-sheet';
 import {
   addUsageFilter,
@@ -27,6 +28,25 @@ const org = vi.hoisted(() => ({
   },
 }));
 
+const flashListMock = vi.hoisted(
+  () =>
+    (listProps: {
+      data?: readonly { key: string; label: string }[];
+      renderItem?: (info: { item: { key: string; label: string }; index: number }) => ReactNode;
+      keyExtractor?: (item: { key: string; label: string }, index: number) => string;
+    }) => {
+      const rows = (listProps.data ?? []).map((item, index) =>
+        createElement(
+          Fragment,
+          { key: listProps.keyExtractor ? listProps.keyExtractor(item, index) : String(index) },
+          listProps.renderItem ? listProps.renderItem({ item, index }) : null
+        )
+      );
+      return createElement('FlashList', listProps, ...rows);
+    }
+);
+
+vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
   Platform: { OS: 'ios' },
@@ -38,7 +58,16 @@ vi.mock('@/components/ui/sheet', () => ({ Sheet: 'Sheet' }));
 vi.mock('@/components/ui/filter-chip', () => ({ FilterChip: 'FilterChip' }));
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/ui/search-field', () => ({ SearchField: 'SearchField' }));
-vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
+vi.mock('@/components/ui/row-group', async () => {
+  const actual = await vi.importActual<Record<string, unknown>>('@/components/ui/row-group');
+  return { ...actual, RowGroup: 'RowGroup', RowGroupItem: 'RowGroupItem' };
+});
+vi.mock('../../i18n/fold-for-search', async () => {
+  const actual = await vi.importActual<{ foldForSearch: (value: string) => string }>(
+    '../../i18n/fold-for-search'
+  );
+  return { foldForSearch: vi.fn(actual.foldForSearch) };
+});
 vi.mock('@/components/ui/choice-row', () => ({ ChoiceRow: 'ChoiceRow' }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -60,6 +89,7 @@ afterEach(() => {
   org.result = { data: undefined, isPending: false };
   org.calls = [];
   vi.mocked(useUsageFilterSuggestions).mockReset();
+  vi.mocked(foldForSearch).mockClear();
 });
 
 type SuggestionState = {
@@ -363,6 +393,127 @@ describe('UsageFilterSheetView states', () => {
     rawKeyMatch.unmount();
   });
 
+  it('virtualizes grouped suggestion rows in a bounded FlashList', async () => {
+    const ui = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({
+          suggestions: suggestions({ keys: ['acme/one', 'acme/two', 'acme/three'] }),
+        })
+      )
+    );
+    const list = ui.renderer.root.findAll(type('FlashList'))[0];
+    if (list === undefined) {
+      throw new Error('expected a FlashList');
+    }
+    const style = list.props.style as { flex?: number; height?: number };
+    expect(style.flex).toBe(0);
+    expect(typeof style.height).toBe('number');
+    expect(style.height).toBeLessThanOrEqual(384);
+    expect(ui.renderer.root.findAll(type('RowGroup'))).toHaveLength(0);
+    expect(
+      ui.renderer.root.findAll(type('RowGroupItem')).map(group => group.props.position)
+    ).toEqual(['first', 'middle', 'last']);
+    ui.unmount();
+
+    const single = await renderWithProviders(
+      createElement(
+        UsageFilterSheetView,
+        props({ suggestions: suggestions({ keys: ['acme/only'] }) })
+      )
+    );
+    expect(
+      single.renderer.root.findAll(type('RowGroupItem')).map(group => group.props.position)
+    ).toEqual(['only']);
+    single.unmount();
+  });
+
+  it('keeps the search field mounted across body state transitions', async () => {
+    const viewProps = props({ suggestions: suggestions({ isLoading: true, keys: [] }) });
+    const ui = await renderWithProviders(createElement(UsageFilterSheetView, viewProps));
+    const field = ui.renderer.root.findAll(type('SearchField'))[0];
+    if (field === undefined) {
+      throw new Error('expected a search field');
+    }
+    act(() => {
+      ui.renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: ui.queryClient },
+          createElement(UsageFilterSheetView, {
+            ...viewProps,
+            suggestions: suggestions({ keys: ['code-review'] }),
+          })
+        )
+      );
+    });
+    expect(ui.renderer.root.findAll(type('SearchField'))[0]).toBe(field);
+    expect(ui.renderer.root.findAll(type('ChoiceRow'))).toHaveLength(1);
+    ui.unmount();
+  });
+
+  it('does no suggestion work or child rendering while closed', async () => {
+    const fold = vi.mocked(foldForSearch);
+    fold.mockClear();
+    const viewProps = props({
+      visible: false,
+      suggestions: suggestions({ keys: ['code-review', 'slack'] }),
+    });
+    const ui = await renderWithProviders(createElement(UsageFilterSheetView, viewProps));
+    expect(ui.renderer.root.findAll(type('Sheet'))).toHaveLength(1);
+    expect(ui.renderer.root.findAll(type('ChoiceRow'))).toHaveLength(0);
+    expect(ui.renderer.root.findAll(type('FlashList'))).toHaveLength(0);
+    expect(ui.renderer.root.findAll(type('SearchField'))).toHaveLength(0);
+    expect(fold).not.toHaveBeenCalled();
+
+    act(() => {
+      ui.renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: ui.queryClient },
+          createElement(UsageFilterSheetView, { ...viewProps, visible: true })
+        )
+      );
+    });
+    expect(ui.renderer.root.findAll(type('ChoiceRow'))).toHaveLength(2);
+    expect(fold).toHaveBeenCalled();
+    ui.unmount();
+  });
+
+  it('does not refold suggestions on search or direction changes', async () => {
+    const keys = ['code-review', 'slack', 'design'];
+    const viewProps = props({ suggestions: suggestions({ keys }) });
+    const ui = await renderWithProviders(createElement(UsageFilterSheetView, viewProps));
+    const fold = vi.mocked(foldForSearch);
+    const update = (overrides: ViewProps) => {
+      act(() => {
+        ui.renderer.update(
+          createElement(
+            QueryClientProvider,
+            { client: ui.queryClient },
+            createElement(UsageFilterSheetView, { ...viewProps, ...overrides })
+          )
+        );
+      });
+    };
+
+    fold.mockClear();
+    update({ search: 'code' });
+    expect(fold.mock.calls.map(([value]) => value)).toEqual(['code']);
+    expect(ui.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual([
+      'code-review',
+    ]);
+
+    fold.mockClear();
+    const filters = addUsageFilter(clearUsageFilters(), 'feature', 'include', 'slack');
+    update({ search: 'code', filters, direction: 'exclude' });
+    expect(fold).not.toHaveBeenCalled();
+    expect(ui.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual([
+      'code-review',
+    ]);
+    ui.unmount();
+  });
+
   it('offers user only in an organization-wide scope and both directions', async () => {
     const personal = await renderWithProviders(
       createElement(UsageFilterSheetView, props({ scope: PERSONAL }))
@@ -465,11 +616,8 @@ describe('UsageFilterSheet connected search state', () => {
     act(() => {
       (sheet.props.onDismiss as () => void)();
     });
-    expect(searchField()?.props.hasText).toBe(false);
-    expect(ui.renderer.root.findAll(type('ChoiceRow')).map(row => row.props.label)).toEqual([
-      'code-review',
-      'slack',
-    ]);
+    expect(searchField()).toBeUndefined();
+    expect(ui.renderer.root.findAll(type('ChoiceRow'))).toHaveLength(0);
 
     updateVisible(true);
     expect(searchField()?.props.hasText).toBe(false);

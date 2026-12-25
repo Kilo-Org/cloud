@@ -105,6 +105,12 @@ const kiloApiOperationRoutes = {
     'kilo-api:cloud-agent.session-history.hydrate',
     'forbidden'
   ),
+  // Organization-bound history hydration stays separate from passive reads and personal
+  // hydration; the route takes the token's organization and the request organization together.
+  'sessions.history.hydrate.org': operationRoute(
+    'kilo-api:cloud-agent.org-session-history.hydrate',
+    'required'
+  ),
 } as const satisfies Record<string, UtsUserRoute>;
 
 const orgPendingInteractionsRoutes = {
@@ -174,6 +180,13 @@ const personalSessionHistoryHydrate = {
   scope: 'cloud-agent-next:session-history.hydrate',
   requiresSession: true,
   org: 'forbidden',
+} as const;
+
+/** Effectful organization history hydration: the credential, request and session agree on org. */
+const organizationSessionHistoryHydrate = {
+  scope: 'cloud-agent-next:org-session-history.hydrate',
+  requiresSession: true,
+  org: 'required',
 } as const;
 
 const soleWorktreeDelete = {
@@ -279,6 +292,7 @@ const cloudAgentGate = createUtsUserGate({
     'getMessageResult.org': orgMessageResultRead,
     getSandboxSelectionOptions: allocationOffersRead,
     getSessionMessagesPage: personalSessionHistoryHydrate,
+    'getSessionMessagesPage.org': organizationSessionHistoryHydrate,
     deleteWorktree: soleWorktreeDelete,
     'worktreeChatCreate.personal': worktreeChatCreateRoutes.personal,
     'worktreeChatCreate.organization': worktreeChatCreateRoutes.organization,
@@ -688,16 +702,42 @@ function resolveScopedRoute(input: {
       )
     );
   }
-  // Hydration is personal-only: any organization on the credential or request is refused.
-  const kiloApiHistoryHydrate = kiloApiGrantOperation === 'sessions.history.hydrate';
-  if (kiloApiHistoryHydrate && (kiloApiClaimsOrg !== undefined || requestOrg !== undefined)) {
+  // Hydration is its own authority: personal hydration stays personal-only, while a token
+  // carrying an organization takes the organization-bound hydration route. Neither joins the
+  // read/write selector.
+  const kiloApiHistoryHydrateRoute:
+    | 'sessions.history.hydrate'
+    | 'sessions.history.hydrate.org'
+    | null =
+    kiloApiGrantOperation === 'sessions.history.hydrate'
+      ? kiloApiClaimsOrg === undefined
+        ? 'sessions.history.hydrate'
+        : 'sessions.history.hydrate.org'
+      : null;
+  if (
+    kiloApiHistoryHydrateRoute === 'sessions.history.hydrate' &&
+    (kiloApiClaimsOrg !== undefined || requestOrg !== undefined)
+  ) {
     return rejectScopedRoute(
       buildTrpcErrorResponse(403, 'Session access denied', procedureName ?? undefined)
     );
   }
+  if (
+    kiloApiHistoryHydrateRoute === 'sessions.history.hydrate.org' &&
+    requestOrg !== undefined &&
+    requestOrg !== kiloApiClaimsOrg
+  ) {
+    return rejectScopedRoute(
+      buildTrpcErrorResponse(
+        403,
+        'Organization does not match the credential',
+        procedureName ?? undefined
+      )
+    );
+  }
   if (kiloApiGrantOperation !== null) {
-    const kiloApiRoute = kiloApiHistoryHydrate
-      ? 'sessions.history.hydrate'
+    const kiloApiRoute = kiloApiHistoryHydrateRoute
+      ? kiloApiHistoryHydrateRoute
       : kiloApiBaseRoute === null
         ? null
         : operationRouteName(kiloApiBaseRoute, kiloApiClaimsOrg !== undefined);
@@ -749,10 +789,13 @@ function resolveScopedRoute(input: {
     // An organization-bearing token takes the organization route and every other token the
     // personal one; neither route falls back to the other's scope.
     const tokenOrg =
-      messageResult && family === 'uts' && token !== null
-        ? readRoutingClaims(token)?.claims?.org
-        : undefined;
-    if (tokenOrg !== undefined) return cloudAgentRoutePlan('getMessageResult.org');
+      family === 'uts' && token !== null ? readRoutingClaims(token)?.claims?.org : undefined;
+    if (tokenOrg !== undefined) {
+      return cloudAgentRoutePlan(
+        messageResult ? 'getMessageResult.org' : 'getSessionMessagesPage.org',
+        messageResult ? undefined : requestOrg
+      );
+    }
     const route = messageResult ? 'getMessageResult' : 'getSessionMessagesPage';
     return routePlan({
       gate: { name: 'cloud-agent', route },

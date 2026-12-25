@@ -313,8 +313,13 @@ export const KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE = 'kilo-api:cloud-agent.se
 export const CLOUD_AGENT_STREAM_TICKET_SCOPE = 'cloud-agent-next:stream';
 export const CLOUD_AGENT_TERMINAL_TICKET_SCOPE = 'cloud-agent-next:terminal';
 
-/** The exact scope pair of an extension grant for one selected organization's Cloud Agents. */
+/**
+ * The exact scopes of an extension grant for one selected organization's Cloud Agents. Kept in
+ * lexicographic order because `authorize` sorts requested scopes before `issueCode` checks the
+ * canonical list positionally.
+ */
 export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
+  'kilo-api:cloud-agent.org-session-history.hydrate',
   KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
   'kilo-api:cloud-agent.sessions.write',
 ] as const;
@@ -393,6 +398,8 @@ export const KILO_API_UTS_SCOPES = {
   hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
   /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
   cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
+  /** Organization Cloud Agent history hydration for a forwarded organization-bound grant. */
+  cloudAgentOrgSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.org-session-history.hydrate`,
   homeWidgetUse: KILO_API_HOME_WIDGET_SCOPE,
   cloudAgentPendingInteractionsRead: KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   accountSecurityRead: `${KILO_API_AUDIENCE}:account-security.read`,
@@ -1020,6 +1027,16 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
       accountOnly: true,
     }
   ),
+  // Organization history hydration is effectful like personal hydration but bound to the
+  // forwarded grant's organization. The Worker requires the token's `org` claim and a matching
+  // request organization; a personal grant may hold the scope but is refused on that route.
+  'kilo-api:cloud-agent.org-session-history.hydrate': firstPartyScope(
+    KILO_API_AUDIENCE,
+    [MOBILE, EXTENSION],
+    {
+      requiresSession: true,
+    }
+  ),
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
     requiresSession: true,
     delegatesTo: [KILO_GATEWAY_INFERENCE_SCOPE],
@@ -1251,6 +1268,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     browserSessionMint: true,
   }),
   'cloud-agent-next:org-message-result.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+    orgRoles: 'any',
+    browserSessionMint: true,
+  }),
+  // Effectful organization history hydration: a first page may import stored history before it
+  // is read. The grant names the organization; the Worker binds it to the request and session.
+  'cloud-agent-next:org-session-history.hydrate': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
     orgRoles: 'any',
     browserSessionMint: true,

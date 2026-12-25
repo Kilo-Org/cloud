@@ -36,10 +36,20 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
   )
   .query(async ({ input, ctx }) => {
     // Both reads may import stored history, so the session must match the caller's tenant: a
-    // scoped personal caller names none, and a legacy bearer bound to an organization only reaches
-    // that organization's sessions. A scoped personal caller reads the root session only.
-    const scopedPersonal = ctx.utsSessionReaderUserId !== undefined;
+    // scoped personal caller names none, an organization-bound scoped caller names exactly its
+    // credential organization, and a legacy bearer bound to an organization only reaches that
+    // organization's sessions. A scoped personal caller reads the root session only.
+    const readerOrganizationId = ctx.utsSessionReaderOrganizationId;
+    const scopedPersonal =
+      ctx.utsSessionReaderUserId !== undefined && readerOrganizationId === undefined;
     if (scopedPersonal && input.organizationId !== undefined) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
+    if (
+      readerOrganizationId !== undefined &&
+      (input.organizationId === undefined ||
+        !sameOrganizationId(input.organizationId, readerOrganizationId))
+    ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
     }
     const access = await requireCurrentSessionAccess({

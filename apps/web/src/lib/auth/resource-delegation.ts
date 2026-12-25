@@ -587,6 +587,7 @@ const utsControlClaimsSchema = z.object({
   scope: z.enum([
     KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
     KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+    KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
   ]),
 });
 

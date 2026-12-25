@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "sheet-bottom-inset", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "sheet-bottom-inset/require-bottom-inset": "error"
+  }
+}

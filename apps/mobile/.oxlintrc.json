@@ -38,6 +38,10 @@
     {
       "name": "no-date-parse",
       "specifier": "../../tools/oxlint/no-date-parse/index.ts"
+    },
+    {
+      "name": "sheet-bottom-inset",
+      "specifier": "../../tools/oxlint/sheet-bottom-inset/index.ts"
     }
   ],
   "options": {
@@ -378,6 +382,7 @@
     "validated-route-params/require-parsed-param": "error",
     "hermes-compat/no-es2023-array-methods": "error",
     "no-date-parse/no-date-parse": "error",
+    "sheet-bottom-inset/require-bottom-inset": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 

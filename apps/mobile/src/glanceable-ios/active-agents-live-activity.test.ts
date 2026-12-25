@@ -271,6 +271,16 @@ describe('Live Activity press target', () => {
     );
     expect(new Set(targets)).toEqual(new Set([declared]));
   });
+
+  it('requires device unlock on every Approve button', () => {
+    const layout = render(PERMISSION);
+    const approveButtons = Object.values(layout).flatMap(surface => buttons(surface));
+    expect(approveButtons).toHaveLength(3);
+    for (const button of approveButtons) {
+      expect(button.props.target).toBe('approve');
+      expect(button.props.openAppWhenRun).toBe(true);
+    }
+  });
 });
 
 describe('Live Activity content state', () => {

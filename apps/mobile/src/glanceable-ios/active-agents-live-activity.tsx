@@ -55,6 +55,10 @@ type ContentState = Partial<GlanceableLiveActivityContentState> & {
   notice?: string;
   approving?: boolean;
 };
+type WidgetButtonProps = React.ComponentProps<typeof Button> & {
+  /** expo-widgets requires device unlock before the press intent runs when set. */
+  openAppWhenRun?: boolean;
+};
 
 /**
  * The approved Live Activity design (round 7). The Lock Screen card is 364pt
@@ -69,6 +73,10 @@ type ContentState = Partial<GlanceableLiveActivityContentState> & {
 // shape `expo-widgets` casts internally.
 const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment) => {
   'widget';
+
+  // `expo-widgets` reads `openAppWhenRun` on a button; cast adds it to the
+  // SwiftUI button props, matching the Home widget.
+  const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
 
   // The literal, not an imported constant: the widget transform stringifies
   // this function's source, so an imported binding would be an undefined
@@ -355,15 +363,16 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
       return null;
     }
     return (
-      <Button
+      <WidgetButton
         target="approve"
+        openAppWhenRun
         modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
       >
         {pill(COPY.approve ?? 'Approve', 96, {
           fill: scheme.primary,
           color: scheme.primaryFg,
         })}
-      </Button>
+      </WidgetButton>
     );
   };
 
@@ -534,8 +543,9 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
               </Text>
             ) : null}
             {!approving && canApprove ? (
-              <Button
+              <WidgetButton
                 target="approve"
+                openAppWhenRun
                 modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
               >
                 <Text
@@ -551,7 +561,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
                 >
                   {COPY.approve ?? 'Approve'}
                 </Text>
-              </Button>
+              </WidgetButton>
             ) : null}
           </HStack>
         )}

@@ -776,4 +776,21 @@ describe('session card layout: surfaces', () => {
     expect(buttons.map(button => button.props.target)).toEqual(['approve']);
     expect(collect(banner).some(item => item.kind === 'Link')).toBe(true);
   });
+
+  it('requires device unlock on every Approve button', () => {
+    const layout = render({
+      ...BASE,
+      statusKind: 'needsInput',
+      awaitingPermission: true,
+      approvalKey: 'a'.repeat(64),
+    });
+    const approveButtons = [layout.banner, layout.bannerSmall, layout.expandedBottom].flatMap(
+      surface => collect(surface).filter(item => item.kind === 'Button')
+    );
+    expect(approveButtons).toHaveLength(3);
+    for (const button of approveButtons) {
+      expect(button.props.target).toBe('approve');
+      expect(button.props.openAppWhenRun).toBe(true);
+    }
+  });
 });

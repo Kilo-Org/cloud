@@ -521,6 +521,18 @@ describe('needs input', () => {
     );
   });
 
+  it.each(HOME_FAMILIES)('requires device unlock on the Approve button in %s', family => {
+    const tree = render(propsFor([PERMISSION]), family);
+    const approveButtons = collect(tree).filter(
+      node =>
+        node.kind === 'Button' &&
+        typeof node.props.onPress === 'function' &&
+        (node.props.onPress as () => Record<string, unknown>)().pendingAction === 'approve'
+    );
+    expect(approveButtons).toHaveLength(1);
+    expect(approveButtons[0]?.props.openAppWhenRun).toBe(true);
+  });
+
   it('places the medium card with two waiting rows', () => {
     const tree = render(propsFor([PERMISSION, QUESTION, RETRY]), 'systemMedium');
     expectBaselines(tree, 'systemMedium', [

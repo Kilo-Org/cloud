@@ -61,6 +61,10 @@ type ContentState = Partial<SessionLiveActivityContentState> & {
   approving?: boolean;
   notice?: string;
 };
+type WidgetButtonProps = React.ComponentProps<typeof Button> & {
+  /** expo-widgets requires device unlock before the press intent runs when set. */
+  openAppWhenRun?: boolean;
+};
 
 /**
  * One followed session (`.specs/mobile-session-live-activity.md`). The card
@@ -74,6 +78,10 @@ type ContentState = Partial<SessionLiveActivityContentState> & {
  */
 const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment) => {
   'widget';
+
+  // `expo-widgets` reads `openAppWhenRun` on a button; cast adds it to the
+  // SwiftUI button props, matching the Home widget.
+  const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
 
   // The literal, not an imported constant: see the note at the top of the file.
   // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal
@@ -818,12 +826,13 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
             color: scheme.muted,
           })
         ) : (
-          <Button
+          <WidgetButton
             target="approve"
+            openAppWhenRun
             modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
           >
             {pill(COPY.approve ?? 'Approve', { fill: scheme.primary, color: scheme.primaryFg })}
-          </Button>
+          </WidgetButton>
         )}
         {open}
       </HStack>
@@ -1074,8 +1083,9 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
           </HStack>
           <Spacer minLength={4} />
           {canApprove && !approving ? (
-            <Button
+            <WidgetButton
               target="approve"
+              openAppWhenRun
               modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
             >
               <Text
@@ -1091,7 +1101,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
               >
                 {COPY.approve ?? 'Approve'}
               </Text>
-            </Button>
+            </WidgetButton>
           ) : null}
         </HStack>
         {notice === null ? statusLine(island, true) : text(notice, 12, island.warn, 'semibold')}

@@ -591,6 +591,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   );
   const approveButton = (child: React.JSX.Element) => (
     <WidgetButton
+      openAppWhenRun
       modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
       onPress={() => ({
         pendingAction: 'approve',

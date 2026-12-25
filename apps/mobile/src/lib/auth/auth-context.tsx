@@ -623,7 +623,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         // wait behind a durable native clear that may never answer.
         const sessionScopedTeardown = clearSessionScopedStateBounded();
 
-        // Bound the whole durable group so one unanswered native clear cannot
+        // Chat close and wipe have no teardown deadline: they stay on the
+        // auth-transition queue until they settle, so a late wipe cannot delete
+        // rows the next sign-in already wrote.
+        const chatTeardown = clearChatsForSignOut(leavingUserId).catch(() => undefined);
+
+        // Bound the device-wide clears so one unanswered native clear cannot
         // hold the auth-transition queue and block the next sign-in forever.
         const durableTeardown = boundAccountBoundary(async () => {
           const sshTeardown = clearSshSessions();
@@ -639,7 +644,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             deleteAccountBoundMetadata(),
             deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
             clearCacheScopeForSignOut(leavingUserId),
-            clearChatsForSignOut(leavingUserId),
             sshTeardown,
             sshRowsTeardown,
             clearSessionAttentionForSignOut(),
@@ -647,7 +651,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           ]);
         });
 
-        await Promise.allSettled([analyticsTeardown, durableTeardown, sessionScopedTeardown]);
+        await Promise.allSettled([
+          analyticsTeardown,
+          durableTeardown,
+          sessionScopedTeardown,
+          chatTeardown,
+        ]);
       });
     },
     []

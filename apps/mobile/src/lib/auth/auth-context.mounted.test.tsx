@@ -634,6 +634,43 @@ describe('AuthProvider organization-selection cleanup', () => {
     });
   });
 
+  it('waits for a slow chat teardown and holds the next sign-in behind it', async () => {
+    const auth = await mount();
+    vi.clearAllMocks();
+    const chatStarted = Promise.withResolvers<undefined>();
+    const chatGate = Promise.withResolvers<undefined>();
+    vi.mocked(clearChatsForSignOut).mockImplementationOnce(() => {
+      chatStarted.resolve(undefined);
+      return chatGate.promise;
+    });
+    let signedOut = false;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const signingOut = (async () => {
+        await auth.signOut();
+        signedOut = true;
+      })();
+      await chatStarted.promise;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(signedOut).toBe(false);
+
+      const signingIn = auth.signInWithUtsSession(session, new AbortController().signal);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+
+      chatGate.resolve(undefined);
+      await act(async () => {
+        await signingOut;
+        await signingIn;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+  });
+
   it('releases the auth transition queue when a durable clear never answers', async () => {
     const auth = await mount();
     vi.clearAllMocks();

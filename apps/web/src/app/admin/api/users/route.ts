@@ -10,7 +10,7 @@ import {
   getPaymentStatusByUserIds,
 } from '@kilocode/web-shared/lib/admin-utils-serverside';
 import { getUsersWithAnyFreeWelcomeCredits } from '@kilocode/web-shared/lib/welcomeCredits';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
   user_admin_notes,
@@ -74,7 +74,7 @@ export async function GET(
 
     if (searchTerm) {
       const referralCodeOwnerId = (
-        await db
+        await readDb
           .select({ kilo_user_id: referral_codes.kilo_user_id })
           .from(referral_codes)
           .where(eq(referral_codes.code, searchTerm))
@@ -100,7 +100,7 @@ export async function GET(
         or(
           ilike(kilocode_users.blocked_reason, `%${notesSearchTerm}%`),
           exists(
-            db
+            readDb
               .select({ one: sql`1` })
               .from(user_admin_notes)
               .where(
@@ -140,7 +140,7 @@ export async function GET(
     if (orgMembership === 'in_org') {
       conditions.push(
         exists(
-          db
+          readDb
             .select({ one: sql`1` })
             .from(organization_memberships)
             .where(eq(organization_memberships.kilo_user_id, kilocode_users.id))
@@ -149,7 +149,7 @@ export async function GET(
     } else if (orgMembership === 'not_in_org') {
       conditions.push(
         notExists(
-          db
+          readDb
             .select({ one: sql`1` })
             .from(organization_memberships)
             .where(eq(organization_memberships.kilo_user_id, kilocode_users.id))
@@ -180,13 +180,13 @@ export async function GET(
     const orderCondition = orderFunction(kilocode_users[sortField]);
 
     const [users, totalUserCountResult] = await Promise.all([
-      db.query.kilocode_users.findMany({
+      readDb.query.kilocode_users.findMany({
         where: whereCondition,
         orderBy: orderCondition,
         limit: limit,
         offset: (page - 1) * limit,
       }),
-      db.select({ count: count() }).from(kilocode_users).where(whereCondition),
+      readDb.select({ count: count() }).from(kilocode_users).where(whereCondition),
     ]);
 
     const totalUserCount = totalUserCountResult[0]?.count || 0;
@@ -211,13 +211,13 @@ export async function GET(
 
     const [paymentMethodsByUserId, notes, usersWithValidationCredits, blacklistedDomains] =
       await Promise.all([
-        getPaymentStatusByUserIds(userIds),
-        db.query.user_admin_notes.findMany({
+        getPaymentStatusByUserIds(userIds, readDb),
+        readDb.query.user_admin_notes.findMany({
           where: inArray(user_admin_notes.kilo_user_id, userIds),
           orderBy: desc(user_admin_notes.created_at),
         }),
-        getUsersWithAnyFreeWelcomeCredits(userIds),
-        findBlacklistedDomains(db, [...new Set([...domainSuffixesByUserId.values()].flat())]),
+        getUsersWithAnyFreeWelcomeCredits(userIds, readDb),
+        findBlacklistedDomains(readDb, [...new Set([...domainSuffixesByUserId.values()].flat())]),
       ]);
 
     const notesByUserId = Map.groupBy(notes, note => note.kilo_user_id);

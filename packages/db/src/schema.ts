@@ -801,6 +801,7 @@ export const kilocode_users = pgTable(
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
     index('IDX_kilocode_users_stripe_customer_id').on(table.stripe_customer_id).concurrently(),
+    index('IDX_kilocode_users_created_at').on(table.created_at).concurrently(),
     index('IDX_kilocode_users_missing_normalized_email')
       .on(table.id)
       .concurrently()

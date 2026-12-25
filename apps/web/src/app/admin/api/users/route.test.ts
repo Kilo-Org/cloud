@@ -1,10 +1,48 @@
 import { NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db, pool, readDb } from '@kilocode/web-shared/lib/drizzle';
+import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { blacklisted_domains, user_admin_notes } from '@kilocode/db/schema';
 import type { UsersApiResponse } from '@/types/admin';
 import { GET } from './route';
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const actual = jest.requireActual<typeof DrizzleModule>('@kilocode/web-shared/lib/drizzle');
+  const tables = ['kilocode_users', 'user_admin_notes', 'payment_methods'] as const;
+  const query: Record<string, Record<string, (...args: unknown[]) => unknown>> = {};
+  const actualQuery = actual.readDb.query as unknown as Record<
+    string,
+    Record<string, unknown> | undefined
+  >;
+  for (const table of tables) {
+    const tableQuery = actualQuery[table];
+    if (!tableQuery) continue;
+    const methods: Record<string, (...args: unknown[]) => unknown> = {};
+    for (const method of ['findMany', 'findFirst']) {
+      const fn = tableQuery[method];
+      if (typeof fn === 'function') {
+        methods[method] = (fn as (...args: unknown[]) => unknown).bind(tableQuery);
+      }
+    }
+    query[table] = methods;
+  }
+  const readDb = new Proxy(
+    {
+      query,
+      select: actual.readDb.select.bind(actual.readDb),
+      execute: actual.readDb.execute.bind(actual.readDb),
+    },
+    {
+      get(target, prop, receiver) {
+        if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver);
+        const value: unknown = Reflect.get(actual.readDb, prop, actual.readDb);
+        return typeof value === 'function' ? value.bind(actual.readDb) : value;
+      },
+    }
+  );
+  return { ...actual, readDb };
+});
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 
@@ -266,6 +304,46 @@ describe('GET /admin/api/users', () => {
       expect([...stage2Tables].sort()).toEqual([...enrichmentTables].sort());
     } finally {
       querySpy.mockRestore();
+    }
+  });
+
+  it('reads every query from readDb and never touches the primary db', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    await insertTestUser({ google_user_email: 'target@example.com' });
+
+    const readSelectSpy = jest.spyOn(readDb, 'select');
+    const readUsersFindManySpy = jest.spyOn(readDb.query.kilocode_users, 'findMany');
+    const readNotesFindManySpy = jest.spyOn(readDb.query.user_admin_notes, 'findMany');
+    const readPaymentsFindManySpy = jest.spyOn(readDb.query.payment_methods, 'findMany');
+    const primarySelectSpy = jest.spyOn(db, 'select');
+    const primaryExecuteSpy = jest.spyOn(db, 'execute');
+    const primaryUsersFindManySpy = jest.spyOn(db.query.kilocode_users, 'findMany');
+    const primaryNotesFindManySpy = jest.spyOn(db.query.user_admin_notes, 'findMany');
+    const primaryPaymentsFindManySpy = jest.spyOn(db.query.payment_methods, 'findMany');
+
+    try {
+      const response = await GET(
+        new NextRequest('https://example.test/admin/api/users?limit=100&search=example')
+      );
+      const body = (await response.json()) as UsersApiResponse;
+
+      expect(response.status).toBe(200);
+      expect(body.users.map(user => user.google_user_email)).toContain('target@example.com');
+      expect(readSelectSpy).toHaveBeenCalledTimes(4);
+      expect(readUsersFindManySpy).toHaveBeenCalledTimes(1);
+      expect(readNotesFindManySpy).toHaveBeenCalledTimes(1);
+      expect(readPaymentsFindManySpy).toHaveBeenCalledTimes(1);
+      expect(primarySelectSpy).not.toHaveBeenCalled();
+      expect(primaryExecuteSpy).not.toHaveBeenCalled();
+      expect(primaryUsersFindManySpy).not.toHaveBeenCalled();
+      expect(primaryNotesFindManySpy).not.toHaveBeenCalled();
+      expect(primaryPaymentsFindManySpy).not.toHaveBeenCalled();
+    } finally {
+      jest.restoreAllMocks();
     }
   });
 

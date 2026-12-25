@@ -1651,4 +1651,111 @@ describe('cloud agent reporting store', () => {
     }
     expect(fake.db.transaction).not.toHaveBeenCalled();
   });
+
+  it('logs session and message correlation fields for every run conflict', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const fake = makeSeededDb();
+      const store = createCloudAgentReportStore(fake.db as never);
+
+      await store.saveReport(
+        {
+          ...anchoredReport,
+          run: {
+            messageId: 'msg_terminal',
+            status: 'failed',
+            queuedAt: occurredAt,
+            terminalAt: occurredAt,
+            container,
+            wrapperRunId: 'wr_first',
+            failureCode: 'assistant_error',
+            failureResponsibility: 'unknown',
+            failureReason: 'provider_unavailable',
+          },
+        },
+        occurredAt
+      );
+      await store.saveReport(
+        {
+          ...anchoredReport,
+          run: {
+            messageId: 'msg_terminal',
+            status: 'completed',
+            queuedAt: occurredAt,
+            terminalAt: occurredAt,
+            container: { ...container, sandboxId: 'other-sandbox' },
+            wrapperRunId: 'wr_other',
+          },
+        },
+        occurredAt
+      );
+      await store.saveReport(
+        {
+          ...anchoredReport,
+          run: {
+            messageId: 'msg_failure',
+            status: 'failed',
+            queuedAt: occurredAt,
+            terminalAt: occurredAt,
+            failureCode: 'assistant_error',
+            failureResponsibility: 'unknown',
+            failureReason: 'provider_unavailable',
+          },
+        },
+        occurredAt
+      );
+      await store.saveReport(
+        {
+          ...anchoredReport,
+          run: {
+            messageId: 'msg_failure',
+            status: 'failed',
+            queuedAt: occurredAt,
+            terminalAt: occurredAt,
+            failureCode: 'unclassified',
+            failureResponsibility: 'user',
+            failureReason: 'user_interrupt',
+          },
+        },
+        occurredAt
+      );
+
+      expect(error.mock.calls).toHaveLength(5);
+      for (const call of error.mock.calls) {
+        expect(typeof call[0]).toBe('string');
+        expect(call[1]).toEqual(
+          expect.objectContaining({
+            cloudAgentSessionId,
+            messageId: expect.any(String),
+          })
+        );
+      }
+      expect(error).toHaveBeenCalledWith('Conflicting Cloud Agent container identity ignored', {
+        cloudAgentSessionId,
+        messageId: 'msg_terminal',
+      });
+      expect(error).toHaveBeenCalledWith('Conflicting Cloud Agent terminal report ignored', {
+        cloudAgentSessionId,
+        messageId: 'msg_terminal',
+        establishedStatus: 'failed',
+        incomingStatus: 'completed',
+      });
+      expect(error).toHaveBeenCalledWith('Conflicting Cloud Agent failure classification ignored', {
+        cloudAgentSessionId,
+        messageId: 'msg_failure',
+        establishedStatus: 'failed',
+      });
+      expect(error).toHaveBeenCalledWith('Conflicting Cloud Agent failure responsibility ignored', {
+        cloudAgentSessionId,
+        messageId: 'msg_failure',
+        establishedStatus: 'failed',
+      });
+      expect(error).toHaveBeenCalledWith('Conflicting Cloud Agent wrapper run identity ignored', {
+        cloudAgentSessionId,
+        messageId: 'msg_terminal',
+      });
+    } finally {
+      error.mockRestore();
+    }
+  });
 });

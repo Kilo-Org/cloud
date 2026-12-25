@@ -359,6 +359,40 @@ async function runProductionShapedAppFixture(
   runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
   runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
 
+  // The issuer has no TEMP privilege, while the migration owner retains it for temp-table DDL.
+  await withClient(appPgUrl, async admin => {
+    const tempPrivileges = await admin.query<{ issuer: boolean; owner: boolean }>(`
+      SELECT pg_catalog.has_database_privilege('kilo_lease_issuer', current_database(), 'TEMP') AS issuer,
+             pg_catalog.has_database_privilege('kilocode_app', current_database(), 'TEMP') AS owner
+    `);
+    expect(tempPrivileges.rows[0]).toEqual({ issuer: false, owner: true });
+  });
+
+  // Setup fails closed if the issuer inherits TEMP through a role membership (per-membership
+  // INHERIT is available on PostgreSQL 16+).
+  if (expectedMajor >= 16) {
+    const tempGrantRole = `temp_grant_pg${expectedMajor}`;
+    await withClient(appPgUrl, async admin => {
+      await admin.query(`DROP ROLE IF EXISTS ${tempGrantRole}`);
+      await admin.query(`CREATE ROLE ${tempGrantRole} NOLOGIN`);
+      await admin.query(`GRANT TEMP ON DATABASE ${dbName} TO ${tempGrantRole}`);
+      await admin.query(`GRANT ${tempGrantRole} TO kilo_lease_issuer WITH INHERIT TRUE`);
+    });
+    try {
+      expect(
+        () => runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' }),
+        'issuer TEMP via role'
+      ).toThrow(/must not hold TEMP/);
+    } finally {
+      await withClient(appPgUrl, async admin => {
+        await admin.query(`REVOKE ${tempGrantRole} FROM kilo_lease_issuer`);
+        await admin.query(`REVOKE TEMP ON DATABASE ${dbName} FROM ${tempGrantRole}`);
+        await admin.query(`DROP ROLE ${tempGrantRole}`);
+      });
+      runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
+    }
+  }
+
   // Verify zero ownership changes to existing objects and issuer role hardening.
   await withClient(appPgUrl, async admin => {
     const issuerAttrs = await admin.query<{
@@ -518,6 +552,118 @@ async function runProductionShapedAppFixture(
       /is not a member of role|has not been granted membership in role/.test(message)
     )
   ).toEqual([]);
+
+  // Unfinalized roles that stage temp objects: finalization refuses ownership, and drop_lease
+  // destroys the staged object instead of reassigning it to kilocode_app.
+  const stagedRole = newMigrationRoleName(`4302${expectedMajor}`, 'app');
+  const stagedFunction = `staged_fn_${expectedMajor}`;
+  await withClient(dbUrlFor('kilo_lease_issuer', ISSUER_PASSWORD, dbName), async issuer => {
+    await issuer.query('SELECT kilo_mig_lease.provision_lease_role($1, $2, $3::timestamptz)', [
+      stagedRole,
+      await scramVerifier(randomPostgresPassword()),
+      new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+    ]);
+    await withClient(appPgUrl, async admin => {
+      await admin.query(`GRANT TEMP ON DATABASE ${dbName} TO ${stagedRole}`);
+    });
+    await issuer.query(`SET ROLE ${stagedRole}`);
+    await issuer.query(
+      `CREATE FUNCTION pg_temp.${stagedFunction}() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'`
+    );
+    await issuer.query('RESET ROLE');
+    await expect(
+      issuer.query('SELECT kilo_mig_lease.finalize_lease_role($1)', [stagedRole])
+    ).rejects.toThrow(/owns database objects before finalization/);
+    await issuer.query('SELECT kilo_mig_lease.block_lease($1)', [stagedRole]);
+    const dropped = await issuer.query<{ status: string }>(
+      'SELECT kilo_mig_lease.drop_lease($1) AS status',
+      [stagedRole]
+    );
+    expect(dropped.rows).toEqual([{ status: 'dropped' }]);
+    const staged = await issuer.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM pg_catalog.pg_proc WHERE proname = $1',
+      [stagedFunction]
+    );
+    expect(staged.rows[0]?.count).toBe('0');
+  });
+
+  // Dropping an unblocked unfinalized role with a staged temp object follows the same path.
+  const unblockedStagedRole = newMigrationRoleName(`4303${expectedMajor}`, 'app');
+  const unblockedFunction = `unblocked_fn_${expectedMajor}`;
+  await withClient(dbUrlFor('kilo_lease_issuer', ISSUER_PASSWORD, dbName), async issuer => {
+    await issuer.query('SELECT kilo_mig_lease.provision_lease_role($1, $2, $3::timestamptz)', [
+      unblockedStagedRole,
+      await scramVerifier(randomPostgresPassword()),
+      new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+    ]);
+    await withClient(appPgUrl, async admin => {
+      await admin.query(`GRANT TEMP ON DATABASE ${dbName} TO ${unblockedStagedRole}`);
+    });
+    await issuer.query(`SET ROLE ${unblockedStagedRole}`);
+    await issuer.query(
+      `CREATE FUNCTION pg_temp.${unblockedFunction}() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'`
+    );
+    await issuer.query('RESET ROLE');
+    const dropped = await issuer.query<{ status: string }>(
+      'SELECT kilo_mig_lease.drop_lease($1) AS status',
+      [unblockedStagedRole]
+    );
+    expect(dropped.rows).toEqual([{ status: 'dropped' }]);
+    const staged = await issuer.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM pg_catalog.pg_proc WHERE proname = $1',
+      [unblockedFunction]
+    );
+    expect(staged.rows[0]?.count).toBe('0');
+  });
+
+  // A finalized migration lease that owns an extended-statistics object in a temp schema must
+  // also be refused instead of reassigning ownership to kilocode_app.
+  const statsRole = newMigrationRoleName(`4304${expectedMajor}`, 'app');
+  expect(
+    await pgClient.createLease(issuerConn(dbName), {
+      roleName: statsRole,
+      passwordVerifier: await scramVerifier(randomPostgresPassword()),
+      validUntil: new Date(Date.now() + 15 * 60 * 1000),
+      target: 'app',
+    })
+  ).toEqual({ status: 'ok' });
+  await withClient(appPgUrl, async admin => {
+    await admin.query(`GRANT TEMP ON DATABASE ${dbName} TO ${statsRole}`);
+  });
+  await withClient(superHref, async superAdmin => {
+    await superAdmin.query(`GRANT ${statsRole} TO kilo_lease_issuer`);
+  });
+  const statsName = `lease_stats_${expectedMajor}`;
+  await withClient(dbUrlFor('kilo_lease_issuer', ISSUER_PASSWORD, dbName), async issuer => {
+    await issuer.query(`SET ROLE ${statsRole}`);
+    await issuer.query(`
+      CREATE TEMP TABLE lease_stats_source (a int, b int);
+      CREATE STATISTICS pg_temp.${statsName} (dependencies)
+        ON a, b FROM pg_temp.lease_stats_source;
+    `);
+    await issuer.query('RESET ROLE');
+    await issuer.query('SELECT kilo_mig_lease.block_lease($1)', [statsRole]);
+    const kept = await issuer.query<{ status: string }>(
+      'SELECT kilo_mig_lease.drop_lease($1) AS status',
+      [statsRole]
+    );
+    expect(kept.rows).toEqual([{ status: 'kept' }]);
+    const owners = await issuer.query<{ owner: string; schema: string }>(
+      `SELECT st.stxowner::pg_catalog.regrole::text AS owner, n.nspname AS schema
+       FROM pg_catalog.pg_statistic_ext st
+       JOIN pg_catalog.pg_namespace n ON n.oid = st.stxnamespace
+       WHERE st.stxname = $1`,
+      [statsName]
+    );
+    expect(owners.rows).toEqual([{ owner: statsRole, schema: expect.stringMatching(/^pg_temp/) }]);
+  });
+  await withClient(dbUrlFor('kilo_lease_issuer', ISSUER_PASSWORD, dbName), async issuer => {
+    const dropped = await issuer.query<{ status: string }>(
+      'SELECT kilo_mig_lease.drop_lease($1) AS status',
+      [statsRole]
+    );
+    expect(dropped.rows).toEqual([{ status: 'dropped' }]);
+  });
 
   // Issue ephemeral migration login via `kilo_lease_issuer`.
   const roleName = newMigrationRoleName(`4200${expectedMajor}`, 'app');
@@ -1021,6 +1167,33 @@ async function runProductionShapedAppFixture(
       }
     }
   }
+
+  // A tracked operator login issued before setup granted TEMP directly may not hold it yet.
+  // Rerunning setup restores TEMP on tracked operator logins and they can create temp objects.
+  await withClient(appPgUrl, async admin => {
+    await admin.query(`REVOKE TEMP ON DATABASE ${dbName} FROM ${roRole}`);
+    const revoked = await admin.query<{ has_temp: boolean }>(
+      "SELECT pg_catalog.has_database_privilege($1::name, current_database(), 'TEMP') AS has_temp",
+      [roRole]
+    );
+    expect(revoked.rows[0]?.has_temp).toBe(false);
+  });
+  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
+  await withClient(appPgUrl, async admin => {
+    const restored = await admin.query<{ role: string; has_temp: boolean }>(
+      `SELECT rolname AS role,
+              pg_catalog.has_database_privilege(rolname, current_database(), 'TEMP') AS has_temp
+       FROM pg_roles
+       WHERE rolname IN ($1, $2)`,
+      [roRole, opRole]
+    );
+    expect(restored.rows).toHaveLength(2);
+    expect(restored.rows.every(row => row.has_temp)).toBe(true);
+  });
+  await withClient(roUrl, async ro => {
+    await ro.query('SET default_transaction_read_only = off');
+    await ro.query('CREATE TEMP TABLE ro_tmp_after_rerun (id int)');
+  });
 
   // An active operator session is terminated on block (before the drop) and its login is removed.
   const roActive = new pg.Client({ connectionString: roUrl });

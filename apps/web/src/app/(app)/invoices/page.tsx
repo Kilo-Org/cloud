@@ -2,6 +2,7 @@ import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server'
 import {
   getStripeClient,
   isMissingStripeCustomerError,
+  isStripeApiSkipped,
 } from '@kilocode/web-shared/lib/stripe-client';
 import { isSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { InvoicesErrorState, InvoicesPageClient } from './InvoicesPageClient';
@@ -9,18 +10,11 @@ import { captureException } from '@sentry/nextjs';
 import { getStripeInvoices } from '@/lib/stripe';
 import type { UnifiedInvoice } from '@/types/billing';
 
-// Local development stacks set SKIP_STRIPE_API so fixtures never call Stripe;
-// there is no local invoice fixture for the personal invoices list, so render
-// the guided empty state instead of surfacing a connection error.
-function isLocalStripeSkipped(): boolean {
-  return process.env.NODE_ENV !== 'production' && process.env.SKIP_STRIPE_API === 'true';
-}
-
 async function getInvoicesForUser(user: {
   id: string;
   stripe_customer_id: string;
 }): Promise<UnifiedInvoice[]> {
-  if (!user.stripe_customer_id || isLocalStripeSkipped()) {
+  if (!user.stripe_customer_id || isStripeApiSkipped()) {
     return [];
   }
 
@@ -58,7 +52,7 @@ async function getBillingEmail(user: {
   google_user_email: string;
   stripe_customer_id: string;
 }): Promise<string> {
-  if (!user.stripe_customer_id || isLocalStripeSkipped()) {
+  if (!user.stripe_customer_id || isStripeApiSkipped()) {
     return user.google_user_email;
   }
 

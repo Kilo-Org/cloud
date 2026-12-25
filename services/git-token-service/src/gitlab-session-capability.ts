@@ -3,9 +3,22 @@ import { z } from 'zod';
 import { hasCanonicalEncryptedValueFormat } from './github-session-capability.js';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 import {
+  GitLabCapabilityCredentialSourceSchema,
+  GitLabSessionIdentitySchema,
+  type GitLabCapabilityCredentialSource,
+  type GitLabSessionCapabilityFailureReason,
+  type GitLabSessionIdentity,
+} from '@kilocode/worker-utils/github-authorization';
+import {
   GitLabProjectPathSchema,
   normalizeGitLabInstanceUrl,
 } from '@kilocode/worker-utils/gitlab-url';
+
+export type {
+  GitLabCapabilityCredentialSource,
+  GitLabSessionCapabilityFailureReason,
+  GitLabSessionIdentity,
+} from '@kilocode/worker-utils/github-authorization';
 
 const BOUND_CAPABILITY_PREFIX = CURRENT_CAPABILITY_PREFIX.gitlab;
 const CAPABILITY_PURPOSE = 'gitlab_scm_session';
@@ -57,34 +70,6 @@ const GITLAB_PROJECT_FAMILY_SEGMENT_PATTERN = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0
 
 const GITLAB_PROJECT_READ_METHODS: readonly string[] = ['GET', 'HEAD'];
 
-const GitLabSessionIdentitySchema = z
-  .object({
-    accountId: z.string().min(1).nullable(),
-    accountLogin: z.string().min(1).nullable(),
-  })
-  .strict()
-  .refine(identity => identity.accountId !== null || identity.accountLogin !== null);
-const GitLabProjectTokenDigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
-const GitLabCredentialIdSchema = z.object({ credentialId: z.uuid() });
-const GitLabCredentialFenceSchema = GitLabCredentialIdSchema.extend({
-  credentialVersion: z.number().int().positive(),
-});
-const GitLabCapabilityCredentialSourceSchema = z.union([
-  z.object({ type: z.literal('integration') }).strict(),
-  GitLabCredentialIdSchema.extend({ type: z.literal('integration') }).strict(),
-  GitLabCredentialFenceSchema.extend({ type: z.literal('integration') }).strict(),
-  z
-    .object({
-      type: z.literal('project'),
-      projectId: z.number().int().positive(),
-      tokenDigest: GitLabProjectTokenDigestSchema,
-    })
-    .strict(),
-  GitLabCredentialFenceSchema.extend({
-    type: z.literal('project'),
-    projectId: z.number().int().positive(),
-  }).strict(),
-]);
 const GitLabSessionCapabilityClaimsBaseSchema = z.object({
   purpose: z.literal(CAPABILITY_PURPOSE),
   userId: z.string().min(1),
@@ -109,10 +94,6 @@ const GitLabSessionCapabilityClaimsSchema = GitLabSessionCapabilityClaimsBaseSch
   );
 
 export type GitLabAuthType = 'oauth' | 'pat';
-export type GitLabSessionIdentity = z.infer<typeof GitLabSessionIdentitySchema>;
-export type GitLabCapabilityCredentialSource = z.infer<
-  typeof GitLabCapabilityCredentialSourceSchema
->;
 export type GitLabSessionCapabilitySubject = {
   userId: string;
   outboundContainerId: string;
@@ -215,10 +196,6 @@ export function validateGitLabSessionCapabilityPath(
         : 'git',
   };
 }
-export type GitLabSessionCapabilityFailureReason =
-  | 'invalid_capability'
-  | 'expired_capability'
-  | 'capability_configuration_error';
 export class GitLabSessionCapabilityError extends Error {
   constructor(readonly reason: GitLabSessionCapabilityFailureReason) {
     super(reason);

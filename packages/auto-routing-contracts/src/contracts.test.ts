@@ -38,8 +38,11 @@ import {
   RegisterBenchmarkProfilesRequestSchema,
   RefreshBenchmarkProfilesRequestSchema,
   SyncBenchmarkSubscriptionsRequestSchema,
+  buildBenchmarkModelTotals,
+  compareBenchmarkModelTotals,
   resolveBenchmarkIdentity,
 } from './benchmark';
+import { benchmarkEffortsForVariantKeys, resolveConcreteCatalogModel } from './reasoning-variants';
 import { POLICY_SETTING_VALUE_DEFAULTS } from './policy-settings';
 import {
   CustomRouterAliasTargetsSchema,
@@ -1240,5 +1243,101 @@ describe('resolveVariantIdentity', () => {
     expect(resolveVariantIdentity({ variant: null })).toBeNull();
     expect(resolveVariantIdentity({ variant: undefined, reasoningEffort: null })).toBeNull();
     expect(resolveVariantIdentity({})).toBeNull();
+  });
+});
+
+describe('benchmark consolidation helpers', () => {
+  it('orders by accuracy, then lowest known cost, then pair name', () => {
+    const pairs = [
+      { model: 'b', cost: null, accuracy: 0.9 },
+      { model: 'a', cost: 0.02, accuracy: 0.9 },
+      { model: 'c', cost: 0.01, accuracy: 0.9 },
+      { model: 'd', cost: null, accuracy: 0.95 },
+    ].map(({ model, cost, accuracy }) =>
+      buildBenchmarkModelTotals({
+        model,
+        scoreSum: accuracy,
+        cases: 1,
+        costSum: cost,
+        costedCases: cost === null ? 0 : 1,
+        errors: 0,
+        timeouts: 0,
+      })
+    );
+    expect([...pairs].sort(compareBenchmarkModelTotals).map(pair => pair.model)).toEqual([
+      'd',
+      'c',
+      'a',
+      'b',
+    ]);
+  });
+
+  it('rounds totals and keeps unknown costs null while preserving a known zero', () => {
+    const free = buildBenchmarkModelTotals({
+      model: 'model',
+      scoreSum: 0.123456,
+      cases: 3,
+      routeHits: 2,
+      routeGraded: 3,
+      costSum: 0,
+      costedCases: 2,
+      errors: 0,
+      timeouts: 0,
+    });
+    expect(free).toMatchObject({
+      accuracy: 0.0412,
+      routeAccuracy: 0.6667,
+      costPerCaseUsd: 0,
+      totalCostUsd: 0,
+      uncostedCases: 1,
+    });
+    const unknown = buildBenchmarkModelTotals({
+      model: 'model',
+      scoreSum: 1,
+      cases: 2,
+      costSum: null,
+      costedCases: 1,
+      errors: 0,
+      timeouts: 0,
+    });
+    expect(unknown.costPerCaseUsd).toBeNull();
+    expect(unknown.totalCostUsd).toBeNull();
+    expect(unknown.uncostedCases).toBe(2);
+    const uncosted = buildBenchmarkModelTotals({
+      model: 'model',
+      scoreSum: 1,
+      cases: 2,
+      costSum: 0,
+      costedCases: 0,
+      errors: 0,
+      timeouts: 0,
+    });
+    expect(uncosted.costPerCaseUsd).toBeNull();
+    expect(uncosted.totalCostUsd).toBeNull();
+    expect(uncosted.uncostedCases).toBe(2);
+  });
+
+  it('returns [null] for the default effort and keys for configured efforts', () => {
+    expect(benchmarkEffortsForVariantKeys([])).toEqual([null]);
+    expect(benchmarkEffortsForVariantKeys(['low', 'high'])).toEqual(['low', 'high']);
+  });
+
+  it('rejects malformed, blank, dangling, and alias-to-alias catalog targets', () => {
+    const models = new Map(
+      [
+        { id: '~alias/valid', alias_target: 'vendor/model' },
+        { id: '~alias/blank', alias_target: '   ' },
+        { id: '~alias/object', alias_target: { id: 'vendor/model' } },
+        { id: '~alias/dangling', alias_target: 'vendor/missing' },
+        { id: '~alias/chain', alias_target: '~alias/valid' },
+        { id: 'vendor/model' },
+      ].map(model => [model.id, model] as const)
+    );
+    expect(resolveConcreteCatalogModel('~alias/valid', models)?.id).toBe('vendor/model');
+    expect(resolveConcreteCatalogModel('vendor/model', models)?.id).toBe('vendor/model');
+    expect(resolveConcreteCatalogModel('~alias/blank', models)).toBeUndefined();
+    expect(resolveConcreteCatalogModel('~alias/object', models)).toBeUndefined();
+    expect(resolveConcreteCatalogModel('~alias/dangling', models)).toBeUndefined();
+    expect(resolveConcreteCatalogModel('~alias/chain', models)).toBeUndefined();
   });
 });

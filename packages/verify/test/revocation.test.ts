@@ -67,6 +67,17 @@ function advance(ms: number): void {
   vi.setSystemTime(Date.now() + ms);
 }
 
+/**
+ * Waits for the feed's async work without touching the fake Date clock: `vi.waitFor` advances
+ * fake timers by its poll interval, which would blur the exact head-age boundary under test.
+ */
+async function waitForFeedCalls(expected: number): Promise<void> {
+  for (let attempt = 0; attempt < 1_000 && h.feed.calls < expected; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 1));
+  }
+  expect(h.feed.calls).toBe(expected);
+}
+
 /** A UTS access token living `lifetimeSeconds`, issued now. */
 async function verify(lifetimeSeconds = 600): Promise<VerifyResult> {
   const token = await sign(h.uts, utsClaims({ exp: nowSeconds() + lifetimeSeconds }));
@@ -91,6 +102,7 @@ describe('request-driven revalidation', () => {
       2,
       false,
     ],
+    ['a request with a head at 30 s old waits for the refresh', FEED_WAIT_AFTER_MS, 2, true],
     ['a request with a head over 30 s old waits for the refresh', FEED_WAIT_AFTER_MS + 1, 2, true],
   ])('%s', async (_name, after, fetches, waits) => {
     expect(await verify()).toMatchObject({ ok: true });
@@ -104,7 +116,7 @@ describe('request-driven revalidation', () => {
       return result;
     });
     if (waits) {
-      await vi.waitFor(() => expect(h.feed.calls).toBe(fetches));
+      await waitForFeedCalls(fetches);
       expect(settled).toBe(false);
       held.release();
       expect(await pending).toMatchObject({ ok: true });

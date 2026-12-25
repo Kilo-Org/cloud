@@ -1544,6 +1544,9 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       'answerPermission',
       'interruptSession',
       'rejectQuestion',
+      'createTerminal',
+      'resizeTerminal',
+      'closeTerminal',
     ]) {
       const options = { path: `/trpc/${path}`, method: 'POST' };
       const admitted = await request(write, options);

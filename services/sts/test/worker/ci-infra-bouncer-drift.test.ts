@@ -56,16 +56,25 @@ async function verify(body: Record<string, string>): Promise<VerifyOutcome> {
 }
 
 describe(`shipped ${WORKLOAD} policy`, () => {
-  it('grants only the webhook secret, in the production STS environment', () => {
+  it('grants the webhook and the three read-only keys of its own folder, in production', () => {
     const policy = policyIndex.get('production', WORKLOAD);
     if (policy === null) throw new Error(`${WORKLOAD} is not served in production`);
     expect(policy.environments).toEqual(['production']);
     expect(policy.identity.kind === 'github-oidc' ? policy.identity.environment : undefined).toBe(
       'infra-drift'
     );
-    expect(policy.secrets).toEqual(['KWF_SLACK_ALERT_WEBHOOK_URL']);
+    expect(policy.secrets).toEqual([
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+      'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_STRIPE_KEY',
+      'BOUNCER_INFRA_SUPABASE_TOKEN',
+    ]);
+    expect(policy.localOnlySecrets).toEqual([
+      'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_STRIPE_KEY',
+      'BOUNCER_INFRA_SUPABASE_TOKEN',
+    ]);
     expect(policy.scopes).toEqual([]);
-    expect(policy.dynamic).toEqual([]);
     expect(bundleFolder(policy).path).toBe(`/ci/${WORKLOAD}`);
     expect(policyIndex.get('development', WORKLOAD)).toBeNull();
   });

@@ -121,7 +121,7 @@ describe('organization Kilo Pass mappers', () => {
 
     expect(toDetailPresentation({ tier: 'tier_19', terms: apiTerms, cadence: 'yearly' })).toEqual({
       terms: apiTerms,
-      cadence: 'annual',
+      cadence: 'yearly',
     });
   });
 

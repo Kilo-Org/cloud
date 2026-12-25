@@ -18,6 +18,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { FEED_HEAD_TYPE, UTS_FEED_KID_PREFIX, UTS_TOKEN_KID_PREFIX } from '@kilocode/verify';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { SignJWT, base64url, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { AuditLog } from '../../src/audit/log';
 import type { Env } from '../../src/env';
@@ -25,7 +26,6 @@ import { InfisicalClient } from '../../src/infisical/client';
 import { SecretCrudDO } from '../../src/dos/SecretCrudDO';
 import { getSecretCrudStub } from '../../src/dos/stubs';
 import { loadPolicies } from '../../src/policy/load';
-import { sha256Hex } from '../../src/secret-crud/gates';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
 import { serveSecretCrud, type SecretCrudDeps } from '../../src/secret-crud/serve';
 import type { StaffIdentity } from '../../src/secret-crud/staff-token';

@@ -71,10 +71,12 @@ function ProviderRow({
  * Which provider a new key belongs to.
  *
  * The list is the server's own, so the app offers exactly the providers the add
- * form accepts — including the ones an organization has to be enabled for, which
- * the server only lists where they are allowed. Choosing a provider opens the
- * key form with that provider fixed, because the two steps cannot share one
- * screen without the provider list pushing the field off a phone.
+ * form accepts. After checking signed organization scope and organization
+ * membership, `listProviders` returns the full static `BYOK_PROVIDERS`
+ * catalog; it does not filter by per-organization provider enablement.
+ * Choosing a provider opens the key form with that provider fixed, because the
+ * two steps cannot share one screen without the provider list pushing the
+ * field off a phone.
  */
 export function ProviderKeyProviderPickerScreen({
   organizationId,

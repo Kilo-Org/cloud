@@ -5,7 +5,8 @@ import {
   canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
 import { requireAppShellUser } from '@/lib/app-shell/session';
-import { loadAppShellOrganization, readSearchParam } from '@/lib/app-shell/guards';
+import { loadAppShellOrganization } from '@/lib/app-shell/guards';
+import { resolveAppShellIntegrationOutcome } from '@/lib/app-shell/integration-outcome';
 import {
   APP_SHELL_PLATFORM_LABELS,
   APP_SHELL_PREFIX,
@@ -54,23 +55,14 @@ export default async function AppShellOrganizationIntegrationPage({
     );
   }
 
-  const label = APP_SHELL_PLATFORM_LABELS[platform];
-  const success = readSearchParam(search, 'success') !== undefined;
-  const error = readSearchParam(search, 'error');
+  const outcome = resolveAppShellIntegrationOutcome({
+    platform,
+    search,
+    organizationName: access.organization.name,
+  });
+  if (outcome) return <ShellOutcome {...outcome} />;
 
-  if (success || error) {
-    return (
-      <ShellOutcome
-        kind={success ? 'success' : 'failure'}
-        title={success ? `${label} connected` : `${label} not connected`}
-        description={
-          success
-            ? `${access.organization.name} can now use this ${label} connection.`
-            : `The ${label} connection did not complete. Close this window and try again from the Kilo App.`
-        }
-      />
-    );
-  }
+  const label = APP_SHELL_PLATFORM_LABELS[platform];
 
   return (
     <>

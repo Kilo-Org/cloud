@@ -27,6 +27,7 @@ import type {
   ReviewAgentsConfig,
 } from './types';
 import { InternalStatusResponseSchema } from './types';
+import { BitbucketWorkspaceSlugSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { normalizeSandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { doNameForAttempt } from './do-name';
 import { readCodeReviewInfraSecret } from './secrets';
@@ -55,7 +56,6 @@ import {
 } from './bitbucket-cloud-review-skill';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const BITBUCKET_SLUG_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const GIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 
 type BitbucketCloudReviewSessionInput = SessionInput &
@@ -86,11 +86,11 @@ export function isBitbucketCloudReviewSessionInput(
     typeof sessionInput.bitbucketWorkspaceUuid === 'string' &&
     UUID_PATTERN.test(sessionInput.bitbucketWorkspaceUuid) &&
     typeof sessionInput.bitbucketWorkspaceSlug === 'string' &&
-    BITBUCKET_SLUG_PATTERN.test(sessionInput.bitbucketWorkspaceSlug) &&
+    BitbucketWorkspaceSlugSchema.safeParse(sessionInput.bitbucketWorkspaceSlug).success &&
     typeof sessionInput.bitbucketRepositoryUuid === 'string' &&
     UUID_PATTERN.test(sessionInput.bitbucketRepositoryUuid) &&
     typeof sessionInput.bitbucketRepositorySlug === 'string' &&
-    BITBUCKET_SLUG_PATTERN.test(sessionInput.bitbucketRepositorySlug) &&
+    BitbucketWorkspaceSlugSchema.safeParse(sessionInput.bitbucketRepositorySlug).success &&
     typeof sessionInput.bitbucketIntegrationId === 'string' &&
     UUID_PATTERN.test(sessionInput.bitbucketIntegrationId) &&
     typeof sessionInput.bitbucketPullRequestId === 'number' &&

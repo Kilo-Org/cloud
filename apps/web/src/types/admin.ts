@@ -153,6 +153,14 @@ export const sortableFields = [
 
 export type SortableField = (typeof sortableFields)[number];
 
+export const STYTCH_FINGERPRINT_TYPES = [
+  'visitor_fingerprint',
+  'browser_fingerprint',
+  'network_fingerprint',
+  'hardware_fingerprint',
+] as const;
+
+export type StytchFingerprintType = (typeof STYTCH_FINGERPRINT_TYPES)[number];
 export const ascendingFirstFields: SortableField[] = ['google_user_email'];
 
 export type OrganizationSortableField =

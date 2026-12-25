@@ -9,7 +9,6 @@ import { useUser } from '@/hooks/useUser';
 import { useTRPC } from '@/lib/trpc/utils';
 import PersonalAppSidebar from './PersonalAppSidebar';
 import OrganizationAppSidebar from './OrganizationAppSidebar';
-import { compareOrganizationsForDefault } from '@/lib/organizations/sales-demo-sort';
 import { isSidebarFooterRoute } from './sidebar-footer-routes';
 import { useKFactorySidebarAccess } from './use-kfactory-sidebar-access';
 
@@ -47,11 +46,9 @@ export default function AppSidebar({ kfactoryAvailable = false, ...props }: AppS
       trpc: { context: { skipBatch: true } },
     })
   );
-  // Match the server-side default (sales demo org, then oldest org) so the
-  // sidebar org is consistent with getProfileRedirectPath.
-  const defaultOrganizationId = organizations?.length
-    ? [...organizations].sort(compareOrganizationsForDefault)[0].organizationId
-    : null;
+  // organizations.list already returns memberships in defaultOrganizationOrderBy
+  // order, so the first entry is the canonical default used by redirects too.
+  const defaultOrganizationId = organizations?.[0]?.organizationId ?? null;
   const previousSidebarOpen = useRef<boolean | null>(null);
   const currentSidebarOpen = useRef(open);
   const sidebarActions = useRef({ setOpenMobile, setOpenTransient });

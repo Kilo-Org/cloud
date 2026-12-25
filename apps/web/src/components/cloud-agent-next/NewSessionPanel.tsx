@@ -1,6 +1,5 @@
 'use client';
 
-import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Arrow as PopoverArrow } from '@radix-ui/react-popover';
@@ -45,7 +44,6 @@ import { useSlashCommandAutocomplete } from '@/hooks/useSlashCommandAutocomplete
 import { commandsOrDefault } from '@cloud-agent-shared';
 import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
 import { useOrganizationDefaults } from '@/app/api/organizations/hooks';
-import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import {
   selectedProfileIdAtom,
@@ -56,6 +54,7 @@ import {
   type RepositoryPlatform,
 } from '@/components/shared/RepositoryCombobox';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
+import { catalogModelToOption } from '@/components/shared/model-option';
 import { formatShortModelDisplayName } from '@/lib/format-model-name';
 import type { ModeOption } from '@/components/shared/ModeCombobox';
 import { CloudAgentModeCombobox } from './CloudAgentModeCombobox';
@@ -229,15 +228,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   const allModels = modelsData?.data || [];
 
   const allModelOptions = useMemo<ModelOption[]>(
-    () =>
-      allModels.map(model => ({
-        id: model.id,
-        name: modelNameWithRetirement(model),
-        isFree: model.isFree,
-        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-        hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: findModelVariantKeys(model.opencode, model.id),
-      })),
+    () => allModels.map(catalogModelToOption),
     [allModels]
   );
 

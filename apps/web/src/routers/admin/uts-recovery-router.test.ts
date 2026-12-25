@@ -22,7 +22,10 @@ import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { utsCredentialRecoveryOperator } from '@kilocode/web-shared/lib/uts-bff/credential-recovery-operator';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { mintOperatorBrowserToken } from '@/lib/admin/operator-browser-token';
-import { UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE } from '@/lib/admin/uts-recovery-messages';
+import {
+  UTS_RECOVERY_CLEAR_REASON_MAX,
+  UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE,
+} from '@/lib/admin/uts-recovery-messages';
 import { clearUtsAccountRecoveryInWeb } from '@kilocode/web-shared/lib/uts-bff/credential-recovery-clear';
 
 jest.mock('@/lib/admin/operator-browser-token', () => ({
@@ -472,6 +475,37 @@ describe('admin.utsRecovery.clear', () => {
           message: UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE,
         });
         expect(repairMirror).not.toHaveBeenCalled();
+      })
+    );
+  });
+
+  it('accepts a trimmed reason at the max length', async () => {
+    await withEnforcedAdminNetwork(() =>
+      withAdminStepUpEnabled(async () => {
+        const { subject, caller } = await givenOperatorAndTarget();
+        await expect(
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: `  ${'x'.repeat(UTS_RECOVERY_CLEAR_REASON_MAX)}  `,
+            operationId: OPERATION_ID,
+          })
+        ).resolves.toEqual({ outcome: 'cleared', sourceVersion: 42 });
+      })
+    );
+  });
+
+  it('rejects a reason one character over the max length', async () => {
+    await withEnforcedAdminNetwork(() =>
+      withAdminStepUpEnabled(async () => {
+        const { subject, caller } = await givenOperatorAndTarget();
+        await expect(
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: 'x'.repeat(UTS_RECOVERY_CLEAR_REASON_MAX + 1),
+            operationId: OPERATION_ID,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        expect(clearCredentialRecovery).not.toHaveBeenCalled();
       })
     );
   });

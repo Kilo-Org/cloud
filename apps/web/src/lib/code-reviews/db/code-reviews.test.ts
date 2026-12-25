@@ -18,7 +18,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, getTableColumns, inArray } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
 import type { CodeReviewCouncilResult, ManualCodeReviewConfig } from '@kilocode/db/schema-types';
@@ -3189,6 +3189,215 @@ describe('resetCodeReviewForRetry', () => {
     expect(stored?.status).toBe('failed');
     expect(stored?.dispatch_reservation_id).toBeNull();
     expect(stored?.error_message).toBe('Dispatch failed: actual\ufffdNUL');
+  });
+
+  it('atomically fails non-terminal attempts and leaves terminal attempts untouched', async () => {
+    const reservationId = crypto.randomUUID();
+    const reviewId = await insertReview('queued', {
+      dispatch_reservation_id: reservationId,
+    });
+    const queuedAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'queued',
+    });
+    const runningAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+    const completedAttempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'completed',
+    });
+
+    await expect(
+      failReservedQueuedReview(
+        reviewId,
+        reservationId,
+        'Dispatch failed: upstream unavailable',
+        'upstream_error'
+      )
+    ).resolves.toBe(true);
+
+    const stored = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, reviewId),
+    });
+    expect(stored).toEqual(
+      expect.objectContaining({
+        status: 'failed',
+        dispatch_reservation_id: null,
+        error_message: 'Dispatch failed: upstream unavailable',
+        terminal_reason: 'upstream_error',
+        completed_at: expect.any(String),
+      })
+    );
+
+    const attempts = await db
+      .select()
+      .from(cloud_agent_code_review_attempts)
+      .where(eq(cloud_agent_code_review_attempts.code_review_id, reviewId));
+    const byId = new Map(attempts.map(attempt => [attempt.id, attempt]));
+    expect(byId.get(queuedAttempt.id)).toEqual(
+      expect.objectContaining({
+        status: 'failed',
+        error_message: 'Dispatch failed: upstream unavailable',
+        terminal_reason: 'upstream_error',
+        completed_at: expect.any(String),
+      })
+    );
+    expect(byId.get(runningAttempt.id)).toEqual(
+      expect.objectContaining({
+        status: 'failed',
+        error_message: 'Dispatch failed: upstream unavailable',
+        terminal_reason: 'upstream_error',
+        completed_at: expect.any(String),
+      })
+    );
+    expect(byId.get(completedAttempt.id)).toEqual(
+      expect.objectContaining({
+        status: 'completed',
+        error_message: null,
+        terminal_reason: null,
+        completed_at: completedAttempt.completed_at,
+      })
+    );
+  });
+
+  it('returns false without mutation when the dispatch reservation changed', async () => {
+    const reservationId = crypto.randomUUID();
+    const reviewId = await insertReview('queued', {
+      dispatch_reservation_id: reservationId,
+    });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+
+    await expect(
+      failReservedQueuedReview(reviewId, crypto.randomUUID(), 'Dispatch failed', 'upstream_error')
+    ).resolves.toBe(false);
+
+    const stored = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, reviewId),
+    });
+    expect(stored).toEqual(
+      expect.objectContaining({
+        status: 'queued',
+        dispatch_reservation_id: reservationId,
+        error_message: null,
+        terminal_reason: null,
+        completed_at: null,
+      })
+    );
+    const storedAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt.id),
+    });
+    expect(storedAttempt).toEqual(
+      expect.objectContaining({
+        status: 'running',
+        error_message: null,
+        terminal_reason: null,
+        completed_at: null,
+      })
+    );
+  });
+
+  it('rolls back the parent review when an attempt write is rejected', async () => {
+    const reservationId = crypto.randomUUID();
+    const reviewId = await insertReview('queued', {
+      dispatch_reservation_id: reservationId,
+    });
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+    });
+
+    try {
+      await db.execute(sql`
+        CREATE FUNCTION test_reject_fail_reserved_attempt() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'attempt write rejected by test trigger';
+        END;
+        $$ LANGUAGE plpgsql
+      `);
+      await db.execute(sql`
+        CREATE TRIGGER test_reject_fail_reserved_attempt
+        BEFORE UPDATE ON cloud_agent_code_review_attempts
+        FOR EACH ROW WHEN (NEW.status = 'failed')
+        EXECUTE FUNCTION test_reject_fail_reserved_attempt()
+      `);
+
+      await expect(
+        failReservedQueuedReview(
+          reviewId,
+          reservationId,
+          'Dispatch failed: upstream unavailable',
+          'upstream_error'
+        )
+      ).rejects.toMatchObject({
+        cause: expect.objectContaining({ message: 'attempt write rejected by test trigger' }),
+      });
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER IF EXISTS test_reject_fail_reserved_attempt ON cloud_agent_code_review_attempts
+      `);
+      await db.execute(sql`DROP FUNCTION IF EXISTS test_reject_fail_reserved_attempt()`);
+    }
+
+    const stored = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, reviewId),
+    });
+    expect(stored).toEqual(
+      expect.objectContaining({
+        status: 'queued',
+        dispatch_reservation_id: reservationId,
+        error_message: null,
+        terminal_reason: null,
+        completed_at: null,
+      })
+    );
+    const storedAttempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attempt.id),
+    });
+    expect(storedAttempt).toEqual(
+      expect.objectContaining({
+        status: 'running',
+        error_message: null,
+        terminal_reason: null,
+        completed_at: null,
+      })
+    );
+  });
+
+  it('creates a failed billing attempt when the reserved review has no attempt yet', async () => {
+    const reservationId = crypto.randomUUID();
+    const reviewId = await insertReview('queued', {
+      dispatch_reservation_id: reservationId,
+    });
+
+    await expect(
+      failReservedQueuedReview(
+        reviewId,
+        reservationId,
+        'Insufficient credits for code review',
+        'billing',
+        { createAttemptIfMissing: true }
+      )
+    ).resolves.toBe(true);
+
+    const attempts = await db
+      .select()
+      .from(cloud_agent_code_review_attempts)
+      .where(eq(cloud_agent_code_review_attempts.code_review_id, reviewId));
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]).toEqual(
+      expect.objectContaining({
+        attempt_number: 1,
+        status: 'failed',
+        error_message: 'Insufficient credits for code review',
+        terminal_reason: 'billing',
+        completed_at: expect.any(String),
+      })
+    );
   });
 });
 

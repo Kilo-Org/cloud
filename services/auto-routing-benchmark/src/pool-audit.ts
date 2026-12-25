@@ -5,6 +5,7 @@ import {
   LATENCY_TOTAL_WEIGHT,
   LATENCY_WEIGHT,
   getReasoningVariantKeys,
+  resolveConcreteCatalogModel,
   type CandidatePricing,
   type ProductionTokenProfile,
   type RoutingTable,
@@ -596,10 +597,7 @@ export function auditPlatformPools(params: {
   };
 
   const resolveCatalogCandidate = (kiloId: string): ResolvedCatalogCandidate | null => {
-    const selected = modelsById.get(kiloId);
-    const resolved = selected?.id.startsWith('~')
-      ? modelsById.get(selected.alias_target ?? '')
-      : selected;
+    const resolved = resolveConcreteCatalogModel(kiloId, modelsById);
     if (!resolved) {
       recordExclusion(kiloId, 'missing_from_catalog');
       return null;

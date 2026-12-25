@@ -5,6 +5,7 @@ import type { AdminActionAuditAction } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import { STYTCH_FINGERPRINT_TYPES } from '@/types/admin';
 import type * as StripeModule from '@/lib/stripe';
 
 jest.mock('@/lib/stripe', (): typeof StripeModule => {
@@ -31,6 +32,36 @@ describe('admin sensitive read audit', () => {
       .where(inArray(admin_action_audit_logs.actor_id, actorIds));
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, actorIds));
     actorIds.length = 0;
+  });
+
+  test('getStytchFingerprints accepts every shared fingerprint type and rejects unknown types', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const target = await insertTestUser();
+    actorIds.push(admin.id, target.id);
+    const caller = await createSessionCallerForUser(admin.id);
+    const expectedFingerprintTypes = [
+      'visitor_fingerprint',
+      'browser_fingerprint',
+      'network_fingerprint',
+      'hardware_fingerprint',
+    ] as const;
+
+    expect(STYTCH_FINGERPRINT_TYPES).toEqual(expectedFingerprintTypes);
+
+    for (const fingerprintType of expectedFingerprintTypes) {
+      const result = await caller.admin.users.getStytchFingerprints({
+        kilo_user_id: target.id,
+        fingerprint_type: fingerprintType,
+      });
+      expect(result.fingerprintType).toBe(fingerprintType);
+    }
+
+    await expect(
+      caller.admin.users.getStytchFingerprints({
+        kilo_user_id: target.id,
+        fingerprint_type: 'unknown_fingerprint' as 'visitor_fingerprint',
+      })
+    ).rejects.toThrow();
   });
 
   test('getStytchFingerprints records the fingerprint type against the target user', async () => {

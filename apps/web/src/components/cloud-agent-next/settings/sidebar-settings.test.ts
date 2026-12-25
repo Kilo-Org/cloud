@@ -395,6 +395,13 @@ describe('syncWorkspaceOrderMutationCaches', () => {
       ],
       USER_ID
     );
+    const matchingSummary = workspaceSummaryKey('org-1', USER_ID);
+    const otherOrgSummary = workspaceSummaryKey('org-2', USER_ID);
+    const otherUserSummary = workspaceSummaryKey('org-1', OTHER_USER_ID);
+    const summaryData = { workspaces: [{ worktreeId: 'worktree_1' }] };
+    queryClient.setQueryData(matchingSummary, summaryData);
+    queryClient.setQueryData(otherOrgSummary, summaryData);
+    queryClient.setQueryData(otherUserSummary, summaryData);
 
     const completeData = workspaceListData([{ workspaceOrder: 'manual', nextCursor: null }]);
     const multiPage = workspaceListData([
@@ -432,21 +439,34 @@ describe('syncWorkspaceOrderMutationCaches', () => {
     expect(queryClient.getQueryData(singleIncomplete)).toEqual(incompleteData);
     expect(queryClient.getQueryData(otherUserComplete)).toEqual(completeData);
 
-    expect(invalidate).toHaveBeenCalledTimes(1);
-    const [filter] = invalidate.mock.calls[0] ?? [];
-    expect(filter?.queryKey).toEqual([['cliSessionsV2', 'listWorkspaces']]);
-    const predicate = filter?.predicate;
-    expect(typeof predicate).toBe('function');
-    const matches = (key: readonly unknown[]) => {
+    expect(invalidate).toHaveBeenCalledTimes(2);
+    const filters = invalidate.mock.calls.map(([filter]) => filter);
+    const filterFor = (path: string) =>
+      filters.find(filter => {
+        const first = filter?.queryKey?.[0];
+        return Array.isArray(first) && first[1] === path;
+      });
+    const listFilter = filterFor('listWorkspaces');
+    expect(listFilter?.queryKey).toEqual([['cliSessionsV2', 'listWorkspaces']]);
+    const matchesList = (key: readonly unknown[]) => {
       const query = queryClient.getQueryCache().find({ queryKey: key, exact: true });
-      return query ? Boolean(predicate?.(query)) : false;
+      return query ? Boolean(listFilter?.predicate?.(query)) : false;
     };
-    expect(matches(paginated)).toBe(true);
-    expect(matches(singleIncomplete)).toBe(true);
-    expect(matches(empty)).toBe(true);
-    expect(matches(personalComplete)).toBe(false);
-    expect(matches(orgComplete)).toBe(false);
-    expect(matches(otherUserComplete)).toBe(false);
+    expect(matchesList(paginated)).toBe(true);
+    expect(matchesList(singleIncomplete)).toBe(true);
+    expect(matchesList(empty)).toBe(true);
+    expect(matchesList(personalComplete)).toBe(false);
+    expect(matchesList(orgComplete)).toBe(false);
+    expect(matchesList(otherUserComplete)).toBe(false);
+    const summaryFilter = filterFor('workspaceSummaries');
+    expect(summaryFilter?.queryKey).toEqual([['cliSessionsV2', 'workspaceSummaries']]);
+    const matchesSummary = (key: readonly unknown[]) => {
+      const query = queryClient.getQueryCache().find({ queryKey: key, exact: true });
+      return query ? Boolean(summaryFilter?.predicate?.(query)) : false;
+    };
+    expect(matchesSummary(matchingSummary)).toBe(true);
+    expect(matchesSummary(otherOrgSummary)).toBe(true);
+    expect(matchesSummary(otherUserSummary)).toBe(false);
   });
 
   it('patches user-scoped personal caches without an input and fails closed when currentUserId is omitted', () => {

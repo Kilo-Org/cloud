@@ -35,6 +35,7 @@ import {
   WebAuthorityReadinessCheckRequestSchema,
   WebMirrorImportRequestSchema,
 } from '@kilocode/uts-contracts';
+import { errorFields } from '../audit/maintenance';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import { type BulkImportDeps } from './bulk-readiness';
@@ -324,7 +325,14 @@ export async function handleInternalRequest(
       return jsonResponse(await deps.selectedOrganizationMcpCurrent(parsed.data), 200, {
         'Cache-Control': 'no-store',
       });
-    } catch {
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.internal.selected_org_current_failed',
+          route: 'selected_org_mcp_current',
+          ...errorFields(error),
+        })
+      );
       return unavailable(NO_VERIFIER_RETRY_SECONDS);
     }
   }
@@ -338,7 +346,14 @@ export async function handleInternalRequest(
       return jsonResponse(await deps.selectedOrganizationMobileCurrent(parsed.data), 200, {
         'Cache-Control': 'no-store',
       });
-    } catch {
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.internal.selected_org_current_failed',
+          route: 'selected_org_mobile_current',
+          ...errorFields(error),
+        })
+      );
       return unavailable(NO_VERIFIER_RETRY_SECONDS);
     }
   }

@@ -56,11 +56,23 @@ export function TriggerFormAgent({
 }: TriggerFormAgentProps) {
   const { t } = useTranslation();
   const models = useAvailableModels(organizationId, 'shared_services');
-  const environments = useTriggerEnvironments(organizationId, draft.repository);
+  // A saved name is resolved up front so the row can show it before the picker
+  // opens; the list itself is only needed then.
+  const environmentsEnabled =
+    openSheet === 'environment' || (draft.environmentId !== null && draft.environmentId.length > 0);
+  const environments = useTriggerEnvironments(
+    organizationId,
+    draft.repository,
+    environmentsEnabled
+  );
   // The server checks a profile against the run's owner: a trigger that runs as
   // its creator takes the caller's own profiles, never the organization's.
-  // Loaded up front so a saved profile's name shows before the sheet is opened.
-  const profiles = useTriggerProfiles(draft.runAsCreator ? undefined : organizationId, true);
+  const profilesEnabled =
+    openSheet === 'profile' || (draft.profileId !== null && draft.profileId.length > 0);
+  const profiles = useTriggerProfiles(
+    draft.runAsCreator ? undefined : organizationId,
+    profilesEnabled
+  );
   const isCustomAgent = !BUILTIN_AGENT_MODES.some(mode => mode === draft.agent);
   const { markTouched, shownProblem } = useTouchedProblems(problems);
   // TanStack Query v5 resets a no-data query to `pending` when it refetches,

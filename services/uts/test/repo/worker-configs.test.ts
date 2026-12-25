@@ -3,6 +3,12 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  ANDROID_APP_PACKAGE_NAME,
+  ANDROID_PLAY_SIGNING_CERT_FINGERPRINT,
+  ANDROID_UPLOAD_CERT_FINGERPRINT,
+  fingerprintToAndroidOrigin,
+} from '@kilocode/app-shared/universal-links';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
@@ -558,6 +564,18 @@ describe('the UTS configs themselves', () => {
         requestHost: String(rpId),
       })
     ).toEqual({ origins: [UTS_ENDPOINTS.production.issuer] });
+  });
+
+  it('derives the production Android attestation identity and passkey origins from app-shared', () => {
+    const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
+    expect(vars.ATTEST_PLAY_INTEGRITY_PACKAGE_NAME).toBe(ANDROID_APP_PACKAGE_NAME);
+    expect(vars.ATTEST_PLAY_INTEGRITY_CERT_DIGESTS).toBe(ANDROID_PLAY_SIGNING_CERT_FINGERPRINT);
+    expect(vars.WEBAUTHN_ANDROID_ORIGINS).toBe(
+      [
+        fingerprintToAndroidOrigin(ANDROID_UPLOAD_CERT_FINGERPRINT),
+        fingerprintToAndroidOrigin(ANDROID_PLAY_SIGNING_CERT_FINGERPRINT),
+      ].join(',')
+    );
   });
 
   it('fail traces enabled in any block', () => {

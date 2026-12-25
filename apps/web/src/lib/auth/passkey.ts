@@ -29,7 +29,12 @@ import {
   type User,
 } from '@kilocode/db/schema';
 
-import assetLinks from '../../../public/.well-known/assetlinks.json';
+import {
+  ANDROID_APP_PACKAGE_NAME,
+  ANDROID_ASSET_LINKS,
+  ANDROID_DEBUG_CERT_FINGERPRINT,
+  fingerprintToAndroidOrigin,
+} from '@kilocode/app-shared/universal-links';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   db,
@@ -84,35 +89,18 @@ import {
  * WebAuthn configuration. A process without a relying party still loads the
  * route graph and only fails when a ceremony actually runs.
  */
-const ANDROID_PACKAGE_NAME = 'com.kilocode.kiloapp';
-
-/**
- * The certificate the CI dev client is signed with. It is a debug key, so its
- * origin is accepted only outside production: a debug-signed build must never
- * be able to register or use a production credential.
- */
-const ANDROID_DEBUG_CERT_FINGERPRINT =
-  'FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C';
 
 /**
  * Android platform authenticators report their origin as
- * `android:apk-key-hash:<hash>`, where `<hash>` is the unpadded base64url
- * SHA-256 of the calling app's signing certificate. The authenticator binds
- * the credential to that certificate, so a native app's response can only
- * verify when the certificate it was signed with is among the accepted
- * origins. These are derived from the release fingerprints Digital Asset Links
- * publishes in `public/.well-known/assetlinks.json`; the two must not drift.
+ * `android:apk-key-hash:<hash>`, derived from the release fingerprints Digital
+ * Asset Links publishes in `public/.well-known/assetlinks.json`; both come from
+ * the canonical Android identity in `@kilocode/app-shared/universal-links`.
  */
-function fingerprintToAndroidOrigin(fingerprint: string): string {
-  const bytes = Buffer.from(fingerprint.replace(/:/g, ''), 'hex');
-  return `android:apk-key-hash:${bytes.toString('base64url')}`;
-}
-
 function getReleaseAndroidOrigins(): string[] {
   const origins: string[] = [];
-  for (const entry of assetLinks) {
+  for (const entry of ANDROID_ASSET_LINKS) {
     if (entry.target.namespace !== 'android_app') continue;
-    if (entry.target.package_name !== ANDROID_PACKAGE_NAME) continue;
+    if (entry.target.package_name !== ANDROID_APP_PACKAGE_NAME) continue;
     for (const fingerprint of entry.target.sha256_cert_fingerprints) {
       origins.push(fingerprintToAndroidOrigin(fingerprint));
     }

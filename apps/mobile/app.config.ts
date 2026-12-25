@@ -21,6 +21,7 @@ import {
   SPLASH_LOGO_IMAGE,
   SPLASH_LOGO_SIZE,
 } from './src/lib/splash-branding';
+import { ANDROID_APP_PACKAGE_NAME } from './src/lib/android-app-identity';
 import { UNIVERSAL_LINK_PATH_PATTERNS } from './src/lib/universal-link-paths';
 import {
   assertProductionHost,
@@ -281,7 +282,7 @@ const config: ExpoConfig = {
   },
   android: {
     googleServicesFile: './google-services.json',
-    package: 'com.kilocode.kiloapp',
+    package: ANDROID_APP_PACKAGE_NAME,
     adaptiveIcon: {
       backgroundColor: '#FFDD00',
       foregroundImage: './assets/images/android-icon-foreground.png',

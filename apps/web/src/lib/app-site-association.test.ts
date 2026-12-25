@@ -1,16 +1,28 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-import { aasaComponents } from '@kilocode/app-shared/universal-links';
+import {
+  ANDROID_APP_PACKAGE_NAME,
+  ANDROID_ASSET_LINKS,
+  ANDROID_PLAY_SIGNING_CERT_DIGEST,
+  ANDROID_PLAY_SIGNING_CERT_FINGERPRINT,
+  ANDROID_UPLOAD_CERT_DIGEST,
+  ANDROID_UPLOAD_CERT_FINGERPRINT,
+  aasaComponents,
+  fingerprintToAndroidOrigin,
+} from '@kilocode/app-shared/universal-links';
+import { load } from 'js-yaml';
 
 const wellKnownDir = join(__dirname, '../../public/.well-known');
+const repoRoot = join(__dirname, '../../../..');
 
-// EAS upload certificate: covers internal-distribution and dev-client builds.
-const ANDROID_UPLOAD_CERT_FINGERPRINT =
-  '39:87:0D:39:0E:45:88:4F:B8:B0:2D:A5:0C:E4:97:9B:EC:67:B2:CF:5F:69:D9:A8:84:79:5E:65:FD:B8:85:E7';
-// Google Play app signing certificate: covers everything installed from the store.
-const ANDROID_PLAY_SIGNING_CERT_FINGERPRINT =
-  '89:8E:D2:CA:DA:01:0D:76:D1:CE:B4:98:A1:40:0D:E4:51:42:D3:E0:47:07:0C:CE:B6:0E:CB:E7:73:38:9D:6B';
+type EnvManifest = {
+  vars: Record<string, { production?: string }>;
+};
+
+function readEnvManifest(path: string): EnvManifest {
+  return load(readFileSync(join(repoRoot, path), 'utf8')) as EnvManifest;
+}
 
 describe('apple-app-site-association', () => {
   const raw = readFileSync(join(wellKnownDir, 'apple-app-site-association'), 'utf8');
@@ -66,10 +78,31 @@ describe('assetlinks.json', () => {
     expect(entry?.target.package_name).toBe('com.kilocode.kiloapp');
   });
 
-  it('lists the upload and Play app signing certificate fingerprints', () => {
-    expect(parsed[0]?.target.sha256_cert_fingerprints).toEqual([
-      ANDROID_UPLOAD_CERT_FINGERPRINT,
-      ANDROID_PLAY_SIGNING_CERT_FINGERPRINT,
-    ]);
+  it('deep-equals ANDROID_ASSET_LINKS from app-shared', () => {
+    expect(parsed).toEqual(ANDROID_ASSET_LINKS);
+  });
+});
+
+describe('Android identity deployment manifests', () => {
+  it('matches the Play Integrity package name and certificate digests in config/env/vercel.yaml', () => {
+    const { vars } = readEnvManifest('config/env/vercel.yaml');
+    expect(vars.GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME?.production).toBe(ANDROID_APP_PACKAGE_NAME);
+    expect(vars.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS?.production).toBe(
+      `${ANDROID_PLAY_SIGNING_CERT_DIGEST},${ANDROID_UPLOAD_CERT_DIGEST}`
+    );
+  });
+
+  it('matches the package, attestation fingerprint and passkey origins in config/env/workers.yaml', () => {
+    const { vars } = readEnvManifest('config/env/workers.yaml');
+    expect(vars.ATTEST_PLAY_INTEGRITY_PACKAGE_NAME?.production).toBe(ANDROID_APP_PACKAGE_NAME);
+    expect(vars.ATTEST_PLAY_INTEGRITY_CERT_DIGESTS?.production).toBe(
+      ANDROID_PLAY_SIGNING_CERT_FINGERPRINT
+    );
+    expect(vars.WEBAUTHN_ANDROID_ORIGINS?.production).toBe(
+      [
+        fingerprintToAndroidOrigin(ANDROID_UPLOAD_CERT_FINGERPRINT),
+        fingerprintToAndroidOrigin(ANDROID_PLAY_SIGNING_CERT_FINGERPRINT),
+      ].join(',')
+    );
   });
 });

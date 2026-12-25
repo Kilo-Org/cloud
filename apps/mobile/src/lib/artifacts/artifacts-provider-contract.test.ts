@@ -11,6 +11,8 @@ import {
   type ArtifactMirrorSession,
 } from '@/lib/artifacts/artifact-mirror-manifest';
 
+import { ANDROID_APP_PACKAGE_NAME } from '../android-app-identity.js';
+
 // Contract guard for the Android DocumentsProvider in
 // `modules/artifacts-provider`.
 //
@@ -82,10 +84,8 @@ const manifestXml = readModuleFile('android/src/main/AndroidManifest.xml');
 const providerSource = readModuleFile(kotlinSourcePath(PROVIDER_CLASS));
 const lockStoreSource = readModuleFile(kotlinSourcePath(LOCK_STORE_CLASS));
 const moduleSource = readModuleFile(kotlinSourcePath(PROVIDER_MODULE_CLASS));
-const appConfigSource = readFileSync(
-  fileURLToPath(new URL('../../../app.config.ts', import.meta.url)),
-  'utf8'
-);
+const appConfigPath = fileURLToPath(new URL('../../../app.config.ts', import.meta.url));
+const appConfigSource = readFileSync(appConfigPath, 'utf8');
 
 describe('artifacts DocumentsProvider contract', () => {
   it('registers the Android platform with the module class its source declares', () => {
@@ -104,8 +104,9 @@ describe('artifacts DocumentsProvider contract', () => {
 
   it('scopes the provider to the application id', () => {
     expect(manifestXml).toContain(`android:authorities="\${applicationId}.artifacts"`);
-    const androidPackage = /android:\s*\{[\s\S]*?package:\s*'([^']+)'/.exec(appConfigSource);
-    expect(androidPackage?.[1]).toBe(APP_PACKAGE);
+    expect(appConfigSource).toContain('package: ANDROID_APP_PACKAGE_NAME');
+    expect(appConfigSource).toContain("from './src/lib/android-app-identity'");
+    expect(ANDROID_APP_PACKAGE_NAME).toBe(APP_PACKAGE);
     // The runtime authority must equal the manifest's `${applicationId}.artifacts`.
     expect(providerSource).toContain('private const val AUTHORITY_SUFFIX = ".artifacts"');
     expect(providerSource).toContain('context.packageName + AUTHORITY_SUFFIX');

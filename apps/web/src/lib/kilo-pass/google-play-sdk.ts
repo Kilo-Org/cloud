@@ -4,11 +4,12 @@ import { GoogleAuth } from 'google-auth-library';
 import type { JWTInput } from 'google-auth-library';
 import * as z from 'zod';
 
+import { ANDROID_APP_PACKAGE_NAME } from '@kilocode/app-shared/universal-links';
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
 import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.server';
 import { createVercelWifAuthClient } from '../gcp/vercel-wif-auth';
 
-export const GOOGLE_PLAY_PACKAGE_NAME = 'com.kilocode.kiloapp';
+export const GOOGLE_PLAY_PACKAGE_NAME = ANDROID_APP_PACKAGE_NAME;
 
 const ANDROID_PUBLISHER_SCOPE = 'https://www.googleapis.com/auth/androidpublisher';
 

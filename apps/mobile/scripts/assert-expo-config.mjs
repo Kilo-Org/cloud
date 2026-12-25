@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createContractFailures } from './contract-failures.mjs';
 
+import { ANDROID_APP_PACKAGE_NAME } from '../src/lib/android-app-identity.js';
 import { ENV_KEYS } from '../src/lib/env-keys.js';
 import {
   CREATED_ANDROID_NOTIFICATION_CHANNEL_IDS,
@@ -26,7 +27,7 @@ import {
 // these must match the resolved build-time output, not the raw app.config.ts
 // source.
 const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp';
-const ANDROID_PACKAGE = 'com.kilocode.kiloapp';
+const ANDROID_PACKAGE = ANDROID_APP_PACKAGE_NAME;
 const LEGACY_SCHEME = 'kiloapp';
 const UTS_CALLBACK_SCHEME = 'com.kilocode.kiloapp';
 // The one host this app claims on the web. The universal-link claim, the

@@ -176,34 +176,20 @@ describe('OrganizationCloudChatPage', () => {
   it('renders the support access needed state for a platform admin denied with 403', async () => {
     mockAuth.mockResolvedValue({
       ...refusal(403, 'Support access required'),
-      denial: { status: 403, reason: 'support_grant_required', isPlatformAdmin: true },
+      denial: { status: 403, reason: 'support_access_not_allowlisted', isPlatformAdmin: true },
     });
 
     const html = renderToStaticMarkup(await render(organization.id));
 
     expect(html).toContain('Access needed');
-    expect(html).toContain(organization.name);
+    expect(html).toContain('available through support access');
+    expect(html).toContain(`href="/organizations/${organization.id}"`);
+    expect(html).toContain(`href="/admin/organizations/${organization.id}"`);
     expect(mockRedirect).not.toHaveBeenCalled();
   });
 
-  it('renders the support access needed state for a platform admin denied with 503', async () => {
-    mockAuth.mockResolvedValue({
-      ...refusal(503, 'Support access lookup failed'),
-      denial: { status: 503, reason: 'support_grant_lookup_failed', isPlatformAdmin: true },
-    });
-
-    const html = renderToStaticMarkup(await render(organization.id));
-
-    expect(html).toContain('Access needed');
-    expect(html).toContain('Refresh the page to try again');
-    expect(mockRedirect).not.toHaveBeenCalled();
-  });
-
-  it('keeps the profile redirect for a non-admin 403 denial', async () => {
-    mockAuth.mockResolvedValue({
-      ...refusal(403, 'Support access required'),
-      denial: { status: 403, reason: 'support_grant_required', isPlatformAdmin: false },
-    });
+  it('keeps the profile redirect for a 403 refusal without a support denial', async () => {
+    mockAuth.mockResolvedValue(refusal(403, 'sso_required'));
 
     await expect(render(organization.id)).rejects.toThrow('redirect:/profile');
   });

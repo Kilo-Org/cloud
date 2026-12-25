@@ -313,6 +313,21 @@ describe('POST /api/auth/pending-link/email-code', () => {
     expect(mockCreateCode).not.toHaveBeenCalled();
   });
 
+  it('propagates a domain check rejection on the allowed send path without side effects', async () => {
+    const domainError = new Error('domain eligibility unavailable');
+    mockDomain.mockRejectedValueOnce(domainError);
+    mockClaim.mockResolvedValue(true);
+    mockCreateCode.mockResolvedValue({ code: '123456', challengeId: 'challenge-1' });
+    mockSend.mockResolvedValue({ sent: true });
+
+    await expect(POST(codeRequest())).rejects.toBe(domainError);
+
+    expect(mockClaim).not.toHaveBeenCalled();
+    expect(mockCreateCode).not.toHaveBeenCalled();
+    expect(mockSetChallenge).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
   it('returns the claimed send when delivery fails', async () => {
     mockClaim.mockResolvedValue(true);
     mockCreateCode.mockResolvedValue({ code: '123456', challengeId: 'challenge-1' });

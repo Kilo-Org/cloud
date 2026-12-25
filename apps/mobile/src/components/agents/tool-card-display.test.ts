@@ -548,6 +548,28 @@ describe('getToolDisplay badge rules', () => {
     expect(countResultRows).toHaveBeenCalledWith('a.ts\nb.ts', 'glob');
     expect(countResultRows).toHaveBeenCalledWith('a.ts:1\nb.ts:2', 'grep');
   });
+
+  it('skips result counting and the badge when badges are excluded', () => {
+    vi.mocked(countResultRows).mockClear();
+
+    const glob = getToolDisplay(
+      makeToolPart('glob', completed({ pattern: '**/*.ts' }, 'a.ts\nb.ts')),
+      { includeBadge: false }
+    );
+    const grep = getToolDisplay(
+      makeToolPart('grep', completed({ pattern: 'x' }, 'a.ts:1\nb.ts:2')),
+      { includeBadge: false }
+    );
+
+    expect(glob).toEqual({
+      title: 'glob',
+      subtitle: '**/*.ts',
+      badge: undefined,
+      translatable: true,
+    });
+    expect(grep).toEqual({ title: 'grep', subtitle: 'x', badge: undefined, translatable: true });
+    expect(countResultRows).not.toHaveBeenCalled();
+  });
 });
 
 describe('getToolDisplay badge rules — live CLI shapes', () => {

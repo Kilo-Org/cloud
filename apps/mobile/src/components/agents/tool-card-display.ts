@@ -54,8 +54,9 @@ const toolInputSchema = z.object({
  * verbatim from the tool-card bodies so the fixed row renders exactly what the
  * cards render today.
  */
-export function getToolDisplay(part: ToolPart): ToolDisplay {
+export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolean }): ToolDisplay {
   const status = part.state.status;
+  const includeBadge = options?.includeBadge !== false;
   const fields = toolInputSchema.parse(toolPartInput(part));
 
   switch (part.tool) {
@@ -122,7 +123,7 @@ export function getToolDisplay(part: ToolPart): ToolDisplay {
     }
     case 'glob': {
       const pattern = fields.pattern ?? '';
-      const output = status === 'completed' ? part.state.output : undefined;
+      const output = includeBadge && status === 'completed' ? part.state.output : undefined;
       const matchCount = output ? countResultRows(output, 'glob') : undefined;
       // i18n-dup-ok: 'agentChat.toolCard.filesBadge_other' is this counted message's plural other category — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules.
       const badge =
@@ -146,7 +147,7 @@ export function getToolDisplay(part: ToolPart): ToolDisplay {
       if (include) {
         subtitle += ` (${include})`;
       }
-      const output = status === 'completed' ? part.state.output : undefined;
+      const output = includeBadge && status === 'completed' ? part.state.output : undefined;
       const matchCount = output ? countResultRows(output, 'grep') : undefined;
       // i18n-dup-ok: 'agentChat.toolCard.matchesBadge_other' is this counted message's plural other category — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules.
       const badge =

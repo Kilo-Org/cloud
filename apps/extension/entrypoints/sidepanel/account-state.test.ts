@@ -1,4 +1,4 @@
-/* eslint-disable jest/max-expects, jest/no-hooks -- test fixture constraints */
+/* eslint-disable max-lines, jest/max-expects, jest/no-hooks -- account cleanup and memory cache invalidation cover all account-scoped stores and failure paths. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDefaultStore } from 'jotai';
 import { loadAgentMemoriesSnapshot } from '@/src/shared/agent-memories-storage';
@@ -246,17 +246,11 @@ describe('account scoped state cleanup', () => {
       text: 'Some text',
     };
     harness.localStore.set('local:kiloAgentMemories', [memory]);
-    const getItem = vi.fn((key: string) => harness.localStore.get(key) ?? null);
     const memoriesStorage = {
-      getItem,
-      removeItem: (key: string) => {
-        harness.localStore.delete(key);
-      },
-      setItem: (key: string, value: unknown) => {
-        harness.localStore.set(key, value);
-      },
+      ...createLocalApprovalStorage(),
       watch: () => () => {},
     };
+    const getItem = vi.spyOn(memoriesStorage, 'getItem');
     const queryClient = createSidePanelQueryClient();
 
     const cached = await loadAgentMemoriesSnapshot(memoriesStorage);

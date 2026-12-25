@@ -46,6 +46,8 @@ export type SessionPreviewTranscriptState = {
   hasOlderMessages?: boolean;
   isLoadingOlderMessages?: boolean;
   olderMessagesError?: OlderMessagesError | null;
+  /** Older messages left behind because the caller stopped paging; 0 when none are omitted. */
+  olderMessagesOmittedItemCount?: number;
   onLoadOlderMessages?: () => void;
 };
 
@@ -71,6 +73,7 @@ export function SessionPreviewTranscript({
   hasOlderMessages = false,
   isLoadingOlderMessages = false,
   olderMessagesError = null,
+  olderMessagesOmittedItemCount = 0,
   onLoadOlderMessages = noopLoadOlderMessages,
 }: Readonly<SessionPreviewTranscriptState>) {
   const { t } = useTranslation();
@@ -118,7 +121,7 @@ export function SessionPreviewTranscript({
           hasOlderMessages={hasOlderMessages}
           isLoadingOlderMessages={isLoadingOlderMessages}
           olderMessagesError={olderMessagesError}
-          olderMessagesOmittedItemCount={0}
+          olderMessagesOmittedItemCount={olderMessagesOmittedItemCount}
           onLoadOlderMessages={onLoadOlderMessages}
           renderItem={renderItem}
         />

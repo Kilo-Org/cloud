@@ -1331,56 +1331,253 @@ describe('fetchSharedSession', () => {
     expect(shared?.hasMore).toBe(false);
   });
 
-  it('pages newest-first in chronological order and reuses the cached transcript until invalidated', async () => {
-    const makeMessage = (id: string, created: number) => ({
-      info: {
-        id,
+  const makeMessage = (id: string, created: number) => ({
+    info: {
+      id,
+      sessionID: 'ses_test',
+      role: 'user',
+      time: { created },
+      agent: 'build',
+      model: { providerID: 'anthropic', modelID: 'claude' },
+    },
+    parts: [
+      {
+        id: `prt_${id}`,
         sessionID: 'ses_test',
-        role: 'user',
-        time: { created },
-        agent: 'build',
-        model: { providerID: 'anthropic', modelID: 'claude' },
+        messageID: id,
+        type: 'text',
+        text: id,
       },
-      parts: [
-        {
-          id: `prt_${id}`,
-          sessionID: 'ses_test',
-          messageID: id,
-          type: 'text',
-          text: id,
-        },
-      ],
+    ],
+  });
+
+  function mockSharedSessionFetch(snapshotMessages: readonly unknown[]) {
+    const urls: string[] = [];
+    mockFetch.mockImplementation(async (input: unknown) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.endsWith('/metadata')) {
+        return {
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(metadata),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({
+            metadata,
+            snapshot: { info: {}, messages: snapshotMessages },
+          }),
+      };
     });
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () =>
-        Promise.resolve({
-          metadata,
-          snapshot: {
-            info: {},
-            messages: [makeMessage('msg_1', 1), makeMessage('msg_2', 2), makeMessage('msg_3', 3)],
-          },
-        }),
-    });
+    return urls;
+  }
+
+  it('pages newest-first in chronological order and reuses the cached transcript until invalidated', async () => {
+    const urls = mockSharedSessionFetch([
+      makeMessage('msg_1', 1),
+      makeMessage('msg_2', 2),
+      makeMessage('msg_3', 3),
+    ]);
 
     const first = await fetchSharedSession('share.page.token', { limit: 2 });
 
     expect(first?.messages.map(message => message.info.id)).toEqual(['msg_2', 'msg_3']);
     expect(first?.nextCursor).toBe(1);
     expect(first?.hasMore).toBe(true);
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(urls).toHaveLength(1);
 
     const older = await fetchSharedSession('share.page.token', { cursor: 1, limit: 2 });
 
     expect(older?.messages.map(message => message.info.id)).toEqual(['msg_1']);
     expect(older?.nextCursor).toBeNull();
     expect(older?.hasMore).toBe(false);
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    // The cached transcript is revalidated against the live share metadata,
+    // never re-downloaded from the snapshot endpoint.
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).toMatch(/\/metadata$/);
 
     invalidateSharedSessionCache('share.page.token');
     await fetchSharedSession('share.page.token', { limit: 2 });
-    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(urls).toHaveLength(3);
+    expect(urls[2]).not.toMatch(/\/metadata$/);
+  });
+
+  it('returns the complete transcript when no pagination is requested', async () => {
+    const snapshotMessages = Array.from({ length: 60 }, (_, index) =>
+      makeMessage(`msg_${index + 1}`, index + 1)
+    );
+    mockSharedSessionFetch(snapshotMessages);
+
+    const shared = await fetchSharedSession('share.all.token');
+
+    expect(shared?.messages).toHaveLength(60);
+    expect(shared?.messages.map(message => message.info.id)).toContain('msg_1');
+    expect(shared?.nextCursor).toBeNull();
+    expect(shared?.hasMore).toBe(false);
+
+    // An empty options object from a router with no pagination inputs is also
+    // an unbounded read, not an implicit 50-message page.
+    const sharedFromEmptyOptions = await fetchSharedSession('share.all.token', {});
+    expect(sharedFromEmptyOptions?.messages).toHaveLength(60);
+  });
+
+  it('revalidates cached transcripts and drops a share revoked on another instance', async () => {
+    const urls: string[] = [];
+    mockFetch.mockImplementation(async (input: unknown) => {
+      const url = String(input);
+      urls.push(url);
+      if (urls.length === 1) {
+        return {
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              metadata,
+              snapshot: { info: {}, messages: [makeMessage('msg_1', 1)] },
+            }),
+        };
+      }
+      return { ok: false, status: 404, statusText: 'Not Found' };
+    });
+
+    await fetchSharedSession('share.revoked.token', { limit: 50 });
+    // The metadata revalidation answers 404, as a token unshared on another
+    // process does, without any local invalidate call.
+    await expect(fetchSharedSession('share.revoked.token', { limit: 50 })).resolves.toBeNull();
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).toMatch(/\/metadata$/);
+
+    // Once the dead token is gone it falls straight through to the worker.
+    await expect(fetchSharedSession('share.revoked.token', { limit: 50 })).resolves.toBeNull();
+    expect(urls).toHaveLength(3);
+    expect(urls[2]).not.toMatch(/\/metadata$/);
+  });
+
+  it('does not repopulate the cache from a read that started before invalidation', async () => {
+    let resolveSnapshot!: (value: unknown) => void;
+    const snapshot = new Promise(resolve => {
+      resolveSnapshot = resolve;
+    });
+    let snapshotRequested!: () => void;
+    const requested = new Promise<void>(resolve => {
+      snapshotRequested = resolve;
+    });
+    const urls: string[] = [];
+    mockFetch.mockImplementation(async (input: unknown) => {
+      const url = String(input);
+      urls.push(url);
+      if (urls.length === 1) {
+        snapshotRequested();
+        return {
+          ok: true,
+          status: 200,
+          json: () => snapshot,
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({
+            metadata,
+            snapshot: { info: {}, messages: [makeMessage('msg_2', 2)] },
+          }),
+      };
+    });
+
+    const first = fetchSharedSession('share.race.token', { limit: 50 });
+    await requested;
+    invalidateSharedSessionCache('share.race.token');
+    resolveSnapshot({
+      metadata,
+      snapshot: { info: {}, messages: [makeMessage('msg_1', 1)] },
+    });
+
+    await expect(first).resolves.toMatchObject({ messages: [{ info: { id: 'msg_1' } }] });
+
+    const second = await fetchSharedSession('share.race.token', { limit: 50 });
+    expect(second?.messages.map(message => message.info.id)).toEqual(['msg_2']);
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).not.toMatch(/\/metadata$/);
+  });
+
+  it('serves oversized transcripts without caching them', async () => {
+    const hugeText = 'x'.repeat(1_100_000);
+    const urls = mockSharedSessionFetch([
+      {
+        ...makeMessage('msg_1', 1),
+        parts: [
+          {
+            id: 'prt_1',
+            sessionID: 'ses_test',
+            messageID: 'msg_1',
+            type: 'text',
+            text: hugeText,
+          },
+        ],
+      },
+    ]);
+
+    const first = await fetchSharedSession('share.huge.token', { limit: 50 });
+    const second = await fetchSharedSession('share.huge.token', { limit: 50 });
+
+    expect(first?.messages).toHaveLength(1);
+    expect(second?.messages).toHaveLength(1);
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).not.toMatch(/\/metadata$/);
+  });
+
+  it('prunes a cached transcript once its TTL has elapsed', async () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date('2026-12-25T00:00:00.000Z'));
+      const urls = mockSharedSessionFetch([makeMessage('msg_1', 1)]);
+
+      await fetchSharedSession('share.ttl.token', { limit: 50 });
+      jest.setSystemTime(new Date('2026-12-25T00:01:01.000Z'));
+      await fetchSharedSession('share.ttl.token', { limit: 50 });
+
+      expect(urls).toHaveLength(2);
+      expect(urls[1]).not.toMatch(/\/metadata$/);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('re-reads a cached share when its metadata changed', async () => {
+    const urls: string[] = [];
+    mockFetch.mockImplementation(async (input: unknown) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.endsWith('/metadata')) {
+        return {
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ ...metadata, title: 'Renamed' }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({
+            metadata: urls.length === 1 ? metadata : { ...metadata, title: 'Renamed' },
+            snapshot: { info: {}, messages: [makeMessage('msg_1', 1)] },
+          }),
+      };
+    });
+
+    await fetchSharedSession('share.renamed.token', { limit: 50 });
+    const refreshed = await fetchSharedSession('share.renamed.token', { limit: 50 });
+
+    expect(refreshed?.metadata.title).toBe('Renamed');
+    expect(urls).toHaveLength(3);
+    expect(urls[1]).toMatch(/\/metadata$/);
+    expect(urls[2]).not.toMatch(/\/metadata$/);
   });
 });
 

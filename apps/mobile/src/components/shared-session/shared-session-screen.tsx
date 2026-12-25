@@ -18,6 +18,7 @@ import { dedupeBy } from '@/lib/query/dedupe-by-id';
 import {
   hasRetentionBudget,
   INFINITE_QUERY_MAX_PAGES,
+  stoppedAtRetentionBound,
   withInfiniteRetention,
 } from '@/lib/query/infinite-retention';
 import {
@@ -118,6 +119,14 @@ export function SharedSessionScreen({ shareToken }: Readonly<{ shareToken: strin
   const firstPage = pages?.[0];
   const hasLoadedPage = firstPage !== undefined;
   const metadata = firstPage?.metadata;
+  const lastPage = pages?.at(-1);
+  const olderMessagesOmittedItemCount = stoppedAtRetentionBound(
+    pages?.length ?? 0,
+    lastPage?.hasMore ?? false,
+    SHARED_TRANSCRIPT_MAX_PAGES
+  )
+    ? (lastPage?.nextCursor ?? 0)
+    : 0;
   const messages = useMemo(
     () =>
       dedupeBy(
@@ -238,6 +247,7 @@ export function SharedSessionScreen({ shareToken }: Readonly<{ shareToken: strin
         hasOlderMessages={query.hasNextPage}
         isLoadingOlderMessages={query.isFetchingNextPage}
         olderMessagesError={query.isFetchNextPageError ? { kind: 'retryable' } : null}
+        olderMessagesOmittedItemCount={olderMessagesOmittedItemCount}
         onLoadOlderMessages={loadOlderMessages}
       />
     );

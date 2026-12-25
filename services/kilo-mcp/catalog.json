@@ -11539,6 +11539,16 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 4096
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
         }
       },
       "required": [
@@ -11548,9 +11558,11 @@
     "tags": [
       "clisessionsv2",
       "getsharedsession",
-      "share_token"
+      "share_token",
+      "cursor",
+      "limit"
     ],
-    "searchBlob": "cliSessionsV2.getSharedSession Retrieve a shared CLI session using its share link token, returning the session details for viewing or resuming. clisessionsv2 getsharedsession share_token share_token"
+    "searchBlob": "cliSessionsV2.getSharedSession Retrieve a shared CLI session using its share link token, returning the session details for viewing or resuming. clisessionsv2 getsharedsession share_token cursor limit share_token cursor limit"
   },
   "cliSessionsV2.getWatchPr": {
     "path": "cliSessionsV2.getWatchPr",

@@ -189,6 +189,7 @@ function transcriptProps(renderer: TestRenderer.ReactTestRenderer) {
     ),
     hasOlderMessages: propOf(transcript, 'hasOlderMessages'),
     olderMessagesError: propOf(transcript, 'olderMessagesError'),
+    olderMessagesOmittedItemCount: propOf(transcript, 'olderMessagesOmittedItemCount'),
     onLoadOlderMessages: propOf(transcript, 'onLoadOlderMessages') as () => void,
   };
 }
@@ -417,6 +418,67 @@ describe('shared session transcript boundary', () => {
 
     transcript.onLoadOlderMessages();
     expect(query.fetchNextPage).toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('reports the older messages left behind at the page-retention bound', () => {
+    const page = (id: string, nextCursor: number | null, hasMore: boolean) => ({
+      metadata: {
+        title: 'Fix login',
+        ownerName: 'alice',
+        gitUrl: 'Kilo-Org/cloud',
+        gitBranch: 'main',
+        createdAt: CREATED_AT,
+      },
+      messages: [{ info: { id }, parts: [] }],
+      transcriptUnavailable: false,
+      nextCursor,
+      hasMore,
+    });
+    query.data = {
+      pages: [
+        page('msg_50', 200, true),
+        page('msg_49', 150, true),
+        page('msg_48', 100, true),
+        page('msg_47', 50, true),
+        page('msg_46', 37, true),
+      ],
+      pageParams: [undefined, 200, 150, 100, 50],
+    };
+    // At five retained pages `getNextPageParam` withholds the cursor, so the
+    // list stops paging and the omitted banner must name what is left.
+    query.hasNextPage = false;
+    const renderer = renderScreen();
+
+    const transcript = transcriptProps(renderer);
+    expect(transcript.hasOlderMessages).toBe(false);
+    expect(transcript.olderMessagesOmittedItemCount).toBe(37);
+    renderer.unmount();
+  });
+
+  it('does not report omitted messages while another page can still load', () => {
+    query.data = {
+      pages: [
+        {
+          metadata: {
+            title: 'Fix login',
+            ownerName: 'alice',
+            gitUrl: 'Kilo-Org/cloud',
+            gitBranch: 'main',
+            createdAt: CREATED_AT,
+          },
+          messages: [{ info: { id: 'msg_50' }, parts: [] }],
+          transcriptUnavailable: false,
+          nextCursor: 37,
+          hasMore: true,
+        },
+      ],
+      pageParams: [undefined],
+    };
+    query.hasNextPage = true;
+    const renderer = renderScreen();
+
+    expect(transcriptProps(renderer).olderMessagesOmittedItemCount).toBe(0);
     renderer.unmount();
   });
 });

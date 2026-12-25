@@ -763,8 +763,10 @@ export async function shareSession(
     );
   }
 
-  const body = ShareResponseSchema.parse(await response.json());
+  // The worker has already rotated the capability once it answers 2xx, so the
+  // local cache is stale even if the response body cannot be parsed.
   invalidateSharedSessionCache();
+  const body = ShareResponseSchema.parse(await response.json());
   return { share_token: body.share_token, public_id: body.public_id ?? null };
 }
 
@@ -792,6 +794,9 @@ export async function unshareSession(
   });
 
   if (response.status === 404) {
+    // A missing session can be a deletion racing this request; do not keep
+    // serving a cached transcript for a capability that no longer resolves.
+    invalidateSharedSessionCache();
     throw new Error('Session not found');
   }
 
@@ -1090,28 +1095,64 @@ export type SharedSessionPageOptions = {
 const SHARED_SESSION_DEFAULT_PAGE_LIMIT = 50;
 const SHARED_SESSION_MAX_PAGE_LIMIT = 100;
 const SHARED_SESSION_CACHE_MAX_ENTRIES = 64;
+const SHARED_SESSION_CACHE_MAX_ENTRY_BYTES = 1_000_000;
+const SHARED_SESSION_CACHE_MAX_TOTAL_BYTES = 8_000_000;
 const SHARED_SESSION_CACHE_TTL_MS = 60_000;
 
 type SharedSessionCacheEntry = {
   metadata: SharedSessionMetadata;
   messages: SharedTranscriptMessage[];
   expiresAt: number;
+  sizeBytes: number;
+};
+
+/** A load started before an invalidation must not repopulate the cache. */
+type SharedSessionLoadFence = {
+  key: string;
+  invalidated: boolean;
 };
 
 const sharedSessionCache = new Map<string, SharedSessionCacheEntry>();
+const sharedSessionLoads = new Set<SharedSessionLoadFence>();
+let sharedSessionCacheTotalBytes = 0;
 
 function sharedSessionCacheKey(shareToken: string): string {
   return createHash('sha256').update(shareToken).digest('hex');
 }
 
+function estimateSharedSessionCacheSizeBytes(
+  metadata: SharedSessionMetadata,
+  messages: readonly SharedTranscriptMessage[]
+): number {
+  try {
+    return JSON.stringify({ metadata, messages })?.length ?? 0;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+function deleteSharedSessionCacheEntry(key: string): void {
+  const entry = sharedSessionCache.get(key);
+  if (!entry) {
+    return;
+  }
+  sharedSessionCacheTotalBytes -= entry.sizeBytes;
+  sharedSessionCache.delete(key);
+}
+
+function pruneExpiredSharedSessionCache(now: number): void {
+  for (const [key, entry] of sharedSessionCache) {
+    if (entry.expiresAt <= now) {
+      deleteSharedSessionCacheEntry(key);
+    }
+  }
+}
+
 function readSharedSessionCache(shareToken: string): SharedSessionCacheEntry | null {
+  pruneExpiredSharedSessionCache(Date.now());
   const key = sharedSessionCacheKey(shareToken);
   const entry = sharedSessionCache.get(key);
   if (!entry) {
-    return null;
-  }
-  if (entry.expiresAt <= Date.now()) {
-    sharedSessionCache.delete(key);
     return null;
   }
   // Refresh recency so the least recently read links are evicted first.
@@ -1125,39 +1166,72 @@ function writeSharedSessionCache(
   metadata: SharedSessionMetadata,
   messages: SharedTranscriptMessage[]
 ): void {
+  const now = Date.now();
+  pruneExpiredSharedSessionCache(now);
+  const sizeBytes = estimateSharedSessionCacheSizeBytes(metadata, messages);
+  if (sizeBytes > SHARED_SESSION_CACHE_MAX_ENTRY_BYTES) {
+    // Oversized transcripts are still served to this caller, just never kept
+    // in process memory.
+    return;
+  }
   const key = sharedSessionCacheKey(shareToken);
-  sharedSessionCache.delete(key);
+  deleteSharedSessionCacheEntry(key);
   sharedSessionCache.set(key, {
     metadata,
     messages,
-    expiresAt: Date.now() + SHARED_SESSION_CACHE_TTL_MS,
+    expiresAt: now + SHARED_SESSION_CACHE_TTL_MS,
+    sizeBytes,
   });
-  while (sharedSessionCache.size > SHARED_SESSION_CACHE_MAX_ENTRIES) {
+  sharedSessionCacheTotalBytes += sizeBytes;
+  while (
+    sharedSessionCache.size > SHARED_SESSION_CACHE_MAX_ENTRIES ||
+    sharedSessionCacheTotalBytes > SHARED_SESSION_CACHE_MAX_TOTAL_BYTES
+  ) {
     const oldestKey = sharedSessionCache.keys().next().value;
     if (oldestKey === undefined) {
       break;
     }
-    sharedSessionCache.delete(oldestKey);
+    deleteSharedSessionCacheEntry(oldestKey);
   }
 }
 
 /**
  * Drop one share token's cached transcript, or every cached transcript when no
  * token is named. Called when a share is created or revoked so the cache never
- * serves a link the worker just rotated out.
+ * serves a link the worker just rotated out. In-flight reads that started
+ * before the invalidation are fenced so they cannot repopulate the cache.
  */
 export function invalidateSharedSessionCache(shareToken?: string): void {
   if (shareToken === undefined) {
     sharedSessionCache.clear();
+    sharedSessionCacheTotalBytes = 0;
+    for (const load of sharedSessionLoads) {
+      load.invalidated = true;
+    }
     return;
   }
-  sharedSessionCache.delete(sharedSessionCacheKey(shareToken));
+  const key = sharedSessionCacheKey(shareToken);
+  deleteSharedSessionCacheEntry(key);
+  for (const load of sharedSessionLoads) {
+    if (load.key === key) {
+      load.invalidated = true;
+    }
+  }
+}
+
+function sharedSessionPaginationRequested(options: SharedSessionPageOptions | undefined): boolean {
+  return options !== undefined && (options.cursor !== undefined || options.limit !== undefined);
 }
 
 function sliceSharedTranscript(
   messages: readonly SharedTranscriptMessage[],
   options: SharedSessionPageOptions | undefined
 ): { messages: SharedTranscriptMessage[]; nextCursor: number | null; hasMore: boolean } {
+  if (!sharedSessionPaginationRequested(options)) {
+    // Callers that do not request pagination keep the complete transcript they
+    // received before pagination existed.
+    return { messages: messages.slice(), nextCursor: null, hasMore: false };
+  }
   const requestedLimit = options?.limit ?? SHARED_SESSION_DEFAULT_PAGE_LIMIT;
   const limit = Number.isFinite(requestedLimit)
     ? Math.min(SHARED_SESSION_MAX_PAGE_LIMIT, Math.max(1, Math.trunc(requestedLimit)))
@@ -1178,6 +1252,56 @@ function sliceSharedTranscript(
   };
 }
 
+function sameSharedSessionMetadata(a: SharedSessionMetadata, b: SharedSessionMetadata): boolean {
+  return (
+    a.title === b.title &&
+    a.ownerName === b.ownerName &&
+    a.gitUrl === b.gitUrl &&
+    a.gitBranch === b.gitBranch &&
+    a.createdAt === b.createdAt
+  );
+}
+
+/**
+ * A cached transcript is only served after the worker confirms the capability
+ * still resolves. The metadata endpoint performs the same live share lookup as
+ * the transcript read (public generation, revocation, deletion, blocked owner,
+ * organization membership), so a revocation performed on another instance is
+ * never masked by this instance's cache.
+ */
+async function validateCachedSharedSession(
+  shareToken: string,
+  cached: SharedSessionCacheEntry
+): Promise<'live' | 'gone' | 'stale'> {
+  try {
+    const metadata = await fetchSharedSessionMetadata(shareToken);
+    if (metadata === null) {
+      invalidateSharedSessionCache(shareToken);
+      return 'gone';
+    }
+    return sameSharedSessionMetadata(metadata, cached.metadata) ? 'live' : 'stale';
+  } catch {
+    // An unvalidated cache entry must never be served: fall through to the
+    // full read so the caller sees its normal failure path.
+    return 'stale';
+  }
+}
+
+function sharedSessionReadFromTranscript(
+  metadata: SharedSessionMetadata,
+  messages: readonly SharedTranscriptMessage[],
+  options: SharedSessionPageOptions | undefined
+): SharedSessionRead {
+  const page = sliceSharedTranscript(messages, options);
+  return {
+    metadata,
+    messages: page.messages,
+    transcriptUnavailable: false,
+    nextCursor: page.nextCursor,
+    hasMore: page.hasMore,
+  };
+}
+
 /**
  * Read a publicly shared session by its share token.
  *
@@ -1195,44 +1319,54 @@ export async function fetchSharedSession(
 ): Promise<SharedSessionRead | null> {
   const cached = readSharedSessionCache(shareToken);
   if (cached) {
-    const page = sliceSharedTranscript(cached.messages, options);
-    return {
-      metadata: cached.metadata,
-      messages: page.messages,
-      transcriptUnavailable: false,
-      nextCursor: page.nextCursor,
-      hasMore: page.hasMore,
-    };
+    const validation = await validateCachedSharedSession(shareToken, cached);
+    if (validation === 'gone') {
+      return null;
+    }
+    if (validation === 'live') {
+      // Re-read after the validation await: an invalidation during the
+      // metadata check removed or replaced the entry and must not be served.
+      const current = readSharedSessionCache(shareToken);
+      if (current) {
+        return sharedSessionReadFromTranscript(current.metadata, current.messages, options);
+      }
+    }
+    // The capability moved or could not be validated: fall through to a full
+    // read instead of serving the unvalidated transcript.
   }
 
-  const shared = await fetchSharedSessionWithMetadata(shareToken);
-  if (!shared) {
-    return null;
-  }
-
-  if (shared.transcriptUnavailable || shared.snapshot === null) {
-    // A valid capability whose snapshot read failed is not a dead link: the
-    // metadata above resolved, so the viewer keeps the session and reports the
-    // transcript as unavailable rather than claiming the link expired.
-    return {
-      metadata: shared.metadata,
-      messages: [],
-      transcriptUnavailable: true,
-      nextCursor: null,
-      hasMore: false,
-    };
-  }
-
-  const messages = toSharedTranscriptMessages(shared.snapshot.messages);
-  writeSharedSessionCache(shareToken, shared.metadata, messages);
-  const page = sliceSharedTranscript(messages, options);
-  return {
-    metadata: shared.metadata,
-    messages: page.messages,
-    transcriptUnavailable: false,
-    nextCursor: page.nextCursor,
-    hasMore: page.hasMore,
+  const fence: SharedSessionLoadFence = {
+    key: sharedSessionCacheKey(shareToken),
+    invalidated: false,
   };
+  sharedSessionLoads.add(fence);
+  try {
+    const shared = await fetchSharedSessionWithMetadata(shareToken);
+    if (!shared) {
+      return null;
+    }
+
+    if (shared.transcriptUnavailable || shared.snapshot === null) {
+      // A valid capability whose snapshot read failed is not a dead link: the
+      // metadata above resolved, so the viewer keeps the session and reports the
+      // transcript as unavailable rather than claiming the link expired.
+      return {
+        metadata: shared.metadata,
+        messages: [],
+        transcriptUnavailable: true,
+        nextCursor: null,
+        hasMore: false,
+      };
+    }
+
+    const messages = toSharedTranscriptMessages(shared.snapshot.messages);
+    if (!fence.invalidated) {
+      writeSharedSessionCache(shareToken, shared.metadata, messages);
+    }
+    return sharedSessionReadFromTranscript(shared.metadata, messages, options);
+  } finally {
+    sharedSessionLoads.delete(fence);
+  }
 }
 
 export async function invalidateOrganizationSessionAccess(
@@ -1295,6 +1429,10 @@ export async function invalidateOrganizationSessionAccess(
     });
     throw error;
   }
+  // Organization membership removal also closes the shares its sessions
+  // published; the worker's live lookup enforces that on other instances, and
+  // dropping this instance's cache makes the revocation immediate here too.
+  invalidateSharedSessionCache();
 }
 
 /**
@@ -1330,6 +1468,7 @@ export async function deleteSession(
 
   if (response.status === 404) {
     void response.body?.cancel().catch(() => undefined);
+    invalidateSharedSessionCache();
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
 
@@ -1373,5 +1512,8 @@ export async function deleteSession(
     );
   }
   void response.body?.cancel().catch(() => undefined);
+  // Deletion revokes every share the session published, but the worker does
+  // not name the tokens back to us, so drop the whole local cache.
+  invalidateSharedSessionCache();
   return response.status === 202 ? 'pending' : 'complete';
 }

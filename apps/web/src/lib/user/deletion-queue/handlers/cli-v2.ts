@@ -22,6 +22,7 @@ import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user
 import { SESSION_SYNC_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { SESSION_INGEST_USER_DELETION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
+import { invalidateSharedSessionCache } from '@/lib/session-ingest-client';
 import { userIdKeyedAbsenceOutcome } from '@/lib/user/deletion-queue/deletion-subject';
 import type {
   DeletionHandlerContext,
@@ -303,6 +304,7 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
   await db
     .delete(shared_cloud_agent_sessions)
     .where(eq(shared_cloud_agent_sessions.kilo_user_id, userId));
+  invalidateSharedSessionCache();
   while (true) {
     const stop = continueIfLowTime(context, progress);
     if (stop) return stop;
@@ -339,6 +341,7 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     // share URLs die even if the later HTTP request fails. The narrow share table
     // is the anonymous-share authority, so the same transaction removes its rows too.
     await clearBatchPublicShares(userId, leafSessionIds);
+    invalidateSharedSessionCache();
     const httpResults = await Promise.all(
       leaves.map(leaf =>
         requestLeafDelete(context, batchCredential, leaf.session_id, scoped, leafErasureBaseUrl)

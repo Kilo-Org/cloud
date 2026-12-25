@@ -173,6 +173,7 @@ vi.mock('./session-message-list', async () => {
     hasOlderMessages: boolean;
     isLoadingOlderMessages: boolean;
     olderMessagesError: unknown;
+    olderMessagesOmittedItemCount: number;
     onLoadOlderMessages: () => void;
   };
   return {
@@ -184,6 +185,7 @@ vi.mock('./session-message-list', async () => {
           hasOlderMessages: props.hasOlderMessages,
           isLoadingOlderMessages: props.isLoadingOlderMessages,
           olderMessagesError: props.olderMessagesError,
+          olderMessagesOmittedItemCount: props.olderMessagesOmittedItemCount,
           onLoadOlderMessages: props.onLoadOlderMessages,
         },
         props.items.map((item, index) =>
@@ -450,6 +452,7 @@ describe('SessionPreviewTranscript older-message pagination', () => {
     }
     expect(propOf(defaultList, 'hasOlderMessages')).toBe(false);
     expect(propOf(defaultList, 'olderMessagesError')).toBeNull();
+    expect(propOf(defaultList, 'olderMessagesOmittedItemCount')).toBe(0);
 
     const onLoadOlderMessages = vi.fn();
     const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
@@ -465,6 +468,7 @@ describe('SessionPreviewTranscript older-message pagination', () => {
           hasOlderMessages: true,
           isLoadingOlderMessages: true,
           olderMessagesError: { kind: 'retryable' },
+          olderMessagesOmittedItemCount: 12,
           onLoadOlderMessages: () => {
             onLoadOlderMessages();
           },
@@ -483,6 +487,7 @@ describe('SessionPreviewTranscript older-message pagination', () => {
     expect(propOf(list, 'hasOlderMessages')).toBe(true);
     expect(propOf(list, 'isLoadingOlderMessages')).toBe(true);
     expect(propOf(list, 'olderMessagesError')).toEqual({ kind: 'retryable' });
+    expect(propOf(list, 'olderMessagesOmittedItemCount')).toBe(12);
     (propOf(list, 'onLoadOlderMessages') as () => void)();
     expect(onLoadOlderMessages).toHaveBeenCalledTimes(1);
   });

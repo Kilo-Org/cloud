@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
 
+import { DetailScreenScrollView } from '@/components/detail-screen';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
 import { HostListRow } from '@/components/ssh/host-list-row';
@@ -149,6 +150,35 @@ export function SshHostsScreen() {
     [hostsById, openHostSession, openHostMenu]
   );
 
+  const sandboxRows = sandboxes.map(({ session, cloudAgentSessionId }) => {
+    const title = session.title.length > 0 ? session.title : session.id;
+    return (
+      <SandboxListRow
+        key={session.id}
+        session={session}
+        accessibilityLabel={t('ssh.sandboxes.open', { title })}
+        onPress={() => {
+          router.push(
+            sshSandboxPath({
+              cloudAgentSessionId,
+              title,
+              ...(session.organizationId == null ? {} : { organizationId: session.organizationId }),
+            })
+          );
+        }}
+      />
+    );
+  });
+  const addHostAction = (
+    <StateAction
+      label={t('ssh.hosts.addHost')}
+      icon={Plus}
+      onPress={() => {
+        router.push(SSH_HOST_NEW_ROUTE);
+      }}
+    />
+  );
+
   const showAdd = (hosts.data?.length ?? 0) > 0 || sandboxes.length > 0;
   let body: ReactNode = null;
   if (hosts.isPending) {
@@ -175,13 +205,7 @@ export function SshHostsScreen() {
         description={t('ssh.hosts.emptyDescription')}
         action={
           <View className="gap-2">
-            <StateAction
-              label={t('ssh.hosts.addHost')}
-              icon={Plus}
-              onPress={() => {
-                router.push(SSH_HOST_NEW_ROUTE);
-              }}
-            />
+            {addHostAction}
             <StateAction
               label={t('ssh.hosts.importConfig')}
               icon={Download}
@@ -193,6 +217,30 @@ export function SshHostsScreen() {
           </View>
         }
       />
+    );
+  } else if (hosts.data.length === 0) {
+    // Live sandboxes can exist with no stored hosts. The host list mounts only
+    // once it has rows: FlashList mis-lays-out an empty → populated transition
+    // on the list that was already mounted with no data.
+    body = (
+      <DetailScreenScrollView
+        className="flex-1"
+        contentContainerClassName="gap-2 pt-4"
+        showsVerticalScrollIndicator={false}
+      >
+        <View className="gap-2 px-4 pb-2">
+          <Eyebrow>{t('ssh.sandboxes.title')}</Eyebrow>
+          {sandboxRows}
+        </View>
+        <EmptyState
+          placement="top"
+          inset="gutter"
+          icon={Server}
+          title={t('ssh.hosts.emptyTitle')}
+          description={t('ssh.hosts.emptyDescription')}
+          action={addHostAction}
+        />
+      </DetailScreenScrollView>
     );
   } else {
     body = (
@@ -208,46 +256,7 @@ export function SshHostsScreen() {
           ListHeaderComponent={
             <View className={sandboxes.length > 0 ? 'gap-2 px-4 pt-4 pb-4' : 'pt-4'}>
               {sandboxes.length > 0 ? <Eyebrow>{t('ssh.sandboxes.title')}</Eyebrow> : null}
-              {sandboxes.map(({ session, cloudAgentSessionId }) => {
-                const title = session.title.length > 0 ? session.title : session.id;
-                return (
-                  <SandboxListRow
-                    key={session.id}
-                    session={session}
-                    accessibilityLabel={t('ssh.sandboxes.open', { title })}
-                    onPress={() => {
-                      router.push(
-                        sshSandboxPath({
-                          cloudAgentSessionId,
-                          title,
-                          ...(session.organizationId == null
-                            ? {}
-                            : { organizationId: session.organizationId }),
-                        })
-                      );
-                    }}
-                  />
-                );
-              })}
-            </View>
-          }
-          ListEmptyComponent={
-            <View className="px-4">
-              <EmptyState
-                placement="top"
-                icon={Server}
-                title={t('ssh.hosts.emptyTitle')}
-                description={t('ssh.hosts.emptyDescription')}
-                action={
-                  <StateAction
-                    label={t('ssh.hosts.addHost')}
-                    icon={Plus}
-                    onPress={() => {
-                      router.push(SSH_HOST_NEW_ROUTE);
-                    }}
-                  />
-                }
-              />
+              {sandboxRows}
             </View>
           }
         />

@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- the full FlashList and screen hook harness stays inline so the virtualization and memoization contract reads as one screen */
 
+import { CLOUD_AGENT_CONNECTION_ID } from '@kilocode/app-shared/cloud-agent';
 import { createElement, Fragment, type ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -76,7 +77,7 @@ function sandbox(id: string, title = id): Sandbox {
   return {
     id,
     title,
-    connectionId: 'cloud agent',
+    connectionId: CLOUD_AGENT_CONNECTION_ID,
     cloudAgentSessionId: `cloud-${id}`,
   };
 }
@@ -117,7 +118,10 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
-vi.mock('@/lib/active-sessions-live', () => ({ CLOUD_AGENT_CONNECTION_ID: 'cloud agent' }));
+vi.mock('@/lib/active-sessions-live', async () => {
+  const shared = await import('@kilocode/app-shared/cloud-agent');
+  return { CLOUD_AGENT_CONNECTION_ID: shared.CLOUD_AGENT_CONNECTION_ID };
+});
 vi.mock('@/lib/active-sessions-query', () => ({
   useActiveSessions: () => state.activeSessions,
 }));
@@ -133,9 +137,10 @@ vi.mock('@/lib/ssh/host-target', () => ({
 }));
 vi.mock('@/lib/screen-insets', () => ({
   useDetailScreenBottomPadding: () => 32,
-  useSideInsetStyle: () => ({ marginLeft: 4, marginRight: 4 }),
+  useSideInsetStyle: () => ({ paddingLeft: 47, paddingRight: 8 }),
 }));
 vi.mock('@/lib/agent-color', () => ({ NEUTRAL_TINT: {} }));
+vi.mock('@/components/detail-screen', () => ({ DetailScreenScrollView: 'DetailScreenScrollView' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/ssh/hosts-actions', () => ({ SshHostsActions: 'SshHostsActions' }));
 vi.mock('@/components/ssh/ssh-storage-error', () => ({ SshStorageError: 'SshStorageError' }));
@@ -219,7 +224,12 @@ it('virtualizes hosts and does not re-render host rows on live-session updates',
   const list = renderer.root.findByType('FlashList');
   expect(list.props.data).toHaveLength(2);
   expect(list.props.contentContainerStyle).toMatchObject({ paddingBottom: 32 });
-  expect(renderer.root.findAllByType('View').some(node => node.props.style)).toBe(true);
+  expect(list.props.ListEmptyComponent).toBeUndefined();
+  const insetWrapper = renderer.root.findAllByType('View').find(node => {
+    const style = node.props.style as { paddingLeft?: number; paddingRight?: number } | undefined;
+    return style?.paddingLeft === 47 && style.paddingRight === 8;
+  });
+  expect(insetWrapper?.props.className).toBe('flex-1');
   expect(renderer.root.findAllByType('SandboxListRow')).toHaveLength(1);
   const initialAlpha = rowCount('Alpha');
   const initialBeta = rowCount('Beta');
@@ -326,17 +336,27 @@ it('keeps loading, storage error and fully empty states outside the list', () =>
   expect(emptyAction.props.children).toHaveLength(2);
 });
 
-it('keeps live sandboxes in the header and the sandboxes-only empty state in the list', () => {
+it('keeps live sandboxes with the empty state and mounts the list only once hosts exist', () => {
   state.activeSessions = { data: { sessions: [sandbox('s1', 'Live')] } };
   const renderer = renderScreen();
 
-  const list = renderer.root.findByType('FlashList');
-  expect(list.props.data).toHaveLength(0);
+  expect(renderer.root.findAllByType('FlashList')).toHaveLength(0);
   expect(renderer.root.findAllByType('SandboxListRow')).toHaveLength(1);
-  expect(renderer.root.findByType('EmptyState').props.placement).toBe('top');
+  const empty = renderer.root.findByType('EmptyState');
+  expect(empty.props.placement).toBe('top');
+  expect(empty.props.inset).toBe('gutter');
   const action = renderer.root.findByType('StateAction');
   act(() => {
     (action.props.onPress as () => void)();
   });
   expect(state.router.push).toHaveBeenCalledWith('/(app)/ssh/host/new');
+
+  state.hosts.data = [host('h1', 'Alpha')];
+  act(() => {
+    renderer.update(<SshHostsScreen />);
+  });
+  const list = renderer.root.findByType('FlashList');
+  expect(list.props.data).toHaveLength(1);
+  expect(renderer.root.findAllByType('EmptyState')).toHaveLength(0);
+  expect(renderer.root.findAllByType('SandboxListRow')).toHaveLength(1);
 });

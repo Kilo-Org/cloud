@@ -103,7 +103,9 @@ function main() {
     head = JSON.parse(readFileSync(headPath, 'utf8'));
     base = JSON.parse(readFileSync(basePath, 'utf8'));
   } catch (error) {
-    fail(`::error::${String(error.message).replace(/[\r\n]+/g, ' ')}: fix the file path or JSON syntax and push again.`);
+    fail(
+      `::error::${String(error.message).replace(/[\r\n]+/g, ' ')}: fix the file path or JSON syntax and push again.`
+    );
   }
   try {
     const text = readFileSync(join(dirname(resolve(headPath)), 'variables.tf'), 'utf8');
@@ -115,7 +117,9 @@ function main() {
       ].map(m => m[1]);
     }
   } catch {
-    fail('::error::Failed to read variables.tf beside the head file: run this check from a complete checkout.');
+    fail(
+      '::error::Failed to read variables.tf beside the head file: run this check from a complete checkout.'
+    );
   }
   const declaredNames = collectDeclaredNames('infra');
   const result = checkSelfServeDiff({ base, head, declaredNames, fields });

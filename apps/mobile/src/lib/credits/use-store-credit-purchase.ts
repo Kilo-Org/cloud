@@ -421,6 +421,20 @@ function toCreditPurchaseCompletion(result: PurchaseCompletionResult): CreditPur
 }
 
 export function createStoreCreditPurchaseActions(deps: StoreCreditPurchaseActionsDeps) {
+  // The balance and credit-block refetch is cosmetic: it must never keep the
+  // completion result or the success announcement waiting on the network. Both
+  // synchronous throws and rejected promises are swallowed so a failed refresh
+  // cannot surface as an unhandled rejection.
+  function invalidateAfterCompletionInBackground() {
+    void (async () => {
+      try {
+        await deps.invalidateAfterCompletion();
+      } catch {
+        // The balance refresh is cosmetic; the screen refetches on focus.
+      }
+    })();
+  }
+
   async function completePurchase(
     purchase: Purchase,
     options: PurchaseCompletionOptions = {}
@@ -500,11 +514,7 @@ export function createStoreCreditPurchaseActions(deps: StoreCreditPurchaseAction
     // more right before it runs.
     const stale = staleAfterPost || !deps.isAccountCurrent();
     if (!stale && (options.invalidateAfterCompletion ?? true)) {
-      try {
-        await deps.invalidateAfterCompletion();
-      } catch {
-        // The balance refresh is cosmetic; the screen refetches on focus.
-      }
+      invalidateAfterCompletionInBackground();
     }
     return { status: 'completed', stale };
   }
@@ -671,7 +681,7 @@ export function createStoreCreditPurchaseActions(deps: StoreCreditPurchaseAction
       .filter(result => result.outcome.completion.status === 'completed' && !result.outcome.stale)
       .map(result => result.purchase);
     if (completedPurchases.length > 0) {
-      await deps.invalidateAfterCompletion();
+      invalidateAfterCompletionInBackground();
     }
     return completedPurchases;
   }

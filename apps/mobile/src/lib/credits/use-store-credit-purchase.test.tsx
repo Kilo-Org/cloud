@@ -498,6 +498,45 @@ describe('createStoreCreditPurchaseActions completion', () => {
     expect(onPurchaseCompleted).toHaveBeenCalledTimes(1);
   });
 
+  it('reports a granted purchase as completed without waiting for the balance refresh', async () => {
+    const purchase = createPurchase();
+    const refreshGate = Promise.withResolvers<undefined>();
+    const invalidateAfterCompletion = vi.fn().mockImplementation(() => refreshGate.promise);
+    const onPurchaseCompleted = vi.fn();
+    const actions = createActions({
+      invalidateAfterCompletion,
+      onPurchaseCompleted: () => {
+        onPurchaseCompleted();
+      },
+    });
+
+    // The refresh is still pending, yet completion and its announcement resolve.
+    await expect(actions.handlePurchaseSuccess(purchase)).resolves.toEqual({
+      status: 'completed',
+    });
+    expect(onPurchaseCompleted).toHaveBeenCalledTimes(1);
+    expect(invalidateAfterCompletion).toHaveBeenCalledTimes(1);
+
+    refreshGate.resolve(undefined);
+  });
+
+  it('completes when the balance refresh throws synchronously', async () => {
+    const onPurchaseCompleted = vi.fn();
+    const actions = createActions({
+      invalidateAfterCompletion: vi.fn().mockImplementation(() => {
+        throw new Error('offline');
+      }),
+      onPurchaseCompleted: () => {
+        onPurchaseCompleted();
+      },
+    });
+
+    await expect(actions.handlePurchaseSuccess(createPurchase())).resolves.toEqual({
+      status: 'completed',
+    });
+    expect(onPurchaseCompleted).toHaveBeenCalledTimes(1);
+  });
+
   it('announces a re-delivered transaction once while its completion is in flight', async () => {
     const purchase = createPurchase();
     const onPurchaseCompleted = vi.fn();
@@ -963,6 +1002,28 @@ describe('isRecoverableCreditPurchase', () => {
 });
 
 describe('createStoreCreditPurchaseActions.recoverPurchases', () => {
+  it('recovers a completed purchase without waiting for the balance refresh', async () => {
+    const purchase = createPurchase();
+    const refreshGate = Promise.withResolvers<undefined>();
+    const invalidateAfterCompletion = vi.fn().mockImplementation(() => refreshGate.promise);
+    const actions = createActions({ invalidateAfterCompletion });
+
+    // The refresh is still pending, yet recovery resolves with the purchase.
+    await expect(actions.recoverPurchases([purchase])).resolves.toEqual([purchase]);
+    expect(invalidateAfterCompletion).toHaveBeenCalledTimes(1);
+
+    refreshGate.resolve(undefined);
+  });
+
+  it('recovers a completed purchase when the balance refresh rejects', async () => {
+    const purchase = createPurchase();
+    const actions = createActions({
+      invalidateAfterCompletion: vi.fn().mockRejectedValue(new Error('offline')),
+    });
+
+    await expect(actions.recoverPurchases([purchase])).resolves.toEqual([purchase]);
+  });
+
   it('completes an unfinished credit purchase once and never twice', async () => {
     const purchase = createPurchase();
     const completeAppStorePurchase = vi.fn().mockResolvedValue({ alreadyProcessed: false });

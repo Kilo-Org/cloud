@@ -1653,16 +1653,20 @@ export function packageTypecheckGroupsForRepository() {
 // apps/mobile belong to trpc on a full lint; their own CI lints them on pull
 // requests, so a partial selection starts no row for them. The remaining
 // workspaces split into packages (non-services/*), services-1 (services/* <
-// services/h), and services-2 (services/* >= services/h).
-export const LINT_GROUPS = ['trpc', 'web', 'packages', 'services-1', 'services-2'];
+// services/h), and services-2 (services/* >= services/h). apps/web is one
+// workspace but splits across web-1 and web-2 top-level src subdir groups in
+// scripts/lint-all.sh.
+export const LINT_GROUPS = ['trpc', 'web-1', 'web-2', 'packages', 'services-1', 'services-2'];
+export const WEB_LINT_GROUPS = ['web-1', 'web-2'];
 
 const LINT_TRPC_ONLY_DIRS = ['apps/extension', 'apps/mobile'];
 
-// The lint group a workspace belongs to on a full lint. The five groups cover
-// every workspace exactly once, splitting services/* roughly 50/50 by file count.
+// The lint group a workspace belongs to on a full lint. The groups cover every
+// workspace, splitting services/* roughly 50/50 by file count. apps/web splits
+// into WEB_LINT_GROUPS by src subdir, so its canonical workspace group is web-1.
 export function lintGroupForWorkspace(dir) {
   if (LINT_TRPC_ONLY_DIRS.includes(dir)) return 'trpc';
-  if (dir === 'apps/web') return 'web';
+  if (dir === 'apps/web') return 'web-1';
   if (dir.startsWith('services/')) return dir < 'services/h' ? 'services-1' : 'services-2';
   return 'packages';
 }
@@ -1708,7 +1712,7 @@ export function selectGroups({ full_checks: fullChecks = [], dirs = [], packages
   }
   const lint_groups = [];
   if (everyLint) lint_groups.push('trpc');
-  if (everyLint || dirs.includes('apps/web')) lint_groups.push('web');
+  if (everyLint || dirs.includes('apps/web')) lint_groups.push(...WEB_LINT_GROUPS);
   const lintableDirs = dirs.filter(dir => !LINT_TRPC_ONLY_DIRS.includes(dir) && dir !== 'apps/web');
   if (everyLint || lintableDirs.some(dir => lintGroupForWorkspace(dir) === 'packages'))
     lint_groups.push('packages');

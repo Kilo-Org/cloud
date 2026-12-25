@@ -19,7 +19,10 @@ set -euo pipefail
 # the same selection.
 #   trpc     apps/extension, which lints against the built tRPC types, and
 #            apps/mobile when every workspace is linted
-#   web      apps/web
+#   web      apps/web (local convenience; CI splits it into web-1 and web-2)
+#   web-1    apps/web/src top-level entries other than app, components and
+#            routers, including any new top-level entry (fail closed)
+#   web-2    apps/web/src/app, apps/web/src/components and apps/web/src/routers
 #   packages every workspace not under services/ and not apps/web,
 #            apps/extension or apps/mobile
 #   services-1 lintable workspaces under services/ sorting before services/h (C locale)
@@ -36,7 +39,7 @@ PATH="node_modules/.bin:$PATH"
 script_dir=$(cd "$(dirname "$0")" && pwd)
 group=""
 case "${1:-}" in
-  --group) group="${2:?--group needs trpc, web, packages, services-1, services-2 or services}" ;;
+  --group) group="${2:?--group needs trpc, web, web-1, web-2, packages, services-1, services-2 or services}" ;;
   "") ;;
   *) echo "Unknown option: $1" >&2; exit 1 ;;
 esac
@@ -54,7 +57,7 @@ in_group() {
   case "$group" in
     "") return 0 ;;
     trpc) [[ "$1" == apps/extension ]] || { [ "$full" = true ] && [[ "$1" == apps/mobile ]]; } ;;
-    web) [[ "$1" == apps/web ]] ;;
+    web|web-1|web-2) [[ "$1" == apps/web ]] ;;
     packages) [[ "$1" != apps/web && "$1" != apps/mobile && "$1" != apps/extension && "$1" != services/* ]] ;;
     services) [[ "$1" == services/* ]] ;;
     services-1) [[ "$1" == services/* && "$1" < services/h ]] ;;
@@ -84,7 +87,20 @@ while IFS= read -r pkg; do
   esac
   in_group "$pkg" || continue
   affects "$pkg" || continue
-  if [ -d "$pkg/src" ]; then
+  if [ "$pkg" = apps/web ] && { [ "$group" = web-1 ] || [ "$group" = web-2 ]; }; then
+    # Split apps/web/src by top-level entry. web-2 owns an explicit allowlist;
+    # web-1 owns every other entry, so a new top-level subdir is always linted.
+    for entry in "$pkg"/src/*; do
+      [ -e "$entry" ] || continue
+      base=${entry##*/}
+      case "$group:$base" in
+        web-2:app|web-2:components|web-2:routers) lint_dirs+=("$entry") ;;
+        web-2:*) ;;
+        web-1:app|web-1:components|web-1:routers) ;;
+        web-1:*) lint_dirs+=("$entry") ;;
+      esac
+    done
+  elif [ -d "$pkg/src" ]; then
     if [[ "$pkg" == apps/mobile ]]; then
       # Local Expo modules carry app TypeScript too (module test harnesses read
       # the native sources they ship), so the mobile lint covers both trees and

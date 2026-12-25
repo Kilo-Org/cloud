@@ -15,11 +15,7 @@ import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizat
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
-const AnalyticsPeriodDaysSchema = z.union([
-  z.literal(CODE_REVIEW_ANALYTICS_PERIOD_DAYS[0]),
-  z.literal(CODE_REVIEW_ANALYTICS_PERIOD_DAYS[1]),
-  z.literal(CODE_REVIEW_ANALYTICS_PERIOD_DAYS[2]),
-]);
+const AnalyticsPeriodDaysSchema = z.literal(CODE_REVIEW_ANALYTICS_PERIOD_DAYS);
 
 const GetDashboardInputSchema = z.object({
   organizationId: z.uuid(),

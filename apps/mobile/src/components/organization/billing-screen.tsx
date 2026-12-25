@@ -104,7 +104,10 @@ export function OrganizationBillingScreen({
     kiloPassEnabled && kiloPassSummary.isError && isPermissionDeniedError(kiloPassSummary.error);
   useEffect(() => {
     if (kiloPassPermissionDenied) {
-      void refetchOrganizations();
+      // `cancelRefetch: false` reuses the list refresh the query layer's
+      // permission-loss invalidation already started, instead of cancelling
+      // and restarting that shared fetch.
+      void refetchOrganizations({ cancelRefetch: false });
     }
   }, [kiloPassPermissionDenied, refetchOrganizations]);
   // The storefront rule that decides whether the lapsed-plan banner may link to

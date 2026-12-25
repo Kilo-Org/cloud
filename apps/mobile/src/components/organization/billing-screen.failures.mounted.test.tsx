@@ -87,6 +87,7 @@ describe('OrganizationBillingScreen failure states', () => {
     expect(reads.parentLinkCalls).toBe(0);
     expect(reads.withMembersCalls).toBe(0);
     expect(boundary.refetch).toHaveBeenCalledTimes(1);
+    expect(boundary.refetch).toHaveBeenCalledWith({ cancelRefetch: false });
     expect(kiloPassSection(renderer)).toBeUndefined();
     expect(renderer.root.findAllByType('Button')).toHaveLength(0);
     unmount();
@@ -98,6 +99,7 @@ describe('OrganizationBillingScreen failure states', () => {
     const { renderer, unmount } = await mount();
 
     expect(boundary.refetch).toHaveBeenCalledTimes(1);
+    expect(boundary.refetch).toHaveBeenCalledWith({ cancelRefetch: false });
     expect(kiloPassSection(renderer)).toBeUndefined();
     expect(renderer.root.findAllByType('Button')).toHaveLength(0);
     unmount();
@@ -163,6 +165,7 @@ describe('OrganizationBillingScreen failure states', () => {
 
     expect(reads.kiloPass).toEqual({ organizationId: 'org-1', enabled: true });
     expect(boundary.refetch).toHaveBeenCalledTimes(1);
+    expect(boundary.refetch).toHaveBeenCalledWith({ cancelRefetch: false });
     expect(kiloPassSection(renderer)).toBeUndefined();
     expect(renderer.root.findAllByType('Button')).toHaveLength(0);
     unmount();

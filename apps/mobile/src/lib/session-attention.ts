@@ -235,18 +235,71 @@ async function writeEntriesSafely(serialized: string): Promise<void> {
 }
 
 // Writes are chained through `chainSave` so the last bump's state lands last;
-// each write is fire-and-forget and never rejects.
+// each write is fire-and-forget and never rejects. A single-flight flush state
+// coalesces bursty mutations: `dirty` means a flush attempt is scheduled but
+// has not serialized yet, and `flushing` means a write is in flight (with
+// `dirty` set when mutations arrive during it so one follow-up pass runs).
+type FlushState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'dirty'; readonly attempt: number }
+  | { readonly kind: 'flushing'; readonly attempt: number; readonly dirty: boolean };
+
+let flushState: FlushState = { kind: 'idle' };
+let nextFlushAttempt = 0;
 let lastWrite: Promise<void> | null = null;
 
-function persistEntries(): void {
-  lastWrite = chainSave(SESSION_ATTENTION_KEY, async () => {
+function isCurrentFlushAttempt(attempt: number): boolean {
+  return flushState.kind !== 'idle' && flushState.attempt === attempt;
+}
+
+/** Invalidate any active attempt: its callback skips serialization and writes. */
+function invalidateFlushAttempt(): void {
+  nextFlushAttempt += 1;
+  flushState = { kind: 'idle' };
+}
+
+function isCurrentFlushAttemptDirty(attempt: number): boolean {
+  return flushState.kind === 'flushing' && flushState.attempt === attempt && flushState.dirty;
+}
+
+async function flushAttempt(attempt: number): Promise<void> {
+  try {
     // Serialize only after hydration settles. A write that lands during the
     // hydration window must not overwrite the persisted blob before the
     // hydrated entries are applied, or it erases other sessions' acks.
     await hydrationPromise;
-    const serialized = serializeEntries();
-    await writeEntriesSafely(serialized);
-  });
+    if (!isCurrentFlushAttempt(attempt)) {
+      return;
+    }
+    flushState = { kind: 'flushing', attempt, dirty: false };
+    let flushAgain = true;
+    while (flushAgain) {
+      const serialized = serializeEntries();
+      // eslint-disable-next-line no-await-in-loop -- the loop drains dirty state only after the in-flight write settles
+      await writeEntriesSafely(serialized);
+      flushAgain = isCurrentFlushAttemptDirty(attempt);
+      if (flushAgain) {
+        flushState = { kind: 'flushing', attempt, dirty: false };
+      }
+    }
+  } finally {
+    if (isCurrentFlushAttempt(attempt)) {
+      flushState = { kind: 'idle' };
+    }
+  }
+}
+
+function persistEntries(): void {
+  if (flushState.kind === 'idle') {
+    const attempt = (nextFlushAttempt += 1);
+    flushState = { kind: 'dirty', attempt };
+    lastWrite = chainSave(SESSION_ATTENTION_KEY, () => flushAttempt(attempt));
+    return;
+  }
+  if (flushState.kind === 'flushing') {
+    flushState = { kind: 'flushing', attempt: flushState.attempt, dirty: true };
+  }
+  // Already dirty: the scheduled attempt serializes the latest store entries.
 }
 
 // ── Hydration ───────────────────────────────────────────────────────────────
@@ -650,6 +703,9 @@ export async function clearSessionAttentionForSignOut(): Promise<void> {
   // already is, the cleared entries are the change). Nothing re-runs hydrate for
   // this run, so the phase must never move back to `loading`.
   settleHydration('ready', true);
+  // Invalidate any active flush attempt before queueing the clear: a pending
+  // flush skips its write, and an in-flight one does not loop after settling.
+  invalidateFlushAttempt();
   lastWrite = chainSave(SESSION_ATTENTION_KEY, async () => {
     const kv = await loadKv();
     if (!kv) {
@@ -801,6 +857,7 @@ export function __resetSessionAttentionForTests(): void {
   store.revision = 0;
   store.hydration = 'loading';
   hydrationPromise = null;
+  invalidateFlushAttempt();
   lastWrite = null;
   for (const release of settledWaitReleases) {
     release();

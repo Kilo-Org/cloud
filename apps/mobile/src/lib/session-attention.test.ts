@@ -577,6 +577,79 @@ describe('durable persistence', () => {
     expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY))).toBeDefined();
   });
 
+  it('coalesces a synchronous burst of mutations into one write', async () => {
+    ackSessionAttention('s1', 'question', 'R1');
+    ackSessionAttention('s2', 'question', 'R2');
+    ackSessionAttention('s3', 'question', 'R3');
+    reconcileSessionAttention('s1', 'busy', null);
+
+    await __flushSessionAttentionWritesForTests();
+
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    const stored = JSON.parse(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY)) ?? '[]'
+    ) as { sessionId: string }[];
+    expect(stored.map(entry => entry.sessionId).toSorted()).toEqual(['s2', 's3']);
+  });
+
+  it('coalesces mutations that arrive during an in-flight write into one follow-up write', async () => {
+    const firstWriteStarted = Promise.withResolvers<undefined>();
+    const releaseFirstWrite = Promise.withResolvers<undefined>();
+    let writes = 0;
+    kvMock.setItem.mockImplementation(async (scope, k, v) => {
+      writes += 1;
+      if (writes === 1) {
+        firstWriteStarted.resolve(undefined);
+        await releaseFirstWrite.promise;
+      }
+      kvStore.set(storageKey(scope, k), v);
+    });
+
+    ackSessionAttention('s1', 'question', 'R1');
+    await firstWriteStarted.promise;
+    ackSessionAttention('s2', 'question', 'R2');
+    ackSessionAttention('s3', 'question', 'R3');
+    releaseFirstWrite.resolve(undefined);
+
+    await __flushSessionAttentionWritesForTests();
+
+    expect(writes).toBe(2);
+    const stored = JSON.parse(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY)) ?? '[]'
+    ) as { sessionId: string }[];
+    expect(stored.map(entry => entry.sessionId).toSorted()).toEqual(['s1', 's2', 's3']);
+  });
+
+  it('coalesces mutations during the hydration window into one write with hydrated entries', async () => {
+    const now = Date.now();
+    const persisted = JSON.stringify([
+      {
+        sessionId: 's1',
+        raiseId: 'R1',
+        status: 'question',
+        ackedAt: now,
+        expiresAt: now + SESSION_ATTENTION_EXPIRY_MS,
+      },
+    ]);
+    const readGate = Promise.withResolvers<string | null>();
+    kvMock.getItem.mockReturnValueOnce(readGate.promise);
+
+    __resetSessionAttentionForTests();
+    const hydration = __hydrateSessionAttentionForTests();
+    ackSessionAttention('s2', 'question', 'R2');
+    ackSessionAttention('s3', 'question', 'R3');
+
+    readGate.resolve(persisted);
+    await hydration;
+    await __flushSessionAttentionWritesForTests();
+
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    const stored = JSON.parse(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY)) ?? '[]'
+    ) as { sessionId: string }[];
+    expect(stored.map(entry => entry.sessionId).toSorted()).toEqual(['s1', 's2', 's3']);
+  });
+
   it('starts empty when hydration fails, and the in-memory store still works', async () => {
     seedAttentionKv([
       {
@@ -1142,5 +1215,68 @@ describe('sign-out cleanup', () => {
 
     await expect(clearSessionAttentionForSignOut()).resolves.toBeUndefined();
     expect(__peekSessionAttentionForTests('session-a')).toBeUndefined();
+  });
+
+  it('skips a queued write that was invalidated by sign-out', async () => {
+    ackSessionAttention('session-a', 'question', 'R1');
+    await clearSessionAttentionForSignOut();
+    await __flushSessionAttentionWritesForTests();
+
+    expect(kvMock.setItem).not.toHaveBeenCalled();
+    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY))).toBeUndefined();
+  });
+
+  it('does not loop an in-flight write after sign-out invalidates it', async () => {
+    const firstWriteStarted = Promise.withResolvers<undefined>();
+    const releaseFirstWrite = Promise.withResolvers<undefined>();
+    let writes = 0;
+    kvMock.setItem.mockImplementation(async (scope, k, v) => {
+      writes += 1;
+      if (writes === 1) {
+        firstWriteStarted.resolve(undefined);
+        await releaseFirstWrite.promise;
+      }
+      kvStore.set(storageKey(scope, k), v);
+    });
+
+    ackSessionAttention('session-a', 'question', 'R1');
+    await firstWriteStarted.promise;
+    ackSessionAttention('session-a', 'question', 'R2');
+    const signOut = clearSessionAttentionForSignOut();
+    releaseFirstWrite.resolve(undefined);
+    await signOut;
+    await __flushSessionAttentionWritesForTests();
+
+    expect(writes).toBe(1);
+    expect(kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY))).toBeUndefined();
+  });
+
+  it('orders a post-sign-out mutation after the clear', async () => {
+    ackSessionAttention('session-a', 'question', 'R1');
+    await __flushSessionAttentionWritesForTests();
+
+    const clearStarted = Promise.withResolvers<undefined>();
+    const releaseClear = Promise.withResolvers<undefined>();
+    kvMock.clearScope.mockImplementationOnce(async scope => {
+      clearStarted.resolve(undefined);
+      await releaseClear.promise;
+      for (const key of kvStore.keys()) {
+        if (key.startsWith(`${scope}\u0000`)) {
+          kvStore.delete(key);
+        }
+      }
+    });
+
+    const signOut = clearSessionAttentionForSignOut();
+    await clearStarted.promise;
+    ackSessionAttention('session-b', 'question', 'R2');
+    releaseClear.resolve(undefined);
+    await signOut;
+    await __flushSessionAttentionWritesForTests();
+
+    const stored = JSON.parse(
+      kvStore.get(storageKey(SESSION_ATTENTION_KEY, ATTENTION_ENTRY_KEY)) ?? '[]'
+    ) as { sessionId: string }[];
+    expect(stored.map(entry => entry.sessionId)).toEqual(['session-b']);
   });
 });

@@ -163,11 +163,10 @@ export function assignableOrganizationRoles(
   return [];
 }
 
-// No shared role-label map: web's getRoleLabel (organization-shared-utils.tsx)
-// has no billing_manager case (falls through its switch default to 'Member'),
-// while mobile's ROLE_LABEL (member-row.tsx) renders 'Billing manager' for
-// that role, and web's other role-label maps (InviteMemberDialog.tsx,
-// MemberRoleDropdown.tsx) render 'Billing Manager' (capital M). Three
-// different renderings for the same role — not shareable. owner/member
-// labels agree ('Owner'/'Member' everywhere) but a partial Record<OrganizationRole, string>
-// isn't a meaningful export, so nothing is shared here.
+/** Canonical web display labels for every organization role. */
+export const ORGANIZATION_ROLE_LABELS = {
+  owner: 'Owner',
+  admin: 'Admin',
+  member: 'Member',
+  billing_manager: 'Billing Manager',
+} as const satisfies Record<OrganizationRole, string>;

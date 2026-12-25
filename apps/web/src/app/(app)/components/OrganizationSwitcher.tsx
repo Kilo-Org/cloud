@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils';
 import { Check, ChevronDown } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
+import { getRoleLabel } from '@/lib/organizations/organization-shared-utils';
 import { useUser } from '@/hooks/useUser';
 import { Fragment } from 'react';
 
@@ -101,22 +102,6 @@ export function OrganizationSwitcherView({
   showPersonalOption = true,
   onOrganizationSwitch,
 }: OrganizationSwitcherViewProps) {
-  // Get role display label
-  const getRoleLabel = (role: string) => {
-    switch (role) {
-      case 'owner':
-        return 'Owner';
-      case 'admin':
-        return 'Admin';
-      case 'billing_manager':
-        return 'Billing Manager';
-      case 'member':
-        return 'Member';
-      default:
-        return 'Member';
-    }
-  };
-
   const inheritedChildren = organizations.flatMap(org => org.inheritedChildren ?? []);
   const inheritedChildIds = new Set(inheritedChildren.map(child => child.organizationId));
   const visibleOrganizations = organizations.filter(

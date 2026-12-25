@@ -1,3 +1,4 @@
+import { ORGANIZATION_ROLE_LABELS } from '@kilocode/app-shared/organizations';
 import { Crown, ShieldCheck, User, Wallet } from 'lucide-react';
 
 export const getRoleIcon = (role: string) => {
@@ -28,17 +29,8 @@ export const getRoleBadgeVariant = (role: string) => {
   }
 };
 
-export const getRoleLabel = (role: string) => {
-  switch (role) {
-    case 'owner':
-      return 'Owner';
-    case 'admin':
-      return 'Admin';
-    case 'billing_manager':
-      return 'Billing Manager';
-    case 'member':
-      return 'Member';
-    default:
-      return 'Member';
-  }
+export const getRoleLabel = (role: string): string => {
+  return Object.hasOwn(ORGANIZATION_ROLE_LABELS, role)
+    ? ORGANIZATION_ROLE_LABELS[role as keyof typeof ORGANIZATION_ROLE_LABELS]
+    : ORGANIZATION_ROLE_LABELS.member;
 };

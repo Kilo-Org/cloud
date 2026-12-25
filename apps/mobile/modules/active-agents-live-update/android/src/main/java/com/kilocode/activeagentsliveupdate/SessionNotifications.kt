@@ -427,7 +427,12 @@ internal object SessionNotifications {
   private fun restoreStored(context: Context, sessionId: String, previousJson: String?) {
     val editor = state(context).edit()
     if (previousJson == null) {
+      // No card survives, so the retirement marker must not either: it is only
+      // tied to a stored card and would otherwise be orphaned, never reached by
+      // the card scan. A later post retires the legacy records again, which is
+      // an idempotent no-op.
       editor.remove(KEY_PREFIX + sessionId)
+      editor.remove(LEGACY_RETIRED_PREFIX + sessionId)
     } else {
       editor.putString(KEY_PREFIX + sessionId, previousJson)
     }

@@ -296,6 +296,11 @@ describe('a post that does not land leaves the card answering the request it sho
     expect(restoreStored, 'no predecessor leaves nothing stored').toContain(
       'editor.remove(KEY_PREFIX + sessionId)'
     );
+    // A failed first post creates no card, so its retirement marker must not
+    // outlive it; nothing scans markers without a stored card to find them.
+    expect(restoreStored, 'no predecessor leaves no retirement marker').toContain(
+      'editor.remove(LEGACY_RETIRED_PREFIX + sessionId)'
+    );
   });
 
   it('drops a newer ask only when it differs from the one the card shows', () => {

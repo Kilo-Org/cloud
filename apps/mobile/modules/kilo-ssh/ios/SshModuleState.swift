@@ -23,8 +23,10 @@ struct ForwardEntry: @unchecked Sendable {
 /**
  * What a session held, handed back when the session ends.
  *
- * The shells close on the caller's thread because the terminal view reads them;
- * the clients and listeners need the socket, so `shutDown` runs before it goes.
+ * The shells close on the caller's thread because the terminal view reads them.
+ * Remote clients and listeners need the socket, so each is torn down in its own
+ * task and never blocks the caller; local listeners close without touching the
+ * remote peer because a stalled server cannot answer their stop request.
  */
 struct ReleasedSession: @unchecked Sendable {
   let session: SshSession
@@ -32,13 +34,22 @@ struct ReleasedSession: @unchecked Sendable {
   let sftps: [SftpClient]
   let forwards: [ForwardEntry]
 
-  func shutDown() async {
+  func shutDownRemoteResources() {
     for client in sftps {
-      try? await client.shutdown()
+      Task { _ = try? await client.shutdown() }
     }
 
-    for entry in forwards {
-      try? await entry.handle.stop()
+    for entry in forwards where entry.direction != "local" {
+      Task { _ = try? await entry.handle.stop() }
+    }
+  }
+
+  func stopLocalForwards() async {
+    let local = forwards.filter { $0.direction == "local" }
+    await withTaskGroup(of: Void.self) { group in
+      for entry in local {
+        group.addTask { _ = try? await entry.handle.stop() }
+      }
     }
   }
 }

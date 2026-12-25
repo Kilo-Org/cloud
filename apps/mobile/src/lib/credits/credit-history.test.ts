@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import type * as Utils from '@/lib/utils';
+import { parseTimestamp } from '@/lib/utils';
+
 import {
   buildCreditHistoryItems,
   type CreditDeduction,
@@ -255,4 +258,69 @@ describe('buildCreditHistoryItems', () => {
 
     expect(items.map(item => item.key)).toEqual(['ledger:d1', 'grant:g1', 'purchase:p1']);
   });
+
+  it('parses each row timestamp once, independent of the sort comparisons', () => {
+    const parseMock = vi.mocked(parseTimestamp);
+    parseMock.mockClear();
+    const purchases = Array.from({ length: 20 }, (_, index) =>
+      purchase({
+        id: `p-${index}`,
+        date: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+      })
+    );
+    const deductions = Array.from({ length: 20 }, (_, index) =>
+      deduction({
+        id: `d-${index}`,
+        date: new Date(Date.UTC(2026, 1, 1, 0, index)).toISOString(),
+      })
+    );
+    const grants = Array.from({ length: 20 }, (_, index) =>
+      creditGrant({
+        id: `g-${index}`,
+        date: new Date(Date.UTC(2026, 2, 1, 0, index)).toISOString(),
+      })
+    );
+
+    const items = buildCreditHistoryItems(purchases, deductions, grants);
+
+    expect(items).toHaveLength(60);
+    expect(parseMock).toHaveBeenCalledTimes(60);
+  });
+
+  it('orders multiple unparseable timestamps deterministically and filters duplicate grants', () => {
+    const items = buildCreditHistoryItems(
+      [purchase({ id: 'p1', date: '2026-01-01T00:00:00.000Z' })],
+      [
+        deduction({ id: 'broken-b', date: 'not a time' }),
+        deduction({
+          id: 'duplicate-expiry',
+          date: '2026-02-01T00:00:00.000Z',
+          kind: 'adjustment',
+          purchase: {
+            id: 'welcome',
+            date: '2026-01-15T00:00:00.000Z',
+            description: 'Welcome credits',
+            amount_mUsd: 5_000_000,
+            is_free: true,
+            credit_source: null,
+            kind: 'welcome',
+          },
+        }),
+        deduction({ id: 'broken-a', date: '2026-13-45 99:99:99+00' }),
+      ],
+      [creditGrant({ id: 'welcome', date: '2026-01-15T00:00:00.000Z' })]
+    );
+
+    expect(items.map(item => item.key)).toEqual([
+      'ledger:duplicate-expiry',
+      'purchase:p1',
+      'ledger:broken-a',
+      'ledger:broken-b',
+    ]);
+  });
+});
+
+vi.mock('@/lib/utils', async importOriginal => {
+  const actual = await importOriginal<typeof Utils>();
+  return { ...actual, parseTimestamp: vi.fn(actual.parseTimestamp) };
 });

@@ -154,47 +154,60 @@ export function buildCreditHistoryItems(
   // The two reads overlap: an expiry row names the grant it closed, and a paid
   // grant is also a purchase row with its receipt. Only the purchase pages the
   // screen holds can be duplicated, so the loaded ids decide.
-  const listedPurchaseIds = new Set(purchases.map(entry => entry.id));
+  const listedPurchaseIds = new Set<CreditPurchaseEntry['id']>();
+  for (const entry of purchases) {
+    listedPurchaseIds.add(entry.id);
+  }
   // The same overlap for a free grant: its expiry row prints the grant itself,
   // so listing the grant again would read as two grants.
-  const printedGrantIds = new Set(
-    deductions.flatMap(deduction => (deduction.purchase ? [deduction.purchase.id] : []))
-  );
-  const items: CreditHistoryItem[] = [
-    ...purchases.map((entry): CreditHistoryItem => ({
+  const printedGrantIds = new Set<CreditGrant['id']>();
+  for (const deduction of deductions) {
+    if (deduction.purchase) {
+      printedGrantIds.add(deduction.purchase.id);
+    }
+  }
+  // Rank each row's timestamp once up front rather than re-parsing both dates
+  // inside every sort comparison.
+  const rows: { item: CreditHistoryItem; sortTime: number }[] = [];
+  const add = (item: CreditHistoryItem) => {
+    rows.push({ item, sortTime: sortTimeOf(item.sortDate) });
+  };
+  for (const entry of purchases) {
+    add({
       kind: 'purchase',
       key: `purchase:${entry.id}`,
       entry,
       sortDate: entry.date,
-    })),
-    ...grants
-      .filter(grant => !printedGrantIds.has(grant.id))
-      .map((grant): CreditHistoryItem => ({
+    });
+  }
+  for (const grant of grants) {
+    if (!printedGrantIds.has(grant.id)) {
+      add({
         kind: 'grant',
         key: `grant:${grant.id}`,
         grant,
         sortDate: grant.date,
-      })),
-    ...deductions.map((deduction): CreditHistoryItem => {
-      const grant = deduction.purchase;
-      return {
-        kind: 'ledger',
-        key: `ledger:${deduction.id}`,
-        deduction,
-        sortDate: grant?.date ?? deduction.date,
-        grantListed: grant != null && listedPurchaseIds.has(grant.id),
-      };
-    }),
-  ];
+      });
+    }
+  }
+  for (const deduction of deductions) {
+    const grant = deduction.purchase;
+    add({
+      kind: 'ledger',
+      key: `ledger:${deduction.id}`,
+      deduction,
+      sortDate: grant?.date ?? deduction.date,
+      grantListed: grant != null && listedPurchaseIds.has(grant.id),
+    });
+  }
 
-  return items.sort((a, b) => {
-    const atA = sortTimeOf(a.sortDate);
-    const atB = sortTimeOf(b.sortDate);
-    if (atA !== atB) {
-      return atB - atA;
+  rows.sort((a, b) => {
+    if (a.sortTime !== b.sortTime) {
+      return b.sortTime - a.sortTime;
     }
     // A deterministic order for two rows that share a timestamp (or whose time
     // does not parse), so a refetch cannot reshuffle them under the reader.
-    return a.key.localeCompare(b.key);
+    return a.item.key.localeCompare(b.item.key);
   });
+  return rows.map(row => row.item);
 }

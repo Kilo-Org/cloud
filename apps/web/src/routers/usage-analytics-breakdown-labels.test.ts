@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 
 import {
   microdollar_usage,
@@ -173,6 +173,49 @@ describe('getBreakdown user labels', () => {
       [formerMember.id]: 'former@example.test',
       [unrelated.id]: unrelated.id,
     });
+  });
+
+  test('does not resolve other members or legacy aliases for an org admin', async () => {
+    const org = await createTestOrganization('Admin org', user.id, 0);
+    const secondOrg = await createTestOrganization('Second admin org', user.id, 0);
+    await db
+      .update(organization_memberships)
+      .set({ role: 'admin' })
+      .where(
+        and(
+          inArray(organization_memberships.organization_id, [org.id, secondOrg.id]),
+          eq(organization_memberships.kilo_user_id, user.id)
+        )
+      );
+    const member = await insertTestUserAndGoogleAuth({
+      google_user_name: 'Member Name',
+      google_user_email: 'member@example.test',
+    });
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: member.id,
+      role: 'member',
+    });
+    const aliasId = `oauth/google:google-${member.id}`;
+    const aliasUser = await insertTestUser({ id: aliasId });
+    await addOrganizationUsage(org.id, member);
+    await addOrganizationUsage(org.id, aliasUser);
+    await addOrganizationUsage(org.id, user);
+
+    const scopes: Record<string, unknown>[] = [
+      { organizationId: org.id, viewAs: 'org-wide' },
+      { organizationIds: [org.id] },
+      { organizationIds: [org.id, secondOrg.id] },
+    ];
+    for (const scope of scopes) {
+      const result = await breakdownOf(scope);
+
+      expect(Object.fromEntries(result.breakdown.map(item => [item.key, item.label]))).toEqual({
+        [user.id]: user.google_user_email,
+        [member.id]: member.id,
+        [aliasId]: aliasId,
+      });
+    }
   });
 
   test('resolves legacy oauth aliases in an org-wide multi-org breakdown', async () => {

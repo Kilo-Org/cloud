@@ -80,38 +80,14 @@ type NotificationHistoryCategory = NotificationHistoryFilter['category'];
  * what arrived before they were, with a banner that leads to the switch.
  */
 export function NotificationHistoryScreen() {
-  const [category, setCategory] = useState<NotificationHistoryCategory>(null);
-  return (
-    <NotificationHistoryView
-      // A category switch remounts the list so the observer mounts on the new
-      // entry and obeys `refetchOnMount: false`; an observer whose key changes
-      // in place reads the stale entry through React Query's optional fetch,
-      // which re-requests every retained page.
-      key={category ?? 'all'}
-      category={category}
-      onCategoryChange={setCategory}
-    />
-  );
-}
-
-function NotificationHistoryView({
-  category,
-  onCategoryChange,
-}: {
-  category: NotificationHistoryCategory;
-  onCategoryChange: (category: NotificationHistoryCategory) => void;
-}) {
   const trpc = useTRPC();
   const router = useRouter();
   const colors = useThemeColors();
   const { t } = useTranslation();
   const { hasSession } = useAuth();
   const gate = useNotificationMasterGate();
-  const now = useRelativeTimeNow();
-  const queryClient = useQueryClient();
-  const paddingBottom = useTabBarBottomPadding();
   const sideInsetStyle = useSideInsetStyle();
-  const [refreshing, setRefreshing] = useState(false);
+  const [category, setCategory] = useState<NotificationHistoryCategory>(null);
 
   const preferences = useQuery({
     ...trpc.user.getNotificationPreferences.queryOptions(),
@@ -120,6 +96,107 @@ function NotificationHistoryView({
     // failure falls back to every chip.
     ...SETTLE_WHILE_OFFLINE,
   });
+
+  const bodyPending = hasSession && (!gate.settled || preferences.isPending);
+  const filters = preferences.data
+    ? notificationHistoryFilters(preferences.data.capabilities)
+    : NOTIFICATION_HISTORY_FILTERS;
+
+  return (
+    <View className="flex-1 bg-background">
+      <ScreenHeader
+        title={t('notifications.history.title')}
+        showBackButton
+        backFallback={PROFILE_TAB_HREF}
+      />
+      <View className="flex-1" style={sideInsetStyle}>
+        {gate.settled && gate.answered && !gate.pushEnabled ? (
+          <View className="px-4 pb-3">
+            <Card>
+              <View className="flex-row items-center gap-2">
+                <BellOff size={16} color={colors.mutedForeground} />
+                <Text className="flex-1 text-sm">{t('notifications.history.bannerBody')}</Text>
+              </View>
+              <Button
+                variant="outline"
+                size="sm"
+                onPress={() => {
+                  router.push('/(app)/notifications' as Href);
+                }}
+              >
+                <Text>{t('notifications.history.bannerAction')}</Text>
+              </Button>
+            </Card>
+          </View>
+        ) : null}
+
+        {bodyPending ? (
+          <View className="mb-3 flex-row gap-2 px-4">
+            <Skeleton className="h-8 w-16 rounded-full" />
+            <Skeleton className="h-8 w-24 rounded-full" />
+            <Skeleton className="h-8 w-20 rounded-full" />
+          </View>
+        ) : (
+          // One row that scrolls sideways: every chip keeps its whole face and
+          // the row's own gutter sits at both ends, so the last chip is never
+          // clipped by the screen edge and no chip wraps onto a line of its own.
+          // A horizontal scroller grows into the column's free height unless it
+          // is told not to, which stretched every chip down to the empty state;
+          // `grow-0` keeps it one chip tall, and `mb-3` matches the skeleton row.
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            accessibilityRole="tablist"
+            className="mb-3 grow-0"
+            contentContainerClassName="items-center gap-2 px-4"
+          >
+            {filters.map(filter => (
+              <FilterChip
+                key={filter.category ?? 'all'}
+                // `Button` pins `role="button"`; a real role must replace it,
+                // because `role` outranks `accessibilityRole`.
+                {...tabEntryA11y({ selected: filter.category === category })}
+                selected={filter.category === category}
+                label={t(filter.labelKey)}
+                onPress={() => {
+                  setCategory(filter.category);
+                }}
+              />
+            ))}
+          </ScrollView>
+        )}
+
+        <NotificationHistoryView
+          // A category switch remounts the history body so its observer mounts
+          // on the new entry and obeys `refetchOnMount: false`; an observer
+          // whose key changes in place reads the stale entry through React
+          // Query's optional fetch, which re-requests every retained page. The
+          // header, banner, chip row and their queries stay mounted above it.
+          key={category ?? 'all'}
+          category={category}
+          hasSession={hasSession}
+          bodyPending={bodyPending}
+        />
+      </View>
+    </View>
+  );
+}
+
+function NotificationHistoryView({
+  category,
+  hasSession,
+  bodyPending,
+}: {
+  category: NotificationHistoryCategory;
+  hasSession: boolean;
+  bodyPending: boolean;
+}) {
+  const trpc = useTRPC();
+  const { t } = useTranslation();
+  const now = useRelativeTimeNow();
+  const queryClient = useQueryClient();
+  const paddingBottom = useTabBarBottomPadding();
+  const [refreshing, setRefreshing] = useState(false);
 
   const query = useInfiniteQuery(
     withInfiniteRetention(
@@ -249,8 +326,6 @@ function NotificationHistoryView({
   // by whichever of them mounts later. The banner is the late one: it mounts
   // when the push gate answers, its height follows the copy and the wrap, so
   // nothing can reserve it in advance.
-  const gatePending = hasSession && !gate.settled;
-  const bodyPending = hasSession && (gatePending || preferences.isPending);
   const loading = hasSession && !query.isError && (bodyPending || query.isPending);
   const failure = !loading && query.isError && !hasListContent;
 
@@ -303,10 +378,6 @@ function NotificationHistoryView({
   };
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />;
 
-  const filters = preferences.data
-    ? notificationHistoryFilters(preferences.data.capabilities)
-    : NOTIFICATION_HISTORY_FILTERS;
-
   // The page bound, not the server, ends the list: say so.
   const capped = !query.hasNextPage && (query.data?.pages.at(-1)?.nextCursor ?? null) !== null;
   let footer = (
@@ -336,144 +407,79 @@ function NotificationHistoryView({
   }
 
   return (
-    <View className="flex-1 bg-background">
-      <ScreenHeader
-        title={t('notifications.history.title')}
-        showBackButton
-        backFallback={PROFILE_TAB_HREF}
-      />
-      <View className="flex-1" style={sideInsetStyle}>
-        {gate.settled && gate.answered && !gate.pushEnabled ? (
-          <View className="px-4 pb-3">
-            <Card>
-              <View className="flex-row items-center gap-2">
-                <BellOff size={16} color={colors.mutedForeground} />
-                <Text className="flex-1 text-sm">{t('notifications.history.bannerBody')}</Text>
-              </View>
-              <Button
-                variant="outline"
-                size="sm"
-                onPress={() => {
-                  router.push('/(app)/notifications' as Href);
-                }}
-              >
-                <Text>{t('notifications.history.bannerAction')}</Text>
-              </Button>
-            </Card>
-          </View>
-        ) : null}
-
-        {bodyPending ? (
-          <View className="mb-3 flex-row gap-2 px-4">
-            <Skeleton className="h-8 w-16 rounded-full" />
-            <Skeleton className="h-8 w-24 rounded-full" />
-            <Skeleton className="h-8 w-20 rounded-full" />
-          </View>
-        ) : (
-          // One row that scrolls sideways: every chip keeps its whole face and
-          // the row's own gutter sits at both ends, so the last chip is never
-          // clipped by the screen edge and no chip wraps onto a line of its own.
-          // A horizontal scroller grows into the column's free height unless it
-          // is told not to, which stretched every chip down to the empty state;
-          // `grow-0` keeps it one chip tall, and `mb-3` matches the skeleton row.
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            accessibilityRole="tablist"
-            className="mb-3 grow-0"
-            contentContainerClassName="items-center gap-2 px-4"
-          >
-            {filters.map(filter => (
-              <FilterChip
-                key={filter.category ?? 'all'}
-                // `Button` pins `role="button"`; a real role must replace it,
-                // because `role` outranks `accessibilityRole`.
-                {...tabEntryA11y({ selected: filter.category === category })}
-                selected={filter.category === category}
-                label={t(filter.labelKey)}
-                onPress={() => {
-                  onCategoryChange(filter.category);
-                }}
-              />
-            ))}
-          </ScrollView>
-        )}
-
-        <View className="mt-3 flex-1">
-          {loading ? (
-            <View>
-              <RowSkeleton subtitle />
-              <RowSkeleton subtitle />
-              <RowSkeleton subtitle />
-            </View>
-          ) : null}
-
-          {failure || (!loading && !hasListContent) ? (
-            // A state's stack outgrows a landscape body, so it scrolls like the
-            // list, ends clear of the tab bar, and draws its own refresh band
-            // (the app control hides the native spinner under reduced motion).
-            <ScrollView
-              refreshControl={refreshControl}
-              contentContainerStyle={{ paddingBottom: paddingBottom + FOOTER_BOTTOM_GAP }}
-            >
-              <RefreshProgress refreshControl={refreshControl} />
-              {failure ? (
-                <QueryError
-                  placement="top"
-                  inset="gutter"
-                  message={t('notifications.history.loadError')}
-                  onRetry={() => void query.refetch()}
-                  isRetrying={query.isFetching}
-                />
-              ) : (
-                <EmptyState
-                  placement="top"
-                  inset="gutter"
-                  icon={BellOff}
-                  title={t(
-                    category === null
-                      ? 'notifications.history.emptyTitle'
-                      : 'notifications.history.emptyCategoryTitle'
-                  )}
-                  // The retention window describes the whole list, not one
-                  // category. The count selects the day-noun form: a language
-                  // whose numeral needs its own case reads it from the family.
-                  description={
-                    category === null
-                      ? t('notifications.history.emptyBody', {
-                          count: NOTIFICATION_HISTORY_RETENTION_DAYS,
-                          days: NOTIFICATION_HISTORY_RETENTION_DAYS,
-                        })
-                      : undefined
-                  }
-                />
-              )}
-            </ScrollView>
-          ) : null}
-
-          {!loading && !failure && hasListContent ? (
-            <FlashList<HistoryRow>
-              style={listStyle}
-              data={items}
-              keyExtractor={item => item.id}
-              renderItem={renderItem}
-              // FlashList adds its own control from this pair; the element
-              // below is for the state scrollers that accept one.
-              refreshing={refreshing}
-              onRefresh={handleRefresh}
-              onEndReached={() => {
-                // Once the next page has failed, auto-loading re-fires on every
-                // content-size change, so recovery waits for the footer's tap.
-                if (query.hasNextPage && !query.isFetchingNextPage && !query.isFetchNextPageError) {
-                  void query.fetchNextPage();
-                }
-              }}
-              onEndReachedThreshold={0.5}
-              ListFooterComponent={footer}
-            />
-          ) : null}
+    <View className="mt-3 flex-1">
+      {loading ? (
+        <View>
+          <RowSkeleton subtitle />
+          <RowSkeleton subtitle />
+          <RowSkeleton subtitle />
         </View>
-      </View>
+      ) : null}
+
+      {failure || (!loading && !hasListContent) ? (
+        // A state's stack outgrows a landscape body, so it scrolls like the
+        // list, ends clear of the tab bar, and draws its own refresh band
+        // (the app control hides the native spinner under reduced motion).
+        <ScrollView
+          refreshControl={refreshControl}
+          contentContainerStyle={{ paddingBottom: paddingBottom + FOOTER_BOTTOM_GAP }}
+        >
+          <RefreshProgress refreshControl={refreshControl} />
+          {failure ? (
+            <QueryError
+              placement="top"
+              inset="gutter"
+              message={t('notifications.history.loadError')}
+              onRetry={() => void query.refetch()}
+              isRetrying={query.isFetching}
+            />
+          ) : (
+            <EmptyState
+              placement="top"
+              inset="gutter"
+              icon={BellOff}
+              title={t(
+                category === null
+                  ? 'notifications.history.emptyTitle'
+                  : 'notifications.history.emptyCategoryTitle'
+              )}
+              // The retention window describes the whole list, not one
+              // category. The count selects the day-noun form: a language
+              // whose numeral needs its own case reads it from the family.
+              description={
+                category === null
+                  ? t('notifications.history.emptyBody', {
+                      count: NOTIFICATION_HISTORY_RETENTION_DAYS,
+                      days: NOTIFICATION_HISTORY_RETENTION_DAYS,
+                    })
+                  : undefined
+              }
+            />
+          )}
+        </ScrollView>
+      ) : null}
+
+      {!loading && !failure && hasListContent ? (
+        <FlashList<HistoryRow>
+          style={listStyle}
+          data={items}
+          keyExtractor={item => item.id}
+          renderItem={renderItem}
+          // FlashList adds its own control from this pair; the element
+          // below is for the state scrollers that accept one.
+          refreshing={refreshing}
+          onRefresh={handleRefresh}
+          onEndReached={() => {
+            // Once the next page has failed, auto-loading re-fires on every
+            // content-size change, so recovery waits for the footer's tap.
+            if (query.hasNextPage && !query.isFetchingNextPage && !query.isFetchNextPageError) {
+              void query.fetchNextPage();
+            }
+          }}
+          onEndReachedThreshold={0.5}
+          ListFooterComponent={footer}
+        />
+      ) : null}
     </View>
   );
 }

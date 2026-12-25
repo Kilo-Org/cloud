@@ -60,6 +60,8 @@ const state = vi.hoisted(() => {
     pageRequests: 0,
     /** Every history request, in order, with its input and page cursor. */
     requests: [] as { category?: string; pageParam?: string }[],
+    /** Preferences reads; a remount over a stale cache asks again. */
+    preferencesRequests: 0,
     /** Holds a history request open so a test can observe the in-flight state. */
     historyGate: undefined as Promise<void> | undefined,
     /** The rendered list's paging hook, so a test can drive a next page. */
@@ -199,6 +201,7 @@ vi.mock('@/lib/trpc', () => {
         queryOptions: () => ({
           queryKey: ['user', 'getNotificationPreferences'],
           queryFn: () => {
+            state.preferencesRequests += 1;
             if (state.preferencesError) {
               throw state.preferencesError;
             }
@@ -329,6 +332,7 @@ beforeEach(() => {
   state.pageError = undefined;
   state.pageRequests = 0;
   state.requests = [];
+  state.preferencesRequests = 0;
   state.historyGate = undefined;
   state.listProps = undefined;
   vi.clearAllMocks();
@@ -363,6 +367,26 @@ describe('NotificationHistoryScreen', () => {
 
     await waitFor(() => byType('Cell').length === 1);
     expect(state.historyInputs.at(-1)).toMatchObject({ category: 'sessionStatus' });
+  });
+
+  it('keeps the chip row and its queries mounted across a category switch', async () => {
+    state.rows = [row(), row({ id: 'row-2', category: 'sessionStatus' })];
+    const queryClient = staleQueryClient();
+    await mountWith(queryClient);
+    await waitFor(() => byType('Cell').length === 2);
+    await waitFor(() => queryClient.isFetching() === 0);
+
+    const chipRow = byType('ScrollView').find(node => node.props.horizontal === true);
+    const sessionChip = withText(byType('Button'), 'Session status');
+    const preferencesRequests = state.preferencesRequests;
+
+    press(sessionChip);
+    await waitFor(() => byType('Cell').length === 1);
+    await flushMacrotask();
+
+    expect(byType('ScrollView').find(node => node.props.horizontal === true)).toBe(chipRow);
+    expect(withText(byType('Button'), 'Session status')).toBe(sessionChip);
+    expect(state.preferencesRequests).toBe(preferencesRequests);
   });
 
   it('opens a row through the pending deep link slot, not the router', async () => {

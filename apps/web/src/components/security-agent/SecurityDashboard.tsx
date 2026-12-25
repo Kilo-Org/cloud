@@ -39,6 +39,7 @@ import { RepositoryFilter } from './RepositoryFilter';
 import { SecurityAgentActionBar, SecurityAgentActionBarField } from './SecurityAgentActionBar';
 import { SecurityAgentGitHubInstallCta } from './SecurityAgentGitHubInstallCta';
 import { useSecurityAgent } from './SecurityAgentContext';
+import { getSecurityAgentBasePath } from './security-agent-setup-state';
 import {
   SecurityAgentQueryErrorState,
   SecurityAgentQueryLoadingState,
@@ -177,7 +178,7 @@ export function SecurityDashboard() {
   } = useSecurityAgent();
   const trpc = useTRPC();
   const [repoFullName, setRepoFullName] = useState<string | undefined>(undefined);
-  const basePath = isOrg ? `/organizations/${organizationId}/security-agent` : '/security-agent';
+  const basePath = getSecurityAgentBasePath(isOrg, organizationId);
   const slaEnabled = configData?.slaEnabled ?? true;
 
   const {

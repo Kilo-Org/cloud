@@ -50,6 +50,19 @@ import {
   stabilizeSecurityAgentActiveCommandState,
   type StabilizedSecurityAgentActiveCommandState,
 } from './security-agent-active-command-state';
+import {
+  getSecurityAgentBasePath,
+  selectSecurityAgentSetupState,
+  type SecurityAgentSetupState,
+  type SecurityAgentSetupStateInput,
+} from './security-agent-setup-state';
+
+export {
+  getSecurityAgentBasePath,
+  selectSecurityAgentSetupState,
+  type SecurityAgentSetupState,
+  type SecurityAgentSetupStateInput,
+};
 
 type SecurityAgentContextValue = {
   organizationId: string | undefined;
@@ -181,6 +194,31 @@ export function useSecurityAgent() {
     throw new Error('useSecurityAgent must be used within a SecurityAgentProvider');
   }
   return ctx;
+}
+
+export function useSecurityAgentSetupState(): SecurityAgentSetupState {
+  const {
+    isOrg,
+    organizationId,
+    hasIntegration,
+    isLoadingPermission,
+    isLoadingConfig,
+    permissionError,
+    configError,
+    isEnabled,
+    hasConfig,
+  } = useSecurityAgent();
+  return selectSecurityAgentSetupState({
+    isOrg,
+    organizationId,
+    hasIntegration,
+    isLoadingPermission,
+    isLoadingConfig,
+    permissionError,
+    configError,
+    isEnabled,
+    hasConfig,
+  });
 }
 
 function getOptionalStringField(source: unknown, key: string): string | undefined {

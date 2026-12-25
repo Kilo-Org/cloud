@@ -34,6 +34,11 @@ type MutationContext = {
   authEpoch?: number;
   stale?: boolean;
 };
+type QueryCacheEvent = {
+  type: 'updated' | 'removed';
+  query: { queryKey: readonly unknown[] };
+  action?: { type: string };
+};
 type MutationOptions = {
   kind?: string;
   mutationFn?: (input: KeyMutationInput, context?: unknown) => Promise<unknown>;
@@ -53,31 +58,45 @@ type MutationOptions = {
   onSettled?: (...args: unknown[]) => void;
 };
 
-const state = vi.hoisted(() => ({
-  keys: [] as Key[],
-  queryData: undefined as Key[] | undefined,
-  pendingReads: [] as { snapshot: Key[]; canceled: boolean }[],
-  error: false,
-  errorCause: null as unknown,
-  fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
-  role: 'owner' as string | undefined,
-  confirm: vi.fn(),
-  mutations: [] as MutationOptions[],
-  dispatch: {
-    setEnabled: vi.fn(),
-    test: vi.fn(),
-    delete: vi.fn(),
-  },
-  mutate: vi.fn(),
-  push: vi.fn(),
-  client: {
+const state = vi.hoisted(() => {
+  const queryCacheListeners = new Set<(event: QueryCacheEvent) => void>();
+  const createClient = () => ({
     invalidateQueries: vi.fn(),
     cancelQueries: vi.fn(),
     setQueryData: vi.fn(),
     getQueryData: vi.fn(),
     getQueryState: vi.fn(),
-  },
-}));
+    getQueryCache: () => ({
+      subscribe: (listener: (event: QueryCacheEvent) => void) => {
+        queryCacheListeners.add(listener);
+        return () => {
+          queryCacheListeners.delete(listener);
+        };
+      },
+    }),
+  });
+  return {
+    keys: [] as Key[],
+    queryData: undefined as Key[] | undefined,
+    pendingReads: [] as { snapshot: Key[]; canceled: boolean }[],
+    error: false,
+    errorCause: null as unknown,
+    fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
+    role: 'owner' as string | undefined,
+    confirm: vi.fn(),
+    mutations: [] as MutationOptions[],
+    dispatch: {
+      setEnabled: vi.fn(),
+      test: vi.fn(),
+      delete: vi.fn(),
+    },
+    mutate: vi.fn(),
+    push: vi.fn(),
+    queryCacheListeners,
+    createClient,
+    client: createClient(),
+  };
+});
 
 vi.mock('react-native', () => ({ View: 'View', useColorScheme: () => 'light' }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: state.push }) }));
@@ -278,6 +297,17 @@ function startDelayedListRead(snapshot: Key[]) {
   };
 }
 
+/** Emits a query-cache action for the list query to the reconciliation listeners. */
+function emitListQueryAction(actionType: 'success' | 'error' | 'invalidate' | 'fetch') {
+  for (const listener of state.queryCacheListeners) {
+    listener({
+      type: 'updated',
+      query: { queryKey: [] },
+      action: { type: actionType },
+    });
+  }
+}
+
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   state.keys = [
@@ -308,6 +338,8 @@ beforeEach(() => {
   state.mutate.mockClear();
   state.confirm.mockClear();
   state.push.mockClear();
+  state.queryCacheListeners.clear();
+  state.client = state.createClient();
   state.client.invalidateQueries.mockReset();
   state.client.invalidateQueries.mockResolvedValue(undefined);
   state.client.cancelQueries.mockReset();
@@ -1150,6 +1182,69 @@ describe('ProviderKeysScreen', () => {
       expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
     }
   );
+
+  it('keeps the list reconciling after an invalidation without a completed read', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    state.fetchStatus = 'paused';
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const firstInput = { id: 'key-1', is_enabled: false };
+    const firstContext = await setEnabled.onMutate?.(firstInput);
+    const authoritative: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic (server)',
+      is_enabled: false,
+      management_source: 'user',
+    };
+
+    await act(async () => {
+      await setEnabled.onSuccess?.(authoritative, firstInput, firstContext);
+    });
+    expect(state.client.invalidateQueries).toHaveBeenCalledTimes(1);
+
+    // Invalidation can resolve without a fetch (inactive observer) or settle
+    // after cancellation; neither counts as a completed read.
+    emitListQueryAction('invalidate');
+    emitListQueryAction('fetch');
+    const secondInput = { id: 'key-2b', is_enabled: true };
+    const secondContext = await setEnabled.onMutate?.(secondInput);
+    expect(secondContext?.stale).toBe(true);
+    expect(state.queryData.find(row => row.id === 'key-2b')?.is_enabled).toBe(false);
+
+    emitListQueryAction('success');
+    const thirdInput = { id: 'key-2b', is_enabled: true };
+    const thirdContext = await setEnabled.onMutate?.(thirdInput);
+    expect(thirdContext?.stale).toBe(false);
+    expect(state.queryData.find(row => row.id === 'key-2b')?.is_enabled).toBe(true);
+  });
+
+  it('restores the confirmed row when a newer stale toggle fails after an older fresh toggle', async () => {
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const setEnabled = mutationFor('setEnabled');
+    const firstInput = { id: 'key-1', is_enabled: false };
+    const firstContext = await setEnabled.onMutate?.(firstInput);
+    expect(firstContext?.stale).toBe(false);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    state.fetchStatus = 'paused';
+    const secondInput = { id: 'key-1', is_enabled: true };
+    const secondContext = await setEnabled.onMutate?.(secondInput);
+    expect(secondContext?.stale).toBe(true);
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('older toggle failed'), firstInput, firstContext);
+    });
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(false);
+
+    await act(async () => {
+      await setEnabled.onError?.(new Error('newer toggle failed'), secondInput, secondContext);
+    });
+    expect(state.queryData.find(row => row.id === 'key-1')?.is_enabled).toBe(true);
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+  });
 
   it('keeps toggles on different rows reconciling instead of canceling each other', async () => {
     state.queryData = state.keys.map(row => ({ ...row }));

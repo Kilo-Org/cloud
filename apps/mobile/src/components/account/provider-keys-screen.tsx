@@ -76,6 +76,11 @@ type ToggleTrack = {
   pending: Set<number>;
   confirmedGeneration: number;
   /**
+   * True while the cached row holds an optimistic value that has not been
+   * replaced by a confirmed server row or restored to the baseline.
+   */
+  optimistic: boolean;
+  /**
    * Every generation whose server write succeeded while this track was live.
    * Two successes can commit on the server in either order, so once the last
    * request settles the list is invalidated to reconcile instead of trusting
@@ -210,6 +215,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
       rows?.map(row => (row.id === input.id ? updated : row))
     );
+    track.optimistic = false;
     return false;
   };
 
@@ -246,23 +252,29 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       context.stale || wasStale || isListStale() || isListReconciling(queryClient, listHash);
     const baseline = track.baseline;
     if (stale) {
-      // Only skip the rollback when no optimistic row was written. A fresh
-      // mutation that became stale mid-flight still restores the confirmed row
-      // before reconciling, so a paused refresh cannot keep the rejected value.
-      if (!context.stale && baseline) {
-        queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
-          rows?.map(row => (row.id === input.id ? baseline : row))
-        );
+      // Restore the confirmed row whenever this track still holds a pending
+      // optimistic write, even if a newer generation started while stale and
+      // therefore wrote nothing itself. A paused refresh must not keep the
+      // rejected value from an earlier generation.
+      if (track.optimistic) {
+        if (baseline) {
+          queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+            rows?.map(row => (row.id === input.id ? baseline : row))
+          );
+        }
+        track.optimistic = false;
       }
       markListNeedsReconcile(queryClient, listHash);
       return true;
     }
     if (!baseline) {
+      track.optimistic = false;
       return false;
     }
     queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
       rows?.map(row => (row.id === input.id ? baseline : row))
     );
+    track.optimistic = false;
     return false;
   };
 
@@ -299,6 +311,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
         authEpoch,
         pending: new Set<number>(),
         confirmedGeneration: 0,
+        optimistic: false,
         successfulGenerations: new Set<number>(),
       };
       track.pending.add(generation);
@@ -310,6 +323,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
         queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
           rows?.map(row => (row.id === input.id ? { ...row, is_enabled: input.is_enabled } : row))
         );
+        track.optimistic = currentRows?.some(row => row.id === input.id) ?? false;
       }
       return { previousRow: track.baseline, generation, authEpoch, stale: staleAfter };
     },

@@ -17,6 +17,11 @@ import type * as ReactQuery from '@tanstack/react-query';
 export type HiddenUsers = { blockedLogins: string[]; mutedLogins: string[] };
 type DelayedRead = { snapshot: HiddenUsers; canceled: boolean };
 type RevealInput = { githubLogin: string };
+type QueryCacheEvent = {
+  type: 'updated' | 'removed';
+  query: { queryKey: readonly unknown[] };
+  action?: { type: string };
+};
 type MutationOptions = {
   mutationFn?: (input: RevealInput, context?: unknown) => Promise<unknown>;
   onMutate?: (
@@ -63,38 +68,52 @@ type ScreenState = {
     setQueryData: Mock;
     getQueryData: Mock;
     getQueryState: Mock;
+    getQueryCache: Mock;
   };
+  queryCacheListeners: Set<(event: QueryCacheEvent) => void>;
   lastRefreshControl: { props: { refreshing: boolean; onRefresh: unknown } } | null;
 };
 
-const state = vi.hoisted((): ScreenState => ({
-  blockedLogins: [],
-  mutedLogins: [],
-  queryData: undefined,
-  pendingReads: [],
-  error: false,
-  hasData: true,
-  fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
-  isFetching: false,
-  isRefetching: false,
-  connectivity: 'online' as 'online' | 'offline' | 'unknown',
-  errorCode: undefined as string | undefined,
-  mutations: {},
-  dispatch: { unblock: vi.fn(), unmute: vi.fn() },
-  pending: null,
-  pendingVariables: null,
-  calls: [],
-  toastError: vi.fn(),
-  refetch: vi.fn(),
-  client: {
-    invalidateQueries: vi.fn(),
-    cancelQueries: vi.fn(),
-    setQueryData: vi.fn(),
-    getQueryData: vi.fn(),
-    getQueryState: vi.fn(),
-  },
-  lastRefreshControl: null as { props: { refreshing: boolean; onRefresh: unknown } } | null,
-}));
+const state = vi.hoisted((): ScreenState => {
+  const queryCacheListeners = new Set<(event: QueryCacheEvent) => void>();
+  return {
+    blockedLogins: [],
+    mutedLogins: [],
+    queryData: undefined,
+    pendingReads: [],
+    error: false,
+    hasData: true,
+    fetchStatus: 'idle' as 'fetching' | 'paused' | 'idle',
+    isFetching: false,
+    isRefetching: false,
+    connectivity: 'online' as 'online' | 'offline' | 'unknown',
+    errorCode: undefined as string | undefined,
+    mutations: {},
+    dispatch: { unblock: vi.fn(), unmute: vi.fn() },
+    pending: null,
+    pendingVariables: null,
+    calls: [],
+    toastError: vi.fn(),
+    refetch: vi.fn(),
+    queryCacheListeners,
+    client: {
+      invalidateQueries: vi.fn(),
+      cancelQueries: vi.fn(),
+      setQueryData: vi.fn(),
+      getQueryData: vi.fn(),
+      getQueryState: vi.fn(),
+      getQueryCache: vi.fn(() => ({
+        subscribe: (listener: (event: QueryCacheEvent) => void) => {
+          queryCacheListeners.add(listener);
+          return () => {
+            queryCacheListeners.delete(listener);
+          };
+        },
+      })),
+    },
+    lastRefreshControl: null as { props: { refreshing: boolean; onRefresh: unknown } } | null,
+  };
+});
 
 export const screenState = state;
 
@@ -242,6 +261,9 @@ export function resetState() {
   state.pendingVariables = null;
   state.toastError.mockClear();
   state.refetch.mockReset();
+  state.queryCacheListeners.clear();
+  // A fresh client isolates per-client reconciliation state between tests.
+  state.client = { ...state.client };
   state.client.invalidateQueries.mockReset();
   state.client.invalidateQueries.mockResolvedValue(undefined);
   state.client.cancelQueries.mockReset();
@@ -298,4 +320,15 @@ export function startDelayedRead(snapshot: HiddenUsers) {
 export function unmountBlockedPeople() {
   act(() => renderer?.unmount());
   renderer = undefined;
+}
+
+/** Emits a query-cache action for the list query to the reconciliation listeners. */
+export function emitListQueryAction(actionType: 'success' | 'error' | 'invalidate' | 'fetch') {
+  for (const listener of state.queryCacheListeners) {
+    listener({
+      type: 'updated',
+      query: { queryKey: [] },
+      action: { type: actionType },
+    });
+  }
 }

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   action,
   BUTTON,
+  emitListQueryAction,
   mount,
   resetState,
   startDelayedRead,
@@ -616,6 +617,42 @@ describe('BlockedPeopleScreen', () => {
       blockedLogins: ['spammer'],
       mutedLogins: ['loudmouth'],
     });
+  });
+
+  it('keeps reconciling after an invalidation that settles without a fetch', async () => {
+    state.queryData = {
+      blockedLogins: ['spammer'],
+      mutedLogins: ['loudmouth'],
+    };
+    state.fetchStatus = 'paused';
+    await mount();
+    const unblock = state.mutations.unblock;
+    const unmute = state.mutations.unmute;
+    if (!unblock || !unmute) {
+      throw new Error('the reveal mutations were never created');
+    }
+
+    const unblockInput = { githubLogin: 'spammer' };
+    const unblockContext = await unblock.onMutate?.(unblockInput);
+    expect(unblockContext?.stale).toBe(true);
+    expect(state.client.cancelQueries).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await unblock.onSuccess?.({ ok: true }, unblockInput, unblockContext);
+    });
+    expect(state.client.invalidateQueries).toHaveBeenCalledTimes(1);
+
+    // Invalidation can resolve without a fetch (inactive observer) or settle
+    // after cancellation; neither counts as a completed read.
+    emitListQueryAction('invalidate');
+    emitListQueryAction('fetch');
+    const unmuteInput = { githubLogin: 'loudmouth' };
+    const unmuteContext = await unmute.onMutate?.(unmuteInput);
+    expect(unmuteContext?.stale).toBe(true);
+    expect(state.client.cancelQueries).toHaveBeenCalledTimes(1);
+
+    emitListQueryAction('success');
+    const freshContext = await unmute.onMutate?.(unmuteInput);
+    expect(freshContext?.stale).toBe(false);
   });
 
   it('stays reconciling while an earlier reveal refetch is still settling', async () => {

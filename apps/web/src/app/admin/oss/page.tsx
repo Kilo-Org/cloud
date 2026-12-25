@@ -575,12 +575,11 @@ type Filters = {
   tier: 'all' | 1 | 2 | 3;
 };
 
+const PAGE_SIZE = 50;
+const EXPORT_PAGE_SIZE = 200;
+
 function SponsorshipsTable() {
   const trpc = useTRPC();
-
-  const { data, isLoading, error } = useQuery(
-    trpc.admin.ossSponsorship.listOssSponsorships.queryOptions()
-  );
 
   const [sortField, setSortField] = useState<SortField>('createdAt');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
@@ -592,99 +591,53 @@ function SponsorshipsTable() {
     isOnboardingComplete: 'all',
     tier: 'all',
   });
+  const queryClient = useQueryClient();
+  const [isExporting, setIsExporting] = useState(false);
+  const debouncedSearchQuery = useDebouncedValue(filters.search.trim(), 300);
+  const filterKey = [
+    debouncedSearchQuery,
+    filters.hasKiloAccount,
+    filters.hasGitHubIntegration,
+    filters.hasCodeReviewsEnabled,
+    filters.isOnboardingComplete,
+    filters.tier,
+    sortField,
+    sortDirection,
+  ].join('\0');
+  const [pageState, setPageState] = useState({ filterKey, page: 0 });
+  if (pageState.filterKey !== filterKey) {
+    setPageState({ filterKey, page: 0 });
+  }
+  const page = pageState.filterKey === filterKey ? pageState.page : 0;
+  const setPage = useCallback(
+    (nextPage: number) => setPageState({ filterKey, page: nextPage }),
+    [filterKey]
+  );
 
-  const sponsorships = useMemo(() => data ?? [], [data]);
+  const listFilters = {
+    search: debouncedSearchQuery || undefined,
+    tier: filters.tier === 'all' ? undefined : filters.tier,
+    hasKiloAccount: filters.hasKiloAccount === 'all' ? undefined : filters.hasKiloAccount,
+    hasGitHubIntegration:
+      filters.hasGitHubIntegration === 'all' ? undefined : filters.hasGitHubIntegration,
+    hasCodeReviewsEnabled:
+      filters.hasCodeReviewsEnabled === 'all' ? undefined : filters.hasCodeReviewsEnabled,
+    isOnboardingComplete:
+      filters.isOnboardingComplete === 'all' ? undefined : filters.isOnboardingComplete,
+    sortField,
+    sortDirection,
+  };
 
-  const filteredAndSortedSponsorships = useMemo(() => {
-    let result = [...sponsorships];
+  const { data, isLoading, error } = useQuery(
+    trpc.admin.ossSponsorship.listOssSponsorships.queryOptions({
+      ...listFilters,
+      limit: PAGE_SIZE,
+      offset: page * PAGE_SIZE,
+    })
+  );
 
-    if (filters.search) {
-      const searchLower = filters.search.toLowerCase();
-      result = result.filter(
-        s =>
-          s.organizationName.toLowerCase().includes(searchLower) ||
-          (s.email && s.email.toLowerCase().includes(searchLower)) ||
-          s.organizationId.toLowerCase().includes(searchLower)
-      );
-    }
-
-    if (filters.hasKiloAccount !== 'all') {
-      result = result.filter(s =>
-        filters.hasKiloAccount === 'yes' ? s.hasKiloAccount : !s.hasKiloAccount
-      );
-    }
-
-    if (filters.hasGitHubIntegration !== 'all') {
-      result = result.filter(s =>
-        filters.hasGitHubIntegration === 'yes' ? s.hasGitHubIntegration : !s.hasGitHubIntegration
-      );
-    }
-
-    if (filters.hasCodeReviewsEnabled !== 'all') {
-      result = result.filter(s =>
-        filters.hasCodeReviewsEnabled === 'yes' ? s.hasCodeReviewsEnabled : !s.hasCodeReviewsEnabled
-      );
-    }
-
-    if (filters.isOnboardingComplete !== 'all') {
-      result = result.filter(s =>
-        filters.isOnboardingComplete === 'yes' ? s.isOnboardingComplete : !s.isOnboardingComplete
-      );
-    }
-
-    if (filters.tier !== 'all') {
-      result = result.filter(s => s.tier === filters.tier);
-    }
-
-    result.sort((a, b) => {
-      let comparison = 0;
-
-      switch (sortField) {
-        case 'organizationName':
-          comparison = a.organizationName.localeCompare(b.organizationName);
-          break;
-        case 'email':
-          comparison = (a.email || '').localeCompare(b.email || '');
-          break;
-        case 'hasKiloAccount':
-          comparison = Number(a.hasKiloAccount) - Number(b.hasKiloAccount);
-          break;
-        case 'hasGitHubIntegration':
-          comparison = Number(a.hasGitHubIntegration) - Number(b.hasGitHubIntegration);
-          break;
-        case 'hasCodeReviewsEnabled':
-          comparison = Number(a.hasCodeReviewsEnabled) - Number(b.hasCodeReviewsEnabled);
-          break;
-        case 'isOnboardingComplete':
-          comparison = Number(a.isOnboardingComplete) - Number(b.isOnboardingComplete);
-          break;
-        case 'hasCompletedCodeReview':
-          comparison = Number(a.hasCompletedCodeReview) - Number(b.hasCompletedCodeReview);
-          break;
-        case 'hasKiloClawInstance':
-          comparison = Number(a.hasKiloClawInstance) - Number(b.hasKiloClawInstance);
-          break;
-        case 'lastCodeReviewDate':
-          comparison =
-            new Date(a.lastCodeReviewDate || 0).getTime() -
-            new Date(b.lastCodeReviewDate || 0).getTime();
-          break;
-        case 'tier':
-          comparison = (a.tier || 0) - (b.tier || 0);
-          break;
-        case 'monthlyCreditsUsd':
-          comparison = (a.monthlyCreditsUsd || 0) - (b.monthlyCreditsUsd || 0);
-          break;
-        case 'createdAt':
-          comparison = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-          break;
-      }
-
-      return sortDirection === 'asc' ? comparison : -comparison;
-    });
-
-    return result;
-  }, [sponsorships, filters, sortField, sortDirection]);
+  const sponsorships = useMemo(() => data?.items ?? [], [data]);
+  const total = data?.total ?? 0;
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -706,16 +659,42 @@ function SponsorshipsTable() {
     );
   };
 
-  const handleExportCsv = () => {
-    downloadCsv(
-      sponsorshipsCsv(filteredAndSortedSponsorships),
-      `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`
-    );
-    toast.success(`Exported ${filteredAndSortedSponsorships.length} sponsorships`);
+  const handleExportCsv = async () => {
+    setIsExporting(true);
+    try {
+      const rows: NonNullable<typeof data>['items'] = [];
+      let offset = 0;
+      let exportTotal = 0;
+      do {
+        const result = await queryClient.fetchQuery(
+          trpc.admin.ossSponsorship.listOssSponsorships.queryOptions(
+            {
+              ...listFilters,
+              limit: EXPORT_PAGE_SIZE,
+              offset,
+            },
+            { staleTime: 0 }
+          )
+        );
+        rows.push(...result.items);
+        exportTotal = result.total;
+        offset += result.items.length;
+        if (result.items.length === 0) break;
+      } while (offset < exportTotal);
+      downloadCsv(
+        sponsorshipsCsv(rows),
+        `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`
+      );
+      toast.success(`Exported ${rows.length} sponsorships`);
+    } catch (exportError) {
+      toast.error(exportError instanceof Error ? exportError.message : 'Failed to export CSV');
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   const hasActiveFilters =
-    filters.search !== '' ||
+    filters.search.trim() !== '' ||
     filters.hasKiloAccount !== 'all' ||
     filters.hasGitHubIntegration !== 'all' ||
     filters.hasCodeReviewsEnabled !== 'all' ||
@@ -756,16 +735,14 @@ function SponsorshipsTable() {
           <div>
             <CardTitle>OSS Sponsorships</CardTitle>
             <CardDescription>
-              {filteredAndSortedSponsorships.length === sponsorships.length
-                ? `${sponsorships.length} total`
-                : `${filteredAndSortedSponsorships.length} of ${sponsorships.length} shown`}
+              {hasActiveFilters ? `${total} matching` : `${total} total`}
             </CardDescription>
           </div>
           <Button
             variant="outline"
             size="sm"
             onClick={handleExportCsv}
-            disabled={isLoading || filteredAndSortedSponsorships.length === 0}
+            disabled={isLoading || isExporting || total === 0}
           >
             <Download className="mr-2 h-4 w-4" />
             Export CSV
@@ -864,12 +841,12 @@ function SponsorshipsTable() {
 
         {isLoading ? (
           <div className="text-muted-foreground py-8 text-center">Loading sponsorships...</div>
-        ) : sponsorships.length === 0 ? (
-          <div className="text-muted-foreground py-8 text-center">No OSS sponsorships found</div>
-        ) : filteredAndSortedSponsorships.length === 0 ? (
+        ) : total === 0 ? (
           <div className="text-muted-foreground py-8 text-center">
-            No sponsorships match your filters
+            {hasActiveFilters ? 'No sponsorships match your filters' : 'No OSS sponsorships found'}
           </div>
+        ) : sponsorships.length === 0 ? (
+          <div className="text-muted-foreground py-8 text-center">No sponsorships on this page</div>
         ) : (
           <div className="overflow-auto rounded-lg border">
             <Table>
@@ -986,7 +963,7 @@ function SponsorshipsTable() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredAndSortedSponsorships.map(sponsorship => (
+                {sponsorships.map(sponsorship => (
                   <TableRow key={sponsorship.organizationId}>
                     <TableCell>
                       <div className="space-y-1">
@@ -1084,6 +1061,31 @@ function SponsorshipsTable() {
                 ))}
               </TableBody>
             </Table>
+          </div>
+        )}
+        {total > 0 && (
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-muted-foreground text-sm">
+              Showing {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, total)} of {total}
+            </p>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={page === 0}
+                onClick={() => setPage(Math.max(0, page - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={(page + 1) * PAGE_SIZE >= total}
+                onClick={() => setPage(page + 1)}
+              >
+                Next
+              </Button>
+            </div>
           </div>
         )}
       </CardContent>

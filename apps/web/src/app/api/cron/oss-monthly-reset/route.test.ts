@@ -190,6 +190,7 @@ type ResetResultPayload = {
   creditsGranted: number;
   skippedReason?: string;
   success: boolean;
+  error?: string;
 };
 
 function createRequest() {
@@ -735,5 +736,168 @@ describe('GET /api/cron/oss-monthly-reset', () => {
       .from(credit_transactions)
       .where(eq(credit_transactions.organization_id, organization.id));
     expect(grants).toHaveLength(0);
+  });
+
+  it('processes at most one deterministic batch per run and reports remaining work', async () => {
+    const batchSize = 100;
+    const batchPrefix = `oss-batch-${randomUUID()}-`;
+    const fixtures = Array.from({ length: batchSize + 1 }, (_, index) =>
+      discoveryFixture(
+        `${batchPrefix}${String(index).padStart(3, '0')}`,
+        {
+          oss_sponsorship_tier: 1,
+          oss_monthly_credit_amount_microdollars: MONTHLY_AMOUNT_MICRODOLLARS,
+          oss_credits_last_reset_at: '2020-01-01T00:00:00.000Z',
+        },
+        true,
+        {
+          total_microdollars_acquired: MONTHLY_AMOUNT_MICRODOLLARS,
+          microdollars_used: 0,
+        }
+      )
+    );
+    const fixtureIds = fixtures.map(fixture => fixture.id);
+    const querySpy = jest.spyOn(pool, 'query');
+    try {
+      await insertDiscoveryFixtures(fixtures);
+      const response = await GET(createRequest());
+
+      const discoveryQueries = (querySpy.mock.calls as unknown as unknown[][])
+        .map(readCapturedQuery)
+        .filter(query => query.text.includes("->>'oss_monthly_credit_amount_microdollars'"));
+      expect(discoveryQueries).toHaveLength(1);
+      expect(discoveryQueries[0]!.text).toMatch(/\blimit\b/i);
+      expect(discoveryQueries[0]!.params.some(param => Number(param) === batchSize + 1)).toBe(true);
+
+      const payload = await response.json();
+      const results = payload.summary.results as ResetResultPayload[];
+      const batchIds = new Set(fixtureIds.slice(0, batchSize));
+
+      expect(payload.summary.totalProcessed).toBe(batchSize);
+      expect(payload.summary.hasMore).toBe(true);
+      expect(results).toHaveLength(batchSize);
+      expect(results.map(result => result.organizationId)).toEqual(
+        fixtures.slice(0, batchSize).map(fixture => fixture.id)
+      );
+      expect(results.some(result => result.organizationId === fixtureIds[batchSize])).toBe(false);
+      expect(results.every(result => batchIds.has(result.organizationId))).toBe(true);
+    } finally {
+      querySpy.mockRestore();
+      await db.delete(organizations).where(inArray(organizations.id, fixtureIds));
+    }
+  });
+
+  it('processes due organizations with bounded concurrency', async () => {
+    const concurrency = 4;
+    const fixtures = Array.from({ length: 8 }, (_, index) =>
+      discoveryFixture(
+        `oss-concurrency-${randomUUID()}-${index}`,
+        {
+          oss_sponsorship_tier: 1,
+          oss_monthly_credit_amount_microdollars: MONTHLY_AMOUNT_MICRODOLLARS,
+          oss_credits_last_reset_at: '2020-01-01T00:00:00.000Z',
+        },
+        true,
+        {
+          total_microdollars_acquired: MONTHLY_AMOUNT_MICRODOLLARS,
+          microdollars_used: 0,
+        }
+      )
+    );
+    const fixtureIds = fixtures.map(fixture => fixture.id);
+    const release = Promise.withResolvers<void>();
+    let holder: Promise<void> | undefined;
+    let runPromise: Promise<Response> | undefined;
+
+    try {
+      await insertDiscoveryFixtures(fixtures);
+
+      const held = Promise.withResolvers<void>();
+      holder = db.transaction(async tx => {
+        await tx
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(inArray(organizations.id, fixtureIds))
+          .for('update');
+        held.resolve();
+        await release.promise;
+      });
+      await held.promise;
+
+      runPromise = GET(createRequest());
+
+      // A serial loop can only ever produce a single lock waiter here; bounded
+      // concurrency must let multiple per-organization transactions wait at once.
+      await waitForRowLockWaiters(concurrency);
+
+      // Once the bound is reached it must stay capped even though more due
+      // organizations are waiting for a slot.
+      let maxWaiters = concurrency;
+      const observeUntil = Date.now() + 300;
+      while (Date.now() < observeUntil) {
+        const { rows } = await db.execute<{ n: number }>(sql`
+          SELECT count(DISTINCT locked.pid)::int AS n
+            FROM pg_locks locked
+            JOIN pg_stat_activity activity ON activity.pid = locked.pid
+           WHERE NOT locked.granted
+             AND locked.pid <> pg_backend_pid()
+             AND activity.datname = current_database()
+        `);
+        maxWaiters = Math.max(maxWaiters, Number(rows[0]?.n ?? 0));
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      expect(maxWaiters).toBe(concurrency);
+
+      release.resolve();
+      const response = await runPromise;
+      await holder;
+
+      const payload = await response.json();
+      const results = (payload.summary.results as ResetResultPayload[]).filter(result =>
+        fixtureIds.includes(result.organizationId)
+      );
+      expect(results).toHaveLength(fixtures.length);
+      expect(results.every(result => result.success)).toBe(true);
+      expect(results.every(result => result.skippedReason === 'balance_already_sufficient')).toBe(
+        true
+      );
+    } finally {
+      release.resolve();
+      if (holder) await holder.catch(() => undefined);
+      if (runPromise) await runPromise.catch(() => undefined);
+      await db.delete(organizations).where(inArray(organizations.id, fixtureIds));
+    }
+  });
+
+  it('reports failure when the transaction fails after the callback resolves', async () => {
+    await pool.query('DELETE FROM "organizations"');
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization('OSS Commit Failure', owner.id, 0, {
+      oss_sponsorship_tier: 2,
+      oss_monthly_credit_amount_microdollars: MONTHLY_AMOUNT_MICRODOLLARS,
+      oss_github_url: OSS_GITHUB_URL,
+    });
+
+    const commitTransaction = db.transaction.bind(db);
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+      await commitTransaction(run);
+      throw new Error('simulated commit failure');
+    });
+
+    try {
+      const { payload, results } = await resultsFor(await GET(createRequest()), organization.id);
+
+      expect(payload.success).toBe(false);
+      expect(payload.summary.failureCount).toBe(1);
+      expect(payload.summary.successCount).toBe(0);
+      expect(results).toHaveLength(1);
+      expect(results[0]!.success).toBe(false);
+      expect(results[0]!.error).toBe('simulated commit failure');
+      expect(results[0]!.creditsGranted).toBe(0);
+      expect(results[0]!.newBalance).toBe(results[0]!.previousBalance);
+      expect(results[0]!.skippedReason).toBeUndefined();
+    } finally {
+      transactionSpy.mockRestore();
+    }
   });
 });

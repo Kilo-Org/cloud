@@ -995,6 +995,60 @@ describe('coalesced activity delivery', () => {
       value: { lastActivityAt: secondAt },
     });
   });
+
+  it('caches the armed alarm across activity batches and re-reads it after the alarm', async () => {
+    const principal = personal(`summary-alarm-cache-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const sourceID = crypto.randomUUID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    await runInDurableObject(stub, async (instance, state) => {
+      expect(
+        await instance.register({ principal, sessionID, request: { version: 1, sourceID } })
+      ).toMatchObject({ ok: true, value: { created: true } });
+      const base = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(base);
+      try {
+        const getAlarm = vi.spyOn(state.storage, 'getAlarm');
+        const setAlarm = vi.spyOn(state.storage, 'setAlarm');
+        const apply = (after: number, through: number, id: string) =>
+          instance.applyBatch({
+            principal,
+            sessionID,
+            body: JSON.stringify(
+              batch(sourceID, after, through, [{ op: 'put', kind: 'message', id, value: id }])
+            ),
+          });
+
+        expect(await apply(0, 1, 'm1')).toMatchObject({ ok: true });
+        expect(getAlarm).not.toHaveBeenCalled();
+        expect(setAlarm).not.toHaveBeenCalled();
+
+        const deferred = base + SUMMARY_ACTIVITY_MS;
+        expect(await apply(1, 2, 'm2')).toMatchObject({ ok: true });
+        expect(getAlarm).not.toHaveBeenCalled();
+        expect(setAlarm).toHaveBeenCalledTimes(1);
+        expect(setAlarm).toHaveBeenCalledWith(deferred);
+
+        getAlarm.mockClear();
+        setAlarm.mockClear();
+        expect(await apply(2, 3, 'm3')).toMatchObject({ ok: true });
+        expect(getAlarm).not.toHaveBeenCalled();
+        expect(setAlarm).not.toHaveBeenCalled();
+
+        clock.mockReturnValue(deferred);
+        await instance.alarm();
+        expect(getAlarm).toHaveBeenCalled();
+
+        getAlarm.mockClear();
+        setAlarm.mockClear();
+        clock.mockReturnValue(deferred + 1);
+        expect(await apply(3, 4, 'm4')).toMatchObject({ ok: true });
+        expect(getAlarm).not.toHaveBeenCalled();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
 });
 
 describe('deletion index recovery', () => {

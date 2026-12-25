@@ -1,5 +1,6 @@
 import { queryClient } from '@/lib/query-client';
 
+import { requireAccountId } from './database';
 import { createForward } from './forwards';
 import { hostTarget } from './host-target';
 import { createHost, type SshHost } from './hosts';
@@ -50,12 +51,13 @@ export async function resetSshQueries(): Promise<void> {
 
 export async function clearSshRows(): Promise<void> {
   const db = await sshDatabase();
+  const accountId = requireAccountId(db);
   db.withTransactionSync(() => {
-    db.runSync('delete from ssh_forwards', []);
-    db.runSync('delete from ssh_snippets', []);
-    db.runSync('delete from ssh_known_hosts', []);
-    db.runSync('delete from ssh_hosts', []);
-    db.runSync('delete from ssh_keys', []);
+    db.runSync('delete from ssh_forwards where account_id = ?', [accountId]);
+    db.runSync('delete from ssh_snippets where account_id = ?', [accountId]);
+    db.runSync('delete from ssh_known_hosts where account_id = ?', [accountId]);
+    db.runSync('delete from ssh_hosts where account_id = ?', [accountId]);
+    db.runSync('delete from ssh_keys where account_id = ?', [accountId]);
   });
 }
 

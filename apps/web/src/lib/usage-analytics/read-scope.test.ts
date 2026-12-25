@@ -83,6 +83,27 @@ describe('UsageReadScope', () => {
     expect(loads).toBe(2);
   });
 
+  test('remainingTimeoutMs clamps positive budgets and reports 0 once elapsed', () => {
+    let now = 1000;
+    const scope = new UsageReadScope({
+      ttlMs: 1000,
+      now: () => now,
+      deadlineAt: 1500,
+    });
+
+    expect(scope.remainingTimeoutMs()).toBe(500);
+    now = 1499.5;
+    expect(scope.remainingTimeoutMs()).toBe(1);
+    now = 1500;
+    expect(scope.remainingTimeoutMs()).toBe(0);
+  });
+
+  test('remainingTimeoutMs is undefined without a deadline', () => {
+    const scope = new UsageReadScope({ ttlMs: 1000, now: () => 0 });
+
+    expect(scope.remainingTimeoutMs()).toBeUndefined();
+  });
+
   test('clear drops every cached lookup', async () => {
     const scope = new UsageReadScope({ ttlMs: 1000, now: () => 0 });
     await scope.get('a', async () => 'a');
@@ -120,6 +141,16 @@ describe('withUsageReadScope', () => {
     ).rejects.toThrow('work failed');
 
     expect(scope!.size).toBe(0);
+    expect(currentUsageReadScope()).toBeUndefined();
+  });
+
+  test('exposes the configured deadline to work under the scope', async () => {
+    await withUsageReadScope(
+      async () => {
+        expect(currentUsageReadScope()?.remainingTimeoutMs()).toBe(500);
+      },
+      { now: () => 1000, deadlineAt: 1500 }
+    );
     expect(currentUsageReadScope()).toBeUndefined();
   });
 

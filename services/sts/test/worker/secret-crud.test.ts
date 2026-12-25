@@ -78,6 +78,7 @@ import {
 } from '../../src/secret-crud/gates';
 import {
   BUNDLE_DELIVERED_EVENT_TYPE,
+  bundleAuditStreamPrefix,
   bundleDeliveredEvent,
   stsSource,
 } from '../../src/audit/events';
@@ -111,6 +112,7 @@ import {
   applyExecuted,
   applyOpenSlot,
   applyReject,
+  decisionRefusal,
   expireIfStale,
   applyReleaseDeleteClaim,
   applyReleaseExecution,
@@ -801,6 +803,19 @@ describe('secret-crud approval state machine', () => {
     expect(released.row.claimAttemptId).toBeNull();
   });
 
+  it('decisionRefusal is the single eligibility rule for approve and reject', () => {
+    const pending = baseRow({ requesterSub: 'requester' });
+    const approved = baseRow({ status: 'approved_awaiting_write', requesterSub: 'requester' });
+    const claimed = baseRow({ status: 'executing', requesterSub: 'requester' });
+    expect(decisionRefusal(pending, 'admin-1', 'approve', ADMINS)).toBeNull();
+    expect(decisionRefusal(approved, 'admin-1', 'approve', ADMINS)).toBe('request_not_pending');
+    expect(decisionRefusal(approved, 'admin-1', 'reject')).toBeNull();
+    expect(decisionRefusal(claimed, 'admin-1', 'reject')).toBe('request_not_pending');
+    expect(decisionRefusal(pending, 'requester', 'approve', ADMINS)).toBe('self_approval');
+    expect(decisionRefusal(approved, 'requester', 'reject')).toBe('self_approval');
+    expect(decisionRefusal(pending, 'admin-removed', 'approve', ADMINS)).toBe('not_super_admin');
+  });
+
   it('a rejection records the rejecting super-admin', () => {
     const rejected = applyReject(baseRow(), 'admin-2', now);
     if (!rejected.ok) throw new Error('reject refused');
@@ -1014,6 +1029,14 @@ describe('axiom delete gate', () => {
     expect(development).toContain(`['kilo-audit-development']`);
     expect(development).toContain(`source == 'kilo:sts:development'`);
     expect(relaySignalsApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
+    // Deletion-gate filters stay aligned with the bundle streams producers emit.
+    for (const environment of ['development', 'production'] as const) {
+      const prefix = bundleAuditStreamPrefix(environment);
+      expect(prefix).toBe(`sts:${environment}:bundle:`);
+      const apl = relaySignalsApl(environment);
+      expect(apl).toContain(`contains_cs(raw_message, '${prefix}')`);
+      expect(apl).toContain(`tostring(event.stream) startswith '${prefix}'`);
+    }
     expect(relaySignalsApl('production')).toContain(`ScriptName == 'audit-relay'`);
     expect(relaySweepApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
     expect(watermarkApl('development')).toContain(`['kilo-audit-development']`);

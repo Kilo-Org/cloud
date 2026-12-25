@@ -28,6 +28,7 @@ import {
 } from '../secret-crud/gates';
 import { doCapabilityRefused } from './capability-auth';
 import { AlarmRuns, errorName } from './common';
+import { secretCrudObjectName } from './stubs';
 import {
   applyApproval,
   applyClaimDelete,
@@ -39,6 +40,7 @@ import {
   applyReleaseDeleteClaim,
   applyReleaseExecution,
   approversStillAllowed,
+  decisionRefusal,
   expireIfStale,
   toView,
   type SecretChangeRow,
@@ -298,7 +300,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       this.env,
       'SecretCrudDO',
       method,
-      `secret-crud:${this.#config.environment}`,
+      secretCrudObjectName(this.#config),
       capability
     );
   }
@@ -799,18 +801,9 @@ export class SecretCrudDO extends DurableObject<Env> {
     return await this.#serialized(async () => {
       const row = await this.#load(params.requestId, params.now);
       if (row === null) return { ok: false, reason: 'not_found' };
-      // A requester can never approve or reject their own request (matching `applyApproval`
-      // and `applyReject`), so refuse before issuing a passkey challenge that is doomed
-      // to fail at decision time.
-      if (row.requesterSub === params.approverSub) return { ok: false, reason: 'self_approval' };
-      // A pending request takes either decision. An approved request awaiting its write can
-      // still be rejected, which revokes the approval and releases the per-key lock.
-      if (
-        row.status !== 'pending_approvals' &&
-        !(params.decision === 'reject' && row.status === 'approved_awaiting_write')
-      ) {
-        return { ok: false, reason: 'request_not_pending' };
-      }
+      // Refuse before issuing a passkey challenge that is doomed to fail at decision time.
+      const refusal = decisionRefusal(row, params.approverSub, params.decision);
+      if (refusal !== null) return { ok: false, reason: refusal };
       this.ctx.storage.sql.exec(
         `INSERT INTO approval_challenges (request_id, approver_sub, decision, nonce_hash, expires_at, consumed_at)
        VALUES (?, ?, ?, ?, ?, NULL)
@@ -865,8 +858,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       const row = await this.#load(params.requestId, params.now);
       if (
         row === null ||
-        (row.status !== 'pending_approvals' &&
-          !(challenge.decision === 'reject' && row.status === 'approved_awaiting_write'))
+        decisionRefusal(row, challenge.approver_sub, challenge.decision) !== null
       ) {
         return null;
       }

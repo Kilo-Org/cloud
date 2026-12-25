@@ -631,6 +631,25 @@ describe('secret-crud capability gate', () => {
     );
     expect(rows).toBe(0);
 
+    const wrongObjectName = await mintDoCapability(
+      configured,
+      'SecretCrudDO',
+      'submit',
+      config.environment
+    );
+    await expect(stub().submit(params, wrongObjectName)).resolves.toEqual({
+      ok: false,
+      reason: 'not_configured',
+    });
+    const rowsAfterWrongObjectName = await runInDurableObject(
+      stub(),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ count: number }>('SELECT count(*) AS count FROM secret_change_requests')
+          .one().count
+    );
+    expect(rowsAfterWrongObjectName).toBe(0);
+
     const valid = await mintDoCapability(configured, 'SecretCrudDO', 'submit', objectName);
     await expect(stub().submit(params, valid)).resolves.toMatchObject({ ok: true });
     const listValid = await mintDoCapability(configured, 'SecretCrudDO', 'list', objectName);

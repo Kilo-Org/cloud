@@ -2,6 +2,8 @@ import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  bundleAuditStream,
+  bundleAuditStreamPrefix,
   bundleDeliveredEvent,
   encodeBundleDeliveredSecretAttributes,
 } from '../../src/audit/events';
@@ -48,6 +50,7 @@ import {
   type BuildBundleRequest,
   type PutBundleResult,
   type RetainedSinceMap,
+  type SecretSource,
   type VersionedFillResult,
   type VersionedWorkloadBundle,
   type WorkloadBundle,
@@ -2607,6 +2610,48 @@ secrets: []
 });
 
 describe('bundle audit relay', () => {
+  it('appends delivery and revalidation audit rows to the canonical bundle stream', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    const streams: string[] = [];
+    const originalAppend = AuditLog.prototype.appendBundleDelivery;
+    const appendSpy = vi
+      .spyOn(AuditLog.prototype, 'appendBundleDelivery')
+      .mockImplementation(function (
+        this: AuditLog,
+        stream: string,
+        event: AuditEvent,
+        options?: Parameters<AuditLog['appendBundleDelivery']>[2]
+      ) {
+        streams.push(stream);
+        return originalAppend.call(this, stream, event, options);
+      });
+    const relaySpy = vi.spyOn(AuditLog.prototype, 'relay');
+    try {
+      expect((await read(stub)).status).toBe('ok');
+      expect(streams).toEqual([bundleAuditStream('development', 'o11y')]);
+      expect(bundleAuditStreamPrefix('development')).toBe('sts:development:bundle:');
+
+      streams.length = 0;
+      await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 2 } }));
+      const first = await putBundle(
+        stub,
+        await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 3 } })
+      );
+      if (first.status !== 'stored') throw new Error('expected stored bundle');
+      expect((await read(stub, first.etag)).status).toBe('not_modified');
+      expect(streams).toEqual([bundleAuditStream('development', 'o11y')]);
+
+      await runDurableObjectAlarm(stub);
+      expect(relaySpy).toHaveBeenCalledWith(bundleAuditStream('development', 'o11y'), {
+        maxBatches: expect.any(Number),
+      });
+    } finally {
+      appendSpy.mockRestore();
+      relaySpy.mockRestore();
+    }
+  });
+
   it('emits one throttled revalidation row for a bundle that only ever 304s', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     const pushed = await putBundle(
@@ -3132,7 +3177,7 @@ describe('bundle delivered key index (B2-M01)', () => {
     const secrets: Array<{
       name: string;
       version: number;
-      source?: 'own' | 'shared' | 'group';
+      source?: SecretSource;
       sharedTarget?: string;
     }> = [
       ...names('OWN', 60).map(name => ({ name, version: 1, source: 'own' as const })),

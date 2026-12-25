@@ -6,6 +6,7 @@ import {
   GITHUB_TASK_CAPABILITY_PREFIX,
 } from '@kilocode/worker-utils/scm-capability-contract';
 import {
+  githubRepositoryPathSegmentSchema,
   githubTaskGrantSchema,
   type GitHubTaskGrant,
 } from '@kilocode/worker-utils/github-task-grant';
@@ -17,13 +18,10 @@ const MAX_GITHUB_SCM_SESSION_CAPABILITY_LIFETIME_MS = 4 * 60 * 60 * 1000;
 const DEFAULT_CAPABILITY_CACHE_MAX_ENTRIES = 1000;
 const DEFAULT_CAPABILITY_CACHE_TTL_MS = 60_000;
 
-const GitHubPathPartSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(100)
-  .regex(/^[a-z0-9_.-]+$/)
-  .refine(value => value === value.toLowerCase());
+// Capability claims historically trimmed surrounding whitespace before
+// validating the repository path segment; keep that normalization so existing
+// sealed capabilities decode unchanged while sharing the segment rules.
+const GitHubPathPartSchema = z.string().trim().pipe(githubRepositoryPathSegmentSchema);
 
 const GitAuthorSchema = z
   .object({
@@ -176,10 +174,12 @@ export function normalizeGitHubRepository(
   if (parts.length !== 2) return null;
   const owner = parts[0]?.trim().toLowerCase();
   const repo = parts[1]?.trim().toLowerCase();
-  const parsed = z.object({ owner: GitHubPathPartSchema, repo: GitHubPathPartSchema }).safeParse({
-    owner,
-    repo,
-  });
+  const parsed = z
+    .object({ owner: githubRepositoryPathSegmentSchema, repo: githubRepositoryPathSegmentSchema })
+    .safeParse({
+      owner,
+      repo,
+    });
   return parsed.success ? parsed.data : null;
 }
 

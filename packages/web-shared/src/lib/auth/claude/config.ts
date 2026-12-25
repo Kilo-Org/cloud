@@ -1,6 +1,7 @@
 import 'server-only';
 import {
   UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT,
+  UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
   UTS_ANTHROPIC_ISSUER,
   UTS_ANTHROPIC_TOKEN_ENDPOINT,
 } from '@kilocode/uts-contracts';
@@ -49,8 +50,7 @@ export const CLAUDE_API_BASE_URL = withoutTrailingSlash(
   getEnvVariable('CLAUDE_API_BASE_URL') || DEFAULT_API_BASE_URL
 );
 
-export const CLAUDE_CLIENT_ASSERTION_TYPE =
-  'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
+export const CLAUDE_CLIENT_ASSERTION_TYPE = UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER;
 
 /** The "Sign in with Claude" OAuth app. Its client ID is public. */
 export const CLAUDE_SIGN_IN_CLIENT_ID = getEnvVariable('CLAUDE_SIGN_IN_CLIENT_ID');

@@ -9,6 +9,8 @@ import {
   CustomRouterBenchmarkContextSchema,
   CustomRouterStatusBatchRequestSchema,
   CustomRouterStatusBatchResponseSchema,
+  CustomRouterStatusRequestSchema,
+  CustomRouterStatusResponseSchema,
   InternalClientEvalResultRequestSchema,
   CreateCustomRouterRequestSchema,
   CustomRouterDecideRequestSchema,
@@ -707,6 +709,57 @@ describe('internal custom router context', () => {
       [['clientEvalEntryKeys', 2], 'clientEvalEntryKeys must name a pool entry'],
       [['clientEvalEntryKeys', 1], `Duplicate client eval entry ${clientKey}`],
     ]);
+  });
+
+  it('embeds an optional paused benchmark summary in status and router responses', () => {
+    const paused = {
+      reason: 'insufficient funds',
+      pausedModels: ['anthropic/claude-sonnet-4'],
+    };
+    const routerId = '00000000-0000-4000-8000-000000000001';
+    expect(CustomRouterStatusRequestSchema.safeParse({ ...context, routerId }).success).toBe(true);
+    expect(CustomRouterStatusRequestSchema.safeParse(context).success).toBe(true);
+    expect(
+      CustomRouterStatusBatchRequestSchema.safeParse({ requests: [{ ...context, routerId }] })
+        .success
+    ).toBe(true);
+    expect(
+      CustomRouterStatusRequestSchema.safeParse({ ...context, routerId: 'nope' }).success
+    ).toBe(false);
+    const statusResponse = { entries: [], pausedBenchmark: paused };
+    expect(CustomRouterStatusResponseSchema.safeParse(statusResponse).success).toBe(true);
+    expect(CustomRouterStatusResponseSchema.safeParse({ entries: [] }).success).toBe(true);
+    expect(
+      CustomRouterStatusResponseSchema.safeParse({ ...statusResponse, pausedBenchmark: null })
+        .success
+    ).toBe(true);
+    const summary = {
+      id: routerId,
+      scope: 'user',
+      slug: 'my-router',
+      name: 'My Router',
+      modelId: 'kilo-auto/custom/user/my-router',
+      baseRouter: 'efficient',
+      mode: 'cost_per_accuracy',
+      defaultEntryKey: 'gateway:anthropic/claude-sonnet-4',
+      canEdit: true,
+      entries: [
+        {
+          key: 'gateway:anthropic/claude-sonnet-4',
+          entry: gatewayEntry,
+          needsClientEval: false,
+          variants: [],
+        },
+      ],
+      pausedBenchmark: paused,
+    };
+    expect(CustomRouterSummarySchema.safeParse(summary).success).toBe(true);
+    expect(CustomRouterSummarySchema.safeParse({ ...summary, pausedBenchmark: null }).success).toBe(
+      true
+    );
+    expect(
+      CustomRouterSummarySchema.safeParse({ ...summary, pausedBenchmark: { reason: null } }).success
+    ).toBe(false);
   });
 
   it('bounds and positionally shapes batch status requests and results', () => {

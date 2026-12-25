@@ -200,6 +200,7 @@ export function createBuildScm(deps: {
         target.assertActive();
         const current = target.read();
         if (current === 'retired') throw new BuildInactiveError();
+        if (current === grant) return;
         if (
           current !== undefined &&
           current !== 'pending' &&

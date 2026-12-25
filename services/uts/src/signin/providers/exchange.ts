@@ -3,6 +3,7 @@ import {
   googleEmailIsAuthoritative,
   preferredProfileDisplayName,
   UTS_APPLE_ISSUER,
+  UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
 } from '@kilocode/uts-contracts';
 import {
   type JWK,
@@ -355,7 +356,7 @@ async function tokenRequest(
         body: JSON.stringify({
           ...fields,
           client_id: credentials.clientId,
-          client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+          client_assertion_type: UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
           client_assertion: assertion,
         }),
       },

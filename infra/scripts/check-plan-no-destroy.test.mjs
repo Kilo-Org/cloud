@@ -113,10 +113,11 @@ test('sanitizes addresses with quoted and identifier HCL keys and redacts others
 
 test('sanitizes a long hostile address in linear time', () => {
   const start = performance.now();
-  assert.equal(sanitizeAddress(`x.y${'['.repeat(100_000)}`), '<redacted address>');
-  assert.equal(sanitizeAddress(`x.y${'["a'.repeat(100_000)}`), '<redacted address>');
-  // The quadratic pattern needs several seconds.
-  assert.ok(performance.now() - start < 1000);
+  assert.equal(sanitizeAddress(`x.y${'['.repeat(200_000)}`), '<redacted address>');
+  assert.equal(sanitizeAddress(`x.y${'["a'.repeat(200_000)}`), '<redacted address>');
+  // This takes milliseconds. The quadratic pattern needs about a minute, so the bound is wide
+  // enough for a loaded runner.
+  assert.ok(performance.now() - start < 10_000);
 });
 
 test('CLI refuses a resource change without actions in both modes', () => {

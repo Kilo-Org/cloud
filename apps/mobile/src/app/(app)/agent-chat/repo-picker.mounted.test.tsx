@@ -1,8 +1,16 @@
+/* eslint-disable max-lines -- the picker's dismissal, empty-state, layout, note and virtualization contracts share one mount harness */
 // The new-session repository picker must keep long names distinguishable:
 // rows inside a provider section drop the redundant provider cell, and the name
 // is middle-ellipsized inside its own box so the head and the distinguishing
 // tail both stay visible and the text can never reach the trailing check.
-import { act, createElement, type EffectCallback, type ReactNode, useEffect } from 'react';
+import {
+  act,
+  createElement,
+  type EffectCallback,
+  Fragment,
+  type ReactNode,
+  useEffect,
+} from 'react';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { type ReactTestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -14,6 +22,49 @@ import { type RepoOption, type RepoPickerSection } from '@/lib/picker-bridge';
 import { repoPickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import { i18n } from '@/i18n';
 
+// The mounted viewport keeps only the first window of rows; the picker must
+// hand its rows to this virtualized list instead of eagerly mounting every
+// repository. The ref object exposes the scroll-to-offset handle the screen
+// calls when the deferred search changes.
+const FLASH_LIST_VIEWPORT_ROWS = 12;
+const flashListHandle = vi.hoisted(() => ({ scrollToOffset: vi.fn() }));
+const flashListMock = vi.hoisted(
+  () =>
+    (props: {
+      data?: ({ key?: string; kind?: string } | undefined)[];
+      renderItem?: (info: {
+        item: { key?: string; kind?: string } | undefined;
+        index: number;
+      }) => ReactNode;
+      keyExtractor?: (item: { key?: string } | undefined, index: number) => string;
+      ListHeaderComponent?: ReactNode;
+      ListFooterComponent?: ReactNode;
+      ref?: { current: unknown } | ((ref: unknown) => void);
+    }) => {
+      const handle = { scrollToOffset: flashListHandle.scrollToOffset };
+      if (typeof props.ref === 'function') {
+        props.ref(handle);
+      } else if (props.ref && typeof props.ref === 'object') {
+        props.ref.current = handle;
+      }
+      const visible = (props.data ?? []).slice(0, FLASH_LIST_VIEWPORT_ROWS);
+      return createElement(
+        'FlashList',
+        { ...props, ref: undefined },
+        props.ListHeaderComponent ?? null,
+        ...visible.map((item, index) =>
+          createElement(
+            Fragment,
+            { key: props.keyExtractor?.(item, index) ?? index },
+            props.renderItem?.({ item, index }) ?? null
+          )
+        ),
+        props.ListFooterComponent ?? null
+      );
+    }
+);
+
+vi.mock('@shopify/flash-list', () => ({ FlashList: flashListMock }));
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 vi.mock('react-native', () => ({
   FlatList: 'FlatList',
@@ -89,6 +140,7 @@ beforeEach(() => {
   slotBridge.onSelect.mockReset();
   routerMock.back.mockReset();
   routerMock.push.mockReset();
+  flashListHandle.scrollToOffset.mockReset();
   repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
     repositories: rows,
     sections,
@@ -102,6 +154,14 @@ async function mount(): Promise<ReactTestRenderer> {
   const mounted = await renderWithProviders(createElement(RepoPickerScreen));
   onTestFinished(mounted.unmount);
   return mounted.renderer;
+}
+
+function flashListOf(renderer: ReactTestRenderer) {
+  const [list] = renderer.root.findAll(node => String(node.type) === 'FlashList');
+  if (!list) {
+    throw new Error('The repository picker did not mount a FlashList');
+  }
+  return list;
 }
 
 function sheetOf(renderer: ReactTestRenderer) {
@@ -232,6 +292,78 @@ describe('repository picker empty state', () => {
   });
 });
 
+describe('repository picker virtualization', () => {
+  it('renders rows through a direct-child FlashList instead of a ScrollView', async () => {
+    const renderer = await mount();
+
+    const sheet = sheetOf(renderer);
+    expect(sheet.props.scrollable).toBe(false);
+    expect(flashListOf(renderer)).toBeDefined();
+    expect(renderer.root.findAll(node => String(node.type) === 'ScrollView')).toHaveLength(0);
+  });
+
+  it('mounts only the visible viewport of rows on a large repository list', async () => {
+    const largeRows: RepoOption[] = Array.from({ length: 400 }, (_, index) => ({
+      platform: 'github',
+      fullName: `org/repo-${index}`,
+      isPrivate: false,
+    }));
+    repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
+      repositories: largeRows,
+      sections: [{ key: 'github', titleKey: 'common.github', repos: largeRows }],
+      organizationId: 'org-1',
+      currentValue: '',
+      onSelect: slotBridge.onSelect,
+    });
+    const renderer = await mount();
+
+    const mountedRepos = renderer.root.findAll(
+      node =>
+        String(node.type) === 'Pressable' &&
+        typeof node.props.accessibilityLabel === 'string' &&
+        node.props.accessibilityLabel.startsWith('GitHub org/repo-')
+    );
+    expect(mountedRepos.length).toBeGreaterThan(0);
+    expect(mountedRepos.length).toBeLessThanOrEqual(FLASH_LIST_VIEWPORT_ROWS);
+    expect(mountedRepos.length).toBeLessThan(largeRows.length);
+  });
+
+  it('separates header and repo item types and guards an undefined row', async () => {
+    const renderer = await mount();
+    const list = flashListOf(renderer);
+    const getItemType = list.props.getItemType as (item: {
+      key?: string;
+      kind?: string;
+      showPlatform?: boolean;
+    }) => string | undefined;
+    const keyExtractor = list.props.keyExtractor as (
+      item: { key?: string } | undefined,
+      index: number
+    ) => string;
+    const renderItem = list.props.renderItem as (info: {
+      item: { key?: string } | undefined;
+      index: number;
+    }) => ReactNode;
+
+    expect(getItemType({ key: 'header:github', kind: 'header' })).toBe('header');
+    expect(getItemType({ key: 'github:org/repo', kind: 'repo', showPlatform: false })).toBe('repo');
+    expect(keyExtractor(undefined, 9)).toBe('9');
+    expect(renderItem({ item: undefined, index: 9 })).toBeNull();
+  });
+
+  it('resets the list to the top when the deferred search changes', async () => {
+    const renderer = await mount();
+    flashListHandle.scrollToOffset.mockClear();
+
+    await search(renderer, 'kubernetes');
+
+    expect(flashListHandle.scrollToOffset).toHaveBeenCalledWith({
+      offset: 0,
+      animated: false,
+    });
+  });
+});
+
 describe('repository picker row layout', () => {
   it('keeps the whole name in a middle-ellipsized box inside a provider section', async () => {
     const renderer = await mount();
@@ -327,6 +459,7 @@ describe('repository picker Bitbucket note', () => {
     expect(noteTexts(renderer)).toEqual([
       i18n.t('agentChat.newSession.bitbucketOrganizationsOnly'),
     ]);
+    expect(flashListOf(renderer).props.ListFooterComponent).toBeTruthy();
   });
 
   it('hands the note to the shared Text, which owns the paragraph direction', async () => {

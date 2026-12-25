@@ -2,6 +2,7 @@ import {
   GLANCEABLE_SNAPSHOT_EXPIRY_MS,
   GLANCEABLE_SNAPSHOT_SCHEMA_VERSION,
   type GlanceableAgentsSnapshot,
+  isTerminalGlanceableStatus,
   NO_GLANCEABLE_WORK,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
@@ -205,9 +206,8 @@ export function republishLastSnapshotStale(): void {
   if (previous === null) {
     return;
   }
-  // A terminal blank must keep its status: a stale republish would replace the
-  // signed-out or privacy copy with "Can't update now".
-  if (previous.status === 'signed_out' || previous.status === 'privacy') {
+  // A terminal blank keeps its status instead of becoming stale "Can't update now".
+  if (isTerminalGlanceableStatus(previous.status)) {
     return;
   }
   const snapshot = withStatus(previous, 'stale', Date.now());

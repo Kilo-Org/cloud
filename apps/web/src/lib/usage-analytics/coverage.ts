@@ -32,7 +32,8 @@ type CoverageSource = keyof typeof COVERAGE_SOURCES;
  */
 async function loadCoverage(
   source: CoverageSource,
-  queryLabel: 'coverage' | 'routing_usage_coverage'
+  queryLabel: 'coverage' | 'routing_usage_coverage',
+  { ignoreReadScopeDeadline = false }: { ignoreReadScopeDeadline?: boolean } = {}
 ): Promise<UsageCoverage | null> {
   const [row] = await timedUsageQuery(
     {
@@ -42,6 +43,7 @@ async function loadCoverage(
       scope: 'user',
       period: null,
       omitErrorMessage: true,
+      ignoreReadScopeDeadline,
     },
     async tx => {
       // A run starts at an hour whose previous hour is not recorded; the last
@@ -83,7 +85,9 @@ export async function getUsageCoverage({
   if (cached && now - cached.loadedAt < Math.min(maxAgeMs, COVERAGE_CACHE_MS)) {
     return cached.coverage;
   }
-  const coverage = loadCoverage('usage', 'coverage');
+  // The cached promise is shared across requests, so it must not inherit the
+  // first caller's read-scope deadline.
+  const coverage = loadCoverage('usage', 'coverage', { ignoreReadScopeDeadline: true });
   const entry = { loadedAt: now, coverage };
   cached = entry;
   coverage.catch(() => {

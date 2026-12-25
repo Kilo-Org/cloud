@@ -5,6 +5,13 @@
  * predicate lives in `./user-soft-delete`.
  */
 
+/**
+ * Sentinel value written in place of a deleted user's id in retained audit and
+ * attribution rows. Shared by account anonymization and the auth audit writer so
+ * both always agree on the persisted value.
+ */
+export const ANONYMIZED_DELETED_USER_ID = 'deleted-user';
+
 export const SOFT_DELETED_BLOCK_REASON_PREFIX = 'soft-deleted at ';
 export const DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX = 'deletion-in-progress at ';
 export const RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX = 'retired-internal-bot at ';

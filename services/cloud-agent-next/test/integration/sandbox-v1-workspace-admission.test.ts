@@ -83,8 +83,9 @@ describe('sandbox v1 admission and previews without chats', () => {
       expect(await state.storage.getAlarm()).not.toBeNull();
     });
     wrapper.heartbeat(false, false, []);
-    await wrapper.next();
-    await runDurableObjectAlarm(stub);
+    // The idle heartbeat re-arms the due admission alarm, which workerd delivers
+    // immediately and transitions the allocation to stopped (without a heartbeat
+    // the prior alarm stays ~30s out, past waitFor's 10s timeout).
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
     await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
       preparing: false,
@@ -121,12 +122,14 @@ describe('sandbox v1 admission and previews without chats', () => {
     // Arming the alarm after a heartbeat schedules it too.
     from = Date.now();
     wrapper.heartbeat(false, false, []);
-    await wrapper.next();
-    await runInDurableObject(stub, async (_instance, state) => {
-      const scheduled = state.storage.kv.get<number>(key);
-      expectScheduled(scheduled, from);
-      expect(await state.storage.getAlarm()).toBeLessThanOrEqual(scheduled ?? 0);
-    });
+    // The heartbeat's reschedule stores the first admission check and arms its alarm.
+    await waitFor(() =>
+      runInDurableObject(stub, async (_instance, state) => {
+        const scheduled = state.storage.kv.get<number>(key);
+        expectScheduled(scheduled, from);
+        expect(await state.storage.getAlarm()).toBeLessThanOrEqual(scheduled ?? 0);
+      })
+    );
     wrapper.close();
   });
 

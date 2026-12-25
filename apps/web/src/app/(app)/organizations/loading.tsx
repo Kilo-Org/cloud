@@ -7,13 +7,15 @@ const SKELETON_ROW_COUNT = 3;
 
 export default function OrganizationsLoading() {
   return (
-    <PageLayout title="Organizations">
-      <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-6" aria-busy="true">
+    <PageLayout title="Personal workspace">
+      <div className="flex w-full min-w-0 flex-col gap-6" aria-busy="true">
         <span role="status" className="sr-only">
           Loading organizations…
         </span>
 
-        <OrganizationsPageHeader action={<Skeleton className="h-11 w-40 max-w-full" />} />
+        <OrganizationsPageHeader
+          action={<Skeleton className="h-11 w-40 max-w-full sm:h-9 sm:pointer-coarse:h-11" />}
+        />
 
         <div
           className="bg-surface-raised border-border min-w-0 overflow-hidden rounded-xl border"

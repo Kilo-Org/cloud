@@ -182,6 +182,7 @@ describe('signed organization scope enforcement', () => {
         () => setupRuns.get({ runId: RUN_ID }),
         () => setupRuns.getBySession({ cloudAgentSessionId: 'session-id' }),
         () => setupRuns.listForEnvironment({ environmentId: ENVIRONMENT_ID }),
+        () => setupRuns.listOpen({}),
         () => setupRuns.resolveSecretRequests({ runId: RUN_ID, skipped: [] }),
         () => setupRuns.resolveNetworkRequests({ runId: RUN_ID, approved: [], declined: [] }),
         () => setupRuns.publish({ runId: RUN_ID }),

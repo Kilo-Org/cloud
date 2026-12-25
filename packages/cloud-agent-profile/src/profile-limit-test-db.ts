@@ -277,10 +277,13 @@ export function createLimitTestDb(
         }
         if (table === agent_environment_profile_vars) {
           upserts += 1;
-          const key = keyOf(row);
-          if (key !== undefined && !varKeys.has(key)) {
-            varKeys.add(key);
-            rowCount += 1;
+          const rows = Array.isArray(row) ? row : [row];
+          for (const item of rows) {
+            const key = keyOf(item);
+            if (key !== undefined && !varKeys.has(key)) {
+              varKeys.add(key);
+              rowCount += 1;
+            }
           }
           return Promise.resolve();
         }

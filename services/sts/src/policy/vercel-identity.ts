@@ -12,10 +12,14 @@
  * registry matching and their projectIds are not whitelisted for hardcoded workflow identifiers.
  */
 
-const TEAM_ID_PATTERN = /^team_[A-Za-z0-9]{1,64}$/;
-const PROJECT_ID_PATTERN = /^prj_[A-Za-z0-9]{1,64}$/;
-const PROJECT_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,99}$/;
-const IDENTIFIER_PATTERN = /\b(?:team|prj)_[A-Za-z0-9]{4,64}\b/g;
+import {
+  VERCEL_ID_BODY_PATTERN,
+  VERCEL_PROJECT_ID_PATTERN,
+  VERCEL_PROJECT_NAME_PATTERN,
+  VERCEL_TEAM_ID_PATTERN,
+} from './schema';
+
+const IDENTIFIER_PATTERN = new RegExp(`\\b(?:team|prj)_${VERCEL_ID_BODY_PATTERN}\\b`, 'g');
 
 /** GitHub variable names that point at a registered Vercel project, keyed to its projectName. */
 export const GITHUB_VERCEL_PROJECT_ENV_VARS = {
@@ -78,13 +82,13 @@ export function vercelIdentityProblems(input: VercelIdentityValidationInput): st
         `target registry id ${target.id} must be vercel:<projectName> (expected vercel:${target.projectName})`
       );
     }
-    if (!TEAM_ID_PATTERN.test(target.teamId)) {
+    if (!VERCEL_TEAM_ID_PATTERN.test(target.teamId)) {
       problems.push(`target registry ${target.id} has an invalid teamId: ${target.teamId}`);
     }
-    if (!PROJECT_ID_PATTERN.test(target.projectId)) {
+    if (!VERCEL_PROJECT_ID_PATTERN.test(target.projectId)) {
       problems.push(`target registry ${target.id} has an invalid projectId: ${target.projectId}`);
     }
-    if (!PROJECT_NAME_PATTERN.test(target.projectName)) {
+    if (!VERCEL_PROJECT_NAME_PATTERN.test(target.projectName)) {
       problems.push(
         `target registry ${target.id} has an invalid projectName: ${target.projectName}`
       );

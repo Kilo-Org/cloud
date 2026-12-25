@@ -591,6 +591,44 @@ describe('User', () => {
       });
     });
 
+    it('finds an account by a secondary linked-provider email and projects ordered providers', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'secondary-primary@example.com',
+        google_user_name: 'Secondary Provider Lookup User',
+        normalized_email: 'secondary-primary@example.com',
+      });
+      await db.insert(user_auth_provider).values([
+        {
+          kilo_user_id: user.id,
+          provider: 'workos',
+          provider_account_id: `workos-${user.id}`,
+          email: 'secondary-sso@example.com',
+          avatar_url: '',
+          hosted_domain: null,
+          created_at: '2024-01-01T00:00:02.000Z',
+        },
+        {
+          kilo_user_id: user.id,
+          provider: 'github',
+          provider_account_id: `github-${user.id}`,
+          email: 'secondary-linked@example.com',
+          avatar_url: '',
+          hosted_domain: null,
+          created_at: '2024-01-01T00:00:01.000Z',
+        },
+      ]);
+
+      await expect(getAllUserProviders(' SECONDARY-LINKED@example.com ')).resolves.toEqual({
+        kind: 'found',
+        user: {
+          kiloUserId: user.id,
+          providers: ['github', 'workos'],
+          primaryEmail: 'secondary-primary@example.com',
+          workosHostedDomain: undefined,
+        },
+      });
+    });
+
     it('treats multiple matching provider rows for one account as an exact match', async () => {
       const user = await insertTestUser({
         google_user_email: 'shared@example.com',

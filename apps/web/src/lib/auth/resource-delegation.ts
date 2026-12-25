@@ -39,6 +39,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
+  LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS,
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
   verifyKiloTokenForPolicy,
@@ -50,22 +51,10 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bear
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { resolveRequestSsoPolicy } from '@/lib/organizations/request-sso-policy';
 
 const ONE_HOUR_SECONDS = 60 * 60;
-/**
- * Lifetimes a device-bound credential may carry: the one-hour access lifetime,
- * the 30-day long-term lifetime, and the five-year lifetime minted before the
- * 30-day cap. All require an active session.
- */
-const LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS: readonly number[] = [
-  ONE_HOUR_SECONDS,
-  TOKEN_EXPIRY.thirtyDays,
-  157_680_000,
-];
-
 export type OrgResourceScope =
   | (typeof BFF_ORG_RESOURCE_SCOPES)[number]
   | (typeof BFF_ATTRIBUTION_RESOURCE_SCOPES)[number];
@@ -407,7 +396,11 @@ async function resolveResourceDelegationAuthority(
       }
       const isLegacyDevice = claims.deviceSessionId !== undefined;
       if (isLegacyDevice) {
-        if (!LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS.includes(claims.exp - claims.iat)) {
+        if (
+          !LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS.some(
+            lifetime => lifetime === claims.exp - claims.iat
+          )
+        ) {
           forbidden('Unsupported legacy credential context');
         }
         deviceSessionIdToCheck = claims.deviceSessionId;

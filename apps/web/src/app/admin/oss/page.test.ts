@@ -24,8 +24,23 @@ type MockSponsorship = {
 
 const mockSearchQueryStates: Array<{ query?: string; enabled?: boolean }> = [];
 const mockSearchOptionsCalls: Array<{ query?: string }> = [];
+type MockListInput = {
+  limit?: number;
+  offset?: number;
+  search?: string;
+  tier?: number;
+  hasKiloAccount?: 'yes' | 'no';
+  hasGitHubIntegration?: 'yes' | 'no';
+  hasCodeReviewsEnabled?: 'yes' | 'no';
+  isOnboardingComplete?: 'yes' | 'no';
+  sortField?: string;
+  sortDirection?: string;
+};
+const mockListInputs: MockListInput[] = [];
+const mockListQueryOptionArgs: Array<Record<string, unknown> | undefined> = [];
 let mockStaleSearchLoading = false;
 let mockSponsorships: MockSponsorship[] = [];
+let mockTotal: number | null = null;
 let downloadedBlobs: Blob[] = [];
 
 jest.mock('sonner', () => ({
@@ -40,9 +55,22 @@ jest.mock('next/link', () => {
   };
 });
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { queryKey?: unknown[]; enabled?: boolean; input?: { query?: string } }) => {
+  useQuery: (options: {
+    queryKey?: unknown[];
+    enabled?: boolean;
+    input?: MockListInput & { query?: string };
+  }) => {
     if (options.queryKey?.[0] === 'oss-list') {
-      return { data: mockSponsorships, isLoading: false };
+      mockListInputs.push(options.input ?? {});
+      return {
+        data: {
+          items: mockSponsorships,
+          total: mockTotal ?? mockSponsorships.length,
+          limit: options.input?.limit ?? 50,
+          offset: options.input?.offset ?? 0,
+        },
+        isLoading: false,
+      };
     }
     if (options.queryKey?.[0] === 'oss-search') {
       mockSearchQueryStates.push({ enabled: options.enabled, query: options.input?.query });
@@ -68,7 +96,21 @@ jest.mock('@tanstack/react-query', () => ({
     mutate: (value?: unknown) => options?.onSuccess?.(value),
     mutateAsync: async (value?: unknown) => options?.onSuccess?.(value),
   }),
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+  useQueryClient: () => ({
+    invalidateQueries: jest.fn(),
+    fetchQuery: async (options: { input?: MockListInput }) => {
+      const input = options.input ?? {};
+      mockListInputs.push(input);
+      const offset = input.offset ?? 0;
+      const limit = input.limit ?? 50;
+      return {
+        items: mockSponsorships.slice(offset, offset + limit),
+        total: mockTotal ?? mockSponsorships.length,
+        limit,
+        offset,
+      };
+    },
+  }),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -81,7 +123,10 @@ jest.mock('@/lib/trpc/utils', () => ({
           },
         },
         listOssSponsorships: {
-          queryOptions: () => ({ queryKey: ['oss-list'] }),
+          queryOptions: (input: object, options?: Record<string, unknown>) => {
+            mockListQueryOptionArgs.push(options);
+            return { queryKey: ['oss-list'], input };
+          },
           queryKey: () => ['oss-list'],
         },
         processOssCsv: { mutationOptions: (options: object) => options },
@@ -134,8 +179,11 @@ describe('OssSponsorshipPage organization search', () => {
   beforeEach(async () => {
     mockSearchQueryStates.length = 0;
     mockSearchOptionsCalls.length = 0;
+    mockListInputs.length = 0;
+    mockListQueryOptionArgs.length = 0;
     mockStaleSearchLoading = false;
     mockSponsorships = [];
+    mockTotal = null;
     downloadedBlobs = [];
     const requireFromNext = createRequire(require.resolve('next/package.json'));
     const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
@@ -251,8 +299,10 @@ describe('OssSponsorshipPage organization search', () => {
       button.textContent?.includes('Export CSV')
     );
     if (!exportButton) throw new Error('Export CSV button missing');
-    act(() => {
+    await act(async () => {
       exportButton.dispatchEvent(new Event('click', { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
     expect(downloadedBlobs).toHaveLength(1);
@@ -297,6 +347,248 @@ describe('OssSponsorshipPage organization search', () => {
     expect(csv).toBe(
       'Line Number,Raw Line,Reason\n2,"\'=SUM(1),bad,""line1\nline2"",1",Fields must not contain embedded newlines'
     );
+  });
+
+  it('paginates sponsorships and passes debounced search and tier filters to the server', () => {
+    jest.useFakeTimers();
+    try {
+      mockSponsorships = Array.from({ length: 50 }, (_, i) => ({
+        organizationName: `Org ${i}`,
+        organizationId: `org_${i}`,
+        email: `owner${i}@example.com`,
+        kiloUserId: `user_${i}`,
+        hasKiloAccount: true,
+        hasGitHubIntegration: false,
+        hasCodeReviewsEnabled: false,
+        isOnboardingComplete: false,
+        hasCompletedCodeReview: false,
+        hasKiloClawInstance: false,
+        lastCodeReviewDate: null,
+        tier: 2,
+        monthlyCreditsUsd: 100,
+        currentBalanceUsd: 50,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }));
+      mockTotal = 120;
+      render();
+
+      expect(mockListInputs.at(-1)).toMatchObject({
+        limit: 50,
+        offset: 0,
+        search: undefined,
+        tier: undefined,
+      });
+      expect(container.textContent).toContain('Showing 1–50 of 120');
+
+      const findButton = (label: string) => {
+        const button = Array.from(container.querySelectorAll('button')).find(
+          candidate => candidate.textContent?.trim() === label
+        );
+        if (!button) throw new Error(`${label} button missing`);
+        return button;
+      };
+
+      act(() => {
+        findButton('Next').dispatchEvent(new Event('click', { bubbles: true }));
+      });
+      expect(mockListInputs.at(-1)).toMatchObject({ offset: 50 });
+      expect(container.textContent).toContain('Showing 51–100 of 120');
+
+      const tierSelect = Array.from(container.querySelectorAll('select')).find(select =>
+        Array.from(select.options).some(option => option.textContent === 'Tier: All')
+      );
+      if (!tierSelect) throw new Error('Tier filter select missing');
+      const allTiersOption = Array.from(tierSelect.options).find(
+        option => option.textContent === 'Tier: All'
+      );
+      const tierOption = Array.from(tierSelect.options).find(
+        option => option.textContent === 'Growth'
+      );
+      if (!allTiersOption || !tierOption) throw new Error('Tier filter option missing');
+      act(() => {
+        tierOption.selected = true;
+        tierSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(mockListInputs.at(-1)).toMatchObject({ offset: 0, tier: 2 });
+
+      // Reverting tier back to 'all' must stay on page 0 instead of restoring page 1.
+      act(() => {
+        allTiersOption.selected = true;
+        tierSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(mockListInputs.at(-1)).toMatchObject({ offset: 0, tier: undefined });
+
+      act(() => {
+        tierOption.selected = true;
+        tierSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(mockListInputs.at(-1)).toMatchObject({ offset: 0, tier: 2 });
+
+      act(() => {
+        findButton('Next').dispatchEvent(new Event('click', { bubbles: true }));
+      });
+      expect(mockListInputs.at(-1)).toMatchObject({ offset: 50, tier: 2 });
+
+      const searchInput = container.querySelector<HTMLInputElement>(
+        'input[placeholder="Search by name, email, or ID..."]'
+      );
+      if (!searchInput) throw new Error('Sponsorship search input missing');
+      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (!valueSetter) throw new Error('Input value setter missing');
+      act(() => {
+        valueSetter.call(searchInput, 'acme');
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      act(() => {
+        jest.advanceTimersByTime(299);
+      });
+      expect(mockListInputs.at(-1)).toMatchObject({ offset: 50, search: undefined });
+      act(() => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(mockListInputs.at(-1)).toMatchObject({ offset: 0, search: 'acme', tier: 2 });
+
+      // Clearing search back to empty must stay on page 0 instead of restoring page 1.
+      act(() => {
+        valueSetter.call(searchInput, '');
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+      expect(mockListInputs.at(-1)).toMatchObject({ offset: 0, search: undefined, tier: 2 });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('sends remaining filters and sorting to the server and renders the server result as-is', () => {
+    jest.useFakeTimers();
+    try {
+      mockSponsorships = [
+        {
+          organizationName: 'Other Org',
+          organizationId: 'org_other',
+          email: 'other@example.com',
+          kiloUserId: 'user_other',
+          hasKiloAccount: false,
+          hasGitHubIntegration: false,
+          hasCodeReviewsEnabled: false,
+          isOnboardingComplete: false,
+          hasCompletedCodeReview: false,
+          hasKiloClawInstance: false,
+          lastCodeReviewDate: null,
+          tier: 1,
+          monthlyCreditsUsd: 0,
+          currentBalanceUsd: 0,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ];
+      mockTotal = 1;
+      render();
+
+      const setSelectValue = (optionText: string) => {
+        const option = Array.from(container.querySelectorAll('option')).find(
+          candidate => candidate.textContent === optionText
+        );
+        const select = option?.parentElement;
+        if (!option || !select) throw new Error(`${optionText} option missing`);
+        act(() => {
+          option.selected = true;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+      };
+
+      setSelectValue('Has Kilo Account');
+      expect(mockListInputs.at(-1)).toMatchObject({ offset: 0, hasKiloAccount: 'yes' });
+      setSelectValue('GitHub Connected');
+      expect(mockListInputs.at(-1)).toMatchObject({ hasGitHubIntegration: 'yes' });
+      setSelectValue('Code Reviews Enabled');
+      expect(mockListInputs.at(-1)).toMatchObject({ hasCodeReviewsEnabled: 'yes' });
+      setSelectValue('Onboarding Complete');
+      expect(mockListInputs.at(-1)).toMatchObject({ isOnboardingComplete: 'yes' });
+
+      const nameHeader = Array.from(container.querySelectorAll('th')).find(header =>
+        header.textContent?.includes('Organization Name')
+      );
+      if (!nameHeader) throw new Error('Organization Name header missing');
+      act(() => {
+        nameHeader.dispatchEvent(new Event('click', { bubbles: true }));
+      });
+      expect(mockListInputs.at(-1)).toMatchObject({
+        offset: 0,
+        sortField: 'organizationName',
+        sortDirection: 'asc',
+      });
+      act(() => {
+        nameHeader.dispatchEvent(new Event('click', { bubbles: true }));
+      });
+      expect(mockListInputs.at(-1)).toMatchObject({
+        sortField: 'organizationName',
+        sortDirection: 'desc',
+      });
+
+      const searchInput = container.querySelector<HTMLInputElement>(
+        'input[placeholder="Search by name, email, or ID..."]'
+      );
+      if (!searchInput) throw new Error('Sponsorship search input missing');
+      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (!valueSetter) throw new Error('Input value setter missing');
+      act(() => {
+        valueSetter.call(searchInput, '  acme  ');
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+      expect(mockListInputs.at(-1)).toMatchObject({ search: 'acme', offset: 0 });
+      expect(container.textContent).toContain('Other Org');
+      expect(container.textContent).not.toContain('No sponsorships match your filters');
+      expect(container.textContent).toContain('1 matching');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('exports every server page matching the current filters', async () => {
+    mockSponsorships = Array.from({ length: 201 }, (_, i) => ({
+      organizationName: `Export Org ${i}`,
+      organizationId: `org_export_${i}`,
+      email: `export${i}@example.com`,
+      kiloUserId: `user_export_${i}`,
+      hasKiloAccount: true,
+      hasGitHubIntegration: false,
+      hasCodeReviewsEnabled: false,
+      isOnboardingComplete: false,
+      hasCompletedCodeReview: false,
+      hasKiloClawInstance: false,
+      lastCodeReviewDate: null,
+      tier: 1,
+      monthlyCreditsUsd: 100,
+      currentBalanceUsd: 50,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    }));
+    mockTotal = 201;
+    render();
+
+    const exportButton = Array.from(container.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Export CSV')
+    );
+    if (!exportButton) throw new Error('Export CSV button missing');
+    await act(async () => {
+      exportButton.dispatchEvent(new Event('click', { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockListInputs).toContainEqual(expect.objectContaining({ limit: 200, offset: 0 }));
+    expect(mockListInputs).toContainEqual(expect.objectContaining({ limit: 200, offset: 200 }));
+    expect(mockListQueryOptionArgs).toContainEqual(expect.objectContaining({ staleTime: 0 }));
+    expect(downloadedBlobs).toHaveLength(1);
+    const csv = await downloadedBlobs[0].text();
+    expect(csv.split('\n')).toHaveLength(202);
+    expect(csv).toContain('Export Org 200');
   });
 
   it('debounces organization search until input settles and hides stale results', () => {

@@ -66,6 +66,23 @@ describe('initial admission replay', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it('allows a full session creation replay to exceed the standard read budget', async () => {
+    const { getStub, createSessionWithInitialAdmission } = setup(
+      async () => {
+        throw storageReset;
+      },
+      () => new Promise(resolve => setTimeout(() => resolve(ack), 600))
+    );
+    const pending = createWithInitialAdmissionReplay(getStub, input);
+    await vi.advanceTimersByTimeAsync(25);
+    expect(createSessionWithInitialAdmission).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(600);
+    await expect(pending).resolves.toEqual(ack);
+    expect(logFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({ addedWaitMs: 625, outcome: 'recovered' })
+    );
+  });
+
   it('answers the unconfirmed admission refusal when a storage internal reset persists', async () => {
     const fail = async () => {
       throw storageReset;

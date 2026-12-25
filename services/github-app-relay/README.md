@@ -45,9 +45,20 @@ and no redirects. Every upstream call goes to the fixed origin `https://api.gith
     never carries `x-kilo-relay-upstream`.
 - Upstream `200` responses are verified against the configured installation matching the App JWT's
   `iss`: its pinned `id`, `app_slug`, and `account.login: Kilo-Org`. Upstream `201` responses are
-  verified for `repository_selection: "selected"`, exact case-insensitive repository match under
-  the pinned owner, exact permission match (plus implicit `metadata: read`), and `<= 1 h` expiry;
-  an unverified token is revoked best-effort and rejected with `502`.
+  verified as follows, with both cases requiring an expiry of at most `1 h` (the code allows a
+  2 min clock tolerance):
+  - When only organization permissions are requested (every requested permission is in
+    `GITHUB_APP_ORGANIZATION_PERMISSION_NAMES`) and the reply's `repositories` is absent or an
+    empty array, `repository_selection` may be `"selected"` or `"all"`, no implicit
+    `metadata: read` is allowed, and the returned permissions must exactly match the request.
+    A `repositories` value that is present but not an array is rejected.
+  - In all other `201` replies — including an organization-only request whose reply returns
+    repositories — `repository_selection` must be `"selected"`, the repositories must exactly
+    match the request case-insensitively under the pinned owner, and the permissions must
+    exactly match the request plus an optional implicit `metadata: read`.
+
+  Requests still require a non-empty `repositories` array. In either case, an unverified token
+  is revoked best-effort and rejected with `502`.
 
 ## Logs
 

@@ -482,6 +482,75 @@ describe('recordEnkryptUsage', () => {
     }
   });
 
+  it('resolves a warm batch dictionary lookup in one combined statement', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization({ detectorsFired: ['pii'] });
+    // The first batch populates every dictionary value the counted batch reuses.
+    await recordEnkryptUsageBatchLocally([writeFor(usageRecord)]);
+
+    const transaction = db.transaction.bind(db);
+    const dictionaryReads: string[] = [];
+    const countingTransaction = jest.spyOn(db, 'transaction').mockImplementationOnce(callback =>
+      transaction(async tx => {
+        const session = (
+          tx as unknown as {
+            session: { prepareQuery: (query: { sql: string }) => unknown };
+          }
+        ).session;
+        const prepareQuery = session.prepareQuery.bind(session);
+        const countingPrepare = jest
+          .spyOn(session, 'prepareQuery')
+          .mockImplementation((query: { sql: string }, ...rest: unknown[]) => {
+            const statement = query.sql.replace(/\s+/g, ' ');
+            if (
+              [
+                'organizations',
+                'kilocode_users',
+                'enkrypt_usage_decision',
+                'enkrypt_usage_guardrail',
+                'usage_model',
+                'usage_project',
+                'usage_session',
+                'enkrypt_usage_detector',
+              ].some(table => statement.includes(`from "${table}"`))
+            ) {
+              dictionaryReads.push(statement);
+            }
+            return (prepareQuery as (...args: unknown[]) => unknown)(query, ...rest);
+          });
+        try {
+          return await callback(tx);
+        } finally {
+          countingPrepare.mockRestore();
+        }
+      })
+    );
+
+    try {
+      expect(
+        await recordEnkryptUsageBatchLocally([
+          writeFor({ ...usageRecord, microdollarUsageId: randomUUID() }),
+        ])
+      ).toEqual(['recorded']);
+    } finally {
+      countingTransaction.mockRestore();
+    }
+
+    expect(dictionaryReads).toHaveLength(1);
+    expect(dictionaryReads[0]).toContain('union all');
+    for (const table of [
+      'organizations',
+      'kilocode_users',
+      'enkrypt_usage_decision',
+      'enkrypt_usage_guardrail',
+      'usage_model',
+      'usage_project',
+      'usage_session',
+      'enkrypt_usage_detector',
+    ]) {
+      expect(dictionaryReads[0]).toContain(`"${table}"`);
+    }
+  });
+
   it('records one ledger row and one debit for a replayed write', async () => {
     const usageRecord = await enkryptUsageRecordForNewOrganization();
     const write = writeFor(usageRecord);
@@ -491,6 +560,27 @@ describe('recordEnkryptUsage', () => {
 
     expect(first).toBe('recorded');
     expect(second).toBe('duplicate');
+    expect(await enkryptLedgerRows(usageRecord.organizationId)).toHaveLength(1);
+    expect(await organizationMicrodollarsUsed(usageRecord.organizationId)).toBe(
+      7 * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
+  });
+
+  it('normalizes an uppercase organization id for a single write debit and alert', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+    const scheduleAlert = jest.mocked(
+      organizationUsageScheduling.scheduleOrganizationLowBalanceAlert
+    );
+    scheduleAlert.mockClear();
+
+    expect(
+      await recordEnkryptUsageLocally(
+        writeFor({ ...usageRecord, organizationId: usageRecord.organizationId.toUpperCase() })
+      )
+    ).toBe('recorded');
+
+    expect(scheduleAlert).toHaveBeenCalledTimes(1);
+    expect(scheduleAlert).toHaveBeenCalledWith(usageRecord.organizationId, expect.any(Object));
     expect(await enkryptLedgerRows(usageRecord.organizationId)).toHaveLength(1);
     expect(await organizationMicrodollarsUsed(usageRecord.organizationId)).toBe(
       7 * MICRODOLLARS_PER_ENKRYPT_CREDIT
@@ -846,6 +936,28 @@ describe('recordEnkryptUsage', () => {
     } finally {
       transaction.mockRestore();
     }
+  });
+
+  it('aggregates a batch debit when one write spells the organization id in uppercase', async () => {
+    const first = await enkryptUsageRecordForNewOrganization();
+    const second = { ...first, microdollarUsageId: randomUUID(), creditsCost: 5 };
+    const scheduleAlert = jest.mocked(
+      organizationUsageScheduling.scheduleOrganizationLowBalanceAlert
+    );
+    scheduleAlert.mockClear();
+
+    const statuses = await recordEnkryptUsageBatchLocally([
+      writeFor(first),
+      writeFor({ ...second, organizationId: first.organizationId.toUpperCase() }),
+    ]);
+
+    expect(statuses).toEqual(['recorded', 'recorded']);
+    expect(scheduleAlert).toHaveBeenCalledTimes(1);
+    expect(scheduleAlert).toHaveBeenCalledWith(first.organizationId, expect.any(Object));
+    expect(await enkryptLedgerRows(first.organizationId)).toHaveLength(2);
+    expect(await organizationMicrodollarsUsed(first.organizationId)).toBe(
+      (7 + 5) * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
   });
 
   it('keeps a partially replayed batch idempotent without double-debiting duplicate rows', async () => {

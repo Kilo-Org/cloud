@@ -2777,6 +2777,31 @@ describe('reaper', () => {
     expect(cloudflare.tokens.size).toBe(4);
   });
 
+  it('revokes a token whose legacy identity-digest sidecar is unusable instead of grandfathering it', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{ slot: number }>(`SELECT slot FROM deploy_token WHERE token_id = '${token.tokenId}'`)
+        .one();
+      state.storage.sql.exec(
+        `UPDATE deploy_token SET policy_identity_digest = NULL WHERE token_id = '${token.tokenId}'`
+      );
+      state.storage.kv.put(`slot_identity_digest:${row.slot}`, '');
+    });
+    await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(false);
+    const row = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ policy_identity_digest: string | null }>(
+          `SELECT policy_identity_digest FROM deploy_token WHERE token_id = '${token.tokenId}'`
+        )
+        .one()
+    );
+    expect(row.policy_identity_digest).not.toBeNull();
+  });
+
   it('reads the legacy KV identity digest when the SQLite column is null', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -2837,17 +2862,27 @@ describe('reaper', () => {
             `SELECT slot, grant_fingerprint FROM deploy_token WHERE token_id = '${minted.tokenId}'`
           )
           .one();
-        // The SQLite column keeps the canonical hash, while the legacy KV sidecar carries the
-        // legacy-order hash a rolled-back DO version recomputes.
+        // Mint stores only the canonical hash in SQLite and writes no legacy KV sidecar.
         expect(row.grant_fingerprint).toBe(canonicalFingerprint);
-        expect(state.storage.kv.get(`slot_grant_fingerprint:${row.slot}`)).toBe(legacyFingerprint);
-        // A row written while rolled back has a NULL column and only the KV sidecar.
+        expect(state.storage.kv.get(`slot_grant_fingerprint:${row.slot}`)).toBeUndefined();
+        // A row minted before the resource-key sort fix holds the legacy-order hash in SQLite;
+        // a stale sidecar must not overwrite that canonical column with the current hash.
         state.storage.sql.exec(
-          `UPDATE deploy_token SET grant_fingerprint = NULL WHERE token_id = '${minted.tokenId}'`
+          `UPDATE deploy_token SET grant_fingerprint = '${legacyFingerprint}' WHERE token_id = '${minted.tokenId}'`
         );
+        state.storage.kv.put(`slot_grant_fingerprint:${row.slot}`, canonicalFingerprint);
       });
       await runDurableObjectAlarm(getDeployTokenStub(env, config));
       expect(cloudflare.tokens.has(minted.tokenId)).toBe(true);
+      await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+        const row = state.storage.sql
+          .exec<{ slot: number; grant_fingerprint: string | null }>(
+            `SELECT slot, grant_fingerprint FROM deploy_token WHERE token_id = '${minted.tokenId}'`
+          )
+          .one();
+        expect(row.grant_fingerprint).toBe(legacyFingerprint);
+        expect(state.storage.kv.get(`slot_grant_fingerprint:${row.slot}`)).toBeUndefined();
+      });
     } finally {
       DeployTokenDO.policyIndexOverride = authority.policies;
     }
@@ -4828,19 +4863,17 @@ describe('window check', () => {
     );
     expect(metadata.grant_fingerprint).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(metadata.policy_identity_digest).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    // Mint dual-writes the legacy KV sidecars so a rollback to the previous DO version still
-    // enforces grant narrowing and per-script routes on rows minted by this version.
-    expect(await legacySidecars()).toEqual({
-      [`slot_routes_by_script:${metadata.slot}`]: JSON.parse(
-        metadata.intended_routes_by_script ?? '{}'
-      ),
-      [`slot_grant_fingerprint:${metadata.slot}`]: metadata.grant_fingerprint,
-      [`slot_identity_digest:${metadata.slot}`]: metadata.policy_identity_digest,
-    });
-    // A row minted before the SQLite columns reads its tuples from the legacy KV sidecar.
+    // Mint writes no legacy KV sidecars: the SQLite row is the sole source of truth.
+    expect(await legacySidecars()).toEqual({});
+    // A row minted before the SQLite columns reads its tuples from the legacy KV sidecar, which
+    // the alarm migrates into the row and drains before the window check.
     await runInDurableObject(stub, (_instance, state) => {
       state.storage.sql.exec(
         `UPDATE deploy_token SET intended_routes_by_script = NULL WHERE token_id = '${minted.tokenId}'`
+      );
+      state.storage.kv.put(
+        `slot_routes_by_script:${metadata.slot}`,
+        JSON.parse(metadata.intended_routes_by_script ?? '{}')
       );
     });
 
@@ -4860,12 +4893,254 @@ describe('window check', () => {
     expect(
       (await deployTokenEvents('unexpected_route')).map(event => event.data.attributes.routeId)
     ).toEqual(['route-crossed', 'route-proto']);
+    expect(
+      await runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ intended_routes_by_script: string | null }>(
+            `SELECT intended_routes_by_script FROM deploy_token WHERE token_id = '${minted.tokenId}'`
+          )
+          .one()
+      )
+    ).toEqual({ intended_routes_by_script: metadata.intended_routes_by_script });
+    expect(await legacySidecars()).toEqual({});
 
     // The retention prune removes the row, and its tuples with it.
     advanceClock(DEPLOY_TOKEN_ROW_RETENTION_MS + 60_000);
     await alarmNow();
     expect(await windowCheckOf(minted.tokenId)).toBeUndefined();
     expect(await legacySidecars()).toEqual({});
+  });
+
+  it('migrates NULL metadata from legacy KV sidecars and drains migrated, redundant, orphaned, and invalid keys', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stub = getDeployTokenStub(env, config);
+    const token = issued((await mint()).result);
+    const legacy = await runInDurableObject(stub, (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{
+          slot: number;
+          intended_routes_by_script: string | null;
+          grant_fingerprint: string | null;
+          policy_identity_digest: string | null;
+        }>(
+          `SELECT slot, intended_routes_by_script, grant_fingerprint, policy_identity_digest FROM deploy_token WHERE token_id = '${token.tokenId}'`
+        )
+        .one();
+      state.storage.sql.exec(
+        `UPDATE deploy_token SET intended_routes_by_script = NULL, grant_fingerprint = NULL, policy_identity_digest = NULL WHERE token_id = '${token.tokenId}'`
+      );
+      state.storage.kv.put(`slot_routes_by_script:${row.slot}`, {
+        bouncer: ['bouncer.example.invalid/*'],
+      });
+      state.storage.kv.put(`slot_grant_fingerprint:${row.slot}`, row.grant_fingerprint);
+      state.storage.kv.put(`slot_identity_digest:${row.slot}`, row.policy_identity_digest);
+      // Orphaned rows, malformed keys, and non-string values are drained without migrating.
+      state.storage.kv.put('slot_grant_fingerprint:999999', 'orphan');
+      state.storage.kv.put('slot_grant_fingerprint:not-a-slot', 'invalid-key');
+      state.storage.kv.put('slot_identity_digest:999999', 42);
+      state.storage.kv.put('slot_routes_by_script:999999', { not: 'valid-routes' });
+      return row;
+    });
+    await runDurableObjectAlarm(stub);
+    await runInDurableObject(stub, (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{
+          intended_routes_by_script: string | null;
+          grant_fingerprint: string | null;
+          policy_identity_digest: string | null;
+        }>(
+          `SELECT intended_routes_by_script, grant_fingerprint, policy_identity_digest FROM deploy_token WHERE token_id = '${token.tokenId}'`
+        )
+        .one();
+      expect(row).toEqual({
+        intended_routes_by_script: JSON.stringify({ bouncer: ['bouncer.example.invalid/*'] }),
+        grant_fingerprint: legacy.grant_fingerprint,
+        policy_identity_digest: legacy.policy_identity_digest,
+      });
+      const entries = [
+        'slot_routes_by_script:',
+        'slot_grant_fingerprint:',
+        'slot_identity_digest:',
+      ].flatMap(prefix => [...state.storage.kv.list({ prefix })]);
+      expect(entries).toEqual([]);
+    });
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
+
+    // An unusable value for a NULL column fails closed: the row is not grandfathered, so the
+    // mismatching sentinel revokes its token.
+    await runInDurableObject(stub, (_instance, state) => {
+      const { slot } = state.storage.sql
+        .exec<{ slot: number }>(`SELECT slot FROM deploy_token WHERE token_id = '${token.tokenId}'`)
+        .one();
+      state.storage.sql.exec(
+        `UPDATE deploy_token SET grant_fingerprint = NULL WHERE token_id = '${token.tokenId}'`
+      );
+      state.storage.kv.put(`slot_grant_fingerprint:${slot}`, 42);
+    });
+    await runDurableObjectAlarm(stub);
+    await runInDurableObject(stub, (_instance, state) => {
+      const { grant_fingerprint } = state.storage.sql
+        .exec<{ grant_fingerprint: string | null }>(
+          `SELECT grant_fingerprint FROM deploy_token WHERE token_id = '${token.tokenId}'`
+        )
+        .one();
+      expect(grant_fingerprint).not.toBeNull();
+      expect([...state.storage.kv.list({ prefix: 'slot_grant_fingerprint:' })]).toEqual([]);
+    });
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(false);
+  });
+
+  it('fails closed on a malformed legacy routes sidecar instead of widening route expectations', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const tweaked: CloudflareDeployGrant = {
+      ...bouncerGrant(),
+      intendedScripts: ['alpha', 'beta'],
+      intendedRoutes: ['alpha.example.invalid/*', 'beta.example.invalid/*'],
+      intendedRoutesByScript: {
+        alpha: ['alpha.example.invalid/*'],
+        beta: ['beta.example.invalid/*'],
+      },
+    };
+    const stub = getDeployTokenStub(env, config);
+    DeployTokenDO.policyIndexOverride = grantIndex(tweaked);
+    const minted = await stub.mint({
+      environment: 'development',
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        'development',
+        CALLER.workload
+      ),
+      caller: CALLER,
+      grant: tweaked,
+      requestedAt: Date.now(),
+    });
+    DeployTokenDO.policyIndexOverride = authority.policies;
+    if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+    await runInDurableObject(stub, (_instance, state) => {
+      const { slot } = state.storage.sql
+        .exec<{ slot: number }>(
+          `SELECT slot FROM deploy_token WHERE token_id = '${minted.tokenId}'`
+        )
+        .one();
+      state.storage.sql.exec(
+        `UPDATE deploy_token SET intended_routes_by_script = NULL WHERE token_id = '${minted.tokenId}'`
+      );
+      state.storage.kv.put(`slot_routes_by_script:${slot}`, '{not json');
+    });
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-intended', pattern: 'alpha.example.invalid/*', script: 'alpha' },
+    ]);
+    expect(
+      await stub.revoke({ environment: 'development', caller: CALLER, tokenId: minted.tokenId })
+    ).toEqual({ status: 'revoked' });
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(
+      (await deployTokenEvents('unexpected_route')).map(event => event.data.attributes.routeId)
+    ).toEqual(['route-intended']);
+    await runInDurableObject(stub, (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{ intended_routes_by_script: string | null }>(
+          `SELECT intended_routes_by_script FROM deploy_token WHERE token_id = '${minted.tokenId}'`
+        )
+        .one();
+      expect(row.intended_routes_by_script).not.toBeNull();
+      expect([...state.storage.kv.list({ prefix: 'slot_routes_by_script:' })]).toEqual([]);
+    });
+  });
+
+  it('drains legacy sidecar keys past the first kv.list page for every prefix', async () => {
+    const cloudflare = installFakes(github);
+    const stub = getDeployTokenStub(env, config);
+    const token = issued((await mint()).result);
+    const legacy = await runInDurableObject(stub, (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{
+          slot: number;
+          grant_fingerprint: string | null;
+          policy_identity_digest: string | null;
+        }>(
+          `SELECT slot, grant_fingerprint, policy_identity_digest FROM deploy_token WHERE token_id = '${token.tokenId}'`
+        )
+        .one();
+      state.storage.sql.exec(
+        `UPDATE deploy_token SET intended_routes_by_script = NULL, grant_fingerprint = NULL, policy_identity_digest = NULL WHERE token_id = '${token.tokenId}'`
+      );
+      // Leading-zero suffixes sort before the real positive slot and are invalid slots, so an
+      // unpaginated scan stops among them and never reaches the real keys.
+      for (let index = 0; index < 1005; index += 1) {
+        const suffix = `0${String(index).padStart(4, '0')}`;
+        state.storage.kv.put(`slot_routes_by_script:${suffix}`, 'filler');
+        state.storage.kv.put(`slot_grant_fingerprint:${suffix}`, 'filler');
+        state.storage.kv.put(`slot_identity_digest:${suffix}`, 'filler');
+      }
+      state.storage.kv.put(`slot_routes_by_script:${row.slot}`, {
+        bouncer: ['bouncer.example.invalid/*'],
+      });
+      state.storage.kv.put(`slot_grant_fingerprint:${row.slot}`, row.grant_fingerprint);
+      state.storage.kv.put(`slot_identity_digest:${row.slot}`, row.policy_identity_digest);
+      return row;
+    });
+    const listCalls: Array<{ prefix?: string; limit?: number; startAfter?: string }> = [];
+    const originalList = await runInDurableObject(stub, (_instance, state) => {
+      const orig = state.storage.kv.list.bind(state.storage.kv);
+      // Mirror Cloudflare's 1000-entry default page cap when `limit` is omitted.
+      (state.storage.kv as { list: typeof orig }).list = ((options?: {
+        prefix?: string;
+        limit?: number;
+        startAfter?: string;
+      }) => {
+        listCalls.push({
+          prefix: options?.prefix,
+          limit: options?.limit,
+          startAfter: options?.startAfter,
+        });
+        return orig({ ...options, limit: Math.min(options?.limit ?? 1000, 1000) });
+      }) as typeof orig;
+      return orig;
+    });
+    try {
+      await runDurableObjectAlarm(stub);
+    } finally {
+      await runInDurableObject(stub, (_instance, state) => {
+        (state.storage.kv as { list: typeof originalList }).list = originalList;
+      });
+    }
+    for (const prefix of [
+      'slot_routes_by_script:',
+      'slot_grant_fingerprint:',
+      'slot_identity_digest:',
+    ]) {
+      const calls = listCalls.filter(call => call.prefix === prefix);
+      expect(calls.length).toBeGreaterThan(1);
+      expect(calls.every(call => call.limit === 1000)).toBe(true);
+      expect(calls[1]?.startAfter).toBeDefined();
+    }
+    await runInDurableObject(stub, (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{
+          intended_routes_by_script: string | null;
+          grant_fingerprint: string | null;
+          policy_identity_digest: string | null;
+        }>(
+          `SELECT intended_routes_by_script, grant_fingerprint, policy_identity_digest FROM deploy_token WHERE token_id = '${token.tokenId}'`
+        )
+        .one();
+      expect(row).toEqual({
+        intended_routes_by_script: JSON.stringify({ bouncer: ['bouncer.example.invalid/*'] }),
+        grant_fingerprint: legacy.grant_fingerprint,
+        policy_identity_digest: legacy.policy_identity_digest,
+      });
+      const entries = [
+        'slot_routes_by_script:',
+        'slot_grant_fingerprint:',
+        'slot_identity_digest:',
+      ].flatMap(prefix => [...state.storage.kv.list({ prefix })]);
+      expect(entries).toEqual([]);
+    });
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
   });
 });
 

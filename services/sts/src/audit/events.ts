@@ -2,6 +2,7 @@ import {
   AuditEventSchema,
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
+  auditProducerStreamPrefix,
   stsSource,
   type AuditEvent,
   type DbMigrationLeaseTarget,
@@ -11,6 +12,7 @@ import {
 } from '@kilocode/sts-contracts';
 import type { PolicySnapshotEntry } from '../policy/load';
 import type { BuildAttribution } from '../env';
+import type { SecretSource } from '../types';
 import type { KeyRevocation, KeyRingChange } from '../tokens/key-ring';
 import type { GithubRun } from '../identity/verify';
 import type { GithubAppTokenCaller, GithubHttpCaller } from '../dos/common';
@@ -44,9 +46,19 @@ export { stsSource };
 /** The audit event type of one delivered bundle, shared by producers and delete-gate queries. */
 export const BUNDLE_DELIVERED_EVENT_TYPE = 'ai.kilo.sts.bundle.delivered';
 
+/** The canonical `sts:<environment>:bundle:` prefix shared by bundle stream names and delete-gate queries. */
+export function bundleAuditStreamPrefix(environment: StsEnvironment): string {
+  return `${auditProducerStreamPrefix('sts', environment)}bundle:`;
+}
+
+/** The canonical audit stream name of one workload's bundle deliveries. */
+export function bundleAuditStream(environment: StsEnvironment, workload: string): string {
+  return `${bundleAuditStreamPrefix(environment)}${workload}`;
+}
+
 /** The audit `sources[i]` entry for one delivered secret's provenance. */
 export function bundleDeliveredSource(secret: {
-  source?: 'own' | 'shared' | 'group';
+  source?: SecretSource;
   sharedTarget?: SecretName;
 }): string {
   return secret.sharedTarget === undefined
@@ -84,7 +96,7 @@ function stsEvent(
 export type BundleDeliveredSecret = {
   name: SecretName;
   version: number;
-  source?: 'own' | 'shared' | 'group';
+  source?: SecretSource;
   sharedTarget?: SecretName;
 };
 
@@ -976,15 +988,25 @@ export function githubAppTokenMintFailedEvent(input: {
 export type DbMigrationLeaseAuditCaller = GithubHttpCaller;
 
 /** Why STS drops a CI DB migration login. */
-export type DbMigrationLeaseDropCause =
-  | 'caller'
-  | 'expired'
-  | 'late'
-  | 'audit_failed'
-  | 'grant_withdrawn';
+export const DB_MIGRATION_LEASE_DROP_CAUSES = [
+  'caller',
+  'expired',
+  'late',
+  'audit_failed',
+  'grant_withdrawn',
+] as const;
+export type DbMigrationLeaseDropCause = (typeof DB_MIGRATION_LEASE_DROP_CAUSES)[number];
+
+/** Outcomes where Postgres confirmed the login is gone and only the audit row may remain. */
+export const DB_MIGRATION_LEASE_CONFIRMED_DROP_RESULTS = ['dropped', 'gone'] as const;
 
 /** Outcome of dropping a CI DB migration login. */
-export type DbMigrationLeaseDropResult = 'dropped' | 'gone' | 'drop_failed' | 'unconfirmed';
+export const DB_MIGRATION_LEASE_DROP_RESULTS = [
+  ...DB_MIGRATION_LEASE_CONFIRMED_DROP_RESULTS,
+  'drop_failed',
+  'unconfirmed',
+] as const;
+export type DbMigrationLeaseDropResult = (typeof DB_MIGRATION_LEASE_DROP_RESULTS)[number];
 
 /**
  * One CI DB migration login STS handed to its caller: target, lease id, role name, lifetime and

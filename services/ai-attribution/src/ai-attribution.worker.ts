@@ -31,6 +31,7 @@ import {
 } from './util/admin-credential';
 import {
   AdminAttributionsQueryParams,
+  AdminDebugDataQueryParams,
   AdminDeleteAttributionParams,
   AdminTrackAttributionRequest,
   AttributionsTrackRequestBody,
@@ -309,14 +310,16 @@ adminGet(app, '/admin/attribution-events', async c => {
 adminGet(app, '/admin/debug-data', async c => {
   const env = c.env;
 
-  let params: AdminAttributionsQueryParams;
+  let params: AdminDebugDataQueryParams;
   try {
     const query = c.req.query();
-    params = AdminAttributionsQueryParams.parse({
+    params = AdminDebugDataQueryParams.parse({
       organization_id: query.organization_id,
       project_id: query.project_id,
       file_path: query.file_path,
       branch: query.branch || undefined,
+      limit: query.limit || undefined,
+      cursor: query.cursor ? (JSON.parse(query.cursor) as unknown) : undefined,
     });
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
@@ -331,7 +334,11 @@ adminGet(app, '/admin/debug-data', async c => {
   const stub = getAttributionTrackerDO(env, target);
 
   try {
-    const debugData = await stub.getDebugData(target);
+    const debugData = await stub.getDebugData(target, {
+      branch: params.branch,
+      limit: params.limit,
+      cursor: params.cursor,
+    });
     const doKey = attributionTrackerKey(target);
     return c.json(resSuccess({ doKey, ...debugData }));
   } catch (error) {

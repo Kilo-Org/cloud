@@ -1,6 +1,7 @@
 import {
   GLANCEABLE_STALE_MS,
   type GlanceableAgentsSnapshot,
+  isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildHomeWidgetPresentation,
@@ -63,7 +64,7 @@ function homeSnapshotFor(
   if (flags.orgInvalid) {
     return { ...snapshot, status: 'privacy' };
   }
-  if (snapshot.status === 'signed_out' || snapshot.status === 'privacy') {
+  if (isTerminalGlanceableStatus(snapshot.status)) {
     return snapshot;
   }
   return homeData.snapshot;

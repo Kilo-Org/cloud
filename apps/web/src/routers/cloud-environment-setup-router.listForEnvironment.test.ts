@@ -12,6 +12,7 @@ const mockGetEnvironmentNames = jest.fn<(...args: unknown[]) => Promise<Map<stri
 const mockGetEnvironments = jest.fn<(...args: unknown[]) => Promise<Map<string, unknown>>>();
 const mockListSetupRunsForEnvironment =
   jest.fn<(...args: unknown[]) => Promise<CloudAgentEnvironmentSetupRun[]>>();
+const mockListOpenSetupRunsForOwner = jest.fn<(...args: unknown[]) => Promise<unknown[]>>();
 const mockBuildSetupRunDiff = jest.fn<(...args: unknown[]) => null>();
 const mockUtsRead = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockLegacyMint = jest.fn<(...args: unknown[]) => Promise<unknown>>();
@@ -57,6 +58,7 @@ jest.mock('@kilocode/cloud-agent-profile', () => {
     getEnvironmentNames: (...args: unknown[]) => mockGetEnvironmentNames(...args),
     getEnvironments: (...args: unknown[]) => mockGetEnvironments(...args),
     listSetupRunsForEnvironment: (...args: unknown[]) => mockListSetupRunsForEnvironment(...args),
+    listOpenSetupRunsForOwner: (...args: unknown[]) => mockListOpenSetupRunsForOwner(...args),
   };
 });
 
@@ -120,6 +122,15 @@ beforeEach(() => {
   jest.resetAllMocks();
   mockRequireReadOwner.mockResolvedValue(owner);
   mockListSetupRunsForEnvironment.mockResolvedValue([runFixture()]);
+  mockListOpenSetupRunsForOwner.mockResolvedValue([
+    {
+      id: 'run-1',
+      status: 'running',
+      draftEnvironmentId: 'draft-1',
+      targetEnvironmentId: null,
+      publishedEnvironmentId: null,
+    },
+  ]);
   mockGetEnvironmentNames.mockResolvedValue(new Map([['draft-1', 'Draft One']]));
   mockGetEnvironments.mockResolvedValue(
     new Map([
@@ -155,6 +166,28 @@ beforeEach(() => {
   mockLegacyMint.mockResolvedValue({ token: 'legacy-control-token' });
   mockCreateClient.mockReturnValue({ getSession: mockLegacyGetSession });
   mockLegacyGetSession.mockResolvedValue({ execution: { status: 'running' } });
+});
+
+test('listOpen returns lightweight open summaries scoped to the read owner', async () => {
+  const caller = callerFactory({ user } as TRPCContext).cloudEnvironmentSetupRouter;
+
+  const result = await caller.listOpen({});
+
+  expect(mockRequireReadOwner).toHaveBeenCalledWith(expect.objectContaining({ user }), undefined);
+  expect(mockListOpenSetupRunsForOwner).toHaveBeenCalledWith({}, owner);
+  expect(mockListSetupRunsForEnvironment).not.toHaveBeenCalled();
+  expect(mockGetEnvironmentNames).not.toHaveBeenCalled();
+  expect(mockGetEnvironments).not.toHaveBeenCalled();
+  expect(mockUtsRead).not.toHaveBeenCalled();
+  expect(result).toEqual([
+    {
+      id: 'run-1',
+      status: 'running',
+      draftEnvironmentId: 'draft-1',
+      targetEnvironmentId: null,
+      publishedEnvironmentId: null,
+    },
+  ]);
 });
 
 test('listForEnvironment reads environment names without loading vars or computing diffs', async () => {

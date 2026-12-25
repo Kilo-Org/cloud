@@ -9,6 +9,7 @@ import { getVercelOidcToken } from '@vercel/oidc';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   AwsRequestError,
+  awsRoleArnAccountId,
   readStsCredentials,
   awsRegion,
   type AwsFetch,
@@ -22,7 +23,6 @@ import {
   type KmsSigningKeySpec,
 } from '@kilocode/worker-utils/aws-kms';
 
-const ROLE_ARN_PATTERN = /^arn:aws:iam::([0-9]{12}):role\/[A-Za-z0-9+=,.@_/-]+$/;
 const SIGNING_KEY_TAGS = [
   { TagKey: 'kilo:service', TagValue: 'git-token-service' },
   { TagKey: 'kilo:purpose', TagValue: 'github-commit-signing' },
@@ -202,7 +202,7 @@ export function createGitHubSigningKeyManager(
     throw new GitHubSigningKeyKmsError('KmsRegionNotConfigured');
   }
   const roleArn = getEnvVariable('GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN')?.trim() ?? '';
-  const roleAccountId = ROLE_ARN_PATTERN.exec(roleArn)?.[1];
+  const roleAccountId = awsRoleArnAccountId(roleArn);
   if (!roleAccountId) throw new GitHubSigningKeyKmsError('InvalidKeyAdminRole');
   const cacheKey = `${region}\u0000${roleArn}`;
   let boundCustomClient: { session: StsSession; client: AwsKmsClient } | undefined;

@@ -119,6 +119,52 @@ test('scanCommitRange exits 0 without invoking trufflehog when base equals head'
   assert.equal(rc, 0);
 });
 
+/** Main moved on and was merged into the branch, so a depth of 2 cuts off the branch commit. */
+function makeShallowClone(t) {
+  const origin = makeRepo(t);
+  const run = (...args) =>
+    execFileSync('git', ['-C', origin, ...args], { encoding: 'utf8' }).trim();
+  const start = commitFile(origin, 'old/untouched.ts', 'export const old = 1;\n', 'init');
+  const base = commitFile(origin, 'src/main.ts', 'export const main = 1;\n', 'main');
+  run('checkout', '-q', '-b', 'feature', start);
+  commitFile(origin, 'src/feature.ts', 'export const feature = 1;\n', 'feature');
+  run('merge', '-q', '--no-ff', '-m', 'merge main', base);
+  const head = run('rev-parse', 'HEAD');
+
+  const dir = mkdtempSync(join(tmpdir(), 'th-shallow-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const clone = join(dir, 'clone');
+  execFileSync('git', ['clone', '-q', '--depth=2', '--branch=feature', `file://${origin}`, clone]);
+  const scanned = join(dir, 'scanned.txt');
+  const trufflehogBin = join(dir, 'fake-trufflehog');
+  writeFileSync(trufflehogBin, `#!/bin/sh\nfind . -type f | sort >> "${scanned}"\n`);
+  chmodSync(trufflehogBin, 0o755);
+  const args = {
+    repoDir: clone,
+    base,
+    head,
+    excludePaths: '',
+    results: 'verified,unknown',
+    noVerification: true,
+    trufflehogBin,
+  };
+  return { origin, clone, args, scanned };
+}
+
+test('scanCommitRange scans only the range when a shallow clone cuts off a commit inside it', t => {
+  const { args, scanned } = makeShallowClone(t);
+  assert.equal(scanCommitRange(args), 0);
+  const files = readFileSync(scanned, 'utf8').split('\n');
+  assert.ok(files.includes('./src/feature.ts'));
+  assert.ok(!files.includes('./old/untouched.ts'), 'a file outside the range was scanned');
+});
+
+test('scanCommitRange fails when it cannot complete a shallow range', t => {
+  const { origin, args } = makeShallowClone(t);
+  rmSync(origin, { recursive: true, force: true });
+  assert.throws(() => scanCommitRange(args));
+});
+
 test('scanCommitRange flushes batches on file/dir collisions and repeat binary overwrites', t => {
   const repo = makeRepo(t);
   const base = commitFile(repo, 'src/init.ts', 'export const x = 1;\n', 'init');

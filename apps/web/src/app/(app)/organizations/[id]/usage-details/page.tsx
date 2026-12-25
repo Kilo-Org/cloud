@@ -1,6 +1,7 @@
 import { Suspense } from 'react';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
 import { UsageAnalyticsDashboard } from '@/components/usage-analytics/UsageAnalyticsDashboard';
+import { isSalesDemoOrganizationSettings } from '@/lib/organizations/sales-demo-settings';
 
 export default async function OrganizationUsageStatsPage({
   params,
@@ -13,7 +14,7 @@ export default async function OrganizationUsageStatsPage({
       supportRead="/organizations/[id]/usage-details"
       fullBleed
       render={({ organization, role, isSupport }) => {
-        const isSalesDemo = organization.settings.is_sales_demo === true;
+        const isSalesDemo = isSalesDemoOrganizationSettings(organization.settings);
         return (
           <Suspense>
             <UsageAnalyticsDashboard

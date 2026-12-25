@@ -588,7 +588,9 @@ app.get(
     const parsed = sessionIdSchema.safeParse(c.req.param('sessionId'));
     if (!parsed.success) return c.json({ success: false, error: 'Invalid sessionId' }, 400);
 
-    const result = await getSessionExport(c.env, parsed.data, kiloUserId);
+    const result = await getSessionExport(c.env, parsed.data, kiloUserId, {
+      executionContext: requestContext(c),
+    });
     if (result.status !== 'ok') return c.json({ success: false, error: 'Session not found' }, 404);
 
     return c.body(result.stream, 200, { 'content-type': 'application/json; charset=utf-8' });

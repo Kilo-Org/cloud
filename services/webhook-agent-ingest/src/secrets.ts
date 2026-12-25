@@ -3,6 +3,7 @@ import {
   createWorkerBrokerProof,
   mapSecretReadFailure,
   readLegacyBinding,
+  SecretUnavailableError,
   secretsSource as sharedSecretsSource,
   workerSecretsFor,
   type BundleBinding,
@@ -75,6 +76,14 @@ type StsReadResult = { ok: true; value: string } | { ok: false; reason: SecretRe
 
 const UNSUPPORTED_ENVIRONMENT: StsReadResult = { ok: false, reason: 'unsupported_environment' };
 
+/**
+ * Production callback credentials share one `/shared` row with `web` and the Code Review Worker.
+ * The canonical row is preferred; the legacy name is read only as a rollout fallback.
+ */
+const CANONICAL_STS_NAMES: Partial<Record<WebhookSecretName, string>> = {
+  CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+};
+
 const stsReadMarker = createStsSourceReadMarker(() =>
   logger.info('Webhook secret source read succeeded', { source: 'sts' })
 );
@@ -101,7 +110,20 @@ async function readStsSecret(
     });
     const { waitUntil } = await workerdModule;
     const secrets = workerSecretsFor(binding, { brokerProof: stsBrokerProof(env) });
-    return { ok: true, value: await secrets.get(name, { waitUntil }) };
+    const canonical = CANONICAL_STS_NAMES[name];
+    if (canonical === undefined) {
+      return { ok: true, value: await secrets.get(name, { waitUntil }) };
+    }
+    const { values, missing } = await secrets.getMany([canonical, name], { waitUntil });
+    const canonicalValue = values[canonical];
+    if (canonicalValue !== undefined) return { ok: true, value: canonicalValue };
+    const legacyValue = values[name];
+    if (legacyValue !== undefined) return { ok: true, value: legacyValue };
+    const canonicalMissing = missing.has(canonical);
+    throw new SecretUnavailableError(
+      canonicalMissing || missing.has(name) ? 'missing' : 'not_granted',
+      { secretName: canonicalMissing ? canonical : name }
+    );
   } catch (error) {
     return { ok: false, reason: mapSecretReadFailure(error) };
   }

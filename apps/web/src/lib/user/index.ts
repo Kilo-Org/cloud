@@ -99,6 +99,7 @@ import {
   type WorkGrantRetirement,
 } from '@kilocode/db/unattended-work-grants';
 import {
+  ANONYMIZED_DELETED_USER_ID,
   createSoftDeletedBlockedReason,
   isSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
@@ -3480,7 +3481,7 @@ export async function anonymizeCloudUserData(
   // KiloClaw admin audit logs: strip PII where user is the target
   await tx
     .update(kiloclaw_admin_audit_logs)
-    .set({ target_user_id: 'deleted-user' })
+    .set({ target_user_id: ANONYMIZED_DELETED_USER_ID })
     .where(eq(kiloclaw_admin_audit_logs.target_user_id, userId));
 
   await tx
@@ -3490,7 +3491,7 @@ export async function anonymizeCloudUserData(
 
   await tx
     .update(admin_action_audit_logs)
-    .set({ target_id: 'deleted-user' })
+    .set({ target_id: ANONYMIZED_DELETED_USER_ID })
     .where(
       and(
         eq(admin_action_audit_logs.target_type, 'user'),
@@ -3500,7 +3501,7 @@ export async function anonymizeCloudUserData(
 
   await tx
     .update(auth_audit_logs)
-    .set({ user_id: 'deleted-user', subject_email_hash: null })
+    .set({ user_id: ANONYMIZED_DELETED_USER_ID, subject_email_hash: null })
     .where(eq(auth_audit_logs.user_id, userId));
 
   // Attempts on the user's addresses that never resolved to an account, such as
@@ -3541,7 +3542,7 @@ export async function anonymizeCloudUserData(
   // is anonymized to match the other actor-column patterns above.
   await tx
     .update(credit_campaigns)
-    .set({ created_by_kilo_user_id: 'deleted-user' })
+    .set({ created_by_kilo_user_id: ANONYMIZED_DELETED_USER_ID })
     .where(eq(credit_campaigns.created_by_kilo_user_id, userId));
 
   // Payment methods: soft-delete and strip address/name/IP fields
@@ -3843,20 +3844,44 @@ export type UserProviderLookupResult =
   | { kind: 'not_found' }
   | { kind: 'ambiguous' };
 
+type EmailAccountCandidate = {
+  id: string;
+  google_user_email: string;
+  hosted_domain: string | null;
+  providers: { provider: AuthProviderId; hosted_domain: string | null }[];
+};
+
+const emailAccountCandidateColumns = {
+  id: kilocode_users.id,
+  google_user_email: kilocode_users.google_user_email,
+  hosted_domain: kilocode_users.hosted_domain,
+  providers: sql<EmailAccountCandidate['providers']>`COALESCE((
+    SELECT jsonb_agg(
+      jsonb_build_object('provider', p.provider, 'hosted_domain', p.hosted_domain)
+      ORDER BY p.created_at
+    )
+    FROM user_auth_provider p
+    WHERE p.kilo_user_id = ${kilocode_users.id}
+  ), '[]'::jsonb)`,
+};
+
 async function getEmailAccountCandidates(email: string) {
   const lowerEmail = email.toLowerCase().trim();
-  const linkedProviders = await db
-    .selectDistinct({ kilo_user_id: user_auth_provider.kilo_user_id })
-    .from(user_auth_provider)
-    .where(eq(sql`lower(${user_auth_provider.email})`, lowerEmail))
-    .limit(2);
   // Keep the legacy null-column fallback used by findUserByNormalizedEmail,
   // but always resolve it alongside the exact linked-provider source. Looking
   // at two candidates from each source is enough to identify ambiguity.
-  const normalizedUsers = await db.query.kilocode_users.findMany({
-    where: primaryMailboxMatch(email),
-    limit: 2,
-  });
+  const [linkedProviders, normalizedUsers] = await Promise.all([
+    db
+      .selectDistinct({ kilo_user_id: user_auth_provider.kilo_user_id })
+      .from(user_auth_provider)
+      .where(eq(sql`lower(${user_auth_provider.email})`, lowerEmail))
+      .limit(2),
+    db
+      .select(emailAccountCandidateColumns)
+      .from(kilocode_users)
+      .where(primaryMailboxMatch(email))
+      .limit(2),
+  ]);
   const candidateUserIds = new Set([
     ...linkedProviders.map(provider => provider.kilo_user_id),
     ...normalizedUsers.map(user => user.id),
@@ -3926,21 +3951,20 @@ export async function getAllUserProviders(email: string): Promise<UserProviderLo
     return getUserProviderInfo(user);
   }
 
-  const linkedUser = await findUserById(candidateUserId);
+  const [linkedUser] = await db
+    .select(emailAccountCandidateColumns)
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, candidateUserId))
+    .limit(1);
   if (!linkedUser) return { kind: 'not_found' };
 
   return getUserProviderInfo(linkedUser);
 }
 
-async function getUserProviderInfo(user: User): Promise<UserProviderLookupResult> {
+function getUserProviderInfo(user: EmailAccountCandidate): UserProviderLookupResult {
   // The matched account, rather than the submitted address, is authoritative
   // for its supported methods and primary-domain SSO enforcement.
-  const providers = await db
-    .select()
-    .from(user_auth_provider)
-    .where(eq(user_auth_provider.kilo_user_id, user.id))
-    .orderBy(user_auth_provider.created_at);
-
+  const { providers } = user;
   const workosProvider = providers.find(p => p.provider === 'workos');
   const discoveredProviders =
     providers.length > 0 ? providers.map(p => p.provider) : inferRowlessAuthProviders(user);

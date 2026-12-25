@@ -1,7 +1,8 @@
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Info, Lock, Plug, SearchX, Unlock } from '@/components/ui/icons';
-import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
-import { ScrollView, View } from 'react-native';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { View, type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
@@ -19,6 +20,12 @@ import { connectedServicesHref } from '@/lib/profile-navigation';
 import { repoPickerSlot, UNFENCED_ROUTE_KEY, useRouteRegistry } from '@/lib/route-registry';
 import { filterRepoPickerOptions } from '@/lib/repo-picker-filter';
 import { useDetailScreenBottomPadding, useSideInsetMarginStyle } from '@/lib/screen-insets';
+
+// The picker sheet renders its own scroll container (`scrollable={false}`), so
+// the list fills the sheet's body. FlashList takes `style`/`contentContainerStyle`
+// (never `className`), and the list carries the sheet background itself because
+// no wrapping View may sit between the formSheet header and the list.
+const listStyle = { flex: 1 } satisfies ViewStyle;
 
 type PickerListItem =
   | { key: string; kind: 'header'; titleKey: string }
@@ -41,6 +48,7 @@ export default function RepoPickerScreen() {
   // on a large repository list does not filter/reconcile on every key.
   const deferredSearch = useDeferredValue(search);
   const [bridge, setBridge] = useState(() => repoPickerSlot.get(UNFENCED_ROUTE_KEY));
+  const listRef = useRef<FlashListRef<PickerListItem>>(null);
 
   const bridgeRef = useRef(bridge);
   useRouteRegistry(UNFENCED_ROUTE_KEY);
@@ -130,6 +138,12 @@ export default function RepoPickerScreen() {
     return items;
   }, [bridge, filtered, deferredSearch]);
 
+  // Narrowing a scrolled list can leave the matching rows above the viewport,
+  // so a changed query starts the results at the top.
+  useEffect(() => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [deferredSearch]);
+
   const handleSelect = useCallback(
     (repo: string) => {
       if (selection.begin() === null) {
@@ -144,6 +158,68 @@ export default function RepoPickerScreen() {
       closePicker();
     },
     [closePicker, selection]
+  );
+
+  // Hoisted so the virtualized list keeps one renderer identity across
+  // unrelated screen renders; FlashList's memoized cell compares `renderItem`
+  // by identity before re-rendering a mounted row. Height differs between a
+  // section header and a repository row, so `getItemType` lets FlashList
+  // recycle the two apart.
+  const renderItem = useCallback(
+    ({ item }: { item: PickerListItem | undefined }) => {
+      // A stale index past the end of the rows (see `keyExtractor` below).
+      if (!item || !bridge) {
+        return null;
+      }
+      if (item.kind === 'header') {
+        return <SectionHeader inset label={t(item.titleKey)} />;
+      }
+      const repo = item.repo;
+      const platformName = t(REPO_PLATFORM_LABEL_KEYS[repo.platform]);
+      const rowLabel = `${platformName} ${repo.fullName}`;
+      const isSelected = bridge.currentValue === `${repo.platform}:${repo.fullName}`;
+      return (
+        <ChoiceRow
+          className="border-b-[0.5px] border-hair-soft"
+          selected={isSelected}
+          accessibleName={rowLabel}
+          onPress={() => {
+            handleSelect(`${repo.platform}:${repo.fullName}`);
+          }}
+        >
+          <View className="min-w-0 flex-1 flex-row items-center gap-3">
+            {repo.isPrivate ? (
+              <Lock size={14} color={colors.mutedForeground} />
+            ) : (
+              <Unlock size={14} color={colors.mutedForeground} />
+            )}
+            {/* Middle ellipsis keeps both ends of the name: long names in a
+                large organization share a prefix, so a tail cut made every
+                row look identical and hid the distinguishing suffix. The
+                min-w-0 box truncates inside the row, so the name can never
+                run into the trailing check. */}
+            <View className="min-w-0 flex-1">
+              <Text className="text-sm font-medium" numberOfLines={1} ellipsizeMode="middle">
+                {repo.fullName}
+              </Text>
+            </View>
+            {/* A recently-used row mixes providers under a header that
+                names none, so it names its own — after the name, where the
+                provider sections put nothing, so every repository name in
+                this list starts on one edge instead of two. */}
+            {item.showPlatform ? (
+              <Text
+                className="shrink-0 text-xs font-medium text-muted-foreground"
+                numberOfLines={1}
+              >
+                {platformName}
+              </Text>
+            ) : null}
+          </View>
+        </ChoiceRow>
+      );
+    },
+    [bridge, colors.mutedForeground, handleSelect, t]
   );
 
   if (!bridge) {
@@ -198,70 +274,27 @@ export default function RepoPickerScreen() {
           }
         />
       ) : (
-        // Mapped rows inside the list's own scroll view rather than a virtualized
-        // list: the shell keeps its header and the pinned search field above the
-        // scroller, so a row can never paint over them. The list owns the sheet's
-        // scroll so its search field and rows share one tap contract — the first
-        // tap on a row arrives even while the search keyboard is up.
-        <ScrollView
-          style={sideInsetMarginStyle}
-          className="flex-1"
+        // No wrapping View: react-native-screens honors the formSheet header
+        // only when [header, scroll view] are the content's direct children,
+        // so the list itself carries the sheet background. The list owns the
+        // sheet's scroll so its search field and rows share one tap contract —
+        // the first tap on a row arrives even while the search keyboard is up.
+        <FlashList<PickerListItem>
+          ref={listRef}
           nestedScrollEnabled
-          {...SEARCHABLE_PICKER_LIST_PROPS}
+          style={[listStyle, { backgroundColor: colors.background }, sideInsetMarginStyle]}
+          data={listItems}
+          maintainVisibleContentPosition={{ disabled: true }}
           contentContainerStyle={{ paddingBottom: bottomClearance }}
-        >
-          {listItems.map(item => {
-            if (item.kind === 'header') {
-              return <SectionHeader key={item.key} inset label={t(item.titleKey)} />;
-            }
-            const repo = item.repo;
-            const platformName = t(REPO_PLATFORM_LABEL_KEYS[repo.platform]);
-            const rowLabel = `${platformName} ${repo.fullName}`;
-            const isSelected = bridge.currentValue === `${repo.platform}:${repo.fullName}`;
-            return (
-              <ChoiceRow
-                key={item.key}
-                className="border-b-[0.5px] border-hair-soft"
-                selected={isSelected}
-                accessibleName={rowLabel}
-                onPress={() => {
-                  handleSelect(`${repo.platform}:${repo.fullName}`);
-                }}
-              >
-                <View className="min-w-0 flex-1 flex-row items-center gap-3">
-                  {repo.isPrivate ? (
-                    <Lock size={14} color={colors.mutedForeground} />
-                  ) : (
-                    <Unlock size={14} color={colors.mutedForeground} />
-                  )}
-                  {/* Middle ellipsis keeps both ends of the name: long names in a
-                      large organization share a prefix, so a tail cut made every
-                      row look identical and hid the distinguishing suffix. The
-                      min-w-0 box truncates inside the row, so the name can never
-                      run into the trailing check. */}
-                  <View className="min-w-0 flex-1">
-                    <Text className="text-sm font-medium" numberOfLines={1} ellipsizeMode="middle">
-                      {repo.fullName}
-                    </Text>
-                  </View>
-                  {/* A recently-used row mixes providers under a header that
-                      names none, so it names its own — after the name, where the
-                      provider sections put nothing, so every repository name in
-                      this list starts on one edge instead of two. */}
-                  {item.showPlatform ? (
-                    <Text
-                      className="shrink-0 text-xs font-medium text-muted-foreground"
-                      numberOfLines={1}
-                    >
-                      {platformName}
-                    </Text>
-                  ) : null}
-                </View>
-              </ChoiceRow>
-            );
-          })}
-          {renderBitbucketNote()}
-        </ScrollView>
+          // FlashList stores its props during render and can index `data` past
+          // its end for a render React discarded; the fallbacks are the ones
+          // FlashList uses when these callbacks are absent.
+          keyExtractor={(item: PickerListItem | undefined, index) => item?.key ?? String(index)}
+          getItemType={(item: PickerListItem | undefined) => item?.kind}
+          {...SEARCHABLE_PICKER_LIST_PROPS}
+          ListFooterComponent={renderBitbucketNote()}
+          renderItem={renderItem}
+        />
       )}
     </PickerSheet>
   );

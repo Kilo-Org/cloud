@@ -110,6 +110,22 @@ describe('promoCreditCategories decryption failures', () => {
     }
   });
 
+  test('derives both revenue KPI multiplier lists from one catalogue load', async () => {
+    const read = installPromoKeyRead();
+    await jest.isolateModulesAsync(async () => {
+      const { getRevenueKpiMultiplierCategoryLists } = await import('./promoCreditCategories');
+      const lists = await getRevenueKpiMultiplierCategoryLists(false);
+
+      expect(lists.multiplierCategories).toContain('multiplier-promo');
+      expect(lists.firstTopupMultiplierCategories).toEqual([
+        '20-usd-after-first-top-up',
+        'first-topup-bonus',
+      ]);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(mockDecryptPromoCode.mock.calls.length).toBeGreaterThan(1);
+    });
+  });
+
   test('uses cached codes only for the current available key', async () => {
     const read = installPromoKeyRead();
     await jest.isolateModulesAsync(async () => {

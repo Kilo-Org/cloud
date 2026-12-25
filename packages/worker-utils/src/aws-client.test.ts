@@ -95,6 +95,57 @@ describe('AWS signed transport', () => {
     });
   });
 
+  it('accepts path-qualified roles and rejects non-role ARNs before STS', async () => {
+    let requestedRoleArn: string | null = null;
+    const fetcher = async (request: Request) => {
+      requestedRoleArn = new URLSearchParams(await request.text()).get('RoleArn');
+      return new Response('');
+    };
+    await expect(
+      assumeAwsRole({
+        credentials,
+        region: 'us-east-1',
+        roleArn: 'arn:aws:iam::123456789012:role/team/customer',
+        fetch: fetcher,
+      })
+    ).rejects.toThrow('InvalidCredentialsResponse');
+    expect(requestedRoleArn).toBe('arn:aws:iam::123456789012:role/team/customer');
+    let rejectedFetchCalls = 0;
+    const rejectedFetch = async () => {
+      rejectedFetchCalls += 1;
+      return new Response('');
+    };
+    for (const roleArn of [
+      'arn:aws:iam::123456789012:user/customer',
+      'arn:aws:iam::12345:role/customer',
+      'arn:aws:iam::123456789012:role/',
+    ]) {
+      await expect(
+        assumeAwsRole({ credentials, region: 'us-east-1', roleArn, fetch: rejectedFetch })
+      ).rejects.toThrow();
+    }
+    expect(rejectedFetchCalls).toBe(0);
+  });
+
+  it('shares one role ARN contract across BYOC and AWS client entrypoints', async () => {
+    const [canonical, byoc, client] = await Promise.all([
+      import('./aws-role-arn'),
+      import('./aws-byoc'),
+      import('./aws-client'),
+    ]);
+    expect(client.awsRoleArnSchema).toBe(canonical.awsRoleArnSchema);
+    expect(client.awsRoleArnAccountId).toBe(canonical.awsRoleArnAccountId);
+    expect(byoc.awsRoleArnSchema).toBe(canonical.awsRoleArnSchema);
+    expect(byoc.awsRoleArnAccountId).toBe(canonical.awsRoleArnAccountId);
+    expect(
+      canonical.awsRoleArnSchema.safeParse('arn:aws:iam::123456789012:user/customer').success
+    ).toBe(false);
+    expect(
+      canonical.awsRoleArnSchema.safeParse('arn:aws:iam::123456789012:role/team/customer').success
+    ).toBe(true);
+    expect(canonical.awsRoleArnAccountId('arn:aws:iam::123456789012:user/customer')).toBeNull();
+  });
+
   it('rejects malformed role credentials without returning partial authority', async () => {
     await expect(
       assumeAwsRole({

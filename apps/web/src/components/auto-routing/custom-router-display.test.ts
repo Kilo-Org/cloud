@@ -1,17 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
-import { TRPCClientError } from '@trpc/client';
-import type {
-  CustomRouterListEntry,
-  PaidBenchmarkProgress,
-} from '@kilocode/auto-routing-contracts';
-import {
-  CUSTOM_ROUTERS_IDLE_PROGRESS_POLL_INTERVAL_MS,
-  CUSTOM_ROUTERS_POLL_INTERVAL_MS,
-  customRouterProgressRefetchInterval,
-  entryRoutingStatus,
-  hasUnsettledEntries,
-  pausedRequestInfo,
-} from './custom-router-display';
+import type { CustomRouterListEntry } from '@kilocode/auto-routing-contracts';
+import { entryRoutingStatus, hasUnsettledEntries } from './custom-router-display';
 
 function entry(overrides: Partial<CustomRouterListEntry> = {}): CustomRouterListEntry {
   return {
@@ -32,27 +21,6 @@ function aliasEntry(overrides: Partial<CustomRouterListEntry> = {}): CustomRoute
 }
 
 const paused = { reason: 'No payer could be charged.', models: ['vendor/a'] };
-
-function pausedProgress(
-  models: string[] | undefined,
-  nextCursor: string | null = null
-): PaidBenchmarkProgress {
-  return {
-    status: 'paused',
-    id: '00000000-0000-4000-8000-000000000004',
-    estimateMicrodollars: 0,
-    maximumMicrodollars: 0,
-    chargedMicrodollars: 0,
-    billedModelRequests: 0,
-    kiloCoveredModelRequests: 0,
-    kiloCoveredMicrodollars: 0,
-    counts: { queued: 0, running: 0, reused: 0, done: 0, failed: 0, paused: models?.length ?? 1 },
-    cases: [],
-    nextCursor,
-    reason: 'No current payer could be charged.',
-    ...(models === undefined ? {} : { pausedModels: models }),
-  };
-}
 
 describe('entryRoutingStatus', () => {
   it('shows a measured model as active in routing', () => {
@@ -290,25 +258,6 @@ describe('entryRoutingStatus', () => {
   });
 });
 
-describe('pausedRequestInfo', () => {
-  it('takes every affected model from the summary, not from loaded case pages', () => {
-    const models = Array.from({ length: 40 }, (_unused, index) => `vendor/model-${index}`);
-    const info = pausedRequestInfo(pausedProgress(models));
-    expect(info?.models).toEqual(models);
-    expect(info?.reason).toBe('No current payer could be charged.');
-  });
-
-  it('stays neutral when an older Worker omits the summary', () => {
-    const info = pausedRequestInfo(pausedProgress(undefined));
-    expect(info).not.toBeNull();
-    expect(info?.models).toBeUndefined();
-  });
-
-  it('reports nothing for a request that is not paused', () => {
-    expect(pausedRequestInfo({ status: 'empty' })).toBeNull();
-  });
-});
-
 describe('entryRoutingStatus paused scope', () => {
   it('marks only the affected model paused and leaves a ready model active', () => {
     const pausedInfo = {
@@ -361,9 +310,9 @@ describe('entryRoutingStatus paused scope', () => {
     expect(status.label).not.toContain('Paused');
   });
 
-  it('covers a large paused pool without loading its case pages', () => {
+  it('covers a large paused pool from the summary alone', () => {
     const models = Array.from({ length: 40 }, (_unused, index) => `vendor/model-${index}`);
-    const info = pausedRequestInfo(pausedProgress(models, 'more-cases'));
+    const info = { reason: 'No current payer could be charged.', models };
     const rows = models.map(model =>
       entry({
         key: `gateway:${model}`,
@@ -394,92 +343,5 @@ describe('hasUnsettledEntries', () => {
       entries: [entry()],
     } as Parameters<typeof hasUnsettledEntries>[0][number];
     expect(hasUnsettledEntries([router])).toBe(false);
-  });
-});
-
-describe('custom router progress refetch interval', () => {
-  function requestAt(status: PaidBenchmarkProgress['status']): PaidBenchmarkProgress {
-    const fields = {
-      id: '00000000-0000-4000-8000-000000000004',
-      estimateMicrodollars: 0,
-      maximumMicrodollars: 0,
-      chargedMicrodollars: 0,
-      billedModelRequests: 0,
-      kiloCoveredModelRequests: 0,
-      kiloCoveredMicrodollars: 0,
-      counts: { queued: 0, running: 0, reused: 0, done: 0, failed: 0, paused: 0 },
-      cases: [],
-      nextCursor: null,
-    };
-    switch (status) {
-      case 'empty':
-        return { status };
-      case 'failed':
-        return { ...fields, status, reason: 'credit unavailable', retryable: true };
-      case 'paused':
-        return { ...fields, status, reason: null };
-      default:
-        return { ...fields, status };
-    }
-  }
-
-  it('does not poll an initial read that is still in flight', () => {
-    expect(customRouterProgressRefetchInterval(undefined)).toBe(false);
-    expect(customRouterProgressRefetchInterval(undefined, { isError: false })).toBe(false);
-  });
-
-  it('retries a failed first read until the pool data recovers', () => {
-    expect(customRouterProgressRefetchInterval(undefined, { isError: true })).toBe(
-      CUSTOM_ROUTERS_POLL_INTERVAL_MS
-    );
-    // A failed read that still holds a request keeps the request's own cadence.
-    expect(customRouterProgressRefetchInterval(requestAt('active'), { isError: true })).toBe(
-      CUSTOM_ROUTERS_POLL_INTERVAL_MS
-    );
-    expect(customRouterProgressRefetchInterval(requestAt('paused'), { isError: true })).toBe(
-      CUSTOM_ROUTERS_IDLE_PROGRESS_POLL_INTERVAL_MS
-    );
-  });
-
-  it('polls while a request is staging or measuring', () => {
-    expect(customRouterProgressRefetchInterval(requestAt('preparing'))).toBe(
-      CUSTOM_ROUTERS_POLL_INTERVAL_MS
-    );
-    expect(customRouterProgressRefetchInterval(requestAt('active'))).toBe(
-      CUSTOM_ROUTERS_POLL_INTERVAL_MS
-    );
-  });
-
-  it('refreshes a settled request slowly so cross-tab writes are discovered', () => {
-    for (const status of ['empty', 'paused', 'failed', 'completed'] as const) {
-      expect(customRouterProgressRefetchInterval(requestAt(status))).toBe(
-        CUSTOM_ROUTERS_IDLE_PROGRESS_POLL_INTERVAL_MS
-      );
-    }
-  });
-
-  it('raises the cadence to the worker Retry-After during an overload', () => {
-    const overload = TRPCClientError.from({
-      error: {
-        code: -32603,
-        message: 'Benchmark service is temporarily overloaded.',
-        data: {
-          code: 'SERVICE_UNAVAILABLE',
-          httpStatus: 503,
-          zodError: null,
-          retryAfterSeconds: 30,
-        },
-      },
-    });
-
-    expect(customRouterProgressRefetchInterval(requestAt('active'), { error: overload })).toBe(
-      30_000
-    );
-    expect(customRouterProgressRefetchInterval(undefined, { isError: true, error: overload })).toBe(
-      30_000
-    );
-    expect(customRouterProgressRefetchInterval(requestAt('paused'), { error: overload })).toBe(
-      CUSTOM_ROUTERS_IDLE_PROGRESS_POLL_INTERVAL_MS
-    );
   });
 });

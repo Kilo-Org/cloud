@@ -15,6 +15,7 @@ import { Row, TokenRow } from '@/components/agents/session-detail-rows';
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { SheetHeader } from '@/components/sheet-header';
 import { Text } from '@/components/ui/text';
+import { useSheetHost } from '@/components/ui/use-sheet-host';
 import { i18n } from '@/i18n';
 import { useTargetSupportsImages } from '@/lib/chat/backend-capabilities';
 import { type StoredChatBackend } from '@/lib/chat/backend-store';
@@ -89,7 +90,15 @@ function chatCostNote(cost: ChatCost, t: (key: string) => string): string | null
  * the tools. It is the context sheet the remote sessions have, read from the
  * chat's own count rather than from a server's.
  */
-export function ChatDetailsSheet({
+export function ChatDetailsSheet(props: Readonly<ChatDetailsSheetProps>) {
+  const { mounted, onDismiss } = useSheetHost(props.visible);
+  if (!mounted) {
+    return null;
+  }
+  return <ChatDetailsSheetBody {...props} onDismiss={onDismiss} />;
+}
+
+function ChatDetailsSheetBody({
   visible,
   onClose,
   model,
@@ -97,7 +106,8 @@ export function ChatDetailsSheet({
   modelOptions,
   backends,
   mcp,
-}: Readonly<ChatDetailsSheetProps>) {
+  onDismiss,
+}: Readonly<ChatDetailsSheetProps & { onDismiss: () => void }>) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const imagesSupported = useTargetSupportsImages(model);
@@ -117,7 +127,7 @@ export function ChatDetailsSheet({
   const variants = modelOptions.find(one => one.id === model)?.variants ?? [];
 
   return (
-    <SessionPageSheet visible={visible} onClose={onClose} dismissible>
+    <SessionPageSheet visible={visible} onClose={onClose} onDismiss={onDismiss} dismissible>
       <SheetHeader
         title={t('modelChat.details.title')}
         onDone={onClose}

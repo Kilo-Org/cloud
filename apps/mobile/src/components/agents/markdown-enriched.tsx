@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { I18nManager, Platform } from 'react-native';
 import {
   type AccessibilityLabels,
@@ -20,16 +20,17 @@ import {
   subscribeMarkdownImageLoadAllowed,
 } from './markdown-image-confirm';
 import {
-  findMarkdownImages,
+  findMarkdownImagesIncremental,
   gateMarkdownImages,
   htmlImagesToMarkdown,
   isMarkdownImageDisplayable,
+  type MarkdownImagesSnapshot,
   parseImageLoadUrl,
 } from './markdown-image-gate';
 import { markdownImageFilename, resolveMarkdownImageSrc } from './markdown-image-src';
 import { confirmAndOpenMarkdownLink } from './markdown-link-confirm';
 import { getMarkdownHeadingStyles, type MarkdownPalette } from './markdown-palette';
-import { rtlListItems } from './markdown-rtl-list-items';
+import { type MarkdownRtlSnapshot, rtlListItemsIncremental } from './markdown-rtl-list-items';
 
 type MarkdownEnrichedProps = {
   value: string;
@@ -197,7 +198,14 @@ export function MarkdownEnriched({
     [t]
   );
   const value = useMemo(() => htmlImagesToMarkdown(source), [source]);
-  const images = useMemo(() => findMarkdownImages(value), [value]);
+  const imageSnapshotRef = useRef<MarkdownImagesSnapshot | undefined>(undefined);
+  const images = useMemo(
+    () => findMarkdownImagesIncremental(value, imageSnapshotRef.current),
+    [value]
+  );
+  useEffect(() => {
+    imageSnapshotRef.current = images.snapshot;
+  }, [images]);
   // One flag per image, so trusting a host or confirming a URI re-renders
   // with the real image and a revoke gates it again.
   const displayable = useSyncExternalStore(subscribeMarkdownImageLoadAllowed, () =>
@@ -219,13 +227,16 @@ export function MarkdownEnriched({
   // direction, so only Android needs the mark. A body with its own base
   // direction wants its markers on the physical left, where it already puts
   // them.
-  const renderedMarkdown = useMemo(
-    () =>
-      Platform.OS === 'android' && I18nManager.isRTL && documentDirection !== 'ltr'
-        ? rtlListItems(markdown)
-        : markdown,
-    [markdown, documentDirection]
+  const rtlActive = Platform.OS === 'android' && I18nManager.isRTL && documentDirection !== 'ltr';
+  const rtlSnapshotRef = useRef<MarkdownRtlSnapshot | undefined>(undefined);
+  const rtlResult = useMemo(
+    () => (rtlActive ? rtlListItemsIncremental(markdown, rtlSnapshotRef.current) : null),
+    [markdown, rtlActive]
   );
+  useEffect(() => {
+    rtlSnapshotRef.current = rtlResult?.snapshot;
+  }, [rtlResult]);
+  const renderedMarkdown = rtlResult?.markdown ?? markdown;
   return (
     <>
       <EnrichedMarkdownText

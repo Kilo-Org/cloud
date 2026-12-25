@@ -15,6 +15,11 @@ import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/i
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import type { PullRequestPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
 import {
+  buildStackCacheConflictSet,
+  normalizeStackMetadata,
+  normalizeStackObservedAt,
+} from '@/lib/integrations/platforms/github/pr-stack-cache';
+import {
   tenantCachePredicate,
   tenantSessionPredicate,
   tenantWorktreePredicate,
@@ -50,10 +55,11 @@ export type StackLinkingParams = {
 type StackPullRequest = {
   number: number;
   baseRef: string | null;
+  updatedAt: string | null;
 };
 
 type StackApiResult =
-  | { kind: 'ok'; data: unknown }
+  | { kind: 'ok'; data: unknown; observedAt: string | null }
   | { kind: 'missing' }
   | { kind: 'soft'; status: number }
   | { kind: 'error'; error: unknown };
@@ -94,11 +100,47 @@ type PairArgs = {
   repoName: string;
   owner: WebhookInstallationOwner;
   token: string;
+  triggerObservedAt: string | null;
   fetchImpl: typeof fetch;
   sleep: (milliseconds: number) => Promise<void>;
   sessionsByWorktree: Map<string, VerifiedSession[]>;
   cacheByPrNumber: Map<number, CacheRow>;
 };
+
+const MAX_POSTGRES_INTEGER = 2_147_483_647;
+
+function positiveStackInteger(value: unknown): number | null {
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value <= MAX_POSTGRES_INTEGER
+    ? value
+    : null;
+}
+
+/** Latest valid timestamp among the candidates, normalized to ISO UTC. */
+function latestObservedAt(...values: Array<string | null | undefined>): string | null {
+  let latest: string | null = null;
+  let latestMilliseconds = -Infinity;
+  for (const value of values) {
+    if (typeof value !== 'string') continue;
+    const milliseconds = Date.parse(value);
+    if (!Number.isFinite(milliseconds) || milliseconds <= latestMilliseconds) continue;
+    latestMilliseconds = milliseconds;
+    latest = new Date(milliseconds).toISOString();
+  }
+  return latest;
+}
+
+/**
+ * Fallback observation time when neither the stack operation response nor the
+ * triggering webhook carries a usable timestamp. Truncated to GitHub's
+ * second-precision resolution; production responses always carry a `Date`
+ * header, which is preferred over the local clock.
+ */
+function localSecondObservedAt(): string {
+  return new Date(Math.floor(Date.now() / 1_000) * 1_000).toISOString();
+}
 
 function defaultSleep(milliseconds: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -122,12 +164,13 @@ function branchesMatch(left: string | null, right: string | null): boolean {
 
 function parseStackData(data: unknown): {
   stackNumber: number | null;
+  observedAt: string | null;
   pullRequests: StackPullRequest[];
 } | null {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
   const record = data as Record<string, unknown>;
-  const stackNumber =
-    typeof record.number === 'number' && Number.isInteger(record.number) ? record.number : null;
+  const stackNumber = positiveStackInteger(record.number);
+  const observedAt = normalizeStackObservedAt(record.updated_at);
   // The Stacks API response names the array `pull_requests`. There is no `size`
   // field to trust: the array length is the stack size.
   const raw = record.pull_requests;
@@ -136,13 +179,18 @@ function parseStackData(data: unknown): {
   for (const entry of raw) {
     if (typeof entry !== 'object' || entry === null) return null;
     const pr = entry as Record<string, unknown>;
-    if (typeof pr.number !== 'number' || !Number.isInteger(pr.number)) return null;
+    const number = positiveStackInteger(pr.number);
+    if (number === null) return null;
     const base =
       typeof pr.base === 'object' && pr.base !== null ? (pr.base as Record<string, unknown>) : null;
     const baseRef = base && typeof base.ref === 'string' ? base.ref : null;
-    pullRequests.push({ number: pr.number, baseRef });
+    pullRequests.push({
+      number,
+      baseRef,
+      updatedAt: normalizeStackObservedAt(pr.updated_at),
+    });
   }
-  return { stackNumber, pullRequests };
+  return { stackNumber, observedAt, pullRequests };
 }
 
 async function callStackApi(args: {
@@ -172,8 +220,9 @@ async function callStackApi(args: {
     }
 
     if (response.ok) {
+      const observedAt = normalizeStackObservedAt(response.headers.get('date'));
       try {
-        return { kind: 'ok', data: await response.json() };
+        return { kind: 'ok', data: await response.json(), observedAt };
       } catch (error) {
         return { kind: 'error', error };
       }
@@ -342,27 +391,60 @@ async function persistStackMembership(args: {
   stackNumber: number | null;
   fallbackStackNumber: number | null;
   pullRequests: StackPullRequest[];
+  operationObservedAt: string | null;
+  fallbackObservedAt: string | null;
 }): Promise<void> {
   const stackNumber = args.stackNumber ?? args.fallbackStackNumber;
   if (stackNumber === null) return;
   // The array is bottom-to-top and its length is the stack size. Do not read a
   // `size` field from the response.
   const size = args.pullRequests.length;
+  // The successful stack operation is authoritative for every member as of the
+  // GitHub response. Prefer GitHub-issued evidence (response Date header, stack
+  // snapshot timestamps, triggering webhook updated_at) over the local clock;
+  // the local clock is only the last resort so skew cannot make newer updates
+  // look stale.
+  const observedAt =
+    latestObservedAt(args.operationObservedAt, args.fallbackObservedAt) ?? localSecondObservedAt();
   for (const [index, pullRequest] of args.pullRequests.entries()) {
+    const stack = normalizeStackMetadata(
+      { number: stackNumber, position: index + 1, size },
+      pullRequest.number
+    );
+    if (stack.number === null) continue;
+    const incomingBaseRef =
+      pullRequest.baseRef === null
+        ? sql`${github_branch_pull_requests.pr_base_ref}`
+        : sql`${pullRequest.baseRef}`;
+    const stackSet = buildStackCacheConflictSet({
+      stack,
+      observedAt,
+      incoming: {
+        number: sql`${stack.number}`,
+        position: sql`${stack.position}`,
+        size: sql`${stack.size}`,
+        baseRef: incomingBaseRef,
+        observations: sql`${github_branch_pull_requests.pr_observations}`,
+      },
+    });
     await db
       .update(github_branch_pull_requests)
       .set({
-        stack_number: stackNumber,
-        stack_position: index + 1,
-        stack_size: size,
-        ...(pullRequest.baseRef === null ? {} : { pr_base_ref: pullRequest.baseRef }),
+        stack_number: stackSet.stack_number,
+        stack_position: stackSet.stack_position,
+        stack_size: stackSet.stack_size,
+        pr_base_ref: stackSet.pr_base_ref,
+        pr_observations: stackSet.pr_observations,
         updated_at: sql`now()`,
       })
       .where(
         and(
           eq(github_branch_pull_requests.git_url, args.gitUrl),
           eq(github_branch_pull_requests.pr_number, pullRequest.number),
-          tenantCachePredicate(args.owner)
+          tenantCachePredicate(args.owner),
+          // Skip the whole write when the watermark guard rejects a stale stack
+          // observation so base ref and updated_at (used by refresh CAS) stay put.
+          stackSet.applies
         )
       );
   }
@@ -491,12 +573,23 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
     return 'soft';
   }
 
+  // GitHub evidence of what the stack looks like right after the operation:
+  // the response Date header, any stack-level timestamp, or the member
+  // snapshots returned by the operation. Never derive member watermarks from
+  // only the triggering PR's earlier updated_at.
+  const operationObservedAt = latestObservedAt(
+    result.observedAt,
+    parsed.observedAt,
+    ...parsed.pullRequests.map(pullRequest => pullRequest.updatedAt)
+  );
   await persistStackMembership({
     gitUrl: args.gitUrl,
     owner: args.owner,
     stackNumber: parsed.stackNumber,
     fallbackStackNumber: parentStackNumber,
     pullRequests: parsed.pullRequests,
+    operationObservedAt,
+    fallbackObservedAt: args.triggerObservedAt,
   });
   logExceptInTest('stack link: linked', {
     repo: args.gitUrl,
@@ -564,6 +657,7 @@ export async function linkStackedPullRequestsFromWebhook(
       repoName: repo.repo,
       owner,
       token: tokenData.token,
+      triggerObservedAt: normalizeStackObservedAt(payload.pull_request.updated_at),
       fetchImpl,
       sleep,
     };

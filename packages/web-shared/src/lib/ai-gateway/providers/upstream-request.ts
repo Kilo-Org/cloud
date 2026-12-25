@@ -1,4 +1,5 @@
 import { fetchWithBackoff } from '../../fetchWithBackoff';
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import {
   traceHeaders as buildTraceHeaders,
@@ -87,7 +88,7 @@ export const MIN_RETRY_BUDGET_MS = 30_000;
 const POOL_TIER_BY_PROVIDER_TYPE: Readonly<Record<ProviderType, UpstreamPoolTier>> = {
   openrouter: 'platform-primary',
   vercel: 'platform-secondary',
-  'openai-chatgpt': 'default',
+  [OPENAI_CHATGPT_PROVIDER_ID]: 'default',
   'claude-billing': 'default',
   'direct-byok': 'default',
   custom: 'default',

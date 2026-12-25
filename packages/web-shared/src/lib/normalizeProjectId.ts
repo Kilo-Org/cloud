@@ -1,3 +1,5 @@
+import { USAGE_DIMENSION_MAX_LENGTH } from '@kilocode/usage-contracts';
+
 /**
  * Normalizes a project identifier by extracting the repository name from git URLs
  * and truncating to a maximum length.
@@ -20,8 +22,8 @@ export function normalizeProjectId(projectId: string | null): string | null {
     return null;
   }
 
-  // Truncate to 256 characters first to prevent processing extremely long strings
-  const truncated = projectId.substring(0, 256);
+  // Truncate first to prevent processing extremely long strings
+  const truncated = projectId.substring(0, USAGE_DIMENSION_MAX_LENGTH);
 
   // Check if it looks like an HTTPS git URL (with or without .git)
   // Must not have trailing spaces, query params, or fragments

@@ -16,6 +16,7 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import migrations from '../../drizzle.bundle/migrations';
 import {
+  bundleAuditStream,
   bundleDeliveredEvent,
   encodeBundleDeliveredSecretAttributes,
   type BundleDeliveredSecretAttributes,
@@ -657,7 +658,7 @@ export class BundleDO extends DurableObject<Env> {
     let committedAt: number | undefined;
     try {
       await this.#audit.appendBundleDelivery(
-        this.#stream(target.workload),
+        bundleAuditStream(this.#config.environment, target.workload),
         bundleDeliveredEvent({
           environment: this.#config.environment,
           workload: target.workload,
@@ -860,9 +861,10 @@ export class BundleDO extends DurableObject<Env> {
         relaySkippedUntil = nextRelayAt;
       } else {
         try {
-          const relayed = await this.#audit.relay(this.#stream(row.workload), {
-            maxBatches: BUNDLE_RELAY_MAX_BATCHES_PER_ALARM,
-          });
+          const relayed = await this.#audit.relay(
+            bundleAuditStream(this.#config.environment, row.workload),
+            { maxBatches: BUNDLE_RELAY_MAX_BATCHES_PER_ALARM }
+          );
           relayCapped = relayed >= BUNDLE_RELAY_MAX_BATCHES_PER_ALARM * AUDIT_BATCH_MAX_EVENTS;
           if (nextRelayAt !== undefined) this.ctx.storage.kv.delete(RELAY_NEXT_AT_KEY);
         } catch (error) {
@@ -1353,10 +1355,6 @@ export class BundleDO extends DurableObject<Env> {
     return this.#cachedKeys;
   }
 
-  #stream(workload: string): string {
-    return `sts:${this.#config.environment}:bundle:${workload}`;
-  }
-
   /**
    * The delete gate's visibility into a client that only revalidates: at most once per
    * `REVALIDATION_AUDIT_INTERVAL_MS` per ETag, a 304 appends the same `bundle.delivered`
@@ -1398,7 +1396,7 @@ export class BundleDO extends DurableObject<Env> {
       let committedAt: number | undefined;
       try {
         await this.#audit.appendBundleDelivery(
-          this.#stream(workload),
+          bundleAuditStream(this.#config.environment, workload),
           bundleDeliveredEvent({
             environment: this.#config.environment,
             workload,

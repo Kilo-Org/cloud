@@ -303,6 +303,9 @@ export type AdminPathCanonicalization =
   | { kind: 'malformed' };
 
 export function canonicalAdminPath(rawPathname: string): AdminPathCanonicalization {
+  if (!rawPathname.includes('%') && !rawPathname.includes('\\') && !rawPathname.includes('//')) {
+    return { kind: 'canonical', pathname: rawPathname, encoded: false };
+  }
   if (MALFORMED_PERCENT.test(rawPathname)) return { kind: 'malformed' };
   if (LEGACY_OAUTH_USER_PATH.test(rawPathname)) {
     return { kind: 'canonical', pathname: rawPathname, encoded: false };
@@ -356,11 +359,19 @@ export function classifyAdminEdgePath(rawPathname: string): AdminEdgePathReachab
   const wirePathname = withoutQuery(rawPathname);
   const canonical = canonicalAdminPath(wirePathname);
   if (canonical.kind === 'malformed') return { kind: 'malformed' };
+  if (canonical.pathname === wirePathname) {
+    const lower = wirePathname.toLowerCase();
+    const isAdmin = lower.startsWith('/admin')
+      ? isAdminPagePath(wirePathname)
+      : lower.startsWith(ADMIN_TRPC_PATH_PREFIX)
+        ? isAdminTrpcPath(wirePathname)
+        : false;
+    return isAdmin ? { kind: 'plain-admin' } : { kind: 'other' };
+  }
   const wireIsAdmin = isAdminPagePath(wirePathname) || isAdminTrpcPath(wirePathname);
   const canonicalIsAdmin =
     isAdminPagePath(canonical.pathname) || isAdminTrpcPath(canonical.pathname);
   if (!wireIsAdmin && !canonicalIsAdmin) return { kind: 'other' };
-  if (canonical.pathname === wirePathname) return { kind: 'plain-admin' };
   // A spelling whose canonical form differs only in the separators it names
   // (`/admin//api/…`, `/admin/api/%2e%2e/…`, a backslash or an encoded `/`)
   // would miss the privileged inventory's exact route match and fall back

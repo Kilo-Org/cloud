@@ -274,6 +274,12 @@ export type VercelEnvironment = z.infer<typeof VercelEnvironmentSchema>;
 
 export { VERCEL_ISSUER_PREFIX };
 
+/** The canonical Vercel identifier body: 4-64 alphanumeric characters after the prefix. */
+export const VERCEL_ID_BODY_PATTERN = '[A-Za-z0-9]{4,64}';
+export const VERCEL_TEAM_ID_PATTERN = new RegExp(`^team_${VERCEL_ID_BODY_PATTERN}$`);
+export const VERCEL_PROJECT_ID_PATTERN = new RegExp(`^prj_${VERCEL_ID_BODY_PATTERN}$`);
+export const VERCEL_PROJECT_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,99}$/;
+
 /**
  * Vercel function tokens after the custom-audience exchange (https://vercel.com/docs/oidc/reference).
  * The issuer is the team slug form `https://oidc.vercel.com/<teamSlug>`, the form the proof run
@@ -284,9 +290,9 @@ export { VERCEL_ISSUER_PREFIX };
 export const VercelIdentitySchema = z.strictObject({
   kind: z.literal('vercel-oidc'),
   teamSlug: SlugSchema,
-  teamId: z.string().regex(/^team_[A-Za-z0-9]{1,64}$/),
-  projectId: z.string().regex(/^prj_[A-Za-z0-9]{1,64}$/),
-  projectName: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/),
+  teamId: z.string().regex(VERCEL_TEAM_ID_PATTERN),
+  projectId: z.string().regex(VERCEL_PROJECT_ID_PATTERN),
+  projectName: z.string().regex(VERCEL_PROJECT_NAME_PATTERN),
   environments: z.tuple([VercelEnvironmentSchema]),
 });
 
@@ -1052,6 +1058,42 @@ function audiencesOf(scopes: readonly string[]): string[] {
   return [...new Set(scopes.map(scopeAudience))];
 }
 
+/**
+ * The effective secret list of a policy or environment grant: declared secrets first, then any
+ * local-only secret not already declared. Duplicates within either list are preserved so the
+ * cross-field checks can still reject them, while a name repeated in both lists is listed once.
+ */
+function unionSecrets(
+  secrets: readonly string[],
+  localOnlySecrets: readonly string[] | undefined
+): string[] {
+  if (localOnlySecrets === undefined) return [...secrets];
+  const declared = new Set(secrets);
+  return [...secrets, ...localOnlySecrets.filter(name => !declared.has(name))];
+}
+
+/**
+ * Merges an environment's secret grants into the base list. A name that the environment only
+ * restricts to local-only use is already granted when the base lists it, so that entry is not a
+ * duplicate. Explicit environment grants and duplicates within the environment list stay
+ * duplicated so the cross-field checks still reject them.
+ */
+function mergeEnvironmentSecrets(
+  base: readonly string[] | undefined,
+  extra: readonly string[] | undefined,
+  declared: readonly string[] | undefined
+): string[] | undefined {
+  if (extra === undefined) return base === undefined ? undefined : [...base];
+  const baseList = base ?? [];
+  const baseSecrets = new Set(baseList);
+  const declaredList = declared ?? extra;
+  const declaredSecrets = new Set(declaredList);
+  // A local-only name not also declared explicitly is a restriction when the base already grants
+  // it, so it does not repeat the base grant; every other derived name extends the list.
+  const derived = extra.filter(name => !declaredSecrets.has(name) && !baseSecrets.has(name));
+  return [...baseList, ...declaredList, ...derived];
+}
+
 /** Grants for one STS environment. */
 const EnvironmentGrantsSchema = z
   .strictObject({
@@ -1071,7 +1113,10 @@ const EnvironmentGrantsSchema = z
   .transform(grants => ({
     audiences: audiencesOf(grants.scopes),
     scopes: grants.scopes,
-    secrets: grants.secrets,
+    secrets: unionSecrets(grants.secrets, grants.localOnlySecrets),
+    // Keep the explicit grants so effectivePolicy can tell an explicit repeat from a local-only
+    // restriction of an already-granted base secret when checking for duplicates.
+    declaredSecrets: grants.secrets,
     localOnlySecrets: grants.localOnlySecrets,
     dynamic: grants.dynamic,
     aliases: grants.aliases,
@@ -1082,7 +1127,7 @@ export const PolicySchema = z
     workload: WorkloadNameSchema,
     environments: z.array(StsEnvironmentSchema).min(1).max(2),
     identity: PolicyIdentitySchema,
-    secrets: z.array(SecretNameSchema).max(256),
+    secrets: z.array(SecretNameSchema).max(256).default([]),
     localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
     sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
     /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
@@ -1102,7 +1147,7 @@ export const PolicySchema = z
     workload: policy.workload,
     environments: policy.environments,
     identity: policy.identity,
-    secrets: policy.secrets,
+    secrets: unionSecrets(policy.secrets, policy.localOnlySecrets),
     localOnlySecrets: policy.localOnlySecrets,
     audiences: audiencesOf(policy.scopes),
     scopes: policy.scopes,
@@ -1119,14 +1164,16 @@ export function effectivePolicy(policy: Policy, environment: StsEnvironment): Po
   const { environmentGrants } = policy;
   if (Object.keys(environmentGrants).length === 0) return policy;
   const extra = environmentGrants[environment];
+  const localOnlySecrets =
+    extra?.localOnlySecrets === undefined
+      ? policy.localOnlySecrets
+      : [...(policy.localOnlySecrets ?? []), ...extra.localOnlySecrets];
   return {
     ...policy,
     audiences: [...new Set([...policy.audiences, ...(extra?.audiences ?? [])])],
     scopes: [...policy.scopes, ...(extra?.scopes ?? [])],
-    secrets: [...policy.secrets, ...(extra?.secrets ?? [])],
-    ...(extra?.localOnlySecrets === undefined
-      ? {}
-      : { localOnlySecrets: [...(policy.localOnlySecrets ?? []), ...extra.localOnlySecrets] }),
+    secrets: mergeEnvironmentSecrets(policy.secrets, extra?.secrets, extra?.declaredSecrets) ?? [],
+    ...(localOnlySecrets === undefined ? {} : { localOnlySecrets }),
     dynamic: [...policy.dynamic, ...(extra?.dynamic ?? [])],
     ...(extra?.aliases === undefined ? {} : { aliases: extra.aliases }),
     environmentGrants: {},
@@ -1323,7 +1370,7 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
  * write level can mint or grant a credential that outlives the one-hour token, and every list is
  * explicit (the schema refuses a wildcard).
  */
-function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
+export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
   const problems: string[] = [];
   const { identity } = policy;
   const isKwfPublisherGrant =

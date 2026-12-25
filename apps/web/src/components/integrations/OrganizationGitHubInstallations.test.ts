@@ -1,12 +1,35 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { OrganizationGitHubInstallations } from './OrganizationGitHubInstallations';
+import { ReviewRepositoryAssignments } from './ReviewRepositoryAssignments';
 
 let mockRole: 'workflow' | 'agent_only' | null | undefined = 'workflow';
 let mockStatus = 'connected';
 let mockGithubAppType: 'standard' | 'lite' = 'standard';
 let mockEgressEnabled: boolean | undefined;
 let mockSearchParams = new URLSearchParams();
+let mockListReviewAssignmentsQueries = 0;
+type MockInstallation = {
+  id: string;
+  githubInstallationId: string;
+  installationId: string;
+  accountLogin: string;
+  status: string;
+  connectionRole: 'workflow' | 'agent_only' | null | undefined;
+  modelSlug: string | null;
+  repositorySelection: string;
+  repositories: Array<{ id: number; name: string; full_name: string; private: boolean }>;
+  canManageModel: boolean;
+  canDisconnect: boolean;
+  canUninstall: boolean;
+  canManageReviewAssignments: boolean;
+  reviewAssignments: Array<{ repositoryId: number; organizationId: string }>;
+};
+let mockInstallations: MockInstallation[] | null = null;
+
+const mockReviewAssignmentOrganizations = [
+  { id: 'org-1', name: 'Test org', isInstallationOwner: true },
+];
 const mockUseOrganizationWithMembers = jest.fn((..._args: unknown[]) => {
   throw new Error('useOrganizationWithMembers must not be called');
 });
@@ -59,45 +82,79 @@ jest.mock('@/lib/trpc/utils', () => ({
         'mintInstallState',
         'beginConnection',
         'selectConnectionInstallation',
+        'listReviewRepositoryAssignments',
+        'assignReviewRepository',
+        'unassignReviewRepository',
       ].map(name => [
         name,
-        { queryOptions: () => ({ fixture: name }), mutationOptions: () => ({}) },
+        {
+          queryOptions: (input?: unknown) =>
+            typeof input === 'symbol' ? input : { fixture: name },
+          queryKey: () => [name],
+          mutationOptions: () => ({}),
+        },
       ])
     ),
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: ({ fixture }: { fixture: string }) => ({
-    isLoading: false,
-    data:
-      fixture === 'listOrganizationInstallations'
-        ? {
-            organization: {
-              name: 'Test org',
-              githubAppType: mockGithubAppType,
-              githubEgressEnabled: mockEgressEnabled,
-            },
-            connectionManagementEnabled: true,
-            canManageConnections: true,
-            canInstallAdditional: false,
-            installations: [
-              {
-                id: 'installation-1',
-                installationId: 'installation-1',
-                accountLogin: 'acme',
-                status: mockStatus,
-                connectionRole: mockRole,
-                modelSlug: null,
-                repositorySelection: 'all',
-                repositories: [],
-                canManageModel: true,
-                canDisconnect: true,
-                canUninstall: false,
+  skipToken: Symbol('skipToken'),
+  useQuery: (options: { fixture?: string } | symbol) => {
+    const fixture =
+      typeof options === 'symbol'
+        ? undefined
+        : (options as { fixture?: string } | undefined)?.fixture;
+    if (fixture === 'listReviewRepositoryAssignments') {
+      mockListReviewAssignmentsQueries += 1;
+    }
+    return {
+      isLoading: false,
+      data:
+        fixture === 'listOrganizationInstallations'
+          ? {
+              organization: {
+                name: 'Test org',
+                githubAppType: mockGithubAppType,
+                githubEgressEnabled: mockEgressEnabled,
               },
-            ],
-          }
-        : undefined,
-  }),
+              connectionManagementEnabled: true,
+              canManageConnections: true,
+              canInstallAdditional: false,
+              reviewAssignmentOrganizations: mockReviewAssignmentOrganizations,
+              installations: mockInstallations ?? [
+                {
+                  id: 'installation-1',
+                  installationId: 'installation-1',
+                  accountLogin: 'acme',
+                  status: mockStatus,
+                  connectionRole: mockRole,
+                  modelSlug: null,
+                  repositorySelection: 'all',
+                  repositories: [],
+                  canManageModel: true,
+                  canDisconnect: true,
+                  canUninstall: false,
+                  canManageReviewAssignments: false,
+                  reviewAssignments: [],
+                },
+              ],
+            }
+          : fixture === 'listReviewRepositoryAssignments'
+            ? {
+                organizations: mockReviewAssignmentOrganizations,
+                repositories: [
+                  {
+                    id: 101,
+                    name: 'widgets',
+                    fullName: 'acme/widgets',
+                    private: false,
+                  },
+                ],
+                assignments: [],
+              }
+            : undefined,
+    };
+  },
   useMutation: () => ({ mutate: jest.fn(), mutateAsync: jest.fn(), isPending: false }),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
 }));
@@ -106,6 +163,10 @@ beforeEach(() => {
   mockSearchParams = new URLSearchParams();
   mockGithubAppType = 'standard';
   mockEgressEnabled = undefined;
+  mockRole = 'workflow';
+  mockStatus = 'connected';
+  mockListReviewAssignmentsQueries = 0;
+  mockInstallations = null;
 });
 
 test.each([true, false, undefined])(
@@ -205,4 +266,63 @@ test('tells a user that organization SSO sign-in is required instead of asking f
   expect(html).not.toContain(
     'The GitHub connection could not be completed. Start again or install the App on GitHub.'
   );
+});
+
+test('renders preloaded review assignments for every installation without per-installation queries', () => {
+  mockStatus = 'connected';
+  mockRole = 'workflow';
+  mockInstallations = [
+    {
+      id: 'installation-1',
+      installationId: 'installation-1',
+      githubInstallationId: 'installation-1',
+      accountLogin: 'acme',
+      status: 'connected',
+      connectionRole: 'workflow',
+      modelSlug: null,
+      repositorySelection: 'selected',
+      repositories: [{ id: 101, name: 'widgets', full_name: 'acme/widgets', private: false }],
+      canManageModel: true,
+      canDisconnect: true,
+      canUninstall: false,
+      canManageReviewAssignments: true,
+      reviewAssignments: [{ repositoryId: 101, organizationId: 'org-1' }],
+    },
+    {
+      id: 'installation-2',
+      installationId: 'installation-2',
+      githubInstallationId: 'installation-2',
+      accountLogin: 'beta',
+      status: 'connected',
+      connectionRole: 'workflow',
+      modelSlug: null,
+      repositorySelection: 'selected',
+      repositories: [{ id: 102, name: 'gadgets', full_name: 'acme/gadgets', private: false }],
+      canManageModel: true,
+      canDisconnect: true,
+      canUninstall: false,
+      canManageReviewAssignments: true,
+      reviewAssignments: [],
+    },
+  ];
+
+  const html = renderToStaticMarkup(
+    React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
+  );
+
+  expect(html).toContain('acme/widgets');
+  expect(html).toContain('acme/gadgets');
+  expect(mockListReviewAssignmentsQueries).toBe(0);
+});
+
+test('standalone review assignments still load their own query', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(ReviewRepositoryAssignments, {
+      organizationId: 'org-1',
+      integrationId: 'installation-1',
+    })
+  );
+
+  expect(html).toContain('acme/widgets');
+  expect(mockListReviewAssignmentsQueries).toBe(1);
 });

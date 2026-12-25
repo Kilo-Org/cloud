@@ -32,19 +32,22 @@ export type PendingLinkClientSummary =
 
 /**
  * Reads the pending-link cookie and returns the summary its holder may see.
- * Returns null without checking the session when no live row exists.
+ * Skips both the pending-link and session reads when no cookie secret exists.
  */
 export async function loadPendingLinkClientSummary(): Promise<PendingLinkClientSummary | null> {
   const secret = await readPendingLinkSecret();
-  const row = secret ? await getPendingLinkBySecret(secret) : null;
+  if (!secret) return null;
+  const [row, session] = await Promise.all([
+    getPendingLinkBySecret(secret),
+    getUserFromSessionForCredentialIssuance(),
+  ]);
   if (!row) return null;
 
   // Only the target account's own session proves ownership. Anyone else (no
   // session, a different user, or a session check that could not complete)
   // gets the staged summary: no accountEmail, no methods.
-  const session = await getUserFromSessionForCredentialIssuance();
   const proven = !session.sessionCheckUnavailable && session.user?.id === row.kilo_user_id;
-  const summary = await summarizePendingLink(row, proven);
+  const summary = await summarizePendingLink(row, proven, proven ? session.user : undefined);
   const staged = {
     proven: false as const,
     provider: summary.provider,

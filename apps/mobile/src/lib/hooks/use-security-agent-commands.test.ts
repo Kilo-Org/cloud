@@ -1,8 +1,9 @@
 // P1-G-51b unit tests for the bounded batch observer's pure helpers: the
-// 100-id slice, the procedure-missing fallback signature, the active-only
-// poll interval, the terminal reconciliation (omission-equals-NOT_FOUND), and
-// the push invalidation target. The hook wiring (enabled gating, no
-// conditional hook call, reconnect defaults) is asserted in the mounted test.
+// 100-id chunking, the procedure-missing fallback signature, the active-only
+// poll interval, the terminal reconciliation (omission-equals-NOT_FOUND per
+// chunk), and the push invalidation target. The hook wiring (enabled gating,
+// no conditional hook call, reconnect defaults) is asserted in the mounted
+// test.
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -11,10 +12,11 @@ import {
 } from './use-security-agent-commands';
 import {
   BATCH_COMMAND_LIMIT,
+  type BatchCommandStatusResult,
+  chunkTrackedCommandIds,
   isMissingBatchProcedureError,
   reconcileCommandStatuses,
   type SecurityCommand,
-  splitTrackedCommandIds,
 } from '@/lib/security-agent';
 
 vi.mock('@/lib/trpc', () => ({
@@ -86,24 +88,26 @@ function makeTrpcStub(): InvalidationTrpcStub {
   };
 }
 
-describe('splitTrackedCommandIds (100-id slice)', () => {
-  it('slices the first 100 ids into the batch and the rest into overflow', () => {
-    const { batchIds, overflowIds } = splitTrackedCommandIds(makeIds(150));
+describe('chunkTrackedCommandIds (100-id chunks)', () => {
+  it('partitions more than 100 ids into contiguous bounded chunks', () => {
+    const chunks = chunkTrackedCommandIds(makeIds(250));
 
-    expect(batchIds).toHaveLength(BATCH_COMMAND_LIMIT);
-    expect(overflowIds).toHaveLength(50);
-    expect(batchIds.at(0)).toBe('id-0');
-    expect(batchIds.at(99)).toBe('id-99');
-    expect(overflowIds.at(0)).toBe('id-100');
-    expect(overflowIds.at(49)).toBe('id-149');
+    expect(chunks).toHaveLength(3);
+    expect(chunks.map(chunk => chunk.length)).toEqual([
+      BATCH_COMMAND_LIMIT,
+      BATCH_COMMAND_LIMIT,
+      50,
+    ]);
+    expect(chunks[0]?.at(0)).toBe('id-0');
+    expect(chunks[0]?.at(99)).toBe('id-99');
+    expect(chunks[1]?.at(0)).toBe('id-100');
+    expect(chunks[2]?.at(49)).toBe('id-249');
   });
 
-  it('returns an empty overflow slice for 100 or fewer ids', () => {
-    expect(splitTrackedCommandIds([])).toEqual({ batchIds: [], overflowIds: [] });
-
-    const { batchIds, overflowIds } = splitTrackedCommandIds(['a', 'b']);
-    expect(batchIds).toEqual(['a', 'b']);
-    expect(overflowIds).toEqual([]);
+  it('returns one chunk for 100 or fewer ids and no chunks for empty input', () => {
+    expect(chunkTrackedCommandIds([])).toEqual([]);
+    expect(chunkTrackedCommandIds(['a', 'b'])).toEqual([['a', 'b']]);
+    expect(chunkTrackedCommandIds(makeIds(100))).toHaveLength(1);
   });
 });
 
@@ -162,13 +166,19 @@ describe('activeCommandPollInterval (no polling with no active commands)', () =>
 describe('reconcileCommandStatuses (terminal + omission purge)', () => {
   const processed = new Set<string>();
 
+  function batch(
+    batchIds: string[],
+    batchCommands: SecurityCommand[] | undefined,
+    batchSettled: boolean
+  ): BatchCommandStatusResult {
+    return { batchIds, batchCommands, batchSettled };
+  }
+
   it('collects a terminal command once', () => {
     const terminal = makeCommand({ id: 'cmd-1', status: 'succeeded' });
     const result = reconcileCommandStatuses({
       trackedIds: ['cmd-1'],
-      batchIds: ['cmd-1'],
-      batchCommands: [terminal],
-      batchSettled: true,
+      batchResults: [batch(['cmd-1'], [terminal], true)],
       perCommandResults: [],
       processedTerminalIds: processed,
     });
@@ -180,9 +190,7 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
   it('skips a terminal command whose id is already processed (no second toast)', () => {
     const result = reconcileCommandStatuses({
       trackedIds: ['cmd-1'],
-      batchIds: ['cmd-1'],
-      batchCommands: [makeCommand({ id: 'cmd-1', status: 'succeeded' })],
-      batchSettled: true,
+      batchResults: [batch(['cmd-1'], [makeCommand({ id: 'cmd-1', status: 'succeeded' })], true)],
       perCommandResults: [],
       processedTerminalIds: new Set(['cmd-1']),
     });
@@ -194,9 +202,7 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
   it('does not drop an already-processed id the settled batch omitted', () => {
     const result = reconcileCommandStatuses({
       trackedIds: ['cmd-1'],
-      batchIds: ['cmd-1'],
-      batchCommands: [],
-      batchSettled: true,
+      batchResults: [batch(['cmd-1'], [], true)],
       perCommandResults: [],
       processedTerminalIds: new Set(['cmd-1']),
     });
@@ -208,9 +214,7 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
   it('purges a batch id the settled batch omitted (omission-equals-NOT_FOUND)', () => {
     const result = reconcileCommandStatuses({
       trackedIds: ['cmd-1', 'cmd-2'],
-      batchIds: ['cmd-1', 'cmd-2'],
-      batchCommands: [makeCommand({ id: 'cmd-1', status: 'accepted' })],
-      batchSettled: true,
+      batchResults: [batch(['cmd-1', 'cmd-2'], [makeCommand({ id: 'cmd-1' })], true)],
       perCommandResults: [],
       processedTerminalIds: processed,
     });
@@ -222,9 +226,7 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
   it('does not purge a batch id while the batch is still loading', () => {
     const result = reconcileCommandStatuses({
       trackedIds: ['cmd-1'],
-      batchIds: ['cmd-1'],
-      batchCommands: undefined,
-      batchSettled: false,
+      batchResults: [batch(['cmd-1'], undefined, false)],
       perCommandResults: [],
       processedTerminalIds: processed,
     });
@@ -232,12 +234,49 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
     expect(result.unavailableIds).toEqual([]);
   });
 
-  it('purges an overflow id only when its per-command query is NOT_FOUND', () => {
+  it('purges an omitted id only once its own chunk settled, not when another chunk did', () => {
+    const result = reconcileCommandStatuses({
+      trackedIds: ['cmd-1', 'cmd-2', 'cmd-3'],
+      batchResults: [
+        batch(['cmd-1', 'cmd-2'], [makeCommand({ id: 'cmd-1', status: 'accepted' })], true),
+        batch(['cmd-3'], undefined, false),
+      ],
+      perCommandResults: [],
+      processedTerminalIds: processed,
+    });
+
+    expect(result.unavailableIds).toEqual(['cmd-2']);
+  });
+
+  it('keeps an id whose own chunk has not settled even when an earlier chunk settled', () => {
+    const result = reconcileCommandStatuses({
+      trackedIds: ['cmd-1', 'cmd-2'],
+      batchResults: [
+        batch(['cmd-1'], [makeCommand({ id: 'cmd-1', status: 'accepted' })], true),
+        batch(['cmd-2'], undefined, false),
+      ],
+      perCommandResults: [],
+      processedTerminalIds: processed,
+    });
+
+    expect(result.unavailableIds).toEqual([]);
+  });
+
+  it('purges tracked ids when their chunk settled without them, across chunks', () => {
+    const result = reconcileCommandStatuses({
+      trackedIds: ['cmd-1', 'cmd-2'],
+      batchResults: [batch(['cmd-1'], [], true), batch(['cmd-2'], [], true)],
+      perCommandResults: [],
+      processedTerminalIds: processed,
+    });
+
+    expect(result.unavailableIds).toEqual(['cmd-1', 'cmd-2']);
+  });
+
+  it('purges a fallback id only when its per-command query is NOT_FOUND', () => {
     const result = reconcileCommandStatuses({
       trackedIds: ['cmd-100', 'cmd-101'],
-      batchIds: ['cmd-100'],
-      batchCommands: [makeCommand({ id: 'cmd-100', status: 'accepted' })],
-      batchSettled: true,
+      batchResults: [],
       perCommandResults: [{ id: 'cmd-101', result: { error: { data: { code: 'NOT_FOUND' } } } }],
       processedTerminalIds: processed,
     });
@@ -245,12 +284,10 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
     expect(result.unavailableIds).toEqual(['cmd-101']);
   });
 
-  it('purges by id when the paired results arrive in another order', () => {
+  it('purges by id when the paired fallback results arrive in another order', () => {
     const result = reconcileCommandStatuses({
       trackedIds: ['cmd-100', 'cmd-101'],
-      batchIds: ['cmd-100'],
-      batchCommands: [makeCommand({ id: 'cmd-100', status: 'accepted' })],
-      batchSettled: true,
+      batchResults: [],
       perCommandResults: [
         { id: 'cmd-102', result: {} },
         { id: 'cmd-101', result: { error: { data: { code: 'NOT_FOUND' } } } },
@@ -261,13 +298,11 @@ describe('reconcileCommandStatuses (terminal + omission purge)', () => {
     expect(result.unavailableIds).toEqual(['cmd-101']);
   });
 
-  it('keeps a loading overflow id and a terminal overflow command', () => {
+  it('keeps a loading fallback id and a terminal fallback command', () => {
     const terminal = makeCommand({ id: 'cmd-101', status: 'failed' });
     const result = reconcileCommandStatuses({
       trackedIds: ['cmd-100', 'cmd-101', 'cmd-102'],
-      batchIds: ['cmd-100'],
-      batchCommands: [makeCommand({ id: 'cmd-100', status: 'accepted' })],
-      batchSettled: true,
+      batchResults: [],
       perCommandResults: [
         { id: 'cmd-101', result: { data: terminal } },
         { id: 'cmd-102', result: {} },

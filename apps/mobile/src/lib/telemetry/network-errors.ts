@@ -39,6 +39,7 @@
 
 import { z } from 'zod';
 
+import { readTrpcErrorWireData, type TrpcErrorWireData } from '@kilocode/app-shared/control-plane';
 import { securitySyncPreconditionForCode } from '@kilocode/app-shared/security-agent';
 import { classifyAuthResponse, isAuthTerminalRoute } from '@/lib/auth/auth-response-class';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
@@ -175,52 +176,11 @@ function isTrpcErrorCode(code: string): code is TrpcErrorCode {
 }
 
 // tRPC server error shape (packages @trpc/server `getErrorShape`) exposes
-// `data.httpStatus` / `data.path`; v11 client errors expose flat `data.*`. A
-// code stays a plain string here: a name this module does not know must not
-// discard the status and path the same body carries (a batch item's status is
-// what names its defect), so membership is checked when the code is read.
-const TrpcErrorDataSchema = z.looseObject({
-  code: z.string().optional(),
-  httpStatus: z.number().optional(),
-  path: z.string().optional(),
-  // Present only on a `BAD_REQUEST` the server's own schema produced
-  // (`trpcErrorFormatter` fills it from the `ZodError` cause), and `null` for
-  // every other failure. Read through {@link readValidationContext}.
-  zodError: z.unknown().optional(),
-  // The account-blocked refusal marker (`data.accountBlocked`, see
-  // `packages/web-shared/src/lib/trpc/transport.ts`): the app answers it with
-  // the blocked-account explanation, so it is a handled state, not a defect.
-  accountBlocked: z.boolean().optional(),
-  // The support-access refusal reason (`data.supportAccessReason`, same
-  // formatter): only its lookup-failure value is read, to keep that outage
-  // reported (see {@link TrpcErrorContext.supportAccessReason}).
-  supportAccessReason: z.string().optional(),
-  // The upstream cause's stable code (`data.upstreamCode`, same formatter):
-  // read only to keep a security-service outage reported (see
-  // {@link TrpcErrorContext.upstreamCode}).
-  upstreamCode: z.string().optional(),
-});
-
-const DirectTrpcErrorSchema = z.looseObject({
-  data: TrpcErrorDataSchema.optional(),
-});
-
-const ShapedTrpcErrorSchema = z.looseObject({
-  shape: z.looseObject({ data: TrpcErrorDataSchema.optional() }),
-});
-
+// `data.httpStatus` / `data.path`; v11 client errors expose flat `data.*`. The
+// neutral wire fields are validated by `@kilocode/app-shared/control-plane`;
+// a code this module does not know is kept as metadata and only filtered when
+// the code is read.
 const TopLevelCodeSchema = z.looseObject({ code: z.string() });
-
-/**
- * The flattened form the server sends for a schema failure
- * (`z.flattenError`): the failing input paths under `fieldErrors` and the
- * whole-input failures under `formErrors`. Both hold the Zod messages beside
- * them, so the values are dropped and only the paths are read.
- */
-const ZodFlatErrorSchema = z.looseObject({
-  fieldErrors: z.record(z.string(), z.unknown()).optional(),
-  formErrors: z.array(z.unknown()).optional(),
-});
 
 /** The most input paths one report carries; a failed array can list hundreds. */
 const MAX_INVALID_FIELD_PATHS = 12;
@@ -235,21 +195,17 @@ const MAX_INVALID_FIELD_PATH_LENGTH = 64;
  * unrecognized `zodError` yields no field, so the rest of the report stands.
  */
 function readValidationContext(
-  zodError: unknown
+  zodError: TrpcErrorWireData['zodError']
 ): Pick<TrpcErrorContext, 'invalidFields' | 'formErrorCount'> {
-  const parsed = ZodFlatErrorSchema.safeParse(zodError);
-  if (!parsed.success) {
+  if (zodError === undefined || zodError === null) {
     return {};
   }
-  const fieldErrors = parsed.data.fieldErrors;
-  const formErrorCount = parsed.data.formErrors?.length ?? 0;
-  const invalidFields =
-    fieldErrors === undefined
-      ? ''
-      : Object.keys(fieldErrors)
-          .slice(0, MAX_INVALID_FIELD_PATHS)
-          .map(field => field.slice(0, MAX_INVALID_FIELD_PATH_LENGTH))
-          .join(',');
+  const fieldErrors = zodError.fieldErrors ?? {};
+  const formErrorCount = zodError.formErrors?.length ?? 0;
+  const invalidFields = Object.keys(fieldErrors)
+    .slice(0, MAX_INVALID_FIELD_PATHS)
+    .map(field => field.slice(0, MAX_INVALID_FIELD_PATH_LENGTH))
+    .join(',');
   return {
     ...(invalidFields.length === 0 ? {} : { invalidFields }),
     ...(formErrorCount === 0 ? {} : { formErrorCount }),
@@ -440,26 +396,17 @@ export function trpcProcedureFromUrl(url: string): string | undefined {
  */
 export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
   try {
-    const direct = DirectTrpcErrorSchema.safeParse(error);
-    const shaped = ShapedTrpcErrorSchema.safeParse(error);
-    const directData = direct.success ? direct.data.data : undefined;
-    const shapedData = shaped.success ? shaped.data.shape.data : undefined;
+    const data = readTrpcErrorWireData(error);
     const topLevelCode = TopLevelCodeSchema.safeParse(error);
-    const code =
-      directData?.code ??
-      shapedData?.code ??
-      (topLevelCode.success ? topLevelCode.data.code : undefined);
+    const code = data?.code ?? (topLevelCode.success ? topLevelCode.data.code : undefined);
     return {
       code: code !== undefined && isTrpcErrorCode(code) ? code : undefined,
-      httpStatus: directData?.httpStatus ?? shapedData?.httpStatus,
-      path: directData?.path ?? shapedData?.path,
-      accountBlocked:
-        directData?.accountBlocked === true || shapedData?.accountBlocked === true
-          ? true
-          : undefined,
-      supportAccessReason: directData?.supportAccessReason ?? shapedData?.supportAccessReason,
-      upstreamCode: directData?.upstreamCode ?? shapedData?.upstreamCode,
-      ...readValidationContext(directData?.zodError ?? shapedData?.zodError),
+      httpStatus: data?.httpStatus,
+      path: data?.path,
+      accountBlocked: data?.accountBlocked === true ? true : undefined,
+      supportAccessReason: data?.supportAccessReason,
+      upstreamCode: data?.upstreamCode,
+      ...readValidationContext(data?.zodError),
     };
   } catch {
     return {};

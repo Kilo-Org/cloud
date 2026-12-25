@@ -12,6 +12,8 @@
 import { CancelledError } from '@tanstack/react-query';
 import { z } from 'zod';
 
+import { readTrpcErrorWireData } from '@kilocode/app-shared/control-plane';
+
 import {
   captureTelemetry,
   TELEMETRY_DESCRIPTION_KEY,
@@ -49,23 +51,13 @@ const DeclaredTelemetrySchema = z.looseObject({
   [TELEMETRY_DESCRIPTION_KEY]: TelemetryDescriptionSchema,
 });
 
-// A tRPC error carries its code inside a `data` envelope (`data.code` for a
-// v11 client error, `shape.data.code` for a server-shaped one). A bare
-// top-level `code` is not tRPC-specific: filesystem, transport, and domain
-// errors carry one too, and treating it as tRPC would silently drop their
-// report.
-const TrpcCodeEnvelopeSchema = z.union([
-  z.looseObject({ data: z.looseObject({ code: z.string() }) }),
-  z.looseObject({ shape: z.looseObject({ data: z.looseObject({ code: z.string() }) }) }),
-]);
-
 function hasErrorName(error: unknown, name: string): boolean {
   const parsed = NamedErrorSchema.safeParse(error);
   return parsed.success && parsed.data.name === name;
 }
 
 function hasTrpcErrorCode(error: unknown): boolean {
-  return TrpcCodeEnvelopeSchema.safeParse(error).success;
+  return readTrpcErrorWireData(error)?.code !== undefined;
 }
 
 function isNetworkLayerError(error: unknown): boolean {

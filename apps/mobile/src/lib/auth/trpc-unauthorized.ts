@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { isAuthRequiredTrpcError } from '@kilocode/app-shared/control-plane';
 
 import { isProtectedDataAvailable } from '@/lib/protected-data';
 
@@ -8,26 +8,12 @@ type TrpcUnauthorizedHandler = () => Promise<void> | void;
 // token), flagged via data.authRequired — NOT on every 401. A procedure-level
 // UNAUTHORIZED (e.g. org-access denial) is also HTTP 401 but must be handled
 // in-screen as a permission error, not by logging the whole app out.
-const DirectUnauthorizedErrorSchema = z.looseObject({
-  data: z.looseObject({ authRequired: z.literal(true) }),
-});
-
-const ShapedUnauthorizedErrorSchema = z.looseObject({
-  shape: z.looseObject({
-    data: z.looseObject({ authRequired: z.literal(true) }),
-  }),
-});
 
 let unauthorizedHandler: TrpcUnauthorizedHandler | null = null;
 let unauthorizedPromise: Promise<void> | null = null;
 
 export function isUnauthorizedTrpcError(error: unknown): boolean {
-  const direct = DirectUnauthorizedErrorSchema.safeParse(error);
-  if (direct.success) {
-    return true;
-  }
-
-  return ShapedUnauthorizedErrorSchema.safeParse(error).success;
+  return isAuthRequiredTrpcError(error);
 }
 
 /**

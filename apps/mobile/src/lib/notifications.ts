@@ -19,6 +19,7 @@ import {
   NOTIFICATION_PERMISSION_RESPONDED_EVENT,
   NOTIFICATION_TOKEN_UPDATED_EVENT,
 } from '@kilocode/app-shared/analytics';
+import { readTrpcErrorWireData } from '@kilocode/app-shared/control-plane';
 import {
   buildOpaqueScopeKey,
   GLANCEABLE_TERMINAL_MS,
@@ -614,16 +615,6 @@ function findMobileUtsError(error: unknown): MobileUtsError | null {
   return null;
 }
 
-const trpcRefusalEnvelopeSchema = z.looseObject({
-  data: z.unknown().optional(),
-  shape: z.looseObject({ data: z.unknown().optional() }).optional(),
-});
-
-const trpcRefusalDataSchema = z.looseObject({
-  code: z.string().optional(),
-  httpStatus: z.number().optional(),
-});
-
 type TrpcRefusalFacts = {
   code: string | undefined;
   httpStatus: number | undefined;
@@ -631,17 +622,10 @@ type TrpcRefusalFacts = {
 
 /** The tRPC envelope's code and HTTP status, without reading unrelated top-level fields. */
 function readTrpcRefusalFacts(error: unknown): TrpcRefusalFacts {
-  const envelope = trpcRefusalEnvelopeSchema.safeParse(error);
-  if (!envelope.success) {
-    return { code: undefined, httpStatus: undefined };
-  }
-  const direct = trpcRefusalDataSchema.safeParse(envelope.data.data);
-  const shaped = trpcRefusalDataSchema.safeParse(envelope.data.shape?.data);
-  const directData = direct.success ? direct.data : undefined;
-  const shapedData = shaped.success ? shaped.data : undefined;
+  const data = readTrpcErrorWireData(error);
   return {
-    code: directData?.code ?? shapedData?.code,
-    httpStatus: directData?.httpStatus ?? shapedData?.httpStatus,
+    code: data?.code,
+    httpStatus: data?.httpStatus,
   };
 }
 

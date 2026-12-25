@@ -5,6 +5,7 @@ import {
   type GetWorktreeChangesOutput,
   type WorktreeChangesSnapshot,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { isControlPlaneSessionId as sharedIsControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import {
   buildWorktreeChangesTree,
   canOpenWorktreeChanges,
@@ -27,6 +28,14 @@ import {
   type WorktreeChangesFile,
   type WorktreeChangesTreeNode,
 } from './worktree-changes';
+
+jest.mock('@kilocode/session-ingest-contracts', () => {
+  const actual = jest.requireActual('@kilocode/session-ingest-contracts');
+  return {
+    ...actual,
+    isControlPlaneSessionId: jest.fn(actual.isControlPlaneSessionId),
+  };
+});
 
 const snapshot: WorktreeChangesSnapshot = {
   schemaVersion: 2,
@@ -248,8 +257,18 @@ describe('worktree changes capability', () => {
     );
     expect(canOpenWorktreeChanges('agent_12345678-1234-4234-9234-123456789abc', false)).toBe(false);
     expect(canOpenWorktreeChanges('ses_12345678901234567890123456', false)).toBe(false);
+    expect(canOpenWorktreeChanges('', false)).toBe(false);
     expect(canOpenWorktreeChanges(null, false)).toBe(false);
     expect(canOpenWorktreeChanges(undefined, false)).toBe(false);
+  });
+
+  it('defers to the shared control-plane predicate', () => {
+    const sharedPredicate = jest.mocked(sharedIsControlPlaneSessionId);
+    const workspaceSessionId = 'workspace_00000000-0000-4000-8000-000000000001';
+    sharedPredicate.mockReturnValueOnce(false);
+
+    expect(canOpenWorktreeChanges(workspaceSessionId, false)).toBe(false);
+    expect(sharedPredicate).toHaveBeenCalledWith(workspaceSessionId);
   });
 
   it('excludes read-only views independently of the session prefix', () => {

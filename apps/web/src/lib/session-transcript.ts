@@ -5,7 +5,10 @@ import {
   projectNativeSnapshot,
   type NativeSnapshotProjection,
 } from '@kilocode/cloud-agent-sdk/native-sync-snapshot';
-import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
+import {
+  CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
+  isControlPlaneSessionId,
+} from '@kilocode/session-ingest-contracts';
 import { isServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
@@ -275,9 +278,10 @@ export async function readSessionTranscriptForDisplay(
     };
   }
 
-  const workspaceSessionId = session.cloudAgentSessionId?.startsWith('workspace_')
-    ? session.cloudAgentSessionId
-    : undefined;
+  const workspaceSessionId =
+    session.cloudAgentSessionId != null && isControlPlaneSessionId(session.cloudAgentSessionId)
+      ? session.cloudAgentSessionId
+      : undefined;
   if (workspaceSessionId !== undefined) {
     try {
       const history = await fetchCloudAgentSessionHistory({

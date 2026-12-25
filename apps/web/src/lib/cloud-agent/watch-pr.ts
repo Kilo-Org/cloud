@@ -15,6 +15,7 @@ import {
   type CloudAgentPrWatch,
 } from '@kilocode/db/schema';
 import { watchPrPolicySchema } from '@kilocode/db/schema-types';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   assertSignedOrganizationScope,
@@ -154,7 +155,8 @@ export function assertWatchPrSource(session: CliSessionV2) {
     !repo ||
     repo.host !== 'github.com' ||
     !session.cloud_agent_worktree_id ||
-    !session.cloud_agent_session_id?.startsWith('workspace_') ||
+    session.cloud_agent_session_id == null ||
+    !isControlPlaneSessionId(session.cloud_agent_session_id) ||
     session.parent_session_id !== null ||
     session.platform !== 'github' ||
     !session.pr_link_verified_at ||

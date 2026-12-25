@@ -1,4 +1,5 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import { isControlPlaneSessionId as isSharedControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import {
   WORKTREE_CHANGES_SCHEMA_VERSION,
   getWorktreeChangesOutputSchema,
@@ -299,7 +300,7 @@ export function buildWorktreeChangesTree(
 export function isControlPlaneSessionId(
   cloudAgentSessionId: string | null | undefined
 ): cloudAgentSessionId is `workspace_${string}` {
-  return cloudAgentSessionId?.startsWith('workspace_') === true;
+  return cloudAgentSessionId != null && isSharedControlPlaneSessionId(cloudAgentSessionId);
 }
 
 export function canOpenWorktreeChanges(

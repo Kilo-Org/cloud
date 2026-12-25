@@ -286,7 +286,7 @@ export function useWorktreeReview({
                 session.session_id === chat.sessionId &&
                 session.organization_id === (organizationId ?? null) &&
                 session.cloud_agent_worktree_id === worktreeId &&
-                session.cloud_agent_session_id?.startsWith('workspace_') &&
+                isControlPlaneSessionId(session.cloud_agent_session_id) &&
                 session.created_on_platform === 'cloud-agent-web' &&
                 !session.parent_session_id
             );
@@ -852,7 +852,7 @@ export function useWorktreeReview({
               session.session_id === frozenDraft.destinationKiloSessionId &&
               session.organization_id === (organizationId ?? null) &&
               session.cloud_agent_worktree_id === worktreeId &&
-              session.cloud_agent_session_id?.startsWith('workspace_') &&
+              isControlPlaneSessionId(session.cloud_agent_session_id) &&
               session.created_on_platform === 'cloud-agent-web' &&
               !session.parent_session_id
           );

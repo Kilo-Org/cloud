@@ -4,6 +4,7 @@ import { Component, Suspense, lazy, useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { CopyMessageButton } from '@/components/shared/CopyMessageButton';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { useWorktreeFile } from './useWorktreeFile';
 import type { WorktreeFileViewMode } from './workspace-tabs';
 import type { WorktreeReviewCapture } from './worktree-review';
@@ -131,7 +132,7 @@ export function WorktreeFilePane({
     review &&
     reviewScope &&
     reviewScope.organizationId === organizationId &&
-    cloudAgentSessionId.startsWith('workspace_') &&
+    isControlPlaneSessionId(cloudAgentSessionId) &&
     'file' in state
       ? {
           userId: reviewScope.userId,

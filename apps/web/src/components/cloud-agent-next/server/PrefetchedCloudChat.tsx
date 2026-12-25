@@ -12,6 +12,7 @@ import {
   type KiloSessionId,
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
@@ -119,7 +120,7 @@ async function readFirstPage(
   if (signal.aborted) return null;
   const sessionId = session.session_id as KiloSessionId;
   const cloudAgentSessionId = session.cloud_agent_session_id;
-  if (cloudAgentSessionId?.startsWith('workspace_')) {
+  if (cloudAgentSessionId != null && isControlPlaneSessionId(cloudAgentSessionId)) {
     const wirePage = await fetchWebCloudSessionSnapshotPage(
       {
         cloudAgentNext: {
@@ -216,7 +217,10 @@ async function seedCachedTranscript(
 
   let runtimeState: Awaited<ReturnType<typeof readCliSessionRuntimeState>> = null;
   let page: CachedSessionSnapshotPage | null = null;
-  if (loaded.cloud_agent_session_id?.startsWith('workspace_')) {
+  if (
+    loaded.cloud_agent_session_id != null &&
+    isControlPlaneSessionId(loaded.cloud_agent_session_id)
+  ) {
     const runtimeController = new AbortController();
     const transcriptController = new AbortController();
     const abortBoth = () => {

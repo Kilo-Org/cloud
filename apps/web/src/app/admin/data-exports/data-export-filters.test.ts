@@ -6,10 +6,13 @@ import {
   USER_DATA_EXPORT_HEALTH_FILTERS,
   USER_DATA_EXPORT_MAX_PAGE,
   USER_DATA_EXPORT_MAX_SEARCH_LENGTH,
+  USER_DATA_EXPORT_STATUSES,
 } from '@kilocode/uts-contracts';
 
 import {
   applyDataExportFilters,
+  EMAIL_STATUS_FILTER_OPTIONS,
+  HEALTH_FILTER_OPTIONS,
   MAX_PAGE,
   parseDataExportFilters,
   parseEmailStatusFilter,
@@ -17,6 +20,7 @@ import {
   parsePage,
   parseSearch,
   parseStatusFilter,
+  STATUS_FILTER_OPTIONS,
 } from './data-export-filters';
 
 describe('parsePage', () => {
@@ -176,5 +180,30 @@ describe('shared contract alignment', () => {
     expect(parseSearch('x'.repeat(USER_DATA_EXPORT_MAX_SEARCH_LENGTH + 10))).toHaveLength(
       USER_DATA_EXPORT_MAX_SEARCH_LENGTH
     );
+  });
+
+  it('derives health filter options from the shared health filters in order', () => {
+    expect(HEALTH_FILTER_OPTIONS.map(option => option.value)).toEqual([
+      ...USER_DATA_EXPORT_HEALTH_FILTERS,
+    ]);
+    expect(HEALTH_FILTER_OPTIONS.every(option => option.label.length > 0)).toBe(true);
+  });
+
+  it('derives status filter options from the shared statuses with an any sentinel', () => {
+    expect(STATUS_FILTER_OPTIONS).toEqual([
+      { value: 'any', label: 'Any status' },
+      ...USER_DATA_EXPORT_STATUSES.map(status => ({
+        value: status,
+        label: status.charAt(0).toUpperCase() + status.slice(1),
+      })),
+    ]);
+  });
+
+  it('derives email status options from shared statuses with an any sentinel', () => {
+    expect(EMAIL_STATUS_FILTER_OPTIONS.map(option => option.value)).toEqual([
+      'any',
+      ...USER_DATA_EXPORT_EMAIL_STATUSES,
+    ]);
+    expect(EMAIL_STATUS_FILTER_OPTIONS.every(option => option.label.length > 0)).toBe(true);
   });
 });

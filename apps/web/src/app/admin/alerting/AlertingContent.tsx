@@ -40,7 +40,7 @@ export function AlertingContent() {
   const { drafts, updateDraft, addDraft, removeDraft } = useAlertingModelDrafts({
     configs: configsData?.configs,
   });
-  const { baselineByModel, baselineStatus, setLoading, setBaseline, setError } = useBaselineState();
+  const { baselines, setLoading, setBaseline, setError } = useBaselineState();
   const {
     models: addSearchResults,
     isLoading: addSearchLoading,
@@ -103,7 +103,13 @@ export function AlertingContent() {
   };
 
   const applySuggestedDefaults = async (modelId: string) => {
-    const baseline = baselineByModel[modelId] ?? (await loadBaseline(modelId));
+    const entry = baselines[modelId];
+    const baseline =
+      entry?.status === 'loaded' && entry.baseline !== null
+        ? entry.baseline
+        : entry?.status === 'loaded'
+          ? null
+          : await loadBaseline(modelId);
     if (!baseline) {
       toast.error('Baseline not available for suggestions');
       return;
@@ -221,8 +227,7 @@ export function AlertingContent() {
         <AlertingTable
           configs={filteredConfigs}
           drafts={drafts}
-          baselineByModel={baselineByModel}
-          baselineStatus={baselineStatus}
+          baselines={baselines}
           savingAll={savingAll}
           deletingModelId={deletingModelId}
           onToggleEnabled={(modelId, enabled) => updateDraft(modelId, { enabled })}

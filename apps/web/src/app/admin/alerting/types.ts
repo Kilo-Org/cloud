@@ -19,6 +19,11 @@ export type BaselineState = {
   message?: string;
 };
 
+export type BaselineEntry<T> =
+  | { status: 'loading' }
+  | { status: 'loaded'; baseline: T | null }
+  | { status: 'error'; message: string };
+
 export type ModelOption = {
   openrouterId: string;
   name: string;

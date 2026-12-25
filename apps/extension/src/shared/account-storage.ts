@@ -1,4 +1,4 @@
-import { ACCOUNT_CLEANUP_KEY, ACCOUNT_OWNER_KEY } from './account-lifecycle';
+import { ACCOUNT_CLEANUP_KEY, ACCOUNT_MIGRATION_KEY, ACCOUNT_OWNER_KEY } from './account-lifecycle';
 import {
   ACCOUNT_SCOPED_STORE_KEYS,
   AGENT_CONVERSATION_ITEM_STORE_KEY,
@@ -34,6 +34,7 @@ const DEVICE_OWNED_LOCAL_STORAGE_KEYS: ReadonlySet<string> = new Set([
 const LIFECYCLE_LOCAL_STORAGE_KEYS: ReadonlySet<string> = new Set([
   ACCOUNT_OWNER_KEY,
   ACCOUNT_CLEANUP_KEY,
+  ACCOUNT_MIGRATION_KEY,
 ]);
 
 /** The device-code credential of every build before UTS. Nothing reads it; admission removes it so

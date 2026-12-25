@@ -4,6 +4,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_MIGRATION_KEY } from '@/src/shared/account-lifecycle';
 import { UTS_TARGETS } from '@/src/shared/uts-target';
 import { UtsApp } from './uts-app';
 
@@ -37,6 +38,7 @@ const state = vi.hoisted(() => ({
   revokeOrgSessions: vi.fn<() => Promise<void>>(),
   session: undefined as unknown,
   signOutUts: vi.fn<(grant: string | null) => Promise<unknown>>(),
+  snapshotCalls: 0,
   storageValues: new Map<string, unknown>(),
   stored: undefined as unknown,
   writeSession: vi.fn<() => Promise<void>>(),
@@ -76,12 +78,14 @@ vi.mock('#imports', () => ({
       state.storageValues.set(key, value);
       return Promise.resolve();
     },
-    snapshot: () =>
-      Promise.resolve(
+    snapshot: () => {
+      state.snapshotCalls += 1;
+      return Promise.resolve(
         Object.fromEntries(
           [...state.storageValues].map(([key, value]) => [key.replace(/^local:/u, ''), value])
         )
-      ),
+      );
+    },
   },
 }));
 
@@ -206,6 +210,7 @@ beforeEach(() => {
   state.session = signedIn(GRANT_1);
   state.signOutUts.mockReset();
   state.signOutUts.mockResolvedValue({ kind: 'signedOut' });
+  state.snapshotCalls = 0;
   state.storageValues.clear();
   state.stored = activeRecord(GRANT_1);
   state.writeSession.mockReset();
@@ -440,6 +445,57 @@ describe('UTS panel account lifecycle', () => {
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
     // eslint-disable-next-line vitest/prefer-called-times -- conflicting rules require the explicit count form
     expect(state.migrate).toHaveBeenCalledOnce();
+  });
+
+  it('skips the local snapshot once migration is complete for the matching account', async () => {
+    state.storageValues.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({ grantId: GRANT_1, subject: SUBJECT })
+    );
+
+    const first = renderApp();
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.snapshotCalls).toBe(1);
+    expect(state.migrate).not.toHaveBeenCalled();
+    expect(state.storageValues.has(ACCOUNT_MIGRATION_KEY)).toBe(true);
+    first.unmount();
+
+    state.snapshotCalls = 0;
+    renderApp();
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.snapshotCalls).toBe(0);
+    expect(state.migrate).not.toHaveBeenCalled();
+  });
+
+  it('rescans and replaces an unreadable migration marker when the owner matches', async () => {
+    state.storageValues.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({ grantId: GRANT_1, subject: SUBJECT })
+    );
+    state.storageValues.set(ACCOUNT_MIGRATION_KEY, 'not-json');
+
+    renderApp();
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.snapshotCalls).toBe(1);
+    expect(state.migrate).not.toHaveBeenCalled();
+    expect(state.storageValues.get(ACCOUNT_MIGRATION_KEY)).not.toBe('not-json');
+  });
+
+  it('retries admission when the migration marker cannot be read', async () => {
+    state.storageValues.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({ grantId: GRANT_1, subject: SUBJECT })
+    );
+    state.failingGets.add(ACCOUNT_MIGRATION_KEY);
+
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
   });
 
   it('migrates legacy unkeyed stores even when the account owner already matches', async () => {

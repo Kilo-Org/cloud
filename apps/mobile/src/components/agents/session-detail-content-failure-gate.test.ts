@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { type MessageDeliveryState, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
-import { lastVisibleMessageFailure } from './session-detail-content-helpers';
+import { indexMessagesById, lastVisibleMessageFailure } from './session-detail-content-helpers';
 import { assistantMessage, userMessage } from './message-bubble-test-utils';
 
 /** The assistant row that answers `parentID`, as server data links them. */
@@ -63,6 +63,33 @@ describe('lastVisibleMessageFailure', () => {
     expect(failure?.kind).toBe('assistant');
     expect(failure?.title).toBe('Response failed');
     expect(failure?.detailKey).toBe('agentChat.messageFailure.assistantProviderError');
+  });
+
+  it('returns the assistant failure when given a message id index', () => {
+    const messages: StoredMessage[] = [
+      userMessage('m1'),
+      withParent(assistantMessageWithError('m2', 'APIError'), 'm1'),
+    ];
+    const failure = lastVisibleMessageFailure({
+      displayedMessages: messages,
+      messages: indexMessagesById(messages),
+      pendingMessages: noPending,
+      canceledQueuedMessages: nothingCanceled,
+    });
+    expect(failure?.kind).toBe('assistant');
+    expect(failure?.title).toBe('Response failed');
+  });
+
+  it('returns null for an assistant failure with no parent row given an id index', () => {
+    const messages: StoredMessage[] = [assistantMessageWithError('m1', 'APIError')];
+    expect(
+      lastVisibleMessageFailure({
+        displayedMessages: messages,
+        messages: indexMessagesById(messages),
+        pendingMessages: noPending,
+        canceledQueuedMessages: nothingCanceled,
+      })
+    ).toBeNull();
   });
 
   it('returns a credits failure that carries its own action with no preceding user row', () => {

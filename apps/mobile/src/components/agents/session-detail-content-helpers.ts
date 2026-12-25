@@ -97,9 +97,37 @@ export type RetryTarget = {
   replacedMessageIds: readonly string[];
 };
 
+/**
+ * A message list that can be looked up by id, either as the raw transcript or
+ * as an id index built once by `indexMessagesById`.
+ */
+export type MessageLookup = readonly StoredMessage[] | ReadonlyMap<string, StoredMessage>;
+
+/**
+ * Indexes messages by `info.id` in one pass. Ids are never re-admitted, so the
+ * first row with an id wins, matching `Array.prototype.find`.
+ */
+export function indexMessagesById(
+  messages: readonly StoredMessage[]
+): ReadonlyMap<string, StoredMessage> {
+  const byId = new Map<string, StoredMessage>();
+  for (const message of messages) {
+    if (!byId.has(message.info.id)) {
+      byId.set(message.info.id, message);
+    }
+  }
+  return byId;
+}
+
+function findMessageById(messages: MessageLookup, messageId: string): StoredMessage | undefined {
+  return Array.isArray(messages)
+    ? (messages as readonly StoredMessage[]).find(candidate => candidate.info.id === messageId)
+    : (messages as ReadonlyMap<string, StoredMessage>).get(messageId);
+}
+
 export function resolveRetryTarget(
   message: StoredMessage,
-  messages: readonly StoredMessage[]
+  messages: MessageLookup
 ): RetryTarget | null {
   if (message.info.role === 'user') {
     const text = firstHumanText(message.parts);
@@ -134,15 +162,11 @@ export function resolveRetryTarget(
  * or data without the link) has no prompt this tap can re-send, so Retry is
  * suppressed rather than re-sending an unrelated row.
  */
-function repliedToUserRow(
-  message: StoredMessage,
-  messages: readonly StoredMessage[]
-): StoredMessage | null {
+function repliedToUserRow(message: StoredMessage, messages: MessageLookup): StoredMessage | null {
   if (message.info.role !== 'assistant') {
     return null;
   }
-  const parentId = message.info.parentID;
-  const parent = messages.find(candidate => candidate.info.id === parentId);
+  const parent = findMessageById(messages, message.info.parentID);
   return parent?.info.role === 'user' ? parent : null;
 }
 
@@ -160,10 +184,7 @@ function carriesOnlyPromptText(message: StoredMessage, prompt: string): boolean 
  * row. The transcript uses it as the availability gate; the tap itself reads
  * the full target from `resolveRetryTarget`.
  */
-export function resolveRetryPrompt(
-  message: StoredMessage,
-  messages: readonly StoredMessage[]
-): string | null {
+export function resolveRetryPrompt(message: StoredMessage, messages: MessageLookup): string | null {
   return resolveRetryTarget(message, messages)?.prompt ?? null;
 }
 
@@ -171,8 +192,8 @@ type LastVisibleFailureInput = {
   /** The rendered list, in order. Its last entry the transcript renders owns
    * the row above the footer. */
   displayedMessages: readonly StoredMessage[];
-  /** The full list, for the retry prompt's preceding-user search. */
-  messages: readonly StoredMessage[];
+  /** The full list or its id index, for the retry prompt's preceding-user search. */
+  messages: MessageLookup;
   pendingMessages: ReadonlyMap<string, MessageDeliveryState>;
   /** Canceled rows kept locally, keyed by message id. */
   canceledQueuedMessages: ReadonlyMap<string, StoredMessage>;

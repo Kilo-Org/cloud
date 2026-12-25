@@ -2,11 +2,36 @@ import { NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { blacklisted_domains, user_admin_notes } from '@kilocode/db/schema';
-import type { UsersApiResponse } from '@/types/admin';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import {
+  blacklisted_domains,
+  organization_memberships,
+  user_admin_notes,
+} from '@kilocode/db/schema';
+import {
+  autoTopUpFilterValues,
+  blockedStatusFilterValues,
+  hasValidationFilterValues,
+  orgMembershipFilterValues,
+  parseAutoTopUpFilter,
+  parseBlockedStatusFilter,
+  parseHasValidationFilter,
+  parseOrgMembershipFilter,
+  parsePaymentStatusFilter,
+  paymentStatusFilterValues,
+  type UsersApiResponse,
+} from '@/types/admin';
+import type * as AdminModule from '@/types/admin';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@/types/admin', () => {
+  const actual = jest.requireActual<typeof AdminModule>('@/types/admin');
+  return {
+    ...actual,
+    parseAutoTopUpFilter: jest.fn(actual.parseAutoTopUpFilter),
+  };
+});
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
@@ -267,6 +292,126 @@ describe('GET /admin/api/users', () => {
     } finally {
       querySpy.mockRestore();
     }
+  });
+
+  it('exposes one canonical filter contract that normalizes unknown values to all', () => {
+    expect(hasValidationFilterValues).toEqual(['all', 'true', 'false']);
+    expect(blockedStatusFilterValues).toEqual(['all', 'blocked', 'not_blocked']);
+    expect(orgMembershipFilterValues).toEqual(['all', 'in_org', 'not_in_org']);
+    expect(paymentStatusFilterValues).toEqual(['all', 'paid', 'never_paid']);
+    expect(autoTopUpFilterValues).toEqual(['all', 'enabled', 'disabled']);
+
+    for (const value of hasValidationFilterValues) {
+      expect(parseHasValidationFilter(value)).toBe(value);
+    }
+    for (const value of blockedStatusFilterValues) {
+      expect(parseBlockedStatusFilter(value)).toBe(value);
+    }
+    for (const value of orgMembershipFilterValues) {
+      expect(parseOrgMembershipFilter(value)).toBe(value);
+    }
+    for (const value of paymentStatusFilterValues) {
+      expect(parsePaymentStatusFilter(value)).toBe(value);
+    }
+    for (const value of autoTopUpFilterValues) {
+      expect(parseAutoTopUpFilter(value)).toBe(value);
+    }
+
+    for (const parse of [
+      parseHasValidationFilter,
+      parseBlockedStatusFilter,
+      parseOrgMembershipFilter,
+      parsePaymentStatusFilter,
+      parseAutoTopUpFilter,
+    ]) {
+      expect(parse('unknown')).toBe('all');
+      expect(parse(undefined)).toBe('all');
+      expect(parse(null)).toBe('all');
+    }
+  });
+
+  it('applies each shared user filter value and normalizes unknown values to all', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    const matching = await insertTestUser({
+      google_user_email: 'matching@example.com',
+      has_validation_stytch: true,
+      has_validation_novel_card_with_hold: true,
+      blocked_reason: 'blocked for widget',
+      total_microdollars_acquired: 100,
+      auto_top_up_enabled: true,
+    });
+    const opposite = await insertTestUser({
+      google_user_email: 'opposite@example.com',
+      has_validation_stytch: false,
+      has_validation_novel_card_with_hold: false,
+      blocked_reason: null,
+      total_microdollars_acquired: 0,
+      auto_top_up_enabled: false,
+    });
+    const organization = await createTestOrganization('Filter Org', admin.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: matching.id,
+      role: 'member',
+    });
+
+    async function fetchUserIds(params: Record<string, string>) {
+      const url = new URL('https://example.test/admin/api/users');
+      url.search = new URLSearchParams({ limit: '100', ...params }).toString();
+      const response = await GET(new NextRequest(url));
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as UsersApiResponse;
+      return new Set(body.users.map(user => user.id));
+    }
+
+    const cases: [Record<string, string>, string][] = [
+      [{ hasValidationStytch: hasValidationFilterValues[1] }, matching.id],
+      [{ hasValidationStytch: hasValidationFilterValues[2] }, opposite.id],
+      [{ hasValidationNovelCard: hasValidationFilterValues[1] }, matching.id],
+      [{ hasValidationNovelCard: hasValidationFilterValues[2] }, opposite.id],
+      [{ blockedStatus: blockedStatusFilterValues[1] }, matching.id],
+      [{ blockedStatus: blockedStatusFilterValues[2] }, opposite.id],
+      [{ orgMembership: 'in_org' }, matching.id],
+      [{ orgMembership: 'not_in_org' }, opposite.id],
+      [{ paymentStatus: 'paid' }, matching.id],
+      [{ paymentStatus: 'never_paid' }, opposite.id],
+      [{ autoTopUp: 'enabled' }, matching.id],
+      [{ autoTopUp: 'disabled' }, opposite.id],
+    ];
+
+    for (const [params, expectedId] of cases) {
+      const ids = await fetchUserIds(params);
+      expect([...ids].sort()).toContain(expectedId);
+      expect([...ids].sort()).not.toContain(expectedId === matching.id ? opposite.id : matching.id);
+    }
+
+    const fallbackCases: Record<string, string>[] = [
+      {},
+      {
+        hasValidationStytch: 'unknown',
+        hasValidationNovelCard: 'unknown',
+        blockedStatus: 'unknown',
+        orgMembership: 'unknown',
+        paymentStatus: 'unknown',
+        autoTopUp: 'unknown',
+      },
+    ];
+    for (const params of fallbackCases) {
+      const ids = await fetchUserIds(params);
+      expect(ids.has(matching.id)).toBe(true);
+      expect(ids.has(opposite.id)).toBe(true);
+    }
+
+    const parseAutoTopUp = jest.mocked(parseAutoTopUpFilter);
+    parseAutoTopUp.mockReturnValueOnce('disabled');
+    const normalizedIds = await fetchUserIds({ autoTopUp: 'enabled' });
+    expect([...normalizedIds].sort()).toContain(opposite.id);
+    expect(normalizedIds.has(matching.id)).toBe(false);
+    expect(parseAutoTopUp).toHaveBeenCalledWith('enabled');
   });
 
   it('skips enrichment queries when the page has no users', async () => {

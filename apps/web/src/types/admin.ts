@@ -188,3 +188,37 @@ export type SortConfig = {
   field: SortableField;
   direction: 'asc' | 'desc';
 };
+
+export const hasValidationFilterValues = ['all', 'true', 'false'] as const;
+export type HasValidationFilter = (typeof hasValidationFilterValues)[number];
+
+export const blockedStatusFilterValues = ['all', 'blocked', 'not_blocked'] as const;
+export type BlockedStatusFilter = (typeof blockedStatusFilterValues)[number];
+
+export const orgMembershipFilterValues = ['all', 'in_org', 'not_in_org'] as const;
+export type OrgMembershipFilter = (typeof orgMembershipFilterValues)[number];
+
+export const paymentStatusFilterValues = ['all', 'paid', 'never_paid'] as const;
+export type PaymentStatusFilter = (typeof paymentStatusFilterValues)[number];
+
+export const autoTopUpFilterValues = ['all', 'enabled', 'disabled'] as const;
+export type AutoTopUpFilter = (typeof autoTopUpFilterValues)[number];
+
+function parseFilter<T extends string>(value: string | null | undefined, allowed: readonly T[]): T {
+  return allowed.includes(value as T) ? (value as T) : ('all' as T);
+}
+
+export const parseHasValidationFilter = (value: string | null | undefined): HasValidationFilter =>
+  parseFilter(value, hasValidationFilterValues);
+
+export const parseBlockedStatusFilter = (value: string | null | undefined): BlockedStatusFilter =>
+  parseFilter(value, blockedStatusFilterValues);
+
+export const parseOrgMembershipFilter = (value: string | null | undefined): OrgMembershipFilter =>
+  parseFilter(value, orgMembershipFilterValues);
+
+export const parsePaymentStatusFilter = (value: string | null | undefined): PaymentStatusFilter =>
+  parseFilter(value, paymentStatusFilterValues);
+
+export const parseAutoTopUpFilter = (value: string | null | undefined): AutoTopUpFilter =>
+  parseFilter(value, autoTopUpFilterValues);

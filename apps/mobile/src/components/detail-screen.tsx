@@ -4,14 +4,15 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   Platform,
-  ScrollView,
   type ScrollViewInstance,
   type ScrollViewProps,
   useWindowDimensions,
   View,
 } from 'react-native';
 import { useKeyboardState } from 'react-native-keyboard-controller';
+import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
+import { useKeyboardMotionHeight } from '@/components/keyboard-motion-provider';
 import { RefreshProgress } from '@/components/ui/refresh-progress';
 import { scrollFocusedInputAboveKeyboard } from '@/lib/keyboard-reveal';
 import { useDetailScreenBottomPadding, useSideInsetMarginStyle } from '@/lib/screen-insets';
@@ -43,6 +44,9 @@ export function DetailScreenScrollView({
   children,
   style,
   overlayRefreshProgress = false,
+  automaticallyAdjustKeyboardInsets,
+  onLayout,
+  onScroll,
   ...props
 }: DetailScreenScrollViewProps) {
   const paddingBottom = useDetailScreenBottomPadding();
@@ -53,20 +57,24 @@ export function DetailScreenScrollView({
   // opening (the keyboard animation re-insets the content but no layout event
   // fires). Re-run the reveal once the transition has landed; see tab-screen.tsx
   // for the full reasoning.
-  const reservesImeNatively =
-    Platform.OS === 'ios' && props.automaticallyAdjustKeyboardInsets === true;
-  const keyboardOcclusion = useKeyboardState(state => state.height);
+  const reservesImeNatively = Platform.OS === 'ios' && automaticallyAdjustKeyboardInsets === true;
+  const keyboardHeight = useKeyboardMotionHeight();
+  const keyboardVisible = useKeyboardState(state => reservesImeNatively && state.isVisible);
   const { height: windowHeight } = useWindowDimensions();
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const lastFrameRef = useRef<{ width: number; height: number } | null>(null);
   const revealTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const offsetRef = useRef(0);
   const occlusionRef = useRef(0);
-  occlusionRef.current = keyboardOcclusion;
+  occlusionRef.current = Math.max(keyboardHeight.value, 0);
+  const keyboardInsetStyle = useAnimatedStyle(() => ({
+    marginBottom: Math.max(keyboardHeight.value, 0),
+  }));
   const scheduleReveal = useCallback(() => {
     clearTimeout(revealTimerRef.current);
     revealTimerRef.current = setTimeout(() => {
       revealTimerRef.current = undefined;
+      occlusionRef.current = Math.max(keyboardHeight.value, 0);
       scrollFocusedInputAboveKeyboard({
         current: scrollRef.current,
         offsetRef,
@@ -74,57 +82,62 @@ export function DetailScreenScrollView({
         windowHeight,
       });
     }, 400);
-  }, [windowHeight]);
+  }, [keyboardHeight, windowHeight]);
   useEffect(() => {
-    const active = reservesImeNatively && keyboardOcclusion > 0;
-    if (active) {
+    if (keyboardVisible) {
       scheduleReveal();
     }
     return () => {
       clearTimeout(revealTimerRef.current);
     };
-  }, [keyboardOcclusion, reservesImeNatively, scheduleReveal]);
-  const handleFrameLayout = (event: LayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
-    const last = lastFrameRef.current;
-    lastFrameRef.current = { width, height };
-    if (
-      reservesImeNatively &&
-      keyboardOcclusion > 0 &&
-      last != null &&
-      (last.width !== width || last.height !== height)
-    ) {
-      // The layout event fires before the scroll view has re-laid out its
-      // content at the new frame, so revealing synchronously scrolls against
-      // stale geometry. The reveal timer defers past it.
-      scheduleReveal();
-    }
-    props.onLayout?.(event);
-  };
+  }, [keyboardVisible, scheduleReveal]);
+  const handleFrameLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      const last = lastFrameRef.current;
+      lastFrameRef.current = { width, height };
+      if (
+        reservesImeNatively &&
+        keyboardHeight.value > 0 &&
+        last != null &&
+        (last.width !== width || last.height !== height)
+      ) {
+        // The layout event fires before the scroll view has re-laid out its
+        // content at the new frame, so revealing synchronously scrolls against
+        // stale geometry. The reveal timer defers past it.
+        scheduleReveal();
+      }
+      onLayout?.(event);
+    },
+    [keyboardHeight, onLayout, reservesImeNatively, scheduleReveal]
+  );
+  const handleScroll = useCallback(
+    (event: ScrollEvent) => {
+      offsetRef.current = event.nativeEvent.contentOffset.y;
+      onScroll?.(event);
+    },
+    [onScroll]
+  );
   const refreshBand = props.refreshControl ? (
     <RefreshProgress refreshControl={props.refreshControl} />
   ) : null;
   return (
-    <ScrollView
+    <Animated.ScrollView
       {...props}
       ref={scrollRef}
       onLayout={handleFrameLayout}
-      onScroll={(event: ScrollEvent) => {
-        offsetRef.current = event.nativeEvent.contentOffset.y;
-        props.onScroll?.(event);
-      }}
+      onScroll={handleScroll}
       // The wrapper reserves the IME in the frame itself; the native inset
       // would shrink the visible content a second time.
       automaticallyAdjustKeyboardInsets={false}
       style={[
         style,
-        {
-          // No tab-bar band here: the trailing spacer carries the bottom
-          // padding while the keyboard is down, and the IME occlusion replaces
-          // it while the keyboard is up.
-          marginBottom: Math.max(keyboardOcclusion, 0),
-          ...sideInsetMarginStyle,
-        },
+        // No tab-bar band here: the trailing spacer carries the bottom
+        // padding while the keyboard is down, and the IME occlusion replaces
+        // it while the keyboard is up. Driven on the UI thread so every IME
+        // animation frame moves the frame without a React render.
+        keyboardInsetStyle,
+        sideInsetMarginStyle,
       ]}
     >
       {refreshBand !== null && overlayRefreshProgress ? (
@@ -136,6 +149,6 @@ export function DetailScreenScrollView({
       )}
       {children}
       <View style={{ height: paddingBottom }} pointerEvents="none" />
-    </ScrollView>
+    </Animated.ScrollView>
   );
 }

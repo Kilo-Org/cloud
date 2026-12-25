@@ -1,7 +1,7 @@
 /**
- * Every workflow file in Kilo-Org/cloud's `.github/workflows`. `ci-cloud-policies.test.ts` presents
- * a token of each one to every cloud CI policy, so the list must match the directory: a PR that
- * adds or removes a workflow file updates it.
+ * Every workflow file in Kilo-Org/cloud's `.github/workflows` plus any workflow file a shipped
+ * cloud policy names. `ci-cloud-policies.test.ts` presents a token of each one to every cloud CI
+ * policy, so a PR that adds or removes a workflow file updates it.
  */
 export const CLOUD_WORKFLOW_FILES = [
   'byoc-image-release.yml',
@@ -30,6 +30,7 @@ export const CLOUD_WORKFLOW_FILES = [
   'extension-store-release.yml',
   'infra-apply.yml',
   'infra-plan.yml',
+  'infra-self-serve-apply.yml',
   'install-vercel-cli.yml',
   'kilo-app-changelog-history.yml',
   'kilo-app-ci.yml',

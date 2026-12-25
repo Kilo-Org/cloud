@@ -166,6 +166,22 @@ describe('OrganizationProvidersAndModelsScreen query guards', () => {
     expect(form.props.catalogUnavailable).toBe(true);
   });
 
+  it('keeps the catalog unavailable while a retry after failure is pending', () => {
+    setCatalog({ isPending: false, isError: true, isFetching: false });
+    mount();
+
+    setCatalog({ isPending: true, isError: false, isFetching: true });
+    act(() => {
+      renderer?.update(createElement(OrganizationProvidersAndModelsScreen));
+    });
+    if (!renderer) {
+      throw new Error('Missing screen renderer');
+    }
+    const form = renderer.root.findByType('ModelAccessForm' as never);
+    expect(form.props.catalogIsPending).toBe(true);
+    expect(form.props.catalogUnavailable).toBe(true);
+  });
+
   it('keeps the first-paint skeleton until the available models settle', () => {
     h.models.isPending = true;
     const root = mount();

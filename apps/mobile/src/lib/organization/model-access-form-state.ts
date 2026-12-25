@@ -42,8 +42,9 @@ export function formEdits({
 
 /**
  * The screen-level notice the form shows above the tab control, by its copy key,
- * or null when both lists have the data they need. A still-loading catalog is
- * not missing data: the notice stays hidden until the query settles. One notice
+ * or null when both lists have the data they need. A first-loading catalog is
+ * not missing data: the notice stays hidden until the query settles, unless a
+ * previous failure owns the loading state while its retry runs. One notice
  * covers both missing-data states: the catalog failed to load, or it loaded
  * without naming any provider.
  */
@@ -55,11 +56,11 @@ export function providerDataNotice(params: {
   catalogProvidersEmpty: boolean;
   providersEmpty: boolean;
 }): string | null {
-  if (params.catalogIsPending) {
-    return null;
-  }
   if (params.catalogUnavailable) {
     return 'organizationModelAccess.catalogUnavailable';
+  }
+  if (params.catalogIsPending) {
+    return null;
   }
   return params.providersEmpty || params.catalogProvidersEmpty
     ? 'organizationModelAccess.providersUnavailable'

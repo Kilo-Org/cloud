@@ -28,6 +28,12 @@ describe('providerDataNotice', () => {
     ).toBeNull();
   });
 
+  it('keeps the failed-catalog notice while its retry is pending', () => {
+    expect(
+      providerDataNotice({ ...COMPLETE, catalogUnavailable: true, catalogIsPending: true })
+    ).toBe('organizationModelAccess.catalogUnavailable');
+  });
+
   it('names the failed catalog first, whatever the provider rows hold', () => {
     expect(providerDataNotice({ ...COMPLETE, catalogUnavailable: true })).toBe(
       'organizationModelAccess.catalogUnavailable'

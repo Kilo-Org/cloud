@@ -289,8 +289,18 @@ export function ModelAccessForm({
   // disabled for the same reason the two lists are; the rest of the reading —
   // a clean draft, a save in flight, a refused payload — holds either way.
   const cannotSave = !canEdit || !dirty || saving || savePayload.kind !== 'ready';
+  // A failed catalog query holds no cached data, so TanStack Query flips it back
+  // to pending while its retry runs. Remember the failure for this mount so the
+  // notice and its loading Retry stay visible across that wait, while a first
+  // load remains notice-free.
+  const catalogFailedRef = useRef(false);
+  if (catalogUnavailable) {
+    catalogFailedRef.current = true;
+  } else if (!catalogIsPending) {
+    catalogFailedRef.current = false;
+  }
   const noticeFacts = {
-    catalogUnavailable,
+    catalogUnavailable: catalogUnavailable || (catalogIsPending && catalogFailedRef.current),
     catalogIsPending,
     catalogProvidersEmpty,
     providersEmpty,

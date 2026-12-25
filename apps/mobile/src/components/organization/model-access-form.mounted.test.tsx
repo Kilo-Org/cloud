@@ -651,20 +651,33 @@ describe('ModelAccessForm with a pending catalog', () => {
       catalog: [],
       catalogIsPending: true,
       models: MODELS,
-      modelAllowList: ['anthropic/claude', 'openai/gpt'],
     });
     changeDraft(root, toggleModel(modelDraft(root), 'openai/gpt', false));
 
     const mounted = renderWithCatalog(['anthropic'], {
-      catalog: CATALOG,
+      catalog: WIDE_CATALOG,
       catalogIsPending: false,
       models: MODELS,
-      modelAllowList: ['anthropic/claude', 'openai/gpt'],
     });
 
-    expect(modelDraft(mounted).modelAllowList).toEqual(['anthropic/claude']);
+    expect(modelDraft(mounted).modelAllowList).toEqual(['anthropic/claude', 'google/gemini']);
     selectTab(mounted, 'providers');
     expect(list(mounted, 'ProviderAllowList').props.disabled).toBe(false);
+  });
+
+  it('keeps the failure notice and loading retry visible while the retry runs', () => {
+    const root = render(['anthropic'], { catalogUnavailable: true });
+    expect(buttonWithLabel(root, i18n.t('common.retry')).props.loading).toBe(false);
+
+    renderWithCatalog(['anthropic'], {
+      catalog: [],
+      catalogIsPending: true,
+      catalogIsFetching: true,
+    });
+
+    const texts = root.findAllByType('Text' as never).map(node => node.props.children);
+    expect(texts).toContain(i18n.t('organizationModelAccess.catalogUnavailable'));
+    expect(buttonWithLabel(root, i18n.t('common.retry')).props.loading).toBe(true);
   });
 });
 

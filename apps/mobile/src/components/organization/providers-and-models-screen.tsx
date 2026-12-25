@@ -1,5 +1,5 @@
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -77,6 +77,21 @@ export function OrganizationProvidersAndModelsScreen() {
     () => Object.fromEntries((providerNameRows.data ?? []).map(row => [row.slug, row.displayName])),
     [providerNameRows.data]
   );
+  // The catalog query has no cached data when it fails, so TanStack Query flips
+  // it back to pending while its retry runs. Remember the failure for this
+  // organization so the form keeps the retry notice and its loading state up.
+  const catalogFailureRef = useRef<{ organizationId: string | null; failed: boolean }>({
+    organizationId,
+    failed: false,
+  });
+  if (catalogFailureRef.current.organizationId !== organizationId) {
+    catalogFailureRef.current = { organizationId, failed: false };
+  }
+  if (catalog.data != null) {
+    catalogFailureRef.current.failed = false;
+  } else if (catalog.isError) {
+    catalogFailureRef.current.failed = true;
+  }
 
   if (isResolving || organizationId == null || org == null) {
     return <OrganizationBoundary title={t(TITLE_KEY)} />;
@@ -166,7 +181,9 @@ export function OrganizationProvidersAndModelsScreen() {
         models={models.data.data}
         catalog={catalog.data ?? []}
         catalogIsPending={catalog.isPending}
-        catalogUnavailable={catalog.data == null && catalog.isError}
+        catalogUnavailable={
+          catalog.data == null && (catalog.isError || catalogFailureRef.current.failed)
+        }
         catalogIsFetching={catalog.isFetching}
         onRetryCatalog={() => void catalog.refetch()}
         providerAllowList={membership.data.settings.provider_allow_list}

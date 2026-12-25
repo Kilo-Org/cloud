@@ -213,7 +213,9 @@ describe('organizations usage details trpc router', () => {
         .update(organizations)
         .set({ plan: 'enterprise', parent_organization_id: parent.id })
         .where(eq(organizations.id, testOrganization.id));
-      const caller = await createCallerForUser(memberUser.id);
+      const caller = await createCallerForUser(memberUser.id, {
+        browserSso: { ssoOrganizationId: parent.id },
+      });
 
       try {
         const result = await caller.organizations.usageDetails.getRecommendations({

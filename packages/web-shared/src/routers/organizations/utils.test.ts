@@ -2562,6 +2562,72 @@ describe('organization credential binding', () => {
       )
     ).resolves.toBe('owner');
   });
+
+  test('the support-aware resolver refuses legacy and unwrapped personal bearers on SSO-required organizations', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    const legacyCtx = { ...utsCtx(user), userBearerFamily: undefined };
+
+    for (const ctx of [legacyCtx, utsCtx(user)]) {
+      await expect(ensureOrganizationAccess(ctx, organization.id)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    }
+
+    const plain = await ownedOrganization(user.id);
+    for (const ctx of [legacyCtx, utsCtx(user)]) {
+      await expect(ensureOrganizationAccess(ctx, plain.id)).resolves.toBe('owner');
+    }
+  });
+
+  test('the batched resolver refuses legacy and unwrapped personal bearers on SSO-required organizations', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    const legacyCtx = { ...utsCtx(user), userBearerFamily: undefined };
+
+    for (const ctx of [legacyCtx, utsCtx(user)]) {
+      await expect(ensureOrganizationsAccess(ctx, [organization.id])).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    }
+
+    const plain = await ownedOrganization(user.id);
+    for (const ctx of [legacyCtx, utsCtx(user)]) {
+      await expect(ensureOrganizationsAccess(ctx, [plain.id])).resolves.toBeUndefined();
+    }
+  });
+
+  test('the batched resolver keeps grant-based non-interactive admission on SSO-required organizations', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    for (const ctx of [
+      utsCtx(user, { signedOrganizationId: organization.id }),
+      { ...utsCtx(user), userBearerFamily: undefined, delegatedWorkload: true },
+      { ...utsCtx(user), userBearerFamily: undefined, credential: 'service_assertion' as const },
+      {
+        ...utsCtx(user),
+        userBearerFamily: undefined,
+        cloudAgentAuthority: { ownerId: user.id } as unknown as TRPCContext['cloudAgentAuthority'],
+      },
+    ]) {
+      await expect(ensureOrganizationsAccess(ctx, [organization.id])).resolves.toBeUndefined();
+    }
+
+    for (const ctx of [
+      { ...utsCtx(user), credential: 'delegated_workload' as const },
+      { ...utsCtx(user), userBearerFamily: undefined, credential: 'delegated_workload' as const },
+      { ...utsCtx(user), userBearerFamily: undefined, tokenSource: 'cloud-agent' },
+      { ...utsCtx(user), userBearerFamily: undefined, tokenSource: 'kilo-chat' },
+    ]) {
+      await expect(ensureOrganizationsAccess(ctx, [organization.id])).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    }
+  });
 });
 
 /**

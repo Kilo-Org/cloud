@@ -26,11 +26,14 @@ import {
   type BrowserSsoContext,
   decideOrganizationSsoPolicy,
   type EffectiveOrganizationSsoPolicy,
+  interactiveSsoProof,
+  NO_SSO_PROOF,
   type OrganizationSsoInput,
   type OrganizationSsoRow,
   type SsoAuthorityRow,
   type SsoPolicyMisconfigurationReason,
   type SsoDomainAuthority,
+  type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
@@ -537,13 +540,73 @@ export type InteractiveOrganizationSsoContext = {
    * WorkOS organization a UTS browser session attests.
    */
   browserSso?: BrowserSsoContext;
+  /** Verified credential provenance that distinguishes grant-based workload credentials. */
+  user?: { is_bot?: boolean; [key: string]: unknown };
+  botId?: string;
+  cloudAgentAuthority?: unknown;
+  delegatedWorkload?: boolean;
+  internalApiUse?: boolean;
+  credential?: string;
+  authViaToken?: boolean;
+  tokenSource?: string | null;
 };
 
 /**
- * The SSO context of a personal UTS user bearer (no signed organization) that names an
+ * The SSO proof a credential carries, or null when the credential is a verified grant-based
+ * non-interactive credential that keeps its grant-based admission. Interactive UTS bearers and
+ * browser sessions carry their verified proof; every other credential (legacy Kilo API bearers
+ * and unwrapped personal non-interactive UTS bearers included) proves no SSO sign-in so it is
+ * evaluated against the target organization's live policy and fails closed there.
+ */
+export function resolveOrganizationSsoProof(
+  ctx: InteractiveOrganizationSsoContext
+): SsoProof | null {
+  if (ctx.userBearerFamily === 'uts') {
+    const sso = ctx.utsInteractiveSso;
+    if (sso !== undefined) {
+      return interactiveSsoProof({
+        amr: sso.amr,
+        tokenOrganizationId: ctx.signedOrganizationId,
+        workosOrganizationId: sso.ssoOrganizationId,
+      });
+    }
+    if (isGrantBasedNonInteractiveCredential(ctx)) return null;
+    return NO_SSO_PROOF;
+  }
+  if (ctx.browserSso !== undefined) {
+    return browserSsoProof({
+      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+    });
+  }
+  if (isGrantBasedNonInteractiveCredential(ctx)) return null;
+  return NO_SSO_PROOF;
+}
+
+function isGrantBasedNonInteractiveCredential(ctx: InteractiveOrganizationSsoContext): boolean {
+  if (ctx.userBearerFamily === 'uts') {
+    // A verified UTS workload grant bound to an organization keeps its grant-based
+    // admission. A legacy Kilo credential never sets userBearerFamily.
+    return ctx.utsInteractiveSso === undefined && typeof ctx.signedOrganizationId === 'string';
+  }
+  // Only verified credential provenance exempts a non-interactive credential. A legacy
+  // Kilo token's derived credential kind and token source come from its own claims, so
+  // neither is trusted here.
+  return (
+    ctx.user?.is_bot === true ||
+    ctx.botId !== undefined ||
+    ctx.cloudAgentAuthority !== undefined ||
+    ctx.delegatedWorkload === true ||
+    ctx.internalApiUse === true ||
+    ctx.credential === 'service_assertion'
+  );
+}
+
+/**
+ * The SSO context of a personal UTS credential (no signed organization) that names an
  * organization in its input. It answers to that organization's live SSO policy with the
  * interactive sign-in it carries; one without interactive provenance proves no SSO sign-in, so it
- * never takes the grant-based admission a workload or delegated bearer keeps.
+ * never takes the grant-based admission a workload or delegated credential keeps.
  */
 export function personalUtsBearerSsoContext<T extends InteractiveOrganizationSsoContext>(
   ctx: T
@@ -559,41 +622,37 @@ export function personalUtsBearerSsoContext<T extends InteractiveOrganizationSso
 }
 
 /**
- * A verified interactive UTS user bearer answers to the target organization's live SSO policy once
- * the procedure or route names it: a personal bearer carries no route organization, so the bearer
- * gate could not apply the policy. A workload or delegated bearer carries no `utsInteractiveSso`
- * and keeps its grant-based admission; a non-SSO organization admits every interactive credential.
- * A failed policy read refuses with a retryable 503 rather than failing open.
+ * A verified interactive UTS credential answers to the target organization's live SSO policy
+ * once the procedure or route names it: a personal credential carries no route organization, so
+ * the request gate could not apply the policy. A verified workload or delegated credential keeps
+ * its grant-based admission; a non-SSO organization admits every interactive credential. A failed
+ * policy read refuses with a retryable 503 rather than failing open.
  */
 export async function assertOrganizationSso(
   ctx: InteractiveOrganizationSsoContext,
   organizationId: string,
   fromDb: DrizzleConnection = db
 ): Promise<void> {
-  const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily !== 'uts' || sso === undefined) {
-    // Browser credentials carry verified SSO provenance instead of a bearer
-    // `amr`: enforce the target organization's live policy against it. A
-    // non-SSO organization admits every browser credential.
-    if (ctx.browserSso === undefined) return;
-    let policy: EffectiveOrganizationSsoPolicy;
+  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
+    let admitted: boolean;
     try {
-      policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, fromDb);
+      admitted = await admitsInteractiveOrganizationCredential(fromDb, {
+        organizationId,
+        amr: ctx.utsInteractiveSso.amr,
+        ...(ctx.signedOrganizationId !== undefined && {
+          tokenOrganizationId: ctx.signedOrganizationId,
+        }),
+        ...(ctx.utsInteractiveSso.ssoOrganizationId !== undefined && {
+          ssoOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
+        }),
+      });
     } catch {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: 'Organization SSO policy is unavailable',
       });
     }
-    if (
-      !admitsSsoPolicy(
-        policy,
-        browserSsoProof({
-          kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-          workosOrganizationId: ctx.browserSso.workosOrganizationId,
-        })
-      )
-    ) {
+    if (!admitted) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'This organization requires SSO sign-in',
@@ -601,23 +660,29 @@ export async function assertOrganizationSso(
     }
     return;
   }
-  let admitted: boolean;
+  const proof = resolveOrganizationSsoProof(ctx);
+  if (proof === null) return;
+  let policy: EffectiveOrganizationSsoPolicy;
   try {
-    admitted = await admitsInteractiveOrganizationCredential(fromDb, {
-      organizationId,
-      amr: sso.amr,
-      ...(ctx.signedOrganizationId !== undefined && {
-        tokenOrganizationId: ctx.signedOrganizationId,
-      }),
-      ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
-    });
+    policy = await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase(), fromDb);
   } catch {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Organization SSO policy is unavailable',
     });
   }
-  if (!admitted) {
+  if (!admitsSsoPolicy(policy, proof)) {
+    // A credential with no SSO proof carries no policy answer for an organization that does
+    // not exist (missing or soft-deleted): there is no live policy to enforce, and the
+    // membership and visibility checks that call this helper already refuse or hide such an
+    // organization. Required and misconfigured policies on a live organization still refuse.
+    if (
+      proof.kind === 'none' &&
+      policy.status === 'misconfigured' &&
+      policy.reason === 'organization_not_found'
+    ) {
+      return;
+    }
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'This organization requires SSO sign-in',

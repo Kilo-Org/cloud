@@ -55,7 +55,10 @@ import {
   isRetiredInternalBotBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
-import { readWorktreeSessionManifest } from '@/lib/cloud-agent/worktree-session-manifest';
+import {
+  manifestContainsSessionValue,
+  readWorktreeSessionManifest,
+} from '@/lib/cloud-agent/worktree-session-manifest';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
 import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
 import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
@@ -3513,10 +3516,7 @@ export const adminRouter = createTRPCRouter({
               and(
                 isNull(cloud_agent_worktrees.deletion_started_at),
                 isNull(cloud_agent_worktrees.deletion_completed_at),
-                sql`EXISTS (
-                  SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-                  WHERE entry->>'sessionId' = ${input.session_id}
-                )`
+                manifestContainsSessionValue('sessionId', input.session_id)
               )
             )
             .limit(1);

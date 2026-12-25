@@ -170,6 +170,32 @@ describe('readSessionComputeCharges', () => {
     ).resolves.toMatchObject({ amountMicrodollars: 3000, seconds: 120, scope: 'workspace' });
   });
 
+  it('does not fall back to a legacy row whose workspace is being deleted', async () => {
+    await db
+      .update(cloud_agent_worktrees)
+      .set({
+        session_manifest: [],
+        deletion_started_at: new Date().toISOString(),
+      })
+      .where(eq(cloud_agent_worktrees.worktree_id, WORKTREE_ID));
+    await db.insert(cli_sessions_v2).values({
+      session_id: SESSION_ID,
+      cloud_agent_session_id: CLOUD_SESSION_ID,
+      cloud_agent_worktree_id: WORKTREE_ID,
+      kilo_user_id: USER_ID,
+      organization_id: null,
+      created_on_platform: 'cloud-agent-web',
+    });
+
+    await expect(
+      readSessionComputeCharges(db, {
+        kiloSessionId: SESSION_ID,
+        userId: USER_ID,
+        organizationId: null,
+      })
+    ).resolves.toBeNull();
+  });
+
   it('charges a workspace whose chat has no legacy session row', async () => {
     await expect(
       readSessionComputeCharges(db, {

@@ -1239,6 +1239,49 @@ describe('SessionHistoryScreen', () => {
     expect(handleRefetchSpy).not.toHaveBeenCalled();
   });
 
+  it('reconciles stored history when leaving search after a focus refresh', async () => {
+    listState.isSearching = true;
+    const queryClient = createTestQueryClient();
+    const renderer = await renderScreen(queryClient);
+
+    act(() => {
+      fireFocus();
+    });
+    expect(searchRefetchSpy).toHaveBeenCalledTimes(1);
+    expect(handleRefetchSpy).not.toHaveBeenCalled();
+
+    listState.isSearching = false;
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(SessionHistoryScreen)
+        )
+      );
+    });
+    expect(handleRefetchSpy).toHaveBeenCalledTimes(1);
+
+    // The deferred refresh settles once, and the next focus refetches stored
+    // history normally instead of replaying the search refresh.
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(SessionHistoryScreen)
+        )
+      );
+    });
+    expect(handleRefetchSpy).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      fireFocus();
+    });
+    expect(handleRefetchSpy).toHaveBeenCalledTimes(2);
+    expect(searchRefetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('refetches stored sessions on foreground while focused', async () => {
     await renderScreen();
 

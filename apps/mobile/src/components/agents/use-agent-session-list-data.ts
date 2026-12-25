@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import { mergeProjectOptions } from '@/components/agents/platform-filter-rows';
 import {
@@ -104,13 +104,25 @@ export function useAgentSessionListData(options: {
     }
     await search.refetch();
   }, [activeIsError, isSearching, refetch, search]);
+  const deferredStoredRefetchRef = useRef(false);
   const handleRefetch = useCallback(async () => {
     if (isSearching) {
+      // The stored list is hidden while a search owns the body; queue its
+      // refresh so clearing the search does not reveal stale history.
+      deferredStoredRefetchRef.current = true;
       await search.refetch();
       return;
     }
+    deferredStoredRefetchRef.current = false;
     await refetch();
   }, [isSearching, refetch, search]);
+  useEffect(() => {
+    if (isSearching || !deferredStoredRefetchRef.current) {
+      return;
+    }
+    deferredStoredRefetchRef.current = false;
+    void refetch();
+  }, [isSearching, refetch]);
   const effectiveSearchQuery = selectEffectiveSearchQuery({
     isSearching,
     isPending: search.isPending,

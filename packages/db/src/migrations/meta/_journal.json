@@ -3977,6 +3977,13 @@
       "when": 1798155000000,
       "tag": "0567_demote_invalid_personal_github_workflow_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 568,
+      "version": "7",
+      "when": 1798160000000,
+      "tag": "0568_cli_sessions_v2_repo_usage_ranking_index",
+      "breakpoints": true
     }
   ]
 }

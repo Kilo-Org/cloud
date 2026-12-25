@@ -947,6 +947,39 @@ describe('UTS Cloud Agent control tokens', () => {
       })
     ).rejects.toMatchObject({ status: 503 });
   });
+
+  test('shares the per-request SSO policy read across repeated UTS control-token requests', async () => {
+    const current = await user();
+    const organization = await organizationFor(current.id);
+    await requireSsoForOrganization(organization.id);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: current.id,
+      role: 'member',
+    });
+    const callerExp = Math.floor(Date.now() / 1000) + 600;
+    const token = utsBearer({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      exp: callerExp,
+    });
+    const headers = bearer(token);
+    mockBearerFamily.mockReturnValue('uts');
+    mockVerifyUts
+      .mockResolvedValueOnce(verifiedCaller(current.id, null, callerExp, { amr: ['sso'] }))
+      .mockResolvedValueOnce(verifiedCaller(current.id, null, callerExp, { amr: ['sso'] }));
+
+    await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers,
+      organizationId: organization.id,
+    });
+    await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers,
+      organizationId: organization.id,
+    });
+
+    expect(mockResolveSsoPolicy).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoPolicy).toHaveBeenCalledWith(organization.id);
+  });
 });
 
 describe('SSO enforcement per credential family in getResourceDelegationAuthority', () => {

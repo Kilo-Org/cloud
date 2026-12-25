@@ -243,10 +243,6 @@ const mockFetchGitLabRepositoriesForOrganization = jest.fn<
     instanceUrl?: string;
   }>
 >();
-const mockValidateGitLabRepoAccessForOrganization =
-  jest.fn<(organizationId: string, actorUserId: string, projectPath: string) => Promise<boolean>>();
-const mockGetGitLabInstanceUrlForOrganization =
-  jest.fn<(organizationId: string) => Promise<string>>();
 const mockBuildGitLabCloneUrl = jest.fn<(projectPath: string, instanceUrl: string) => string>();
 const mockCaptureException = jest.fn();
 const mockOrderRepositoriesByUsage =
@@ -260,21 +256,6 @@ const mockOrderRepositoriesByUsage =
       headersList?: Headers;
     }) => Promise<T[]>
   >();
-const mockFetchRepositoryUsageByKey = jest.fn<
-  (params: {
-    userId: string;
-    organizationId: string | null;
-    headersList?: Headers;
-  }) => Promise<Map<string, { count: number; latestUsedAt: string }> | null>
->(async () => null);
-const mockSortRepositoriesByUsage = jest.fn(
-  <T extends { fullName: string }>(params: {
-    platform: 'github' | 'gitlab' | 'bitbucket';
-    repositories: T[];
-    usageByKey: Map<string, { count: number; latestUsedAt: string }> | null;
-    gitlabInstanceUrl?: string;
-  }): T[] => params.repositories
-);
 const mockEnsureOrganizationAccess =
   jest.fn<typeof OrganizationUtilsModule.ensureOrganizationAccess>();
 const mockEnsureMemberOrganizationAccess =
@@ -346,8 +327,6 @@ jest.mock('@/lib/cloud-agent/github-integration-resolution', () => ({
 jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
   buildGitLabCloneUrl: mockBuildGitLabCloneUrl,
   fetchGitLabRepositoriesForOrganization: mockFetchGitLabRepositoriesForOrganization,
-  getGitLabInstanceUrlForOrganization: mockGetGitLabInstanceUrlForOrganization,
-  validateGitLabRepoAccessForOrganization: mockValidateGitLabRepoAccessForOrganization,
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -356,9 +335,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 jest.mock('@/lib/cloud-agent/order-repositories', () => ({
-  fetchRepositoryUsageByKey: mockFetchRepositoryUsageByKey,
   orderRepositoriesByUsage: mockOrderRepositoriesByUsage,
-  sortRepositoriesByUsage: mockSortRepositoriesByUsage,
 }));
 
 jest.mock('@/lib/cloud-agent/session-ownership', () => ({
@@ -1795,7 +1772,7 @@ describe('organizationCloudAgentNextRouter worktree changes access', () => {
     );
 
     it.each(['foreign owner', 'different organization', 'personal session', 'missing session'])(
-      'denies %s before token creation or the Worker call',
+      'denies %s before the Worker call',
       async scenario => {
         const user = scenario === 'foreign owner' ? otherMember : owner;
         const overrides =
@@ -1807,7 +1784,7 @@ describe('organizationCloudAgentNextRouter worktree changes access', () => {
                 ? { cloudAgentSessionId: 'workspace_22345678-1234-4234-9234-123456789abc' }
                 : {};
         await expect(call(user, overrides)).rejects.toMatchObject({ code: 'FORBIDDEN' });
-        expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+        expect(mockCreateControlTokenForRequest).toHaveBeenCalledTimes(1);
         expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
         expect(mockGetEgressAudit).not.toHaveBeenCalled();
       }
@@ -1823,7 +1800,7 @@ describe('organizationCloudAgentNextRouter worktree changes access', () => {
           )
         );
       await expect(call()).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+      expect(mockCreateControlTokenForRequest).toHaveBeenCalledTimes(1);
       expect(mockGetEgressAudit).not.toHaveBeenCalled();
     });
 
@@ -2591,6 +2568,7 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockOrderRepositoriesByUsage.mockImplementation(async ({ repositories }) => repositories);
   });
 
   it.each([
@@ -2669,14 +2647,11 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
           'agent'
         );
       }
-      expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
+      expect(mockOrderRepositoriesByUsage).toHaveBeenCalledWith({
         userId: 'member-user',
         organizationId: ORGANIZATION_ID,
-      });
-      expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
         platform: platformKey,
         repositories: [],
-        usageByKey: null,
       });
       expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
     }
@@ -2747,16 +2722,15 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
       caller.listGitHubRepositories({ organizationId: ORGANIZATION_ID, forceRefresh: false })
     ).rejects.toThrow('You do not have access to this organization');
     expect(mockFetchGitHubRepositoriesForOrganization).not.toHaveBeenCalled();
-    expect(mockFetchRepositoryUsageByKey).not.toHaveBeenCalled();
-    expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
+    expect(mockOrderRepositoriesByUsage).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['GitHub', 'listGitHubRepositories', mockFetchGitHubRepositoriesForOrganization],
-    ['GitLab', 'listGitLabRepositories', mockFetchGitLabRepositoriesForOrganization],
+    ['GitHub', 'listGitHubRepositories', mockFetchGitHubRepositoriesForOrganization, 'github'],
+    ['GitLab', 'listGitLabRepositories', mockFetchGitLabRepositoriesForOrganization, 'gitlab'],
   ] as const)(
     'forwards request headers when ranking organization %s repositories',
-    async (_, method, fetchRepositories) => {
+    async (_, method, fetchRepositories, platform) => {
       fetchRepositories.mockResolvedValue({
         repositories: [],
         integrationInstalled: true,
@@ -2770,9 +2744,11 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
 
       await caller[method]({ organizationId: ORGANIZATION_ID, forceRefresh: false });
 
-      expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
+      expect(mockOrderRepositoriesByUsage).toHaveBeenCalledWith({
         userId: 'member-user',
         organizationId: ORGANIZATION_ID,
+        platform,
+        repositories: [],
         headersList,
       });
     }
@@ -2790,10 +2766,11 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
 
     await caller.listGitLabRepositories({ organizationId: ORGANIZATION_ID, forceRefresh: false });
 
-    expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
+    expect(mockOrderRepositoriesByUsage).toHaveBeenCalledWith({
+      userId: 'member-user',
+      organizationId: ORGANIZATION_ID,
       platform: 'gitlab',
       repositories,
-      usageByKey: null,
       gitlabInstanceUrl: 'https://gitlab.example.com',
     });
   });
@@ -2823,7 +2800,7 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
     await expect(
       caller.listGitHubRepositories({ organizationId: ORGANIZATION_ID, forceRefresh: false })
     ).rejects.toThrow('provider down');
-    expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
+    expect(mockOrderRepositoriesByUsage).not.toHaveBeenCalled();
   });
 
   it('does not strip platformIntegrationId/githubAppType from organization GitHub repositories in the response', async () => {
@@ -2916,6 +2893,104 @@ describe('organizationCloudAgentNextRouter terminal ownership', () => {
 
     await expect(call).rejects.toThrow('Organization does not own this session');
   });
+
+  it.each(['createTerminal', 'resizeTerminal', 'closeTerminal'] as const)(
+    'keeps %s ownership failures out of terminal error mapping and prioritizes them over token failures',
+    async method => {
+      const ownershipError = new TRPCClientError('ownership lookup refused', {
+        result: {
+          error: {
+            message: 'ownership lookup refused',
+            code: -32603,
+            data: { code: 'FORBIDDEN', httpStatus: 403 },
+          },
+        },
+      });
+      mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockRejectedValueOnce(ownershipError);
+      mockCreateControlTokenForRequest.mockRejectedValueOnce(
+        new TRPCClientError('Worker SERVICE_UNAVAILABLE', {
+          result: {
+            error: {
+              message: 'Worker SERVICE_UNAVAILABLE',
+              code: -32603,
+              data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+            },
+          },
+        })
+      );
+      const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
+      const baseInput = {
+        organizationId: ORGANIZATION_ID,
+        cloudAgentSessionId: organizationCloudAgentSessionId,
+      };
+
+      const call =
+        method === 'createTerminal'
+          ? caller.createTerminal(baseInput)
+          : method === 'resizeTerminal'
+            ? caller.resizeTerminal({
+                ...baseInput,
+                ptyId: 'pty_org_other',
+                cols: 120,
+                rows: 32,
+              })
+            : caller.closeTerminal({ ...baseInput, ptyId: 'pty_org_other' });
+
+      const thrown = await call.then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      // The unmapped ownership error surfaces as an internal error with the
+      // original failure as its cause, not as a FORBIDDEN terminal mapping.
+      expect(thrown).toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'ownership lookup refused',
+        cause: ownershipError,
+      });
+      expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['createTerminal', 'resizeTerminal', 'closeTerminal'] as const)(
+    'maps %s control-token failures through terminal error mapping',
+    async method => {
+      const cloudAgentSessionId = 'agent_terminal_token_failure';
+      mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockResolvedValueOnce({
+        kiloSessionId: 'ses_12345678901234567890123456',
+      });
+      mockCreateControlTokenForRequest.mockRejectedValueOnce(
+        new TRPCClientError('Worker SERVICE_UNAVAILABLE', {
+          result: {
+            error: {
+              message: 'Worker SERVICE_UNAVAILABLE',
+              code: -32603,
+              data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+            },
+          },
+        })
+      );
+      const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
+      const baseInput = { organizationId: ORGANIZATION_ID, cloudAgentSessionId };
+
+      const call =
+        method === 'createTerminal'
+          ? caller.createTerminal(baseInput)
+          : method === 'resizeTerminal'
+            ? caller.resizeTerminal({
+                ...baseInput,
+                ptyId: 'pty_org_other',
+                cols: 120,
+                rows: 32,
+              })
+            : caller.closeTerminal({ ...baseInput, ptyId: 'pty_org_other' });
+
+      await expect(call).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Worker SERVICE_UNAVAILABLE',
+      });
+      expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('organizationCloudAgentNextRouter.createTerminal ticket failure', () => {
@@ -3633,19 +3708,28 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       model: 'kilo/test-model',
       gitlabProject: 'acme/repo',
     };
+    const gitlabRepositories = {
+      repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      integrationInstalled: true,
+      syncedAt: null,
+      instanceUrl: 'https://gitlab.com',
+    };
+
+    beforeEach(() => {
+      mockFetchGitLabRepositoriesForOrganization.mockReset().mockResolvedValue(gitlabRepositories);
+    });
 
     it('prepares a session for a project the organization connection covers', async () => {
-      mockValidateGitLabRepoAccessForOrganization.mockResolvedValue(true);
-      mockGetGitLabInstanceUrlForOrganization.mockResolvedValue('https://gitlab.com');
       mockBuildGitLabCloneUrl.mockReturnValue('https://gitlab.com/acme/repo.git');
       const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
 
       await caller.prepareSession(gitlabInput);
 
-      expect(mockValidateGitLabRepoAccessForOrganization).toHaveBeenCalledWith(
+      expect(mockFetchGitLabRepositoriesForOrganization).toHaveBeenCalledTimes(1);
+      expect(mockFetchGitLabRepositoriesForOrganization).toHaveBeenCalledWith(
         ORGANIZATION_ID,
         'member-user',
-        'acme/repo'
+        false
       );
       expect(mockBuildGitLabCloneUrl).toHaveBeenCalledWith('acme/repo', 'https://gitlab.com');
       expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
@@ -3657,14 +3741,16 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       );
     });
     it("prepares a session using the organization's GitLab instance", async () => {
-      mockValidateGitLabRepoAccessForOrganization.mockResolvedValue(true);
-      mockGetGitLabInstanceUrlForOrganization.mockResolvedValue('https://gitlab.example.test');
+      mockFetchGitLabRepositoriesForOrganization.mockResolvedValue({
+        ...gitlabRepositories,
+        instanceUrl: 'https://gitlab.example.test',
+      });
       mockBuildGitLabCloneUrl.mockReturnValue('https://gitlab.example.test/acme/repo.git');
       const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
 
       await caller.prepareSession(gitlabInput);
 
-      expect(mockGetGitLabInstanceUrlForOrganization).toHaveBeenCalledWith(ORGANIZATION_ID);
+      expect(mockFetchGitLabRepositoriesForOrganization).toHaveBeenCalledTimes(1);
       expect(mockBuildGitLabCloneUrl).toHaveBeenCalledWith(
         'acme/repo',
         'https://gitlab.example.test'
@@ -3679,20 +3765,26 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
     });
 
     it('refuses a project the connection does not cover and prepares no session', async () => {
-      mockValidateGitLabRepoAccessForOrganization.mockResolvedValue(false);
+      mockFetchGitLabRepositoriesForOrganization.mockResolvedValue({
+        ...gitlabRepositories,
+        repositories: [],
+      });
       const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
 
       await expect(caller.prepareSession(gitlabInput)).rejects.toMatchObject({
         code: 'BAD_REQUEST',
       });
 
+      expect(mockFetchGitLabRepositoriesForOrganization).toHaveBeenCalledTimes(1);
       expect(mockBuildGitLabCloneUrl).not.toHaveBeenCalled();
       expect(mockPrepareSession).not.toHaveBeenCalled();
     });
 
     it('refuses a clone when the connected GitLab instance differs from the source', async () => {
-      mockValidateGitLabRepoAccessForOrganization.mockResolvedValue(true);
-      mockGetGitLabInstanceUrlForOrganization.mockResolvedValue('https://gitlab.example.test');
+      mockFetchGitLabRepositoriesForOrganization.mockResolvedValue({
+        ...gitlabRepositories,
+        instanceUrl: 'https://gitlab.example.test',
+      });
       const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
 
       await expect(
@@ -3711,7 +3803,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
     });
 
     it('answers a retry message for a rate-limited project lookup', async () => {
-      mockValidateGitLabRepoAccessForOrganization.mockRejectedValue(
+      mockFetchGitLabRepositoriesForOrganization.mockRejectedValue(
         new GitLabRepositoriesFetchError({ kind: 'gitlab_status', gitlabStatus: 429 })
       );
       const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
@@ -3729,7 +3821,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
     });
 
     it('keeps the connection guidance and a name-only cause for an unexpected failure', async () => {
-      mockValidateGitLabRepoAccessForOrganization.mockRejectedValue(
+      mockFetchGitLabRepositoriesForOrganization.mockRejectedValue(
         new Error('unable to verify the first certificate: CN=private-ca.example.test')
       );
       const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
@@ -4472,7 +4564,6 @@ describe('organizationCloudAgentNextRouter.listPreviewServices', () => {
     await expect(
       caller.listPreviewServices({ organizationId, cloudAgentSessionId })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
     expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
     expect(mockListPreviewServices).not.toHaveBeenCalled();
   });
@@ -4552,5 +4643,223 @@ describe('organizationCloudAgentNextRouter.deleteWorkspaceArtifact', () => {
     } finally {
       log.mockRestore();
     }
+  });
+});
+
+describe('organizationCloudAgentNextRouter preflight concurrency', () => {
+  const cloudAgentSessionId = 'workspace_00000000-0000-4000-8000-000000000001';
+  const user = { id: 'org-preflight-owner', is_admin: false } as User;
+  const ownership = { kiloSessionId: 'ses_12345678901234567890123456' };
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function settle<T>(promise: Promise<T>) {
+    return promise.then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error })
+    );
+  }
+
+  async function flush() {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockEnsureOrganizationAccess.mockReset().mockResolvedValue('member');
+    mockRequireActiveSubscription.mockReset();
+    mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockReset().mockResolvedValue(ownership);
+    mockCreateControlTokenForRequest.mockReset().mockResolvedValue({ token: 'cloud-agent-token' });
+    mockComputeCloudAgentNextBalanceCheckEligibility
+      .mockReset()
+      .mockResolvedValue({ isFree: false, hasUserByokAvailable: false });
+    mockGetEgressAudit.mockReset().mockResolvedValue({ records: [], nextCursor: null });
+    mockGetSession.mockReset();
+    mockSendMessage.mockClear();
+    mockCreateCloudAgentNextClient.mockClear();
+    mockCreateCloudAgentNextClientForModel.mockClear();
+    const pendingUploads = jest.requireMock<typeof PendingUploadsModule>(
+      '@/lib/r2/cloud-agent-pending-uploads'
+    );
+    jest.mocked(pendingUploads.linkAttachmentsForDispatch).mockClear();
+  });
+
+  it('overlaps session ownership and control-token minting before building the client', async () => {
+    const pendingOwnership = deferred<{ kiloSessionId: string }>();
+    const pendingToken = deferred<{ token: string }>();
+    mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockReturnValueOnce(pendingOwnership.promise);
+    mockCreateControlTokenForRequest.mockReturnValueOnce(pendingToken.promise);
+
+    const result = settle(
+      createCaller({ user }).getEgressAudit({
+        organizationId: ORGANIZATION_ID,
+        cloudAgentSessionId,
+      })
+    );
+    await flush();
+
+    expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).toHaveBeenCalledTimes(1);
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledTimes(1);
+    expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    expect(mockGetEgressAudit).not.toHaveBeenCalled();
+
+    pendingOwnership.resolve(ownership);
+    await flush();
+    expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+
+    pendingToken.resolve({ token: 'cloud-agent-token' });
+    await expect(result).resolves.toEqual({
+      ok: true,
+      value: { records: [], nextCursor: null },
+    });
+    expect(mockGetEgressAudit).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives ownership errors precedence when token minting also rejects concurrently', async () => {
+    const pendingOwnership = deferred<{ kiloSessionId: string }>();
+    const pendingToken = deferred<{ token: string }>();
+    mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockReturnValueOnce(pendingOwnership.promise);
+    mockCreateControlTokenForRequest.mockReturnValueOnce(pendingToken.promise);
+
+    const result = settle(
+      createCaller({ user }).getEgressAudit({
+        organizationId: ORGANIZATION_ID,
+        cloudAgentSessionId,
+      })
+    );
+    await flush();
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledTimes(1);
+
+    pendingToken.reject(new Error('token mint failed'));
+    pendingOwnership.reject(new TRPCError({ code: 'FORBIDDEN', message: 'ownership failed' }));
+    await expect(result).resolves.toMatchObject({
+      ok: false,
+      error: expect.objectContaining({ code: 'FORBIDDEN', message: 'ownership failed' }),
+    });
+    expect(mockGetEgressAudit).not.toHaveBeenCalled();
+  });
+
+  it('starts sendMessage ownership, token, and explicit-model eligibility together', async () => {
+    const pendingOwnership = deferred<{ kiloSessionId: string }>();
+    const pendingToken = deferred<{ token: string }>();
+    const pendingEligibility = deferred<{ isFree: boolean; hasUserByokAvailable: boolean }>();
+    mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockReturnValueOnce(pendingOwnership.promise);
+    mockCreateControlTokenForRequest.mockReturnValueOnce(pendingToken.promise);
+    mockComputeCloudAgentNextBalanceCheckEligibility.mockReturnValueOnce(
+      pendingEligibility.promise
+    );
+
+    const result = settle(
+      createCaller({ user }).sendMessage({
+        organizationId: ORGANIZATION_ID,
+        cloudAgentSessionId,
+        messageId: SEND_MESSAGE_ID,
+        payload: {
+          type: 'prompt',
+          prompt: 'Run tests',
+          mode: 'code',
+          model: 'kilo/paid-model',
+        },
+      })
+    );
+    await flush();
+
+    expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).toHaveBeenCalledTimes(1);
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledTimes(1);
+    expect(mockComputeCloudAgentNextBalanceCheckEligibility).toHaveBeenCalledWith(
+      expect.objectContaining({ modelId: 'kilo/paid-model', organizationId: ORGANIZATION_ID })
+    );
+    expect(mockGetSession).not.toHaveBeenCalled();
+    expect(mockSendMessage).not.toHaveBeenCalled();
+
+    pendingOwnership.resolve(ownership);
+    await flush();
+    expect(mockSendMessage).not.toHaveBeenCalled();
+    expect(mockCreateCloudAgentNextClientForModel).not.toHaveBeenCalled();
+
+    pendingToken.resolve({ token: 'cloud-agent-token' });
+    pendingEligibility.resolve({ isFree: false, hasUserByokAvailable: false });
+    await expect(result).resolves.toMatchObject({ ok: true });
+    expect(mockCreateCloudAgentNextClientForModel).toHaveBeenCalledWith('cloud-agent-token', {
+      isFree: false,
+      hasUserByokAvailable: false,
+    });
+    expect(mockSendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps sendMessage ownership failures ahead of token and eligibility failures', async () => {
+    mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Organization does not own this session' })
+    );
+    mockCreateControlTokenForRequest.mockRejectedValueOnce(new Error('token mint failed'));
+    mockComputeCloudAgentNextBalanceCheckEligibility.mockRejectedValueOnce(
+      new Error('balance check failed')
+    );
+
+    await expect(
+      createCaller({ user }).sendMessage({
+        organizationId: ORGANIZATION_ID,
+        cloudAgentSessionId,
+        messageId: SEND_MESSAGE_ID,
+        payload: {
+          type: 'prompt',
+          prompt: 'Run tests',
+          mode: 'code',
+          model: 'kilo/paid-model',
+        },
+      })
+    ).rejects.toThrow('Organization does not own this session');
+
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledTimes(1);
+    expect(mockComputeCloudAgentNextBalanceCheckEligibility).toHaveBeenCalledTimes(1);
+    expect(mockGetSession).not.toHaveBeenCalled();
+    expect(mockSendMessage).not.toHaveBeenCalled();
+    const pendingUploads = jest.requireMock<typeof PendingUploadsModule>(
+      '@/lib/r2/cloud-agent-pending-uploads'
+    );
+    expect(pendingUploads.linkAttachmentsForDispatch).not.toHaveBeenCalled();
+  });
+
+  it('overlaps ownership and token minting before the omitted-model getSession fallback', async () => {
+    const pendingOwnership = deferred<{ kiloSessionId: string }>();
+    const pendingToken = deferred<{ token: string }>();
+    mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockReturnValueOnce(pendingOwnership.promise);
+    mockCreateControlTokenForRequest.mockReturnValueOnce(pendingToken.promise);
+    mockGetSession.mockResolvedValueOnce({ model: 'kilo/free-model' });
+
+    const result = settle(
+      createCaller({ user }).sendMessage({
+        organizationId: ORGANIZATION_ID,
+        cloudAgentSessionId,
+        messageId: SEND_MESSAGE_ID,
+        payload: { type: 'command', command: 'review', arguments: '' },
+      })
+    );
+    await flush();
+
+    expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).toHaveBeenCalledTimes(1);
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledTimes(1);
+    expect(mockGetSession).not.toHaveBeenCalled();
+    expect(mockComputeCloudAgentNextBalanceCheckEligibility).not.toHaveBeenCalled();
+
+    pendingToken.resolve({ token: 'cloud-agent-token' });
+    await flush();
+    expect(mockGetSession).not.toHaveBeenCalled();
+
+    pendingOwnership.resolve(ownership);
+    await expect(result).resolves.toMatchObject({ ok: true });
+    expect(mockGetSession).toHaveBeenCalledWith(cloudAgentSessionId, ORGANIZATION_ID);
+    expect(mockComputeCloudAgentNextBalanceCheckEligibility).toHaveBeenCalledWith(
+      expect.objectContaining({ modelId: 'kilo/free-model', organizationId: ORGANIZATION_ID })
+    );
+    expect(mockSendMessage).toHaveBeenCalledTimes(1);
   });
 });

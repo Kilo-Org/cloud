@@ -573,7 +573,8 @@ const utsControlClaimsSchema = z.object({
 async function forwardUtsControlToken(
   user: User,
   bearer: string,
-  options?: CreateControlTokenOptions
+  options: CreateControlTokenOptions | undefined,
+  requestHeaders: Headers
 ): Promise<{ token: string; expiresAt: string; user: User; tokenSource?: string }> {
   let presented: z.infer<typeof utsControlClaimsSchema>;
   try {
@@ -629,7 +630,7 @@ async function forwardUtsControlToken(
     const [membershipResult, policyResult] = await Promise.allSettled([
       assertCurrentOrganizationMembership(user.id, targetOrganizationId),
       policyApplies
-        ? resolveOrganizationSsoPolicyOrUnavailable(targetOrganizationId)
+        ? resolveOrganizationSsoPolicyOrUnavailable(targetOrganizationId, requestHeaders)
         : Promise.resolve<EffectiveOrganizationSsoPolicy | null>(null),
     ]);
     if (membershipResult.status === 'rejected') throw membershipResult.reason;
@@ -668,7 +669,7 @@ export async function createControlTokenForRequest(
   if (bearer) {
     // A UTS caller never reaches the legacy verifier and never mints a legacy API token.
     if (kiloApiBearerFamily(bearer) === 'uts') {
-      return await forwardUtsControlToken(user, bearer, options);
+      return await forwardUtsControlToken(user, bearer, options, requestHeaders);
     }
     let verified: VerifiedBearer;
     try {

@@ -8705,6 +8705,15 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
       )
       .concurrently(),
+    // Supports the organization repository-usage ranking aggregation, which
+    // groups top-level Cloud Agent sessions by normalized repository URL for
+    // one owner and tenant. Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_repo_usage_ranking')
+      .on(table.kilo_user_id, table.organization_id, table.git_url, table.created_at)
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL AND ${table.git_url} IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 

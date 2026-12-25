@@ -269,6 +269,23 @@ it('migration 0345 preserves retry safety around its concurrent indexes', () => 
   expect(statements[0]).toMatch(/END IF;\s*END \$\$;$/);
 });
 
+it('migration 0568 builds the repository usage ranking index retry-safely', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0568_cli_sessions_v2_repo_usage_ranking_index.sql'),
+    'utf8'
+  );
+  expect(migration.split('--> statement-breakpoint').map(statement => statement.trim())).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_cli_sessions_v2_repo_usage_ranking";',
+    'CREATE INDEX CONCURRENTLY "IDX_cli_sessions_v2_repo_usage_ranking" ON "cli_sessions_v2" USING btree ("kilo_user_id","organization_id","git_url","created_at") WHERE "cli_sessions_v2"."parent_session_id" IS NULL AND "cli_sessions_v2"."cloud_agent_session_id" IS NOT NULL AND "cli_sessions_v2"."git_url" IS NOT NULL;',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+});
+
 it('migration 0370 keeps one busy-table lock per transaction', () => {
   const migration = fs.readFileSync(
     path.join(__dirname, 'migrations/0370_anthropic_user_profiles.sql'),

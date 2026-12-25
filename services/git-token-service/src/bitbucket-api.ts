@@ -1,5 +1,6 @@
 import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
+  BitbucketWorkspaceSlugSchema,
   isValidBitbucketRepositoryPaginationUrl,
   type BitbucketRepository,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
@@ -77,7 +78,7 @@ export class BitbucketApiError extends Error {
 }
 
 function isValidBitbucketPathSegment(value: string): boolean {
-  return value.length <= 255 && /^[A-Za-z0-9_.-]+$/.test(value) && value !== '.' && value !== '..';
+  return BitbucketWorkspaceSlugSchema.safeParse(value).success;
 }
 
 function repositoryEndpoint(workspaceSlug: string): string {

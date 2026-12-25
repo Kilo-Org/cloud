@@ -48,6 +48,9 @@ vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: 'o1', isLoaded: true }),
 }));
 vi.mock('@/lib/session-attention', () => ({
+  batchSessionAttention: (run: () => void) => {
+    run();
+  },
   isAttentionAcked: () => false,
   reconcileSessionAttention: vi.fn(),
   // The phase is a variable so a case can drive the hold: the mount reads it

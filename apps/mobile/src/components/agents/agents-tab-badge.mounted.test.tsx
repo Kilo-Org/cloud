@@ -242,6 +242,25 @@ describe('Agents needs-input badge and live rows', () => {
     }
   );
 
+  it('writes once when one update reconciles attention for several sessions', async () => {
+    const result = await mount();
+    await updateSessions(result, sessions(['question', 'question']));
+    act(() => {
+      ackSessionAttention('personal-0', 'question');
+      ackSessionAttention('personal-1', 'question');
+    });
+    await __flushSessionAttentionWritesForTests();
+    attentionKv.setItem.mockClear();
+
+    await updateSessions(result, sessions(['busy', 'busy']));
+    await __flushSessionAttentionWritesForTests();
+
+    expect(attentionKv.setItem).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(attentionKv.setItem.mock.calls[0]?.[2]))).toEqual([]);
+    expect(__peekSessionAttentionForTests('personal-0')).toBeUndefined();
+    expect(__peekSessionAttentionForTests('personal-1')).toBeUndefined();
+  });
+
   it('counts a same-status re-raise after an ack once the row names its raise', async () => {
     const result = await mount();
 

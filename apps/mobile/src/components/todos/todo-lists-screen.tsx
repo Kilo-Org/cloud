@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic, selectionHaptic } from '@/lib/haptics';
 import { type Href, useRouter } from 'expo-router';
@@ -28,7 +27,6 @@ import { useSideInsetStyle } from '@/lib/screen-insets';
 import { ICON_TARGET_DP, ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { todoListPath, todoListSettingsPath } from '@/lib/todos/todo-routes';
 import { type TodoList } from '@/lib/todos/todo-types';
-import { useTRPC } from '@/lib/trpc';
 
 function ListRowsSkeleton() {
   return (
@@ -49,8 +47,6 @@ export function TodoListsScreen({ tabHeader }: Readonly<{ tabHeader: ReactNode }
   const router = useRouter();
   const sideInsetStyle = useSideInsetStyle();
   const colors = useThemeColors();
-  const trpc = useTRPC();
-  const queryClient = useQueryClient();
   const context = useLiveSessionContext();
   const { organizationId } = context;
   const lists = useTodoLists(organizationId, context.isReady);
@@ -84,28 +80,24 @@ export function TodoListsScreen({ tabHeader }: Readonly<{ tabHeader: ReactNode }
   );
   const handleDelete = useCallback(
     (list: TodoList) => {
-      void (async () => {
-        // The count covers finished to-dos too, which `openCount` leaves out.
-        const items = await queryClient
-          .query(trpc.todos.items.list.queryOptions({ listId: list.id }))
-          .catch(() => null);
-        const deleteList = () => {
-          notificationHaptic(Haptics.NotificationFeedbackType.Success);
-          remove.mutate({ id: list.id });
-        };
-        if (items?.length === 0) {
-          deleteList();
-          return;
-        }
-        confirm({
-          title: t('todos.lists.deleteTitle', { name: list.name }),
-          message: t('todos.lists.deleteMessage'),
-          confirmLabel: t('common.delete'),
-          onConfirm: deleteList,
-        });
-      })();
+      const deleteList = () => {
+        notificationHaptic(Haptics.NotificationFeedbackType.Success);
+        remove.mutate({ id: list.id });
+      };
+      // `totalCount` covers finished to-dos too. An older backend omits it, so
+      // anything other than a confirmed zero asks before deleting.
+      if (list.totalCount === 0) {
+        deleteList();
+        return;
+      }
+      confirm({
+        title: t('todos.lists.deleteTitle', { name: list.name }),
+        message: t('todos.lists.deleteMessage'),
+        confirmLabel: t('common.delete'),
+        onConfirm: deleteList,
+      });
     },
-    [confirm, queryClient, remove, t, trpc]
+    [confirm, remove, t]
   );
 
   const renderActiveList = useCallback(

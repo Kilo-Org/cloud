@@ -247,6 +247,7 @@ describe('To-do list settings model picker return', () => {
         createdAt: '2026-10-01T00:00:00.000Z',
         updatedAt: '2026-10-01T00:00:00.000Z',
         openCount: 1,
+        totalCount: 1,
       };
       state.list = list;
       act(() => {

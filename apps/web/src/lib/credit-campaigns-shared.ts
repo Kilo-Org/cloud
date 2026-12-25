@@ -9,17 +9,21 @@ import * as z from 'zod';
  * server-only chain.
  */
 
-export const CREDIT_CAMPAIGN_SLUG_FORMAT = /^[a-z0-9-]{5,40}$/;
-
 export const CREDIT_CAMPAIGN_CATEGORY_PREFIX = 'c-';
 
 export const CREDIT_CAMPAIGN_LIMITS = {
+  slugMin: 5,
+  slugMax: 40,
   amountUsdMin: 0.01,
   amountUsdMax: 1000,
   expiryHoursMax: 87_600,
   totalRedemptionsAllowedMax: 1_000_000,
   descriptionMax: 1000,
 } as const;
+
+export const CREDIT_CAMPAIGN_SLUG_FORMAT = new RegExp(
+  `^[a-z0-9-]{${CREDIT_CAMPAIGN_LIMITS.slugMin},${CREDIT_CAMPAIGN_LIMITS.slugMax}}$`
+);
 
 export const CREDIT_CAMPAIGN_END_DATE_FUTURE_MESSAGE = 'Campaign end date must be in the future';
 
@@ -44,7 +48,10 @@ export function createCreditCampaignFieldSchemas(messages: CreditCampaignValidat
   return {
     slug: z
       .string()
-      .regex(CREDIT_CAMPAIGN_SLUG_FORMAT, 'Slug must be 5-40 lowercase alphanumerics or hyphens'),
+      .regex(
+        CREDIT_CAMPAIGN_SLUG_FORMAT,
+        `Slug must be ${CREDIT_CAMPAIGN_LIMITS.slugMin}-${CREDIT_CAMPAIGN_LIMITS.slugMax} lowercase alphanumerics or hyphens`
+      ),
     amount_usd: z
       .number(numberOptions(messages.amountRequired))
       .min(CREDIT_CAMPAIGN_LIMITS.amountUsdMin, messages.amountMin)

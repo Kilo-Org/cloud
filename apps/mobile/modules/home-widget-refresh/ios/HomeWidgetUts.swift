@@ -123,25 +123,85 @@ enum HomeWidgetUts {
 
   /// RFC 9449 section 8: the latest `DPoP-Nonce` each issuer's token endpoint
   /// answered with, so the next refresh proves with it without a refusal round trip.
+  /// The bounded map is persisted in the App Group so a cold widget launch can
+  /// hydrate it; no tokens or credentials ever enter the store.
   private final class ServerNonces: @unchecked Sendable {
     private let lock = NSLock()
-    private var nonces: [String: String] = [:]
+    private var nonces: [String: Any] = [:]
+
+    private static func read(_ defaults: UserDefaults) -> [String: Any] {
+      guard let data = defaults.data(forKey: HomeWidgetRefreshStore.dpopNoncesKey),
+            let stored = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+      return stored
+    }
 
     subscript(issuer: String) -> String? {
       get {
+        let now = HomeWidgetUts.now
+        if let loaded = HomeWidgetRefreshStore.locked({ defaults -> String? in
+          let stored = HomeWidgetUtsPolicy.prunedDpopNonces(
+            Self.read(defaults), now: now, allowed: HomeWidgetUts.validatedIssuers)
+          lock.lock()
+          nonces = stored
+          let cached = HomeWidgetUtsPolicy.cachedDpopNonce(
+            stored, issuer: issuer, now: now, allowed: HomeWidgetUts.validatedIssuers)
+          lock.unlock()
+          return cached
+        }) {
+          return loaded
+        }
         lock.lock()
         defer { lock.unlock() }
-        return nonces[issuer]
+        return HomeWidgetUtsPolicy.cachedDpopNonce(
+          nonces, issuer: issuer, now: now, allowed: HomeWidgetUts.validatedIssuers)
       }
       set {
-        lock.lock()
-        defer { lock.unlock() }
-        nonces[issuer] = newValue
+        let now = HomeWidgetUts.now
+        let persisted: Void? = HomeWidgetRefreshStore.locked { defaults in
+          let updated = HomeWidgetUtsPolicy.updatedDpopNonces(
+            Self.read(defaults), issuer: issuer, nonce: newValue, now: now,
+            allowed: HomeWidgetUts.validatedIssuers)
+          if let data = try? JSONSerialization.data(withJSONObject: updated) {
+            defaults.set(data, forKey: HomeWidgetRefreshStore.dpopNoncesKey)
+            defaults.synchronize()
+          }
+          lock.lock()
+          nonces = updated
+          lock.unlock()
+        }
+        if persisted == nil {
+          lock.lock()
+          nonces = HomeWidgetUtsPolicy.updatedDpopNonces(
+            nonces, issuer: issuer, nonce: newValue, now: now,
+            allowed: HomeWidgetUts.validatedIssuers)
+          lock.unlock()
+        }
       }
+    }
+
+    func clear() {
+      lock.lock()
+      nonces = [:]
+      lock.unlock()
     }
   }
 
+  /// Issuers accepted by `Target` for the widget's supported environments.
+  private static let validatedIssuers: Set<String> = {
+    let id = UUID().uuidString.lowercased()
+    return Set(["production", "development"].compactMap { environment in
+      Target(key: "native:\(environment):\(id)")?.issuer
+    })
+  }()
+
   private static let serverNonces = ServerNonces()
+
+  /// Invalidates the cached DPoP nonces under the store lock: only the widget's
+  /// bounded nonce map, never a credential, lives in the App Group.
+  static func clearServerNoncesLocked(_ defaults: UserDefaults) {
+    serverNonces.clear()
+    defaults.removeObject(forKey: HomeWidgetRefreshStore.dpopNoncesKey)
+  }
 
   static func tokenProof(_ target: Target, nonce: String? = nil) throws -> String {
     try proof(target, path: "/token", nonce: nonce)
@@ -220,6 +280,11 @@ enum HomeWidgetUts {
     if let fresh { serverNonces[target.issuer] = fresh }
     guard bytes.count <= 32_768, let status = http?.statusCode,
           let body = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw Failure.invalidResponse }
+    // A `use_dpop_nonce` refusal that names no replacement clears the stale
+    // nonce so a later wake does not keep proving with it.
+    if fresh == nil, status == 400, body["error"] as? String == "use_dpop_nonce" {
+      serverNonces[target.issuer] = nil
+    }
     return Reply(status: status, body: body, nonce: fresh)
   }
 

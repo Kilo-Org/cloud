@@ -8,6 +8,7 @@ import Darwin
 enum HomeWidgetRefreshStore {
   static let widgetName = "ActiveAgentsWidget"
   static let service = "com.kilocode.home-widget-refresh"
+  static let dpopNoncesKey = "homeWidgetUtsDpopNonces"
   static let group = Bundle.main.object(forInfoDictionaryKey: "ExpoWidgetsAppGroupIdentifier") as? String ?? "group.com.kilocode.kiloapp"
   /// Nil when the app group is unusable; `locked` then skips the work instead of trapping.
   static let defaults = UserDefaults(suiteName: group)
@@ -263,6 +264,7 @@ enum HomeWidgetRefreshStore {
     for key in ["homeWidgetData", "homeWidgetPresentation", "homeWidgetRefreshAt", "homeWidgetRefreshDelay", timelineKey] {
       defaults.removeObject(forKey: key)
     }
+    HomeWidgetUts.clearServerNoncesLocked(defaults)
     defaults.synchronize()
   }
   /// Drops the credential and stops background refresh while keeping the
@@ -274,6 +276,7 @@ enum HomeWidgetRefreshStore {
       defaults.removeObject(forKey: "homeWidgetRefreshDelay")
       defaults.removeObject(forKey: "homeWidgetGeneration")
       defaults.removeObject(forKey: "homeWidgetUtsPending")
+      HomeWidgetUts.clearServerNoncesLocked(defaults)
       defaults.synchronize()
     }
     if done == nil { SecItemDelete(keyQuery as CFDictionary) }
@@ -375,6 +378,7 @@ enum HomeWidgetRefreshStore {
         defaults.removeObject(forKey: "homeWidgetRefreshDelay")
         defaults.removeObject(forKey: "homeWidgetGeneration")
         defaults.removeObject(forKey: "homeWidgetUtsPending")
+        HomeWidgetUts.clearServerNoncesLocked(defaults)
         defaults.synchronize()
         return deferred()
       }
@@ -386,6 +390,7 @@ enum HomeWidgetRefreshStore {
         defaults.removeObject(forKey: "homeWidgetRefreshDelay")
         defaults.removeObject(forKey: "homeWidgetGeneration")
         defaults.removeObject(forKey: "homeWidgetUtsPending")
+        HomeWidgetUts.clearServerNoncesLocked(defaults)
         defaults.synchronize()
         retiredStagingKey = key
         return deferred()
@@ -510,6 +515,7 @@ enum HomeWidgetRefreshStore {
         defaults.removeObject(forKey: "homeWidgetRefreshDelay")
         defaults.removeObject(forKey: "homeWidgetGeneration")
         defaults.removeObject(forKey: "homeWidgetUtsPending")
+        HomeWidgetUts.clearServerNoncesLocked(defaults)
         defaults.synchronize()
         retiredStagingKey = key
         return nil

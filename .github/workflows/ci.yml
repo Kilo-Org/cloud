@@ -408,7 +408,6 @@ jobs:
               "cloudflare-usage-ingest",
               "cloudflare-session-sync",
               "kilo-chat",
-              "kilo-extension",
               "kiloclaw",
               "cloudflare-audit-relay",
               "cloudflare-git-token-service",
@@ -468,6 +467,9 @@ jobs:
                 (. + {suite:"shard-1", runner:$med}),
                 (. + {suite:"shard-2", runner:$med}),
                 (. + {suite:"shard-3", runner:$med})
+              elif $n == "kilo-extension" then
+                (. + {suite:"shard-1", runner:$med}),
+                (. + {suite:"shard-2", runner:$med})
               elif $n == "cloudflare-session-sync" then
                 (. + {suite:"shard-1", runner:$med}),
                 (. + {suite:"shard-2", runner:$med}),
@@ -1591,7 +1593,7 @@ jobs:
           POSTGRES_URL: postgresql://unused:unused@localhost:5432/unused
 
   # On scoped PRs and merge-group entries affecting only web/web-shared/
-  # ai-gateway sources, runs `--findRelatedTests` (1 shard for narrow edits, 8
+  # ai-gateway sources, runs `--findRelatedTests` (1 shard for narrow edits, 16
   # shards plus source-guard suites for shared lib/web-shared edits); on main
   # push, core hubs, or shared-input changes, fans out across 36 parallel shards.
   web-test:
@@ -1603,7 +1605,7 @@ jobs:
         needs.changes.outputs.web_test_from_test_only == 'true'
       ) &&
       !(github.event_name == 'pull_request' && contains(fromJSON(needs.changes.outputs.kwf_verified_scopes), 'apps/web/package.json#test'))
-    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || (needs.changes.outputs.web_test_mode == 'related-sharded' && format('web-test (related {0}/8)', matrix.shard) || format('web-test ({0}/36)', matrix.shard)) }}
+    name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || (needs.changes.outputs.web_test_mode == 'related-sharded' && format('web-test (related {0}/16)', matrix.shard) || format('web-test ({0}/36)', matrix.shard)) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1764,7 +1766,7 @@ jobs:
             if [ ${#related_files[@]} -gt 0 ]; then
               shard_args=()
               if [ "$WEB_TEST_MODE" = "related-sharded" ]; then
-                shard_args=(--shard="$SHARD/8")
+                shard_args=(--shard="$SHARD/16")
               fi
               node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" "${shard_args[@]}" --findRelatedTests "${related_files[@]}" --passWithNoTests
               exit 0
@@ -1773,10 +1775,17 @@ jobs:
           node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --shard="$SHARD/36"
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
-  # without pulling or booting Postgres/Redis containers.
+  # without pulling or booting Postgres/Redis containers. The suites split
+  # across two shards, and the install skips lifecycle scripts (the suite reads
+  # source and runs plain Node/tsx, so no workspace build step is needed).
   test-scripts:
     needs: changes
     if: needs.changes.outputs.test_scripts == 'true'
+    name: test-scripts (${{ matrix.shard }}/2)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('["self-hosted","{0}"]', vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     env:
@@ -1856,10 +1865,12 @@ jobs:
           node-version-file: '.nvmrc'
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Run script tests
-        run: pnpm run test:scripts
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: pnpm run test:scripts -- --shard="$SHARD/2"
 
   # Postgres and Durable Object data regressions, split from test-scripts so
   # script-only PRs skip container startup and DB-only PRs skip script suites.
@@ -3933,11 +3944,22 @@ jobs:
           matrix.workspace.name != 'auto-routing-benchmark' &&
           matrix.workspace.name != 'kilo-chat' &&
           matrix.workspace.name != 'cloudflare-session-sync' &&
-          (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') &&
+          matrix.workspace.name != 'kilo-extension' &&
           steps.check_cache.outputs.cache-hit != 'true'
         env:
           WORKSPACE: ${{ matrix.workspace.name }}
         run: pnpm --filter "$WORKSPACE" test
+
+      - name: Run kilo-extension tests
+        if: >-
+          matrix.workspace.name == 'kilo-extension' &&
+          github.event_name == 'merge_group' &&
+          steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SUITE: ${{ matrix.workspace.suite }}
+        run: |
+          SHARD="${SUITE#shard-}"
+          pnpm --filter kilo-extension exec vitest run --shard="$SHARD/2"
 
       - name: Test AWS templates
         if: matrix.workspace.name == '@kilocode/github-egress' && steps.check_cache.outputs.cache-hit != 'true'

@@ -209,7 +209,7 @@ test('the dev scripts the web typecheck reads select the web workspace', () => {
         dirs: selection.dirs,
         packages: selection.packages,
       }),
-      { typecheck_groups: ['web'], lint_groups: ['web'] },
+      { typecheck_groups: ['web'], lint_groups: ['web-1', 'web-2'] },
       file
     );
   }
@@ -331,7 +331,7 @@ test('a lint-only input lints every workspace and typechecks none', () => {
       selectGroups(result),
       {
         typecheck_groups: [],
-        lint_groups: ['trpc', 'web', 'packages', 'services-1', 'services-2'],
+        lint_groups: ['trpc', 'web-1', 'web-2', 'packages', 'services-1', 'services-2'],
       },
       file
     );
@@ -398,7 +398,7 @@ test('a selection that affects the extension leaves both trpc rows out', () => {
   };
   assert.deepEqual(groups(reachedFromMobile), {
     typecheck_groups: ['web'],
-    lint_groups: ['web', 'packages'],
+    lint_groups: ['web-1', 'web-2', 'packages'],
   });
   assert.deepEqual(
     groups({
@@ -426,7 +426,7 @@ test('a full check keeps every group, including both trpc rows', () => {
         'packages-3',
         'packages-4',
       ],
-      lint_groups: ['trpc', 'web', 'packages', 'services-1', 'services-2'],
+      lint_groups: ['trpc', 'web-1', 'web-2', 'packages', 'services-1', 'services-2'],
     }
   );
 });
@@ -446,14 +446,14 @@ test('a check-script change keeps that check full and leaves the other quiet', (
   });
   assert.deepEqual(groups({ full_checks: ['lint'] }), {
     typecheck_groups: [],
-    lint_groups: ['trpc', 'web', 'packages', 'services-1', 'services-2'],
+    lint_groups: ['trpc', 'web-1', 'web-2', 'packages', 'services-1', 'services-2'],
   });
 });
 
 test('a partial selection keeps only the groups its workspaces need', () => {
   assert.deepEqual(groups({ packages: ['web'], dirs: ['apps/web'] }), {
     typecheck_groups: ['web'],
-    lint_groups: ['web'],
+    lint_groups: ['web-1', 'web-2'],
   });
   assert.deepEqual(groups({ packages: ['@kilocode/storybook'], dirs: ['apps/storybook'] }), {
     typecheck_groups: ['storybook'],
@@ -491,21 +491,24 @@ test('a partial selection keeps only the groups its workspaces need', () => {
 });
 
 test('the lint groups cover every workspace exactly once', () => {
-  assert.deepEqual(LINT_GROUPS, ['trpc', 'web', 'packages', 'services-1', 'services-2']);
+  assert.deepEqual(LINT_GROUPS, ['trpc', 'web-1', 'web-2', 'packages', 'services-1', 'services-2']);
   const dirs = [...items.map(item => item.dir), 'apps/extension', 'apps/storybook'];
   const byGroup = new Map(LINT_GROUPS.map(group => [group, []]));
   for (const dir of dirs) {
-    const group = lintGroupForWorkspace(dir);
-    assert.ok(LINT_GROUPS.includes(group), `${dir} belongs to a lint group`);
-    byGroup.get(group).push(dir);
+    const groups = dir === 'apps/web' ? ['web-1', 'web-2'] : [lintGroupForWorkspace(dir)];
+    for (const group of groups) {
+      assert.ok(LINT_GROUPS.includes(group), `${dir} belongs to a lint group`);
+      byGroup.get(group).push(dir);
+    }
   }
   assert.deepEqual(
-    [...byGroup.values()].flat().sort(),
+    [...new Set([...byGroup.values()].flat())].sort(),
     [...dirs].sort(),
     'the groups cover every workspace once with no gap'
   );
   assert.deepEqual(byGroup.get('trpc'), ['apps/mobile', 'apps/extension']);
-  assert.deepEqual(byGroup.get('web'), ['apps/web']);
+  assert.deepEqual(byGroup.get('web-1'), ['apps/web']);
+  assert.deepEqual(byGroup.get('web-2'), ['apps/web']);
   assert.ok(byGroup.get('packages').every(dir => !dir.startsWith('services/')));
   assert.ok(byGroup.get('services-1').every(dir => dir.startsWith('services/')));
   assert.ok(byGroup.get('services-2').every(dir => dir.startsWith('services/')));
@@ -539,7 +542,7 @@ test('the groups mode prints the groups for a selection on standard input', () =
       'packages-3',
       'packages-4',
     ],
-    lint_groups: ['trpc', 'web', 'packages', 'services-1', 'services-2'],
+    lint_groups: ['trpc', 'web-1', 'web-2', 'packages', 'services-1', 'services-2'],
   });
 });
 

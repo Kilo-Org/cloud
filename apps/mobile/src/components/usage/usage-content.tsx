@@ -144,15 +144,20 @@ function TopUsersBreakdown({
     () => buildUsageUserLabelMap(orgWithMembers.data?.members),
     [orgWithMembers.data]
   );
+  // Keep the skeleton until the member lookup settles so rows never flash the
+  // raw user ids and then swap to names. Once it resolves, an unknown id still
+  // falls back to the identifier the server sent.
   const entries = useMemo(
     () =>
-      section.rows?.map(row => ({
-        key: row.key,
-        label: userLabels.get(row.key) ?? row.key,
-        value: row.value,
-        percentage: row.percentage,
-      })),
-    [section.rows, userLabels]
+      section.rows === undefined || orgWithMembers.isPending
+        ? undefined
+        : section.rows.map(row => ({
+            key: row.key,
+            label: userLabels.get(row.key) ?? row.key,
+            value: row.value,
+            percentage: row.percentage,
+          })),
+    [orgWithMembers.isPending, section.rows, userLabels]
   );
   const handleRetry = section.refetch;
   return (

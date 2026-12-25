@@ -412,8 +412,8 @@ describe('UsageFilterSheetView states', () => {
 });
 
 describe('UsageFilterSheetView project labels', () => {
-  const poolA = 'Auto-routing benchmarks / org/shared/00000000-0000-4000-8000-000000000001';
-  const poolB = 'Auto-routing benchmarks / org/shared/00000000-0000-4000-8000-000000000002';
+  const poolA = 'Auto-routing benchmarks / org/shared/550e8400-e29b-41d4-a716-446655440000';
+  const poolB = 'Auto-routing benchmarks / org/shared/11111111-1111-4111-8111-111111111111';
 
   it('formats project suggestions with benchmark disambiguation and plain values', async () => {
     const ui = await renderWithProviders(
@@ -427,8 +427,8 @@ describe('UsageFilterSheetView project labels', () => {
     );
     const rows = ui.renderer.root.findAll(type('ChoiceRow'));
     expect(rows.map(row => row.props.label)).toEqual([
-      'shared (benchmark pool, 00000000)',
-      'shared (benchmark pool, 00000000)',
+      'shared (benchmark pool, 550e8400)',
+      'shared (benchmark pool, 11111111)',
       'handbook',
     ]);
     ui.unmount();

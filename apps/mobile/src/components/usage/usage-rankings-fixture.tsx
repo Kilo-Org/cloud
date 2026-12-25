@@ -16,8 +16,8 @@ const FIXTURE_ERROR = { data: { code: 'INTERNAL_SERVER_ERROR', message: 'Fixture
 
 const PROJECT_VALUES = [
   'handbook',
-  'Auto-routing benchmarks / org/shared/00000000-0000-4000-8000-000000000001',
-  'Auto-routing benchmarks / org/shared/00000000-0000-4000-8000-000000000002',
+  'Auto-routing benchmarks / org/shared/550e8400-e29b-41d4-a716-446655440000',
+  'Auto-routing benchmarks / org/shared/11111111-1111-4111-8111-111111111111',
   '',
 ] as const;
 

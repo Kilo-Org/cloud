@@ -60,6 +60,7 @@ const orgState = vi.hoisted(() => ({
   data: undefined as
     | { members: { id: string; status: string; email?: string; name?: string }[] }
     | undefined,
+  isPending: false,
 }));
 
 vi.mock('@/lib/hooks/use-usage-analytics', () => ({
@@ -85,7 +86,7 @@ vi.mock('@/lib/format', () => ({
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgWithMembers: (organizationId: string | null) => {
     orgState.calls.push(organizationId);
-    return { data: orgState.data, isPending: false };
+    return { data: orgState.data, isPending: orgState.isPending };
   },
 }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -127,6 +128,7 @@ afterEach(() => {
   }
   orgState.calls = [];
   orgState.data = undefined;
+  orgState.isPending = false;
 });
 
 describe('Usage totals grid accessibility', () => {
@@ -426,9 +428,9 @@ describe('UsageContent view switcher', () => {
 });
 
 const BENCHMARK_POOL_A =
-  'Auto-routing benchmarks / org/shared/00000000-0000-4000-8000-000000000001';
+  'Auto-routing benchmarks / org/shared/550e8400-e29b-41d4-a716-446655440000';
 const BENCHMARK_POOL_B =
-  'Auto-routing benchmarks / org/shared/00000000-0000-4000-8000-000000000002';
+  'Auto-routing benchmarks / org/shared/11111111-1111-4111-8111-111111111111';
 
 function rowsFor(entries: readonly [string, number][]): FixtureBreakdownRow[] {
   return entries.map(([key, value]) => ({ key, label: key, value, percentage: 50 }));
@@ -459,8 +461,8 @@ describe('UsageContent rankings breakdowns', () => {
     const rows = projectSection.findAllByType('KvRow');
     expect(rows.map(row => row.props.label)).toEqual([
       'handbook',
-      'shared (benchmark pool, 00000000)',
-      'shared (benchmark pool, 00000000)',
+      'shared (benchmark pool, 550e8400)',
+      'shared (benchmark pool, 11111111)',
       i18n.t('usage.unattributedProject'),
     ]);
     // The full stored key remains the row identity.
@@ -524,6 +526,30 @@ describe('UsageContent rankings breakdowns', () => {
     ).toBe(false);
     expect(orgState.calls).toEqual([]);
     selfRender.unmount();
+  });
+
+  it('keeps the users section on skeletons while the member lookup is pending', async () => {
+    usage.breakdowns.users.rows = rowsFor([['user-1', 3_000_000]]);
+    orgState.data = {
+      members: [{ id: 'user-1', status: 'active', email: 'ada@example.com', name: 'Ada' }],
+    };
+    orgState.isPending = true;
+    const orgWide = {
+      kind: 'organization' as const,
+      organizationId: 'org-1',
+      orgWide: true,
+    };
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, { scope: orgWide })
+    );
+
+    const userSection = renderer.root
+      .findAllByType('Section')
+      .find(section => section.props.label === i18n.t('usage.topUsers'));
+    expect(userSection).toBeDefined();
+    expect(userSection?.findAllByType('RowSkeleton')).toHaveLength(5);
+    expect(userSection?.findAllByType('KvRow')).toHaveLength(0);
+    unmount();
   });
 
   it('renders loading, empty, error and happy states per section independently', async () => {

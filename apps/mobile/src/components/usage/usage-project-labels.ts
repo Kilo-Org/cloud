@@ -41,23 +41,12 @@ function benchmarkLabel(benchmark: BenchmarkProjectRef, ambiguousSlug: boolean):
 }
 
 /**
- * Display label for one usage project key.
+ * Labels for a set of project values, keyed by the full stored value so two
+ * pools that share a slug never collapse into one row.
  *
  * Benchmark spend is attributed to the reserved benchmark project namespace, so
  * its rows show the saved pool name instead of the raw identifier. Every other
  * project keeps its stored value, and the empty sentinel reads as unattributed.
- */
-export function projectDisplayLabel(value: string, unattributedLabel: string): string {
-  if (value === '') {
-    return unattributedLabel;
-  }
-  const benchmark = parseBenchmarkProjectId(value);
-  return benchmark ? benchmarkLabel(benchmark, false) : value;
-}
-
-/**
- * Labels for a set of project values, keyed by the full stored value so two
- * pools that share a slug never collapse into one row.
  *
  * A slug shared by more than one benchmark pool (a recreated pool, or the same
  * name in two child organizations) gets a short router-id suffix so the rows

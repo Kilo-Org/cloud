@@ -3,12 +3,7 @@ import { JWKS_PATH } from '@kilocode/sts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { CompactSign, compactVerify, exportJWK, exportPKCS8, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  JWKS_SNAPSHOT_CACHE_MS,
-  TOKEN_KEY_SET_DEADLINE_MS,
-  TOKEN_SIGNER_SHARDS,
-} from '../../src/constants';
-import { getTokenKeySetStub, getTokenSignerStub } from '../../src/dos/stubs';
+import { JWKS_SNAPSHOT_CACHE_MS, TOKEN_KEY_SET_DEADLINE_MS } from '../../src/constants';
 import {
   JWKS_SNAPSHOT_PREFIX,
   SNAPSHOT_KEY_PREFIX,
@@ -26,17 +21,15 @@ import {
   type JwksSnapshotPayload,
 } from '../../src/jwks-snapshot';
 import type { TokenJwk } from '../../src/tokens/key-ring';
-import { stubOfflineNetwork } from './manager';
-import { resetTokenKeySetObject, resetTokenSignerObject } from './reset';
 import { config, env } from './test-env';
+import {
+  deleteKeySetAlarm,
+  keySet,
+  resetTokenKeySetState,
+  unusedKid,
+} from './token-key-set-support';
 
-const keySet = () => getTokenKeySetStub(env, config);
 const KEY_VERSION = 'snapshot-v1';
-
-/** A well-formed kid no ring holds: each test's list differs, so no isolate copy answers it. */
-function unusedKid(): string {
-  return bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
-}
 
 /** Deterministic base64url kid for isolated fault-injection slots (fixed LCG seed). */
 function seededKid(slot: number): string {
@@ -79,11 +72,7 @@ function snapshotSuccess(): { jws: string; cacheUntil: number } {
 let signing: { pkcs8: string; privateKey: CryptoKey; publicKey: CryptoKey; x: string };
 
 beforeEach(async () => {
-  stubOfflineNetwork();
-  for (let shard = 0; shard < TOKEN_SIGNER_SHARDS; shard += 1) {
-    await resetTokenSignerObject(getTokenSignerStub(env, config, shard));
-  }
-  await resetTokenKeySetObject(keySet());
+  await resetTokenKeySetState();
   // Synthetic ephemeral key: the fixtures carry no signing secret.
   const pair = await generateKeyPair('EdDSA', { extractable: true });
   signing = {
@@ -98,7 +87,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
+  await deleteKeySetAlarm();
 });
 
 async function storeKey(version: string, pkcs8: string): Promise<void> {

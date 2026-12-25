@@ -182,7 +182,9 @@ describe('checked-in issuer and development-port defaults', () => {
       join(repoRoot, 'services/github-egress/deploy/aws/verify-bundle.mjs'),
       'utf8'
     );
-    expect(verifierSource).toContain(`'${STS_ISSUERS.production}'`);
+    expect(verifierSource).toContain('packages/sts-contracts/src/issuers.ts');
+    expect(verifierSource).toContain('STS_ISSUERS.production');
+    expect(verifierSource).not.toContain(STS_ISSUERS.production);
   });
 
   it('pins the event-service resource origin in the Worker env manifest', () => {

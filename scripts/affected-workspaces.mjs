@@ -1395,8 +1395,7 @@ export function selectAffected({
     const extensionless = !target.slice(target.lastIndexOf('/') + 1).includes('.');
     if (SCRIPT_TARGET_EXTENSION.test(target)) return true;
     if (kind === 'file' && extensionless) return true;
-    const codeLike =
-      CODE_TARGET_EXTENSION.test(target) || kind === 'dir' || extensionless;
+    const codeLike = CODE_TARGET_EXTENSION.test(target) || kind === 'dir' || extensionless;
     if (!codeLike) return false;
     const targetOwner = ownerOf(target) ?? workspace;
     if (

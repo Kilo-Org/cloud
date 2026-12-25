@@ -3,8 +3,12 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-const COLLECTIONS = ['d1_databases', 'r2_buckets', 'kv_namespaces', 'queues'];
-const canonical = v => Array.isArray(v) ? `[${v.map(canonical).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}` : JSON.stringify(v) ?? 'null';
+const canonical = v =>
+  Array.isArray(v)
+    ? `[${v.map(canonical).join(',')}]`
+    : v && typeof v === 'object'
+      ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`
+      : (JSON.stringify(v) ?? 'null');
 const fail = m => process.exit(console.error(m) ?? 1);
 export function collectDeclaredNames(infraDir) {
   const names = new Set();
@@ -33,16 +37,14 @@ function entryMap(file, collection, errors, expected) {
 export function checkSelfServeDiff({ base, head, declaredNames = new Set(), fields }) {
   const errors = [];
   const additions = [];
-  for (const collection of COLLECTIONS) {
+  for (const collection of ['d1_databases', 'r2_buckets', 'kv_namespaces', 'queues']) {
     const baseMap = entryMap(base, collection, errors, null);
     const headMap = entryMap(head, collection, errors, fields?.[collection]);
-    for (const name of baseMap.keys()) {
+    for (const name of new Set([...baseMap.keys(), ...headMap.keys()])) {
+      if (headMap.has(name) && declaredNames.has(name)) errors.push(`Name ${name} is already declared in infra/*.tf`);
       if (!headMap.has(name)) errors.push(`Removed ${collection} entry ${name}`);
+      else if (!baseMap.has(name)) additions.push({ collection, name });
       else if (baseMap.get(name) !== headMap.get(name)) errors.push(`Changed ${collection} entry ${name}`);
-    }
-    for (const name of [...headMap.keys()].sort()) {
-      if (declaredNames.has(name)) errors.push(`Name ${name} is already declared in infra/*.tf`);
-      if (!baseMap.has(name)) additions.push({ collection, name });
     }
   }
   return errors.length ? { ok: false, additions: [], error: errors.join('; ') } : { ok: true, additions, error: null };

@@ -34,7 +34,8 @@ function main() {
   const rootIndex = args.indexOf('--root');
   const root = rootIndex === -1 ? process.env.TF_ROOT : args[rootIndex + 1];
   const positional = args.filter((arg, i) => !arg.startsWith('--') && args[i - 1] !== '--root');
-  if (positional.length !== 1 || (rootIndex !== -1 && (!root || root.startsWith('--')))) {
+  const unknown = args.some(arg => arg.startsWith('--') && arg !== '--root');
+  if (unknown || positional.length !== 1 || (rootIndex !== -1 && (!root || root.startsWith('--')))) {
     fail('Usage: node infra/scripts/check-self-serve-plan.mjs <plan.json> [--root <dir>]', 2);
   }
   let plan;

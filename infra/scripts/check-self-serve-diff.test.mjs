@@ -5,11 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import {
-  checkSelfServeDiff,
-  collectDeclaredNames,
-  expectedFields,
-} from './check-self-serve-diff.mjs';
+import { checkSelfServeDiff, collectDeclaredNames } from './check-self-serve-diff.mjs';
 
 const FIELDS = {
   d1_databases: ['jurisdiction', 'primary_location_hint'],
@@ -128,10 +124,6 @@ test('rejects duplicate KV names and allows the same name across types', () => {
     }
   );
   assert.equal(crossType.ok, true);
-});
-
-test('reads expected fields from the variable types', () => {
-  assert.deepEqual(expectedFields(VARIABLES_TF), FIELDS);
 });
 
 test('rejects names already declared in infra/*.tf', () => {

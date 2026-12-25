@@ -114,12 +114,22 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
     if (!repository.ok) {
       return repository.result;
     }
-    const selection = input.model
-      ? { model: input.model, variant: input.variant ?? '' }
-      : await resolveAutoModel(runtime);
+    // Model selection and user identity have no dependency on each other, so
+    // resolve them together instead of waiting for the catalogue before asking
+    // who is signed in.
+    const [selectionResult, userIdResult] = await Promise.allSettled([
+      input.model
+        ? Promise.resolve({ model: input.model, variant: input.variant ?? '' })
+        : resolveAutoModel(runtime),
+      runtime.currentUserId(),
+    ]);
     if (isStale()) {
       return startCancelledResult();
     }
+    if (selectionResult.status === 'rejected') {
+      throw selectionResult.reason;
+    }
+    const selection = selectionResult.value;
     if (selection === null) {
       // No usable model: nothing about this intent can succeed on a retry.
       return {
@@ -130,10 +140,10 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
         message: failedToCreate,
       };
     }
-    const userId = await runtime.currentUserId();
-    if (isStale()) {
-      return startCancelledResult();
+    if (userIdResult.status === 'rejected') {
+      throw userIdResult.reason;
     }
+    const userId = userIdResult.value;
     if (userId === null) {
       return retryableStartFailure();
     }

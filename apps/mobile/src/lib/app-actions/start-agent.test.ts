@@ -292,6 +292,58 @@ describe('startAgent happy path', () => {
     // iOS and Android.
     expect(getItemAsync.mock.calls[0]?.[0]).toBe(AGENT_MODEL_PREFERENCE_KEY);
   });
+
+  it('starts the user lookup while the model catalogue fetch is still pending', async () => {
+    let resolveFetch: (value: unknown) => void = () => undefined;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveFetch = resolve;
+        })
+    );
+
+    const pending = startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+    try {
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalled();
+      });
+      expect(getMeQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      resolveFetch({ ok: true, json: async () => ({ data: [CATALOG_MODEL] }) });
+    }
+
+    await expect(pending).resolves.toMatchObject({ ok: true });
+  });
+
+  it('skips the model catalogue while looking up the user for an explicit model', async () => {
+    let resolveMe: (value: { id: string }) => void = () => undefined;
+    getMeQuery.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveMe = resolve;
+        })
+    );
+
+    const pending = startAgent({
+      prompt: 'fix the failing build',
+      repository: 'owner/repo',
+      model: 'anthropic/claude',
+      variant: 'high',
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(getMeQuery).toHaveBeenCalledTimes(1);
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      resolveMe({ id: 'user-1' });
+    }
+
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    expect(prepareSessionMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
+    );
+  });
 });
 
 describe('startAgent retry semantics', () => {
@@ -454,6 +506,39 @@ describe('startAgent failure codes', () => {
       retryable: false,
       message: i18n.t('agentChat.newSession.failedToCreate'),
     });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('prefers the terminal model failure when the user lookup also rejects', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 500 });
+    getMeQuery.mockRejectedValueOnce(new Error('user lookup failed'));
+
+    const result = await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'start-failed',
+      retryable: false,
+      message: i18n.t('agentChat.newSession.failedToCreate'),
+    });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('reports a retryable start-failed when the user lookup rejects', async () => {
+    getMeQuery.mockRejectedValueOnce(new Error('user lookup failed'));
+
+    const result = await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(result).toMatchObject({ ok: false, code: 'start-failed', retryable: true });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('reports a retryable start-failed when the user lookup returns no user', async () => {
+    getMeQuery.mockResolvedValueOnce({ id: null });
+
+    const result = await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(result).toMatchObject({ ok: false, code: 'start-failed', retryable: true });
     expect(prepareSessionMutate).not.toHaveBeenCalled();
   });
 

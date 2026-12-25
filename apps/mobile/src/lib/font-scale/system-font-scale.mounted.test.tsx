@@ -1,6 +1,6 @@
-import { createElement, type ReactNode } from 'react';
+import { createElement, type ReactElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SystemFontScaleProvider } from './system-font-scale';
 import { SystemFontScaleContext, useLiveFontScale } from './system-font-scale-context';
@@ -47,6 +47,8 @@ const native = vi.hoisted(() => {
         listener(next);
       }
     },
+    dimensionListenerCount: () => dimensionListeners.size,
+    liveListenerCount: () => liveListeners.size,
     reset: () => {
       dimensions = { width: 400, height: 800, scale: 2, fontScale: 1 };
       live = null;
@@ -85,17 +87,32 @@ function FontScaleProbe() {
   return createElement('FontScale', { scale });
 }
 
-function mountInsideProvider(...children: ReactNode[]): TestRenderer.ReactTestRenderer {
+const mounted: TestRenderer.ReactTestRenderer[] = [];
+
+function mountElement(element: ReactElement): TestRenderer.ReactTestRenderer {
   const renderer: { current?: TestRenderer.ReactTestRenderer } = {};
   act(() => {
-    renderer.current = TestRenderer.create(
-      createElement(SystemFontScaleProvider, null, ...children)
-    );
+    renderer.current = TestRenderer.create(element);
   });
   if (!renderer.current) {
-    throw new Error('the font scale provider did not mount');
+    throw new Error('the tree did not mount');
   }
+  mounted.push(renderer.current);
   return renderer.current;
+}
+
+function mountInsideProvider(...children: ReactNode[]): TestRenderer.ReactTestRenderer {
+  return mountElement(createElement(SystemFontScaleProvider, null, ...children));
+}
+
+function unmount(renderer: TestRenderer.ReactTestRenderer): void {
+  renderer.unmount();
+  const index = mounted.indexOf(renderer);
+  if (index !== -1) {
+    mounted.splice(index, 1);
+  }
+  expect(native.dimensionListenerCount()).toBe(0);
+  expect(native.liveListenerCount()).toBe(0);
 }
 
 function scaleOf(renderer: TestRenderer.ReactTestRenderer): number {
@@ -108,6 +125,12 @@ beforeEach(() => {
   renders = 0;
 });
 
+afterEach(() => {
+  for (const renderer of mounted.splice(0)) {
+    renderer.unmount();
+  }
+});
+
 describe('SystemFontScaleProvider subscriptions', () => {
   it('subscribes to window dimensions once for every mounted consumer', () => {
     const renderer = mountInsideProvider(
@@ -118,11 +141,13 @@ describe('SystemFontScaleProvider subscriptions', () => {
     );
 
     expect(native.useWindowDimensions).toHaveBeenCalledTimes(1);
+    expect(native.dimensionListenerCount()).toBe(1);
+    expect(native.liveListenerCount()).toBe(1);
     expect(renderer.root.findAllByType('FontScale').map(node => node.props.scale)).toEqual([
       1, 1, 1, 1,
     ]);
 
-    renderer.unmount();
+    unmount(renderer);
   });
 
   it('does not re-render consumers on window resizes with an unchanged font scale', () => {
@@ -145,7 +170,7 @@ describe('SystemFontScaleProvider subscriptions', () => {
     expect(renders).toBe(2);
     expect(scaleOf(renderer)).toBe(2);
 
-    renderer.unmount();
+    unmount(renderer);
   });
 
   it('prefers the live provider scale over the window fallback and keeps consumers updated', () => {
@@ -165,7 +190,7 @@ describe('SystemFontScaleProvider subscriptions', () => {
     expect(scaleOf(renderer)).toBe(2);
     expect(renders).toBe(2);
 
-    renderer.unmount();
+    unmount(renderer);
   });
 
   it('reads the system context, then the default scale, outside the provider', () => {
@@ -174,31 +199,26 @@ describe('SystemFontScaleProvider subscriptions', () => {
       reads.push(useLiveFontScale());
       return null;
     }
-    const renderer: { current?: TestRenderer.ReactTestRenderer } = {};
-    act(() => {
-      renderer.current = TestRenderer.create(
-        createElement(
-          SystemFontScaleContext.Provider,
-          { value: 2 },
-          createElement(Reader),
-          createElement(Reader)
-        )
-      );
-    });
+    const renderer = mountElement(
+      createElement(
+        SystemFontScaleContext.Provider,
+        { value: 2 },
+        createElement(Reader),
+        createElement(Reader)
+      )
+    );
 
     expect(reads).toEqual([2, 2]);
     expect(native.useWindowDimensions).not.toHaveBeenCalled();
 
-    renderer.current?.unmount();
+    unmount(renderer);
 
     reads.length = 0;
-    act(() => {
-      renderer.current = TestRenderer.create(createElement(Reader));
-    });
+    const unprovided = mountElement(createElement(Reader));
 
     expect(reads).toEqual([1]);
     expect(native.useWindowDimensions).not.toHaveBeenCalled();
 
-    renderer.current?.unmount();
+    unmount(unprovided);
   });
 });

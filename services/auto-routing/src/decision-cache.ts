@@ -9,7 +9,7 @@ import {
   toUsageRecordWireBody,
   type UsageRecordRequest,
 } from '@kilocode/usage-contracts';
-import { isStalePastAlarm } from '@kilocode/worker-utils';
+import { formatError, isStalePastAlarm } from '@kilocode/worker-utils';
 import { USAGE_WRITER_TIMEOUT_MS } from '@kilocode/worker-utils/usage-writer-client';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
@@ -538,7 +538,14 @@ export async function readConversationState(
       classification,
       sticky: sticky.success ? sticky.data : null,
     };
-  } catch {
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: 'auto_routing_decision_cache_read_failed',
+        operation: 'readConversationState',
+        ...formatError(error),
+      })
+    );
     return { classification: null, sticky: null };
   }
 }
@@ -559,8 +566,15 @@ export async function putStickyDecision(
       generation,
       ...(await capability('putStickyDecision'))
     );
-  } catch {
+  } catch (error) {
     // Sticky writes are best effort and must not fail the decision.
+    console.warn(
+      JSON.stringify({
+        event: 'auto_routing_decision_cache_write_failed',
+        operation: 'putStickyDecision',
+        ...formatError(error),
+      })
+    );
   }
 }
 
@@ -587,24 +601,51 @@ export async function putConversationState(
     );
     cacheClassification(key, classification, storedAt);
     return;
-  } catch {
+  } catch (error) {
     // Rolling deploys can still run a DO class without this batched RPC; fall back to
     // the retained writes instead of dropping the cache update.
+    console.warn(
+      JSON.stringify({
+        event: 'auto_routing_decision_cache_write_failed',
+        operation: 'putConversationState',
+        ...formatError(error),
+      })
+    );
   }
   try {
     const [entryCapability, stickyCapability] = await Promise.all([
       capability('putEntry'),
       capability('putStickyDecision'),
     ]);
-    const [classificationResult] = await Promise.allSettled([
+    const results = await Promise.allSettled([
       stub.putEntry(key, classification, ...entryCapability),
       ...(sticky === null ? [] : [stub.putStickyDecision(sticky, generation, ...stickyCapability)]),
     ]);
+    const operations = sticky === null ? ['putEntry'] : ['putEntry', 'putStickyDecision'];
+    results.forEach((result, index) => {
+      if (result.status === 'rejected') {
+        console.warn(
+          JSON.stringify({
+            event: 'auto_routing_decision_cache_write_failed',
+            operation: operations[index],
+            ...formatError(result.reason),
+          })
+        );
+      }
+    });
+    const [classificationResult] = results;
     if (classificationResult?.status === 'fulfilled') {
       cacheClassification(key, classification, storedAt);
     }
-  } catch {
+  } catch (error) {
     // Cache writes are best effort and must not fail the decision.
+    console.warn(
+      JSON.stringify({
+        event: 'auto_routing_decision_cache_write_failed',
+        operation: 'putConversationState',
+        ...formatError(error),
+      })
+    );
   }
 }
 
@@ -622,7 +663,14 @@ export async function putCachedClassification(
     const { stub, capability } = cacheObject(env, conversationKey, scope);
     await stub.putEntry(key, classification, ...(await capability('putEntry')));
     cacheClassification(key, classification, storedAt);
-  } catch {
+  } catch (error) {
     // Cache writes are best effort and must not fail the decision.
+    console.warn(
+      JSON.stringify({
+        event: 'auto_routing_decision_cache_write_failed',
+        operation: 'putEntry',
+        ...formatError(error),
+      })
+    );
   }
 }

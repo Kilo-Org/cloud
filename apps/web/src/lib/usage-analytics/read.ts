@@ -62,7 +62,10 @@ import {
 } from '@/lib/usage-analytics/query';
 import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
-import type { UsageAnalyticsFilters } from '@/routers/usage-analytics-schemas';
+import {
+  MAX_USER_LABEL_LOOKUP_IDS,
+  type UsageAnalyticsFilters,
+} from '@/routers/usage-analytics-schemas';
 
 // ---------------------------------------------------------------------------
 // Authorization
@@ -642,7 +645,7 @@ export function stringValue(value: unknown): string {
 // User labels
 // ---------------------------------------------------------------------------
 
-export const MAX_USER_LABEL_LOOKUP_IDS = 1_000;
+export { MAX_USER_LABEL_LOOKUP_IDS };
 
 export type ResolvedOrgUser = { id: string; name: string | null; email: string | null };
 
@@ -844,7 +847,8 @@ export async function resolveVisibleOrgUsers({
 /**
  * Resolves the labels of a user-dimension breakdown's keys for one authorized
  * request, keyed by the breakdown key. Empty keys and duplicate keys are
- * ignored.
+ * ignored, and the lookup is capped at `MAX_USER_LABEL_LOOKUP_IDS` so a large
+ * result set cannot build an unbounded `IN` list or legacy OAuth lookup.
  */
 export async function resolveBreakdownUserLabels({
   organizationIds,
@@ -859,7 +863,7 @@ export async function resolveBreakdownUserLabels({
 }): Promise<Map<string, ResolvedOrgUser>> {
   const users = await resolveVisibleOrgUsers({
     organizationIds: [...new Set(organizationIds.map(id => id.toLowerCase()))],
-    userIds: [...new Set(userIds)].filter(key => key !== ''),
+    userIds: [...new Set(userIds)].filter(key => key !== '').slice(0, MAX_USER_LABEL_LOOKUP_IDS),
     canSeeAllMembers,
     callerUserId,
   });

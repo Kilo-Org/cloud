@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { isRetryableQueryError } from '@/lib/trpc/query-error';
 import { Button } from '@/components/ui/button';
 import {
   SESSION_RESUME_REFUSAL_HREF,
@@ -29,7 +30,17 @@ type SessionResumeGateProps = {
 export function SessionResumeGate({ sessionId, anchorMessageId }: SessionResumeGateProps) {
   const router = useRouter();
   const trpc = useTRPC();
-  const sessionQuery = useQuery(trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }));
+  const sessionQuery = useQuery(
+    trpc.cliSessionsV2.get.queryOptions(
+      { session_id: sessionId },
+      {
+        // Terminal denials and expired sign-ins are final for the lookup; only
+        // transient failures are worth retrying.
+        retry: (failureCount, error) =>
+          !sessionResumeNeedsSignIn(error) && isRetryableQueryError(error) && failureCount < 3,
+      }
+    )
+  );
 
   const targetHref = sessionQuery.data
     ? sessionResumeHref(sessionQuery.data, anchorMessageId)

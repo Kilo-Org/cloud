@@ -219,6 +219,7 @@ export async function consumeCloudAgentReportBatch(
           );
         } catch (error) {
           console.warn('Cloud Agent glanceable refresh failed', {
+            stage: 'notification_refresh',
             cloudAgentSessionId: entry.cloudAgentSessionId,
             ...errorDetails(error),
           });
@@ -228,7 +229,11 @@ export async function consumeCloudAgentReportBatch(
   } catch (error) {
     const details = errorDetails(error);
     for (const cloudAgentSessionId of new Set(applied.map(entry => entry.cloudAgentSessionId))) {
-      console.warn('Cloud Agent glanceable refresh failed', { cloudAgentSessionId, ...details });
+      console.warn('Cloud Agent glanceable refresh failed', {
+        stage: 'session_lookup',
+        cloudAgentSessionId,
+        ...details,
+      });
     }
   }
 }

@@ -5,14 +5,9 @@ import { OrganizationModeConfigSchema } from '@kilocode/web-shared/lib/organizat
 import type { OrganizationModeConfig } from '@kilocode/web-shared/lib/organizations/organization-types';
 
 // Schema for the mode config within the content field
-const ModeConfigContentSchema = z.object({
+const ModeConfigContentSchema = OrganizationModeConfigSchema.extend({
   slug: z.string(),
   name: z.string(),
-  roleDefinition: z.string(),
-  whenToUse: z.string().optional(),
-  description: z.string().optional(),
-  customInstructions: z.string().optional(),
-  groups: z.array(z.any()), // Validated by OrganizationModeConfigSchema
 });
 
 // Schema for individual template items in the YAML
@@ -73,18 +68,10 @@ export async function fetchModeTemplates(): Promise<ModeTemplate[]> {
       continue;
     }
 
-    // Validate the content structure
+    // Validate the content structure and mode config in one pass
     const contentResult = ModeConfigContentSchema.safeParse(contentYaml);
     if (!contentResult.success) {
       console.error(`Failed to parse content for template ${item.id}:`, contentResult.error);
-      continue;
-    }
-
-    // Validate the mode config
-    const configResult = OrganizationModeConfigSchema.safeParse(contentResult.data);
-
-    if (!configResult.success) {
-      console.error(`Failed to validate config for template ${item.id}:`, configResult.error);
       continue;
     }
 
@@ -92,11 +79,7 @@ export async function fetchModeTemplates(): Promise<ModeTemplate[]> {
       id: item.id,
       name: item.name,
       description: item.description,
-      config: {
-        ...configResult.data,
-        slug: contentResult.data.slug,
-        name: contentResult.data.name,
-      },
+      config: contentResult.data,
     });
   }
 

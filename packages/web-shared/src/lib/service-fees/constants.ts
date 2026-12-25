@@ -5,6 +5,9 @@ export const SERVICE_FEE_DESCRIPTION = 'Service fee (5%)';
 export const SERVICE_FEE_METADATA_TYPE = 'kilo-service-fee';
 export const SERVICE_FEE_VERSION = '2026-11-01-v1';
 
+export const ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MIN_LENGTH = 3;
+export const ORGANIZATION_SERVICE_FEE_EXEMPTION_REASON_MAX_LENGTH = 500;
+
 export const SERVICE_FEE_ASSESSMENT_METADATA_KEYS = {
   RATE_DEVIATION: 'service_fee_rate_deviation',
   REFUND_ALLOCATION_UNRESOLVED: 'refund_allocation_unresolved',

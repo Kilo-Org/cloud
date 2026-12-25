@@ -6,7 +6,6 @@ import { toast } from 'sonner';
 import { KiloPassIcon } from '@/components/icons/KiloPassIcon';
 import { useTRPC } from '@/lib/trpc/utils';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { recommendKiloPassTierFromAverageMonthlyUsageUsd } from '@/lib/kilo-pass/recommend-tier';
 import { KiloPassReferralButton } from '@/components/referrals/KiloPassReferralButton';
 import { KiloPassSubscribeCard } from '@/components/profile/kilo-pass/KiloPassSubscribeCard';
@@ -64,10 +63,6 @@ export function KiloPassGroup({
       },
     })
   );
-
-  async function startCheckout(tier: KiloPassTier) {
-    await checkout.mutateAsync({ tier, cadence });
-  }
 
   const showFirstMonthPromo = query.data?.isEligibleForFirstMonthPromo ?? false;
   const averageMonthlyUsageUsd = averageMonthlyUsageQuery.data?.averageMonthlyUsageUsd;
@@ -172,7 +167,7 @@ export function KiloPassGroup({
             pending={checkout.isPending}
             showFirstMonthPromo={showFirstMonthPromo}
             recommendedTier={recommendedTier}
-            onSelectTier={tier => void startCheckout(tier)}
+            onSelectTier={tier => checkout.mutate({ tier, cadence })}
             showHeader={false}
             unframed
           />

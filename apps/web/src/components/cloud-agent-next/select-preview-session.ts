@@ -1,4 +1,5 @@
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 
 export type PreviewSessionInput = {
@@ -31,7 +32,7 @@ export function selectPreviewTarget({
 export function canOpenWorkspacePreview(
   sessionId: string | null | undefined
 ): sessionId is `workspace_${string}` {
-  return sessionId?.startsWith('workspace_') === true;
+  return typeof sessionId === 'string' && isControlPlaneSessionId(sessionId);
 }
 
 /**

@@ -100,6 +100,10 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // Self-serve avatar upload/removal accepts binary image payloads and is an interactive profile UI action.
   'user.uploadAvatar': true,
   'user.removeAvatar': true,
+  // The consolidated usage dashboard fans out every shared widget in one
+  // authenticated request for the web dashboard. MCP callers use the
+  // individual published usageAnalytics read procedures instead.
+  'usageAnalytics.getDashboard': true,
   // The web request table reads summaries and loads raw headers and body only for its in-app detail
   // view. Both procedures are web-internal, and request details carry captured credentials, so
   // withhold them from MCP callers.

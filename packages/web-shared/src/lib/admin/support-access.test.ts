@@ -3,10 +3,13 @@ import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   SUPPORT_NEVER_KEYS,
   SUPPORT_READ_ALLOWLIST,
+  SUPPORT_REASON_MAX_LENGTH,
+  SUPPORT_REASON_MIN_LENGTH,
   SUPPORT_WRITE_ALLOWLIST,
   findSupportAllowEntry,
   supportEntrySatisfiesRoles,
   supportStandInRole,
+  validateSupportReason,
 } from '@kilocode/web-shared/lib/admin/support-access';
 
 describe('support access allowlists', () => {
@@ -130,6 +133,39 @@ describe('support access allowlists', () => {
     // A manage stand-in is `admin`; it must not satisfy an owner-only set.
     expect(manage && supportEntrySatisfiesRoles(manage, ['owner'])).toBe(false);
     expect(manage && supportEntrySatisfiesRoles(manage, ['admin'])).toBe(true);
+  });
+});
+
+describe('support access reason validation', () => {
+  test('enforces the trimmed length bounds', () => {
+    expect(SUPPORT_REASON_MIN_LENGTH).toBe(10);
+    expect(SUPPORT_REASON_MAX_LENGTH).toBe(2000);
+    expect(validateSupportReason(`  ${'a'.repeat(9)}  `)).toEqual({
+      valid: false,
+      trimmed: 'a'.repeat(9),
+      error: 'too_short',
+    });
+    expect(validateSupportReason(`  ${'a'.repeat(10)}  `)).toEqual({
+      valid: true,
+      trimmed: 'a'.repeat(10),
+    });
+    expect(validateSupportReason(`  ${'a'.repeat(2000)}  `)).toEqual({
+      valid: true,
+      trimmed: 'a'.repeat(2000),
+    });
+    expect(validateSupportReason('a'.repeat(2001))).toEqual({
+      valid: false,
+      trimmed: 'a'.repeat(2001),
+      error: 'too_long',
+    });
+  });
+
+  test('rejects email-address-shaped reasons', () => {
+    expect(validateSupportReason('Contact user@example.com about billing')).toEqual({
+      valid: false,
+      trimmed: 'Contact user@example.com about billing',
+      error: 'email',
+    });
   });
 });
 

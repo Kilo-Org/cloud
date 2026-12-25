@@ -16,8 +16,9 @@
 //     rides the input and `pr-operation-ledger.ts` is untouched.
 //
 //   - The reducer runs on `onMutate`, the snapshot is restored on `onError`,
-//     and `onSettled` invalidates the list so a re-fetch reconciles with the
-//     server's eventual state.
+//     and page one of the mutated PR's list is reconciled after the outcome
+//     (fire-and-forget on failure) so a re-fetch matches the server's
+//     eventual state even when a response was lost.
 //
 // GitHub-only: the two procedures live on `githubPrReview` only (GitLab and
 // Bitbucket have no note-edit seam), so the UI slices withhold the affordance
@@ -30,6 +31,7 @@ import { i18n } from '@/i18n';
 import { announceForA11y } from '@/lib/a11y/announce';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
@@ -111,30 +113,37 @@ export function commentCrudFailure(
   return { kind: 'terminal', message: i18n.t(TERMINAL_KEYS[surface]) };
 }
 
-// Every comment mutation snapshots the same procedure-wide `listReviewThreads`
-// cache through its path filter, exactly like the resolve / reaction hooks.
-function useCommentCrudKeys() {
-  const trpc = useTRPC();
-  return trpc.githubPrReview.listReviewThreads.pathFilter();
+// Every comment mutation snapshots only the mutated PR's `listReviewThreads`
+// infinite cache, derived from the mutation input's PR identity.
+function threadsQueryKey(
+  trpc: ReturnType<typeof useTRPC>,
+  input: { owner: string; repo: string; number: number }
+) {
+  return trpc.githubPrReview.listReviewThreads.infiniteQueryKey({
+    owner: input.owner,
+    repo: input.repo,
+    number: input.number,
+  });
 }
 
 /**
  * Edit a posted comment the viewer owns. Optimistic: the cached body is
- * replaced on `onMutate`, the snapshot restored on `onError`, and the list
- * invalidated on settle.
+ * replaced on `onMutate`, the snapshot restored on `onError`, and page one
+ * of the mutated PR's list reconciled on success or after a failure rollback.
  */
 export function useUpdatePrCommentMutation() {
   const queryClient = useQueryClient();
-  const threadsPath = useCommentCrudKeys();
+  const trpc = useTRPC();
 
   return useMutation({
     // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
     mutationFn: (input: UpdatePrCommentInput) =>
       trpcClient.githubPrReview.updateComment.mutate(input),
     onMutate: async (input: UpdatePrCommentInput) => {
-      await queryClient.cancelQueries(threadsPath);
-      const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(threadsPath);
-      queryClient.setQueriesData<ReviewThreadsInfiniteData>(threadsPath, old =>
+      const threadsFilter = { queryKey: threadsQueryKey(trpc, input) };
+      await queryClient.cancelQueries(threadsFilter);
+      const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(threadsFilter);
+      queryClient.setQueriesData<ReviewThreadsInfiniteData>(threadsFilter, old =>
         applyCommentBodyUpdate(old, {
           kind: input.kind,
           commentId: input.commentId,
@@ -143,20 +152,22 @@ export function useUpdatePrCommentMutation() {
       );
       return { previous };
     },
-    onSuccess: () => {
+    onSuccess: (_data, input) => {
       announceForA11y(i18n.t('prReview.announce.commentUpdated'));
+      // Fire-and-forget, like the discussion hooks: a blocked/offline network
+      // hangs the refetch the reconcile triggers, and an awaited reconcile
+      // would pin the success settle on that hang.
+      void reconcileFirstPage(queryClient, threadsQueryKey(trpc, input));
     },
-    onError: (error, _input, context) => {
+    onError: (error, input, context) => {
       for (const [key, data] of context?.previous ?? []) {
         queryClient.setQueryData(key, data);
       }
+      // The rollback restores the snapshot and resets its freshness stamp; if
+      // the server applied the edit but the response was lost, page one must
+      // still reconcile with the server state.
+      void reconcileFirstPage(queryClient, threadsQueryKey(trpc, input));
       announcingToast.error(commentCrudFailure(error, 'edit').message);
-    },
-    onSettled: () => {
-      // Fire-and-forget, like the discussion hooks: a blocked/offline network
-      // hangs the refetch the invalidation triggers, and an awaited
-      // invalidation would pin the settle on that hang.
-      void queryClient.invalidateQueries(threadsPath);
     },
   });
 }
@@ -164,7 +175,8 @@ export function useUpdatePrCommentMutation() {
 /**
  * Delete a posted comment the viewer owns. Optimistic: the row (or the whole
  * review thread, when the root comment goes) is removed on `onMutate`, the
- * snapshot restored on `onError`, and the list invalidated on settle.
+ * snapshot restored on `onError`, and page one of the mutated PR's list
+ * reconciled on success or after a failure rollback.
  *
  * A retryable failure keeps the retry affordance the sheet's moderation
  * actions use: the native alert's Retry re-runs the same mutation. The replay
@@ -173,27 +185,32 @@ export function useUpdatePrCommentMutation() {
  */
 export function useDeletePrCommentMutation() {
   const queryClient = useQueryClient();
-  const threadsPath = useCommentCrudKeys();
+  const trpc = useTRPC();
 
   const deleteComment = useMutation({
     // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
     mutationFn: (input: DeletePrCommentInput) =>
       trpcClient.githubPrReview.deleteComment.mutate(input),
     onMutate: async (input: DeletePrCommentInput) => {
-      await queryClient.cancelQueries(threadsPath);
-      const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(threadsPath);
-      queryClient.setQueriesData<ReviewThreadsInfiniteData>(threadsPath, old =>
+      const threadsFilter = { queryKey: threadsQueryKey(trpc, input) };
+      await queryClient.cancelQueries(threadsFilter);
+      const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(threadsFilter);
+      queryClient.setQueriesData<ReviewThreadsInfiniteData>(threadsFilter, old =>
         applyCommentRemoval(old, { kind: input.kind, commentId: input.commentId })
       );
       return { previous };
     },
-    onSuccess: () => {
+    onSuccess: (_data, input) => {
       announceForA11y(i18n.t('prReview.announce.commentDeleted'));
+      void reconcileFirstPage(queryClient, threadsQueryKey(trpc, input));
     },
     onError: (error, input, context) => {
       for (const [key, data] of context?.previous ?? []) {
         queryClient.setQueryData(key, data);
       }
+      // A lost delete response (or a server-side delete that now 404s) leaves
+      // the rollback stale; reconcile page one in the background either way.
+      void reconcileFirstPage(queryClient, threadsQueryKey(trpc, input));
       const failure = commentCrudFailure(error, 'delete');
       if (failure.kind === 'terminal') {
         announcingToast.error(failure.message);
@@ -214,9 +231,6 @@ export function useDeletePrCommentMutation() {
         // Android back dismisses, which equals Cancel: nothing is retried.
         { cancelable: true }
       );
-    },
-    onSettled: () => {
-      void queryClient.invalidateQueries(threadsPath);
     },
   });
 

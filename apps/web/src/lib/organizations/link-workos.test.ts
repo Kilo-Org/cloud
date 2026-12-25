@@ -11,6 +11,8 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { linkWorkos } from './link-workos';
 import { linkWorkOsOrganization } from './workos-organization-link';
+import { invalidateAllOrganizationSsoStatus, readOrganizationSsoStatus } from './sso-status';
+import { invalidateAllSsoDiscoveryWorkosFallback } from '@/lib/auth/sso-discovery-workos-fallback';
 
 const mockGetWorkOsClient = jest.fn<Promise<unknown>, [unknown]>();
 jest.mock('@/lib/workos', () => ({
@@ -19,6 +21,11 @@ jest.mock('@/lib/workos', () => ({
 
 const mockGetOrganization = jest.fn<Promise<{ id: string; externalId: string | null }>, [string]>();
 const mockUpdateOrganization = jest.fn<Promise<unknown>, [unknown]>();
+const mockGetOrganizationByExternalId = jest.fn<
+  Promise<{ id: string; name: string; domains: { domain: string; state: string }[] }>,
+  [string]
+>();
+const mockListConnections = jest.fn<Promise<{ data: { id: string }[] }>, [unknown]>();
 
 async function seedOrganization(name: string, ssoDomain: string | null = null) {
   const owner = await insertTestUser();
@@ -80,13 +87,22 @@ describe('linkWorkos', () => {
   beforeEach(cleanupDbForTest);
 
   beforeEach(() => {
-    mockGetOrganization.mockClear();
-    mockUpdateOrganization.mockClear();
+    invalidateAllOrganizationSsoStatus();
+    invalidateAllSsoDiscoveryWorkosFallback();
+    mockGetOrganization.mockReset();
+    mockUpdateOrganization.mockReset();
+    mockGetOrganizationByExternalId.mockReset();
+    mockListConnections.mockReset();
+    mockListConnections.mockResolvedValue({ data: [] });
     mockGetWorkOsClient.mockReset();
     mockGetWorkOsClient.mockResolvedValue({
       organizations: {
         getOrganization: (id: string) => mockGetOrganization(id),
+        getOrganizationByExternalId: (id: string) => mockGetOrganizationByExternalId(id),
         updateOrganization: (input: unknown) => mockUpdateOrganization(input),
+      },
+      sso: {
+        listConnections: (input: unknown) => mockListConnections(input),
       },
     });
   });
@@ -366,6 +382,44 @@ describe('linkWorkos', () => {
     // A later relink of the same binding advances the version again, never backwards.
     await linkWorkOsOrganization(target.id, workosOrgId);
     await expect(organizationAuthorityVersion(target.id)).resolves.toBeGreaterThan(targetVersion);
+  });
+
+  it('invalidates cached SSO status on a successful move', async () => {
+    const target = await seedOrganization(`Link cache success ${crypto.randomUUID()}`);
+    mockGetOrganizationByExternalId.mockResolvedValue({
+      id: 'workos_org_cached_success',
+      name: 'Cached Success Organization',
+      domains: [],
+    });
+    await readOrganizationSsoStatus(target.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(1);
+
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos_cache_success', externalId: null });
+    mockUpdateOrganization.mockResolvedValue({});
+    await linkWorkos(target.id, 'org_workos_cache_success');
+
+    await readOrganizationSsoStatus(target.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached SSO status when updating the WorkOS organization fails', async () => {
+    const target = await seedOrganization(`Link cache failure ${crypto.randomUUID()}`);
+    mockGetOrganizationByExternalId.mockResolvedValue({
+      id: 'workos_org_cached_failure',
+      name: 'Cached Failure Organization',
+      domains: [],
+    });
+    await readOrganizationSsoStatus(target.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(1);
+
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos_cache_failure', externalId: null });
+    mockUpdateOrganization.mockRejectedValue(new Error('WorkOS write failed'));
+    await expect(linkWorkos(target.id, 'org_workos_cache_failure')).rejects.toThrow(
+      'WorkOS write failed'
+    );
+
+    await readOrganizationSsoStatus(target.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(2);
   });
 
   it('changes nothing for an organization that no longer exists', async () => {

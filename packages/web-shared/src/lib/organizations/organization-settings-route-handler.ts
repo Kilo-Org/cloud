@@ -5,7 +5,7 @@ import { createListAvailableModelsProcedure } from '@kilocode/web-shared/routers
 import { TRPCError } from '@trpc/server';
 import { refuseVerifiedLegacyGatewayOrganization } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, type NextResponse } from 'next/server';
 
 class LegacyGatewayOrganizationRefusal extends TRPCError {
   constructor(readonly response: NextResponse<{ error: string }>) {
@@ -30,31 +30,6 @@ const handleCatalogRequest = createTRPCRouteHandler(createCallerFactory(router),
   fromDb: readDb,
   mapError: error => {
     if (error instanceof LegacyGatewayOrganizationRefusal) return error.response;
-    // The organization access check can deny the request before the procedure's
-    // gateway refusal runs. Keep the gateway catalog's documented refusal shape,
-    // cache policy, and retry hint for that denial too.
-    if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
-      if (error.message === 'This organization requires SSO sign-in') {
-        return NextResponse.json(
-          {
-            success: false,
-            error: 'access_denied',
-            message: 'Sign in again using your organization’s SSO.',
-          },
-          { status: 403, headers: { 'cache-control': 'no-store' } }
-        );
-      }
-    }
-    if (
-      error instanceof TRPCError &&
-      error.code === 'SERVICE_UNAVAILABLE' &&
-      error.message === 'Organization SSO policy is unavailable'
-    ) {
-      return NextResponse.json(
-        { success: false, error: 'temporarily_unavailable' },
-        { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '60' } }
-      );
-    }
     return undefined;
   },
 });

@@ -877,6 +877,13 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     file: 'apps/web/src/components/organizations/OrganizationByPageLayout.tsx',
     actionClass: 'support_read',
     surface: 'server-component',
+    reads: [{ snippet: 'isGlobalAdmin:user.is_admin&&!isSupport', use: 'ui_hint' }],
+  },
+  {
+    id: 'internal.components.renderOrgAuthFailure',
+    file: 'apps/web/src/components/organizations/render-org-auth-failure.tsx',
+    actionClass: 'support_read',
+    surface: 'server-component',
     reads: [
       {
         snippet:
@@ -884,7 +891,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
 
         use: 'ui_hint',
       },
-      { snippet: 'isGlobalAdmin:user.is_admin&&!isSupport', use: 'ui_hint' },
     ],
   },
   {

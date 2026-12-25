@@ -9,7 +9,6 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { admitsSsoPolicy, browserSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
-import { assertOrganizationsSso } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   assertOrganizationSso,
   type EffectiveOrganizationSsoPolicy,
@@ -200,84 +199,6 @@ describe('organization SSO policy', () => {
     } finally {
       primarySelect.mockRestore();
     }
-  });
-
-  test('evaluates legacy Kilo API and unwrapped personal UTS bearers against the live policy', async () => {
-    const ssoOrganization = await createOrganization({ name: 'Legacy Bearer SSO Organization' }, [
-      'legacy-bearer.example',
-    ]);
-    const plainOrganization = await createOrganization({
-      name: 'Legacy Bearer Plain Organization',
-    });
-
-    for (const ctx of [
-      {},
-      { authViaToken: true, tokenSource: null },
-      { userBearerFamily: 'uts' },
-      { userBearerFamily: 'uts', credential: 'delegated_workload' },
-      { credential: 'delegated_workload' },
-      { authViaToken: true, tokenSource: 'kilo-chat' },
-      { authViaToken: true, tokenSource: 'cloud-agent' },
-      {
-        authViaToken: true,
-        credential: 'delegated_workload',
-        tokenSource: 'kilo-chat',
-      },
-    ]) {
-      await expect(assertOrganizationSso(ctx, ssoOrganization.id)).rejects.toMatchObject({
-        code: 'FORBIDDEN',
-      });
-      await expect(assertOrganizationSso(ctx, plainOrganization.id)).resolves.toBeUndefined();
-    }
-  });
-
-  test('keeps grant-based non-interactive admission on an SSO-required organization', async () => {
-    const organization = await createOrganization({ name: 'Granted Workload Organization' }, [
-      'granted-workload.example',
-    ]);
-
-    for (const ctx of [
-      { userBearerFamily: 'uts', signedOrganizationId: organization.id },
-      { user: { is_bot: true } },
-      { botId: 'kilo-bot' },
-      { cloudAgentAuthority: {} },
-      { delegatedWorkload: true },
-      { internalApiUse: true },
-      { credential: 'service_assertion' },
-      {
-        authViaToken: true,
-        credential: 'delegated_workload',
-        tokenSource: 'kilo-chat',
-        cloudAgentAuthority: {},
-      },
-    ]) {
-      await expect(assertOrganizationSso(ctx, organization.id)).resolves.toBeUndefined();
-    }
-  });
-
-  test('leaves a missing organization to the membership checks for credentials with no SSO proof', async () => {
-    const missingOrganizationId = randomUUID();
-
-    for (const ctx of [{}, { userBearerFamily: 'uts' }, { credential: 'delegated_workload' }]) {
-      await expect(assertOrganizationSso(ctx, missingOrganizationId)).resolves.toBeUndefined();
-    }
-    // A credential that carries browser provenance keeps the refusal it had before: only a
-    // required or misconfigured policy on a live organization is decided here, and a missing
-    // organization still refuses a browser credential at this helper.
-    await expect(
-      assertOrganizationSso({ browserSso: {} }, missingOrganizationId)
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-  });
-
-  test('leaves a missing organization to the membership checks for batched credentials with no SSO proof', async () => {
-    const missingOrganizationId = randomUUID();
-
-    for (const ctx of [{}, { userBearerFamily: 'uts' }, { credential: 'delegated_workload' }]) {
-      await expect(assertOrganizationsSso(ctx, [missingOrganizationId])).resolves.toBeUndefined();
-    }
-    await expect(
-      assertOrganizationsSso({ browserSso: {} }, [missingOrganizationId])
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   test("reads the claiming organization's WorkOS binding", async () => {

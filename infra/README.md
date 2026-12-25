@@ -17,12 +17,12 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
 
 ## Ownership Boundaries (Single Source of Truth)
 
-|Layer|Owner|Excluded from OpenTofu|
+| Layer | Owner | Excluded from OpenTofu |
 |---|---|---|
-|Secrets|Infisical Cloud EU + STS (`services/sts/policy/*.yaml`)|Never put secret values or `*_secret` resources in OpenTofu state|
-|Non-secret env vars|`config/env/*.yaml` + `.github/workflows/reconcile-env-vars.yml`|Never manage `vercel_project_environment_variable` or `github_actions_variable` here|
-|Database schema & RLS|Drizzle migrations (`packages/db/src/migrations/`)|Never manage tables, schemas, or RLS in OpenTofu|
-|Worker deploys & bindings|`services/*/wrangler.jsonc` + `.github/workflows/deploy-workers.yml`|OpenTofu owns backing resources (D1, R2, KV, Queues, Hyperdrive), not Worker script uploads|
+| Secrets | Infisical Cloud EU + STS (`services/sts/policy/*.yaml`) | Never put secret values or `*_secret` resources in OpenTofu state |
+| Non-secret env vars | `config/env/*.yaml` + `.github/workflows/reconcile-env-vars.yml` | Never manage `vercel_project_environment_variable` or `github_actions_variable` here |
+| Database schema & RLS | Drizzle migrations (`packages/db/src/migrations/`) | Never manage tables, schemas, or RLS in OpenTofu |
+| Worker deploys & bindings | `services/*/wrangler.jsonc` + `.github/workflows/deploy-workers.yml` | OpenTofu owns backing resources (D1, R2, KV, Queues, Hyperdrive), not Worker script uploads |
 
 ## Vercel root (`infra/vercel`)
 
@@ -30,18 +30,18 @@ The root declares five projects with their crons, rolling releases, analytics an
 
 These settings stay outside this public repository, whatever their live value:
 
-|Setting|Reason|
+| Setting | Reason |
 |---|---|
-|Environment variables, Blob store connections|`config/env/*.yaml` owns env vars; a Blob connection creates them|
-|Firewall config and bypasses|`packages/web-shared/src/lib/vercel-firewall-rules.json` owns the rate-limit rules; the provider writes the whole config at once, including IP addresses|
-|Project access settings: Vercel Authentication, Passport, password protection, trusted IPs, trusted sources, `OPTIONS` allowlist|Access rules are not public; every project ignores the same fields, so a plan neither changes nor reports them|
-|Team default for deployment protection|Access rules are not public; the root ignores the field, so a plan neither changes nor reports it|
-|Protection bypasses|Secrets|
-|Log drains|Endpoints and headers are not public|
-|Deployment retention|Reading this setting fails with the token of the sign-in policy; the cause is not known yet|
-|Remote cache switch of the team|The sign-in used here does not see this setting, so a plan would try to turn it on although it is on|
-|Blob stores|Vercel offers no read-only Blob permission for the token, and the sign-in used here gets a 403 for store settings|
-|Static IPs|Egress addresses are not public|
+| Environment variables, Blob store connections | `config/env/*.yaml` owns env vars; a Blob connection creates them |
+| Firewall config and bypasses | `packages/web-shared/src/lib/vercel-firewall-rules.json` owns the rate-limit rules; the provider writes the whole config at once, including IP addresses |
+| Project access settings: Vercel Authentication, Passport, password protection, trusted IPs, trusted sources, `OPTIONS` allowlist | Access rules are not public; every project ignores the same fields, so a plan neither changes nor reports them |
+| Team default for deployment protection | Access rules are not public; the root ignores the field, so a plan neither changes nor reports it |
+| Protection bypasses | Secrets |
+| Log drains | Endpoints and headers are not public |
+| Deployment retention | Reading this setting fails with the token of the sign-in policy; the cause is not known yet |
+| Remote cache switch of the team | The sign-in used here does not see this setting, so a plan would try to turn it on although it is on |
+| Blob stores | Vercel offers no read-only Blob permission for the token, and the sign-in used here gets a 403 for store settings |
+| Static IPs | Egress addresses are not public |
 
 ## Daily drift detection
 
@@ -126,19 +126,19 @@ To switch creation off, remove the `production-infra-apply` clause from the `git
 
 Cross-matched against `config/env/targets.yaml`, `config/env/*.yaml`, `ENVIRONMENT.md`, and `services/*/wrangler.jsonc`:
 
-|Platform|Provider `source`|Tier|Manage in OpenTofu|Keep outside OpenTofu|
+| Platform | Provider `source` | Tier | Manage in OpenTofu | Keep outside OpenTofu |
 |---|---|---|---|---|
-|**Cloudflare** (35+ Workers, D1, R2, KV, Queues, DO, Hyperdrive, Vectorize, Pipelines, Turnstile, Logpush)|`cloudflare/cloudflare`|Partner (v5)|D1, R2, KV, Queues, Hyperdrive, DNS/Zones, Logpush, Access, Turnstile, Pipelines|Worker scripts/bindings (`wrangler.jsonc`), secrets (Infisical/STS), vars (`workers.yaml`)|
-|**Vercel** (`kilocode-app`, `kilocode-ai-gateway`, `kilocode-ai-gateway-secure-proxy`, Firewall, Blob)|`vercel/vercel`|Partner|Projects, custom domains, team settings|Env vars (`config/env/vercel.yaml`), secrets (Infisical/STS), and the settings listed in "Vercel root"|
-|**GitHub** (`Kilo-Org/cloud`, BYOC environments, OIDC trust)|`integrations/github`|Partner|Repo settings, branch rulesets, environment protection rules, org/team membership, Actions permissions|Actions vars (`config/env/github.yaml`), secrets (Infisical), workflow YAML|
-|**GCP** (`kilocode` project `1000529458754`: WIF pools, SAs, GCS state, Pub/Sub RTDN)|`hashicorp/google`|Official|WIF pools/providers, service accounts + IAM bindings, GCS buckets, Pub/Sub topics/subscriptions|SA keys (use WIF only), ephemeral dev VMs|
-|**AWS (Kilo-owned)** (accounts `481448018896` BYOC release, `098250135336` egress CI bootstrap)|`hashicorp/aws`|Official|IAM roles/instance profiles, S3 release/staging buckets, KMS keys/grants, bake SG/subnet refs|Customer-delivered BYOC CloudFormation templates (shipped product)|
-|**Supabase** (primary Postgres + US/EU replicas)|`supabase/supabase`|Beta (official)|Import-only project settings, in the private `Kilo-Org/bouncer` root `infra/supabase`|Schema, tables, RLS, migrations (Drizzle), credentials (Infisical/STS), pooler and backups (the provider does not support them)|
-|**Infisical EU** (project `kilo`)|`Infisical/infisical`|Official|Optional structure only (projects, environments, machine identities)|Secret values (never in tfstate)|
-|**PostHog / Axiom / Sentry / Upstash / Stytch**|Official (`PostHog/posthog`, `axiomhq/axiom`, `upstash/upstash`, `stytchauth/stytch`) & Sentry-sponsored (`jianyuan/sentry`)|Official / Sponsored|Optional later: project/dataset/alert-rule/database settings|API keys/tokens (Infisical), product flags/insights, release uploads|
-|**Stripe**|`stripe/stripe`|Partner (young v0.4.x)|Optional later: webhook endpoints|Catalog/pricing (dashboard + `vercel.yaml`), keys (Infisical)|
-|**Expo/EAS, Mailgun, WorkOS**|Unofficial community only|Unofficial|None recommended (manage Mailgun DNS in Cloudflare)|EAS env (`eas.yaml`), keys (Infisical)|
-|**Customer.io, Iterable, Pylon, Churnkey, Blacksmith, Apple/Play Console, Slack, Discord, Milvus**|No official provider|—|None|Keys (Infisical), OAuth IDs (`config/env/`)|
+| **Cloudflare** (35+ Workers, D1, R2, KV, Queues, DO, Hyperdrive, Vectorize, Pipelines, Turnstile, Logpush) | `cloudflare/cloudflare` | Partner (v5) | D1, R2, KV, Queues, Hyperdrive, DNS/Zones, Logpush, Access, Turnstile, Pipelines | Worker scripts/bindings (`wrangler.jsonc`), secrets (Infisical/STS), vars (`workers.yaml`) |
+| **Vercel** (`kilocode-app`, `kilocode-ai-gateway`, `kilocode-ai-gateway-secure-proxy`, Firewall, Blob) | `vercel/vercel` | Partner | Projects, custom domains, team settings | Env vars (`config/env/vercel.yaml`), secrets (Infisical/STS), and the settings listed in "Vercel root" |
+| **GitHub** (`Kilo-Org/cloud`, BYOC environments, OIDC trust) | `integrations/github` | Partner | Repo settings, branch rulesets, environment protection rules, org/team membership, Actions permissions | Actions vars (`config/env/github.yaml`), secrets (Infisical), workflow YAML |
+| **GCP** (`kilocode` project `1000529458754`: WIF pools, SAs, GCS state, Pub/Sub RTDN) | `hashicorp/google` | Official | WIF pools/providers, service accounts + IAM bindings, GCS buckets, Pub/Sub topics/subscriptions | SA keys (use WIF only), ephemeral dev VMs |
+| **AWS (Kilo-owned)** (accounts `481448018896` BYOC release, `098250135336` egress CI bootstrap) | `hashicorp/aws` | Official | IAM roles/instance profiles, S3 release/staging buckets, KMS keys/grants, bake SG/subnet refs | Customer-delivered BYOC CloudFormation templates (shipped product) |
+| **Supabase** (primary Postgres + US/EU replicas) | `supabase/supabase` | Beta (official) | Import-only project settings, in the private `Kilo-Org/bouncer` root `infra/supabase` | Schema, tables, RLS, migrations (Drizzle), credentials (Infisical/STS), pooler and backups (the provider does not support them) |
+| **Infisical EU** (project `kilo`) | `Infisical/infisical` | Official | Optional structure only (projects, environments, machine identities) | Secret values (never in tfstate) |
+| **PostHog / Axiom / Sentry / Upstash / Stytch** | Official (`PostHog/posthog`, `axiomhq/axiom`, `upstash/upstash`, `stytchauth/stytch`) & Sentry-sponsored (`jianyuan/sentry`) | Official / Sponsored | Optional later: project/dataset/alert-rule/database settings | API keys/tokens (Infisical), product flags/insights, release uploads |
+| **Stripe** | `stripe/stripe` | Partner (young v0.4.x) | Optional later: webhook endpoints | Catalog/pricing (dashboard + `vercel.yaml`), keys (Infisical) |
+| **Expo/EAS, Mailgun, WorkOS** | Unofficial community only | Unofficial | None recommended (manage Mailgun DNS in Cloudflare) | EAS env (`eas.yaml`), keys (Infisical) |
+| **Customer.io, Iterable, Pylon, Churnkey, Blacksmith, Apple/Play Console, Slack, Discord, Milvus** | No official provider | — | None | Keys (Infisical), OAuth IDs (`config/env/`) |
 
 ### Recommended Adoption Phases
 

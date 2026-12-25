@@ -90,5 +90,43 @@ describe('mergeHeartbeatForActiveSessions capabilities', () => {
     };
     const result = mergeHeartbeatForActiveSessions(current, payload);
     expect(result[0]?.capabilities).toEqual({ attachments: false });
+    expect(result[0]).not.toBe(current[0]);
+  });
+
+  it('reuses the cached row when the wire allocates an equivalent capabilities object', () => {
+    const current = [
+      makeCached({
+        id: 'a',
+        connectionId: 'c1',
+        title: 'A',
+        capabilities: { attachments: true },
+      }),
+    ];
+    const payload = {
+      connectionId: 'c1',
+      sessions: [{ id: 'a', status: 'running', title: 'A', capabilities: { attachments: true } }],
+    };
+    const result = mergeHeartbeatForActiveSessions(current, payload);
+    expect(result).toBe(current);
+    expect(result[0]).toBe(current[0]);
+  });
+
+  it('reuses the cached row when the wire omits capabilities and the fallback is unchanged', () => {
+    const current = [
+      makeCached({
+        id: 'a',
+        connectionId: 'c1',
+        title: 'A',
+        capabilities: { attachments: true },
+      }),
+    ];
+    const payload = {
+      connectionId: 'c1',
+      sessions: [{ id: 'a', status: 'running', title: 'A' }],
+    };
+    const result = mergeHeartbeatForActiveSessions(current, payload);
+    expect(result).toBe(current);
+    expect(result[0]).toBe(current[0]);
+    expect(result[0]?.capabilities).toEqual({ attachments: true });
   });
 });

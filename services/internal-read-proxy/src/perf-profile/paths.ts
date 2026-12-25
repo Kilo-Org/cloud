@@ -1,7 +1,6 @@
 const REPO_PATH_PREFIXES = ['apps/', 'services/', 'packages/'] as const;
 
 export const OVERSIZED_STRING_PLACEHOLDER = '[truncated]';
-export const MAX_LINE = 10_000_000;
 
 export function truncate(value: string, maxChars: number): string {
   return value.trim().slice(0, maxChars);

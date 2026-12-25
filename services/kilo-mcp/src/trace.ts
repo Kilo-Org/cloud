@@ -15,6 +15,7 @@ import {
   validateTracestate,
 } from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 import type { ToolErrorClass } from './analytics';
+import { JSON_RPC_ERROR_CODES } from './types';
 
 export type TraceContext = {
   traceparent: string;
@@ -113,6 +114,14 @@ export function boundedTraceErrorType(errorType: string): string {
   return TRACE_ERROR_TYPES.has(errorType) ? errorType : 'unknown';
 }
 
+/** Closed vocabulary for the OTel `error.code` log attribute. */
+const TRACE_ERROR_CODES = new Set<number>(Object.values(JSON_RPC_ERROR_CODES));
+
+/** Normalize a JSON-RPC error code to the bounded trace vocabulary. */
+function boundedTraceErrorCode(errorCode: number | undefined): number | undefined {
+  return errorCode !== undefined && TRACE_ERROR_CODES.has(errorCode) ? errorCode : undefined;
+}
+
 /** Emit one OpenTelemetry GenAI/MCP semantic-convention log line for a traced MCP request. */
 export function logTracedMcpOperation(input: {
   trace: TraceContext;
@@ -122,7 +131,9 @@ export function logTracedMcpOperation(input: {
   success: boolean;
   durationMs: number;
   errorType?: string;
+  errorCode?: number;
 }): void {
+  const errorCode = input.success === false ? boundedTraceErrorCode(input.errorCode) : undefined;
   console.info(
     JSON.stringify({
       event: 'mcp.server.operation',
@@ -136,6 +147,7 @@ export function logTracedMcpOperation(input: {
       ...(input.success === false
         ? { 'error.type': boundedTraceErrorType(input.errorType ?? 'unknown') }
         : {}),
+      ...(errorCode !== undefined ? { 'error.code': errorCode } : {}),
       durationMs: Math.round(input.durationMs * 100) / 100,
     })
   );

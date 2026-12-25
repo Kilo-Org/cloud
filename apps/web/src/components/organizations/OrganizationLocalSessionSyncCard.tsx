@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { useOrganizationReadOnly } from '@/lib/organizations/use-organization-read-only';
+import { resolveOrganizationLocalSessionSyncPolicy } from '@kilocode/app-shared/organizations';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 
 export type LocalSessionSyncCardValues = {
@@ -22,13 +23,11 @@ export type LocalSessionSyncCardValues = {
  * explicitly instead of rendering a normal Off switch.
  */
 export function localSessionSyncCardValues(value: unknown): LocalSessionSyncCardValues {
-  if (value === undefined || value === 'allow') {
-    return { enabled: true, unreadable: false };
+  const policy = resolveOrganizationLocalSessionSyncPolicy(value);
+  if (policy === null) {
+    return { enabled: false, unreadable: true };
   }
-  if (value === 'deny') {
-    return { enabled: false, unreadable: false };
-  }
-  return { enabled: false, unreadable: true };
+  return { enabled: policy === 'allow', unreadable: false };
 }
 
 export function unreadableLocalSessionSyncMessage(params: {

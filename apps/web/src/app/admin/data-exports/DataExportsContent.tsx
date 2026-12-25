@@ -5,7 +5,6 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { AlertCircle, RefreshCw, Search, X } from 'lucide-react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 
-import { USER_DATA_EXPORT_STATUSES } from '@kilocode/uts-contracts';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -20,44 +19,21 @@ import {
 } from '@/components/ui/select';
 import {
   applyDataExportFilters,
+  EMAIL_STATUS_FILTER_OPTIONS,
+  HEALTH_FILTER_OPTIONS,
   MAX_SEARCH_LENGTH,
   parseDataExportFilters,
   parseEmailStatusFilter,
   parseHealthFilter,
   parseStatusFilter,
-  type DataExportEmailStatusFilter,
+  STATUS_FILTER_OPTIONS,
   type DataExportFilters,
-  type DataExportHealthFilter,
-  type DataExportStatusFilter,
 } from './data-export-filters';
 import { formatTimestamp } from './data-export-format';
 import { DataExportsSummaryStrip } from './DataExportsSummaryStrip';
 import { DataExportsTable } from './DataExportsTable';
 
 const PAGE_SIZE = 25;
-
-const healthOptions: Array<{ value: DataExportHealthFilter; label: string }> = [
-  { value: 'needs_attention', label: 'Needs attention' },
-  { value: 'active', label: 'Active' },
-  { value: 'terminal', label: 'Terminal' },
-  { value: 'all', label: 'All exports' },
-];
-
-const statusOptions: Array<{ value: DataExportStatusFilter | 'any'; label: string }> = [
-  { value: 'any', label: 'Any status' },
-  ...USER_DATA_EXPORT_STATUSES.map(status => ({
-    value: status,
-    label: status.charAt(0).toUpperCase() + status.slice(1),
-  })),
-];
-
-const emailStatusOptions: Array<{ value: DataExportEmailStatusFilter | 'any'; label: string }> = [
-  { value: 'any', label: 'Any email status' },
-  { value: 'pending', label: 'Pending' },
-  { value: 'sending', label: 'Sending' },
-  { value: 'sent', label: 'Sent' },
-  { value: 'failed', label: 'Failed' },
-];
 
 function filtersEqual(a: DataExportFilters, b: DataExportFilters): boolean {
   return (
@@ -251,7 +227,7 @@ export function DataExportsContent() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {healthOptions.map(option => (
+                {HEALTH_FILTER_OPTIONS.map(option => (
                   <SelectItem key={option.value} value={option.value}>
                     {option.label}
                   </SelectItem>
@@ -273,7 +249,7 @@ export function DataExportsContent() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {statusOptions.map(option => (
+                {STATUS_FILTER_OPTIONS.map(option => (
                   <SelectItem key={option.value} value={option.value}>
                     {option.label}
                   </SelectItem>
@@ -295,7 +271,7 @@ export function DataExportsContent() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {emailStatusOptions.map(option => (
+                {EMAIL_STATUS_FILTER_OPTIONS.map(option => (
                   <SelectItem key={option.value} value={option.value}>
                     {option.label}
                   </SelectItem>

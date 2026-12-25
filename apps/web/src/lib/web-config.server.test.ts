@@ -54,6 +54,19 @@ describe('session-sync account-erasure destination', () => {
   });
 });
 
+describe('PostHog analytics configuration', () => {
+  it('exposes the canonical US API base and project ID', () => {
+    jest.isolateModules(() => {
+      const config = jest.requireActual<{
+        POSTHOG_API_BASE: string;
+        POSTHOG_PROJECT_ID: string;
+      }>('./web-config.server');
+      expect(config.POSTHOG_API_BASE).toBe('https://us.posthog.com');
+      expect(config.POSTHOG_PROJECT_ID).toBe('141915');
+    });
+  });
+});
+
 describe('NEXTAUTH_SECRET', () => {
   it('loads web configuration without an environment signer and does not hydrate an unscoped cookie', async () => {
     const env: NodeJS.ProcessEnv = { ...process.env, UTS_BROWSER_SESSIONS: 'on' };

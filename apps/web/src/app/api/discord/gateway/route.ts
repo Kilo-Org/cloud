@@ -30,6 +30,29 @@ const GATEWAY_DURATION_MS = 770 * 1000; // ~12.8 minutes (30s buffer before 800s
 const HEARTBEAT_INTERVAL_MS = 10_000; // 10 seconds
 const MAX_IN_FLIGHT_FORWARDS = 8;
 const FORWARD_TIMEOUT_MS = 10_000;
+const MAX_CAUSE_DEPTH = 5;
+
+function serializeError(
+  error: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet()
+): Record<string, unknown> {
+  if (error instanceof Error) {
+    seen.add(error);
+    const cause = error.cause;
+    const includeCause =
+      cause !== undefined &&
+      depth < MAX_CAUSE_DEPTH &&
+      !(cause instanceof Error && seen.has(cause));
+    return {
+      name: error.name,
+      message: error.message,
+      stack: error.stack,
+      ...(includeCause ? { cause: serializeError(cause, depth + 1, seen) } : {}),
+    };
+  }
+  return { name: typeof error, message: String(error) };
+}
 
 /**
  * Discord Gateway listener with Postgres-based coordination.
@@ -90,8 +113,11 @@ export async function GET(request: NextRequest) {
     );
 
     return NextResponse.json({ status: 'completed', listenerId });
-  } catch {
-    console.error('[DiscordGateway] Gateway listener failed', { listenerId });
+  } catch (error) {
+    console.error('[DiscordGateway] Gateway listener failed', {
+      listenerId,
+      error: serializeError(error),
+    });
     return NextResponse.json({ error: 'Discord Gateway listener failed' }, { status: 500 });
   } finally {
     // Always stop heartbeat polling, even if runGatewayListener rejects
@@ -169,7 +195,10 @@ async function runHeartbeat(listenerId: string, abortController: AbortController
         break;
       }
     } catch (error) {
-      console.error('[DiscordGateway] Heartbeat check failed:', error);
+      console.error('[DiscordGateway] Heartbeat check failed', {
+        listenerId,
+        error: serializeError(error),
+      });
     }
   }
 }
@@ -244,7 +273,13 @@ async function runGatewayListener(
           return;
         }
       } catch (error) {
-        if (!signal.aborted) console.error('[DiscordGateway] Ownership check failed:', error);
+        if (!signal.aborted) {
+          console.error('[DiscordGateway] Ownership check failed', {
+            listenerId,
+            eventId: event.data.id,
+            error: serializeError(error),
+          });
+        }
         return;
       }
 
@@ -267,10 +302,20 @@ async function runGatewayListener(
           await delay(100 * (attempt + 1), undefined, { signal });
           continue;
         }
-        console.error('[DiscordGateway] Failed to forward event:', response.status);
+        console.error('[DiscordGateway] Failed to forward event', {
+          listenerId,
+          eventId: event.data.id,
+          status: response.status,
+        });
         return;
-      } catch {
-        if (!abortSignal.aborted) console.error('[DiscordGateway] Error forwarding event');
+      } catch (error) {
+        if (!abortSignal.aborted) {
+          console.error('[DiscordGateway] Error forwarding event', {
+            listenerId,
+            eventId: event.data.id,
+            error: serializeError(error),
+          });
+        }
         return;
       }
     }
@@ -318,13 +363,19 @@ async function runGatewayListener(
         onHeartbeatStarted(runHeartbeat(listenerId, abortController));
       })
       .catch(error => {
-        console.error('[DiscordGateway] Failed to claim leader slot:', error);
+        console.error('[DiscordGateway] Failed to claim leader slot', {
+          listenerId,
+          error: serializeError(error),
+        });
         cleanup(error);
       });
   });
 
-  client.on(Events.Error, () => {
-    console.error('[DiscordGateway] Client error', { listenerId });
+  client.on(Events.Error, error => {
+    console.error('[DiscordGateway] Client error', {
+      listenerId,
+      error: serializeError(error),
+    });
   });
 
   client.on('raw', (packet: { t: string; d: unknown }) => {
@@ -352,6 +403,8 @@ async function runGatewayListener(
     void forward.finally(() => inFlight.delete(forward));
   });
 
-  client.login(botToken).catch(() => cleanup(new Error('Discord Gateway login failed')));
+  client
+    .login(botToken)
+    .catch(error => cleanup(new Error('Discord Gateway login failed', { cause: error })));
   return promise;
 }

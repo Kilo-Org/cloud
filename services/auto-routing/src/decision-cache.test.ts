@@ -1393,3 +1393,140 @@ describe('conversation state', () => {
     });
   });
 });
+
+describe('decision cache failure logging', () => {
+  type LoggedRecord = Record<string, unknown>;
+
+  function jsonWarnRecords(): LoggedRecord[] {
+    return vi
+      .mocked(console.warn)
+      .mock.calls.map(([line]) => JSON.parse(String(line)) as LoggedRecord);
+  }
+
+  function createFailingEnv(overrides: Record<string, unknown>) {
+    return {
+      AUTO_ROUTING_DECISION_CACHE: {
+        idFromName: (name: string) => name,
+        get: () => overrides,
+      },
+    } as unknown as Pick<Env, 'AUTO_ROUTING_DECISION_CACHE'>;
+  }
+
+  it('logs read failures with a bounded operation label and returns empty state', async () => {
+    const { readRpc, readState } = createCacheEnv();
+    vi.mocked(console.warn).mockClear();
+    readRpc.mockRejectedValueOnce(new Error('DO read unavailable'));
+
+    await expect(readState()).resolves.toEqual({ classification: null, sticky: null });
+
+    expect(jsonWarnRecords()).toHaveLength(1);
+    const [record] = jsonWarnRecords();
+    expect(record).toMatchObject({
+      event: 'auto_routing_decision_cache_read_failed',
+      operation: 'readConversationState',
+      error: 'DO read unavailable',
+    });
+    expect(Object.keys(record!).sort()).toEqual(['error', 'event', 'operation', 'stack']);
+    expect(String(record!.error)).not.toContain('conversation-1');
+    expect(String(record!.error)).not.toContain('efficient:model:hash');
+  });
+
+  it('logs sticky and classification write failures without rejecting', async () => {
+    vi.mocked(console.warn).mockClear();
+    const env = createFailingEnv({
+      putStickyDecision: vi.fn(async () => {
+        throw new Error('sticky write unavailable');
+      }),
+      putEntry: vi.fn(async () => {
+        throw new Error('entry write unavailable');
+      }),
+    });
+
+    await expect(
+      putStickyDecision(env, 'conversation-1', 'new/chat', null, 'new/route', 1)
+    ).resolves.toBeUndefined();
+    await expect(
+      putCachedClassification(env, 'conversation-1', 'hash', 'model', classification)
+    ).resolves.toBeUndefined();
+
+    expect(getHotCachedClassification('hash', 'model')).toBeNull();
+    expect(jsonWarnRecords()).toEqual([
+      expect.objectContaining({
+        event: 'auto_routing_decision_cache_write_failed',
+        operation: 'putStickyDecision',
+        error: 'sticky write unavailable',
+      }),
+      expect.objectContaining({
+        event: 'auto_routing_decision_cache_write_failed',
+        operation: 'putEntry',
+        error: 'entry write unavailable',
+      }),
+    ]);
+  });
+
+  it('attributes each rejected fallback write after the batched RPC fails', async () => {
+    vi.mocked(console.warn).mockClear();
+    const sticky = { model: 'mid/chat', variant: null, routeKey: 'implementation/code_generation' };
+    const env = createFailingEnv({
+      putConversationState: vi.fn(async () => {
+        throw new Error('batched RPC unavailable');
+      }),
+      putEntry: vi.fn(async () => {
+        throw new Error('fallback entry unavailable');
+      }),
+      putStickyDecision: vi.fn(async () => {
+        throw new Error('fallback sticky unavailable');
+      }),
+    });
+
+    await expect(
+      putConversationState(env, 'conversation-1', 'hash', 'model', classification, sticky, 3)
+    ).resolves.toBeUndefined();
+
+    expect(getHotCachedClassification('hash', 'model')).toBeNull();
+    expect(jsonWarnRecords()).toEqual([
+      expect.objectContaining({
+        event: 'auto_routing_decision_cache_write_failed',
+        operation: 'putConversationState',
+        error: 'batched RPC unavailable',
+      }),
+      expect.objectContaining({
+        event: 'auto_routing_decision_cache_write_failed',
+        operation: 'putEntry',
+        error: 'fallback entry unavailable',
+      }),
+      expect.objectContaining({
+        event: 'auto_routing_decision_cache_write_failed',
+        operation: 'putStickyDecision',
+        error: 'fallback sticky unavailable',
+      }),
+    ]);
+  });
+
+  it('keeps hot-cache population when only the fallback sticky write rejects', async () => {
+    vi.mocked(console.warn).mockClear();
+    const sticky = { model: 'mid/chat', variant: null, routeKey: 'implementation/code_generation' };
+    const putEntry = vi.fn(async () => {});
+    const env = createFailingEnv({
+      putConversationState: vi.fn(async () => {
+        throw new Error('batched RPC unavailable');
+      }),
+      putEntry,
+      putStickyDecision: vi.fn(async () => {
+        throw new Error('fallback sticky unavailable');
+      }),
+    });
+
+    await putConversationState(env, 'conversation-1', 'hash', 'model', classification, sticky, 3);
+
+    expect(putEntry).toHaveBeenCalledWith('efficient:model:hash', classification);
+    expect(getHotCachedClassification('hash', 'model')).toEqual(classification);
+    expect(jsonWarnRecords()).toEqual([
+      expect.objectContaining({ operation: 'putConversationState' }),
+      expect.objectContaining({
+        operation: 'putStickyDecision',
+        error: 'fallback sticky unavailable',
+      }),
+    ]);
+  });
+});

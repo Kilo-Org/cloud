@@ -13,7 +13,18 @@ describe('getPlanChangeBlockedReason', () => {
     expect(getPlanChangeBlockedReason({ status: 'active', cancelAtPeriodEnd: false })).toBeNull();
   });
 
-  it('has no cancellation reason for a subscription that is not active', () => {
-    expect(getPlanChangeBlockedReason({ status: 'past_due', cancelAtPeriodEnd: true })).toBeNull();
+  it('blocks non-active subscriptions even when cancellation is not pending', () => {
+    expect(getPlanChangeBlockedReason({ status: 'past_due', cancelAtPeriodEnd: false })).toBe(
+      'Kilo Pass subscription is not active (status=past_due).'
+    );
   });
+
+  it.each(['past_due', 'paused', 'canceled', 'unpaid', 'incomplete_expired'] as const)(
+    'blocks a %s subscription with the server-compatible status reason',
+    status => {
+      expect(getPlanChangeBlockedReason({ status, cancelAtPeriodEnd: true })).toBe(
+        `Kilo Pass subscription is not active (status=${status}).`
+      );
+    }
+  );
 });

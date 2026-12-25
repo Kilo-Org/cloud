@@ -18,7 +18,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { seatPrice } from '@kilocode/web-shared/lib/organizations/constants';
+import { annualDiscountPercent, seatPrice } from '@kilocode/web-shared/lib/organizations/constants';
 import type {
   BillingCycle,
   OrganizationPlan,
@@ -66,6 +66,7 @@ export function SeatsSubscribeCard({
   const defaultSeatCount = Math.max(1, Math.min(100, seatUsageQuery.data?.usedSeats ?? 1));
   const effectiveSeatCount = seatCount ?? defaultSeatCount;
   const selectedPlanName = selectedPlan === 'teams' ? 'Teams' : 'Enterprise';
+  const annualSavingsPercent = annualDiscountPercent(selectedPlan);
   const isPending = subscriptionLink.isPending;
 
   async function handlePurchase() {
@@ -132,16 +133,18 @@ export function SeatsSubscribeCard({
               ))}
             </div>
 
-            <span
-              className={cn(
-                'rounded-full border px-2.5 py-1 text-xs font-semibold transition-[opacity,text-decoration-color]',
-                billingCycle === 'annual'
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400 opacity-100'
-                  : 'border-border/60 text-muted-foreground opacity-70 line-through decoration-current'
-              )}
-            >
-              Save 17%
-            </span>
+            {annualSavingsPercent > 0 && (
+              <span
+                className={cn(
+                  'rounded-full border px-2.5 py-1 text-xs font-semibold transition-[opacity,text-decoration-color]',
+                  billingCycle === 'annual'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400 opacity-100'
+                    : 'border-border/60 text-muted-foreground opacity-70 line-through decoration-current'
+                )}
+              >
+                Save {annualSavingsPercent}%
+              </span>
+            )}
           </div>
         </div>
 

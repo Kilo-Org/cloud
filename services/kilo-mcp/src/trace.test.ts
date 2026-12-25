@@ -146,6 +146,7 @@ describe('SEP-414 W3C trace context extraction', () => {
         success: true,
         durationMs: 1,
         errorType: 'invalid_params',
+        errorCode: -32602,
       });
       logTracedMcpOperation({
         trace,
@@ -155,6 +156,7 @@ describe('SEP-414 W3C trace context extraction', () => {
         success: false,
         durationMs: 1,
         errorType: 'invalid_params',
+        errorCode: -32602,
       });
       logTracedMcpOperation({
         trace,
@@ -164,6 +166,7 @@ describe('SEP-414 W3C trace context extraction', () => {
         success: false,
         durationMs: 1,
         errorType: 'CustomError',
+        errorCode: -99999,
       });
       logTracedMcpOperation({
         trace,
@@ -173,6 +176,7 @@ describe('SEP-414 W3C trace context extraction', () => {
         success: false,
         durationMs: 1,
         errorType: 'method_not_found',
+        errorCode: -32601,
       });
       logTracedMcpOperation({
         trace,
@@ -187,10 +191,15 @@ describe('SEP-414 W3C trace context extraction', () => {
         call => JSON.parse(String(call[0])) as Record<string, unknown>
       );
       expect(logs[0]?.['error.type']).toBeUndefined();
+      expect(logs[0]?.['error.code']).toBeUndefined();
       expect(logs[1]?.['error.type']).toBe('invalid_params');
+      expect(logs[1]?.['error.code']).toBe(-32602);
       expect(logs[2]?.['error.type']).toBe('unknown');
+      expect(logs[2]?.['error.code']).toBeUndefined();
       expect(logs[3]?.['error.type']).toBe('method_not_found');
+      expect(logs[3]?.['error.code']).toBe(-32601);
       expect(logs[4]?.['error.type']).toBe('unknown');
+      expect(logs[4]?.['error.code']).toBeUndefined();
     } finally {
       spy.mockRestore();
     }
@@ -259,6 +268,7 @@ describe('SEP-414 W3C trace context extraction', () => {
         'gen_ai.tool.name': 'call',
         success: false,
         'error.type': 'invalid_params',
+        'error.code': -32602,
       });
       expect(logs[1]).toMatchObject({
         event: 'mcp.server.operation',
@@ -267,6 +277,82 @@ describe('SEP-414 W3C trace context extraction', () => {
         'mcp.method.name': 'unknown',
         success: false,
         'error.type': 'method_not_found',
+        'error.code': -32601,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('logs exactly one bounded error code for schema-invalid tools/call and non-tool failures', async () => {
+    const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const handler = createMcpHandler({ catalog: {}, webBaseUrl: 'https://app.kilo.ai' });
+      const auth: ForwardedAuth = {
+        authorization: 'Bearer tok',
+        kiloUserId: 'u_1',
+        clientId: 'c_1',
+      };
+      const invalidToolRes = await handler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'MCP-Protocol-Version': '2025-11-25',
+            traceparent: validTraceparent,
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: {},
+          }),
+        }),
+        auth
+      );
+      expect(invalidToolRes.status).toBe(200);
+      const invalidToolBody = (await invalidToolRes.json()) as {
+        error?: { code?: number };
+      };
+      expect(invalidToolBody.error?.code).toBe(-32602);
+
+      const invalidMethodRes = await handler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'MCP-Protocol-Version': '2025-11-25',
+            traceparent: validTraceparent,
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'initialize',
+            params: { protocolVersion: 123 },
+          }),
+        }),
+        auth
+      );
+      expect(invalidMethodRes.status).toBe(200);
+
+      const logs = spy.mock.calls.map(
+        call => JSON.parse(String(call[0])) as Record<string, unknown>
+      );
+      expect(logs).toHaveLength(2);
+      expect(logs[0]).toMatchObject({
+        event: 'mcp.server.operation',
+        'mcp.method.name': 'tools/call',
+        success: false,
+        'error.type': 'invalid_params',
+        'error.code': -32602,
+      });
+      expect(logs[0]?.['gen_ai.tool.name']).toBeUndefined();
+      expect(logs[1]).toMatchObject({
+        event: 'mcp.server.operation',
+        'mcp.method.name': 'initialize',
+        success: false,
+        'error.type': 'invalid_params',
+        'error.code': -32602,
       });
     } finally {
       spy.mockRestore();

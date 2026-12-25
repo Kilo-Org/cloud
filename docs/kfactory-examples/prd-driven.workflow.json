@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 1,
+  "decompositionStrategy": "milestone_groups",
+  "consumerChangePolicy": "revalidate",
+  "documentRoles": ["prd", "contract", "validation-note"],
+  "contextSelectors": [
+    { "selector": "document_role", "role": "prd" },
+    { "selector": "document_role", "role": "contract" },
+    { "selector": "prerequisite_handoff_summary" }
+  ],
+  "taskMachine": {
+    "name": "prd-task",
+    "version": 1,
+    "states": ["open", "planned", "done"],
+    "initial": "open",
+    "terminal": ["done"],
+    "conditions": [
+      {
+        "id": "prd-present",
+        "implementation": "builtin:document_role",
+        "bindings": { "role": "prd" }
+      },
+      {
+        "id": "units-done",
+        "implementation": "builtin:work_item_state",
+        "bindings": { "state": "done" }
+      }
+    ],
+    "transitions": [
+      {
+        "id": "plan",
+        "from": "open",
+        "to": "planned",
+        "conditions": ["prd-present"],
+        "priority": 1
+      },
+      {
+        "id": "complete",
+        "from": "planned",
+        "to": "done",
+        "conditions": ["units-done"],
+        "priority": 1
+      }
+    ]
+  },
+  "unitMachine": {
+    "name": "prd-unit",
+    "version": 1,
+    "states": ["draft", "implementing", "validating", "done"],
+    "initial": "draft",
+    "terminal": ["done"],
+    "conditions": [
+      {
+        "id": "prd-present",
+        "implementation": "builtin:document_role",
+        "bindings": { "role": "prd" }
+      },
+      {
+        "id": "contract-accepted",
+        "implementation": "builtin:artifact_accepted",
+        "bindings": { "role": "contract" }
+      },
+      {
+        "id": "handoff-ready",
+        "implementation": "builtin:handoff_present",
+        "bindings": { "kind": "intermediate" }
+      },
+      {
+        "id": "validation-note-present",
+        "implementation": "builtin:document_role",
+        "bindings": { "role": "validation-note" }
+      }
+    ],
+    "transitions": [
+      {
+        "id": "submit-plan",
+        "from": "draft",
+        "to": "implementing",
+        "conditions": ["prd-present"],
+        "priority": 1
+      },
+      {
+        "id": "validate",
+        "from": "implementing",
+        "to": "validating",
+        "conditions": ["contract-accepted", "handoff-ready"],
+        "priority": 1
+      },
+      {
+        "id": "finish",
+        "from": "validating",
+        "to": "done",
+        "conditions": ["validation-note-present"],
+        "priority": 1
+      }
+    ]
+  }
+}

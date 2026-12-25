@@ -4,6 +4,7 @@ import type {
   WorktreeFileQuery,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
+  createWorktreeReviewCapture,
   rebaseWorktreeReviewCommentsForFile,
   sameWorktreeReviewCapture,
   type WorktreeReviewCapture,
@@ -17,7 +18,7 @@ export type WorktreeReviewVerification =
   | { status: 'unapplied' }
   | { status: 'unverified' };
 
-type WorktreeReviewSnapshotFile = {
+export type WorktreeReviewSnapshotFile = {
   path: string;
   revision: number;
   scope?: WorktreeFileQuery['scope'];
@@ -32,25 +33,41 @@ export type WorktreeReviewSnapshotIndex = {
   verificationKey: string;
 };
 
+export type WorktreeReviewSnapshotFileEligibility =
+  | { status: 'listed'; file: WorktreeReviewSnapshotFile }
+  | { status: 'absent' }
+  | { status: 'unverified' };
+
+function buildSnapshotFilesByScope(
+  snapshot: WorktreeChangesSnapshot
+): WorktreeReviewSnapshotIndex['filesByScope'] {
+  const filesByScope: WorktreeReviewSnapshotIndex['filesByScope'] = new Map();
+  for (const file of snapshot.files) {
+    let scopes = filesByScope.get(file.path);
+    if (!scopes) {
+      scopes = new Map();
+      filesByScope.set(file.path, scopes);
+    }
+    if (!scopes.has(file.scope)) {
+      scopes.set(
+        file.scope,
+        file.scope === undefined
+          ? { path: file.path, revision: file.revision }
+          : { path: file.path, revision: file.revision, scope: file.scope }
+      );
+    }
+  }
+  return filesByScope;
+}
+
 export function createWorktreeReviewSnapshotIndex(
   snapshot: WorktreeChangesSnapshot | null | undefined
 ): WorktreeReviewSnapshotIndex | null {
   if (!snapshot) return null;
-  const filesByScope: WorktreeReviewSnapshotIndex['filesByScope'] = new Map();
+  const filesByScope = buildSnapshotFilesByScope(snapshot);
   const keyFiles: Array<[string, WorktreeFileQuery['scope'] | undefined, number]> = [];
   for (const file of snapshot.files) {
-    const path = file.path;
-    const scope = file.scope;
-    const revision = file.revision;
-    keyFiles.push([path, scope, revision]);
-    let scopes = filesByScope.get(path);
-    if (!scopes) {
-      scopes = new Map();
-      filesByScope.set(path, scopes);
-    }
-    if (!scopes.has(scope)) {
-      scopes.set(scope, scope === undefined ? { path, revision } : { path, revision, scope });
-    }
+    keyFiles.push([file.path, file.scope, file.revision]);
   }
   return {
     snapshot,
@@ -75,39 +92,43 @@ export function findWorktreeReviewSnapshotFile(
   return index.filesByScope.get(path)?.get(scope);
 }
 
+function classifyWorktreeReviewSnapshotFile(
+  comment: WorktreeReviewComment,
+  snapshot: WorktreeChangesSnapshot,
+  filesByScope: WorktreeReviewSnapshotIndex['filesByScope']
+): WorktreeReviewSnapshotFileEligibility {
+  const capture = comment.anchor.capture;
+  const scopes = filesByScope.get(comment.anchor.path);
+  const listed = scopes?.get(capture.scope);
+  if (listed) return { status: 'listed', file: listed };
+  if (snapshot.truncated || snapshot.revision < capture.revision || capture.scope === undefined) {
+    return { status: 'unverified' };
+  }
+  if (!scopes || !scopes.has(undefined)) return { status: 'absent' };
+  return { status: 'unverified' };
+}
+
+export function getWorktreeReviewSnapshotFileEligibility(
+  index: WorktreeReviewSnapshotIndex,
+  comment: WorktreeReviewComment
+): WorktreeReviewSnapshotFileEligibility {
+  return classifyWorktreeReviewSnapshotFile(comment, index.snapshot, index.filesByScope);
+}
+
 export function isWorktreeReviewFileAbsentFromIndex(
   comment: WorktreeReviewComment,
   index: WorktreeReviewSnapshotIndex
 ): boolean {
-  const snapshot = index.snapshot;
-  const scope = comment.anchor.capture.scope;
-  if (
-    snapshot.truncated ||
-    snapshot.revision < comment.anchor.capture.revision ||
-    scope === undefined
-  ) {
-    return false;
-  }
-  const scopes = index.filesByScope.get(comment.anchor.path);
-  if (!scopes) return true;
-  return !scopes.has(scope) && !scopes.has(undefined);
+  return getWorktreeReviewSnapshotFileEligibility(index, comment).status === 'absent';
 }
 
 export function isWorktreeReviewFileAbsent(
   comment: WorktreeReviewComment,
   snapshot: WorktreeChangesSnapshot | null | undefined
 ): boolean {
-  return Boolean(
-    snapshot &&
-    !snapshot.truncated &&
-    snapshot.revision >= comment.anchor.capture.revision &&
-    comment.anchor.capture.scope !== undefined &&
-    !snapshot.files.some(
-      file =>
-        file.path === comment.anchor.path &&
-        (file.scope === comment.anchor.capture.scope || file.scope === undefined)
-    )
-  );
+  if (!snapshot) return false;
+  const filesByScope = buildSnapshotFilesByScope(snapshot);
+  return classifyWorktreeReviewSnapshotFile(comment, snapshot, filesByScope).status === 'absent';
 }
 
 export type WorktreeReviewVerificationFetchInput = {
@@ -160,25 +181,19 @@ export async function verifyWorktreeReviewComments({
       snapshotFileIndex = created ?? undefined;
     }
     if (!snapshotFileIndex) continue;
-    const listed = findWorktreeReviewSnapshotFile(
-      snapshotFileIndex,
-      comment.anchor.path,
-      comment.anchor.capture.scope
-    );
-    if (!listed) {
-      results[index] = isWorktreeReviewFileAbsentFromIndex(comment, snapshotFileIndex)
-        ? { status: 'unapplied' }
-        : { status: 'unverified' };
+    const eligibility = getWorktreeReviewSnapshotFileEligibility(snapshotFileIndex, comment);
+    if (eligibility.status === 'unverified') continue;
+    if (eligibility.status === 'absent') {
+      results[index] = { status: 'unapplied' };
       continue;
     }
-    const capture: WorktreeReviewCapture = {
-      ...scope,
+    const listed = eligibility.file;
+    const capture = createWorktreeReviewCapture({
+      scope,
       sourceCloudAgentSessionId: source,
-      revision: listed.revision,
-      scope: listed.scope,
-      capturedAt: snapshot.capturedAt,
-      comparison: snapshot.comparison,
-    };
+      snapshot,
+      file: listed,
+    });
     if (sameWorktreeReviewCapture(comment.anchor.capture, capture)) {
       results[index] = { status: 'applied', comment };
       continue;

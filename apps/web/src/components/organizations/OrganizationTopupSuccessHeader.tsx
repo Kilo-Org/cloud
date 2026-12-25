@@ -6,12 +6,14 @@ import { useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { TOPUP_TRANSACTION_QUERY_STRING_KEY } from '@kilocode/web-shared/lib/organizations/constants';
+import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { z } from 'zod';
 
 type OrganizationTopupSuccessHeaderProps = {
   organizationName: string;
   organizationId: string;
-  amountUsd: string;
+  amountUsd?: string;
+  topupTransactionId?: string;
   onDismiss: () => void;
 };
 
@@ -19,18 +21,30 @@ export function OrganizationTopupSuccessHeader({
   organizationName,
   organizationId,
   amountUsd,
+  topupTransactionId,
   onDismiss,
 }: OrganizationTopupSuccessHeaderProps) {
-  const formattedAmount = parseFloat(amountUsd).toFixed(2);
   const trpc = useTRPC();
   const searchParams = useSearchParams();
-  const transactionId = searchParams.get(TOPUP_TRANSACTION_QUERY_STRING_KEY) ?? '';
+  const transactionId =
+    topupTransactionId ?? searchParams.get(TOPUP_TRANSACTION_QUERY_STRING_KEY) ?? '';
+  const hasValidTransactionId = z.uuid().safeParse(transactionId).success;
   const { data: confirmation } = useQuery(
     trpc.user.getCreditPurchaseConfirmation.queryOptions(
       { transactionId, organizationId },
-      { enabled: z.uuid().safeParse(transactionId).success, retry: false }
+      { enabled: hasValidTransactionId, retry: false }
     )
   );
+
+  let formattedAmount: string;
+  if (hasValidTransactionId) {
+    if (!confirmation) return null;
+    formattedAmount = fromMicrodollars(confirmation.amount_mUsd).toFixed(2);
+  } else {
+    const legacyAmount = amountUsd === undefined ? Number.NaN : parseFloat(amountUsd);
+    if (!Number.isFinite(legacyAmount) || legacyAmount <= 0) return null;
+    formattedAmount = legacyAmount.toFixed(2);
+  }
   return (
     <Card className="border-green-900 bg-green-950/30">
       <CardContent className="p-6">

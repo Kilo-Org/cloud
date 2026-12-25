@@ -8,7 +8,7 @@ import type {
   BillingCycle,
   OrganizationPlan,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { seatPrice } from '@kilocode/web-shared/lib/organizations/constants';
+import { annualDiscountPercent, seatPrice } from '@kilocode/web-shared/lib/organizations/constants';
 import { ENTERPRISE_FEATURES, TEAMS_FEATURES } from './subscription/plan-features';
 import {
   useOrganizationSubscriptionLink,
@@ -108,6 +108,7 @@ export function UpgradeTrialDialog({
   };
 
   const planName = selectedPlan === 'teams' ? 'Teams' : 'Enterprise';
+  const annualSavingsPercent = annualDiscountPercent(selectedPlan);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -149,15 +150,17 @@ export function UpgradeTrialDialog({
                 Annual
               </button>
             </div>
-            <span
-              className={`rounded-full border border-green-400/30 bg-green-400/10 px-2.5 py-0.5 text-xs font-semibold text-green-400 transition-[opacity,text-decoration-color] ${
-                billingCycle === 'annual'
-                  ? 'opacity-100'
-                  : 'opacity-30 line-through decoration-current'
-              }`}
-            >
-              Save 17%
-            </span>
+            {annualSavingsPercent > 0 && (
+              <span
+                className={`rounded-full border border-green-400/30 bg-green-400/10 px-2.5 py-0.5 text-xs font-semibold text-green-400 transition-[opacity,text-decoration-color] ${
+                  billingCycle === 'annual'
+                    ? 'opacity-100'
+                    : 'opacity-30 line-through decoration-current'
+                }`}
+              >
+                Save {annualSavingsPercent}%
+              </span>
+            )}
           </div>
 
           {/* Plan Cards */}

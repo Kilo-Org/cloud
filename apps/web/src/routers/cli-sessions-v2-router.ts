@@ -101,6 +101,7 @@ import {
   projectKnownCloudAgentPath,
   getSessionMessagesPageInputSchema,
   CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
+  isControlPlaneSessionId,
 } from '@kilocode/session-ingest-contracts';
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
 import { validatedRootManifestEntries } from './worktree-session-manifest';
@@ -2503,7 +2504,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     if (
       !parentCloudAgentSessionId ||
       parentCloudAgentSessionId === anchorSessionId ||
-      !parentCloudAgentSessionId.startsWith('workspace_')
+      !isControlPlaneSessionId(parentCloudAgentSessionId)
     ) {
       return null;
     }

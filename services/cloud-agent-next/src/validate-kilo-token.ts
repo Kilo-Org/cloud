@@ -2,6 +2,7 @@ import { DeviceSessionLookupError } from '@kilocode/worker-utils/device-session-
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { verifyKiloBearerAgainstCurrentPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { readVerifiedControlTokenSsoOrganizationId } from '@kilocode/worker-utils/kilo-token-policy';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { getWorkerDb } from '@kilocode/db/client';
@@ -16,6 +17,7 @@ type LegacyCredentialClaims = {
   internalApiUse?: boolean;
   tokenSource?: string;
   runtimeAdmissionSource?: RuntimeAdmissionSource;
+  ssoOrganizationId?: string;
 };
 
 function readRuntimeAdmissionSource(value: unknown): RuntimeAdmissionSource | undefined {
@@ -32,6 +34,10 @@ function readRuntimeAdmissionSource(value: unknown): RuntimeAdmissionSource | un
 function readLegacyCredentialClaims(token: string): LegacyCredentialClaims {
   const claims = decodeJwt(token);
   const runtimeAdmissionSource = readRuntimeAdmissionSource(claims.runtimeAdmission);
+  const ssoOrganizationId = readVerifiedControlTokenSsoOrganizationId(
+    claims,
+    CLOUD_AGENT_NEXT_AUDIENCE
+  );
   return {
     ...(typeof claims.tokenPurpose === 'string' ? { tokenPurpose: claims.tokenPurpose } : {}),
     ...(typeof claims.internalApiUse === 'boolean'
@@ -39,6 +45,7 @@ function readLegacyCredentialClaims(token: string): LegacyCredentialClaims {
       : {}),
     ...(typeof claims.tokenSource === 'string' ? { tokenSource: claims.tokenSource } : {}),
     ...(runtimeAdmissionSource === undefined ? {} : { runtimeAdmissionSource }),
+    ...(ssoOrganizationId === undefined ? {} : { ssoOrganizationId }),
   };
 }
 
@@ -62,6 +69,7 @@ export async function validateKiloToken(
       internalApiUse?: boolean;
       tokenSource?: string;
       runtimeAdmissionSource?: RuntimeAdmissionSource;
+      ssoOrganizationId?: string;
     }
   | { success: false; error: string; unavailable?: true }
 > {

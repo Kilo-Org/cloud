@@ -5,6 +5,7 @@ import {
   brokerProofFromEnv,
   type BrokerProofEnv,
 } from '@kilocode/sts-contracts';
+import { sanitizedExceptionName } from '@kilocode/worker-utils/scheduled-job-observability';
 import { isWebProductionOrigin } from '@kilocode/worker-utils/web-internal-credential';
 
 type Env = BrokerProofEnv & {
@@ -35,9 +36,16 @@ export default {
         redirect: 'manual',
         signal: AbortSignal.timeout(30_000),
       });
-    } catch {
-      console.log(JSON.stringify({ event: 'models_health_probe', outcome: 'failed', stage }));
-      throw new Error(`Model health probe failed during ${stage}`);
+    } catch (error) {
+      console.log(
+        JSON.stringify({
+          event: 'models_health_probe',
+          outcome: 'failed',
+          stage,
+          exception_name: sanitizedExceptionName(error),
+        })
+      );
+      throw new Error(`Model health probe failed during ${stage}`, { cause: error });
     }
     const verdict = response.headers.get(MODELS_HEALTH_OUTCOME_HEADER);
     let outcome = 'failed';

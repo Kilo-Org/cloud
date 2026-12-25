@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mobile-auth-boundary", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-auth-boundary/require-typed-boundary-error": "error"
+  }
+}

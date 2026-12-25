@@ -218,6 +218,24 @@ describe('commonFilters', () => {
 });
 
 describe('personalUsageQueryInputs', () => {
+  it('keeps metric and grouping out of the shared dashboard query input', () => {
+    const inputs = personalUsageQueryInputs({
+      dateRange,
+      granularity: 'day',
+      costSource: 'cost',
+      filters,
+      chartMetric: 'requests',
+      groupBy: 'model',
+      personalScope: 'personal-only',
+    });
+
+    expect(inputs.dashboard).not.toHaveProperty('metric');
+    expect(inputs.dashboard).not.toHaveProperty('splitBy');
+    expect(inputs.dashboard).not.toHaveProperty('tableGroupBy');
+    expect(inputs.timeseries).toMatchObject({ metric: 'requests', splitBy: 'model' });
+    expect(inputs.table.groupBy).toEqual(['model']);
+  });
+
   it('omits accountType across every personal dashboard query input', () => {
     const inputs = personalUsageQueryInputs({
       dateRange,

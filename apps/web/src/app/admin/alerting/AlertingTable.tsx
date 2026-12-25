@@ -75,7 +75,7 @@ export function AlertingTable({
               const modelId = config.model;
               const draft = drafts[modelId];
               const entry = baselines[modelId];
-              const status = entry?.status;
+              const isLoading = entry?.status === 'loading';
               const isDeleting = deletingModelId === modelId;
               const isDisabled = savingAll || isDeleting;
 
@@ -139,15 +139,15 @@ export function AlertingTable({
                         variant="outline"
                         size="sm"
                         onClick={() => onLoadBaseline(modelId)}
-                        disabled={status === 'loading' || isDisabled}
+                        disabled={isLoading || isDisabled}
                       >
-                        {status === 'loading' ? 'Loading...' : 'Load baseline'}
+                        {isLoading ? 'Loading...' : 'Load baseline'}
                       </Button>
                       <Button
                         variant="outline"
                         size="sm"
                         onClick={() => onSuggestDefaults(modelId)}
-                        disabled={status === 'loading' || isDisabled}
+                        disabled={isLoading || isDisabled}
                       >
                         Suggest
                       </Button>

@@ -20,6 +20,7 @@ import {
 import { useUpdateOrganizationPlan } from '@/app/api/organizations/hooks';
 import { useState, useEffect } from 'react';
 import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { ORGANIZATION_PLANS } from '@/lib/admin/organization-plans';
 
 type Props = {
   organizationId: string;
@@ -68,22 +69,19 @@ export function PlanDialog({ organizationId, open, onOpenChange, currentPlan }: 
             <Label htmlFor="plan-select">Organization Plan</Label>
             <Select
               value={selectedPlan}
-              onValueChange={(value: string) => setSelectedPlan(value as 'enterprise' | 'teams')}
+              onValueChange={(value: string) => setSelectedPlan(value as OrganizationPlan)}
             >
               <SelectTrigger id="plan-select">
                 <SelectValue placeholder="Select a plan" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="enterprise">
-                  <div className="flex flex-col">
-                    <span className="font-medium">Enterprise</span>
-                  </div>
-                </SelectItem>
-                <SelectItem value="teams">
-                  <div className="flex flex-col">
-                    <span className="font-medium">Teams</span>
-                  </div>
-                </SelectItem>
+                {ORGANIZATION_PLANS.map(plan => (
+                  <SelectItem key={plan.value} value={plan.value}>
+                    <div className="flex flex-col">
+                      <span className="font-medium">{plan.label}</span>
+                    </div>
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>

@@ -205,7 +205,8 @@ export function extractVercelEndpointRoutingInfo(
   for (const endpoint of model.endpoints) {
     if (endpoint.provider_name === undefined) continue;
     const regions = new Set<OrganizationDataRegion>();
-    for (const { geo_region } of endpoint.inference_regions ?? []) {
+    for (const { geo_region, scope, provider_region } of endpoint.inference_regions ?? []) {
+      if ((scope !== undefined && scope !== 'zone') || provider_region !== undefined) continue;
       const region = OrganizationDataRegionSchema.safeParse(geo_region);
       if (region.success) regions.add(region.data);
     }

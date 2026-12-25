@@ -6,10 +6,13 @@ import {
   USER_DATA_EXPORT_HEALTH_FILTERS,
   USER_DATA_EXPORT_MAX_PAGE,
   USER_DATA_EXPORT_MAX_SEARCH_LENGTH,
+  USER_DATA_EXPORT_STATUSES,
 } from '@kilocode/uts-contracts';
 
 import {
   applyDataExportFilters,
+  EMAIL_STATUS_FILTER_OPTIONS,
+  HEALTH_FILTER_OPTIONS,
   MAX_PAGE,
   parseDataExportFilters,
   parseEmailStatusFilter,
@@ -17,6 +20,7 @@ import {
   parsePage,
   parseSearch,
   parseStatusFilter,
+  STATUS_FILTER_OPTIONS,
 } from './data-export-filters';
 
 describe('parsePage', () => {
@@ -176,5 +180,41 @@ describe('shared contract alignment', () => {
     expect(parseSearch('x'.repeat(USER_DATA_EXPORT_MAX_SEARCH_LENGTH + 10))).toHaveLength(
       USER_DATA_EXPORT_MAX_SEARCH_LENGTH
     );
+  });
+
+  it('maps health filter options to exact labels in shared filter order', () => {
+    expect(HEALTH_FILTER_OPTIONS).toEqual([
+      { value: 'needs_attention', label: 'Needs attention' },
+      { value: 'active', label: 'Active' },
+      { value: 'terminal', label: 'Terminal' },
+      { value: 'all', label: 'All exports' },
+    ]);
+    expect(HEALTH_FILTER_OPTIONS.map(option => option.value)).toEqual([
+      ...USER_DATA_EXPORT_HEALTH_FILTERS,
+    ]);
+  });
+
+  it('derives status filter options from the shared statuses with an any sentinel', () => {
+    expect(STATUS_FILTER_OPTIONS).toEqual([
+      { value: 'any', label: 'Any status' },
+      ...USER_DATA_EXPORT_STATUSES.map(status => ({
+        value: status,
+        label: status.charAt(0).toUpperCase() + status.slice(1),
+      })),
+    ]);
+  });
+
+  it('maps email status options to exact labels with an any sentinel', () => {
+    expect(EMAIL_STATUS_FILTER_OPTIONS).toEqual([
+      { value: 'any', label: 'Any email status' },
+      { value: 'pending', label: 'Pending' },
+      { value: 'sending', label: 'Sending' },
+      { value: 'sent', label: 'Sent' },
+      { value: 'failed', label: 'Failed' },
+    ]);
+    expect(EMAIL_STATUS_FILTER_OPTIONS.map(option => option.value)).toEqual([
+      'any',
+      ...USER_DATA_EXPORT_EMAIL_STATUSES,
+    ]);
   });
 });

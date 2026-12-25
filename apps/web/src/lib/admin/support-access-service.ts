@@ -16,16 +16,17 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import {
+  SUPPORT_REASON_MAX_LENGTH,
+  SUPPORT_REASON_MIN_LENGTH,
   SUPPORT_WRITE_REQUEST_TTL_SECONDS,
   clampSupportDuration,
+  validateSupportReason,
 } from '@kilocode/web-shared/lib/admin/support-access';
 
 import { userIsSuperadmin } from '@/lib/admin/admin-permissions';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 
 type GrantActorRow = typeof kilocode_users.$inferSelect;
-
-const EMAIL_SHAPED = /[\w.+-]+@[\w-]+\.[\w.-]+/;
 
 function badRequest(message: string): TRPCError {
   return new TRPCError({ code: 'BAD_REQUEST', message });
@@ -36,14 +37,16 @@ function forbidden(message: string, cause?: unknown): TRPCError {
 }
 
 function assertReason(reason: string): string {
-  const trimmed = reason.trim();
-  if (trimmed.length < 10 || trimmed.length > 2000) {
-    throw badRequest('Reason must be between 10 and 2000 characters');
+  const result = validateSupportReason(reason);
+  if (!result.valid) {
+    if (result.error === 'email') {
+      throw badRequest('Reason must not contain email addresses');
+    }
+    throw badRequest(
+      `Reason must be between ${SUPPORT_REASON_MIN_LENGTH} and ${SUPPORT_REASON_MAX_LENGTH} characters`
+    );
   }
-  if (EMAIL_SHAPED.test(trimmed)) {
-    throw badRequest('Reason must not contain email addresses');
-  }
-  return trimmed;
+  return result.trimmed;
 }
 
 function assertTicketReference(ticketReference: string | null | undefined): string | null {

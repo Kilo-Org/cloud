@@ -10,6 +10,7 @@ import { uploadKeysToInventory } from '@/lib/coding-plans';
 import { getBytePlusUsage } from '@/lib/coding-plans/byteplus-usage';
 import { CodingPlanUsageError } from '@/lib/coding-plans/usage-contract';
 import { CODING_PLAN_IDS } from '@/lib/coding-plans/pricing';
+import { CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES } from '@/lib/coding-plans/admin-contract';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
@@ -1525,6 +1526,17 @@ describe('coding plans router', () => {
       search: 'searchable-user-id',
     });
     expect(idMatches.items).toEqual([expect.objectContaining({ userId: idUser.id })]);
+  });
+
+  it('accepts every shared admin subscription display status', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    for (const status of CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES) {
+      await expect(caller.codingPlans.adminListSubscriptions({ status })).resolves.toMatchObject({
+        items: expect.any(Array),
+      });
+    }
   });
 
   it('filters admin subscriptions by display status', async () => {

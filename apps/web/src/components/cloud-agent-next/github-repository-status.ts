@@ -1,8 +1,6 @@
-export type GitHubRepositoryUnavailableReason =
-  | 'suspended'
-  | 'disconnected'
-  | 'reauth_required'
-  | 'not_configured';
+import type { GitHubIntegrationUnavailableReason } from '@/lib/integrations/core/constants';
+
+export type GitHubRepositoryUnavailableReason = GitHubIntegrationUnavailableReason;
 
 type GitHubRepositoryListState = {
   integrationInstalled: boolean;

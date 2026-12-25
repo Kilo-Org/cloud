@@ -41,7 +41,9 @@ import {
   scopeOrganizationIds,
   stringValue,
   toSafeNumber,
+  type UsagePlan,
 } from '@/lib/usage-analytics/read';
+import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import {
   BreakdownInputSchema,
   BreakdownOutputSchema,
@@ -49,6 +51,8 @@ import {
   BenchmarkChargesOutputSchema,
   CoverageInputSchema,
   CoverageOutputSchema,
+  DashboardInputSchema,
+  DashboardOutputSchema,
   MAX_BENCHMARK_MODELS_PER_POOL,
   MAX_SCOPE_ORGANIZATION_IDS,
   SummaryOutputSchema,
@@ -57,7 +61,11 @@ import {
   TimeseriesInputSchema,
   TimeseriesOutputSchema,
   UsageAnalyticsFiltersSchema,
+  type BreakdownDimension,
   type CoverageOutput,
+  type DashboardErrors,
+  type DashboardOutput,
+  type DashboardWidgetError,
   type Dimension,
   type SummaryOutput,
   type UsageAnalyticsFilters,
@@ -74,6 +82,10 @@ export {
   CostSourceSchema,
   CoverageInputSchema,
   CoverageOutputSchema,
+  DashboardErrorsSchema,
+  DashboardInputSchema,
+  DashboardOutputSchema,
+  DashboardWidgetErrorSchema,
   DimensionSchema,
   GranularitySchema,
   MAX_BENCHMARK_MODELS_PER_POOL,
@@ -95,6 +107,10 @@ export type {
   BreakdownDimension,
   CostSource,
   CoverageOutput,
+  DashboardErrors,
+  DashboardInput,
+  DashboardOutput,
+  DashboardWidgetError,
   Dimension,
   Granularity,
   Metric,
@@ -154,6 +170,395 @@ function summaryFromRow(
     cacheHitRatio: ratioSafe(cacheHitTokens, inputTokens + cacheHitTokens),
     outputInputRatio: ratioSafe(outputTokens, inputTokens),
     effectiveGranularity: filters.granularity,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Shared widget queries
+// ---------------------------------------------------------------------------
+
+type TimeseriesQueryInput = z.infer<typeof TimeseriesInputSchema>;
+type BreakdownQueryInput = z.infer<typeof BreakdownInputSchema>;
+type TableQueryInput = z.infer<typeof TableInputSchema>;
+type BreakdownOutput = z.infer<typeof BreakdownOutputSchema>;
+type TimeseriesOutput = z.infer<typeof TimeseriesOutputSchema>;
+type TableOutput = z.infer<typeof TableOutputSchema>;
+type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;
+type BreakdownValues = { values: { key: string; value: number }[]; totalValue: number };
+
+/** How many widget reads one dashboard request runs at once against the read pool. */
+export const DASHBOARD_QUERY_CONCURRENCY = 4;
+
+/**
+ * Runs `tasks` with at most `limit` in flight. After the first rejection no
+ * queued task starts, and the caller waits for the already-running tasks to
+ * settle before propagating, so an abandoned fan-out does not outlive the
+ * request or its read scope.
+ */
+async function runWithConcurrency(
+  tasks: readonly (() => Promise<void>)[],
+  limit: number
+): Promise<void> {
+  let next = 0;
+  let failed = false;
+  const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
+    while (!failed) {
+      const index = next++;
+      const task = tasks[index];
+      if (!task) return;
+      try {
+        await task();
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  });
+  const results = await Promise.allSettled(workers);
+  const rejection = results.find(
+    (result): result is PromiseRejectedResult => result.status === 'rejected'
+  );
+  if (rejection) throw rejection.reason;
+}
+
+function dashboardWidgetError(error: unknown): DashboardWidgetError {
+  if (error instanceof TRPCError) {
+    return { code: error.code, message: error.message };
+  }
+  return { code: 'INTERNAL_SERVER_ERROR', message: 'Usage data temporarily unavailable' };
+}
+
+async function computeSummary(
+  ctx: TRPCContext,
+  input: UsageAnalyticsFilters,
+  plan: UsagePlan | null,
+  route: string
+): Promise<SummaryOutput> {
+  if (!plan) return summaryFromRow(undefined, input);
+
+  const orgWide = (input.organizationIds?.length ?? 0) > 0 || input.viewAs === 'org-wide';
+  const [row] = await queryUsage(
+    {
+      ctx,
+      filters: input,
+      plan,
+      route,
+      queryLabel: 'summary',
+      groupsByHour: false,
+      resolveBots: orgWide,
+    },
+    (source, bots) => sql`
+          SELECT
+            ${measureSumsSql(input.costSource)},
+            COALESCE(SUM(u.request_count) FILTER (WHERE u.is_free), 0) AS free_request_count,
+            COALESCE(SUM(u.request_count) FILTER (WHERE u.is_user_byok), 0) AS byok_request_count,
+            COUNT(DISTINCT u.user_numeric_id) AS distinct_users${
+              orgWide && bots.length > 0
+                ? sql`,
+            COUNT(DISTINCT u.user_numeric_id) FILTER (WHERE u.user_numeric_id = ANY(${sql.param([...bots])}::int[])) AS distinct_bots`
+                : sql``
+            }
+          FROM ${source.from}
+        `
+  );
+  return summaryFromRow(row, input);
+}
+
+async function computeTimeseries(
+  ctx: TRPCContext,
+  input: TimeseriesQueryInput,
+  plan: UsagePlan | null,
+  route: string
+): Promise<TimeseriesOutput> {
+  if (!plan) return { timeseries: [], effectiveGranularity: input.granularity };
+
+  const { splitBy } = input;
+  const rows = await queryUsage(
+    {
+      ctx,
+      filters: input,
+      plan,
+      route,
+      queryLabel: `timeseries_${input.granularity}${splitBy ? `_split_${splitBy}` : ''}`,
+      groupsByHour: input.granularity === 'hour',
+    },
+    source =>
+      groupedUsageSql({
+        source,
+        costSource: input.costSource,
+        granularity: input.granularity,
+        dimensions: splitBy ? [splitBy] : [],
+        select: sql`${metricSql(input.metric)} AS value`,
+        orderBy: splitBy ? sql`1, 2` : sql`1`,
+        limit: TIMESERIES_QUERY_LIMIT,
+      })
+  );
+  assertTimeseriesRowLimit(rows.length);
+
+  return {
+    timeseries: rows.map(row => {
+      const label = splitBy ? row[dimensionColumn(splitBy)] : undefined;
+      return {
+        datetime: stringValue(row.bucket),
+        value: toSafeNumber(row.value),
+        label: typeof label === 'string' ? label : undefined,
+      };
+    }),
+    effectiveGranularity: input.granularity,
+  };
+}
+
+async function computeBreakdownValues(
+  ctx: TRPCContext,
+  input: BreakdownQueryInput,
+  plan: UsagePlan | null,
+  route: string
+): Promise<BreakdownValues> {
+  if (!plan) return { values: [], totalValue: 0 };
+
+  const keyColumn = dimensionColumn(input.dimension);
+  const rows = await queryUsage(
+    {
+      ctx,
+      filters: input,
+      plan,
+      route,
+      queryLabel: `breakdown_by_${input.dimension}`,
+      groupsByHour: false,
+    },
+    source =>
+      groupedUsageSql({
+        source,
+        costSource: input.costSource,
+        granularity: null,
+        dimensions: [input.dimension],
+        select: sql`${metricSql(input.metric)} AS value`,
+        orderBy: sql`value DESC, 1`,
+        limit: input.limit,
+      })
+  );
+
+  const values = rows.map(row => ({
+    key: stringValue(row[keyColumn]),
+    value: toSafeNumber(row.value),
+  }));
+  // Percentages are relative to the *returned* rows (limited by input.limit).
+  // They will not reflect the true share when the result set is capped.
+  const totalValue = values.reduce((sum, row) => sum + row.value, 0);
+  return { values, totalValue };
+}
+
+function formatBreakdown(
+  values: BreakdownValues['values'],
+  totalValue: number,
+  effectiveGranularity: UsageAnalyticsFilters['granularity'],
+  userLabelsById?: Map<string, { id: string; name: string | null; email: string | null }>
+): BreakdownOutput {
+  return {
+    breakdown: values.map(row => ({
+      key: row.key,
+      label: breakdownUserLabel(row.key, userLabelsById),
+      value: row.value,
+      percentage: totalValue > 0 ? (row.value / totalValue) * 100 : 0,
+    })),
+    totalValue,
+    effectiveGranularity,
+  };
+}
+
+async function computeTable(
+  ctx: TRPCContext,
+  input: TableQueryInput,
+  plan: UsagePlan | null,
+  route: string
+): Promise<TableOutput> {
+  if (!plan) return { rows: [], effectiveGranularity: input.granularity };
+
+  const groupBy: Dimension[] = [...new Set(input.groupBy)];
+  const rows = await queryUsage(
+    {
+      ctx,
+      filters: input,
+      plan,
+      route,
+      queryLabel: `table_${input.granularity}_groupby_${groupBy.join('+') || 'none'}`,
+      groupsByHour: input.granularity === 'hour',
+    },
+    source =>
+      groupedUsageSql({
+        source,
+        costSource: input.costSource,
+        granularity: input.granularity,
+        dimensions: groupBy,
+        select: sql`
+              COALESCE(SUM(agg.cost), 0)::float8 AS cost,
+              COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
+              COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
+              COALESCE(SUM(agg.output_tokens), 0)::float8 AS output_tokens,
+              COALESCE(SUM(agg.cache_write_tokens), 0)::float8 AS cache_write_tokens,
+              COALESCE(SUM(agg.cache_hit_tokens), 0)::float8 AS cache_hit_tokens,
+              COALESCE(SUM(agg.error_count), 0)::float8 AS error_count`,
+        orderBy: sql`1 DESC, cost DESC`,
+        limit: input.limit,
+      })
+  );
+
+  return {
+    rows: rows.map(row => {
+      const dimensions: Record<string, string> = {};
+      for (const dimension of groupBy) {
+        dimensions[dimension] = stringValue(row[dimensionColumn(dimension)]);
+      }
+      return {
+        datetime: stringValue(row.bucket),
+        dimensions,
+        costMicrodollars: toSafeNumber(row.cost),
+        requestCount: toSafeNumber(row.request_count),
+        inputTokens: toSafeNumber(row.input_tokens),
+        outputTokens: toSafeNumber(row.output_tokens),
+        cacheWriteTokens: toSafeNumber(row.cache_write_tokens),
+        cacheHitTokens: toSafeNumber(row.cache_hit_tokens),
+        errorCount: toSafeNumber(row.error_count),
+      };
+    }),
+    effectiveGranularity: input.granularity,
+  };
+}
+
+const EMPTY_BENCHMARK_CHARGES: BenchmarkChargesOutput = {
+  status: 'empty',
+  totalCostMicrodollars: 0,
+  totalRequestCount: 0,
+  pools: [],
+  hasMorePools: false,
+};
+
+async function computeBenchmarkCharges(
+  ctx: TRPCContext,
+  filtersInput: UsageAnalyticsFilters,
+  plan: UsagePlan | null,
+  route: string,
+  poolLimit: number
+): Promise<BenchmarkChargesOutput> {
+  if (!plan) return EMPTY_BENCHMARK_CHARGES;
+
+  const filters: UsageAnalyticsFilters = { ...filtersInput, benchmarkProjects: true };
+  const rows = await queryUsage(
+    { ctx, filters, plan, route, queryLabel: 'benchmark_charges', groupsByHour: false },
+    source => {
+      const perModel = groupedUsageSql({
+        source,
+        costSource: filters.costSource,
+        granularity: null,
+        dimensions: ['project', 'model'],
+        select: sql`
+            COALESCE(SUM(agg.cost), 0)::float8 AS cost,
+            COALESCE(SUM(agg.request_count), 0)::float8 AS request_count`,
+        orderBy: sql`1, 2`,
+      });
+      return sql`
+          WITH per_model AS (${perModel}),
+          pooled AS (
+            SELECT
+              dim_project AS pool,
+              dim_model AS model,
+              cost,
+              request_count,
+              SUM(cost) OVER (PARTITION BY dim_project) AS pool_cost,
+              SUM(request_count) OVER (PARTITION BY dim_project) AS pool_request_count
+            FROM per_model
+          ),
+          ranked AS (
+            SELECT
+              pool,
+              model,
+              cost,
+              request_count,
+              pool_cost,
+              pool_request_count,
+              ROW_NUMBER() OVER (PARTITION BY pool ORDER BY cost DESC, model ASC) AS model_rank,
+              DENSE_RANK() OVER (ORDER BY pool_cost DESC, pool ASC) AS pool_rank
+            FROM pooled
+          )
+          SELECT pool, model, cost, request_count, pool_cost, pool_request_count, pool_rank
+          FROM ranked
+          WHERE pool_rank <= ${poolLimit + 1}
+            AND model_rank <= ${MAX_BENCHMARK_MODELS_PER_POOL}
+          ORDER BY pool_rank, model_rank
+        `;
+    }
+  );
+
+  type PoolAccumulator = {
+    /** Stored identifier, echoed verbatim: it is the stable row key. */
+    projectId: string;
+    parts: NonNullable<ReturnType<typeof parseBenchmarkProjectId>>;
+    costMicrodollars: number;
+    requestCount: number;
+    models: { model: string; costMicrodollars: number; requestCount: number }[];
+  };
+
+  // Rows arrive ordered by pool_rank then model_rank, so a Map preserves the
+  // server's ranking and each pool's model order without re-sorting here.
+  const pools: PoolAccumulator[] = [];
+  const byPool = new Map<string, PoolAccumulator>();
+  let hasMorePools = false;
+
+  for (const row of rows) {
+    const projectId = stringValue(row.pool);
+    const parts = parseBenchmarkProjectId(projectId);
+    // A reserved value that is not a pool id (the platform id, or a
+    // malformed value) is not this view's: it is dropped whole, never
+    // partially rendered.
+    if (!parts) continue;
+
+    if (toSafeNumber(row.pool_rank) > poolLimit) {
+      hasMorePools = true;
+      continue;
+    }
+
+    let pool = byPool.get(projectId);
+    if (!pool) {
+      pool = {
+        projectId,
+        parts,
+        costMicrodollars: toSafeNumber(row.pool_cost),
+        requestCount: toSafeNumber(row.pool_request_count),
+        models: [],
+      };
+      byPool.set(projectId, pool);
+      pools.push(pool);
+    }
+
+    pool.models.push({
+      model: stringValue(row.model),
+      costMicrodollars: toSafeNumber(row.cost),
+      requestCount: toSafeNumber(row.request_count),
+    });
+  }
+
+  if (pools.length === 0) return EMPTY_BENCHMARK_CHARGES;
+
+  return {
+    status: 'ok',
+    totalCostMicrodollars: pools.reduce((sum, pool) => sum + pool.costMicrodollars, 0),
+    totalRequestCount: pools.reduce((sum, pool) => sum + pool.requestCount, 0),
+    pools: pools.map(pool => ({
+      projectId: pool.projectId,
+      poolSlug: pool.parts.slug,
+      routerId: pool.parts.routerId,
+      poolScope: pool.parts.scope,
+      costMicrodollars: pool.costMicrodollars,
+      requestCount: pool.requestCount,
+      models: pool.models,
+      // The same snapshot's pool total minus its listed models. Both sides
+      // come from one statement, so this remainder is never negative.
+      otherModelsCostMicrodollars:
+        pool.costMicrodollars - pool.models.reduce((sum, model) => sum + model.costMicrodollars, 0),
+      otherModelsRequestCount:
+        pool.requestCount - pool.models.reduce((sum, model) => sum + model.requestCount, 0),
+    })),
+    hasMorePools,
   };
 }
 
@@ -273,119 +678,29 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .query(async ({ input, ctx }): Promise<SummaryOutput> => {
       const route = 'usageAnalytics.getSummary';
       const plan = await authorizeAndPlan(ctx, input, route);
-      if (!plan) return summaryFromRow(undefined, input);
-
-      const orgWide = (input.organizationIds?.length ?? 0) > 0 || input.viewAs === 'org-wide';
-      const [row] = await queryUsage(
-        {
-          ctx,
-          filters: input,
-          plan,
-          route,
-          queryLabel: 'summary',
-          groupsByHour: false,
-          resolveBots: orgWide,
-        },
-        (source, bots) => sql`
-          SELECT
-            ${measureSumsSql(input.costSource)},
-            COALESCE(SUM(u.request_count) FILTER (WHERE u.is_free), 0) AS free_request_count,
-            COALESCE(SUM(u.request_count) FILTER (WHERE u.is_user_byok), 0) AS byok_request_count,
-            COUNT(DISTINCT u.user_numeric_id) AS distinct_users${
-              orgWide && bots.length > 0
-                ? sql`,
-            COUNT(DISTINCT u.user_numeric_id) FILTER (WHERE u.user_numeric_id = ANY(${sql.param([...bots])}::int[])) AS distinct_bots`
-                : sql``
-            }
-          FROM ${source.from}
-        `
-      );
-      return summaryFromRow(row, input);
+      return computeSummary(ctx, input, plan, route);
     }),
 
   getTimeseries: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(TimeseriesInputSchema)
     .output(TimeseriesOutputSchema)
-    .query(async ({ input, ctx }) => {
+    .query(async ({ input, ctx }): Promise<TimeseriesOutput> => {
       const route = 'usageAnalytics.getTimeseries';
       const plan = await authorizeAndPlan(ctx, input, route);
-      if (!plan) return { timeseries: [], effectiveGranularity: input.granularity };
-
-      const { splitBy } = input;
-      const rows = await queryUsage(
-        {
-          ctx,
-          filters: input,
-          plan,
-          route,
-          queryLabel: `timeseries_${input.granularity}${splitBy ? `_split_${splitBy}` : ''}`,
-          groupsByHour: input.granularity === 'hour',
-        },
-        source =>
-          groupedUsageSql({
-            source,
-            costSource: input.costSource,
-            granularity: input.granularity,
-            dimensions: splitBy ? [splitBy] : [],
-            select: sql`${metricSql(input.metric)} AS value`,
-            orderBy: splitBy ? sql`1, 2` : sql`1`,
-            limit: TIMESERIES_QUERY_LIMIT,
-          })
-      );
-      assertTimeseriesRowLimit(rows.length);
-
-      return {
-        timeseries: rows.map(row => {
-          const label = splitBy ? row[dimensionColumn(splitBy)] : undefined;
-          return {
-            datetime: stringValue(row.bucket),
-            value: toSafeNumber(row.value),
-            label: typeof label === 'string' ? label : undefined,
-          };
-        }),
-        effectiveGranularity: input.granularity,
-      };
+      return computeTimeseries(ctx, input, plan, route);
     }),
 
   getBreakdown: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(BreakdownInputSchema)
     .output(BreakdownOutputSchema)
-    .query(async ({ input, ctx }) => {
+    .query(async ({ input, ctx }): Promise<BreakdownOutput> => {
       const route = 'usageAnalytics.getBreakdown';
       const plan = await authorizeAndPlan(ctx, input, route);
       if (!plan) return { breakdown: [], totalValue: 0, effectiveGranularity: input.granularity };
 
-      const keyColumn = dimensionColumn(input.dimension);
-      const rows = await queryUsage(
-        {
-          ctx,
-          filters: input,
-          plan,
-          route,
-          queryLabel: `breakdown_by_${input.dimension}`,
-          groupsByHour: false,
-        },
-        source =>
-          groupedUsageSql({
-            source,
-            costSource: input.costSource,
-            granularity: null,
-            dimensions: [input.dimension],
-            select: sql`${metricSql(input.metric)} AS value`,
-            orderBy: sql`value DESC, 1`,
-            limit: input.limit,
-          })
-      );
-
-      const values = rows.map(row => {
-        return { key: stringValue(row[keyColumn]), value: toSafeNumber(row.value) };
-      });
-      // Percentages are relative to the *returned* rows (limited by input.limit).
-      // They will not reflect the true share when the result set is capped.
-      const totalValue = values.reduce((s, r) => s + r.value, 0);
-
+      const { values, totalValue } = await computeBreakdownValues(ctx, input, plan, route);
       // `authorizeAndPlan` already authorized the scope and decided whether
       // the caller is owner/billing_manager of it, so a user breakdown resolves
       // labels without a second authorization check.
@@ -394,82 +709,297 @@ export const usageAnalyticsRouter = createTRPCRouter({
         input.dimension === 'user' && organizationIds
           ? await resolveBreakdownUserLabels({
               organizationIds,
-              userIds: values.map(r => r.key),
+              userIds: values.map(row => row.key),
               canSeeAllMembers: plan.canSeeAllMembers,
               callerUserId: ctx.user.id,
             })
           : undefined;
-
-      return {
-        breakdown: values.map(r => ({
-          key: r.key,
-          label: breakdownUserLabel(r.key, userLabelsById),
-          value: r.value,
-          percentage: totalValue > 0 ? (r.value / totalValue) * 100 : 0,
-        })),
-        totalValue,
-        effectiveGranularity: input.granularity,
-      };
+      return formatBreakdown(values, totalValue, input.granularity, userLabelsById);
     }),
 
   getTable: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(TableInputSchema)
     .output(TableOutputSchema)
-    .query(async ({ input, ctx }) => {
+    .query(async ({ input, ctx }): Promise<TableOutput> => {
       const route = 'usageAnalytics.getTable';
       const plan = await authorizeAndPlan(ctx, input, route);
-      if (!plan) return { rows: [], effectiveGranularity: input.granularity };
+      return computeTable(ctx, input, plan, route);
+    }),
 
-      const groupBy: Dimension[] = [...new Set(input.groupBy)];
-      const rows = await queryUsage(
-        {
-          ctx,
-          filters: input,
-          plan,
-          route,
-          queryLabel: `table_${input.granularity}_groupby_${groupBy.join('+') || 'none'}`,
-          groupsByHour: input.granularity === 'hour',
-        },
-        source =>
-          groupedUsageSql({
-            source,
-            costSource: input.costSource,
-            granularity: input.granularity,
-            dimensions: groupBy,
-            select: sql`
-              COALESCE(SUM(agg.cost), 0)::float8 AS cost,
-              COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
-              COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
-              COALESCE(SUM(agg.output_tokens), 0)::float8 AS output_tokens,
-              COALESCE(SUM(agg.cache_write_tokens), 0)::float8 AS cache_write_tokens,
-              COALESCE(SUM(agg.cache_hit_tokens), 0)::float8 AS cache_hit_tokens,
-              COALESCE(SUM(agg.error_count), 0)::float8 AS error_count`,
-            orderBy: sql`1 DESC, cost DESC`,
-            limit: input.limit,
-          })
-      );
-
-      return {
-        rows: rows.map(row => {
-          const dimensions: Record<string, string> = {};
-          for (const dimension of groupBy) {
-            dimensions[dimension] = stringValue(row[dimensionColumn(dimension)]);
-          }
-          return {
-            datetime: stringValue(row.bucket),
-            dimensions,
-            costMicrodollars: toSafeNumber(row.cost),
-            requestCount: toSafeNumber(row.request_count),
-            inputTokens: toSafeNumber(row.input_tokens),
-            outputTokens: toSafeNumber(row.output_tokens),
-            cacheWriteTokens: toSafeNumber(row.cache_write_tokens),
-            cacheHitTokens: toSafeNumber(row.cache_hit_tokens),
-            errorCount: toSafeNumber(row.error_count),
+  /**
+   * One request for the dashboard widgets that share the same filters. It
+   * authorizes and plans once, runs the widget reads with bounded concurrency,
+   * and returns per-widget errors so one failed read does not blank the other
+   * panels. Metric- and grouping-dependent widgets stay on their own
+   * procedures, and are included here only when a caller supplies their
+   * selectors.
+   */
+  getDashboard: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(DashboardInputSchema)
+    .output(DashboardOutputSchema)
+    .query(async ({ input, ctx }): Promise<DashboardOutput> => {
+      const route = 'usageAnalytics.getDashboard';
+      const includeTimeseries = input.metric !== undefined;
+      const includeTable = input.tableGroupBy !== undefined;
+      return withUsageReadScope(async () => {
+        const plan = await authorizeAndPlan(ctx, input, route);
+        if (!plan) {
+          const emptyBreakdown = {
+            breakdown: [],
+            totalValue: 0,
+            effectiveGranularity: input.granularity,
           };
-        }),
-        effectiveGranularity: input.granularity,
-      };
+          return {
+            summary: summaryFromRow(undefined, input),
+            ...(includeTimeseries
+              ? { timeseries: { timeseries: [], effectiveGranularity: input.granularity } }
+              : {}),
+            featureBreakdown: emptyBreakdown,
+            modelBreakdown: emptyBreakdown,
+            projectBreakdown: emptyBreakdown,
+            ...(input.includeUserBreakdown ? { userBreakdown: emptyBreakdown } : {}),
+            benchmarkCharges: EMPTY_BENCHMARK_CHARGES,
+            ...(includeTable
+              ? { table: { rows: [], effectiveGranularity: input.granularity } }
+              : {}),
+            users: [],
+          };
+        }
+
+        const emptyBreakdown: BreakdownValues = { values: [], totalValue: 0 };
+        let summary: SummaryOutput = summaryFromRow(undefined, input);
+        let timeseries: TimeseriesOutput = {
+          timeseries: [],
+          effectiveGranularity: input.granularity,
+        };
+        let feature: BreakdownValues = emptyBreakdown;
+        let model: BreakdownValues = emptyBreakdown;
+        let project: BreakdownValues = emptyBreakdown;
+        let user: BreakdownValues | undefined = input.includeUserBreakdown
+          ? emptyBreakdown
+          : undefined;
+        let benchmarkCharges: BenchmarkChargesOutput = EMPTY_BENCHMARK_CHARGES;
+        let table: TableOutput = { rows: [], effectiveGranularity: input.granularity };
+        const errors: DashboardErrors = {};
+
+        const recordError = (key: keyof DashboardErrors, error: unknown) => {
+          if (!(error instanceof TRPCError)) {
+            console.error(
+              JSON.stringify({ type: 'usage_dashboard_widget_error', route, widget: key })
+            );
+          }
+          errors[key] = dashboardWidgetError(error);
+        };
+
+        const breakdownInput = (
+          dimension: BreakdownDimension,
+          limit: number
+        ): BreakdownQueryInput => ({
+          ...input,
+          dimension,
+          metric: 'cost',
+          limit,
+        });
+
+        const tasks: { task: () => Promise<void> }[] = [
+          {
+            task: async () => {
+              try {
+                summary = await computeSummary(ctx, input, plan, route);
+              } catch (error) {
+                recordError('summary', error);
+              }
+            },
+          },
+          {
+            task: async () => {
+              try {
+                feature = await computeBreakdownValues(
+                  ctx,
+                  breakdownInput('feature', input.featureLimit),
+                  plan,
+                  route
+                );
+              } catch (error) {
+                recordError('featureBreakdown', error);
+              }
+            },
+          },
+          {
+            task: async () => {
+              try {
+                model = await computeBreakdownValues(
+                  ctx,
+                  breakdownInput('model', input.modelLimit),
+                  plan,
+                  route
+                );
+              } catch (error) {
+                recordError('modelBreakdown', error);
+              }
+            },
+          },
+          {
+            task: async () => {
+              try {
+                project = await computeBreakdownValues(
+                  ctx,
+                  breakdownInput('project', input.projectLimit),
+                  plan,
+                  route
+                );
+              } catch (error) {
+                recordError('projectBreakdown', error);
+              }
+            },
+          },
+          {
+            task: async () => {
+              try {
+                benchmarkCharges = await computeBenchmarkCharges(
+                  ctx,
+                  input,
+                  plan,
+                  route,
+                  input.poolLimit
+                );
+              } catch (error) {
+                recordError('benchmarkCharges', error);
+              }
+            },
+          },
+        ];
+        if (includeTimeseries) {
+          const metric = input.metric;
+          if (metric !== undefined) {
+            tasks.push({
+              task: async () => {
+                try {
+                  const parsed = TimeseriesInputSchema.safeParse({
+                    ...input,
+                    metric,
+                    splitBy: input.splitBy,
+                  });
+                  if (!parsed.success) {
+                    throw new TRPCError({
+                      code: 'BAD_REQUEST',
+                      message:
+                        parsed.error.issues[0]?.message ?? 'Invalid timeseries dashboard input',
+                    });
+                  }
+                  timeseries = await computeTimeseries(ctx, parsed.data, plan, route);
+                } catch (error) {
+                  recordError('timeseries', error);
+                }
+              },
+            });
+          }
+        }
+        if (includeTable) {
+          const tableGroupBy = input.tableGroupBy;
+          if (tableGroupBy !== undefined) {
+            tasks.push({
+              task: async () => {
+                try {
+                  const parsed = TableInputSchema.safeParse({
+                    ...input,
+                    groupBy: tableGroupBy,
+                    limit: input.tableLimit,
+                  });
+                  if (!parsed.success) {
+                    throw new TRPCError({
+                      code: 'BAD_REQUEST',
+                      message: parsed.error.issues[0]?.message ?? 'Invalid table dashboard input',
+                    });
+                  }
+                  table = await computeTable(ctx, parsed.data, plan, route);
+                } catch (error) {
+                  recordError('table', error);
+                }
+              },
+            });
+          }
+        }
+        if (input.includeUserBreakdown) {
+          tasks.push({
+            task: async () => {
+              try {
+                user = await computeBreakdownValues(
+                  ctx,
+                  breakdownInput('user', input.userLimit),
+                  plan,
+                  route
+                );
+              } catch (error) {
+                recordError('userBreakdown', error);
+              }
+            },
+          });
+        }
+
+        await runWithConcurrency(
+          tasks.map(entry => entry.task),
+          DASHBOARD_QUERY_CONCURRENCY
+        );
+
+        const userIds = new Set<string>();
+        if (user) {
+          for (const item of user.values) {
+            if (item.key) userIds.add(item.key);
+          }
+        }
+        if (input.splitBy === 'user') {
+          for (const point of timeseries.timeseries) {
+            if (point.label) userIds.add(point.label);
+          }
+        }
+        if (input.tableGroupBy?.includes('user')) {
+          for (const row of table.rows) {
+            const userId = row.dimensions.user;
+            if (userId) userIds.add(userId);
+          }
+        }
+
+        const organizationIds = scopeOrganizationIds(input);
+        const lookupUserIds = [...userIds].slice(0, MAX_USER_LABEL_LOOKUP_IDS);
+        let userLabelsById: Awaited<ReturnType<typeof resolveBreakdownUserLabels>> | undefined;
+        if (organizationIds && lookupUserIds.length > 0) {
+          try {
+            userLabelsById = await resolveBreakdownUserLabels({
+              organizationIds,
+              userIds: lookupUserIds,
+              canSeeAllMembers: plan.canSeeAllMembers,
+              callerUserId: ctx.user.id,
+            });
+          } catch (error) {
+            recordError('users', error);
+          }
+        }
+
+        return {
+          summary,
+          ...(includeTimeseries ? { timeseries } : {}),
+          featureBreakdown: formatBreakdown(feature.values, feature.totalValue, input.granularity),
+          modelBreakdown: formatBreakdown(model.values, model.totalValue, input.granularity),
+          projectBreakdown: formatBreakdown(project.values, project.totalValue, input.granularity),
+          ...(user
+            ? {
+                userBreakdown: formatBreakdown(
+                  user.values,
+                  user.totalValue,
+                  input.granularity,
+                  userLabelsById
+                ),
+              }
+            : {}),
+          benchmarkCharges,
+          ...(includeTable ? { table } : {}),
+          users: userLabelsById ? [...userLabelsById.values()] : [],
+          ...(Object.keys(errors).length > 0 ? { errors } : {}),
+        };
+      });
     }),
 
   /**
@@ -491,144 +1021,12 @@ export const usageAnalyticsRouter = createTRPCRouter({
   getBenchmarkCharges: baseProcedure
     .input(BenchmarkChargesInputSchema)
     .output(BenchmarkChargesOutputSchema)
-    .query(async ({ input, ctx }) => {
+    .query(async ({ input, ctx }): Promise<BenchmarkChargesOutput> => {
       const { poolLimit, ...filtersInput } = input;
       const filters: UsageAnalyticsFilters = { ...filtersInput, benchmarkProjects: true };
       const route = 'usageAnalytics.getBenchmarkCharges';
-      const empty = {
-        status: 'empty' as const,
-        totalCostMicrodollars: 0,
-        totalRequestCount: 0,
-        pools: [],
-        hasMorePools: false,
-      };
       const plan = await authorizeAndPlan(ctx, filters, route);
-      if (!plan) return empty;
-
-      // `per_model` groups to one row per (pool, concrete model). `pooled` adds
-      // each pool's totals as window sums, so a model row carries the pool total
-      // it was part of. `ranked` ranks models within their pool and pools by
-      // total, both with a deterministic tie-break, and the outer WHERE applies
-      // the transport cap. Windows are computed before that WHERE, so a capped
-      // pool still reports its true total: `otherModels*` is a real remainder,
-      // never the result of clamping.
-      const rows = await queryUsage(
-        { ctx, filters, plan, route, queryLabel: 'benchmark_charges', groupsByHour: false },
-        source => {
-          const perModel = groupedUsageSql({
-            source,
-            costSource: filters.costSource,
-            granularity: null,
-            dimensions: ['project', 'model'],
-            select: sql`
-            COALESCE(SUM(agg.cost), 0)::float8 AS cost,
-            COALESCE(SUM(agg.request_count), 0)::float8 AS request_count`,
-            orderBy: sql`1, 2`,
-          });
-          return sql`
-          WITH per_model AS (${perModel}),
-          pooled AS (
-            SELECT
-              dim_project AS pool,
-              dim_model AS model,
-              cost,
-              request_count,
-              SUM(cost) OVER (PARTITION BY dim_project) AS pool_cost,
-              SUM(request_count) OVER (PARTITION BY dim_project) AS pool_request_count
-            FROM per_model
-          ),
-          ranked AS (
-            SELECT
-              pool,
-              model,
-              cost,
-              request_count,
-              pool_cost,
-              pool_request_count,
-              ROW_NUMBER() OVER (PARTITION BY pool ORDER BY cost DESC, model ASC) AS model_rank,
-              DENSE_RANK() OVER (ORDER BY pool_cost DESC, pool ASC) AS pool_rank
-            FROM pooled
-          )
-          SELECT pool, model, cost, request_count, pool_cost, pool_request_count, pool_rank
-          FROM ranked
-          WHERE pool_rank <= ${poolLimit + 1}
-            AND model_rank <= ${MAX_BENCHMARK_MODELS_PER_POOL}
-          ORDER BY pool_rank, model_rank
-        `;
-        }
-      );
-
-      type PoolAccumulator = {
-        /** Stored identifier, echoed verbatim: it is the stable row key. */
-        projectId: string;
-        parts: NonNullable<ReturnType<typeof parseBenchmarkProjectId>>;
-        costMicrodollars: number;
-        requestCount: number;
-        models: { model: string; costMicrodollars: number; requestCount: number }[];
-      };
-
-      // Rows arrive ordered by pool_rank then model_rank, so a Map preserves the
-      // server's ranking and each pool's model order without re-sorting here.
-      const pools: PoolAccumulator[] = [];
-      const byPool = new Map<string, PoolAccumulator>();
-      let hasMorePools = false;
-
-      for (const row of rows) {
-        const projectId = stringValue(row.pool);
-        const parts = parseBenchmarkProjectId(projectId);
-        // A reserved value that is not a pool id (the platform id, or a
-        // malformed value) is not this view's: it is dropped whole, never
-        // partially rendered.
-        if (!parts) continue;
-
-        if (toSafeNumber(row.pool_rank) > poolLimit) {
-          hasMorePools = true;
-          continue;
-        }
-
-        let pool = byPool.get(projectId);
-        if (!pool) {
-          pool = {
-            projectId,
-            parts,
-            costMicrodollars: toSafeNumber(row.pool_cost),
-            requestCount: toSafeNumber(row.pool_request_count),
-            models: [],
-          };
-          byPool.set(projectId, pool);
-          pools.push(pool);
-        }
-
-        pool.models.push({
-          model: stringValue(row.model),
-          costMicrodollars: toSafeNumber(row.cost),
-          requestCount: toSafeNumber(row.request_count),
-        });
-      }
-
-      if (pools.length === 0) return empty;
-
-      return {
-        status: 'ok' as const,
-        totalCostMicrodollars: pools.reduce((sum, p) => sum + p.costMicrodollars, 0),
-        totalRequestCount: pools.reduce((sum, p) => sum + p.requestCount, 0),
-        pools: pools.map(pool => ({
-          projectId: pool.projectId,
-          poolSlug: pool.parts.slug,
-          routerId: pool.parts.routerId,
-          poolScope: pool.parts.scope,
-          costMicrodollars: pool.costMicrodollars,
-          requestCount: pool.requestCount,
-          models: pool.models,
-          // The same snapshot's pool total minus its listed models. Both sides
-          // come from one statement, so this remainder is never negative.
-          otherModelsCostMicrodollars:
-            pool.costMicrodollars - pool.models.reduce((sum, m) => sum + m.costMicrodollars, 0),
-          otherModelsRequestCount:
-            pool.requestCount - pool.models.reduce((sum, m) => sum + m.requestCount, 0),
-        })),
-        hasMorePools,
-      };
+      return computeBenchmarkCharges(ctx, filtersInput, plan, route, poolLimit);
     }),
 
   /**

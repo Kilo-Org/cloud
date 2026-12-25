@@ -822,6 +822,7 @@ describe('Cloud Agent report consumer', () => {
 
       await vi.advanceTimersByTimeAsync(GLANCEABLE_REFRESH_TIMEOUT_MS);
       expect(warn).toHaveBeenCalledExactlyOnceWith('Cloud Agent glanceable refresh failed', {
+        stage: 'notification_refresh',
         cloudAgentSessionId,
         errorName: 'Error',
       });
@@ -903,7 +904,11 @@ describe('Cloud Agent report consumer', () => {
       expect(warn.mock.calls).toEqual([
         [
           'Cloud Agent glanceable refresh failed',
-          { cloudAgentSessionId: firstSessionId, errorName: 'Error' },
+          {
+            stage: 'notification_refresh',
+            cloudAgentSessionId: firstSessionId,
+            errorName: 'Error',
+          },
         ],
       ]);
 
@@ -911,11 +916,19 @@ describe('Cloud Agent report consumer', () => {
       expect(warn.mock.calls).toEqual([
         [
           'Cloud Agent glanceable refresh failed',
-          { cloudAgentSessionId: firstSessionId, errorName: 'Error' },
+          {
+            stage: 'notification_refresh',
+            cloudAgentSessionId: firstSessionId,
+            errorName: 'Error',
+          },
         ],
         [
           'Cloud Agent glanceable refresh failed',
-          { cloudAgentSessionId: secondSessionId, errorName: 'Error' },
+          {
+            stage: 'notification_refresh',
+            cloudAgentSessionId: secondSessionId,
+            errorName: 'Error',
+          },
         ],
       ]);
       await consuming;
@@ -962,6 +975,7 @@ describe('Cloud Agent report consumer', () => {
       expect(warn).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(warn).toHaveBeenCalledExactlyOnceWith('Cloud Agent glanceable refresh failed', {
+        stage: 'notification_refresh',
         cloudAgentSessionId,
         errorName: 'Error',
       });
@@ -995,6 +1009,7 @@ describe('Cloud Agent report consumer', () => {
       await vi.advanceTimersByTimeAsync(GLANCEABLE_REFRESH_TIMEOUT_MS);
       expect(refresh).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledExactlyOnceWith('Cloud Agent glanceable refresh failed', {
+        stage: 'session_lookup',
         cloudAgentSessionId,
         errorName: 'Error',
       });
@@ -1026,6 +1041,7 @@ describe('Cloud Agent report consumer', () => {
     );
 
     expect(warn).toHaveBeenCalledExactlyOnceWith('Cloud Agent glanceable refresh failed', {
+      stage: 'notification_refresh',
       cloudAgentSessionId,
       errorName: 'DrizzleQueryError',
       sqlState: '23505',
@@ -1055,6 +1071,7 @@ describe('Cloud Agent report consumer', () => {
 
     expect(refresh).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledExactlyOnceWith('Cloud Agent glanceable refresh failed', {
+      stage: 'session_lookup',
       cloudAgentSessionId,
       errorName: 'DrizzleQueryError',
       sqlState: '42P01',

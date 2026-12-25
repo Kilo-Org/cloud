@@ -222,6 +222,20 @@ describe('worktree review destination preparation', () => {
     expect((await api.prepareReviewSubmission(input)).payload.variant).toBe('high');
   });
 
+  it('normalizes legacy mode aliases before applying runtime-agent pins', async () => {
+    const metadata = target();
+    if (!metadata.runtimeState) throw new Error('missing fixture');
+    metadata.runtimeState.mode = 'build';
+    metadata.runtimeState.runtimeAgents = [{ slug: 'code', model: 'model/pinned', variant: 'max' }];
+    const api = fixture({ getSession: async () => metadata });
+    const submission = await api.prepareReviewSubmission(input);
+    expect(submission.payload).toMatchObject({
+      mode: 'code',
+      model: 'model/pinned',
+      variant: 'max',
+    });
+  });
+
   it('allows a ready sibling with no previous turn in the same organization', async () => {
     const metadata = target();
     metadata.organization_id = organizationId;

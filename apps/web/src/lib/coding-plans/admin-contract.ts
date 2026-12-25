@@ -10,3 +10,13 @@ export const CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX = 1000;
 export const CODING_PLAN_INSIGHTS_RANGE_DAYS = [7, 14, 30] as const;
 
 export type InsightsRangeDays = (typeof CODING_PLAN_INSIGHTS_RANGE_DAYS)[number];
+
+export const CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES = [
+  'active',
+  'pending_cancellation',
+  'past_due',
+  'canceled',
+] as const;
+
+export type CodingPlanSubscriptionDisplayStatus =
+  (typeof CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES)[number];

@@ -2,6 +2,7 @@ import { createExecutionContext } from 'cloudflare:test';
 import { UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import type * as UtsContracts from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { IdentityStoreError } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { emailSignIn, noticeEmailTransport } from '../../src/signin/email/delivery';
@@ -345,9 +346,57 @@ describe('email start with Turnstile and Mailgun', () => {
     }
     expect((await response)?.status).toBe(200);
     await tracked[0];
-    expect(errorSpy.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+    const logs = errorSpy.mock.calls.map(([line]) => String(line));
+    expect(logs.map(line => JSON.parse(line))).toContainEqual({
       event: 'uts.signin.mail_settle_failed',
+      error: 'Error',
     });
+    expect(logs.join('\n')).not.toContain('settlement failed');
+  });
+
+  it('attributes identity store and non-Error settlement rejections without leaking values', async () => {
+    const failures = [
+      {
+        rejection: new IdentityStoreError('retryable', {
+          sqlState: '40001',
+          constraint: undefined,
+          table: undefined,
+          systemCode: undefined,
+        }),
+        expected: {
+          event: 'uts.signin.mail_settle_failed',
+          error: 'IdentityStoreError',
+          failure: 'retryable',
+          sqlState: '40001',
+        },
+        forbidden: 'identity store retryable failure (40001)',
+      },
+      {
+        rejection: 'synthetic-secret-rejection',
+        expected: { event: 'uts.signin.mail_settle_failed', error: 'unknown' },
+        forbidden: 'synthetic-secret-rejection',
+      },
+    ];
+    for (const { rejection, expected, forbidden } of failures) {
+      const { fetcher } = standIns();
+      const { store } = storeRecording();
+      vi.spyOn(store, 'settleEmailStart').mockRejectedValue(rejection);
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const tracked: Promise<unknown>[] = [];
+      const response = await handleEmailRequest(
+        start({ email: 'person@example.com', 'cf-turnstile-response': TOKEN }),
+        '/signin/email/start',
+        methods(fetcher, store, MAIL_ENV, config, work => {
+          tracked.push(work);
+        })
+      );
+      expect(response?.status).toBe(200);
+      await tracked[0];
+      const logs = errorSpy.mock.calls.map(([line]) => String(line));
+      expect(logs.map(line => JSON.parse(line))).toContainEqual(expected);
+      expect(logs.join('\n')).not.toContain(forbidden);
+      errorSpy.mockRestore();
+    }
   });
 
   it('sends the link alone while codes are stopped', async () => {

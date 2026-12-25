@@ -5,25 +5,20 @@ import {
   NETWORK_SECRET_LIMITS,
   networkSecretKeyNameSchema,
   networkSecretPolicySchema,
+  networkSecretValueSchema,
 } from './network-secrets';
 import { CAPABILITY_FAMILY_PATTERN_SOURCE } from './scm-capability-contract';
 
-const keySchema = networkSecretKeyNameSchema;
-
 export const resolvedNetworkSecretSchema = networkSecretPolicySchema.extend({
   type: z.literal('network'),
-  key: keySchema,
-  value: z
-    .string()
-    .min(1)
-    .max(8192)
-    .refine(value => !/[\r\n\0]/.test(value)),
+  key: networkSecretKeyNameSchema,
+  value: networkSecretValueSchema,
 });
 export type ResolvedNetworkSecret = z.infer<typeof resolvedNetworkSecretSchema>;
 
 export const networkSecretDenialSchema = z.object({
   type: z.literal('network-denied'),
-  key: keySchema,
+  key: networkSecretKeyNameSchema,
   reason: z.enum(['host_mismatch', 'location_denied', 'policy_denied']),
 });
 

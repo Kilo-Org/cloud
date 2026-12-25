@@ -88,6 +88,18 @@ describe('signKiloToken', () => {
     ).rejects.toThrow();
   });
 
+  it('refuses an ssoOrganizationId claim through the shared signer', async () => {
+    await expect(
+      signKiloToken({
+        userId: 'user-123',
+        pepper: 'pepper-123',
+        secret: SECRET,
+        expiresInSeconds: 60,
+        extra: { ssoOrganizationId: 'org_workos_123' } as unknown as SignKiloTokenExtra,
+      })
+    ).rejects.toThrow();
+  });
+
   it('returns an ISO expiresAt derived from expiresInSeconds', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-03-10T12:00:00.000Z'));

@@ -199,11 +199,9 @@ describe('SSO domain authority writer contract', () => {
   }
 
   test('queues a removal behind the domain key it releases', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
     const releasedDomain = `released-${suffix}.test`;
     const organization = await seedOrganization('Release', releasedDomain);
-    const caller = await createSessionCallerForUser(admin.id, {
-      browserSso: { ssoOrganizationId: organization.id },
-    });
     await db.insert(organization_memberships).values({
       organization_id: organization.id,
       kilo_user_id: admin.id,
@@ -272,12 +270,10 @@ describe('SSO domain authority writer contract', () => {
   });
 
   test('keeps every claimed domain and treats a repeated add as a no-op', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
     const first = `first-${suffix}.test`;
     const second = `second-${suffix}.test`;
     const organization = await seedOrganization('Multiple domains', first);
-    const caller = await createSessionCallerForUser(admin.id, {
-      browserSso: { ssoOrganizationId: organization.id },
-    });
     await db.insert(organization_memberships).values({
       organization_id: organization.id,
       kilo_user_id: admin.id,
@@ -310,6 +306,7 @@ describe('SSO domain authority writer contract', () => {
   });
 
   test('fences a parent-membership change with the inherited domain lock', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
     const parentDomain = `parent-policy-${suffix}.test`;
     const parent = await seedOrganization('Parent Policy', parentDomain);
     const child = await seedOrganization('Child Policy', null);
@@ -317,9 +314,6 @@ describe('SSO domain authority writer contract', () => {
       .update(organizations)
       .set({ parent_organization_id: parent.id })
       .where(eq(organizations.id, child.id));
-    const caller = await createSessionCallerForUser(admin.id, {
-      browserSso: { ssoOrganizationId: parent.id },
-    });
 
     await expect(resolveEffectiveOrganizationSsoPolicy(child.id)).resolves.toEqual({
       status: 'required',
@@ -913,13 +907,11 @@ describe('SSO domain authority writer contract', () => {
   });
 
   test('a refused add leaves the existing domains and audit trail unchanged', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
     const retainedDomain = `retained-${suffix}.test`;
     const takenDomain = `taken-${suffix}.test`;
     const organization = await seedOrganization('Refused Add', retainedDomain);
     const claimant = await seedOrganization('Taken Claimant', takenDomain);
-    const caller = await createSessionCallerForUser(admin.id, {
-      browserSso: { ssoOrganizationId: organization.id },
-    });
     await db.insert(organization_memberships).values({
       organization_id: organization.id,
       kilo_user_id: admin.id,

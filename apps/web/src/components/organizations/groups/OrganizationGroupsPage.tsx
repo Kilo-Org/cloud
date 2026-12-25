@@ -14,6 +14,7 @@ import {
 } from '@/components/organizations/groups/drawer/OrganizationGroupsDrawerStack';
 import { modelAccessPolicyClientDefinition as modelAccessDefinition } from './policies/model-access/model-access.definition.client';
 import {
+  NAMED_POLICY_KINDS,
   namedPolicyKindLabels,
   type NamedPolicyKind,
 } from '@/components/organizations/groups/policies/permission-policy/named-policy-ui';
@@ -249,7 +250,7 @@ function GroupsPageContent({
               onSelect={openDefaults}
             />
             {showNamedPolicies &&
-              (['agent_permissions', 'client_configuration'] as const).map(kind => (
+              NAMED_POLICY_KINDS.map(kind => (
                 <DefaultPolicyRow
                   key={kind}
                   Icon={namedPolicyKindIcons[kind]}

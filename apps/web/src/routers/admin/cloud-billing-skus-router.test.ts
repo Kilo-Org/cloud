@@ -377,6 +377,127 @@ describe('admin.cloudBillingSkus usage records', () => {
     expect(second.items.map(item => item.id)).toEqual(['interval-a']);
   });
 
+  it('bounds subject searches by interval overlap while preserving segment window membership', async () => {
+    await insertUsageInterval({
+      id: 'overlap-in-window',
+      subjectId: 'bounded-subject',
+      startedAt: '2026-07-22T09:30:00.000Z',
+      lastSeenAt: '2026-07-22T10:30:00.000Z',
+    });
+    await insertUsageInterval({
+      id: 'overlap-starts-before',
+      subjectId: 'bounded-subject',
+      startedAt: '2026-07-22T08:00:00.000Z',
+      lastSeenAt: '2026-07-22T10:30:00.000Z',
+    });
+    await insertUsageInterval({
+      id: 'overlap-ends-after',
+      subjectId: 'bounded-subject',
+      startedAt: '2026-07-22T10:30:00.000Z',
+      lastSeenAt: '2026-07-22T12:00:00.000Z',
+    });
+    await insertUsageInterval({
+      id: 'late-reconciled-in-window',
+      subjectId: 'bounded-subject',
+      startedAt: '2026-07-22T07:00:00.000Z',
+      lastSeenAt: '2026-07-22T08:00:00.000Z',
+    });
+    await insertUsageInterval({
+      id: 'overlap-after-end',
+      subjectId: 'bounded-subject',
+      startedAt: '2026-07-22T12:00:00.000Z',
+      lastSeenAt: '2026-07-22T13:00:00.000Z',
+    });
+    await insertUsageInterval({
+      id: 'overlap-before-start',
+      subjectId: 'bounded-subject',
+      startedAt: '2026-07-22T07:00:00.000Z',
+      lastSeenAt: '2026-07-22T08:00:00.000Z',
+    });
+    await insertUsageInterval({
+      id: 'overlap-missing-segment',
+      subjectId: 'bounded-subject',
+      startedAt: '2026-07-22T09:30:00.000Z',
+      lastSeenAt: '2026-07-22T10:30:00.000Z',
+    });
+    await db.insert(container_usage_segment).values([
+      {
+        interval_id: 'overlap-in-window',
+        seq: 1,
+        idempotency_key: 'overlap-in-window-segment',
+        reported_seconds: 1,
+        usage_seconds: 1,
+        received_at: '2026-07-22T10:00:00.000Z',
+      },
+      {
+        interval_id: 'overlap-starts-before',
+        seq: 1,
+        idempotency_key: 'overlap-starts-before-segment',
+        reported_seconds: 1,
+        usage_seconds: 1,
+        received_at: '2026-07-22T10:00:00.000Z',
+      },
+      {
+        interval_id: 'overlap-ends-after',
+        seq: 1,
+        idempotency_key: 'overlap-ends-after-segment',
+        reported_seconds: 1,
+        usage_seconds: 1,
+        received_at: '2026-07-22T10:45:00.000Z',
+      },
+      {
+        interval_id: 'late-reconciled-in-window',
+        seq: 1,
+        idempotency_key: 'late-reconciled-in-window-segment',
+        reported_seconds: 1,
+        usage_seconds: 1,
+        received_at: '2026-07-22T10:00:00.000Z',
+      },
+      {
+        interval_id: 'overlap-after-end',
+        seq: 1,
+        idempotency_key: 'overlap-after-end-segment',
+        reported_seconds: 1,
+        usage_seconds: 1,
+        received_at: '2026-07-22T10:00:00.000Z',
+      },
+      {
+        interval_id: 'overlap-before-start',
+        seq: 1,
+        idempotency_key: 'overlap-before-start-segment',
+        reported_seconds: 1,
+        usage_seconds: 1,
+        received_at: '2026-07-22T08:30:00.000Z',
+      },
+      {
+        interval_id: 'overlap-missing-segment',
+        seq: 1,
+        idempotency_key: 'overlap-missing-segment-seg',
+        reported_seconds: 1,
+        usage_seconds: 1,
+        received_at: '2026-07-22T11:00:00.000Z',
+      },
+    ]);
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const result = await caller.admin.cloudBillingSkus.searchUsageIntervals({
+      search: {
+        kind: 'subject',
+        subjectType: 'user',
+        subjectId: 'bounded-subject',
+        start: '2026-07-22T09:00:00.000Z',
+        end: '2026-07-22T11:00:00.000Z',
+      },
+      limit: 10,
+    });
+    expect(result.items.map(item => item.id)).toEqual([
+      'overlap-ends-after',
+      'overlap-in-window',
+      'overlap-starts-before',
+      'late-reconciled-in-window',
+    ]);
+  });
+
   it('summarizes only an exact subject and bounded activity window by SKU', async () => {
     await db.insert(cloud_billing_sku).values({
       ...validInput('usage-summary-sku'),

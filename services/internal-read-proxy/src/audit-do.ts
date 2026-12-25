@@ -15,7 +15,6 @@ import { verifyDoRpcAuth } from './do-rpc-auth';
 import { readConfig, type Env, type ProxyConfig } from './env';
 
 const SHARD_KEY = 'audit-shard';
-const SCHEMA_MIGRATION_COUNT_KEY = 'schema-migration-count';
 
 export class AuditDO extends DurableObject<Env> {
   readonly #config: ProxyConfig;
@@ -25,14 +24,9 @@ export class AuditDO extends DurableObject<Env> {
     super(ctx, env);
     this.#config = readConfig(env);
     this.#outbox = new AuditOutbox(ctx.storage, env.AUDIT_QUEUE);
-    const migrationCount = migrations.journal.entries.length;
-    const stored: unknown = ctx.storage.kv.get<unknown>(SCHEMA_MIGRATION_COUNT_KEY);
-    if (!(typeof stored === 'number' && Number.isInteger(stored) && stored >= migrationCount)) {
-      void ctx.blockConcurrencyWhile(async () => {
-        await migrate(drizzle(ctx.storage, { schema }), migrations);
-        ctx.storage.kv.put(SCHEMA_MIGRATION_COUNT_KEY, migrationCount);
-      });
-    }
+    void ctx.blockConcurrencyWhile(async () => {
+      await migrate(drizzle(ctx.storage, { schema }), migrations);
+    });
   }
 
   async record(

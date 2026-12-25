@@ -196,6 +196,10 @@ function scheduleListNotification(): void {
   });
 }
 
+/**
+ * Tells the list of chats to read the database again, for a change that is not
+ * a working transition: a chat started, moved, or named for the first time.
+ */
 export function notifyChatsChanged(): void {
   scheduleListNotification();
 }
@@ -264,11 +268,17 @@ export function change(sessionId: string, into: Partial<ChatState>): void {
   }
 }
 
-/** Points a chat that moved at the one it became, and drops the state it left. */
+/**
+ * Points a chat that moved at the one it became, and drops the state it left.
+ *
+ * A move renames and reorders the list row even when the chat stays idle, so
+ * the list is told here rather than waiting for a working transition.
+ */
 export function moveState(from: string, to: string): void {
   movedTo.set(from, to);
   states.delete(from);
   publish(from);
+  scheduleListNotification();
 }
 
 /** The state a screen draws, whether or not the chat has opened yet. */

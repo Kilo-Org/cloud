@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { change, forgetState, notifyChatsChanged, watch, watchChats } from './state';
+import { change, forgetState, moveState, notifyChatsChanged, watch, watchChats } from './state';
 
 const tick = () =>
   new Promise<void>(resolve => {
@@ -41,6 +41,24 @@ describe('chat list invalidations', () => {
 
     await tick();
     expect(listWatcher).not.toHaveBeenCalled();
+  });
+
+  it('notifies list watchers when a chat moves onto another session', async () => {
+    const listWatcher = vi.fn<() => void>();
+    cleanups.push(watchChats(listWatcher));
+    const from = trackSession('list-move-from');
+    const to = trackSession('list-move-to');
+
+    change(from, { status: 'idle' });
+    change(to, { status: 'idle', model: 'kilo/other' });
+    await tick();
+    expect(listWatcher).not.toHaveBeenCalled();
+
+    moveState(from, to);
+    expect(listWatcher).not.toHaveBeenCalled();
+
+    await tick();
+    expect(listWatcher).toHaveBeenCalledTimes(1);
   });
 
   it('notifies list watchers when a chat starts and stops working', async () => {

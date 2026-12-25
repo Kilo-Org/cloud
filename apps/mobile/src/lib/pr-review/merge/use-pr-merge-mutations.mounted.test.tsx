@@ -303,7 +303,7 @@ describe('merge cache invalidation scope', () => {
     await submit(handle);
     await waitFor(() => queryClient.getQueryState(targetOverview)?.isInvalidated === true);
 
-    expect(queryClient.getQueryState(targetChecks)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(targetChecks)).toBeUndefined();
     expect(queryClient.getQueryState(targetFiles)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(otherOverview)?.isInvalidated).toBe(false);
     expect(queryClient.getQueryState(otherChecks)?.isInvalidated).toBe(false);

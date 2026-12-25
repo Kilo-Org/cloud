@@ -4,9 +4,9 @@
 //
 //   - `replyToComment`        — NOT optimistic (per S7b contract):
 //                                the comment is appended only after the
-//                                server confirms, and the list is
-//                                invalidated on settle so the next
-//                                render includes the new comment.
+//                                server confirms, and page one of the
+//                                list is reconciled on success so the
+//                                next render includes the new comment.
 //                                The mutation hook toasts `onError` and
 //                                the inline reply input keeps its own
 //                                error state so the user can retry.
@@ -15,7 +15,7 @@
 //                                comment. Same non-optimistic contract
 //                                as replies: the comment is appended
 //                                only after the server confirms, and
-//                                the settle invalidation of
+//                                the success reconcile of page one of
 //                                `listReviewThreads` (which fetches the
 //                                conversation comments) makes the
 //                                posted comment appear on the next
@@ -28,17 +28,17 @@
 //                                `listReviewThreads`, a provider's
 //                                `listDiscussions`), snapshots the
 //                                previous data in `onMutate`, and rolls
-//                                it back in `onError`. `onSettled`
-//                                invalidates the path so a re-fetch
-//                                reconciles with the server's eventual
-//                                state.
+//                                it back in `onError`. `onSuccess`
+//                                reconciles page one so a re-fetch
+//                                matches the server's eventual state.
 //
 //   - `addReaction` /
 //     `removeReaction`        — OPTIMISTIC. Same pattern as resolve,
 //                                but the reducer walks into a specific
 //                                comment inside a specific thread to
 //                                flip `count` + `viewerHasReacted`.
-//                                Invalidates on settle. GitHub-only:
+//                                Reconciles page one on success.
+//                                GitHub-only:
 //                                no provider exposes reactions through
 //                                the seam (the capability flag gates
 //                                the affordance in `CommentRow`).
@@ -91,6 +91,7 @@ import {
   mapPrOperationError,
   prOperationToastMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { withUiDeadline } from '@/lib/ui-deadline';
 
 import {
@@ -206,17 +207,17 @@ function useDiscussionKeys(scope: ProviderPrScope) {
 }
 
 // Fire-and-forget ON PURPOSE: v5 dispatches a mutation's terminal state only
-// after `onSettled` resolves, and a blocked/offline network hangs the refetch
-// `invalidateQueries` triggers — an awaited invalidation would pin the
-// composer/reply UI on an endless spinner with no inline error even after the
-// UI deadline settles the write (uxs2 spot check, e6-offline-hang). The
-// invalidation still marks the cache stale and reconciles in the background
-// once the network returns; the posted comment renders on that next fetch.
-function invalidateDiscussionCaches(
+// after `onSuccess` resolves, and a blocked/offline network hangs the refetch
+// the invalidation triggers — an awaited reconcile would pin the composer/reply
+// UI on an endless spinner with no inline error even after the UI deadline
+// settles the write (uxs2 spot check, e6-offline-hang). The reconcile still
+// marks the cache stale and refreshes page one in the background once the
+// network returns; the posted comment renders on that next fetch.
+function reconcileDiscussionCaches(
   queryClient: ReturnType<typeof useQueryClient>,
-  keys: ReturnType<typeof useDiscussionKeys>
+  keys: { threadsFilter: { queryKey: readonly unknown[] } }
 ): void {
-  void queryClient.invalidateQueries(keys.threadsFilter);
+  void reconcileFirstPage(queryClient, keys.threadsFilter.queryKey);
 }
 
 // The surfaces that own a discussion composer/reply input.
@@ -326,8 +327,8 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
     onError: (error: { message: string }) => {
       toast.error(discussionErrorToastMessage(error, 'reply'));
     },
-    onSettled: () => {
-      invalidateDiscussionCaches(queryClient, keys);
+    onSuccess: () => {
+      reconcileDiscussionCaches(queryClient, keys);
     },
   });
 }
@@ -401,12 +402,10 @@ export function useAddPrCommentMutation(ref?: ProviderPrRef) {
     onSuccess: () => {
       // Bare success announcement, mirroring useCreateReviewCommentMutation.
       announceForA11y(i18n.t('prReview.announce.commentPosted'));
+      reconcileDiscussionCaches(queryClient, keys);
     },
     onError: (error: { message: string }) => {
       toast.error(discussionErrorToastMessage(error, 'pr-comment'));
-    },
-    onSettled: () => {
-      invalidateDiscussionCaches(queryClient, keys);
     },
   });
 }
@@ -492,8 +491,8 @@ function useResolveToggleMutation(
         toast.error(error.message);
       }
     },
-    onSettled: () => {
-      invalidateDiscussionCaches(queryClient, keys);
+    onSuccess: () => {
+      reconcileDiscussionCaches(queryClient, keys);
     },
   });
 }
@@ -580,8 +579,8 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
         }
         toast.error(error.message);
       },
-      onSettled: () => {
-        invalidateDiscussionCaches(queryClient, keys);
+      onSuccess: () => {
+        reconcileDiscussionCaches(queryClient, keys);
       },
       // The reaction DTO carries only {commentNodeId, content}; the owning
       // threadId comes from the hook closure, so scope.id serializes network
@@ -626,8 +625,8 @@ export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef)
         }
         toast.error(error.message);
       },
-      onSettled: () => {
-        invalidateDiscussionCaches(queryClient, keys);
+      onSuccess: () => {
+        reconcileDiscussionCaches(queryClient, keys);
       },
       // The reaction DTO carries only {commentNodeId, content}; the owning
       // threadId comes from the hook closure, so scope.id serializes network

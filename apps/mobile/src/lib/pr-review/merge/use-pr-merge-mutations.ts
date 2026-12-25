@@ -3,8 +3,8 @@
 // `providerReview` seam. Pattern mirrors the repo's existing
 // mutation hooks (useSessionMutations, useSecurityAgentMutations):
 //  - `onError` toasts the message
-//  - `onSettled` invalidates the overview + the per-PR listChecks /
-//    listFiles caches so the new head SHA refetches
+//  - `onSuccess` refreshes the overview and page one of the per-PR
+//    listFiles cache, and retires stale-head listChecks on GitHub
 //  - keeps the mutation hook thin and lets the sheet / section handle
 //    inline errors (toasts paint behind formSheets)
 //
@@ -48,6 +48,7 @@ import {
   providerWriteIdentity,
 } from '@/lib/pr-review/provider-write-identity';
 import { type ReviewWriteRef, useReviewWriteScope } from '@/lib/pr-review/use-pr-review-mutations';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import {
   assertMergeResult,
   gateMergeResult,
@@ -127,6 +128,7 @@ function buildPrMutationKeys(trpc: Trpc, scope: ProviderPrScope, expectedHeadSha
         ref: expectedHeadSha,
       }),
       files: trpc.githubPrReview.listFiles.infiniteQueryKey(triple),
+      retireStaleChecks: true as const,
     };
   }
   const identity = providerWriteIdentity(scope);
@@ -134,6 +136,7 @@ function buildPrMutationKeys(trpc: Trpc, scope: ProviderPrScope, expectedHeadSha
     overview,
     checks: trpc.providerReview.listChecks.queryKey(identity),
     files: trpc.providerReview.listFiles.infiniteQueryKey(identity),
+    retireStaleChecks: false as const,
   };
 }
 
@@ -141,11 +144,16 @@ async function invalidatePrCaches(
   queryClient: ReturnType<typeof useQueryClient>,
   keys: ReturnType<typeof buildPrMutationKeys>
 ): Promise<void> {
-  await Promise.all([
+  const refreshes = [
     queryClient.invalidateQueries({ queryKey: keys.overview }),
-    queryClient.invalidateQueries({ queryKey: keys.checks }),
-    queryClient.invalidateQueries({ queryKey: keys.files }),
-  ]);
+    reconcileFirstPage(queryClient, keys.files),
+  ];
+  if (keys.retireStaleChecks) {
+    queryClient.removeQueries({ queryKey: keys.checks, exact: true });
+  } else {
+    refreshes.push(queryClient.invalidateQueries({ queryKey: keys.checks }));
+  }
+  await Promise.all(refreshes);
 }
 
 /**
@@ -294,7 +302,7 @@ export function useMergePullRequestMutation(ref: ReviewWriteRef) {
         throw mapPrOperationError(error, 'merge');
       }
     },
-    onSuccess: (result: MergePullRequestResult) => {
+    onSuccess: async (result: MergePullRequestResult, vars) => {
       // One announcement owner per outcome. `assertMergeResult` gated
       // `merged: true` before this runs, so only clean and partial
       // outcomes reach here. The partial announcement carries the full
@@ -306,12 +314,10 @@ export function useMergePullRequestMutation(ref: ReviewWriteRef) {
           ? i18n.t('prReview.merge.partialSuccessBanner.accessibility', { reason: gate.reason })
           : i18n.t('prReview.overview.stateMerged');
       announceForA11y(message);
+      await invalidatePrCaches(queryClient, buildPrMutationKeys(trpc, scope, vars.expectedHeadSha));
     },
     onError: (error: { message: string }) => {
       announcingToast.error(prOperationToastMessage(error, 'merge'));
-    },
-    onSettled: async (_data, _error, vars) => {
-      await invalidatePrCaches(queryClient, buildPrMutationKeys(trpc, scope, vars.expectedHeadSha));
     },
   });
 }
@@ -331,7 +337,7 @@ export function useUpdateBranchMutation(ref: GitHubPrRef) {
       onError: (error: { message: string }) => {
         announcingToast.error(error.message);
       },
-      onSettled: async (_data, _error, vars) => {
+      onSuccess: async (_data, vars) => {
         await invalidatePrCaches(
           queryClient,
           buildPrMutationKeys(trpc, scope, vars.expectedHeadSha)
@@ -381,20 +387,18 @@ export function useEnableAutoMergeMutation(ref: ReviewWriteRef) {
         throw mapPrOperationError(error, 'merge');
       }
     },
-    onSuccess: (result: AutoMergeOutcome) => {
+    onSuccess: async (result: AutoMergeOutcome) => {
       // Bare success announcement beside the merge sheet's existing
       // auto-merge success effect (haptic + refetch + dismiss). A
       // `supported: false` answer (Bitbucket) is not a success — the
       // sheet renders the provider reason instead.
       if (result.supported !== false) {
         announceForA11y(i18n.t('prReview.announce.autoMergeEnabled'));
+        await queryClient.invalidateQueries({ queryKey: overviewKey });
       }
     },
     onError: (error: { message: string }) => {
       announcingToast.error(error.message);
-    },
-    onSettled: async () => {
-      await queryClient.invalidateQueries({ queryKey: overviewKey });
     },
   });
 }
@@ -439,7 +443,7 @@ export function useDisableAutoMergeMutation(ref: ReviewWriteRef) {
     onError: (error: { message: string }) => {
       announcingToast.error(error.message);
     },
-    onSettled: async () => {
+    onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: overviewKey });
     },
   });

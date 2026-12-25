@@ -1,9 +1,10 @@
+/* eslint-disable max-lines -- the edit and delete suites share one mutation harness */
 // Wiring suite for the own-comment update / delete mutations, in the style of
 // `use-review-discussion-mutations.test.ts`: mock `@/lib/trpc`, capture the
 // `useMutation` options, and drive each callback directly. The hooks are
 // unledgered, so there is no operation-key assertion here; the tests pin the
-// optimistic reducer wiring, the rollback + classified toast, and the settle
-// invalidation.
+// optimistic reducer wiring, the rollback + classified toast, and the
+// success-only first-page reconcile.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,7 +14,13 @@ import {
   useUpdatePrCommentMutation,
 } from './use-pr-comment-crud-mutations';
 
-const THREADS_PATH = ['githubPrReview', 'listReviewThreads'];
+function threadsKey(input: { owner: string; repo: string; number: number }) {
+  return [
+    'githubPrReview',
+    'listReviewThreads',
+    { owner: input.owner, repo: input.repo, number: input.number },
+  ];
+}
 
 const hoistedToast = vi.hoisted(() => ({ error: vi.fn() }));
 const hoistedAnnounce = vi.hoisted(() => ({ announceForA11y: vi.fn() }));
@@ -28,9 +35,8 @@ vi.mock('react-native', () => ({ Alert: hoistedAlert }));
 type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
   onMutate?: (vars: unknown) => Promise<unknown> | unknown;
-  onSuccess?: (data?: unknown, vars?: unknown) => void;
+  onSuccess?: (data?: unknown, vars?: unknown) => Promise<void> | void;
   onError?: (error: unknown, vars?: unknown, context?: unknown) => void;
-  onSettled?: () => Promise<void> | void;
 };
 
 let lastCapturedOptions: MutationOptions | null = null;
@@ -60,13 +66,16 @@ vi.mock('@tanstack/react-query', () => ({
     getQueriesData: (...args: unknown[]) => getQueriesDataMock(...args),
     setQueriesData: (...args: unknown[]) => setQueriesDataMock(...args),
     setQueryData: (...args: unknown[]) => setQueryDataMock(...args),
+    getQueryCache: () => ({ findAll: () => [] }),
   }),
 }));
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     githubPrReview: {
-      listReviewThreads: { pathFilter: () => THREADS_PATH },
+      listReviewThreads: {
+        infiniteQueryKey: (input: unknown) => ['githubPrReview', 'listReviewThreads', input],
+      },
     },
   }),
   trpcClient: {
@@ -165,7 +174,8 @@ describe('useUpdatePrCommentMutation', () => {
 
     await lastCapturedOptions?.onMutate?.(UPDATE_INPUT);
 
-    expect(cancelQueriesMock).toHaveBeenCalledWith(THREADS_PATH);
+    expect(cancelQueriesMock).toHaveBeenCalledWith({ queryKey: threadsKey(UPDATE_INPUT) });
+    expect(setQueriesDataMock.mock.calls[0]?.[0]).toEqual({ queryKey: threadsKey(UPDATE_INPUT) });
     const updater = setQueriesDataMock.mock.calls[0]?.[1] as (old: Cache) => Cache;
     const next = updater(cache);
     expect(next.pages[0]?.threads[0]?.comments[1]?.bodyMarkdown).toBe('edited body');
@@ -200,16 +210,25 @@ describe('useUpdatePrCommentMutation', () => {
     expect(setQueryDataMock).not.toHaveBeenCalled();
   });
 
-  it('onSuccess announces the updated copy for a11y', () => {
+  it('onSuccess announces the updated copy for a11y', async () => {
     useUpdatePrCommentMutation();
-    lastCapturedOptions?.onSuccess?.();
+    await lastCapturedOptions?.onSuccess?.(undefined, UPDATE_INPUT);
     expect(hoistedAnnounce.announceForA11y).toHaveBeenCalledWith('Comment updated');
   });
 
-  it('onSettled invalidates the listReviewThreads cache', async () => {
+  it('onSuccess reconciles only the mutated PR listReviewThreads cache', async () => {
     useUpdatePrCommentMutation();
-    await lastCapturedOptions?.onSettled?.();
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(THREADS_PATH);
+    await lastCapturedOptions?.onSuccess?.(undefined, UPDATE_INPUT);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: threadsKey(UPDATE_INPUT),
+      refetchType: 'none',
+    });
+  });
+
+  it('does not invalidate any thread cache when the edit fails', () => {
+    useUpdatePrCommentMutation();
+    lastCapturedOptions?.onError?.(new Error('boom'), UPDATE_INPUT, undefined);
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 });
 
@@ -234,6 +253,8 @@ describe('useDeletePrCommentMutation', () => {
 
     await lastCapturedOptions?.onMutate?.(DELETE_INPUT);
 
+    expect(cancelQueriesMock).toHaveBeenCalledWith({ queryKey: threadsKey(DELETE_INPUT) });
+    expect(setQueriesDataMock.mock.calls[0]?.[0]).toEqual({ queryKey: threadsKey(DELETE_INPUT) });
     const updater = setQueriesDataMock.mock.calls[0]?.[1] as (old: Cache) => Cache;
     const next = updater(cache);
     expect(next.pages[0]?.threads[0]?.comments.map(comment => comment.commentId)).toEqual([1]);
@@ -281,16 +302,25 @@ describe('useDeletePrCommentMutation', () => {
     expect(hoistedAlert.alert).not.toHaveBeenCalled();
   });
 
-  it('onSuccess announces the deleted copy for a11y', () => {
+  it('onSuccess announces the deleted copy for a11y', async () => {
     useDeletePrCommentMutation();
-    lastCapturedOptions?.onSuccess?.();
+    await lastCapturedOptions?.onSuccess?.(undefined, DELETE_INPUT);
     expect(hoistedAnnounce.announceForA11y).toHaveBeenCalledWith('Comment deleted');
   });
 
-  it('onSettled invalidates the listReviewThreads cache', async () => {
+  it('onSuccess reconciles only the mutated PR listReviewThreads cache', async () => {
     useDeletePrCommentMutation();
-    await lastCapturedOptions?.onSettled?.();
-    expect(invalidateQueriesMock).toHaveBeenCalledWith(THREADS_PATH);
+    await lastCapturedOptions?.onSuccess?.(undefined, DELETE_INPUT);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: threadsKey(DELETE_INPUT),
+      refetchType: 'none',
+    });
+  });
+
+  it('does not invalidate any thread cache when the delete fails', () => {
+    useDeletePrCommentMutation();
+    lastCapturedOptions?.onError?.(new Error('boom'), DELETE_INPUT, undefined);
+    expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 });
 

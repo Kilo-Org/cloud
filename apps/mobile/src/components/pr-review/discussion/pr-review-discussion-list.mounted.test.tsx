@@ -70,6 +70,7 @@ vi.mock('@/lib/trpc', () => ({
     githubPrReview: {
       listReviewThreads: {
         pathFilter: () => ({ queryKey: ['githubPrReview', 'listReviewThreads'] }),
+        infiniteQueryKey: (input: unknown) => ['githubPrReview', 'listReviewThreads', input],
       },
       getPullRequest: {
         queryOptions: (input: unknown) => ({ tag: 'githubPrReview.getPullRequest', input }),
@@ -406,7 +407,11 @@ describe('PrReviewDiscussionList visible content', () => {
 // behaviour the user sees. This harness keeps the REAL mutation and a real
 // QueryClient, seeds the `listReviewThreads` cache, and derives the rows from
 // that cache, so the assertions are on the rendered rows, not the hook.
-const THREADS_KEY = ['githubPrReview', 'listReviewThreads'] as const;
+const THREADS_KEY = [
+  'githubPrReview',
+  'listReviewThreads',
+  { owner: 'octocat', repo: 'hello', number: 7 },
+] as const;
 
 type ThreadsCache = {
   pages: {

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one owned suite pins sharding, legacy migration, cache invalidation, eviction, and concurrency fencing */
 import * as SecureStore from 'expo-secure-store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -32,9 +33,105 @@ vi.mock('@/lib/storage-keys', () => ({
   PR_REVIEW_VIEWED_KEY: 'pr-review-viewed',
 }));
 
+// One in-test encrypted-KV disk behind the lazy module boundary. The fake
+// mirrors the real upsert/clear/eviction semantics so shard isolation, LRU
+// eviction, and cache invalidation behave as they do on SQLCipher.
+type KvRow = { scope: string; k: string; v: string; updatedAt: number };
+
+const kvStore = new Map<string, KvRow>();
+let nextUpdatedAt = 1;
+
+function kvStorageKey(scope: string, k: string): string {
+  return `${scope}\u0000${k}`;
+}
+
+function setKvShard(key: string, entry: { headSha: string; viewedPaths: string[] }): void {
+  const scope = 'pr-review-viewed';
+  kvStore.set(kvStorageKey(scope, key), {
+    scope,
+    k: key,
+    v: JSON.stringify(entry),
+    updatedAt: nextUpdatedAt,
+  });
+  nextUpdatedAt += 1;
+}
+
+function getKvShard(key: string): { headSha: string; viewedPaths: string[] } | undefined {
+  const row = kvStore.get(kvStorageKey('pr-review-viewed', key));
+  return row ? (JSON.parse(row.v) as { headSha: string; viewedPaths: string[] }) : undefined;
+}
+
+const kvMock = vi.hoisted(() => ({
+  getItem: vi.fn<(scope: string, k: string) => Promise<string | null>>(() => Promise.resolve(null)),
+  setItem: vi.fn<(scope: string, k: string, v: string) => Promise<void>>(() =>
+    Promise.resolve(undefined)
+  ),
+  clearScope: vi.fn<(scope: string) => Promise<void>>(() => Promise.resolve(undefined)),
+  evictOldestEntries: vi.fn<(scope: string, maxEntries: number) => Promise<number>>(() =>
+    Promise.resolve(0)
+  ),
+}));
+
+function getMockImplementation<T>(mock: { getMockImplementation: () => T | undefined }): T {
+  const implementation = mock.getMockImplementation();
+  if (!implementation) {
+    throw new Error('expected a mock implementation');
+  }
+  return implementation;
+}
+
+vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
+
 beforeEach(() => {
+  vi.clearAllMocks();
   store.clear();
+  kvStore.clear();
+  nextUpdatedAt = 1;
   resetViewedFilesCacheForTests();
+
+  vi.mocked(SecureStore.getItemAsync).mockImplementation(async key => {
+    await Promise.resolve();
+    return store.get(key) ?? null;
+  });
+  vi.mocked(SecureStore.setItemAsync).mockImplementation(async (key, value) => {
+    await Promise.resolve();
+    store.set(key, value);
+  });
+  vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async key => {
+    await Promise.resolve();
+    store.delete(key);
+  });
+  kvMock.getItem.mockImplementation(async (scope, k) => {
+    await Promise.resolve();
+    return kvStore.get(kvStorageKey(scope, k))?.v ?? null;
+  });
+  kvMock.setItem.mockImplementation(async (scope, k, v) => {
+    await Promise.resolve();
+    kvStore.set(kvStorageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
+    nextUpdatedAt += 1;
+  });
+  kvMock.clearScope.mockImplementation(async scope => {
+    await Promise.resolve();
+    for (const [storageKey, row] of kvStore) {
+      if (row.scope === scope) {
+        kvStore.delete(storageKey);
+      }
+    }
+  });
+  kvMock.evictOldestEntries.mockImplementation(async (scope, maxEntries) => {
+    await Promise.resolve();
+    const rows = [...kvStore.values()]
+      .filter(row => row.scope === scope)
+      .sort((a, b) => a.updatedAt - b.updatedAt);
+    const overflow = rows.length - maxEntries;
+    if (overflow <= 0) {
+      return 0;
+    }
+    for (const row of rows.slice(0, overflow)) {
+      kvStore.delete(kvStorageKey(row.scope, row.k));
+    }
+    return overflow;
+  });
 });
 
 const OWNER = 'octocat';
@@ -43,6 +140,7 @@ const NUMBER = 42;
 const SHA1 = 'aaaaaaaaaaaaaaaa';
 const SHA2 = 'bbbbbbbbbbbbbbbb';
 const REF = { owner: OWNER, repo: REPO, number: NUMBER };
+const SCOPE = 'pr-review-viewed';
 
 function setStored(map: object) {
   store.set('pr-review-viewed', JSON.stringify(map));
@@ -70,16 +168,18 @@ describe('viewed-files', () => {
   });
 
   it('toggle removes a path when it is already viewed', async () => {
-    setStored({
-      'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['src/index.ts', 'src/util.ts'] },
+    setKvShard('octocat/hello-world#42', {
+      headSha: SHA1,
+      viewedPaths: ['src/index.ts', 'src/util.ts'],
     });
     await toggleViewedFile({ ...REF, headSha: SHA1, path: 'src/index.ts' });
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['src/util.ts']);
   });
 
   it('toggle resets viewedPaths when headSha changes', async () => {
-    setStored({
-      'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['old.ts', 'stale.ts'] },
+    setKvShard('octocat/hello-world#42', {
+      headSha: SHA1,
+      viewedPaths: ['old.ts', 'stale.ts'],
     });
     await toggleViewedFile({ ...REF, headSha: SHA2, path: 'new.ts' });
     await expect(getViewedFiles(REF, SHA2)).resolves.toEqual(['new.ts']);
@@ -87,12 +187,33 @@ describe('viewed-files', () => {
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
   });
 
-  it('caps the map at 20 PRs, evicting the least-recently-touched', async () => {
-    const seed: Record<string, { headSha: string; viewedPaths: string[] }> = {};
+  it('writes each PR as an independent shard without rewriting other PRs', async () => {
+    const other = { owner: OWNER, repo: 'other-repo', number: 7 };
+    await toggleViewedFile({ ...REF, headSha: SHA1, path: 'src/a.ts' });
+    kvMock.setItem.mockClear();
+
+    await toggleViewedFile({ ...other, headSha: SHA1, path: 'src/b.ts' });
+
+    expect(kvMock.setItem).toHaveBeenCalledTimes(1);
+    expect(kvMock.setItem).toHaveBeenCalledWith(
+      SCOPE,
+      'octocat/other-repo#7',
+      JSON.stringify({ headSha: SHA1, viewedPaths: ['src/b.ts'] })
+    );
+    expect(getKvShard('octocat/hello-world#42')).toEqual({
+      headSha: SHA1,
+      viewedPaths: ['src/a.ts'],
+    });
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+  });
+
+  it('caps the durable scope at 20 PR shards, evicting the least-recently-touched', async () => {
     for (let index = 0; index < 20; index += 1) {
-      seed[`octocat/repo-${index}#1`] = { headSha: SHA1, viewedPaths: [`kept-${index}.ts`] };
+      setKvShard(`octocat/repo-${index}#1`, {
+        headSha: SHA1,
+        viewedPaths: [`kept-${index}.ts`],
+      });
     }
-    setStored(seed);
     await toggleViewedFile({
       owner: 'octocat',
       repo: 'brand-new-repo',
@@ -114,12 +235,15 @@ describe('viewed-files', () => {
     await expect(
       getViewedFiles({ owner: 'octocat', repo: 'repo-19', number: 1 }, SHA1)
     ).resolves.toEqual(['kept-19.ts']);
-    // The stored map itself holds exactly the cap: 20 entries after the
+    // The durable scope itself holds exactly the cap: 20 entries after the
     // 21st toggle, not 19 survivors plus the newcomer.
-    const stored = JSON.parse(store.get('pr-review-viewed') ?? '{}') as Record<string, unknown>;
-    expect(Object.keys(stored)).toHaveLength(20);
-    expect(stored['octocat/repo-0#1']).toBeUndefined();
-    expect(stored['octocat/repo-19#1']).toEqual({ headSha: SHA1, viewedPaths: ['kept-19.ts'] });
+    expect(kvMock.evictOldestEntries).toHaveBeenCalledWith(SCOPE, 20);
+    expect(kvStore.size).toBe(20);
+    expect(getKvShard('octocat/repo-0#1')).toBeUndefined();
+    expect(getKvShard('octocat/repo-19#1')).toEqual({
+      headSha: SHA1,
+      viewedPaths: ['kept-19.ts'],
+    });
   });
 
   it('treats corrupt stored data as an empty map', async () => {
@@ -152,20 +276,62 @@ describe('viewed-files', () => {
     ).resolves.toBeUndefined();
   });
 
-  it('clearViewedFiles deletes the storage key', async () => {
+  it('lazily migrates the legacy SecureStore map into shards and deletes the legacy key', async () => {
+    setStored({
+      'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['a.ts'] },
+      'octocat/other-repo#7': { headSha: SHA1, viewedPaths: ['b.ts'] },
+    });
+
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts']);
+
+    expect(getKvShard('octocat/hello-world#42')).toEqual({
+      headSha: SHA1,
+      viewedPaths: ['a.ts'],
+    });
+    expect(getKvShard('octocat/other-repo#7')).toEqual({
+      headSha: SHA1,
+      viewedPaths: ['b.ts'],
+    });
+    expect(store.has('pr-review-viewed')).toBe(false);
+  });
+
+  it('keeps the legacy map when a migration shard write fails, then retries', async () => {
+    setStored({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['a.ts'] } });
+    kvMock.setItem.mockRejectedValueOnce(new Error('disk full'));
+
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
+    expect(store.has('pr-review-viewed')).toBe(true);
+    expect(getKvShard('octocat/hello-world#42')).toBeUndefined();
+
+    // A failed migration is not memoized: the next read retries and succeeds.
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts']);
+    expect(store.has('pr-review-viewed')).toBe(false);
+    expect(getKvShard('octocat/hello-world#42')).toEqual({
+      headSha: SHA1,
+      viewedPaths: ['a.ts'],
+    });
+  });
+
+  it('clearViewedFiles clears the encrypted-KV scope and the legacy key', async () => {
     store.set('pr-review-viewed', 'placeholder');
+    setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts'] });
+
     await clearViewedFiles();
+
+    expect(kvMock.clearScope).toHaveBeenCalledWith(SCOPE);
+    expect(kvStore.size).toBe(0);
     expect(store.has('pr-review-viewed')).toBe(false);
   });
 
   it('drops a toggle that was still in flight when the account boundary cleared the set', async () => {
-    setStored({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['a.ts'] } });
+    setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts'] });
     const writing = Promise.withResolvers<undefined>();
     const release = Promise.withResolvers<undefined>();
-    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(async (key, value) => {
+    kvMock.setItem.mockImplementationOnce(async (scope, k, v) => {
       writing.resolve(undefined);
       await release.promise;
-      store.set(key, value);
+      kvStore.set(kvStorageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
+      nextUpdatedAt += 1;
     });
 
     const toggling = toggleViewedFile({ ...REF, headSha: SHA1, path: 'b.ts' });
@@ -175,6 +341,7 @@ describe('viewed-files', () => {
 
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
     expect(store.has('pr-review-viewed')).toBe(false);
+    expect(kvStore.size).toBe(0);
   });
 
   it('retries a delete the keychain refused', async () => {
@@ -191,7 +358,7 @@ describe('viewed-files', () => {
     }
   });
 
-  it('leaves the stored viewed set intact when the read for a toggle fails', async () => {
+  it('leaves the stored legacy viewed set intact when the read for a toggle fails', async () => {
     setStored({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['a.ts'] } });
 
     vi.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('keychain locked'));
@@ -206,7 +373,21 @@ describe('viewed-files', () => {
     });
   });
 
-  it('retries a failed read on the next toggle instead of caching an empty map', async () => {
+  it('leaves the stored shard intact when the KV read for a toggle fails', async () => {
+    setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts'] });
+    kvMock.getItem.mockRejectedValueOnce(new Error('database locked'));
+
+    await expect(
+      toggleViewedFile({ ...REF, headSha: SHA1, path: 'b.ts' })
+    ).resolves.toBeUndefined();
+
+    expect(getKvShard('octocat/hello-world#42')).toEqual({
+      headSha: SHA1,
+      viewedPaths: ['a.ts'],
+    });
+  });
+
+  it('retries a failed read on the next toggle instead of caching an empty set', async () => {
     setStored({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['a.ts'] } });
 
     vi.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('keychain locked'));
@@ -218,27 +399,46 @@ describe('viewed-files', () => {
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts', 'b.ts']);
   });
 
-  it('caches the map so a second read after a toggle does not re-read the store', async () => {
+  it('caches a shard so a second read after a toggle does not re-read the KV store', async () => {
     setStored({});
     await toggleViewedFile({ ...REF, headSha: SHA1, path: 'src/index.ts' });
 
-    const getItemMock = vi.mocked(SecureStore.getItemAsync);
+    const getItemMock = kvMock.getItem;
     const callsBefore = getItemMock.mock.calls.length;
 
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['src/index.ts']);
     expect(getItemMock.mock.calls.length).toBe(callsBefore);
   });
 
+  it('re-reads a shard after the cache TTL expires', async () => {
+    vi.useFakeTimers();
+    try {
+      setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts'] });
+      await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts']);
+
+      // Another writer (e.g. a second process) updates the durable shard.
+      setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts', 'b.ts'] });
+      vi.advanceTimersByTime(120_000);
+
+      await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts', 'b.ts']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('clearViewedFiles makes subsequent reads return empty without the prior paths', async () => {
-    setStored({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['a.ts'] } });
+    setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts'] });
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts']);
 
     await clearViewedFiles();
 
-    const getItemMock = vi.mocked(SecureStore.getItemAsync);
+    const getItemMock = kvMock.getItem;
     const callsBefore = getItemMock.mock.calls.length;
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
-    expect(getItemMock.mock.calls.length).toBe(callsBefore);
+    expect(store.has('pr-review-viewed')).toBe(false);
+    // The clear dropped the cached shard, so this read goes back to the
+    // store and finds the deleted key instead of serving the old cache.
+    expect(getItemMock.mock.calls.length).toBe(callsBefore + 1);
   });
 
   describe('provider refs', () => {
@@ -273,8 +473,11 @@ describe('viewed-files', () => {
         path: 'b.ts',
       });
       // The write landed on the SAME legacy key, not a suffixed one.
-      const written: Record<string, unknown> = JSON.parse(store.get('pr-review-viewed') ?? '{}');
-      expect(Object.keys(written)).toEqual(['octocat/hello-world#42']);
+      expect([...kvStore.values()].map(row => row.k)).toEqual(['octocat/hello-world#42']);
+      expect(getKvShard('octocat/hello-world#42')).toEqual({
+        headSha: SHA1,
+        viewedPaths: ['a.ts', 'b.ts'],
+      });
     });
 
     it('separates one GitLab project on two instances', async () => {
@@ -305,7 +508,7 @@ describe('viewed-files', () => {
   });
 
   it('a concurrent read during clear never returns the prior paths', async () => {
-    setStored({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['a.ts'] } });
+    setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts'] });
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts']);
 
     let releaseDelete: () => void = undefined as unknown as () => void;
@@ -326,7 +529,7 @@ describe('viewed-files', () => {
   });
 
   it('a late first read does not overwrite a write', async () => {
-    // Gate the first SecureStore read so it finishes after the write.
+    // Gate the first legacy read so it finishes after the write.
     let releaseRead: (value: string | null) => void = undefined as unknown as (
       value: string | null
     ) => void;
@@ -335,7 +538,7 @@ describe('viewed-files', () => {
     });
     vi.mocked(SecureStore.getItemAsync).mockReturnValueOnce(readGate);
 
-    // Start a first read while the cache is empty.
+    // Start a first read while the cache and migration state are empty.
     const firstRead = getViewedFiles(REF, SHA1);
 
     // Write before the first read resolves.
@@ -352,7 +555,7 @@ describe('viewed-files', () => {
   it('a late first read does not fill the cache after a clear', async () => {
     setStored({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['a.ts'] } });
 
-    // Gate the first SecureStore read so it finishes after the clear.
+    // Gate the first legacy read so it finishes after the clear.
     let releaseRead: (value: string | null) => void = undefined as unknown as (
       value: string | null
     ) => void;
@@ -372,12 +575,199 @@ describe('viewed-files', () => {
       JSON.stringify({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['a.ts'] } })
     );
     await expect(firstRead).resolves.toEqual([]);
+    expect(kvStore.size).toBe(0);
 
-    // The fence published an empty map; the next read must not return
-    // the prior paths and must not re-read the store.
-    const getItemMock = vi.mocked(SecureStore.getItemAsync);
-    const callsBefore = getItemMock.mock.calls.length;
+    // The fence published an empty cache; the next read must not return
+    // the prior paths.
     await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
+  });
+
+  it('keeps a cold-cache read of one PR when another PR toggles while it is in flight', async () => {
+    const other = { owner: OWNER, repo: 'other-repo', number: 7 };
+    await toggleViewedFile({ ...other, headSha: SHA1, path: 'src/b.ts' });
+    setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts'] });
+
+    const readEntered = Promise.withResolvers<undefined>();
+    const releaseRead = Promise.withResolvers<undefined>();
+    const originalGetItem = getMockImplementation(kvMock.getItem);
+    let gated = false;
+    kvMock.getItem.mockImplementation(async (scope, k) => {
+      const value = await originalGetItem(scope, k);
+      if (!gated && scope === SCOPE && k === 'octocat/hello-world#42') {
+        gated = true;
+        readEntered.resolve(undefined);
+        await releaseRead.promise;
+      }
+      return value;
+    });
+
+    const reading = getViewedFiles(REF, SHA1);
+    await readEntered.promise;
+    await toggleViewedFile({ ...other, headSha: SHA1, path: 'src/c.ts' });
+    releaseRead.resolve(undefined);
+
+    await expect(reading).resolves.toEqual(['a.ts']);
+    expect(getKvShard('octocat/hello-world#42')).toEqual({
+      headSha: SHA1,
+      viewedPaths: ['a.ts'],
+    });
+  });
+
+  it('keeps a cold-cache read of a PR when an evicting toggle of that PR lands during it', async () => {
+    for (let index = 0; index < 20; index += 1) {
+      setKvShard(`octocat/repo-${index}#1`, {
+        headSha: SHA1,
+        viewedPaths: [`kept-${index}.ts`],
+      });
+    }
+    // Warm migration state with an unrelated read.
+    await getViewedFiles({ owner: 'octocat', repo: 'repo-0', number: 1 }, SHA1);
+
+    const readEntered = Promise.withResolvers<undefined>();
+    const releaseRead = Promise.withResolvers<undefined>();
+    const originalGetItem = getMockImplementation(kvMock.getItem);
+    let gated = false;
+    kvMock.getItem.mockImplementation(async (scope, k) => {
+      const value = await originalGetItem(scope, k);
+      if (!gated && scope === SCOPE && k === 'octocat/hello-world#42') {
+        gated = true;
+        readEntered.resolve(undefined);
+        await releaseRead.promise;
+      }
+      return value;
+    });
+
+    const reading = getViewedFiles(REF, SHA1);
+    await readEntered.promise;
+    await toggleViewedFile({ ...REF, headSha: SHA1, path: 'a.ts' });
+    releaseRead.resolve(undefined);
+
+    await expect(reading).resolves.toEqual(['a.ts']);
+    expect(getKvShard('octocat/hello-world#42')).toEqual({
+      headSha: SHA1,
+      viewedPaths: ['a.ts'],
+    });
+    // The toggle added a 21st PR, so the oldest shard was evicted.
+    expect(getKvShard('octocat/repo-0#1')).toBeUndefined();
+  });
+
+  it('drops a toggle queued ahead of a clear so it cannot repopulate the cache', async () => {
+    setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts'] });
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['a.ts']);
+
+    const writeEntered = Promise.withResolvers<undefined>();
+    const releaseWrite = Promise.withResolvers<undefined>();
+    const originalSetItem = getMockImplementation(kvMock.setItem);
+    let gated = false;
+    kvMock.setItem.mockImplementation(async (scope, k, v) => {
+      if (!gated) {
+        gated = true;
+        writeEntered.resolve(undefined);
+        await releaseWrite.promise;
+      }
+      await originalSetItem(scope, k, v);
+    });
+
+    const inFlight = toggleViewedFile({ ...REF, headSha: SHA1, path: 'b.ts' });
+    await writeEntered.promise;
+    const queued = toggleViewedFile({ ...REF, headSha: SHA1, path: 'c.ts' });
+    const clearing = clearViewedFiles();
+    releaseWrite.resolve(undefined);
+    await Promise.all([inFlight, queued, clearing]);
+
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual([]);
+    expect(getKvShard('octocat/hello-world#42')).toBeUndefined();
+
+    // The next account's toggle starts from a clean slate, not the dropped
+    // queued write.
+    await toggleViewedFile({ ...REF, headSha: SHA1, path: 'next.ts' });
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['next.ts']);
+  });
+
+  it('retries a refused clearScope and clears once it lands', async () => {
+    vi.useFakeTimers();
+    try {
+      setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts'] });
+      kvMock.clearScope.mockRejectedValueOnce(new Error('database locked'));
+
+      await Promise.all([clearViewedFiles(), vi.runAllTimersAsync()]);
+
+      expect(kvMock.clearScope).toHaveBeenCalledTimes(2);
+      expect(getKvShard('octocat/hello-world#42')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects when clearScope keeps failing so the clear cannot be silently lost', async () => {
+    vi.useFakeTimers();
+    try {
+      setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['a.ts'] });
+      kvMock.clearScope.mockRejectedValue(new Error('database locked'));
+
+      const [outcome] = await Promise.all([
+        clearViewedFiles().then(
+          () => null,
+          (error: unknown) => error
+        ),
+        vi.runAllTimersAsync(),
+      ]);
+
+      expect(outcome).toBeInstanceOf(Error);
+      expect(kvMock.clearScope).toHaveBeenCalledTimes(4);
+      expect(getKvShard('octocat/hello-world#42')).toEqual({
+        headSha: SHA1,
+        viewedPaths: ['a.ts'],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never replays a legacy map over newer shards after a refused legacy delete', async () => {
+    vi.useFakeTimers();
+    try {
+      setStored({ 'octocat/hello-world#42': { headSha: SHA1, viewedPaths: ['old.ts'] } });
+      vi.mocked(SecureStore.deleteItemAsync).mockRejectedValue(new Error('keychain locked'));
+
+      const [readResult] = await Promise.all([getViewedFiles(REF, SHA1), vi.runAllTimersAsync()]);
+      expect(readResult).toEqual(['old.ts']);
+      expect(store.has('pr-review-viewed')).toBe(true);
+      expect(getKvShard('octocat/hello-world#42')).toEqual({
+        headSha: SHA1,
+        viewedPaths: ['old.ts'],
+      });
+
+      await toggleViewedFile({ ...REF, headSha: SHA2, path: 'new.ts' });
+      expect(getKvShard('octocat/hello-world#42')).toEqual({
+        headSha: SHA2,
+        viewedPaths: ['new.ts'],
+      });
+
+      // Simulate the next launch with the stale legacy blob still present.
+      resetViewedFilesCacheForTests();
+      await expect(getViewedFiles(REF, SHA2)).resolves.toEqual(['new.ts']);
+      expect(getKvShard('octocat/hello-world#42')).toEqual({
+        headSha: SHA2,
+        viewedPaths: ['new.ts'],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('toggles from the in-memory cache after a failed write instead of reverting to disk', async () => {
+    setKvShard('octocat/hello-world#42', { headSha: SHA1, viewedPaths: ['keep.ts'] });
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['keep.ts']);
+
+    const getItemMock = kvMock.getItem;
+    const callsBefore = getItemMock.mock.calls.length;
+    kvMock.setItem.mockRejectedValueOnce(new Error('disk full'));
+
+    await toggleViewedFile({ ...REF, headSha: SHA1, path: 'a.ts' });
+    await toggleViewedFile({ ...REF, headSha: SHA1, path: 'b.ts' });
+
+    await expect(getViewedFiles(REF, SHA1)).resolves.toEqual(['keep.ts', 'a.ts', 'b.ts']);
     expect(getItemMock.mock.calls.length).toBe(callsBefore);
   });
 });

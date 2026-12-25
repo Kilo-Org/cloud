@@ -45,11 +45,22 @@ type SessionForwardsSheetProps = Readonly<{
  */
 export function SessionForwardsSheet({
   visible,
+  onClose,
+  ...contentProps
+}: SessionForwardsSheetProps) {
+  return (
+    <Sheet visible={visible} onClose={onClose}>
+      <SessionForwardsSheetContent {...contentProps} onClose={onClose} />
+    </Sheet>
+  );
+}
+
+function SessionForwardsSheetContent({
   hostId,
   sessionId,
   nativeSessionId,
   onClose,
-}: SessionForwardsSheetProps) {
+}: Readonly<Omit<SessionForwardsSheetProps, 'visible'>>) {
   const { t } = useTranslation();
   const router = useRouter();
   const forwards = useSshForwards(hostId);
@@ -123,7 +134,7 @@ export function SessionForwardsSheet({
   }
 
   return (
-    <Sheet visible={visible} onClose={onClose}>
+    <>
       <SheetHeader
         title={t('ssh.forwards.title')}
         variant="close"
@@ -133,7 +144,7 @@ export function SessionForwardsSheet({
         surfaceClassName="bg-card"
       />
       <View className="gap-3 pb-4">{body}</View>
-    </Sheet>
+    </>
   );
 }
 

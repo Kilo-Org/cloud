@@ -30,13 +30,20 @@ type SnippetsSheetProps = Readonly<{
  * this host carries, in the store's order. The list is bounded and scrolls, so
  * a long store cannot push the manage row off the sheet.
  */
-export function SnippetsSheet({
-  visible,
+export function SnippetsSheet({ visible, onClose, ...contentProps }: SnippetsSheetProps) {
+  return (
+    <Sheet visible={visible} onClose={onClose}>
+      <SnippetsSheetContent {...contentProps} onClose={onClose} />
+    </Sheet>
+  );
+}
+
+function SnippetsSheetContent({
   hostId,
   onSelect,
   onManage,
   onClose,
-}: SnippetsSheetProps) {
+}: Readonly<Omit<SnippetsSheetProps, 'visible'>>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
   const snippets = useSshSnippets();
@@ -106,7 +113,7 @@ export function SnippetsSheet({
   }
 
   return (
-    <Sheet visible={visible} onClose={onClose}>
+    <>
       <SheetHeader
         title={t('ssh.snippets.title')}
         variant="close"
@@ -127,6 +134,6 @@ export function SnippetsSheet({
           <Text className="text-sm text-foreground">{t('ssh.snippets.manage')}</Text>
         </Pressable>
       </View>
-    </Sheet>
+    </>
   );
 }

@@ -1,14 +1,20 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { sessionSurface } from '@/lib/ssh/session/surface';
+import {
+  clearSessions,
+  dropSession,
+  markSessionsRehydrated,
+  writeSession,
+} from '@/lib/ssh/session/session-store';
 import { type SshSession } from '@/lib/ssh/session/types';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 import { SshTerminalScreen } from './ssh-terminal-screen';
 
 const state = vi.hoisted(() => ({
-  session: null as SshSession | null,
   retrySession: vi.fn(),
+  renderCount: 0,
 }));
 
 vi.mock('expo-router', () => ({
@@ -27,7 +33,12 @@ vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('react-native-keyboard-controller', () => ({
   KeyboardAvoidingView: 'KeyboardAvoidingView',
 }));
-vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
+vi.mock('@/components/screen-header', () => ({
+  ScreenHeader: () => {
+    state.renderCount += 1;
+    return 'ScreenHeader';
+  },
+}));
 vi.mock('@/components/ssh/session/ssh-session-overlays', () => ({
   SshSessionOverlays: 'SshSessionOverlays',
 }));
@@ -86,17 +97,11 @@ vi.mock('@/lib/ssh/session/manager', () => ({
   retrySession: state.retrySession,
 }));
 vi.mock('@/lib/ssh/session/use-idle-notify-arming', () => ({ useIdleNotifyArming: vi.fn() }));
-vi.mock('@/lib/ssh/session/use-sessions', () => ({
-  useSshSession: () => state.session,
-  useSshSessions: () => [state.session],
-  useSshSessionsRehydrated: () => true,
-}));
 
 let mounted: ReactTestRenderer | undefined = undefined;
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  state.session = {
+function fixture(overrides: Partial<SshSession> = {}): SshSession {
+  return {
     id: 'session',
     hostId: 'host',
     label: 'fixture',
@@ -106,7 +111,16 @@ beforeEach(() => {
     shellId: 'shell-1',
     nativeSessionId: null,
     pendingCommand: null,
+    ...overrides,
   };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  state.renderCount = 0;
+  clearSessions();
+  markSessionsRehydrated();
+  writeSession(fixture());
 });
 
 afterEach(() => {
@@ -114,9 +128,10 @@ afterEach(() => {
     mounted?.unmount();
   });
   mounted = undefined;
+  clearSessions();
 });
 
-function mount() {
+function mount(): ReactTestRenderer {
   act(() => {
     mounted = TestRenderer.create(<SshTerminalScreen sessionId="session" />);
   });
@@ -148,13 +163,7 @@ it('shows the active reconnect attempt without an ineffective retry action or di
 });
 
 it('retries immediately between attempts and replaces the stale reason and action while connecting', () => {
-  if (state.session === null) {
-    throw new Error('Missing session fixture');
-  }
-  state.session = {
-    ...state.session,
-    phase: { kind: 'reconnecting', attempt: 4, reason: 'disconnected' },
-  };
+  writeSession(fixture({ phase: { kind: 'reconnecting', attempt: 4, reason: 'disconnected' } }));
   const screen = mount();
   expect(renderedText(screen)).toContain('ssh.session.reason.disconnected');
   expect(renderedText(screen)).toContain('ssh.session.retryNow');
@@ -164,13 +173,26 @@ it('retries immediately between attempts and replaces the stale reason and actio
   });
   expect(state.retrySession).toHaveBeenCalledExactlyOnceWith('session');
 
-  state.session = { ...state.session, phase: { kind: 'connecting', attempt: 1 } };
   act(() => {
-    screen.update(<SshTerminalScreen sessionId="session" />);
+    writeSession(fixture({ phase: { kind: 'connecting', attempt: 1 } }));
   });
   const rendered = renderedText(screen);
   expect(rendered).toContain('ssh.session.reconnectingStage');
   expect(rendered).not.toContain('ssh.session.reason.disconnected');
   expect(rendered).not.toContain('ssh.session.retryNow');
   expect(screen.root.findAllByType('Button')).toHaveLength(0);
+});
+
+it('does not re-render when another SSH session updates', () => {
+  mount();
+  const before = state.renderCount;
+  act(() => {
+    writeSession(fixture({ id: 'other', label: 'other', startedAt: 2 }));
+  });
+  expect(state.renderCount).toBe(before);
+
+  act(() => {
+    dropSession('other');
+  });
+  expect(state.renderCount).toBe(before);
 });

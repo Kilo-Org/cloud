@@ -198,6 +198,7 @@ const nextConfig = {
       },
       {
         source: '/api-docs/swagger-ui/:path*',
+        missing: [{ type: 'header', key: 'rsc', value: '1' }],
         headers: [
           {
             key: 'Cache-Control',

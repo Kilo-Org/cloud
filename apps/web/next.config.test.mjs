@@ -178,6 +178,22 @@ test('rewrites foreign RSC requests to /api/foreign-rsc after gateway rewrites',
   assert.deepEqual(beforeFiles[gatewayCount], FOREIGN_RSC_REWRITE);
 });
 
+test('no static Cache-Control header rule can override /api/foreign-rsc no-store', async () => {
+  const nextConfig = await loadConfig({ NODE_ENV: 'production' });
+  const rules = await nextConfig.headers();
+  for (const rule of rules) {
+    const cacheControl = rule.headers.find(header => header.key.toLowerCase() === 'cache-control');
+    if (!cacheControl || cacheControl.value.toLowerCase().includes('no-store')) continue;
+    const excludesRsc = (rule.missing ?? []).some(
+      entry => entry.type === 'header' && entry.key.toLowerCase() === 'rsc' && entry.value === '1'
+    );
+    assert.ok(
+      excludesRsc,
+      `headers() rule for ${rule.source} sets Cache-Control without excluding RSC: 1`
+    );
+  }
+});
+
 test('redirects /organizations/:id/usage to /organizations/:id/usage-details', async () => {
   const nextConfig = await loadConfig({ NODE_ENV: 'production' });
   const rules = await nextConfig.redirects();

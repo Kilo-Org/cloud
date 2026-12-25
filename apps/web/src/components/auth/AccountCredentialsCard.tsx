@@ -402,6 +402,7 @@ export function AccountCredentialsCard({
         });
         return;
       }
+      if (initialKeys !== undefined) invalidatedInitialKeys.add(initialKeys);
       if (!response.ok) {
         setChangeState({
           status: 'failed',
@@ -416,14 +417,16 @@ export function AccountCredentialsCard({
         setName('');
         setSecret(created.token);
       }
-      if (initialKeys !== undefined) invalidatedInitialKeys.add(initialKeys);
       await keys.refetch();
     } catch {
-      if (!signal.aborted)
+      if (initialKeys !== undefined) invalidatedInitialKeys.add(initialKeys);
+      if (!signal.aborted) {
         setChangeState({
           status: 'failed',
           message: 'Couldn’t confirm the change. Check the list before trying again.',
         });
+        await keys.refetch();
+      }
     } finally {
       busy.current = false;
       setChangeState(current => (current.status === 'pending' ? { status: 'idle' } : current));

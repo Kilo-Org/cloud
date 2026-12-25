@@ -58,7 +58,10 @@ describe('prefetchAccountPats', () => {
       return [ROW];
     });
 
-    await expect(prefetchAccountPats(options)).resolves.toEqual([ROW]);
+    await expect(prefetchAccountPats(options)).resolves.toEqual({
+      keys: [ROW],
+      fetchedAt: expect.any(Number),
+    });
     expect(receivedSignal?.aborted).toBe(false);
     expect(jest.getTimerCount()).toBe(0);
   });

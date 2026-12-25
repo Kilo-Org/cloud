@@ -6,6 +6,11 @@ import type { CredentialRow } from '@kilocode/web-shared/lib/uts-bff/credential-
 
 export const ACCOUNT_PATS_PREFETCH_TIMEOUT_MS = 1_500;
 
+export type PrefetchedAccountPats = {
+  keys: CredentialRow[];
+  fetchedAt: number;
+};
+
 /**
  * Load the personal access token list during server rendering. A slow or failed prefetch never
  * blocks the page and never seeds an error state: the card loads on the client instead.
@@ -22,7 +27,7 @@ export async function prefetchAccountPats({
   sessionRef: string | null;
   cookieHeader: string | null;
   timeoutMs?: number;
-}): Promise<CredentialRow[] | null> {
+}): Promise<PrefetchedAccountPats | null> {
   if (sessionRef === null) return null;
   const controller = new AbortController();
   const timedOut = Promise.withResolvers<null>();
@@ -36,7 +41,8 @@ export async function prefetchAccountPats({
       listPatsForRender({ userId, auth, sessionRef, cookieHeader, signal: controller.signal }),
       timedOut.promise,
     ]);
-    return controller.signal.aborted ? null : keys;
+    if (controller.signal.aborted || keys === null) return null;
+    return { keys, fetchedAt: Date.now() };
   } catch {
     // Non-fatal: the client card fetches on its own.
     return null;

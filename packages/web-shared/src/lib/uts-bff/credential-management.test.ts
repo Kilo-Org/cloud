@@ -50,6 +50,7 @@ jest.mock('./web-browser-authority', () => ({
     authority.reservation_live === true,
 }));
 let setupAppOrigin = 'http://app.example.test';
+const mintSignals: (AbortSignal | undefined)[] = [];
 
 jest.mock('./browser-session', () => ({
   ...jest.requireActual('./browser-session'),
@@ -60,7 +61,12 @@ jest.mock('./browser-session', () => ({
     cookies: { session: 'kilo-uts-session' },
     client: {
       mintAccountToken: mockMint,
-      mintAccountTokenWithDeadline: async (handle: string, target: unknown) => {
+      mintAccountTokenWithDeadline: async (
+        handle: string,
+        target: unknown,
+        signal?: AbortSignal
+      ) => {
+        mintSignals.push(signal);
         const minted = await mockMint(handle, target);
         return minted.kind === 'ok'
           ? { kind: 'ok', value: { token: minted.value, sessionDeadline: null } }
@@ -1265,13 +1271,37 @@ describe('listPatsForRender', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('discards the list when the signal aborts during the fetch', async () => {
+  it('forwards the abort signal to the PAT mint and cancels when aborted mid-mint', async () => {
+    mintSignals.length = 0;
     const controller = new AbortController();
-    jest.mocked(fetch).mockImplementationOnce(async () => {
+    mockMint.mockImplementationOnce(async () => {
+      controller.abort();
+      return { kind: 'ok', value: 'minted-pat-token' };
+    });
+    expect(await listPatsRender({ ...params(), signal: controller.signal })).toBeNull();
+    const mintSignal = mintSignals.at(-1);
+    expect(mintSignal).toBeDefined();
+    expect(mintSignal?.aborted).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('discards the list when the signal aborts during the fetch and forwards signal to fetch', async () => {
+    mintSignals.length = 0;
+    const controller = new AbortController();
+    let abortedBefore: boolean | undefined;
+    jest.mocked(fetch).mockImplementationOnce(async (_url, init) => {
+      abortedBefore = init?.signal?.aborted;
       controller.abort();
       return Response.json({ pats: [{ ...summary, last_used_at: null }] });
     });
     expect(await listPatsRender({ ...params(), signal: controller.signal })).toBeNull();
+    expect(mintSignals.at(-1)).toBeDefined();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = jest.mocked(fetch).mock.calls[0] ?? [];
+    expect(url).toBe(`${UTS}/account/pats`);
+    expect(init?.method).toBe('GET');
+    expect(abortedBefore).toBe(false);
+    expect(init?.signal?.aborted).toBe(true);
     expect(mockBrowserAuthority).toHaveBeenCalledTimes(1);
   });
 });

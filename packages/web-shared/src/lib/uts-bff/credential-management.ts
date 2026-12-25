@@ -400,7 +400,8 @@ async function stillCurrent(session: VerifiedCardSession): Promise<Response | nu
 async function mintCredentialToken(
   session: VerifiedCardSession,
   target: AccountTokenTarget,
-  orgId: string | null
+  orgId: string | null,
+  signal?: AbortSignal
 ): Promise<{ ok: true; token: string } | { ok: false; response: Response }> {
   const mint = await mintFromRequestSession({
     session: session.session,
@@ -408,6 +409,7 @@ async function mintCredentialToken(
     webSessionId: session.webSessionId,
     target,
     setup: session.setup,
+    signal,
   });
   if (mint.kind === 'invalid_session') return { ok: false, response: staleSession() };
   if (mint.kind === 'retryable') {
@@ -748,7 +750,12 @@ export async function listPatsForRender(
   const verified = await renderCardSession(options);
   if (verified === null) return null;
 
-  const minted = await mintCredentialToken(verified, { scope: UTS_PATS_MANAGE_SCOPE }, null);
+  const minted = await mintCredentialToken(
+    verified,
+    { scope: UTS_PATS_MANAGE_SCOPE },
+    null,
+    signal
+  );
   if (!minted.ok || signal?.aborted) return null;
 
   let keys: CredentialRow[] | null;

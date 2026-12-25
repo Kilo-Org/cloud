@@ -404,9 +404,14 @@ describe('AccountCredentialsCard server-rendered list', () => {
 
   it('refetches on remount after a mutation invalidates the same seeded prop reference', async () => {
     const seeded = [ROW];
+    const updatedRow = {
+      ...ROW,
+      id: '22222222-2222-4222-8222-222222222222',
+      name: 'CI',
+    };
     mockFetch
       .mockResolvedValueOnce(Response.json({ token: 'kilo_pat_secret' }))
-      .mockResolvedValue(Response.json({ keys: [ROW] }));
+      .mockImplementation(async () => Response.json({ keys: [ROW, updatedRow] }));
     const first = mountWithQueryClient({
       initialKeys: seeded,
       initialKeysFetchedAt: Date.now(),
@@ -432,8 +437,52 @@ describe('AccountCredentialsCard server-rendered list', () => {
     });
     try {
       await flush();
+      await flush();
       expect(mockFetch).toHaveBeenCalledTimes(1);
       expect(mockFetch.mock.calls[0]?.[0]).toBe('/api/account/pats');
+      expect(remounted.container.textContent).toContain('CI');
+    } finally {
+      remounted.cleanup();
+    }
+  });
+
+  it('invalidates the seed and refetches after an ambiguous mutation failure', async () => {
+    const seeded = [ROW];
+    const updatedRow = {
+      ...ROW,
+      id: '33333333-3333-4333-8333-333333333333',
+      name: 'Recovered',
+    };
+    mockFetch
+      .mockRejectedValueOnce(new Error('network reset'))
+      .mockImplementation(async () => Response.json({ keys: [ROW, updatedRow] }));
+    const first = mountWithQueryClient({
+      initialKeys: seeded,
+      initialKeysFetchedAt: Date.now(),
+    });
+    try {
+      await flush();
+      act(() => button(first.container, 'New token').click());
+      const nameInput = first.container.querySelector<HTMLInputElement>('input[name="name"]');
+      act(() => reactProps(nameInput!).onChange?.({ target: { value: 'Recovered' } }));
+      const form = first.container.querySelector('form');
+      act(() => reactProps(form!).onSubmit?.({ preventDefault() {} }));
+      await flush();
+      expect(first.container.textContent).toContain('Recovered');
+    } finally {
+      first.cleanup();
+    }
+
+    mockFetch.mockClear();
+    const remounted = mountWithQueryClient({
+      initialKeys: seeded,
+      initialKeysFetchedAt: Date.now(),
+    });
+    try {
+      await flush();
+      await flush();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(remounted.container.textContent).toContain('Recovered');
     } finally {
       remounted.cleanup();
     }

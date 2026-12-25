@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- config save and reviewer toggle hooks share optimistic rollback, audit settle, and auth-epoch fences in one module */
+import { useEffect, useSyncExternalStore } from 'react';
 import {
   hashKey,
   type QueryClient,
@@ -32,6 +33,7 @@ import {
 import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
 import { settleReviewerWrite } from '@/lib/hooks/reviewer-settled-refresh';
 import * as reviewConfigSave from '@/lib/hooks/review-config-save-senders';
+import { reportMutationCacheError } from '@/lib/query/mutation-error-reporting';
 import { isTrialExpiredRefusal } from '@/lib/server-error-copy';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { pick } from '@/lib/utils';
@@ -252,6 +254,22 @@ function runDetachedCallback(run: () => void): void {
   }
 }
 
+type ToggleCallOptions = reviewConfigSave.ReviewConfigSaveCallOptions;
+
+function invokeToggleCallOption(
+  callOptions: ToggleCallOptions | undefined,
+  phase: 'onSuccess' | 'onError' | 'onSettled',
+  ...args: unknown[]
+): void {
+  const handler = callOptions?.[phase];
+  if (handler === undefined) {
+    return;
+  }
+  runDetachedCallback(() => {
+    handler(...args);
+  });
+}
+
 type ToggleMutationContext = {
   previous: ReviewConfigData | undefined;
   generation: number;
@@ -278,6 +296,7 @@ type ToggleReservation<Result> = {
   epoch: number;
   toggleWriteBegun: boolean;
   result: Promise<Result>;
+  callOptions: ToggleCallOptions | undefined;
   provide: (run: () => Promise<Result>) => void;
   release: () => void;
 };
@@ -335,7 +354,10 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
   // Reserves the toggle's chain position at the user's tap, before any
   // mutation callback yields. The pre-toggle config burst is flushed first so
   // edits made after the toggle cannot merge into it or jump ahead of it.
-  const reserveToggle = (vars: ToggleVars): ReservedToggleVars<ToggleResult> => {
+  const reserveToggle = (
+    vars: ToggleVars,
+    callOptions?: ToggleCallOptions
+  ): ReservedToggleVars<ToggleResult> => {
     reviewConfigSave.beginReviewerToggleWrite(toggleChainKey, epoch);
     const pendingSave = reviewConfigSave.flushPendingReviewConfigSave(toggleChainKey, epoch);
     const runGate = Promise.withResolvers<(() => Promise<ToggleResult>) | null>();
@@ -363,6 +385,7 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
       epoch,
       toggleWriteBegun: true,
       result,
+      callOptions,
       provide: run => {
         if (provided) {
           return;
@@ -459,6 +482,9 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
     onError: (error, vars, context) => {
       const reservation = readReservation(vars);
       const authEpoch = context?.authEpoch ?? reservation?.epoch ?? epoch;
+      if (isCurrentAuthEpoch(authEpoch)) {
+        invokeToggleCallOption(reservation?.callOptions, 'onError', error, vars, context);
+      }
       if (!isReviewerEpochCurrent(authEpoch)) {
         return;
       }
@@ -482,8 +508,7 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
       );
     },
     onSettled: async (...args) => {
-      const vars = args[2];
-      const context = args[3];
+      const [data, error, vars, context] = args;
       const reservation = readReservation(vars);
       const senderKey = context?.senderKey ?? reservation?.senderKey ?? toggleChainKey;
       const authEpoch = context?.authEpoch ?? reservation?.epoch ?? epoch;
@@ -493,10 +518,23 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
       }
       // A reservation whose mutationFn never ran must release its chain slot.
       reservation?.release();
+      if (isCurrentAuthEpoch(authEpoch)) {
+        if (error == null) {
+          invokeToggleCallOption(reservation?.callOptions, 'onSuccess', data, vars, context);
+        }
+        invokeToggleCallOption(
+          reservation?.callOptions,
+          'onSettled',
+          data,
+          error ?? null,
+          vars,
+          context
+        );
+      }
       if (!isReviewerEpochCurrent(authEpoch)) {
         return;
       }
-      if (reviewConfigSave.shouldDeferReviewConfigSettle(senderKey)) {
+      if (!reviewConfigSave.claimReviewConfigSettle(senderKey)) {
         return;
       }
       await settleReviewerWrite(
@@ -511,22 +549,16 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
     if (!isReviewerEpochCurrent(epoch)) {
       return;
     }
-    const reserved = reserveToggle(vars);
-    if (options === undefined) {
-      mutation.mutate(reserved);
-      return;
-    }
-    mutation.mutate(reserved, options);
+    const reserved = reserveToggle(vars, options as ToggleCallOptions | undefined);
+    mutation.mutate(reserved);
   };
   // eslint-disable-next-line typescript-eslint/promise-function-async -- returns the mutation promise directly
   const mutateAsync = (vars: ToggleVars, options?: Parameters<typeof mutation.mutateAsync>[1]) => {
     if (!isReviewerEpochCurrent(epoch)) {
       return Promise.reject(new AccountChangedError());
     }
-    const reserved = reserveToggle(vars);
-    return options === undefined
-      ? mutation.mutateAsync(reserved)
-      : mutation.mutateAsync(reserved, options);
+    const reserved = reserveToggle(vars, options as ToggleCallOptions | undefined);
+    return mutation.mutateAsync(reserved);
   };
   return { ...mutation, mutate, mutateAsync };
 }
@@ -694,16 +726,48 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
     return result;
   };
 
+  const saveCallbackContext = (ctx: reviewConfigSave.ReviewConfigSaveContext) => ({
+    client: ctx.queryClient,
+    meta: undefined,
+    mutationKey: saveMutationKey(ctx.senderKey, ctx.epoch),
+  });
+
+  const runSaveCallHandler = (
+    meta: reviewConfigSave.ReviewConfigSaveDispatchMeta | null,
+    phase: 'onSuccess' | 'onError' | 'onSettled',
+    ...args: unknown[]
+  ) => {
+    if (meta === null || !isCurrentAuthEpoch(meta.context?.epoch ?? meta.epoch)) {
+      return;
+    }
+    const handler = reviewConfigSave.takeReviewConfigSaveCallHandler(meta, phase);
+    if (handler === undefined) {
+      return;
+    }
+    runDetachedCallback(() => {
+      handler(...args);
+    });
+  };
+
   const handleSaveError = (
     error: unknown,
     patch: ConfigPatch | undefined,
     mutationContext?: SaveMutationContext
   ) => {
     const meta = reviewConfigSave.getReviewConfigSaveDispatchMeta(patch);
-    const authEpoch = meta?.context.epoch ?? mutationContext?.authEpoch ?? epoch;
+    const authEpoch = meta?.context?.epoch ?? meta?.epoch ?? mutationContext?.authEpoch ?? epoch;
+    const epochCurrent = isCurrentAuthEpoch(authEpoch);
     const isCurrent = isReviewerEpochCurrent(authEpoch);
     if (meta !== null) {
-      reviewConfigSave.releaseReviewConfigSave(meta, 'failure', { applyCache: isCurrent });
+      reviewConfigSave.releaseReviewConfigSave(meta, 'failure', { applyCache: epochCurrent });
+      runSaveCallHandler(
+        meta,
+        'onError',
+        error,
+        patch,
+        mutationContext,
+        saveCallbackContext(meta.context ?? context)
+      );
       if (!isCurrent) {
         return;
       }
@@ -713,14 +777,12 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
       announceReviewerSaveFailure(
         error,
         i18n.t('codeReviewer.configSaveFailed'),
-        meta.context.refusal
+        meta.context?.refusal ?? refusal
       );
       return;
     }
-    if (!isCurrent) {
-      return;
-    }
     if (
+      epochCurrent &&
       mutationContext?.previous &&
       isLatestMutationGeneration(hashKey(queryKey), mutationContext.generation)
     ) {
@@ -730,18 +792,27 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
         old ? { ...old, ...restoredFields } : old
       );
     }
+    if (!isCurrent) {
+      return;
+    }
     announceReviewerSaveFailure(error, i18n.t('codeReviewer.configSaveFailed'), refusal);
   };
 
-  const finishSave = async (
-    error: unknown,
-    patch: ConfigPatch | undefined,
-    mutationContext?: SaveMutationContext
-  ) => {
+  const finishSave = async ({
+    data,
+    error,
+    patch,
+    mutationContext,
+  }: {
+    data: unknown;
+    error: unknown;
+    patch: ConfigPatch | undefined;
+    mutationContext?: SaveMutationContext;
+  }) => {
     const meta = reviewConfigSave.getReviewConfigSaveDispatchMeta(patch);
-    const authEpoch = meta?.context.epoch ?? mutationContext?.authEpoch ?? epoch;
+    const authEpoch = meta?.context?.epoch ?? meta?.epoch ?? mutationContext?.authEpoch ?? epoch;
     const outcome = error == null ? 'success' : 'failure';
-    if (!isReviewerEpochCurrent(authEpoch)) {
+    if (!isCurrentAuthEpoch(authEpoch)) {
       if (meta !== null) {
         reviewConfigSave.releaseReviewConfigSave(meta, outcome, { applyCache: false });
       }
@@ -749,14 +820,32 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
     }
     if (meta !== null) {
       reviewConfigSave.releaseReviewConfigSave(meta, outcome);
+      const callbackContext = saveCallbackContext(meta.context ?? context);
+      if (error == null) {
+        runSaveCallHandler(meta, 'onSuccess', data, patch, mutationContext, callbackContext);
+      } else {
+        runSaveCallHandler(meta, 'onError', error, patch, mutationContext, callbackContext);
+      }
+      runSaveCallHandler(
+        meta,
+        'onSettled',
+        error == null ? data : undefined,
+        error ?? null,
+        patch,
+        mutationContext,
+        callbackContext
+      );
     }
-    if (reviewConfigSave.shouldDeferReviewConfigSettle(meta?.senderKey ?? saveChainKey)) {
+    if (!isReviewerEpochCurrent(authEpoch)) {
+      return;
+    }
+    if (!reviewConfigSave.claimReviewConfigSettle(meta?.senderKey ?? saveChainKey)) {
       return;
     }
     await settleReviewerWrite(
-      meta?.context.queryClient ?? queryClient,
-      meta?.context.scope ?? scope,
-      meta?.context.queryKey ?? queryKey
+      meta?.context?.queryClient ?? meta?.queryClient ?? queryClient,
+      meta?.context?.scope ?? scope,
+      meta?.context?.queryKey ?? queryKey
     );
   };
 
@@ -811,15 +900,25 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
       handleSaveError(error, patch, mutationContext);
     },
     onSettled: async (...args) => {
-      const [, error, patch, mutationContext] = args;
-      await finishSave(error, patch, mutationContext);
+      const [data, error, patch, mutationContext] = args;
+      await finishSave({ data, error, patch, mutationContext });
     },
   });
 
-  saveObserverOwnerByTrigger.set(mutation.mutateAsync, {
-    senderKey: saveChainKey,
-    epoch,
-  });
+  // Register observer ownership after the render commits so a speculative
+  // render for another scope cannot steal the committed observer's entry.
+  useEffect(() => {
+    saveObserverOwnerByTrigger.set(mutation.mutateAsync, {
+      senderKey: saveChainKey,
+      epoch,
+    });
+    return () => {
+      const owner = saveObserverOwnerByTrigger.get(mutation.mutateAsync);
+      if (owner?.senderKey === saveChainKey && owner.epoch === epoch) {
+        saveObserverOwnerByTrigger.delete(mutation.mutateAsync);
+      }
+    };
+  }, [mutation.mutateAsync, saveChainKey, epoch]);
 
   type SaveResult = NonNullable<typeof mutation.data>;
   type SaveMutateOptions = NonNullable<Parameters<typeof mutation.mutate>[1]>;
@@ -840,7 +939,7 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
     if (meta.chainReservation !== null) {
       return;
     }
-    const ctx = meta.context;
+    const ctx = meta.context ?? context;
     const chainReservation = chainAccountSave(ctx.senderKey, async () => {
       assertCurrentReviewerEpoch(ctx.epoch);
       await ctx.queryClient.cancelQueries({ queryKey: ctx.queryKey });
@@ -854,8 +953,7 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
   };
 
   const runDetachedCoalescedSave = async (
-    vars: reviewConfigSave.ReviewConfigSaveVars,
-    options?: SaveMutateOptions
+    vars: reviewConfigSave.ReviewConfigSaveVars
   ): Promise<SaveResult> => {
     reserveCoalescedSave(vars);
     const meta = reviewConfigSave.getReviewConfigSaveDispatchMeta(vars.patch);
@@ -866,11 +964,6 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
       generation: meta?.generation ?? 0,
       authEpoch: ctx.epoch,
       coalesced: true,
-    };
-    const callbackContext = {
-      client: ctx.queryClient,
-      meta: undefined,
-      mutationKey: saveMutationKey(ctx.senderKey, ctx.epoch),
     };
     let outcome: { ok: true; data: SaveResult } | { ok: false; error: unknown } = {
       ok: false,
@@ -890,67 +983,49 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
       outcome = { ok: false, error };
     }
     if (!outcome.ok) {
+      reportMutationCacheError(outcome.error);
       handleSaveError(outcome.error, vars.patch, mutationContext);
-      await finishSave(outcome.error, vars.patch, mutationContext);
-      runDetachedCallback(() => {
-        options?.onError?.(outcome.error as Error, vars.patch, mutationContext, callbackContext);
-      });
-      runDetachedCallback(() => {
-        options?.onSettled?.(
-          undefined,
-          outcome.error as Error,
-          vars.patch,
-          mutationContext,
-          callbackContext
-        );
+      await finishSave({
+        data: undefined,
+        error: outcome.error,
+        patch: vars.patch,
+        mutationContext,
       });
       throw outcome.error;
     }
-    await finishSave(null, vars.patch, mutationContext);
-    runDetachedCallback(() => {
-      options?.onSuccess?.(outcome.data, vars.patch, mutationContext, callbackContext);
-    });
-    runDetachedCallback(() => {
-      options?.onSettled?.(outcome.data, null, vars.patch, mutationContext, callbackContext);
+    await finishSave({
+      data: outcome.data,
+      error: null,
+      patch: vars.patch,
+      mutationContext,
     });
     return outcome.data;
   };
 
-  const runCoalescedSave = (
-    vars: reviewConfigSave.ReviewConfigSaveVars,
-    options?: SaveMutateOptions
-  ) => {
+  const runCoalescedSave = (vars: reviewConfigSave.ReviewConfigSaveVars) => {
     const meta = reviewConfigSave.getReviewConfigSaveDispatchMeta(vars.patch);
     const targetKey = meta?.senderKey ?? saveChainKey;
     const targetEpoch = meta?.epoch ?? epoch;
     if (!ownsSaveObserver(targetKey, targetEpoch)) {
-      void observeReviewerWriteRejection(runDetachedCoalescedSave(vars, options));
+      void observeReviewerWriteRejection(runDetachedCoalescedSave(vars));
       return;
     }
     reserveCoalescedSave(vars);
-    if (options === undefined) {
-      mutation.mutate(vars.patch);
-    } else {
-      mutation.mutate(vars.patch, options);
-    }
+    mutation.mutate(vars.patch);
   };
 
   // eslint-disable-next-line typescript-eslint/promise-function-async -- returns the mutation promise directly
   const runCoalescedSaveAsync = (
-    vars: reviewConfigSave.ReviewConfigSaveVars,
-    options?: SaveMutateOptions
+    vars: reviewConfigSave.ReviewConfigSaveVars
   ): Promise<SaveResult> => {
     const meta = reviewConfigSave.getReviewConfigSaveDispatchMeta(vars.patch);
     const targetKey = meta?.senderKey ?? saveChainKey;
     const targetEpoch = meta?.epoch ?? epoch;
     if (!ownsSaveObserver(targetKey, targetEpoch)) {
-      return runDetachedCoalescedSave(vars, options);
+      return runDetachedCoalescedSave(vars);
     }
     reserveCoalescedSave(vars);
-    if (options === undefined) {
-      return mutation.mutateAsync(vars.patch);
-    }
-    return mutation.mutateAsync(vars.patch, options);
+    return mutation.mutateAsync(vars.patch);
   };
 
   const coalescer = reviewConfigSave.coalesce<SaveResult, SaveMutateOptions>({
@@ -966,7 +1041,16 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
     context,
     nextGeneration: () => nextMutationGeneration(hashKey(queryKey)),
   });
-  return { ...mutation, mutate: coalescer.mutate, mutateAsync: coalescer.mutateAsync };
+  const pendingSave = useSyncExternalStore(reviewConfigSave.subscribeReviewConfigSaveState, () =>
+    reviewConfigSave.isReviewConfigSavePending(saveChainKey, epoch)
+  );
+  return {
+    ...mutation,
+    isPending: mutation.isPending || pendingSave,
+    status: pendingSave ? 'pending' : mutation.status,
+    mutate: coalescer.mutate,
+    mutateAsync: coalescer.mutateAsync,
+  };
 }
 
 // Discriminated provider-connection and permission state moved to

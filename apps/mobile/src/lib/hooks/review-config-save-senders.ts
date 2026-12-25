@@ -49,25 +49,33 @@ type ReviewConfigSaveBatch = {
   generation: number;
 };
 
-type ReviewConfigSaveHandler = (...args: readonly never[]) => void;
+type ReviewConfigSaveHandler = (...args: unknown[]) => void;
 
 export type ReviewConfigSaveCallOptions = {
-  onSuccess?: ReviewConfigSaveHandler;
-  onError?: ReviewConfigSaveHandler;
-  onSettled?: ReviewConfigSaveHandler;
+  onSuccess?(...args: unknown[]): void;
+  onError?(...args: unknown[]): void;
+  onSettled?(...args: unknown[]): void;
 };
 
 export type ReviewConfigSaveDispatchMeta = {
-  context: ReviewConfigSaveContext;
+  context: ReviewConfigSaveContext | null;
   senderKey: string;
   epoch: number;
   generation: number;
   batch: ReviewConfigSaveBatch;
-  queryClient: QueryClient;
+  queryClient: QueryClient | null;
   released: boolean;
   // Per-call mutation options accumulated from every tap merged into this
   // batch, so each tap's callbacks still run when the merged save settles.
   callOptions: ReviewConfigSaveCallOptions | undefined;
+  // Per-call callback phases already invoked for this dispatch. Callbacks run
+  // from dispatch metadata instead of the shared observer's current call
+  // options, which a newer batch would overwrite.
+  callOptionsInvoked: {
+    onSuccess: boolean;
+    onError: boolean;
+    onSettled: boolean;
+  };
   // Set synchronously whenever a coalesced save is dispatched, so a toggle
   // queued next waits behind this save in user-action order.
   chainReservation: Promise<unknown> | null;
@@ -91,6 +99,10 @@ export type ReviewConfigSaveSender = {
   flush: ((vars: ReviewConfigSaveVars) => Promise<void>) | null;
   // The scope-safe snapshot captured when the latest edit armed this sender.
   context: ReviewConfigSaveContext | null;
+  // Cache coordinates from the latest edit, used to roll back a cancelled
+  // pending patch even before a full scope context has been captured.
+  queryClient: QueryClient | null;
+  queryKey: readonly unknown[] | null;
   // The auth epoch this sender's state belongs to.
   epoch: number;
   // Coalesced saves waiting on the account save chain or the network.
@@ -107,6 +119,8 @@ export type ReviewConfigSaveSender = {
   pendingGeneration: number | null;
   // Toggles sharing this key whose save flush must defer its own settle.
   toggleWrites: number;
+  // Whether the current burst already claimed its single post-write settle.
+  settleClaimed: boolean;
 };
 
 export type ReviewConfigSaveCoalescer<
@@ -117,24 +131,18 @@ export type ReviewConfigSaveCoalescer<
   mutateAsync: (patch: ConfigPatch, options?: Options) => Promise<Result>;
 };
 
-type ReviewConfigSaveMutationTriggers<
-  Result = unknown,
-  Options extends ReviewConfigSaveCallOptions = ReviewConfigSaveCallOptions,
-> = {
-  mutate: (vars: ReviewConfigSaveVars, options?: Options) => void;
-  mutateAsync: (vars: ReviewConfigSaveVars, options?: Options) => Promise<Result>;
-  flush?: (vars: ReviewConfigSaveVars, options?: Options) => Promise<Result>;
+type ReviewConfigSaveMutationTriggers<Result = unknown> = {
+  mutate: (vars: ReviewConfigSaveVars) => void;
+  mutateAsync: (vars: ReviewConfigSaveVars) => Promise<Result>;
+  flush?: (vars: ReviewConfigSaveVars) => Promise<Result>;
 };
 
-export type ReviewConfigSaveCoalesceInput<
-  Result = unknown,
-  Options extends ReviewConfigSaveCallOptions = ReviewConfigSaveCallOptions,
-> = {
+export type ReviewConfigSaveCoalesceInput<Result = unknown> = {
   senderKey: string;
   epoch: number;
   queryKey: readonly unknown[];
   queryClient: QueryClient;
-  mutation: ReviewConfigSaveMutationTriggers<Result, Options>;
+  mutation: ReviewConfigSaveMutationTriggers<Result>;
   context?: ReviewConfigSaveContext;
   nextGeneration?: () => number;
 };
@@ -144,6 +152,36 @@ export type ReviewConfigSaveCoalesceInput<
 // the auth epoch it was created under, and an entry created under another
 // epoch is replaced before it is read.
 const reviewConfigSaveSenders = new Map<string, ReviewConfigSaveSender>();
+
+// Subscribers observing whether a scope+platform has an armed debounce or an
+// unsettled save. `useSaveReviewConfig` publishes it as part of `isPending`.
+const reviewConfigSaveStateListeners = new Set<() => void>();
+
+function notifyReviewConfigSaveState(): void {
+  for (const listener of reviewConfigSaveStateListeners) {
+    listener();
+  }
+}
+
+export function subscribeReviewConfigSaveState(listener: () => void): () => void {
+  reviewConfigSaveStateListeners.add(listener);
+  return () => {
+    reviewConfigSaveStateListeners.delete(listener);
+  };
+}
+
+export function isReviewConfigSavePending(key: string, epoch: number): boolean {
+  const sender = reviewConfigSaveSenders.get(key);
+  if (sender === undefined || sender.epoch !== epoch) {
+    return false;
+  }
+  return (
+    sender.pendingPatch !== null ||
+    sender.timer !== null ||
+    sender.inFlight > 0 ||
+    sender.active.length > 0
+  );
+}
 
 // Every dispatched patch object maps to the scope snapshot and batch that
 // produced it. Callbacks look up this metadata from the variables they receive
@@ -215,6 +253,7 @@ export function getReviewConfigSaveSender(key: string, epoch: number): ReviewCon
   clearTimeout(existing?.timer ?? undefined);
   if (existing !== undefined) {
     reviewConfigSaveSenders.delete(key);
+    notifyReviewConfigSaveState();
   }
   // Leave one slot for the new entry when an idle sender can make room; active
   // senders never get evicted because their pending edits still need to flush.
@@ -229,6 +268,8 @@ export function getReviewConfigSaveSender(key: string, epoch: number): ReviewCon
     mutateAsync: null,
     flush: null,
     context: null,
+    queryClient: null,
+    queryKey: null,
     epoch,
     inFlight: 0,
     touchedAt: now,
@@ -237,6 +278,7 @@ export function getReviewConfigSaveSender(key: string, epoch: number): ReviewCon
     active: [],
     pendingGeneration: null,
     toggleWrites: 0,
+    settleClaimed: false,
   };
   reviewConfigSaveSenders.set(key, sender);
   return sender;
@@ -251,6 +293,7 @@ export function clearReviewConfigSaveSenders(): void {
     clearTimeout(sender.timer ?? undefined);
   }
   reviewConfigSaveSenders.clear();
+  notifyReviewConfigSaveState();
 }
 
 /** Test-only: how many scope+platform senders are currently retained. */
@@ -292,7 +335,20 @@ export function mergePendingReviewConfigPatch(
       sender.pendingCallOptions.push(callOptions);
     }
   }
+  sender.settleClaimed = false;
   sender.touchedAt = Date.now();
+  notifyReviewConfigSaveState();
+}
+
+export function takeReviewConfigSaveCallHandler(
+  meta: ReviewConfigSaveDispatchMeta | null,
+  phase: 'onSuccess' | 'onError' | 'onSettled'
+): ReviewConfigSaveCallOptions['onSuccess'] {
+  if (meta === null || meta.callOptionsInvoked[phase]) {
+    return undefined;
+  }
+  meta.callOptionsInvoked[phase] = true;
+  return meta.callOptions?.[phase];
 }
 
 type PendingReviewConfigPatch = {
@@ -301,10 +357,47 @@ type PendingReviewConfigPatch = {
   generation: number;
 };
 
+function rollbackPendingPatch(sender: ReviewConfigSaveSender): void {
+  const patch = sender.pendingPatch;
+  if (patch === null) {
+    return;
+  }
+  const context = sender.context;
+  const queryClient = context?.queryClient ?? sender.queryClient;
+  const queryKey = context?.queryKey ?? sender.queryKey;
+  if (
+    !sender.hasBase ||
+    sender.baseData === undefined ||
+    queryClient === null ||
+    queryKey === null
+  ) {
+    return;
+  }
+  let projected = sender.baseData;
+  for (const batch of sender.active) {
+    projected = mergeConfigPatch(projected, batch.patch);
+  }
+  const keys = Object.keys(patch) as (keyof ReviewConfigData)[];
+  const restoredFields = pickConfigFields(projected, keys);
+  queryClient.setQueryData<ReviewConfigData>(queryKey, old => {
+    if (!old) {
+      return old;
+    }
+    return { ...old, ...restoredFields };
+  });
+}
+
 function clearPendingReviewConfigPatch(sender: ReviewConfigSaveSender): void {
   if (sender.timer !== null) {
     clearTimeout(sender.timer);
     sender.timer = null;
+  }
+  // The optimistic edit was already written when the tap armed the timer.
+  // Restore the fields whose send was cancelled so a transient sign-out that
+  // does not clear the cache cannot leave unsent values behind. An epoch
+  // change owns a new cache, so leave that cache untouched.
+  if (isCurrentAuthEpoch(sender.epoch)) {
+    rollbackPendingPatch(sender);
   }
   sender.pendingPatch = null;
   sender.pendingCallOptions = [];
@@ -314,6 +407,7 @@ function clearPendingReviewConfigPatch(sender: ReviewConfigSaveSender): void {
     sender.baseData = undefined;
     sender.hasBase = false;
   }
+  notifyReviewConfigSaveState();
 }
 
 function takePendingReviewConfigPatch(
@@ -338,12 +432,15 @@ function takePendingReviewConfigPatch(
   sender.baseline = undefined;
   sender.pendingGeneration = null;
   sender.touchedAt = Date.now();
+  notifyReviewConfigSaveState();
   return { vars: { patch, baseline, coalesced: true }, callOptions, generation };
 }
 
 function beginReviewConfigSave(sender: ReviewConfigSaveSender): void {
   sender.inFlight += 1;
+  sender.settleClaimed = false;
   sender.touchedAt = Date.now();
+  notifyReviewConfigSaveState();
 }
 
 function endReviewConfigSave(sender: ReviewConfigSaveSender): void {
@@ -352,6 +449,7 @@ function endReviewConfigSave(sender: ReviewConfigSaveSender): void {
   }
   sender.touchedAt = Date.now();
   pruneReviewConfigSaveSenders(sender.touchedAt, REVIEW_CONFIG_SAVE_SENDERS_MAX);
+  notifyReviewConfigSaveState();
 }
 
 function hasPendingReviewConfigPatch(sender: ReviewConfigSaveSender): boolean {
@@ -366,6 +464,7 @@ export function hasPendingReviewConfigSave(key: string, epoch: number): boolean 
 export function beginReviewerToggleWrite(key: string, epoch: number): void {
   const sender = getReviewConfigSaveSender(key, epoch);
   sender.toggleWrites += 1;
+  sender.settleClaimed = false;
   sender.touchedAt = Date.now();
 }
 
@@ -453,20 +552,19 @@ function prepareReviewConfigSaveDispatch(
   sender.active.push(batch);
   beginReviewConfigSave(sender);
   const context = sender.context;
-  if (context !== null) {
-    const meta: ReviewConfigSaveDispatchMeta = {
-      context,
-      senderKey: input.senderKey,
-      epoch: input.epoch,
-      generation: input.generation,
-      batch,
-      queryClient: context.queryClient,
-      released: false,
-      callOptions: input.callOptions,
-      chainReservation: null,
-    };
-    dispatchMetaByPatch.set(input.patch, meta);
-  }
+  const meta: ReviewConfigSaveDispatchMeta = {
+    context,
+    senderKey: input.senderKey,
+    epoch: input.epoch,
+    generation: input.generation,
+    batch,
+    queryClient: context?.queryClient ?? sender.queryClient,
+    released: false,
+    callOptions: input.callOptions,
+    callOptionsInvoked: { onSuccess: false, onError: false, onSettled: false },
+    chainReservation: null,
+  };
+  dispatchMetaByPatch.set(input.patch, meta);
   return vars;
 }
 
@@ -511,6 +609,7 @@ export function scheduleReviewConfigSend(sender: ReviewConfigSaveSender): void {
     });
     mutate(prepared);
   }, REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+  notifyReviewConfigSaveState();
 }
 
 /**
@@ -599,6 +698,7 @@ export function releaseReviewConfigSave(
   // is allowed to exceed the cap only while those writes are active; once a
   // write settles, fold the idle entries back under the cap.
   pruneReviewConfigSaveSenders(sender.touchedAt, REVIEW_CONFIG_SAVE_SENDERS_MAX);
+  notifyReviewConfigSaveState();
   return true;
 }
 
@@ -633,14 +733,38 @@ function applyFailedPatchRollback(
   if (sender.pendingPatch !== null) {
     projected = mergeConfigPatch(projected, sender.pendingPatch);
   }
+  const queryClient = meta.queryClient ?? sender.queryClient;
+  const queryKey = meta.context?.queryKey ?? sender.queryKey;
+  if (queryClient === null || queryKey === null) {
+    return;
+  }
   const keys = Object.keys(meta.batch.patch) as (keyof ReviewConfigData)[];
   const restoredFields = pickConfigFields(projected, keys);
-  meta.queryClient.setQueryData<ReviewConfigData>(meta.context.queryKey, old => {
+  queryClient.setQueryData<ReviewConfigData>(queryKey, old => {
     if (!old) {
       return old;
     }
     return { ...old, ...restoredFields };
   });
+}
+
+function releaseSettleVars(
+  sender: ReviewConfigSaveSender,
+  vars?: ConfigPatch | ReviewConfigSaveVars
+): void {
+  if (vars === undefined || !isReviewConfigSaveVars(vars)) {
+    return;
+  }
+  const meta = dispatchMetaByPatch.get(vars.patch);
+  if (meta !== undefined) {
+    releaseReviewConfigSave(meta, 'success');
+  } else {
+    endReviewConfigSave(sender);
+  }
+}
+
+function isReviewConfigSaveWorkActive(sender: ReviewConfigSaveSender): boolean {
+  return hasPendingReviewConfigPatch(sender) || sender.inFlight > 0 || sender.toggleWrites > 0;
 }
 
 /**
@@ -656,15 +780,29 @@ export function shouldDeferReviewConfigSettle(
   if (sender === undefined) {
     return false;
   }
-  if (vars !== undefined && isReviewConfigSaveVars(vars)) {
-    const meta = dispatchMetaByPatch.get(vars.patch);
-    if (meta !== undefined) {
-      releaseReviewConfigSave(meta, 'success');
-    } else {
-      endReviewConfigSave(sender);
-    }
+  releaseSettleVars(sender, vars);
+  return isReviewConfigSaveWorkActive(sender);
+}
+
+/**
+ * Claims the single post-write settle for the current burst. Returns false
+ * when newer work is still active or another callback already claimed this
+ * burst's settle, so overlapping batches refresh the config and audit log once.
+ */
+export function claimReviewConfigSettle(
+  senderKey: string,
+  vars?: ConfigPatch | ReviewConfigSaveVars
+): boolean {
+  const sender = reviewConfigSaveSenders.get(senderKey);
+  if (sender === undefined) {
+    return true;
   }
-  return hasPendingReviewConfigPatch(sender) || sender.inFlight > 0 || sender.toggleWrites > 0;
+  releaseSettleVars(sender, vars);
+  if (isReviewConfigSaveWorkActive(sender) || sender.settleClaimed) {
+    return false;
+  }
+  sender.settleClaimed = true;
+  return true;
 }
 
 function applyOptimisticPatch(
@@ -700,6 +838,8 @@ function applyReviewConfigSave(input: ApplyReviewConfigSaveInput): void {
   if (input.context !== undefined) {
     sender.context = input.context;
   }
+  sender.queryClient = queryClient;
+  sender.queryKey = queryKey;
   const generation = input.generation ?? defaultGeneration(queryKey);
   const dirty = sender.active.length > 0 || sender.pendingPatch !== null || sender.inFlight > 0;
   if (!dirty || !sender.hasBase) {
@@ -716,6 +856,7 @@ function applyReviewConfigSave(input: ApplyReviewConfigSaveInput): void {
   if (input.callOptions !== undefined) {
     sender.pendingCallOptions.push(input.callOptions);
   }
+  sender.settleClaimed = false;
   sender.pendingGeneration = generation;
   sender.touchedAt = Date.now();
   void queryClient.cancelQueries({ queryKey });
@@ -732,17 +873,10 @@ function applyReviewConfigSave(input: ApplyReviewConfigSaveInput): void {
 export function coalesce<
   Result = unknown,
   Options extends ReviewConfigSaveCallOptions = ReviewConfigSaveCallOptions,
->(
-  input: ReviewConfigSaveCoalesceInput<Result, Options>
-): ReviewConfigSaveCoalescer<Result, Options> {
+>(input: ReviewConfigSaveCoalesceInput<Result>): ReviewConfigSaveCoalescer<Result, Options> {
   const { senderKey, epoch, queryKey, queryClient, mutation } = input;
   const getGeneration = input.nextGeneration ?? (() => defaultGeneration(queryKey));
   const context = input.context ?? null;
-
-  const callOptionsForPatch = (patch: ConfigPatch): Options | undefined => {
-    const meta = getReviewConfigSaveDispatchMeta(patch);
-    return meta?.callOptions as Options | undefined;
-  };
 
   const bindSender = (): ReviewConfigSaveSender | null => {
     if (!isReviewConfigSaveEpochCurrent(epoch)) {
@@ -750,32 +884,19 @@ export function coalesce<
     }
     const sender = getReviewConfigSaveSender(senderKey, epoch);
     sender.mutate = vars => {
-      const callOptions = callOptionsForPatch(vars.patch);
-      if (callOptions === undefined) {
-        mutation.mutate(vars);
-      } else {
-        mutation.mutate(vars, callOptions);
-      }
+      mutation.mutate(vars);
     };
     sender.mutateAsync = async vars => {
-      const callOptions = callOptionsForPatch(vars.patch);
-      if (callOptions === undefined) {
-        await mutation.mutateAsync(vars);
-        return;
-      }
-      await mutation.mutateAsync(vars, callOptions);
+      await mutation.mutateAsync(vars);
     };
     const flush = mutation.flush;
     sender.flush = flush
       ? async vars => {
-          const callOptions = callOptionsForPatch(vars.patch);
-          if (callOptions === undefined) {
-            await flush(vars);
-            return;
-          }
-          await flush(vars, callOptions);
+          await flush(vars);
         }
       : null;
+    sender.queryClient = queryClient;
+    sender.queryKey = queryKey;
     if (context !== null) {
       sender.context = context;
     }
@@ -859,10 +980,7 @@ export function coalesce<
       generation,
       callOptions: mergedCallOptions,
     });
-    if (mergedCallOptions === undefined) {
-      return mutation.mutateAsync(vars);
-    }
-    return mutation.mutateAsync(vars, mergedCallOptions as Options);
+    return mutation.mutateAsync(vars);
   };
 
   return { mutate, mutateAsync };

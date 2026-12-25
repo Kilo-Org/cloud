@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the coalesced sender state machine suite covers burst ordering, rollback, callbacks, and eviction together */
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,6 +7,7 @@ import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { type ReviewConfigData } from '@/lib/code-reviewer-config';
 
 import {
+  claimReviewConfigSettle,
   clearReviewConfigSaveSenders,
   coalesce,
   flushPendingReviewConfigSave,
@@ -220,21 +222,13 @@ describe('review config save senders', () => {
     const discardedError = vi.fn<() => void>();
     const discardedSettled = vi.fn<() => void>();
     const freshSuccess = vi.fn<() => void>();
-    const mutate =
-      vi.fn<
-        (
-          vars: ReviewConfigSaveVars,
-          options?: { onSuccess?: () => void; onError?: () => void; onSettled?: () => void }
-        ) => void
-      >();
-    const mutateAsync = vi.fn<
-      (
-        vars: ReviewConfigSaveVars,
-        options?: { onSuccess?: () => void; onError?: () => void; onSettled?: () => void }
-      ) => Promise<{ success: true }>
-    >((_vars, options) => {
-      options?.onSuccess?.();
-      options?.onSettled?.();
+    const mutate = vi.fn<(vars: ReviewConfigSaveVars) => void>();
+    const mutateAsync = vi.fn<(vars: ReviewConfigSaveVars) => Promise<{ success: true }>>(vars => {
+      const callOptions = getReviewConfigSaveDispatchMeta(vars.patch)?.callOptions as unknown as
+        | { onSuccess?: () => void; onSettled?: () => void }
+        | undefined;
+      callOptions?.onSuccess?.();
+      callOptions?.onSettled?.();
       return Promise.resolve({ success: true });
     });
 
@@ -314,14 +308,74 @@ describe('review config save senders', () => {
     expect(cancelled.pendingCallOptions).toEqual([]);
 
     const newEpoch = currentAuthEpoch();
+    const capSenders: ReturnType<typeof getReviewConfigSaveSender>[] = [];
     for (let index = 0; index < REVIEW_CONFIG_SAVE_SENDERS_MAX; index += 1) {
       vi.advanceTimersByTime(1);
-      getReviewConfigSaveSender(`org-cap-${index}:github`, newEpoch);
+      capSenders.push(getReviewConfigSaveSender(`org-cap-${index}:github`, newEpoch));
     }
 
     expect(reviewConfigSaveSenderCount()).toBe(REVIEW_CONFIG_SAVE_SENDERS_MAX);
-    expect(
-      getReviewConfigSaveSender('00000000-0000-4000-8000-000000000001:github', newEpoch)
-    ).not.toBe(cancelled);
+    // The stale-epoch cancelled sender was pruned as idle; if it had stayed
+    // non-idle, the oldest fresh sender would have been evicted instead.
+    const oldestCap = capSenders[0];
+    if (oldestCap === undefined) {
+      throw new Error('expected the oldest capped sender');
+    }
+    expect(getReviewConfigSaveSender('org-cap-0:github', newEpoch)).toBe(oldestCap);
+  });
+
+  it('rolls back a pending optimistic edit when a transient sign-out cancels its debounce', () => {
+    const epoch = currentAuthEpoch();
+    const queryClient = new QueryClient();
+    const queryKey = ['reviewConfig', '00000000-0000-4000-8000-000000000001'];
+    queryClient.setQueryData(
+      queryKey,
+      configWith({ reviewStyle: 'balanced', gateThreshold: 'warning' })
+    );
+    const mutate = vi.fn<(vars: ReviewConfigSaveVars) => void>();
+    const mutateAsync = vi.fn<(vars: ReviewConfigSaveVars) => Promise<{ success: true }>>(() =>
+      Promise.resolve({ success: true })
+    );
+    const coalescer = coalesce({
+      senderKey: '00000000-0000-4000-8000-000000000001:github',
+      epoch,
+      queryKey,
+      queryClient,
+      mutation: { mutate, mutateAsync },
+    });
+
+    coalescer.mutate({ reviewStyle: 'strict' });
+    expect(queryClient.getQueryData<ReviewConfigData>(queryKey)?.reviewStyle).toBe('strict');
+
+    // A sign-out attempt fails before its epoch bump, so the restored session
+    // must not keep the optimistic value that was never sent.
+    setSignOutActive(true);
+    vi.advanceTimersByTime(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+    setSignOutActive(false);
+
+    expect(mutate).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData<ReviewConfigData>(queryKey)?.reviewStyle).toBe('balanced');
+  });
+
+  it('claims one settle transition per burst and re-arms after a new write', () => {
+    const epoch = currentAuthEpoch();
+    const sender = getReviewConfigSaveSender('org-settle:github', epoch);
+    expect(claimReviewConfigSettle(sender.key)).toBe(true);
+    expect(claimReviewConfigSettle(sender.key)).toBe(false);
+
+    mergePendingReviewConfigPatch(sender, { reviewStyle: 'strict' });
+    expect(claimReviewConfigSettle(sender.key)).toBe(false);
+
+    sender.mutate = vars => {
+      const meta = getReviewConfigSaveDispatchMeta(vars.patch);
+      if (meta !== null) {
+        releaseReviewConfigSave(meta, 'success');
+      }
+    };
+    scheduleReviewConfigSend(sender);
+    vi.advanceTimersByTime(REVIEW_CONFIG_SAVE_DEBOUNCE_MS);
+
+    expect(claimReviewConfigSettle(sender.key)).toBe(true);
+    expect(claimReviewConfigSettle(sender.key)).toBe(false);
   });
 });

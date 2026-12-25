@@ -129,13 +129,18 @@ vi.mock('@/lib/hooks/use-single-push-route', () => ({
 // list that still names it.
 const listState = vi.hoisted(() => ({
   payload: [] as { organizationId: string; organizationName: string; role: string }[],
+  isFetched: true,
+  isFetchedAfterMount: true,
+  isFetching: false,
+  isError: false,
 }));
 vi.mock('@/lib/hooks/use-organizations-list', () => ({
   useOrganizationsList: () => ({
     data: listState.payload,
-    isFetched: true,
-    isFetching: false,
-    isError: false,
+    isFetched: listState.isFetched,
+    isFetchedAfterMount: listState.isFetchedAfterMount,
+    isFetching: listState.isFetching,
+    isError: listState.isError,
     refetch: vi.fn(),
   }),
 }));
@@ -259,6 +264,10 @@ const savedMetadata = new Map<string, string>();
 let saveCompletion: Promise<undefined> | undefined = undefined;
 
 const organizationSwitch: { set: (id: string | null) => void } = { set: () => undefined };
+/** The provider's latest published contract, so tests can await a selection phase. */
+const organizationScope: {
+  current: { selection: { status: string }; isLoaded: boolean } | undefined;
+} = { current: undefined };
 
 /**
  * The card plus the provider's own switch, which the header's account control
@@ -268,6 +277,7 @@ const organizationSwitch: { set: (id: string | null) => void } = { set: () => un
 function CardHarness({ orgList }: Readonly<{ orgList: CreditsCardOrgList }>) {
   const organization = useOrganization();
   organizationSwitch.set = organization.setOrganizationId;
+  organizationScope.current = organization;
   return createElement(CreditsCard, { enabled: true, orgList });
 }
 
@@ -413,6 +423,11 @@ beforeEach(() => {
   // The shared memberships the provider reads default to none; tests that
   // stage a stored selection set their own payload.
   listState.payload = [];
+  listState.isFetched = true;
+  listState.isFetchedAfterMount = true;
+  listState.isFetching = false;
+  listState.isError = false;
+  organizationScope.current = undefined;
   routerPush.mockReset();
   storage.read.mockReset().mockImplementation(async (key: string) => {
     await Promise.resolve();
@@ -813,8 +828,8 @@ describe('CreditsCard balance state', () => {
 
     const a = await mountCard(queryClient);
 
-    // User A renders from cache.
-    await waitFor(() => a.texts().includes('$10.00'));
+    // User A renders from cache once the organization selection and note read settle.
+    await waitFor(() => a.texts().includes('$10.00') && !a.texts().includes('SKELETON'));
     expect(a.texts()).toContain('$10.00');
     expect(a.texts()).not.toContain('SKELETON');
 
@@ -1405,6 +1420,73 @@ describe('CreditsCard organization balance source', () => {
       unmount();
     }
   });
+});
+
+describe('CreditsCard organization selection gate', () => {
+  const orgs = [
+    {
+      organizationId: 'org-a',
+      organizationName: 'Acme',
+      role: 'member',
+      balance: 1_000_000,
+    },
+  ] as OrgListEntry[];
+
+  const cases = [
+    {
+      name: 'reading',
+      expected: 'reading',
+      arrange: () => {
+        storage.read.mockReturnValue(new Promise(() => undefined));
+      },
+    },
+    {
+      name: 'awaiting-default',
+      expected: 'awaiting-default',
+      arrange: () => {
+        listState.isFetched = false;
+        listState.isFetching = true;
+      },
+    },
+    {
+      name: 'restored',
+      expected: 'restored',
+      arrange: () => {
+        savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
+        listState.payload = orgs;
+        listState.isFetched = true;
+        listState.isFetchedAfterMount = false;
+        listState.isFetching = true;
+      },
+    },
+  ] as const;
+
+  it.each(cases)(
+    'waits for the $name phase before loading balance or credit blocks',
+    async ({ expected, arrange }) => {
+      currentUser.userId = 'user-1';
+      getContextBalanceQueryFn.mockResolvedValue({ balance: 5 });
+      personalCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
+      orgCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
+      arrange();
+
+      const { renderer, unmount } = await mountCard(createTestQueryClient(), orgs);
+      try {
+        await waitFor(() => {
+          const scope = organizationScope.current;
+          return scope?.selection.status === expected && !scope.isLoaded;
+        });
+
+        expect(getContextBalanceQueryFn).not.toHaveBeenCalled();
+        expect(personalCreditBlocksQueryFn).not.toHaveBeenCalled();
+        expect(orgCreditBlocksQueryFn).not.toHaveBeenCalled();
+        expect(renders(balanceBlock(renderer), 'SKELETON')).toBe(true);
+        expect(renders(noteSlot(renderer), 'SKELETON')).toBe(true);
+      } finally {
+        unmount();
+      }
+    }
+  );
 });
 
 describe('CreditsCard add-credits entry point', () => {

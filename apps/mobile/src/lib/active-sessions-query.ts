@@ -49,7 +49,6 @@ export function useActiveSessions(options?: UseAgentSessionsOptions) {
     // every successful fetch, which is what re-rendered every live row on a
     // timer.
     refetchInterval: false,
-    staleTime: 5000,
     enabled: canRead,
   });
   const queryFn = queryOptions.queryFn;

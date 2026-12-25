@@ -111,6 +111,8 @@ describe('Android native alert title', () => {
       '<exclude domain="sharedpref" path="SecureStore.xml.bak"/>',
       '<exclude domain="sharedpref" path="home-widget-refresh.xml"/>',
       '<exclude domain="sharedpref" path="home-widget-refresh.xml.bak"/>',
+      '<exclude domain="sharedpref" path="kilo-system-search.xml"/>',
+      '<exclude domain="sharedpref" path="kilo-system-search.xml.bak"/>',
       '<exclude domain="sharedpref" path="appsflyer-data.xml"/>',
       '<exclude domain="sharedpref" path="appsflyer-data.xml.bak"/>',
       '<exclude domain="sharedpref" path="appsflyer-purchase-data.xml"/>',

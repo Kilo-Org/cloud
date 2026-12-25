@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- the row's disclosure contracts (badges, dimming, trailing columns, provider line) share one native mock harness. */
+import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { TestRenderer } from '@/test/renderer';
@@ -14,6 +15,7 @@ import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { modelPickerSlot } from '@/lib/route-registry';
 import { i18n } from '@/i18n';
 
+import { ModelSelector } from './model-selector';
 import {
   checkAccessories,
   cliCatalogOption,
@@ -554,6 +556,57 @@ describe('ModelSelector picker effort availability', () => {
     });
 
     expect(modelPickerSlot.get('unscoped')?.acceptsVariant).toBe(true);
+  });
+});
+
+describe('ModelSelector catalog normalization memoization', () => {
+  it('normalizes the catalog once per options identity across unrelated updates', () => {
+    const first = cliCatalogOption({ id: 'model-first', name: 'First Model' });
+    const options = [first];
+    const mapSpy = vi.spyOn(options, 'map');
+    const onSelect = vi.fn<(modelId: string, variant: string) => void>();
+    const props = {
+      value: first.id,
+      variant: 'low',
+      options,
+      acceptsVariant: true,
+      onSelect,
+    };
+
+    const rendered = { current: undefined as TestRenderer.ReactTestRenderer | undefined };
+    TestRenderer.act(() => {
+      rendered.current = TestRenderer.create(
+        createElement(ModelSelector, { ...props, isLoading: true })
+      );
+    });
+    const renderer = rendered.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    expect(mapSpy).toHaveBeenCalledTimes(1);
+
+    TestRenderer.act(() => {
+      renderer.update(createElement(ModelSelector, { ...props, isLoading: false }));
+    });
+    expect(mapSpy).toHaveBeenCalledTimes(1);
+    expect(textStrings(renderer.root)).toContain('First Model');
+
+    TestRenderer.act(() => {
+      renderer.update(createElement(ModelSelector, { ...props, variant: 'high' }));
+    });
+    expect(mapSpy).toHaveBeenCalledTimes(1);
+
+    const second = cliCatalogOption({ id: 'model-second', name: 'Second Model' });
+    const nextOptions = [second];
+    const nextMapSpy = vi.spyOn(nextOptions, 'map');
+    TestRenderer.act(() => {
+      renderer.update(
+        createElement(ModelSelector, { ...props, options: nextOptions, value: second.id })
+      );
+    });
+    expect(mapSpy).toHaveBeenCalledTimes(1);
+    expect(nextMapSpy).toHaveBeenCalledTimes(1);
+    expect(textStrings(renderer.root)).toContain('Second Model');
   });
 });
 

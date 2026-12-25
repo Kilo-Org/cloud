@@ -31,7 +31,9 @@ function entryMap(file, collection, errors, expected) {
   const map = new Map();
   for (const [name, entry] of entries) {
     if (collection === 'kv_namespaces' && typeof name !== 'string') {
-      errors.push(`kv_namespaces entry ${JSON.stringify(name)} must be a string name: replace it with a quoted string.`);
+      errors.push(
+        `kv_namespaces entry ${JSON.stringify(name)} must be a string name: replace it with a quoted string.`
+      );
       continue;
     }
     map.set(name, canonical(entry));

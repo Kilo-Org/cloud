@@ -265,7 +265,7 @@ test('CLI refuses duplicate JSON keys', () => {
         encoding: 'utf8',
       });
       assert.equal(result.status, 1, text);
-      assert.match(result.stderr, new RegExp(`Duplicate key ${key}: remove the repeated key`));
+      assert.match(result.stderr, new RegExp(`Duplicate key ${key} in the head file: remove the repeated key`));
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

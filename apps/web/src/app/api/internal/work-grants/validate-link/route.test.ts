@@ -495,7 +495,6 @@ beforeAll(async () => {
       integration: authorizedInstallation,
       instanceUrl: gitlabInstance,
       projectId: gitlabProject,
-      claimDelivery: async () => true,
     }
   );
   expect(response.status).toBe(202);

@@ -230,20 +230,14 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ message: 'Event received' }, { status: 200 });
       }
 
-      // Log webhook event
-      let logResult = binding ? undefined : await logWebhook(action);
-      if (logResult?.isDuplicate) {
+      // Claim the delivery before any handler work so duplicates and retries short-circuit.
+      const logResult = await logWebhook(action);
+      if (logResult.isDuplicate) {
         return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
       }
 
       const result = binding
-        ? await handleMergeRequest(parseResult.data, integration, {
-            ...binding,
-            claimDelivery: async () => {
-              logResult = await logWebhook(action);
-              return !logResult.isDuplicate;
-            },
-          })
+        ? await handleMergeRequest(parseResult.data, integration, binding)
         : await handleMergeRequest(parseResult.data, integration);
 
       // Mark webhook event as processed

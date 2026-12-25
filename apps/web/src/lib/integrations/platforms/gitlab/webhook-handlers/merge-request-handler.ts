@@ -70,7 +70,6 @@ type ProjectWebhookBinding = {
   integration: PlatformIntegration;
   projectId: number;
   instanceUrl: string;
-  claimDelivery: () => Promise<boolean>;
 };
 
 const gitLabWebhookMergeRequestIdentity = z.object({
@@ -358,9 +357,6 @@ export async function handleMergeRequestCodeReview(
           { message: 'Merge request no longer matches webhook' },
           { status: 200 }
         );
-      }
-      if (!(await binding.claimDelivery())) {
-        return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
       }
       providerRepositoryId = buildGitLabPlatformRepositoryId(binding);
     }

@@ -421,10 +421,6 @@ export function mergeHeartbeatForActiveSessions(
   current: readonly CachedActiveSession[],
   payload: HeartbeatPayload
 ): CachedActiveSession[] {
-  const currentById = new Map<string, CachedActiveSession>();
-  for (const row of current) {
-    currentById.set(row.id, row);
-  }
   const payloadIds = new Set<string>();
   let payloadHasDuplicates = false;
   for (const row of payload.sessions) {
@@ -432,6 +428,19 @@ export function mergeHeartbeatForActiveSessions(
       payloadHasDuplicates = true;
     }
     payloadIds.add(row.id);
+  }
+
+  const currentById = new Map<string, CachedActiveSession>();
+  const seenCachedPayloadIds = new Set<string>();
+  let hasConflictingCachedRow = false;
+  for (const row of current) {
+    currentById.set(row.id, row);
+    if (payloadIds.has(row.id)) {
+      if (seenCachedPayloadIds.has(row.id) || row.connectionId !== payload.connectionId) {
+        hasConflictingCachedRow = true;
+      }
+      seenCachedPayloadIds.add(row.id);
+    }
   }
 
   let removesRow = false;
@@ -443,9 +452,11 @@ export function mergeHeartbeatForActiveSessions(
   }
 
   // Build lazily: a steady-state heartbeat returns the current array itself,
-  // preserving both the array reference and the cached row order.
+  // preserving both the array reference and the cached row order. A payload id
+  // with duplicate or foreign-connection cached rows must take the rebuild path
+  // so every stale copy collapses to the single payload row.
   let result: CachedActiveSession[] | undefined =
-    removesRow || payloadHasDuplicates ? [] : undefined;
+    removesRow || payloadHasDuplicates || hasConflictingCachedRow ? [] : undefined;
   let index = 0;
   for (const row of payload.sessions) {
     const currentRow = currentById.get(row.id);
@@ -492,40 +503,52 @@ export function applySessionStatusUpdated(
   const statusUpdatedAt = update.statusUpdatedAt;
   const updateAt =
     statusUpdatedAt === undefined ? undefined : parseTimestamp(statusUpdatedAt).getTime();
-  return current.map(row => {
-    if (row.id !== update.sessionId) {
-      return row;
-    }
-    // A delayed event that predates the row the server already returned must
-    // not undo that newer status: the event says "needs input" while the row
-    // already moved on, and applying it would hold the row there until the next
-    // refresh. An event without a usable time keeps the old behaviour.
-    if (updateAt !== undefined && Number.isFinite(updateAt) && row.statusUpdatedAt !== undefined) {
-      const rowAt = parseTimestamp(row.statusUpdatedAt).getTime();
-      if (Number.isFinite(rowAt) && updateAt < rowAt) {
-        return row;
+  let result: CachedActiveSession[] | undefined = undefined;
+  let index = 0;
+  for (const row of current) {
+    let next = row;
+    if (row.id === update.sessionId) {
+      // A delayed event that predates the row the server already returned must
+      // not undo that newer status: the event says "needs input" while the row
+      // already moved on, and applying it would hold the row there until the next
+      // refresh. An event without a usable time keeps the old behaviour.
+      let isDelayed = false;
+      if (
+        updateAt !== undefined &&
+        Number.isFinite(updateAt) &&
+        row.statusUpdatedAt !== undefined
+      ) {
+        const rowAt = parseTimestamp(row.statusUpdatedAt).getTime();
+        isDelayed = Number.isFinite(rowAt) && updateAt < rowAt;
+      }
+      const isUnchanged =
+        row.status === update.status &&
+        row.scheduledAt === scheduledAt &&
+        (statusUpdatedAt === undefined || row.statusUpdatedAt === statusUpdatedAt);
+      if (!isDelayed && !isUnchanged) {
+        const updated: CachedActiveSession = { ...row, status: update.status };
+        if (scheduledAt === undefined) {
+          delete updated.scheduledAt;
+        } else {
+          updated.scheduledAt = scheduledAt;
+        }
+        if (statusUpdatedAt !== undefined) {
+          updated.statusUpdatedAt = statusUpdatedAt;
+        } else if (row.status !== update.status) {
+          delete updated.statusUpdatedAt;
+        }
+        next = updated;
       }
     }
-    if (
-      row.status === update.status &&
-      row.scheduledAt === scheduledAt &&
-      (statusUpdatedAt === undefined || row.statusUpdatedAt === statusUpdatedAt)
-    ) {
-      return row;
+    if (result) {
+      result.push(next);
+    } else if (next !== row) {
+      result = current.slice(0, index);
+      result.push(next);
     }
-    const next: CachedActiveSession = { ...row, status: update.status };
-    if (scheduledAt === undefined) {
-      delete next.scheduledAt;
-    } else {
-      next.scheduledAt = scheduledAt;
-    }
-    if (statusUpdatedAt !== undefined) {
-      next.statusUpdatedAt = statusUpdatedAt;
-    } else if (row.status !== update.status) {
-      delete next.statusUpdatedAt;
-    }
-    return next;
-  });
+    index += 1;
+  }
+  return result ?? (current as CachedActiveSession[]);
 }
 
 /**
@@ -537,9 +560,19 @@ export function applyActiveSessionTitle(
   sessionId: string,
   title: string
 ): CachedActiveSession[] {
-  return current.map(row =>
-    row.id === sessionId && row.title !== title ? { ...row, title } : row
-  );
+  let result: CachedActiveSession[] | undefined = undefined;
+  let index = 0;
+  for (const row of current) {
+    const next = row.id === sessionId && row.title !== title ? { ...row, title } : row;
+    if (result) {
+      result.push(next);
+    } else if (next !== row) {
+      result = current.slice(0, index);
+      result.push(next);
+    }
+    index += 1;
+  }
+  return result ?? (current as CachedActiveSession[]);
 }
 
 /**
@@ -584,6 +617,10 @@ export function removeActiveSessionsForConnection(
   current: readonly CachedActiveSession[],
   connectionId: string
 ): CachedActiveSession[] {
+  const hasRow = current.some(row => row.connectionId === connectionId);
+  if (!hasRow) {
+    return current as CachedActiveSession[];
+  }
   return current.filter(row => row.connectionId !== connectionId);
 }
 

@@ -88,15 +88,15 @@ export function toNumericRepositoryIds(ids: (number | string)[]): number[] {
 // unrelated. Instead we always call both hooks (one disabled) and return
 // whichever is active.
 
-export function useGitHubStatus(scope: string) {
+export function useGitHubStatus(scope: string, { enabled = true }: { enabled?: boolean } = {}) {
   const trpc = useTRPC();
   const personal = useQuery({
     ...trpc.personalReviewAgent.getGitHubStatus.queryOptions(),
-    enabled: isPersonal(scope),
+    enabled: enabled && isPersonal(scope),
   });
   const org = useQuery({
     ...trpc.organizations.reviewAgent.getGitHubStatus.queryOptions({ organizationId: scope }),
-    enabled: !isPersonal(scope),
+    enabled: enabled && !isPersonal(scope),
   });
   return isPersonal(scope) ? personal : org;
 }
@@ -116,15 +116,15 @@ export function useGitHubRepositories(scope: string, enabled: boolean) {
   return isPersonal(scope) ? personal : org;
 }
 
-export function useGitLabStatus(scope: string) {
+export function useGitLabStatus(scope: string, { enabled = true }: { enabled?: boolean } = {}) {
   const trpc = useTRPC();
   const personal = useQuery({
     ...trpc.personalReviewAgent.getGitLabStatus.queryOptions(),
-    enabled: isPersonal(scope),
+    enabled: enabled && isPersonal(scope),
   });
   const org = useQuery({
     ...trpc.organizations.reviewAgent.getGitLabStatus.queryOptions({ organizationId: scope }),
-    enabled: !isPersonal(scope),
+    enabled: enabled && !isPersonal(scope),
   });
   return isPersonal(scope) ? personal : org;
 }

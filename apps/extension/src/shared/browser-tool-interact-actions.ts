@@ -142,9 +142,14 @@ const verifyTypingTargetAndFocus = async (input: {
   readonly session: BrowserToolInteractSession;
   readonly target: BrowserToolUniqueTarget;
   readonly targetText: string;
-}): Promise<string | undefined> =>
-  (await verifyTargetStillPlain(input)) ??
-  (await verifyFocusedStillPlain(input.session, input.guard, input.targetText));
+}): Promise<string | undefined> => {
+  const [targetBlocked, focusBlocked] = await Promise.all([
+    verifyTargetStillPlain(input),
+    verifyFocusedStillPlain(input.session, input.guard, input.targetText),
+  ]);
+
+  return targetBlocked ?? focusBlocked;
+};
 
 const resolveTargetOrError = async (
   session: BrowserToolInteractSession,

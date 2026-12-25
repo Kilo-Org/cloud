@@ -3,6 +3,8 @@ import {
   UTS_EXCHANGE_POLICY,
   type WorkGrantExchangeRule,
 } from '@kilocode/uts-contracts';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SHARED_OPERATION_DEADLINE_MS } from '../../src/db/client';
 import type * as DbClient from '../../src/db/client';
@@ -21,9 +23,11 @@ const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const ACCOUNT_ID = '22222222-2222-4222-8222-222222222222';
 const RESOLVED_ID = '33333333-3333-4333-8333-333333333333';
 const PARENT_ID = '44444444-4444-4444-8444-444444444444';
+const PARENT_ACCOUNT_ID = '88888888-8888-4888-8888-888888888888';
 const GRANT_ID = '55555555-5555-4555-8555-555555555555';
 const CONNECTION_ID = 'conn_live';
 const WORKOS_ORG = 'workos_org_live';
+const dialect = new PgDialect();
 
 const actor = 'security-auto-analysis';
 const scope = 'cloud-agent-next:security-analysis.control';
@@ -82,6 +86,8 @@ function candidate(
       ssoConnectionId?: string | null;
       ssoOrganizationId?: string | null;
     } | null;
+    accountId?: string;
+    parentAccountId?: string;
   } = {}
 ) {
   const source = {
@@ -103,19 +109,25 @@ function candidate(
           ssoOrganizationId: source.ssoOrganizationId,
           ...overrides.parent,
         };
+  const accountId = overrides.accountId ?? ACCOUNT_ID;
+  const parentAccountId = overrides.parentAccountId ?? ACCOUNT_ID;
   const binding = {
-    accountId: ACCOUNT_ID,
+    accountId,
     orgId: source.orgId,
     ssoConnectionId: source.ssoConnectionId,
     primaryEmail: 'alice@example.com',
   };
+  const parentBinding = {
+    accountId: parentAccountId,
+    orgId: parentFields?.orgId ?? source.orgId,
+    ssoConnectionId: parentFields?.ssoConnectionId ?? source.ssoConnectionId,
+    primaryEmail: parentAccountId === accountId ? 'alice@example.com' : 'parent@example.com',
+  };
+  const hasParent = source.parentGrantId !== null && overrides.parent !== null;
   return {
     source,
-    parent: source.parentGrantId === null || overrides.parent === null ? null : parentFields,
-    chain:
-      source.parentGrantId === null || overrides.parent === null
-        ? [binding]
-        : [binding, { ...binding }],
+    parent: hasParent ? parentFields : null,
+    chain: hasParent ? [binding, parentBinding] : [binding],
   };
 }
 
@@ -149,21 +161,50 @@ let txCalls = 0;
 let lockRows: unknown[] = [];
 let eligibleRows: unknown[] = [];
 let lockIndex = 0;
+let selectLogs: {
+  joins: string[];
+  where: { sql: string; params: unknown[] } | null;
+  lockMode: string | null;
+}[] = [];
+let executeLogs: { sql: string; params: unknown[]; text: string }[] = [];
+
+function compile(value: unknown): { sql: string; params: unknown[] } {
+  if (value !== null && typeof value === 'object' && 'queryChunks' in value)
+    return dialect.sqlToQuery(value as SQL);
+  return { sql: String(value), params: [] };
+}
+
+function statementText(query: unknown): { sql: string; params: unknown[]; text: string } {
+  const compiled = compile(query);
+  const text = `${compiled.sql} ${compiled.params
+    .map(param => (typeof param === 'string' ? param : JSON.stringify(param)))
+    .join(' ')}`;
+  return { ...compiled, text };
+}
 
 function builder() {
   let locked = false;
   let limited = false;
+  const record: {
+    joins: string[];
+    where: { sql: string; params: unknown[] } | null;
+    lockMode: string | null;
+  } = { joins: [], where: null, lockMode: null };
   const query = {
     from() {
+      record.joins.push('from');
       return query;
     },
     innerJoin() {
+      record.joins.push('inner');
       return query;
     },
     leftJoin() {
+      record.joins.push('left');
       return query;
     },
-    where() {
+    where(condition?: unknown) {
+      if (condition !== undefined) record.where = compile(condition);
       return query;
     },
     orderBy() {
@@ -173,11 +214,13 @@ function builder() {
       limited = true;
       return query;
     },
-    for() {
+    for(mode?: string) {
       locked = true;
+      record.lockMode = mode ?? null;
       return query;
     },
     then(onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) {
+      selectLogs.push({ ...record });
       let rows: unknown[];
       if (locked) {
         const row = lockRows[lockIndex];
@@ -194,40 +237,17 @@ function builder() {
   return query;
 }
 
-function queryText(query: unknown): string {
-  const parts: string[] = [];
-  const walk = (node: unknown, depth: number): void => {
-    if (depth > 12 || node === null || node === undefined) return;
-    if (typeof node === 'string' || typeof node === 'number') {
-      parts.push(String(node));
-      return;
-    }
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item, depth + 1);
-      return;
-    }
-    if (typeof node === 'object') {
-      const obj = node as Record<string, unknown>;
-      if ('queryChunks' in obj) {
-        walk(obj.queryChunks, depth + 1);
-        return;
-      }
-      if (Array.isArray(obj.value)) walk(obj.value, depth + 1);
-    }
-  };
-  walk(query, 0);
-  return parts.join(' ');
-}
-
 function fakeTx() {
   return {
     select: () => builder(),
+    insert: () => ({ values: async () => undefined }),
     execute: async (query: unknown) => {
-      const text = queryText(query);
-      if (text.includes('pg_try_advisory_xact_lock_shared')) {
+      const statement = statementText(query);
+      executeLogs.push(statement);
+      if (statement.text.includes('pg_try_advisory_xact_lock_shared')) {
         return { rows: [{ locked: true }] };
       }
-      if (text.includes('fenced')) return { rows: [{ fenced: false }] };
+      if (statement.text.includes('fenced')) return { rows: [{ fenced: false }] };
       return { rows: [] };
     },
   };
@@ -308,6 +328,8 @@ beforeEach(() => {
   lockRows = [];
   eligibleRows = [{ id: RESOLVED_ID }];
   lockIndex = 0;
+  selectLogs = [];
+  executeLogs = [];
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.withIdentityStore.mockImplementation(
     async (
@@ -363,6 +385,144 @@ describe('work source exchange optimization', () => {
     // which repeats the deduped authority read and re-reads the resolved membership.
     expect(orgs).toHaveBeenCalledTimes(3);
     expect(sso).toHaveBeenCalledTimes(2);
+  });
+
+  it('batches parent, authorizer and effective-subject fences in one authority probe without a parentSource join', async () => {
+    mocks.workSourceExchangeCandidate.mockResolvedValue(
+      candidate({ parentAccountId: PARENT_ACCOUNT_ID })
+    );
+    lockRows = [parentRow({ authorizer: PARENT_ACCOUNT_ID }), childRow()];
+    const { value } = ports('owner');
+    const validateLink = vi.fn(async () => 'valid' as const);
+    const resolvePrincipal = vi.fn(async () => ({
+      status: 'resolved' as const,
+      subject: RESOLVED_ID,
+    }));
+    const { store } = workStore(value);
+
+    const response = await exchangeWorkSource(
+      exchangeRequestInput({ store, validateLink, resolvePrincipal })
+    );
+
+    expect(response.status).toBe(200);
+    expect(selectLogs.every(entry => !entry.joins.includes('left'))).toBe(true);
+    const sharedLockStatements = executeLogs.filter(entry =>
+      entry.text.includes('pg_try_advisory_xact_lock_shared')
+    );
+    expect(sharedLockStatements).toHaveLength(1);
+    const fencedStatements = executeLogs.filter(entry => entry.text.includes('fenced'));
+    expect(fencedStatements).toHaveLength(1);
+    for (const subject of [ACCOUNT_ID, PARENT_ACCOUNT_ID, RESOLVED_ID]) {
+      expect(sharedLockStatements[0]?.text).toContain(subject);
+      expect(fencedStatements[0]?.text).toContain(subject);
+    }
+  });
+
+  it('returns null for a derived grant chain before authority reads or a transaction', async () => {
+    const binding = {
+      accountId: ACCOUNT_ID,
+      orgId: ORG_ID,
+      ssoConnectionId: CONNECTION_ID,
+      primaryEmail: 'alice@example.com',
+    };
+    mocks.workSourceChain.mockResolvedValue([binding, { ...binding }]);
+    const { value, orgs, sso } = ports('owner');
+    const { store } = workStore(value);
+
+    const result = await store.derive({
+      environment: 'development',
+      grantId: GRANT_ID,
+      actor,
+      rule,
+      target,
+    });
+
+    expect(result).toBeNull();
+    expect(orgs).not.toHaveBeenCalled();
+    expect(sso).not.toHaveBeenCalled();
+    expect(txCalls).toBe(0);
+  });
+
+  it('locks a root derive once, skips the shared fence lock, and folds liveness filters into FOR UPDATE', async () => {
+    const binding = {
+      accountId: ACCOUNT_ID,
+      orgId: ORG_ID,
+      ssoConnectionId: CONNECTION_ID,
+      primaryEmail: 'alice@example.com',
+    };
+    mocks.workSourceChain.mockResolvedValue([binding]);
+    lockRows = [
+      {
+        accountId: ACCOUNT_ID,
+        purpose: rule.purpose,
+        orgId: ORG_ID,
+        clientId: 'client',
+        audience: rule.subjectAudience,
+        principal: 'security_actor',
+        ssoConnectionId: CONNECTION_ID,
+        ssoOrganizationId: WORKOS_ORG,
+        target: root,
+      },
+    ];
+    eligibleRows = [];
+    const { value, orgs, sso } = ports('member');
+    const { store } = workStore(value);
+
+    const result = await store.derive({
+      environment: 'development',
+      grantId: GRANT_ID,
+      actor,
+      rule,
+      target,
+    });
+
+    expect(result).toBeNull();
+    expect(orgs).toHaveBeenCalledTimes(1);
+    expect(sso).toHaveBeenCalledTimes(1);
+    expect(txCalls).toBe(1);
+    expect(selectLogs).toHaveLength(1);
+    expect(selectLogs[0]?.lockMode).toBe('update');
+    expect(selectLogs[0]?.joins).not.toContain('left');
+    expect(selectLogs[0]?.joins.filter(join => join === 'inner')).toHaveLength(2);
+    const where = selectLogs[0]?.where;
+    expect(where?.sql).toMatch(/revocations/);
+    expect(where?.sql).toMatch(/allowed_scopes/);
+    expect(where?.params).toEqual(
+      expect.arrayContaining(['development', actor, rule.purpose, rule.targetScope])
+    );
+    expect(
+      executeLogs.filter(entry => entry.text.includes('pg_try_advisory_xact_lock_shared'))
+    ).toHaveLength(0);
+    expect(executeLogs.filter(entry => entry.text.includes('fenced'))).toHaveLength(1);
+    expect(executeLogs).toHaveLength(2);
+  });
+
+  it('batches the root live-source authority fence into one shared lock and probe', async () => {
+    const binding = {
+      accountId: ACCOUNT_ID,
+      orgId: ORG_ID,
+      ssoConnectionId: CONNECTION_ID,
+      primaryEmail: 'alice@example.com',
+    };
+    mocks.workSourceChain.mockResolvedValue([binding]);
+    lockRows = [childRow({ parentGrantId: null, root: null })];
+    const { value } = ports('owner');
+    const { store } = workStore(value);
+
+    const result = await store.findRoot({
+      environment: 'development',
+      grantId: GRANT_ID,
+      actor,
+      rule,
+    });
+
+    expect(result).toEqual({ target, org_id: ORG_ID });
+    expect(selectLogs).toHaveLength(1);
+    expect(selectLogs[0]?.joins).not.toContain('left');
+    expect(
+      executeLogs.filter(entry => entry.text.includes('pg_try_advisory_xact_lock_shared'))
+    ).toHaveLength(1);
+    expect(executeLogs.filter(entry => entry.text.includes('fenced'))).toHaveLength(1);
   });
 
   it('returns invalid_grant for a missing or revoked candidate before callbacks, RPCs or a transaction', async () => {

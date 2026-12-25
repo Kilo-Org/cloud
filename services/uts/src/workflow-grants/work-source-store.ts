@@ -54,14 +54,14 @@ import {
 import { lockSubject } from '../subjects/authority-locks';
 import {
   assertAuthorityFence,
-  authorityAnswerFenced,
+  authorityAnswerVersion,
   membershipAdmits,
   membershipAuthorityFenced,
   orgAuthorityIsMember,
   orgAuthorityRole,
   originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
-  subjectAuthorityHeld,
+  subjectsAuthorityFenced,
 } from '../subjects/selected-sso';
 import { effectiveSsoBinding } from './effective-sso';
 import {
@@ -132,7 +132,6 @@ export type WorkSources = {
   }): Promise<{ outcome: 'revoked' | 'not_found'; feed_entries: FeedEntry[] }>;
 };
 
-const parentSource = alias(sources, 'parent_source');
 const grantRow = alias(workflowGrants, 'grant_row');
 
 /** The Webhook bot account an organization's inbound triggers act as. */
@@ -214,13 +213,11 @@ function sourceQuery(tx: UtsDb, input: RootLookup, exchange?: ExchangeInput) {
       createdAt: grant.createdAt,
       principal: sources.principal,
       parentGrantId: sources.parentGrantId,
-      root: parentSource.target,
       ...effectiveSsoBinding(grant),
     })
     .from(grant)
     .innerJoin(sources, eq(sources.grantId, grant.id))
     .innerJoin(accounts, eq(accounts.id, grant.accountId))
-    .leftJoin(parentSource, eq(parentSource.grantId, sources.parentGrantId))
     .where(
       and(
         identity,
@@ -246,32 +243,44 @@ function sourceQuery(tx: UtsDb, input: RootLookup, exchange?: ExchangeInput) {
     );
 }
 
-async function verifyLiveSource(
-  tx: UtsDb,
-  current: LiveSource,
+function sourceFenceVersion(orgId: string | null, authority: SourceAuthority): number | undefined {
+  return orgId === null ? undefined : authorityAnswerVersion(authority.answer);
+}
+
+function addFenceVersion(
+  versions: Map<string, number>,
+  subject: string,
+  version: number | undefined
+) {
+  if (version === undefined) return;
+  const current = versions.get(subject);
+  if (current === undefined || version < current) versions.set(subject, version);
+}
+
+function liveSourceAllows(
+  current: {
+    orgId: string | null;
+    principal: string;
+    ssoConnectionId: string | null;
+    ssoOrganizationId: string | null;
+  },
   authority: SourceAuthority,
   rule: WorkGrantExchangeRule,
   exchanging: boolean,
   grantId: string,
   admitted: boolean | undefined
-): Promise<LiveSource | null> {
-  if (await subjectAuthorityHeld(tx, current.authorizer)) return null;
-  if (
-    current.orgId !== null &&
-    (await authorityAnswerFenced(tx, current.authorizer, authority.answer))
-  )
-    return null;
+): boolean {
   if (
     !originalConnectionLive(authority.sessionSso, {
       connection: current.ssoConnectionId,
       organization: current.ssoOrganizationId,
     })
   )
-    return null;
-  if (admitted === false) return null;
+    return false;
+  if (admitted === false) return false;
   if (admitted === undefined && !authorityAdmits(current, authority, rule, exchanging, grantId))
-    return null;
-  return current;
+    return false;
+  return true;
 }
 
 async function liveSource(
@@ -281,15 +290,12 @@ async function liveSource(
 ): Promise<LiveSource | null> {
   const [current] = await sourceQuery(tx, input).for('share', { of: grantRow });
   if (current === undefined) return null;
-  return await verifyLiveSource(
-    tx,
-    current,
-    authority,
-    input.rule,
-    false,
-    input.grantId,
-    undefined
-  );
+  const versions = new Map<string, number>();
+  addFenceVersion(versions, current.authorizer, sourceFenceVersion(current.orgId, authority));
+  if (await subjectsAuthorityFenced(tx, [current.authorizer], versions)) return null;
+  if (!liveSourceAllows(current, authority, input.rule, false, input.grantId, undefined))
+    return null;
+  return { ...current, root: null };
 }
 
 /**
@@ -304,9 +310,12 @@ async function lockExchangeSource(
   ancestorAuthority: SourceAuthority | undefined,
   candidate: WorkSourceExchangeCandidate,
   admitted: boolean,
-  parentAdmitted: boolean | undefined
+  parentAdmitted: boolean | undefined,
+  effectiveFence?: { subject: string; authorityVersion: number | undefined }
 ): Promise<LiveSource | null> {
   const parentGrantId = candidate.source.parentGrantId;
+  let parent: Omit<LiveSource, 'root'> | undefined;
+  let parentTarget: string | null = null;
   if (parentGrantId !== null) {
     if (
       ancestorAuthority === undefined ||
@@ -314,7 +323,7 @@ async function lockExchangeSource(
       parentAdmitted === undefined
     )
       return null;
-    const [parent] = await sourceQuery(tx, { ...input, grantId: parentGrantId }).for('share', {
+    [parent] = await sourceQuery(tx, { ...input, grantId: parentGrantId }).for('share', {
       of: grantRow,
     });
     if (parent === undefined) return null;
@@ -325,18 +334,7 @@ async function lockExchangeSource(
       parent.ssoOrganizationId !== candidate.parent.ssoOrganizationId
     )
       return null;
-    if (
-      (await verifyLiveSource(
-        tx,
-        parent,
-        ancestorAuthority,
-        input.rule,
-        false,
-        parentGrantId,
-        parentAdmitted
-      )) === null
-    )
-      return null;
+    parentTarget = parent.target;
   }
   const [current] = await sourceQuery(tx, input, input).for('share', { of: grantRow });
   if (current === undefined) return null;
@@ -348,7 +346,38 @@ async function lockExchangeSource(
     current.ssoOrganizationId !== candidate.source.ssoOrganizationId
   )
     return null;
-  return await verifyLiveSource(tx, current, authority, input.rule, true, input.grantId, admitted);
+  const subjects = [current.authorizer];
+  const versions = new Map<string, number>();
+  addFenceVersion(versions, current.authorizer, sourceFenceVersion(current.orgId, authority));
+  if (parent !== undefined && ancestorAuthority !== undefined) {
+    subjects.push(parent.authorizer);
+    addFenceVersion(
+      versions,
+      parent.authorizer,
+      sourceFenceVersion(parent.orgId, ancestorAuthority)
+    );
+  }
+  if (effectiveFence !== undefined) {
+    subjects.push(effectiveFence.subject);
+    addFenceVersion(versions, effectiveFence.subject, effectiveFence.authorityVersion);
+  }
+  if (await subjectsAuthorityFenced(tx, subjects, versions)) return null;
+  if (
+    parent !== undefined &&
+    ancestorAuthority !== undefined &&
+    (parentGrantId === null ||
+      !liveSourceAllows(
+        parent,
+        ancestorAuthority,
+        input.rule,
+        false,
+        parentGrantId,
+        parentAdmitted
+      ))
+  )
+    return null;
+  if (!liveSourceAllows(current, authority, input.rule, true, input.grantId, admitted)) return null;
+  return { ...current, root: parentGrantId === null ? null : parentTarget };
 }
 
 export async function lockLiveWorkSourceRoot(
@@ -437,6 +466,15 @@ async function resolveChainAuthorities(
  * The authority chain a work source check walks, read on the request's connection before its
  * transaction: the grant itself and, when it derives from another, that ancestor.
  */
+function authorityBindings(chain: readonly WorkSourceExchangeBinding[]) {
+  return chain.map(binding => ({
+    accountId: binding.accountId,
+    orgId: binding.orgId,
+    ssoConnectionId: binding.ssoConnectionId,
+    primaryEmail: binding.primaryEmail ?? null,
+  }));
+}
+
 async function chainAuthorities(
   store: IdentityStore,
   ports: AuthorityPorts,
@@ -444,16 +482,7 @@ async function chainAuthorities(
   personalMode: PersonalDomainSsoMode
 ): Promise<ChainEntry[]> {
   const chain = await store.drizzle(db => workSourceChain(db, grantId));
-  return await resolveChainAuthorities(
-    ports,
-    chain.map(binding => ({
-      accountId: binding.accountId,
-      orgId: binding.orgId,
-      ssoConnectionId: binding.ssoConnectionId,
-      primaryEmail: binding.primaryEmail ?? null,
-    })),
-    personalMode
-  );
+  return await resolveChainAuthorities(ports, authorityBindings(chain), personalMode);
 }
 
 /**
@@ -605,12 +634,19 @@ export function workSources(
     async derive(input) {
       const { environment, grantId, actor, rule, target } = input;
       return withIdentityStore(connectionString, context, async store => {
-        const [binding, parent] = await chainAuthorities(store, ports, grantId, personalMode);
+        const chain = await store.drizzle(db => workSourceChain(db, grantId));
+        if (chain.length !== 1) return null;
+        const [binding] = await resolveChainAuthorities(
+          ports,
+          authorityBindings(chain),
+          personalMode
+        );
         if (binding === undefined) return null;
         return store.transaction(async tx => {
           await lockSubject(tx, binding.accountId);
-          await assertAuthorityFence(tx, binding.accountId, binding.answer);
-          if (parent !== undefined) await assertAuthorityFence(tx, parent.accountId, parent.answer);
+          await assertAuthorityFence(tx, binding.accountId, binding.answer, {
+            subjectLocked: true,
+          });
           const g = grantRow;
           const [root] = await tx
             .select({
@@ -624,15 +660,33 @@ export function workSources(
             })
             .from(g)
             .innerJoin(sources, and(eq(sources.grantId, g.id), eq(sources.kind, 'root')))
+            .innerJoin(accounts, eq(accounts.id, g.accountId))
             .where(
               and(
                 eq(g.id, grantId),
                 eq(g.requestingWorkload, actor),
-                eq(g.accountId, binding.accountId)
+                eq(g.accountId, binding.accountId),
+                eq(g.status, 'active'),
+                eq(g.purpose, rule.purpose),
+                eq(sources.environment, environment),
+                sql`${rule.targetScope} = any(${g.allowedScopes})`,
+                eq(accounts.status, 'active'),
+                sql`(${accounts.revokedBefore} is null or ${accounts.revokedBefore} < ${g.createdAt})`,
+                sql`not exists (select 1 from ${revocations}
+                  where ${revocations.kind} = 'subject' and ${revocations.subjectId} = ${g.accountId}
+                    and ${revocations.revokedBefore} >= ${g.createdAt})`
               )
             )
             .for('update', { of: g });
-          if (root === undefined || (await liveSource(tx, input, binding)) === null) return null;
+          if (
+            root === undefined ||
+            !originalConnectionLive(binding.sessionSso, {
+              connection: root.ssoConnectionId,
+              organization: root.ssoOrganizationId,
+            }) ||
+            !authorityAdmits(root, binding, rule, false, grantId)
+          )
+            return null;
 
           const [existing] = await tx
             .select({ id: g.id, status: g.status })
@@ -875,6 +929,28 @@ export function workSources(
           const { authority, ancestor, admitted, parentAdmitted } = checked;
 
           return store.transaction<WorkSourceExchange>(async tx => {
+            let effectiveFence:
+              | { subject: string; authorityVersion: number | undefined }
+              | undefined;
+            if (pendingLink === null && !pendingResolve) {
+              const { principal, orgId } = candidate.source;
+              if (
+                orgId !== null &&
+                (principal === 'webhook_bot' || principal === 'security_actor')
+              ) {
+                const effectiveSubject =
+                  principal === 'webhook_bot' ? webhookBot(orgId) : resolvedSubject;
+                if (effectiveSubject !== null) {
+                  effectiveFence = {
+                    subject: effectiveSubject,
+                    authorityVersion:
+                      membership === null || membership.kind === 'unavailable'
+                        ? undefined
+                        : membership.authorityVersion,
+                  };
+                }
+              }
+            }
             const live = await lockExchangeSource(
               tx,
               input,
@@ -882,7 +958,8 @@ export function workSources(
               ancestor,
               candidate,
               admitted,
-              parentAdmitted
+              parentAdmitted,
+              effectiveFence
             );
             if (live === null) return { outcome: 'invalid_grant' };
             if (pendingLink !== null) {
@@ -910,19 +987,6 @@ export function workSources(
               const effectiveSubject =
                 live.principal === 'webhook_bot' ? webhookBot(orgId) : resolvedSubject;
               if (effectiveSubject === null) return { outcome: 'resolve_principal', org_id: orgId };
-              // The token's subject is reassigned to this effective subject, so fence its
-              // prefetched membership here (shared subject lock + prepared hold + version), not
-              // only the authorizer fenced in the live source lock.
-              if (
-                await membershipAuthorityFenced(
-                  tx,
-                  effectiveSubject,
-                  membership === null || membership.kind === 'unavailable'
-                    ? undefined
-                    : membership.authorityVersion
-                )
-              )
-                return { outcome: 'invalid_grant' };
               const [eligible] = await tx
                 .select({ id: accounts.id })
                 .from(accounts)

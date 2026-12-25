@@ -325,23 +325,88 @@ export function parseNumstatZ(raw) {
   return entries;
 }
 
-/**
- * In a shallow clone, git reports a cut-off commit as a root commit, so its diff
- * is the whole repository. If the range holds one, fetch the full history first,
- * without old file contents: git loads the few that the range needs.
- */
-function ensureCompleteRange(repoDir, commits) {
+const INITIAL_DEEPEN_DEPTH = 64;
+
+function readShallowBoundaries(repoDir) {
   const shallowFile = git(repoDir, [
     'rev-parse',
     '--path-format=absolute',
     '--git-path',
     'shallow',
   ]).trim();
-  if (!existsSync(shallowFile)) return false;
-  const cutOff = new Set(readFileSync(shallowFile, 'utf8').split('\n').filter(Boolean));
-  if (!commits.some(commit => cutOff.has(commit))) return false;
-  git(repoDir, ['fetch', '--unshallow', '--filter=blob:none', '--no-tags', '--quiet']);
-  return true;
+  if (!existsSync(shallowFile)) return new Set();
+  return new Set(readFileSync(shallowFile, 'utf8').split('\n').filter(Boolean));
+}
+
+function sameCommitSet(left, right) {
+  return left.size === right.size && [...left].every(commit => right.has(commit));
+}
+
+function rootCommits(repoDir, rev) {
+  return git(repoDir, ['rev-list', '--max-parents=0', rev]).trim().split('\n').filter(Boolean);
+}
+
+/**
+ * Returns true when every commit in `commits` descends from `ancestor`.
+ * Callers only check commits reachable from `headSha`, so any commit missing
+ * from the ancestry path could be an ancestor of a shallow boundary commit.
+ */
+function ancestorOfEveryCommit(repoDir, ancestor, headSha, commits) {
+  const descendants = new Set(
+    git(repoDir, ['rev-list', '--ancestry-path', `${ancestor}..${headSha}`])
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+  );
+  return commits.every(commit => descendants.has(commit));
+}
+
+function rangeNeedsDeepening(repoDir, baseSha, headSha, commits, cutOff) {
+  if (cutOff.size === 0) return false;
+  if (commits.some(commit => cutOff.has(commit))) return true;
+  if (commits.length === 0) return false;
+  const baseBoundaries = rootCommits(repoDir, baseSha).filter(commit => cutOff.has(commit));
+  if (baseBoundaries.length === 0) return false;
+  // A shallow boundary on the base path hides its parents. If any range commit
+  // does not descend from that boundary, it may actually be one of those hidden
+  // ancestors of base and must be excluded by deepening the base history.
+  return baseBoundaries.some(
+    boundary => !ancestorOfEveryCommit(repoDir, boundary, headSha, commits)
+  );
+}
+
+/**
+ * In a shallow clone, git reports a cut-off commit as a root commit, so its diff
+ * is the whole repository. If the range holds one, or a shallow base hides the
+ * fork point, deepen both endpoints in bounded steps until the range is complete,
+ * without old file contents: git loads the few old blobs the range needs.
+ */
+function ensureCompleteRange(repoDir, baseSha, headSha, commits) {
+  let cutOff = readShallowBoundaries(repoDir);
+  if (!rangeNeedsDeepening(repoDir, baseSha, headSha, commits, cutOff)) return commits;
+  const endpoints = baseSha === headSha ? [headSha] : [baseSha, headSha];
+  let depth = INITIAL_DEEPEN_DEPTH;
+  for (;;) {
+    git(repoDir, [
+      'fetch',
+      `--deepen=${depth}`,
+      '--filter=blob:none',
+      '--no-tags',
+      '--quiet',
+      'origin',
+      ...endpoints,
+    ]);
+    depth *= 2;
+    const nextCutOff = readShallowBoundaries(repoDir);
+    const nextCommits = listCommits(repoDir, baseSha, headSha);
+    if (!rangeNeedsDeepening(repoDir, baseSha, headSha, nextCommits, nextCutOff)) {
+      return nextCommits;
+    }
+    if (sameCommitSet(nextCutOff, cutOff)) {
+      throw new Error('shallow history stopped deepening before reaching the scan range');
+    }
+    cutOff = nextCutOff;
+  }
 }
 
 function listCommits(repoDir, baseSha, headSha) {
@@ -361,10 +426,12 @@ export function scanCommitRange(args) {
     return 0;
   }
 
-  let commits = listCommits(args.repoDir, baseSha, headSha);
-  if (ensureCompleteRange(args.repoDir, commits)) {
-    commits = listCommits(args.repoDir, baseSha, headSha);
-  }
+  const commits = ensureCompleteRange(
+    args.repoDir,
+    baseSha,
+    headSha,
+    listCommits(args.repoDir, baseSha, headSha)
+  );
 
   if (commits.length === 0) {
     console.log('No commits in range; nothing to scan.');

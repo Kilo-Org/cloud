@@ -26,6 +26,15 @@ import {
   recordAdminAction,
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import {
+  CODE_REVIEW_OWNERSHIP_TYPES,
+  CODE_REVIEW_RETRY_ACCOUNTING_MODES,
+  type CodeReviewErrorAnalysis,
+  type CodeReviewErrorCategory,
+  type CodeReviewOverviewStats,
+  type CodeReviewOwnershipType,
+  type CodeReviewQueueHealthStats,
+} from '@/lib/code-reviews/admin-contracts';
 
 function billingErrorCondition(terminalReasonColumn: PgColumn, errorMessageColumn: PgColumn): SQL {
   return (
@@ -103,7 +112,7 @@ const excludeModelNotFoundAttempt = excludeModelNotFoundSqlCondition(
  * Reasons deliberately absent (user_cancelled, superseded) are not failures and
  * never reach this expression.
  */
-const TERMINAL_REASON_LABELS: Record<string, string> = {
+const TERMINAL_REASON_LABELS: Record<string, CodeReviewErrorCategory> = {
   github_installation_required: 'Action Required',
   [GITHUB_IP_ALLOW_LIST_ERROR]: 'Action Required',
   gitlab_project_access_required: 'Action Required',
@@ -192,7 +201,7 @@ function buildErrorCategoryExpr(terminalReasonColumn: PgColumn, errorMessageColu
       sql.raw(' OR ')
     );
 
-  return sql<string>`CASE
+  return sql<CodeReviewErrorCategory>`CASE
   ${sql.join(reasonCases, sql.raw(' '))}
   WHEN ${errorMessageColumn} LIKE '%sandbox storage full%' OR ${errorMessageColumn} LIKE '%admission rejected%' OR ${errorMessageColumn} LIKE '%storage full%' THEN 'Sandbox Capacity'
   WHEN ${errorMessageColumn} LIKE '%connect to the sandbox%' OR ${errorMessageColumn} LIKE '%Sandbox connection failed%' OR ${errorMessageColumn} LIKE '%container shut down%' THEN 'Sandbox Connection'
@@ -235,9 +244,9 @@ const FilterSchemaShape = {
   endDate: z.string().datetime(), // ISO datetime string
   userId: z.string().min(1).optional(), // Filter by specific user
   organizationId: z.string().uuid().optional(), // Filter by specific organization
-  ownershipType: z.enum(['all', 'personal', 'organization']).optional().default('all'),
+  ownershipType: z.enum(CODE_REVIEW_OWNERSHIP_TYPES).optional().default('all'),
   retryAccountingMode: z
-    .enum(['final_outcome', 'all_attempts'])
+    .enum(CODE_REVIEW_RETRY_ACCOUNTING_MODES)
     .optional()
     .default('final_outcome'),
 };
@@ -272,7 +281,7 @@ const intervalLengthValidation = {
 const ScopeFilterSchema = z.object({
   userId: z.string().min(1).optional(),
   organizationId: z.string().uuid().optional(),
-  ownershipType: z.enum(['all', 'personal', 'organization']).optional().default('all'),
+  ownershipType: z.enum(CODE_REVIEW_OWNERSHIP_TYPES).optional().default('all'),
 });
 
 const FilterSchema = z
@@ -304,7 +313,7 @@ type ScopeFilterInput = z.infer<typeof ScopeFilterSchema>;
 function buildOwnershipFilter(
   userId?: string,
   organizationId?: string,
-  ownershipType?: 'all' | 'personal' | 'organization'
+  ownershipType?: CodeReviewOwnershipType
 ): SQL | undefined {
   const conditions: SQL[] = [];
 
@@ -402,7 +411,10 @@ const EMPTY_DASHBOARD_OVERVIEW: DashboardOverviewStats = {
   billing_error_count: 0,
 };
 
-function mapOverviewStats(input: FilterInput, stats: DashboardOverviewStats) {
+function mapOverviewStats(
+  input: FilterInput,
+  stats: DashboardOverviewStats
+): CodeReviewOverviewStats {
   const total = Number(stats.total_reviews) || 0;
   const completedCount = Number(stats.completed_count) || 0;
   const failedCount = Number(stats.failed_count) || 0;
@@ -586,7 +598,9 @@ async function getDashboardAggregateData(input: FilterInput) {
   return { overview, daily, performance, waitTime, ownershipBreakdown };
 }
 
-async function getQueueHealthStatsData(input: ScopeFilterInput) {
+async function getQueueHealthStatsData(
+  input: ScopeFilterInput
+): Promise<CodeReviewQueueHealthStats> {
   const ownershipFilter = buildOwnershipFilter(
     input.userId,
     input.organizationId,
@@ -713,7 +727,7 @@ async function getCancellationAnalysisData(input: FilterInput) {
   }));
 }
 
-async function getErrorAnalysisData(input: FilterInput) {
+async function getErrorAnalysisData(input: FilterInput): Promise<CodeReviewErrorAnalysis> {
   const createdAt = accountingCreatedAt(input);
   const statusTable =
     input.retryAccountingMode === 'all_attempts'
@@ -811,7 +825,7 @@ async function getErrorAnalysisData(input: FilterInput) {
   const categories = rows
     .filter(row => row.kind === 'category')
     .map(row => ({
-      category: row.category,
+      category: row.category as CodeReviewErrorCategory,
       count: Number(row.count) || 0,
       firstOccurrence: row.first_occurrence,
       lastOccurrence: row.last_occurrence,
@@ -822,7 +836,7 @@ async function getErrorAnalysisData(input: FilterInput) {
     .filter(row => row.kind === 'detail')
     .map(row => ({
       errorType: row.error_type ?? 'Unknown Error',
-      category: row.category,
+      category: row.category as CodeReviewErrorCategory,
       count: Number(row.count) || 0,
       firstOccurrence: row.first_occurrence,
       lastOccurrence: row.last_occurrence,

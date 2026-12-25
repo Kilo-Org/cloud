@@ -22,44 +22,17 @@ import {
 import { formatDate } from '@/lib/admin-utils';
 import { CopyButton } from '@/components/shared/CopyButton';
 import { useCodeReviewErrorSessions, type FilterParams } from '@/app/admin/api/code-reviews/hooks';
-
-type CategoryData = {
-  category: string;
-  count: number;
-  firstOccurrence: string;
-  lastOccurrence: string;
-};
-
-type DetailData = {
-  errorType: string;
-  category: string;
-  count: number;
-  firstOccurrence: string;
-  lastOccurrence: string;
-};
-
-type ErrorAnalysisData = {
-  categories: CategoryData[];
-  details: DetailData[];
-};
+import {
+  CODE_REVIEW_ERROR_CATEGORY_COLORS,
+  getRetryAccountingModeCopy,
+  isAllAttemptsMode,
+  type CodeReviewErrorAnalysis as ErrorAnalysisData,
+  type CodeReviewErrorDetailRow as DetailData,
+} from '@/lib/code-reviews/admin-contracts';
 
 type Props = {
   data: ErrorAnalysisData;
   filterParams: FilterParams;
-};
-
-const CATEGORY_COLORS: Record<string, string> = {
-  'Action Required': 'bg-yellow-500',
-  'Rate Limited': 'bg-amber-500',
-  Timeout: 'bg-orange-500',
-  'Context Window Exceeded': 'bg-purple-500',
-  'Auth / Permission Error': 'bg-red-500',
-  'Not Found': 'bg-slate-500',
-  'Upstream Server Error': 'bg-rose-600',
-  'Network Error': 'bg-sky-500',
-  'Parse Error': 'bg-indigo-500',
-  'Unknown Error': 'bg-gray-400',
-  Other: 'bg-gray-500',
 };
 
 function ErrorSessionsModal({
@@ -79,16 +52,15 @@ function ErrorSessionsModal({
     ...filterParams,
     errorMessage: error.errorType,
   });
+  const copy = getRetryAccountingModeCopy(filterParams.retryAccountingMode);
+  const showAttempts = isAllAttemptsMode(filterParams.retryAccountingMode);
 
   return (
     <Dialog open onOpenChange={open => !open && onClose()}>
       <DialogContent className="max-w-4xl">
         <DialogHeader>
           <DialogTitle>
-            {filterParams.retryAccountingMode === 'all_attempts'
-              ? 'Recent Failed Attempts'
-              : 'Recent Sessions'}{' '}
-            — {error.category}
+            {copy.sessionsTitle} — {error.category}
           </DialogTitle>
           <DialogDescription className="max-w-full truncate font-mono text-xs">
             {error.errorType}
@@ -111,9 +83,7 @@ function ErrorSessionsModal({
               <TableHeader>
                 <TableRow>
                   <TableHead>Session ID</TableHead>
-                  {filterParams.retryAccountingMode === 'all_attempts' && (
-                    <TableHead>Attempt</TableHead>
-                  )}
+                  {showAttempts && <TableHead>Attempt</TableHead>}
                   <TableHead>User / Org</TableHead>
                   <TableHead>Repo</TableHead>
                   <TableHead>Timestamp</TableHead>
@@ -133,7 +103,7 @@ function ErrorSessionsModal({
                         );
                       })()}
                     </TableCell>
-                    {filterParams.retryAccountingMode === 'all_attempts' && (
+                    {showAttempts && (
                       <TableCell className="text-xs">
                         {session.attemptNumber ? `Attempt ${session.attemptNumber}` : '—'}
                       </TableCell>
@@ -173,6 +143,7 @@ function ErrorSessionsModal({
 
 export function CodeReviewErrorAnalysis({ data, filterParams }: Props) {
   const [selectedError, setSelectedError] = useState<DetailData | null>(null);
+  const copy = getRetryAccountingModeCopy(filterParams.retryAccountingMode);
 
   const totalCategoryErrors = data.categories.reduce((sum, cat) => sum + cat.count, 0);
   // Use category totals (uncapped) as the denominator so percentages are accurate
@@ -203,7 +174,7 @@ export function CodeReviewErrorAnalysis({ data, filterParams }: Props) {
           <CardTitle>Error Analysis</CardTitle>
           <CardDescription>
             {data.categories.length} error categories, {totalCategoryErrors.toLocaleString()} total{' '}
-            {filterParams.retryAccountingMode === 'all_attempts' ? 'attempt failures' : 'failures'}
+            {copy.failureNoun}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
@@ -212,7 +183,7 @@ export function CodeReviewErrorAnalysis({ data, filterParams }: Props) {
             {data.categories.map(cat => {
               const pct = totalCategoryErrors > 0 ? (cat.count / totalCategoryErrors) * 100 : 0;
               const barWidth = (cat.count / maxCategoryCount) * 100;
-              const colorClass = CATEGORY_COLORS[cat.category] ?? 'bg-gray-500';
+              const colorClass = CODE_REVIEW_ERROR_CATEGORY_COLORS[cat.category];
               return (
                 <div key={cat.category} className="flex items-center gap-3">
                   <span className="w-44 shrink-0 truncate text-right text-xs font-medium">

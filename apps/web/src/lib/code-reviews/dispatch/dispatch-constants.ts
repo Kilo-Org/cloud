@@ -1,6 +1,15 @@
 import { CODE_REVIEW_IN_FLIGHT_STATUSES } from '@kilocode/app-shared/code-review';
 import { cloud_agent_code_reviews } from '@kilocode/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
+import {
+  STALE_QUEUED_CODE_REVIEW_MINUTES,
+  STALE_RUNNING_CODE_REVIEW_MINUTES,
+} from './dispatch-thresholds';
+
+export {
+  STALE_QUEUED_CODE_REVIEW_MINUTES,
+  STALE_RUNNING_CODE_REVIEW_MINUTES,
+} from './dispatch-thresholds';
 
 export const MAX_CONCURRENT_CODE_REVIEWS_PER_ORG = 50;
 export const MAX_CONCURRENT_CODE_REVIEWS_PER_FUNDED_USER = 3;
@@ -63,8 +72,6 @@ function inFlightCodeReviewStatusSql(status: NonTerminalCodeReviewStatus): SQL {
   return sql`${cloud_agent_code_reviews.status} = ${status}`;
 }
 
-export const STALE_QUEUED_CODE_REVIEW_MINUTES = 5;
-export const STALE_RUNNING_CODE_REVIEW_MINUTES = 90;
 /** Pending work younger than this is left to its inline dispatch. */
 export const CRON_PENDING_CODE_REVIEW_MIN_AGE_MINUTES = 60;
 /**

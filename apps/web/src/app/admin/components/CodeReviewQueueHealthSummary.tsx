@@ -2,15 +2,11 @@
 
 import React from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-
-type QueueHealthData = {
-  pendingReviewCount: number;
-  pendingOverFiveMinutesCount: number;
-  oldestPendingAgeSeconds: number;
-  staleQueuedClaimCount: number;
-  runningOverNinetyMinutesCount: number;
-  ownersWithWaitingReviewsCount: number;
-};
+import {
+  STALE_QUEUED_CODE_REVIEW_MINUTES,
+  STALE_RUNNING_CODE_REVIEW_MINUTES,
+} from '@/lib/code-reviews/dispatch/dispatch-thresholds';
+import type { CodeReviewQueueHealthStats } from '@/lib/code-reviews/admin-contracts';
 
 function formatQueueAge(seconds: number): string {
   if (seconds <= 0) return '-';
@@ -23,7 +19,7 @@ function formatQueueAge(seconds: number): string {
   return `${(seconds / 3600).toFixed(1)}h`;
 }
 
-export function CodeReviewQueueHealthSummary({ data }: { data: QueueHealthData }) {
+export function CodeReviewQueueHealthSummary({ data }: { data: CodeReviewQueueHealthStats }) {
   return (
     <section className="space-y-4">
       <div>
@@ -49,7 +45,9 @@ export function CodeReviewQueueHealthSummary({ data }: { data: QueueHealthData }
 
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">Pending &gt; 5m</CardTitle>
+            <CardTitle className="text-sm font-medium">
+              {`Pending > ${STALE_QUEUED_CODE_REVIEW_MINUTES}m`}
+            </CardTitle>
             <CardDescription>Live queue SLO signal</CardDescription>
           </CardHeader>
           <CardContent>
@@ -85,7 +83,9 @@ export function CodeReviewQueueHealthSummary({ data }: { data: QueueHealthData }
 
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">Running &gt; 90m</CardTitle>
+            <CardTitle className="text-sm font-medium">
+              {`Running > ${STALE_RUNNING_CODE_REVIEW_MINUTES}m`}
+            </CardTitle>
             <CardDescription>Read-only diagnostic</CardDescription>
           </CardHeader>
           <CardContent>

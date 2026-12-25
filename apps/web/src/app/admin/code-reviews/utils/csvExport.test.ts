@@ -10,6 +10,7 @@ const baseRow = {
   pr_author: 'author',
   status: 'completed',
   error_message: null,
+  terminal_reason: 'completed',
   started_at: '2026-10-20T10:00:00.000Z',
   completed_at: '2026-10-20T10:05:00.000Z',
   created_at: '2026-10-20T09:59:00.000Z',
@@ -215,5 +216,12 @@ describe('exportCodeReviewsToCSV', () => {
 
     const withAttempts = await exportRows([{ ...baseRow, attempt_id: 'attempt-1' }]);
     expect(withAttempts.header).toContain('attempt_id');
+  });
+
+  it('exports the terminal_reason returned by the query', async () => {
+    const { header, records } = await exportRows([{ ...baseRow, terminal_reason: 'timeout' }]);
+
+    expect(header).toContain('terminal_reason');
+    expect(cellOf(records[0], header, 'terminal_reason')).toBe('timeout');
   });
 });

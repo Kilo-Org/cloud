@@ -1,22 +1,26 @@
 'use client';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  getRetryAccountingModeCopy,
+  type CodeReviewOverviewStats,
+} from '@/lib/code-reviews/admin-contracts';
 
-type StatsData = {
-  totalReviews: number;
-  retryAccountingMode?: 'final_outcome' | 'all_attempts';
-  completedCount: number;
-  failedCount: number;
-  cancelledCount: number;
-  interruptedCount: number;
-  inProgressCount: number;
-  billingErrorCount: number;
-  billingRate: number;
-  successRate: number;
-  failureRate: number;
-  cancelledRate: number;
-  avgDurationSeconds: number;
-};
+type StatsData = Pick<
+  CodeReviewOverviewStats,
+  | 'totalReviews'
+  | 'completedCount'
+  | 'failedCount'
+  | 'cancelledCount'
+  | 'interruptedCount'
+  | 'inProgressCount'
+  | 'billingErrorCount'
+  | 'billingRate'
+  | 'successRate'
+  | 'failureRate'
+  | 'cancelledRate'
+  | 'avgDurationSeconds'
+> & { retryAccountingMode?: CodeReviewOverviewStats['retryAccountingMode'] };
 
 export function CodeReviewStats({ data }: { data: StatsData }) {
   const formatDuration = (seconds: number) => {
@@ -26,16 +30,15 @@ export function CodeReviewStats({ data }: { data: StatsData }) {
     return `${(seconds / 3600).toFixed(1)}h`;
   };
 
-  const unitLabel = data.retryAccountingMode === 'all_attempts' ? 'attempts' : 'reviews';
+  const copy = getRetryAccountingModeCopy(data.retryAccountingMode);
+  const unitLabel = copy.unitLabel;
   const completedDescription = `${data.completedCount.toLocaleString()} completed ${unitLabel}`;
 
   return (
     <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-7">
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">
-            {data.retryAccountingMode === 'all_attempts' ? 'Total Attempts' : 'Total Reviews'}
-          </CardTitle>
+          <CardTitle className="text-sm font-medium">{copy.totalTitle}</CardTitle>
         </CardHeader>
         <CardContent>
           <div className="text-3xl font-bold">{data.totalReviews.toLocaleString()}</div>

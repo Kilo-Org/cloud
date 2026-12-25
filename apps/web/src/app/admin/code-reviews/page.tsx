@@ -31,6 +31,10 @@ import {
   type SelectedUser,
   type SelectedOrg,
 } from './ScopeFilters';
+import {
+  getRetryAccountingModeCopy,
+  type CodeReviewRetryAccountingMode,
+} from '@/lib/code-reviews/admin-contracts';
 
 const breadcrumbs = (
   <BreadcrumbItem>
@@ -40,7 +44,7 @@ const breadcrumbs = (
 
 type PresetRangeType = '30m' | '1h' | '2h' | '7d';
 type RangeType = PresetRangeType | 'interval';
-type RetryAccountingModeType = 'final_outcome' | 'all_attempts';
+type RetryAccountingModeType = CodeReviewRetryAccountingMode;
 
 type ActiveDateInterval = {
   startDate: string;
@@ -491,9 +495,7 @@ export default function CodeReviewsPage() {
                 </label>
               </div>
               <span className="text-muted-foreground text-xs">
-                {retryAccountingMode === 'final_outcome'
-                  ? 'Recovered infra retries count as the final review outcome.'
-                  : 'Every session attempt is counted separately.'}
+                {getRetryAccountingModeCopy(retryAccountingMode).modeDescription}
               </span>
             </div>
 

@@ -6,8 +6,9 @@ import { Input } from '@/components/ui/input';
 import { X, Search, User, Building2 } from 'lucide-react';
 import { useSearchUsers, useSearchOrganizations } from '@/app/admin/api/code-reviews/hooks';
 import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
+import type { CodeReviewOwnershipType } from '@/lib/code-reviews/admin-contracts';
 
-export type OwnershipType = 'all' | 'personal' | 'organization';
+export type OwnershipType = CodeReviewOwnershipType;
 
 export type SelectedUser = {
   id: string;

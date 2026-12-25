@@ -18,11 +18,13 @@ import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
 import { type BriefingDismissal } from '@/lib/agent-briefing-dismissals';
 import { useAuth } from '@/lib/auth/auth-context';
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
+import { type SurfaceAttempt } from '@/lib/surface-feedback';
 import { useTRPC } from '@/lib/trpc';
 import { parseTimestamp } from '@/lib/utils';
 
@@ -34,6 +36,52 @@ type DrainFailure = { readonly kind: 'sync-failed' };
  * mount's memory bounded for a session that dismisses many briefs.
  */
 const MAX_ANNOUNCED_DISMISSALS = 64;
+
+/** A bounded batch keeps a large offline backlog from holding one timer open. */
+const DISMISSAL_BATCH_SIZE = 8;
+/** Start enough dismissals together for the transport to batch them. */
+const DISMISSAL_BATCH_CONCURRENCY = 4;
+
+function briefingDismissalKey(entry: BriefingDismissal): string {
+  return `${entry.reportId}\0${entry.organizationId ?? ''}\0${entry.expiresAt}`;
+}
+
+type DismissalOutcome =
+  | { readonly kind: 'settled'; readonly entry: BriefingDismissal }
+  | { readonly kind: 'failed'; readonly entry: BriefingDismissal }
+  | { readonly kind: 'stale' };
+
+type DismissalDrainOptions = {
+  readonly concurrency: number;
+  readonly canStart: () => boolean;
+  readonly dismissEntry: (entry: BriefingDismissal) => Promise<'settled' | 'failed'>;
+};
+
+async function settleWithConcurrency(
+  entries: readonly BriefingDismissal[],
+  options: DismissalDrainOptions
+): Promise<DismissalOutcome[]> {
+  const outcomes: DismissalOutcome[] = [];
+  let nextIndex = 0;
+  async function run(): Promise<void> {
+    if (nextIndex >= entries.length) {
+      return;
+    }
+    const index = nextIndex;
+    nextIndex += 1;
+    const entry = entries[index] as BriefingDismissal;
+    if (!options.canStart()) {
+      outcomes[index] = { kind: 'stale' };
+    } else {
+      const kind = await options.dismissEntry(entry);
+      outcomes[index] = kind === 'settled' ? { kind: 'settled', entry } : { kind: 'failed', entry };
+    }
+    await run();
+  }
+  const workerCount = Math.min(options.concurrency, entries.length);
+  await Promise.all(Array.from({ length: workerCount }, () => run()));
+  return outcomes;
+}
 
 function rememberAnnouncedDismissal(announced: Set<string>, reportId: string): void {
   announced.add(reportId);
@@ -96,6 +144,8 @@ export function BriefingSyncMount() {
       offline ||
       !isActive ||
       isSigningOut ||
+      isSignOutActive() ||
+      !isCurrentAuthEpoch(authEpoch) ||
       !data
     ) {
       return undefined;
@@ -107,52 +157,112 @@ export function BriefingSyncMount() {
     if (pending.length === 0 || delay === null) {
       return undefined;
     }
+    function currentJournal(): BriefingDismissal[] {
+      return client.getQueryData<BriefingDismissal[]>(['agent-briefing-dismissals', userId]) ?? [];
+    }
+
+    type BatchOutcome =
+      | { readonly kind: 'neutral' }
+      | {
+          readonly kind: 'retry';
+          readonly failureReportIds: readonly string[];
+        }
+      | {
+          readonly kind: 'done';
+          readonly failureReportIds: readonly string[];
+          readonly settledCount: number;
+        };
+
+    function isCurrentAttempt(attempt: SurfaceAttempt<DrainFailure>): boolean {
+      return attempt.owns() && isCurrentAuthEpoch(authEpoch) && !isSignOutActive();
+    }
+
     /**
-     * Post the next pending dismissal and the journal entry it settles.
-     * `retry` is every unsuccessful server attempt — a rejected dismissal and a
-     * failed journal write both advance the ladder — while a denial or a report
-     * that is gone is dropped locally, as it always was. The failed report id
-     * keys the once-per-report announcement below.
+     * Post one bounded batch of pending dismissals with bounded concurrency.
+     * Successes, denials, and missing reports settle; transient failures stay
+     * pending for the ladder. Settled entries are applied to the latest journal
+     * through its owner and persisted once, so a concurrent local dismissal is
+     * preserved.
      */
-    async function drainOnce(): Promise<
-      'posted' | { kind: 'retry'; reportId: string } | 'neutral'
-    > {
-      const latest =
-        client.getQueryData<BriefingDismissal[]>(['agent-briefing-dismissals', userId]) ?? [];
-      const item = latest.find(
-        entry => !entry.synced && parseTimestamp(entry.expiresAt).getTime() > Date.now()
-      );
-      if (!item || !isCurrentAuthEpoch(authEpoch)) {
-        return 'neutral';
+    async function drainOnce(attempt: SurfaceAttempt<DrainFailure>): Promise<BatchOutcome> {
+      if (!isCurrentAttempt(attempt)) {
+        return { kind: 'neutral' };
       }
-      try {
-        await dismiss({ reportId: item.reportId });
-      } catch (error) {
-        if (!briefingAccessDenied(error) && !briefingReportMissing(error)) {
-          return { kind: 'retry', reportId: item.reportId };
+      const now = Date.now();
+      const batch = currentJournal()
+        .filter(entry => !entry.synced && parseTimestamp(entry.expiresAt).getTime() > now)
+        .slice(0, DISMISSAL_BATCH_SIZE);
+      if (batch.length === 0) {
+        return { kind: 'neutral' };
+      }
+      const outcomes = await settleWithConcurrency(batch, {
+        concurrency: DISMISSAL_BATCH_CONCURRENCY,
+        canStart: () => isCurrentAttempt(attempt),
+        dismissEntry: async entry => {
+          try {
+            await dismiss({ reportId: entry.reportId });
+            return 'settled';
+          } catch (error) {
+            if (briefingAccessDenied(error) || briefingReportMissing(error)) {
+              return 'settled';
+            }
+            return 'failed';
+          }
+        },
+      });
+      if (outcomes.some(outcome => outcome.kind === 'stale') || !isCurrentAttempt(attempt)) {
+        return { kind: 'neutral' };
+      }
+      const settledEntries: BriefingDismissal[] = [];
+      const failureReportIds: string[] = [];
+      for (const outcome of outcomes) {
+        if (outcome.kind === 'settled') {
+          settledEntries.push(outcome.entry);
+        } else if (outcome.kind === 'failed') {
+          failureReportIds.push(outcome.entry.reportId);
         }
       }
-      if (!isCurrentAuthEpoch(authEpoch)) {
-        return 'neutral';
-      }
-      const current =
-        client.getQueryData<BriefingDismissal[]>(['agent-briefing-dismissals', userId]) ?? [];
-      const settled = current.map(entry =>
-        entry.reportId === item.reportId
-          ? {
-              reportId: entry.reportId,
-              organizationId: entry.organizationId,
-              expiresAt: entry.expiresAt,
-              synced: true,
+      let settledCount = 0;
+      if (settledEntries.length > 0) {
+        const settledKeys = new Set(settledEntries.map(entry => briefingDismissalKey(entry)));
+        const hasPendingMatch = currentJournal().some(
+          entry => !entry.synced && settledKeys.has(briefingDismissalKey(entry))
+        );
+        if (hasPendingMatch) {
+          const matchedKeys = new Set<string>();
+          try {
+            await saveJournal((current: BriefingDismissal[]) =>
+              current.map(entry => {
+                if (entry.synced) {
+                  return entry;
+                }
+                const key = briefingDismissalKey(entry);
+                if (!settledKeys.has(key)) {
+                  return entry;
+                }
+                matchedKeys.add(key);
+                return { ...entry, synced: true };
+              })
+            );
+            settledCount = matchedKeys.size;
+          } catch {
+            if (!isCurrentAttempt(attempt)) {
+              return { kind: 'neutral' };
             }
-          : entry
-      );
-      try {
-        await saveJournal(settled);
-      } catch {
-        return { kind: 'retry', reportId: item.reportId };
+            return {
+              kind: 'retry',
+              failureReportIds: [
+                ...settledEntries.map(entry => entry.reportId),
+                ...failureReportIds,
+              ],
+            };
+          }
+        }
       }
-      return 'posted';
+      if (!isCurrentAttempt(attempt)) {
+        return { kind: 'neutral' };
+      }
+      return { kind: 'done', failureReportIds, settledCount };
     }
     const timer = setTimeout(() => {
       const attempt = beginDrain();
@@ -160,23 +270,34 @@ export function BriefingSyncMount() {
         return;
       }
       void (async () => {
-        const outcome = await drainOnce();
-        if (outcome === 'posted') {
-          setFailures(0);
-          attempt.succeed();
-        } else if (outcome !== 'neutral') {
+        const outcome = await drainOnce(attempt);
+        if (outcome.kind === 'neutral') {
+          attempt.abandon();
+          return;
+        }
+        if (!isCurrentAttempt(attempt)) {
+          attempt.abandon();
+          return;
+        }
+        const failureReportIds = outcome.failureReportIds;
+        if (outcome.kind === 'retry' || failureReportIds.length > 0) {
           setFailures(count => count + 1);
           attempt.fail({ kind: 'sync-failed' });
-          if (!announcedDismissFailures.current.has(outcome.reportId)) {
-            rememberAnnouncedDismissal(announcedDismissFailures.current, outcome.reportId);
-            toast.error(i18n.t('agentBriefing.dismissFailed'));
+          for (const reportId of failureReportIds) {
+            if (!announcedDismissFailures.current.has(reportId)) {
+              rememberAnnouncedDismissal(announcedDismissFailures.current, reportId);
+              toast.error(i18n.t('agentBriefing.dismissFailed'));
+            }
           }
-          return;
         } else {
-          attempt.abandon();
+          setFailures(0);
+          attempt.succeed();
+        }
+        if (outcome.kind === 'retry' || outcome.settledCount === 0) {
+          return;
         }
         // The settled list already reached the cache through the journal's
-        // optimistic write; this only refreshes the server's view of it.
+        // optimistic write; one refresh covers the whole batch.
         await client.invalidateQueries({ queryKey: trpc.agentBriefing.list.pathKey() });
       })();
     }, delay);

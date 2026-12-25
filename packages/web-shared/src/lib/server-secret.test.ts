@@ -107,6 +107,7 @@ describe('secret unavailable classification', () => {
     { reason: 'unavailable', retryable: false, expected: false },
     { reason: 'denied', retryable: true, expected: false },
     { reason: 'missing', retryable: true, expected: false },
+    { reason: 'not_granted', retryable: true, expected: false },
     { reason: 'unavailable', retryable: undefined, expected: true },
     { reason: undefined, retryable: true, expected: true },
     { reason: undefined, retryable: false, expected: false },
@@ -117,6 +118,12 @@ describe('secret unavailable classification', () => {
       expect(isRetryableSecretUnavailableError(secretError({ reason, retryable }))).toBe(expected);
     }
   );
+
+  it('overrides retryable=true for a not_granted secret error', () => {
+    expect(
+      isRetryableSecretUnavailableError(secretError({ reason: 'not_granted', retryable: true }))
+    ).toBe(false);
+  });
 });
 
 describe('readServerSecrets', () => {

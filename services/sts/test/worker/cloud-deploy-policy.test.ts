@@ -881,11 +881,11 @@ dynamic:
       workflow: RUNTIME_PUBLISH,
       events: '[workflow_run, workflow_dispatch]',
     }).replace('workload: ci-deploy-x', 'workload: ci-deploy-y');
-    // 2 x 40 twice: 160 tokens at once, against 100.
+    // 2 x 40 twice: 160 tokens at once, against 110.
     expect(() =>
       loadPolicies({ 'ci-deploy-x.yaml': deployPolicy(), 'ci-deploy-y.yaml': second })
     ).toThrow(
-      "the production cloudflare-deploy policies may hold 160 tokens at once, above the environment's share of 100"
+      "the production cloudflare-deploy policies may hold 160 tokens at once, above the environment's share of 110"
     );
     // The shipped set fits: 2 x 40 + bouncer 4 + kilo-bench 2 + runtime 1 + catalog 1 in production.
     expect(policyIndex.has('ci-deploy-cloud')).toBe(true);

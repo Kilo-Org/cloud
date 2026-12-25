@@ -9,7 +9,8 @@ import {
   type UserDataExportStatus,
 } from '@kilocode/worker-uts-auth';
 import { sql, type SQL } from 'drizzle-orm';
-import { logExportEvent, safeError, setSpanFields, withSpan } from './observability';
+import { logExportEvent, safeError } from './logging';
+import { setSpanFields, withSpan } from './observability';
 import type { ReplicaQuery } from './source-adapters';
 
 export type HyperdriveBinding = { connectionString: string };

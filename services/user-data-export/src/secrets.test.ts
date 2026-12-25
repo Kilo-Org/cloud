@@ -1,6 +1,15 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import { readUserDataExportSecret, type UserDataExportSecretName } from './secrets';
+import {
+  clientGeoHashKey,
+  readOptionalUserDataExportSecret,
+  readUserDataExportSecret,
+  type UserDataExportSecretName,
+} from './secrets';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const NAMES: UserDataExportSecretName[] = [
   'INTERNAL_API_SECRET',
@@ -84,5 +93,122 @@ describe('readUserDataExportSecret', () => {
         'NEXTAUTH_SECRET'
       )
     ).toBe('');
+  });
+});
+
+function captureWarnings() {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const events = () => warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+  return { warn, events };
+}
+
+describe('readOptionalUserDataExportSecret', () => {
+  const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+  };
+
+  it('returns undefined and logs bounded attribution for a missing secret', async () => {
+    const sts = stsBinding(okBundle({}, ['NEXTAUTH_SECRET']));
+    const { events } = captureWarnings();
+
+    expect(
+      await readOptionalUserDataExportSecret({ ...env, STS: sts.binding }, 'NEXTAUTH_SECRET')
+    ).toBeUndefined();
+
+    expect(events()).toEqual([
+      expect.objectContaining({
+        event: 'export_optional_secret_read_failed',
+        service: 'user-data-export',
+        secretName: 'NEXTAUTH_SECRET',
+        errorName: 'SecretUnavailableError',
+        reason: 'missing',
+        failureCode: expect.any(String),
+        retryable: false,
+      }),
+    ]);
+  });
+
+  it('logs a non-SecretUnavailableError when the STS binding is absent', async () => {
+    const { events } = captureWarnings();
+
+    expect(await readOptionalUserDataExportSecret(env, 'NEXTAUTH_SECRET')).toBeUndefined();
+
+    const logged = events();
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatchObject({
+      event: 'export_optional_secret_read_failed',
+      service: 'user-data-export',
+      secretName: 'NEXTAUTH_SECRET',
+      errorName: 'Error',
+    });
+    expect(logged[0]).not.toHaveProperty('reason');
+    expect(logged[0]).not.toHaveProperty('failureCode');
+  });
+
+  it('treats an empty value as absent without logging a failure', async () => {
+    const sts = stsBinding(okBundle({ ...fullBundle, NEXTAUTH_SECRET: '' }));
+    const { warn } = captureWarnings();
+
+    expect(
+      await readOptionalUserDataExportSecret({ ...env, STS: sts.binding }, 'NEXTAUTH_SECRET')
+    ).toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('returns a present value without logging a failure', async () => {
+    const sts = stsBinding();
+    const { warn } = captureWarnings();
+
+    expect(
+      await readOptionalUserDataExportSecret({ ...env, STS: sts.binding }, 'NEXTAUTH_SECRET')
+    ).toBe('bundle-value');
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('clientGeoHashKey', () => {
+  it('returns undefined and logs attribution when the optional key is missing', async () => {
+    const sts = stsBinding(okBundle({}, ['CLIENT_GEO_HASH_KEY']));
+    const { events } = captureWarnings();
+
+    expect(
+      await clientGeoHashKey({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: sts.binding,
+      })
+    ).toBeUndefined();
+
+    expect(events()).toEqual([
+      expect.objectContaining({
+        event: 'export_optional_secret_read_failed',
+        service: 'user-data-export',
+        secretName: 'CLIENT_GEO_HASH_KEY',
+        errorName: 'SecretUnavailableError',
+        reason: 'missing',
+        retryable: false,
+      }),
+    ]);
+  });
+
+  it('returns undefined and logs attribution without STS', async () => {
+    const { events } = captureWarnings();
+
+    expect(await clientGeoHashKey({})).toBeUndefined();
+    expect(events()).toEqual([
+      expect.objectContaining({
+        event: 'export_optional_secret_read_failed',
+        secretName: 'CLIENT_GEO_HASH_KEY',
+        errorName: 'Error',
+      }),
+    ]);
+  });
+
+  it('uses the local binding without logging a failure', async () => {
+    const { warn } = captureWarnings();
+
+    expect(await clientGeoHashKey({ CLIENT_GEO_HASH_KEY: 'synthetic-local-key' })).toBe(
+      'synthetic-local-key'
+    );
+    expect(warn).not.toHaveBeenCalled();
   });
 });

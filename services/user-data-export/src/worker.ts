@@ -37,7 +37,8 @@ import {
 } from './source-adapters';
 import type { SourceAdapter, ReplicaQuery } from './source-adapters';
 import { uploadGzipStream } from './gzip';
-import { classifyFetchFailure, logExportEvent, safeError, withSpan } from './observability';
+import { logExportEvent, safeError } from './logging';
+import { classifyFetchFailure, withSpan } from './observability';
 import {
   readUserDataExportSecret,
   userDataExportBrokerProof,

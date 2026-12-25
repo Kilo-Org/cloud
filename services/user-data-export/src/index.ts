@@ -24,7 +24,7 @@ import {
   EXPORT_DISPATCH_TARGET_HEADER,
   verifyExportDispatchTarget,
 } from '@kilocode/worker-utils/export-dispatch-target';
-import { logExportEvent, safeError } from './observability';
+import { logExportEvent, safeError } from './logging';
 import { readOptionalUserDataExportSecret, readUserDataExportSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {

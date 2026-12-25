@@ -431,6 +431,12 @@ function validate(workflow) {
   const prResult = workflow.jobs[prResultJobName];
   const prepare = workflow.jobs[prepareJobName];
   const merge = workflow.jobs[mergeJobName];
+  const index = workflow.jobs[stsIndexJobName];
+  assert.deepEqual(workflow.concurrency, {
+    group:
+      "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}",
+    'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+  });
 
   // Triggers: PRs on every branch head (the check is required and must always
   // report); pushes on main only. The 2-vCPU detection job gates the heavy
@@ -465,7 +471,11 @@ function validate(workflow) {
   );
   assert.equal(prResult.if, "${{ !cancelled() && github.event_name == 'pull_request' }}");
   assert.deepEqual(prResult.permissions, { contents: 'read' });
-  assert.equal(prResult['runs-on'], 'ubuntu-latest');
+  assert.equal(
+    prResult['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_WARM_RUNNER_LABEL)))) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_FAST_RUNNER_LABEL))) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && fromJSON(format('[\"self-hosted\",\"{0}\"]', vars.KWF_PR_WARM_RUNNER_LABEL))))) || 'ubuntu-latest' }}",
+    `${prResultJobName}: fast-lane aggregator with ubuntu-latest fallback`
+  );
   const prResultStep = findStep(
     prResult,
     step => step.name === 'Check catalog PR results',
@@ -501,6 +511,14 @@ function validate(workflow) {
   assert.deepEqual(merge.environment, { name: 'production-catalog-merge', deployment: false });
   assert.equal(prepare.permissions['id-token'], undefined);
   assert.equal(merge.permissions['id-token'], 'write');
+  assert.deepEqual(merge.concurrency, {
+    group: '${{ github.workflow }}-merge-${{ github.ref }}',
+    'cancel-in-progress': false,
+  });
+  assert.deepEqual(index.concurrency, {
+    group: '${{ github.workflow }}-index-${{ github.ref }}',
+    'cancel-in-progress': false,
+  });
   assert.ok(
     !workflow.on.pull_request?.paths,
     'pull_request must not filter by path: a skipped required check blocks unrelated PRs'

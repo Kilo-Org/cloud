@@ -1026,18 +1026,18 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
     });
 
     it.each(['review', 'latestAttempt'] as const)(
-      'surfaces a rejected %s preload as 500 after the payload gate',
+      'surfaces a rejected %s preload as 500 while its sibling read stays pending',
       async read => {
         mockGetCodeReviewAttemptForReview.mockResolvedValue(
           makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID, status: 'running' })
         );
-        mockGetCodeReviewById.mockResolvedValue(
-          makeReview({ id: STS_REVIEW_ID, status: 'running' })
-        );
-        mockGetLatestCodeReviewAttempt.mockResolvedValue(null);
+        const reviewGate = Promise.withResolvers<CloudAgentCodeReview | null>();
+        const latestAttemptGate = Promise.withResolvers<CloudAgentCodeReviewAttempt | null>();
         if (read === 'review') {
           mockGetCodeReviewById.mockRejectedValue(new Error('review read failed'));
+          mockGetLatestCodeReviewAttempt.mockReturnValue(latestAttemptGate.promise);
         } else {
+          mockGetCodeReviewById.mockReturnValue(reviewGate.promise);
           mockGetLatestCodeReviewAttempt.mockRejectedValue(new Error('latest attempt read failed'));
         }
         mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
@@ -1055,6 +1055,8 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         await expect(response.json()).resolves.toMatchObject({
           error: 'Failed to process status update',
         });
+        reviewGate.resolve(null);
+        latestAttemptGate.resolve(null);
       }
     );
 

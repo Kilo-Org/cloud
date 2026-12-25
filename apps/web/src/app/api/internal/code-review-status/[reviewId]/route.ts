@@ -1497,14 +1497,13 @@ export async function POST(
     );
     if (admission instanceof NextResponse) return admission;
     let proofAttempt: CloudAgentCodeReviewAttempt | null = null;
-    let stsPreloaded: {
-      review: Promise<
-        { ok: true; value: CloudAgentCodeReview | null } | { ok: false; error: unknown }
-      >;
-      latestAttempt: Promise<
-        { ok: true; value: CloudAgentCodeReviewAttempt | null } | { ok: false; error: unknown }
-      >;
-    } | null = null;
+    let stsPreloaded: Promise<
+      | {
+          ok: true;
+          value: [CloudAgentCodeReview | null, CloudAgentCodeReviewAttempt | null];
+        }
+      | { ok: false; error: unknown }
+    > | null = null;
     if (admission.credential === 'sts') {
       const token = req.headers.get(CODE_REVIEW_ATTEMPT_PROOF_HEADER);
       if (
@@ -1527,20 +1526,18 @@ export async function POST(
       if (!validProof) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
-      // Start the review reads concurrently with the proof attempt read, but
-      // capture their own rejections: a pending or failing sibling must never
+      // Start the review reads concurrently with the proof attempt read and
+      // capture their rejection: a pending or failing sibling must never
       // delay the proof gate or turn its 401 (or a 400 payload rejection) into
-      // a 500. Their results are awaited only after the payload gate.
-      stsPreloaded = {
-        review: getCodeReviewById(reviewId).then(
-          value => ({ ok: true as const, value }),
-          error => ({ ok: false as const, error })
-        ),
-        latestAttempt: getLatestCodeReviewAttempt(reviewId).then(
-          value => ({ ok: true as const, value }),
-          error => ({ ok: false as const, error })
-        ),
-      };
+      // a 500, while a sibling failure still fails fast. Their results are
+      // awaited only after the payload gate.
+      stsPreloaded = Promise.all([
+        getCodeReviewById(reviewId),
+        getLatestCodeReviewAttempt(reviewId),
+      ]).then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error })
+      );
       proofAttempt = await getCodeReviewAttemptForReview(reviewId, callbackAttemptId);
       if (!proofAttempt) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -1587,14 +1584,9 @@ export async function POST(
     let review: CloudAgentCodeReview | null;
     let initialLatestAttempt: CloudAgentCodeReviewAttempt | null;
     if (stsPreloaded) {
-      const [reviewResult, latestAttemptResult] = await Promise.all([
-        stsPreloaded.review,
-        stsPreloaded.latestAttempt,
-      ]);
-      if (!reviewResult.ok) throw reviewResult.error;
-      if (!latestAttemptResult.ok) throw latestAttemptResult.error;
-      review = reviewResult.value;
-      initialLatestAttempt = latestAttemptResult.value;
+      const preloaded = await stsPreloaded;
+      if (!preloaded.ok) throw preloaded.error;
+      [review, initialLatestAttempt] = preloaded.value;
     } else {
       [review, initialLatestAttempt] = await Promise.all([
         getCodeReviewById(reviewId),

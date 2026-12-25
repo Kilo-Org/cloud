@@ -1,4 +1,5 @@
 import type { BundleResult } from '@kilocode/sts-contracts';
+import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { verifyDpopProof } from '../../src/oauth/dpop';
@@ -67,13 +68,23 @@ afterEach(() => {
 });
 
 describe('stateless DPoP nonces', () => {
-  it('accepts a nonce of the current and the previous bucket only', async () => {
+  it('accepts a nonce of the current and the previous three buckets only', async () => {
     const nonce = await issueDpopNonce(EXPAND, NOW);
     expect(nonce).toMatch(/^[0-9]+\.[A-Za-z0-9_-]{43}$/);
     expect(await dpopNonceIsValid(EXPAND, nonce, NOW)).toBe(true);
     expect(await dpopNonceIsValid(EXPAND, nonce, NOW + DPOP_NONCE_BUCKET_SECONDS)).toBe(true);
-    expect(await dpopNonceIsValid(EXPAND, nonce, NOW + 2 * DPOP_NONCE_BUCKET_SECONDS)).toBe(false);
+    expect(await dpopNonceIsValid(EXPAND, nonce, NOW + 2 * DPOP_NONCE_BUCKET_SECONDS)).toBe(true);
+    expect(await dpopNonceIsValid(EXPAND, nonce, NOW + 3 * DPOP_NONCE_BUCKET_SECONDS)).toBe(true);
+    expect(await dpopNonceIsValid(EXPAND, nonce, NOW + 4 * DPOP_NONCE_BUCKET_SECONDS)).toBe(false);
     expect(await dpopNonceIsValid(EXPAND, nonce, NOW - DPOP_NONCE_BUCKET_SECONDS)).toBe(false);
+  });
+
+  it('keeps a bucket-end nonce valid across the access-token lifetime', async () => {
+    const issuedAt = NOW + DPOP_NONCE_BUCKET_SECONDS - 1;
+    const nonce = await issueDpopNonce(EXPAND, issuedAt);
+    expect(
+      await dpopNonceIsValid(EXPAND, nonce, issuedAt + UTS_ACCESS_TOKEN_LIFETIME_SECONDS)
+    ).toBe(true);
   });
 
   it('refuses a tampered tag, a moved bucket, another key and garbage', async () => {
@@ -154,7 +165,7 @@ describe('DPoP proof nonce claim', () => {
   });
 
   it('refuses an expired or tampered nonce, and a missing one in strict mode', async () => {
-    const stale = await issueDpopNonce(EXPAND, NOW - 2 * DPOP_NONCE_BUCKET_SECONDS);
+    const stale = await issueDpopNonce(EXPAND, NOW - 4 * DPOP_NONCE_BUCKET_SECONDS);
     expect(
       await verifyDpopProof(await proofRequest(stale), 'POST', TOKEN_URL, NOW, EXPAND)
     ).toEqual({ status: 'use_dpop_nonce', reason: 'invalid nonce' });
@@ -191,7 +202,7 @@ describe('first-party proof nonce answers', () => {
   }
 
   it('answers 400 use_dpop_nonce with a fresh DPoP-Nonce for a stale nonce', async () => {
-    const stale = await issueDpopNonce(EXPAND, NOW - 3 * DPOP_NONCE_BUCKET_SECONDS);
+    const stale = await issueDpopNonce(EXPAND, NOW - 4 * DPOP_NONCE_BUCKET_SECONDS);
     await expectUseNonce(
       await firstPartyProof(await proofRequest(stale), TOKEN_URL, read(ON_EXPAND))
     );

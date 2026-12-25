@@ -5,6 +5,7 @@ import { useSyncExternalStore } from 'react';
 import { z } from 'zod';
 
 import { chainSave } from '@/lib/hooks/save-chain';
+import { withListEntryValues } from '@/lib/persist/list-entry-values';
 import { SESSION_ATTENTION_KEY } from '@/lib/storage-keys';
 
 /**
@@ -185,7 +186,7 @@ let kvModulePromise: Promise<AttentionKv | null> | null = null;
 async function loadKv(): Promise<AttentionKv | null> {
   kvModulePromise ??= (async () => {
     try {
-      return await import('@/lib/persist/encrypted-kv');
+      return withListEntryValues(await import('@/lib/persist/encrypted-kv'));
     } catch {
       // The native SQLCipher chain cannot load in a node test environment.
       // Treat it as "KV unavailable": the in-memory store stays authoritative.

@@ -2378,6 +2378,7 @@ async function findExistingReviewWithDatabase(
     .select()
     .from(cloud_agent_code_reviews)
     .where(and(...reviewScopeConditions(scope), eq(cloud_agent_code_reviews.head_sha, headSha)))
+    .orderBy(asc(cloud_agent_code_reviews.created_at), asc(cloud_agent_code_reviews.id))
     .limit(1);
 
   return review || null;

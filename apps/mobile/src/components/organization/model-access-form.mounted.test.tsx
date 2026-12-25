@@ -289,6 +289,47 @@ afterEach(() => {
   draftStore.clear.mockReset();
 });
 
+describe('ModelAccessForm work reuse', () => {
+  it('does not rescan or sort the catalog on model toggles and tab switches', () => {
+    const reads = { count: 0 };
+    const countedModel = (id: string, providers: readonly string[]): CatalogModel => ({
+      name: id,
+      get id() {
+        reads.count += 1;
+        return id;
+      },
+      get inference_provider_ids() {
+        reads.count += 1;
+        return [...providers];
+      },
+    });
+    const catalog = Array.from({ length: 64 }, (_, index) =>
+      countedModel(`provider${index}/model-${index}`, [`provider${index}`])
+    );
+    const compare = vi.spyOn(String.prototype, 'localeCompare');
+    try {
+      const root = render(undefined, { catalog });
+      const afterMount = reads.count;
+      expect(afterMount).toBeGreaterThan(0);
+      compare.mockClear();
+
+      changeDraft(root, toggleModel(modelDraft(root), 'provider0/model-0', false));
+      changeDraft(root, toggleModel(modelDraft(root), 'provider1/model-1', false));
+      selectTab(root, 'providers');
+      selectTab(root, 'models');
+
+      expect(reads.count).toBe(afterMount);
+      for (const call of compare.mock.calls) {
+        expect(
+          call.some(argument => typeof argument === 'string' && /^provider\d+$/.test(argument))
+        ).toBe(false);
+      }
+    } finally {
+      compare.mockRestore();
+    }
+  });
+});
+
 describe('ModelAccessForm save', () => {
   it('persists and sends an explicit bulk disable for an unseen model even though it starts off', async () => {
     const root = render(undefined, {

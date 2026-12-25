@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- catalog derivation, policy toggles, save decisions and search helpers share one model-access contract */
 import {
   modelAllowListChanges,
   type ModelSelection,
@@ -51,6 +52,22 @@ export function canonicalProviders(ids: readonly string[]): string[] {
 export function catalogProviderSlugs(models: readonly CatalogModel[]): string[] {
   const slugs = models.flatMap(model => model.inference_provider_ids ?? []);
   return canonicalProviders(slugs);
+}
+
+/**
+ * Whether the catalog names at least one inference provider. Exits on the first
+ * non-empty normalized slug instead of collecting, deduplicating and sorting
+ * every slug in the catalog.
+ */
+export function hasCatalogProviders(models: readonly CatalogModel[]): boolean {
+  for (const model of models) {
+    for (const providerId of model.inference_provider_ids ?? []) {
+      if (normalizeInferenceProviderId(providerId).length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -271,18 +288,70 @@ export function usableModelIds(params: {
   return [...usable].sort((a, b) => a.localeCompare(b));
 }
 
+/** One catalog model with the policy-independent work already done. */
+type PreparedUsableModel = Readonly<{
+  id: string;
+  exempt: boolean;
+  providerSlugs: readonly string[];
+}>;
+
+type PreparedUsableModels = readonly PreparedUsableModel[];
+
+/**
+ * Normalizes the catalog once for repeated policy checks: model ids, virtual
+ * router exclusion, exemption lookups, and provider slugs. The result only
+ * changes when the catalog or the exemption set changes.
+ */
+export function prepareUsableModels(
+  models: readonly CatalogModel[],
+  exemptModelIds?: ReadonlySet<string>
+): PreparedUsableModels {
+  const prepared: PreparedUsableModel[] = [];
+  for (const model of models) {
+    const id = normalizeModelId(model.id);
+    if (!isVirtualRouter(id)) {
+      prepared.push({
+        id,
+        exempt: exemptModelIds?.has(id) === true,
+        providerSlugs: normalizeInferenceProviderIds(model.inference_provider_ids ?? []),
+      });
+    }
+  }
+  return prepared;
+}
+
+type PreparedModelSource =
+  | { models: readonly CatalogModel[]; preparedModels?: PreparedUsableModels }
+  | { models?: undefined; preparedModels: PreparedUsableModels };
+
 /**
  * Whether the draft leaves at least one model usable. Exits on the first one
  * instead of collecting, deduplicating and sorting the whole usable set.
  */
-export function hasUsableModel(params: {
-  models: readonly CatalogModel[];
-  draft: ModelAccessDraft;
-  exemptModelIds?: ReadonlySet<string>;
-}): boolean {
+export function hasUsableModel(
+  params: PreparedModelSource & {
+    draft: ModelAccessDraft;
+    exemptModelIds?: ReadonlySet<string>;
+  }
+): boolean {
   const allowedProviders = new Set(normalizeInferenceProviderIds(params.draft.providerAllowList));
   const allowed = new Set(params.draft.modelAllowList.map(normalizeModelId));
-  for (const model of params.models) {
+  if (params.preparedModels !== undefined) {
+    for (const model of params.preparedModels) {
+      if (model.exempt) {
+        return true;
+      }
+      if (
+        allowed.has(model.id) &&
+        (model.providerSlugs.length === 0 ||
+          model.providerSlugs.some(slug => allowedProviders.has(slug)))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  for (const model of params.models ?? []) {
     const id = normalizeModelId(model.id);
     if (
       !isVirtualRouter(id) &&
@@ -356,10 +425,12 @@ export function modelAccessSave(params: {
    * are a policy-filtered subset, so no save may write them.
    */
   providerCatalogLoaded: boolean;
-  /** The gateway catalog plus the organization's available models. */
-  models: readonly CatalogModel[];
   /** Bare ids classified by modelRows, where public catalog rows take precedence. */
-  exemptModelIds: ReadonlySet<string>;
+  exemptModelIds?: ReadonlySet<string>;
+  /** Precomputed by `prepareUsableModels`; when absent, prepared once here. */
+  preparedModels?: PreparedUsableModels;
+  /** The gateway catalog plus the organization's available models. */
+  models?: readonly CatalogModel[];
 }): ModelAccessSave {
   const providersChanged =
     params.draft.providerAllowList.join('\n') !== params.baseline.providerAllowList.join('\n');
@@ -376,7 +447,15 @@ export function modelAccessSave(params: {
   if (providerAllowList?.length === 0 && params.baseline.providerAllowList.length > 0) {
     return { kind: 'empty-provider-list' };
   }
-  if (!hasUsableModel(params) && hasUsableModel({ ...params, draft: params.baseline })) {
+  const hasUsable = (draft: ModelAccessDraft) =>
+    params.preparedModels
+      ? hasUsableModel({ draft, preparedModels: params.preparedModels })
+      : hasUsableModel({
+          draft,
+          models: params.models ?? [],
+          exemptModelIds: params.exemptModelIds,
+        });
+  if (!hasUsable(params.draft) && hasUsable(params.baseline)) {
     return { kind: 'empty-model-list' };
   }
   return {

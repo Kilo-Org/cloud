@@ -8,6 +8,7 @@ import {
   SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
+  UTS_STAFF_STEP_UP_MAX_AGE_SECONDS,
 } from './service-names';
 
 export {
@@ -15,6 +16,7 @@ export {
   SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
+  UTS_STAFF_STEP_UP_MAX_AGE_SECONDS,
 };
 
 /**
@@ -91,7 +93,7 @@ export const BLIND_WRITE_SLOT_TTL_MS = 8 * 60 * 60 * 1000;
 /** A single-use approval challenge binds one approver to one request for five minutes. */
 export const APPROVAL_CHALLENGE_TTL_MS = 5 * 60 * 1000;
 /** An approver's passkey step-up (`auth_time`) must be no older than this. */
-export const APPROVER_STEP_UP_MAX_AGE_SECONDS = 10 * 60;
+export const APPROVER_STEP_UP_MAX_AGE_SECONDS = UTS_STAFF_STEP_UP_MAX_AGE_SECONDS;
 /** A request still awaiting approval 72 hours after creation expires, freeing its per-key lock. */
 export const PENDING_REQUEST_TTL_MS = 72 * 60 * 60 * 1000;
 /** Most active (pending/approved/executing) requests one requester may hold at once. */

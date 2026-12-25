@@ -1,3 +1,4 @@
+import { UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS } from '@kilocode/uts-contracts';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { describe, expect, it } from 'vitest';
 import { currentHandleSession } from '../../src/bff/session-exchange';
@@ -37,7 +38,37 @@ async function statementOf(send: (db: UtsDb) => Promise<unknown>) {
   return statements[0] ?? '';
 }
 
+/** The statement a snapshot sends, with its bound parameters. */
+async function statementWithParamsOf(send: (db: UtsDb) => Promise<unknown>) {
+  const statements: { sql: string; params: unknown[] }[] = [];
+  const db = drizzle.mock({
+    logger: {
+      logQuery: (sql: string, params: unknown[]) => statements.push({ sql, params: params ?? [] }),
+    },
+  });
+  await send(db).catch(() => undefined);
+  expect(statements).toHaveLength(1);
+  return statements[0]!;
+}
+
 describe('browser-session snapshot SQL', () => {
+  it('binds fresh_passkey to the canonical staff step-up freshness window', async () => {
+    const statement = await statementWithParamsOf(db =>
+      readWebSessionWithAssertion(db, new Uint8Array(32), {
+        jkt: new Uint8Array(32),
+        jti: 'jti',
+        expiresAt: new Date(0),
+      })
+    );
+    const match = statement.sql.match(
+      /handle_auth_time\s*>\s*now\(\)\s*-\s*make_interval\(secs\s*=>\s*\$(\d+)\)/
+    );
+    expect(match).not.toBeNull();
+    const index = Number(match![1]) - 1;
+    expect(statement.params[index]).toBe(UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS);
+    expect(statement.params[index]).toBe(600);
+  });
+
   it('the assertion snapshot selects exactly the projected session columns', async () => {
     const statement = await statementOf(db =>
       readWebSessionWithAssertion(db, new Uint8Array(32), {

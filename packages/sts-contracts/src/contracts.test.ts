@@ -53,6 +53,7 @@ import {
   BotKeyRecordSchema,
   PatRecordSchema,
   RetryAfterSchema as RootRetryAfterSchema,
+  UTS_STAFF_STEP_UP_MAX_AGE_SECONDS as RootStaffStepUpMaxAgeSeconds,
   WorkloadNameSchema as RootWorkloadNameSchema,
   type BotKeyRecord,
   type PatRecord,
@@ -60,9 +61,11 @@ import {
 import { InternalReadProxyManageResultSchema } from './internal-read-proxy';
 import { WorkloadNameSchema } from './service-names';
 import {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS,
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
   SECRET_CHANGE_REQUEST_STATUSES,
   SecretCrudResultSchema,
+  UTS_STAFF_STEP_UP_MAX_AGE_SECONDS,
   isActiveSecretChangeRequestStatus,
 } from './secret-crud';
 import { MintResultSchema } from './token';
@@ -567,6 +570,12 @@ describe('UTS verification contract', () => {
 });
 
 describe('secret CRUD lifecycle contract', () => {
+  it('shares the canonical staff passkey step-up freshness window', () => {
+    expect(UTS_STAFF_STEP_UP_MAX_AGE_SECONDS).toBe(600);
+    expect(APPROVER_STEP_UP_MAX_AGE_SECONDS).toBe(UTS_STAFF_STEP_UP_MAX_AGE_SECONDS);
+    expect(RootStaffStepUpMaxAgeSeconds).toBe(UTS_STAFF_STEP_UP_MAX_AGE_SECONDS);
+  });
+
   it('derives the active status subset from the canonical lifecycle enum', () => {
     expect(SECRET_CHANGE_REQUEST_ACTIVE_STATUSES).toEqual([
       'pending_approvals',

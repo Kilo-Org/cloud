@@ -1,8 +1,17 @@
+import {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS,
+  UTS_STAFF_STEP_UP_MAX_AGE_SECONDS as STS_STAFF_STEP_UP_MAX_AGE_SECONDS,
+} from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
+import {
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
+} from './browser-sessions';
 import {
   isFreshPasskeyAuth,
   isFreshPasskeyAuthTimeMs,
   UTS_PASSKEY_CLOCK_SKEW_SECONDS,
+  UTS_STAFF_STEP_UP_MAX_AGE_SECONDS,
 } from './staff';
 
 describe('UTS passkey freshness', () => {
@@ -13,6 +22,14 @@ describe('UTS passkey freshness', () => {
 
   it('exposes the canonical 60 second clock-skew constant', () => {
     expect(UTS_PASSKEY_CLOCK_SKEW_SECONDS).toBe(60);
+  });
+
+  it('shares the canonical staff passkey step-up window across STS and UTS contracts', () => {
+    expect(STS_STAFF_STEP_UP_MAX_AGE_SECONDS).toBe(600);
+    expect(UTS_STAFF_STEP_UP_MAX_AGE_SECONDS).toBe(STS_STAFF_STEP_UP_MAX_AGE_SECONDS);
+    expect(UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS).toBe(UTS_STAFF_STEP_UP_MAX_AGE_SECONDS);
+    expect(APPROVER_STEP_UP_MAX_AGE_SECONDS).toBe(UTS_STAFF_STEP_UP_MAX_AGE_SECONDS);
+    expect(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS).toBe(600);
   });
 
   it('pins exact millisecond skew and max-age boundaries', () => {

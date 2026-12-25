@@ -16,7 +16,7 @@
  * - `'bitbucket'`: `['bitbucket', workspace, repoSlug, number]`.
  */
 
-import type { ProviderPrPlatform } from '../provider-review/contracts';
+import type { BitbucketPrRef, GitLabMrRef, ProviderPrPlatform } from '../provider-review/contracts';
 
 /**
  * Canonical PR operation intent vocabulary shared by the ledger fingerprint
@@ -76,6 +76,35 @@ function fingerprintResource(input: Record<string, unknown>): readonly unknown[]
       // these rotates every in-flight GitHub key — do not touch.
       return [input['owner'], input['repo'], input['number']];
   }
+}
+
+/**
+ * The fingerprint input for one GitLab MR or Bitbucket PR: the provider
+ * identity fields the resource folds in (platform, projectPath/workspace,
+ * mrIid/prId as `number`, the GitLab instance hint) plus the intent-defining
+ * fields. Shared by the web server and mobile hooks so both sides derive the
+ * exact same ledger bytes from one provider-ref mapping.
+ */
+export function providerFingerprintInput(
+  ref: GitLabMrRef | BitbucketPrRef,
+  fields: Record<string, unknown>
+): Record<string, unknown> {
+  if (ref.platform === 'gitlab') {
+    return {
+      platform: 'gitlab',
+      projectPath: ref.projectPath,
+      instanceHint: ref.instanceHint,
+      number: ref.mrIid,
+      ...fields,
+    };
+  }
+  return {
+    platform: 'bitbucket',
+    workspace: ref.workspace,
+    repoSlug: ref.repoSlug,
+    number: ref.prId,
+    ...fields,
+  };
 }
 
 /**

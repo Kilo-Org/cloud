@@ -62,7 +62,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
-import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
+import { prIntentFingerprint, providerFingerprintInput } from '@kilocode/app-shared/pr-review';
 import { type ProviderPrRef } from '@kilocode/app-shared/provider-review';
 
 import { i18n } from '@/i18n';
@@ -80,10 +80,7 @@ import {
   providerPrTriple,
   useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
-import {
-  providerFingerprintInput,
-  providerWriteIdentity,
-} from '@/lib/pr-review/provider-write-identity';
+import { providerWriteIdentity } from '@/lib/pr-review/provider-write-identity';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { useHoistedOperationKey } from '@/lib/operation-key';
 import {

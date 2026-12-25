@@ -4,8 +4,6 @@
 // so the merge and discussion hooks reach these builders without loading the
 // review-mutation hook module.
 
-import { type BitbucketPrRef, type GitLabMrRef } from '@kilocode/app-shared/provider-review';
-
 import { type ProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
 
 /**
@@ -47,35 +45,5 @@ export function providerWriteIdentity(scope: ProviderPrScope): ProviderWriteIden
     repoSlug: ref.platform === 'bitbucket' ? ref.repoSlug : '',
     prId: ref.platform === 'bitbucket' ? ref.prId : 0,
     organizationId: organizationId ?? '',
-  };
-}
-
-/**
- * The fingerprint input the server hashes into `resource_key`: the s1
- * provider identity fields (`gitlabFingerprintInput` /
- * `bitbucketFingerprintInput` in provider-review-router.ts) plus the
- * intent-defining fields. Field VALUES must match the server's — the
- * fingerprint is the dedupe identity, and a drift makes every same-key
- * retry fail with `operation_key_reuse_mismatch`.
- */
-export function providerFingerprintInput(
-  ref: GitLabMrRef | BitbucketPrRef,
-  fields: Record<string, unknown>
-) {
-  if (ref.platform === 'gitlab') {
-    return {
-      platform: 'gitlab',
-      projectPath: ref.projectPath,
-      instanceHint: ref.instanceHint,
-      number: ref.mrIid,
-      ...fields,
-    };
-  }
-  return {
-    platform: 'bitbucket',
-    workspace: ref.workspace,
-    repoSlug: ref.repoSlug,
-    number: ref.prId,
-    ...fields,
   };
 }

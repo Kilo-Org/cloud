@@ -33,7 +33,11 @@
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
-import { prIntentFingerprint, type ReviewSide } from '@kilocode/app-shared/pr-review';
+import {
+  prIntentFingerprint,
+  providerFingerprintInput,
+  type ReviewSide,
+} from '@kilocode/app-shared/pr-review';
 import { type ProviderPrRef, type ProviderReviewEvent } from '@kilocode/app-shared/provider-review';
 import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
@@ -48,10 +52,7 @@ import {
   type ProviderPrTriple,
   useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
-import {
-  providerFingerprintInput,
-  providerWriteIdentity,
-} from '@/lib/pr-review/provider-write-identity';
+import { providerWriteIdentity } from '@/lib/pr-review/provider-write-identity';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import {
   isPrMutationRetryable,
@@ -209,8 +210,8 @@ export function useCreateReviewCommentMutation(ref: ReviewWriteRef) {
         // startLine are s1 create_review_comment fields, so a retried
         // anchored comment dedupes and a moved position starts a fresh
         // intent. The anchor keys are exactly the fingerprint field names,
-        // so the spread folds them FLAT the way the server's
-        // gitlabFingerprintInput / bitbucketFingerprintInput does. Hoisted
+        // so the spread folds them FLAT the way the shared
+        // providerFingerprintInput does. Hoisted
         // off the call so the extra fields compile against the router input
         // type the client is typed against (provider-review-router.ts).
         const addCommentInput = {

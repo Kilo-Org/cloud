@@ -60,6 +60,7 @@ import {
   UX_FAILURE_EVENT,
   analyticsCarveOutKeys,
   deriveDenyListCarveOuts,
+  prOperationSettledOutboxEvent,
   type AcceptedPhaseEventName,
   type AnalyticsEventMap,
   type TerminalOutcomeEventName,
@@ -225,6 +226,41 @@ describe('phase classification', () => {
     // session_created is accepted-phase metadata, never a terminal outcome.
     expect(TERMINAL_PHASE_EVENTS).not.toContain(SESSION_CREATED_EVENT);
     expect(accepted.length).toBeGreaterThan(0);
+  });
+
+  it('builds schema-valid pr_operation_settled payloads with optional reconcile_result', () => {
+    const schema = ANALYTICS_EVENT_SCHEMAS[PR_OPERATION_SETTLED_EVENT];
+    const completed = prOperationSettledOutboxEvent({
+      distinctId: 'user@example.com',
+      intent: 'merge',
+      outcome: 'completed',
+      startedAt: 1_000,
+      now: 1_250,
+    });
+    expect(completed.eventName).toBe(PR_OPERATION_SETTLED_EVENT);
+    expect(completed.distinctId).toBe('user@example.com');
+    expect(completed.properties).toEqual({
+      source: 'web',
+      surface: 'pr',
+      phase: 'terminal',
+      intent: 'merge',
+      outcome: 'completed',
+      duration_ms: 250,
+    });
+    expect('reconcile_result' in completed.properties).toBe(false);
+    expect(schema.safeParse(completed.properties).success).toBe(true);
+
+    const ambiguous = prOperationSettledOutboxEvent({
+      distinctId: 'user@example.com',
+      intent: 'resolve_thread',
+      outcome: 'ambiguous',
+      reconcileResult: 'unresolved',
+      startedAt: 1_500,
+      now: 1_400,
+    });
+    expect(ambiguous.properties.reconcile_result).toBe('unresolved');
+    expect(ambiguous.properties.duration_ms).toBe(0);
+    expect(schema.safeParse(ambiguous.properties).success).toBe(true);
   });
 
   it('gives every terminal schema the DEC-05 base fields', () => {

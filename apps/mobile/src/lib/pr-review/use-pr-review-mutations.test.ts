@@ -14,8 +14,8 @@
 // s6: the GitHub arms stay byte-identical (same procedures, same inputs,
 // same pinned fingerprints). The provider arms route the same intents
 // through `providerReview.*` with the s1 provider identity, and the
-// fingerprint pins below mirror the server's `gitlabFingerprintInput` /
-// `bitbucketFingerprintInput` exactly — a GitLab comment and a same-named
+// fingerprint pins below mirror the shared `providerFingerprintInput`
+// mapping exactly — a GitLab comment and a same-named
 // GitHub comment can never share a ledger key (identity rule 17).
 // c3: the provider arms carry the REAL diff position — an `anchor` on
 // addComment and a `comments` batch on submitReview — and the pinned
@@ -361,7 +361,7 @@ describe('useCreateReviewCommentMutation (s6 gitlab arm)', () => {
 
     await lastCapturedOptions?.mutationFn?.({ body: 'inline nit' });
 
-    // Pinned bytes mirroring the server's gitlabFingerprintInput: platform +
+    // Pinned bytes mirroring providerFingerprintInput: platform +
     // instanceHint + projectPath + number (as `number`) + body.
     expect(hoistedKeys.getKey).toHaveBeenCalledWith(
       '{"resource":["gitlab","https://gl.example.com","group/sub/app",12],"body":"inline nit"}'
@@ -382,7 +382,7 @@ describe('useCreateReviewCommentMutation (s6 gitlab arm)', () => {
       anchor: { path: 'src/a.ts', side: 'RIGHT', line: 12, startLine: 10 },
       operationKey: 'hoisted-op-key',
     });
-    // Pinned bytes mirroring the server's gitlabFingerprintInput: the anchor
+    // Pinned bytes mirroring providerFingerprintInput: the anchor
     // folds FLAT into the s1 create_review_comment field order (body, path,
     // line, side, startLine) — a retried anchored comment keeps its key.
     expect(hoistedKeys.getKey).toHaveBeenCalledWith(

@@ -1,7 +1,12 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { PR_OPERATION_SETTLED_EVENT, ANALYTICS_EVENT_SCHEMAS } from '../analytics/event-map';
-import { PR_INTENTS, prIntentFingerprint, type PrLedgerIntent } from './intent-fingerprint';
+import {
+  PR_INTENTS,
+  prIntentFingerprint,
+  providerFingerprintInput,
+  type PrLedgerIntent,
+} from './intent-fingerprint';
 
 const SHA = 'a'.repeat(40);
 
@@ -213,6 +218,64 @@ describe('prIntentFingerprint', () => {
         commitSha: SHA,
         comments: [],
       })
+    ).toBe(
+      '{"resource":["bitbucket","acme","api",7],"event":"APPROVE","body":"LGTM","commitSha":"' +
+        SHA +
+        '","comments":[]}'
+    );
+  });
+
+  it('maps provider refs onto the pinned GitLab and Bitbucket fingerprint bytes', () => {
+    const gitlabRef = {
+      platform: 'gitlab' as const,
+      projectPath: 'group/sub/repo',
+      instanceHint: 'gitlab.example.com',
+      mrIid: 42,
+    };
+    expect(
+      prIntentFingerprint(
+        'merge',
+        providerFingerprintInput(gitlabRef, {
+          method: 'squash',
+          deleteBranch: true,
+          expectedHeadSha: SHA,
+        })
+      )
+    ).toBe(
+      `{"resource":["gitlab","gitlab.example.com","group/sub/repo",42],"method":"squash","deleteBranch":true,"expectedHeadSha":"${SHA}"}`
+    );
+    expect(
+      prIntentFingerprint(
+        'merge',
+        providerFingerprintInput(
+          { ...gitlabRef, instanceHint: undefined },
+          {
+            method: 'squash',
+            deleteBranch: true,
+            expectedHeadSha: SHA,
+          }
+        )
+      )
+    ).toBe(
+      `{"resource":["gitlab","","group/sub/repo",42],"method":"squash","deleteBranch":true,"expectedHeadSha":"${SHA}"}`
+    );
+
+    const bitbucketRef = {
+      platform: 'bitbucket' as const,
+      workspace: 'acme',
+      repoSlug: 'api',
+      prId: 7,
+    };
+    expect(
+      prIntentFingerprint(
+        'submit_review',
+        providerFingerprintInput(bitbucketRef, {
+          event: 'APPROVE',
+          body: 'LGTM',
+          commitSha: SHA,
+          comments: [],
+        })
+      )
     ).toBe(
       '{"resource":["bitbucket","acme","api",7],"event":"APPROVE","body":"LGTM","commitSha":"' +
         SHA +

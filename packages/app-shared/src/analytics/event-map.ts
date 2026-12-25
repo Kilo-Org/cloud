@@ -608,3 +608,38 @@ export type TerminalOutcomeEventName = (typeof TERMINAL_PHASE_EVENTS)[number];
 
 /** Event names that deliver best-effort as accepted-phase metadata. */
 export type AcceptedPhaseEventName = Exclude<keyof AnalyticsEventMap, TerminalOutcomeEventName>;
+
+/** The `pr_operation_settled` payload contract derived from its schema. */
+export type PrOperationSettledProperties = AnalyticsEventMap[typeof PR_OPERATION_SETTLED_EVENT];
+
+/** The terminal outbox event envelope emitted for one settled PR operation. */
+export type PrOperationSettledOutboxEvent = {
+  eventName: typeof PR_OPERATION_SETTLED_EVENT;
+  distinctId: string;
+  properties: PrOperationSettledProperties;
+};
+
+/**
+ * Builds the `pr_operation_settled` outbox payload (DEC-05): no free text, no
+ * resource keys. The properties are typed from `AnalyticsEventMap` so schema
+ * and builder drift fails type-checking.
+ */
+export function prOperationSettledOutboxEvent(params: {
+  distinctId: string;
+  intent: PrOperationSettledProperties['intent'];
+  outcome: PrOperationSettledProperties['outcome'];
+  reconcileResult?: NonNullable<PrOperationSettledProperties['reconcile_result']>;
+  startedAt: number;
+  now?: number;
+}): PrOperationSettledOutboxEvent {
+  const properties: PrOperationSettledProperties = {
+    source: 'web',
+    surface: 'pr',
+    phase: 'terminal',
+    intent: params.intent,
+    outcome: params.outcome,
+    ...(params.reconcileResult !== undefined ? { reconcile_result: params.reconcileResult } : {}),
+    duration_ms: Math.max(0, (params.now ?? Date.now()) - params.startedAt),
+  };
+  return { eventName: PR_OPERATION_SETTLED_EVENT, distinctId: params.distinctId, properties };
+}

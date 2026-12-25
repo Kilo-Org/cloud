@@ -29,7 +29,7 @@
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
-import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
+import { prIntentFingerprint, providerFingerprintInput } from '@kilocode/app-shared/pr-review';
 import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
@@ -43,10 +43,7 @@ import {
   type ProviderPrScope,
   providerPrTriple,
 } from '@/lib/pr-review/provider-pr-ref';
-import {
-  providerFingerprintInput,
-  providerWriteIdentity,
-} from '@/lib/pr-review/provider-write-identity';
+import { providerWriteIdentity } from '@/lib/pr-review/provider-write-identity';
 import { type ReviewWriteRef, useReviewWriteScope } from '@/lib/pr-review/use-pr-review-mutations';
 import {
   assertMergeResult,

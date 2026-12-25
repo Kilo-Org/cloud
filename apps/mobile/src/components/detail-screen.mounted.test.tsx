@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the refresh band and UI-thread keyboard-inset contracts share one mounted scroll-view harness */
 /* eslint-disable typescript-eslint/no-deprecated -- DOM-free mounted React Native regression test. */
 import { type ComponentProps, createElement, type ElementType, type ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +13,13 @@ import { DetailScreenScrollView } from './detail-screen';
 // reserve is added on top of that gap whether or not a pull is in flight.
 const motion = vi.hoisted(() => ({ reducedMotion: false }));
 const platform = vi.hoisted(() => ({ OS: 'android' as 'android' | 'ios' }));
-const keyboardMotion = vi.hoisted(() => ({ value: 0 }));
+// The provider's UI-thread height plus its settled-transition listeners, which
+// the real provider calls once per transition end — never per animation frame.
+const keyboardMotion = vi.hoisted(() => ({
+  value: 0,
+  settledHeight: 0,
+  transitionListeners: new Set<(height: number) => void>(),
+}));
 const reanimated = vi.hoisted(() => ({
   styleFactory: undefined as (() => { marginBottom?: number }) | undefined,
 }));
@@ -21,27 +28,6 @@ const reveal = vi.hoisted(() => ({
     vi.fn<(options: { occlusionRef: { current: number } }) => void>(),
 }));
 const insets = vi.hoisted(() => ({ sideStyle: undefined as Record<string, unknown> | undefined }));
-const keyboardStore = vi.hoisted(() => {
-  const listeners = new Set<() => void>();
-  return {
-    state: { height: 0, isVisible: false },
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    setHeight: (height: number) => {
-      keyboardStore.state = { height, isVisible: height > 0 };
-      for (const listener of listeners) {
-        listener();
-      }
-    },
-    reset: () => {
-      keyboardStore.state = { height: 0, isVisible: false };
-    },
-  };
-});
 
 vi.mock('react-native', () => ({
   Platform: platform,
@@ -50,18 +36,6 @@ vi.mock('react-native', () => ({
   View: 'View',
   useWindowDimensions: () => ({ width: 411, height: 914, scale: 2.625, fontScale: 1 }),
 }));
-vi.mock('react-native-keyboard-controller', async () => {
-  const React = await import('react');
-  return {
-    useKeyboardState: (selector?: (state: { height: number; isVisible: boolean }) => unknown) => {
-      const read = () => {
-        const snapshot = keyboardStore.state;
-        return selector ? selector(snapshot) : snapshot;
-      };
-      return React.useSyncExternalStore(keyboardStore.subscribe, read, read);
-    },
-  };
-});
 vi.mock('react-native-reanimated', () => ({
   default: { ScrollView: 'Animated.ScrollView' },
   useAnimatedStyle: (factory: () => { marginBottom?: number }) => {
@@ -69,9 +43,33 @@ vi.mock('react-native-reanimated', () => ({
     return factory();
   },
 }));
-vi.mock('@/components/keyboard-motion-provider', () => ({
-  useKeyboardMotionHeight: () => keyboardMotion,
-}));
+vi.mock('@/components/keyboard-motion-provider', async () => {
+  const React = await import('react');
+  return {
+    useKeyboardMotionHeight: () => keyboardMotion,
+    useKeyboardMotionTransition: (listener: (height: number) => void, enabled = true) => {
+      const listenerRef = React.useRef(listener);
+      React.useEffect(() => {
+        listenerRef.current = listener;
+      }, [listener]);
+      React.useEffect(() => {
+        if (!enabled) {
+          return undefined;
+        }
+        const notify = (height: number) => {
+          listenerRef.current(height);
+        };
+        keyboardMotion.transitionListeners.add(notify);
+        if (keyboardMotion.settledHeight > 0) {
+          notify(keyboardMotion.settledHeight);
+        }
+        return () => {
+          keyboardMotion.transitionListeners.delete(notify);
+        };
+      }, [enabled]);
+    },
+  };
+});
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/keyboard-reveal', () => ({
   scrollFocusedInputAboveKeyboard: reveal.scrollFocusedInputAboveKeyboard,
@@ -96,7 +94,8 @@ afterEach(() => {
   motion.reducedMotion = false;
   platform.OS = 'android';
   keyboardMotion.value = 0;
-  keyboardStore.reset();
+  keyboardMotion.settledHeight = 0;
+  keyboardMotion.transitionListeners.clear();
   reanimated.styleFactory = undefined;
   reveal.scrollFocusedInputAboveKeyboard.mockReset();
   insets.sideStyle = undefined;
@@ -143,6 +142,19 @@ function callOnLayout(scroll: TestRenderer.ReactTestInstance, width: number, hei
     | ((event: ReturnType<typeof layoutEvent>) => void)
     | undefined;
   onLayout?.(layoutEvent(width, height));
+}
+
+/**
+ * Ends a keyboard transition the way the provider does: the shared height has
+ * landed and every JS transition listener is told once. Per-frame moves only
+ * change `keyboardMotion.value`.
+ */
+function settleKeyboard(height: number): void {
+  keyboardMotion.value = height;
+  keyboardMotion.settledHeight = height;
+  for (const listener of keyboardMotion.transitionListeners) {
+    listener(height);
+  }
 }
 
 function styleValue(style: unknown, key: string): unknown {
@@ -241,68 +253,80 @@ describe('DetailScreenScrollView keyboard inset', () => {
       const onScroll = scroll.props.onScroll;
       const animatedStyle = reanimated.styleFactory;
       expect(animatedStyle).toBeDefined();
+      // These callers never schedule a reveal, so they never subscribe to the
+      // keyboard's settled transitions either.
+      expect(keyboardMotion.transitionListeners.size).toBe(0);
 
       act(() => {
-        keyboardStore.setHeight(300);
+        settleKeyboard(300);
       });
+      keyboardMotion.value = 310;
+      keyboardMotion.value = 320;
       expect(scroll.props).toBe(propsAtMount);
       expect(scroll.props.onLayout).toBe(onLayout);
       expect(scroll.props.onScroll).toBe(onScroll);
-
-      keyboardMotion.value = 320;
       expect(animatedStyle?.().marginBottom).toBe(320);
       keyboardMotion.value = -40;
       expect(animatedStyle?.().marginBottom).toBe(0);
       expect(scroll.props).toBe(propsAtMount);
 
       act(() => {
-        keyboardStore.setHeight(410);
+        settleKeyboard(410);
       });
       expect(scroll.props).toBe(propsAtMount);
       expect(reveal.scrollFocusedInputAboveKeyboard).not.toHaveBeenCalled();
     }
   );
 
-  it('keeps handler references stable across keyboard height frames on iOS native insets', () => {
+  it('keeps the frame and handlers stable across keyboard frames on iOS native insets', () => {
     platform.OS = 'ios';
     const scroll = mountScroll({ automaticallyAdjustKeyboardInsets: true });
+    expect(keyboardMotion.transitionListeners.size).toBe(1);
 
     act(() => {
-      keyboardStore.setHeight(300);
-      keyboardMotion.value = 300;
+      settleKeyboard(300);
     });
     const propsAfterOpen = scroll.props;
     const onLayout = scroll.props.onLayout;
     const onScroll = scroll.props.onScroll;
 
-    act(() => {
-      keyboardStore.setHeight(310);
-      keyboardStore.setHeight(320);
-    });
+    keyboardMotion.value = 310;
     keyboardMotion.value = 320;
+    expect(scroll.props).toBe(propsAfterOpen);
+    expect(scroll.props.onLayout).toBe(onLayout);
+    expect(scroll.props.onScroll).toBe(onScroll);
+
+    act(() => {
+      settleKeyboard(320);
+    });
     expect(scroll.props).toBe(propsAfterOpen);
     expect(scroll.props.onLayout).toBe(onLayout);
     expect(scroll.props.onScroll).toBe(onScroll);
     expect(reanimated.styleFactory?.().marginBottom).toBe(320);
   });
 
-  it('schedules the focused-input reveal on open and resize using the live clamped height', () => {
+  it('re-arms the focused-input reveal on open and height-only changes while visible', () => {
     vi.useFakeTimers();
     platform.OS = 'ios';
     const scroll = mountScroll({ automaticallyAdjustKeyboardInsets: true });
     expect(reveal.scrollFocusedInputAboveKeyboard).not.toHaveBeenCalled();
 
     act(() => {
-      keyboardStore.setHeight(300);
-      keyboardMotion.value = 300;
+      settleKeyboard(300);
     });
     const propsAfterOpen = scroll.props;
     act(() => {
-      keyboardStore.setHeight(310);
+      vi.advanceTimersByTime(399);
     });
-    keyboardMotion.value = 320;
-    expect(scroll.props).toBe(propsAfterOpen);
+    expect(reveal.scrollFocusedInputAboveKeyboard).not.toHaveBeenCalled();
 
+    // Switching keyboard type/emoji/QuickType height changes the keyboard
+    // without hiding it; the next settled transition must restart the timer.
+    act(() => {
+      keyboardMotion.value = 310;
+      settleKeyboard(320);
+    });
+    expect(scroll.props).toBe(propsAfterOpen);
     act(() => {
       vi.advanceTimersByTime(399);
     });
@@ -330,6 +354,42 @@ describe('DetailScreenScrollView keyboard inset', () => {
     expect(reveal.scrollFocusedInputAboveKeyboard).toHaveBeenCalledTimes(2);
     expect(reveal.scrollFocusedInputAboveKeyboard.mock.calls[1]?.[0].occlusionRef.current).toBe(
       340
+    );
+  });
+
+  it('cancels a pending reveal when the keyboard closes', () => {
+    vi.useFakeTimers();
+    platform.OS = 'ios';
+    mountScroll({ automaticallyAdjustKeyboardInsets: true });
+
+    act(() => {
+      settleKeyboard(300);
+    });
+    act(() => {
+      vi.advanceTimersByTime(399);
+    });
+    act(() => {
+      settleKeyboard(0);
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(reveal.scrollFocusedInputAboveKeyboard).not.toHaveBeenCalled();
+  });
+
+  it('schedules the reveal when mounted while the keyboard is already up', () => {
+    vi.useFakeTimers();
+    platform.OS = 'ios';
+    keyboardMotion.value = 300;
+    keyboardMotion.settledHeight = 300;
+    mountScroll({ automaticallyAdjustKeyboardInsets: true });
+
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(reveal.scrollFocusedInputAboveKeyboard).toHaveBeenCalledTimes(1);
+    expect(reveal.scrollFocusedInputAboveKeyboard.mock.calls[0]?.[0].occlusionRef.current).toBe(
+      300
     );
   });
 });

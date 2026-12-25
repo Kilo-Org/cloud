@@ -9,10 +9,12 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { useKeyboardState } from 'react-native-keyboard-controller';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
-import { useKeyboardMotionHeight } from '@/components/keyboard-motion-provider';
+import {
+  useKeyboardMotionHeight,
+  useKeyboardMotionTransition,
+} from '@/components/keyboard-motion-provider';
 import { RefreshProgress } from '@/components/ui/refresh-progress';
 import { scrollFocusedInputAboveKeyboard } from '@/lib/keyboard-reveal';
 import { useDetailScreenBottomPadding, useSideInsetMarginStyle } from '@/lib/screen-insets';
@@ -59,14 +61,12 @@ export function DetailScreenScrollView({
   // for the full reasoning.
   const reservesImeNatively = Platform.OS === 'ios' && automaticallyAdjustKeyboardInsets === true;
   const keyboardHeight = useKeyboardMotionHeight();
-  const keyboardVisible = useKeyboardState(state => reservesImeNatively && state.isVisible);
   const { height: windowHeight } = useWindowDimensions();
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const lastFrameRef = useRef<{ width: number; height: number } | null>(null);
   const revealTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const offsetRef = useRef(0);
   const occlusionRef = useRef(0);
-  occlusionRef.current = Math.max(keyboardHeight.value, 0);
   const keyboardInsetStyle = useAnimatedStyle(() => ({
     marginBottom: Math.max(keyboardHeight.value, 0),
   }));
@@ -83,14 +83,31 @@ export function DetailScreenScrollView({
       });
     }, 400);
   }, [keyboardHeight, windowHeight]);
-  useEffect(() => {
-    if (keyboardVisible) {
-      scheduleReveal();
-    }
-    return () => {
+  // The reveal must follow the settled keyboard, including a height-only change
+  // while it stays visible (keyboard type, emoji, QuickType bar, or a slow
+  // interactive hide). The provider reports settled transitions on the JS
+  // thread without notifying per animation frame, so every transition re-arms
+  // the reveal timer while the inset still runs on the UI thread with no React
+  // renders here.
+  const handleKeyboardTransition = useCallback(
+    (settledHeight: number) => {
+      if (settledHeight > 0) {
+        scheduleReveal();
+      } else {
+        clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = undefined;
+      }
+    },
+    [scheduleReveal]
+  );
+  useKeyboardMotionTransition(handleKeyboardTransition, reservesImeNatively);
+  useEffect(
+    () => () => {
       clearTimeout(revealTimerRef.current);
-    };
-  }, [keyboardVisible, scheduleReveal]);
+      revealTimerRef.current = undefined;
+    },
+    []
+  );
   const handleFrameLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const { width, height } = event.nativeEvent.layout;

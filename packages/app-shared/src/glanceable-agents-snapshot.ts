@@ -323,9 +323,9 @@ declare const _blankWorkRequiresOptionalWorkFields: AssertTrue<
 
 /**
  * The work fields a frame carries when it asserts no work at all: one that has
- * lapsed, and one built for a terminal scope. Both producers spread this one
- * record instead of listing the fields again, so no path can blank a field the
- * other keeps.
+ * lapsed, and one built for a terminal scope. Every expired overlay and
+ * terminal frame spreads this one record instead of listing the fields again,
+ * so no path can blank a field another keeps.
  */
 export const NO_GLANCEABLE_WORK: GlanceableBlankWork = {
   running: 0,
@@ -450,11 +450,34 @@ export function primaryGlanceableStatusKind(counts: GlanceableCounts): Glanceabl
  * The one approvable-status rule: a `permission` wait is the only needs-input
  * kind the user can clear without choosing an option, so a `question` or
  * `retry` row is never approvable, whatever else it carries. The `needsApproval`
- * count, the Home widget's approving row and the server's front-permission row
+ * count, the Home widget's approving row and the shared front-approvable picker
  * all read this one rule, so they cannot drift.
  */
 export function isApprovableGlanceableStatus(status: string): boolean {
   return status === 'permission';
+}
+
+/**
+ * Every permission row, front first: the oldest usable `statusUpdatedAt`
+ * wins, missing or unparseable timestamps sort last, and list order breaks
+ * every remaining tie. Only `permission` rows qualify; the input array is not
+ * mutated.
+ */
+export function rankApprovableSessions<T extends GlanceableSessionRow>(rows: readonly T[]): T[] {
+  const ranked = rows.filter(row => isApprovableGlanceableStatus(row.status));
+  // eslint-disable-next-line unicorn/no-array-sort -- Hermes does not implement Array.prototype.toSorted; `filter` returned a local copy
+  ranked.sort(compareSessionInstant(row => row.statusUpdatedAt, 'earliest'));
+  return ranked;
+}
+
+/**
+ * The session the wrist control approves: the permission row the user has
+ * waited on longest, or null when no row waits on a permission.
+ */
+export function pickFrontApprovableSession<T extends GlanceableSessionRow>(
+  rows: readonly T[]
+): T | null {
+  return rankApprovableSessions(rows)[0] ?? null;
 }
 
 /**

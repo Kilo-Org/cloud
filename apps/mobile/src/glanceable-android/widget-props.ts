@@ -2,6 +2,7 @@ import {
   GLANCEABLE_STALE_MS,
   type GlanceableAgentsSnapshot,
   isTerminalGlanceableStatus,
+  NO_GLANCEABLE_WORK,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildHomeWidgetPresentation,
@@ -134,12 +135,7 @@ export function buildCurrentWidgetProps(
       activitySnapshot = {
         ...snapshot,
         status: 'expired',
-        running: 0,
-        needsInput: 0,
-        idle: 0,
-        scheduled: 0,
-        needsInputSince: null,
-        scheduledAt: null,
+        ...NO_GLANCEABLE_WORK,
       };
     } else if (
       snapshot.status === 'happy' &&

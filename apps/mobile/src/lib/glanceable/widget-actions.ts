@@ -2,6 +2,7 @@
 import {
   buildGlanceableSnapshot,
   type GlanceableAgentsSnapshot,
+  rankApprovableSessions,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { buildHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
@@ -24,7 +25,6 @@ import { parseTimestamp } from '@/lib/utils';
 
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
 import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
-import { rankApprovableSessions } from './front-approval';
 import { setHomeWidgetDetails } from './home-widget-data';
 import { resolveAnsweredRaises } from './attention-rows';
 import { newestSessionTitle } from './newest-session';

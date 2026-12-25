@@ -1,7 +1,7 @@
 import 'server-only';
 import {
   buildGlanceableSnapshot,
-  isApprovableGlanceableStatus,
+  pickFrontApprovableSession,
   type GlanceableAgentsSnapshot,
   type SessionCardSource,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
@@ -28,29 +28,6 @@ import { readCloudAgentWidgetApprovalKey } from '@/lib/cloud-agent-next/cloud-ag
 import { sessionAssociatedPr } from '@/lib/session-associated-pr';
 
 type HomeWidgetScope = { userId: string; organizationId: string | null };
-
-/**
- * The permission row the widget offers Approve for: the `permission` row with
- * the earliest usable `statusUpdatedAt`, timestamp-less rows last, list order
- * breaking ties. Mirrors mobile `pickFrontApprovableSession`, so the key binds
- * the row the app re-validates against. The eligibility test is the shared
- * `isApprovableGlanceableStatus` rule, so this picker, the `needsApproval`
- * count and the Home widget's approving row cannot drift.
- */
-function pickFrontPermissionRow(sessions: readonly ActiveSession[]): ActiveSession | null {
-  let front: ActiveSession | null = null;
-  let frontAt: number | null = null;
-  for (const row of sessions) {
-    if (!isApprovableGlanceableStatus(row.status)) continue;
-    const parsed = row.statusUpdatedAt === undefined ? Number.NaN : Date.parse(row.statusUpdatedAt);
-    const at = Number.isNaN(parsed) ? null : parsed;
-    if (front === null || (at !== null && (frontAt === null || at < frontAt))) {
-      front = row;
-      frontAt = at;
-    }
-  }
-  return front;
-}
 
 function logApprovalIdentityUnavailable(error: unknown): void {
   console.warn(
@@ -146,7 +123,7 @@ async function readScope(
     requireCompleteSnapshot: true,
     signal,
   });
-  const front = pickFrontPermissionRow(sessions);
+  const front = pickFrontApprovableSession(sessions);
   const frontApproval =
     front === null
       ? { approvalKey: null, command: null }

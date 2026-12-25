@@ -21,12 +21,12 @@ import {
 import {
   approveFrontAgent,
   classifyFrontApprovalFailure,
+  type FrontApprovableRow,
   type FrontApprovalDeps,
   frontApprovalListInput,
   isManagerStillWaitingForApproval,
   refreshGlanceableSurfacesFromRows,
 } from './approve-front-agent';
-import { type FrontApprovableRow } from './front-approval';
 
 // The default refresh dep publishes through the notification runtime and
 // restores the persisted snapshot: both are mocked so this pure suite can drive

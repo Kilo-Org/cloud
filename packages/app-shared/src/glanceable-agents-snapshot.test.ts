@@ -14,7 +14,9 @@ import {
   isStartableGlanceableWork,
   newestGlanceableResult,
   oldestNeedsInputSince,
+  pickFrontApprovableSession,
   primaryGlanceableStatusKind,
+  rankApprovableSessions,
   SESSION_CARD_FINISHED_DISMISS_MS,
   SESSION_LIVE_ACTIVITY_NAME,
   sessionCardSourceSchema,
@@ -867,6 +869,99 @@ describe('extreme timestamp ties', () => {
         { status: 'busy', statusUpdatedAt: instant },
       ])
     ).toEqual({ kind: 'needsInput', at: instant });
+  });
+});
+
+type FrontApprovableRow = {
+  id: string;
+  status: string;
+  statusUpdatedAt?: string | null;
+};
+
+function approvableRow(id: string, status: string, statusUpdatedAt?: string): FrontApprovableRow {
+  return statusUpdatedAt === undefined ? { id, status } : { id, status, statusUpdatedAt };
+}
+
+describe('pickFrontApprovableSession', () => {
+  it('returns null for an empty list', () => {
+    expect(pickFrontApprovableSession([])).toBeNull();
+  });
+
+  it('returns null when no row waits on a permission', () => {
+    const rows = [
+      approvableRow('running', 'busy', '2026-01-01T00:00:00.000Z'),
+      approvableRow('idle', 'idle', '2026-01-01T00:00:00.000Z'),
+      approvableRow('starting', 'starting'),
+    ];
+
+    expect(pickFrontApprovableSession(rows)).toBeNull();
+  });
+
+  it('returns null for a question-only front', () => {
+    const rows = [
+      approvableRow('question-old', 'question', '2026-01-01T00:00:00.000Z'),
+      approvableRow('question-new', 'question', '2026-01-02T00:00:00.000Z'),
+      approvableRow('retry', 'retry', '2026-01-03T00:00:00.000Z'),
+    ];
+
+    expect(pickFrontApprovableSession(rows)).toBeNull();
+  });
+
+  it('picks the permission row with the earliest status timestamp', () => {
+    const rows = [
+      approvableRow('question', 'question', '2025-12-31T00:00:00.000Z'),
+      approvableRow('permission-new', 'permission', '2026-01-02T00:00:00.000Z'),
+      approvableRow('permission-old', 'permission', '2026-01-01T00:00:00.000Z'),
+      approvableRow('busy', 'busy', '2026-01-03T00:00:00.000Z'),
+    ];
+
+    expect(pickFrontApprovableSession(rows)?.id).toBe('permission-old');
+  });
+
+  it('sorts permission rows without a usable timestamp last', () => {
+    const rows = [
+      approvableRow('permission-no-timestamp', 'permission'),
+      approvableRow('permission-unparseable', 'permission', 'not-a-date'),
+      approvableRow('permission-dated', 'permission', '2026-01-01T00:00:00.000Z'),
+    ];
+
+    expect(pickFrontApprovableSession(rows)?.id).toBe('permission-dated');
+  });
+
+  it('breaks a timestamp tie by list order', () => {
+    const rows = [
+      approvableRow('first', 'permission', '2026-01-01T00:00:00.000Z'),
+      approvableRow('second', 'permission', '2026-01-01T00:00:00.000Z'),
+    ];
+
+    expect(pickFrontApprovableSession(rows)?.id).toBe('first');
+  });
+
+  it('breaks a missing-timestamp tie by list order', () => {
+    const rows = [approvableRow('first', 'permission'), approvableRow('second', 'permission')];
+
+    expect(pickFrontApprovableSession(rows)?.id).toBe('first');
+  });
+
+  it('prefers a dated row that appears later over an undated row that appears first', () => {
+    const rows = [
+      approvableRow('undated', 'permission'),
+      approvableRow('dated', 'permission', '2026-01-01T00:00:00.000Z'),
+    ];
+
+    expect(pickFrontApprovableSession(rows)?.id).toBe('dated');
+  });
+
+  it('ranks permission rows front first without mutating the input', () => {
+    const rows = [
+      approvableRow('newer', 'permission', '2026-01-02T00:00:00.000Z'),
+      approvableRow('question', 'question', '2025-12-31T00:00:00.000Z'),
+      approvableRow('older', 'permission', '2026-01-01T00:00:00.000Z'),
+    ];
+    const original = [...rows];
+
+    expect(rankApprovableSessions(rows).map(row => row.id)).toEqual(['older', 'newer']);
+    expect(rows).toEqual(original);
   });
 });
 

@@ -1,5 +1,9 @@
 /* eslint-disable max-lines -- the injected-deps contract, the bounded ask wait, and the wired defaults stay together. */
-import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import {
+  buildGlanceableSnapshot,
+  type GlanceableSessionRow,
+  pickFrontApprovableSession,
+} from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   type KiloSessionId,
   type SessionManager,
@@ -13,7 +17,13 @@ import { type LiveSessionManagerHandle } from '@/components/agents/live-session-
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
 import { isPermissionNotPendingError } from './permission-not-pending';
 import { resolveAnsweredRaises } from './attention-rows';
-import { type FrontApprovableRow, pickFrontApprovableSession } from './front-approval';
+
+/**
+ * One session row as the front-approval picker reads it: the active-sessions
+ * row the glanceable snapshot is built from, plus the session id the approve
+ * call needs.
+ */
+export type FrontApprovableRow = GlanceableSessionRow & { id: string };
 
 /**
  * One waiting ask replayed by the wrapper. Only the id matters: the wrist

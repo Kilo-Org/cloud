@@ -5,6 +5,7 @@ import {
   type GlanceableAgentsSnapshot,
   type GlanceableStatusKind,
   isTerminalGlanceableStatus,
+  NO_GLANCEABLE_WORK,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildHomeWidgetData,
@@ -358,12 +359,7 @@ export function buildExpiredWidgetProps(
       {
         ...snapshot,
         status: 'expired',
-        running: 0,
-        needsInput: 0,
-        idle: 0,
-        scheduled: 0,
-        needsInputSince: null,
-        scheduledAt: null,
+        ...NO_GLANCEABLE_WORK,
       },
       {},
       translate,

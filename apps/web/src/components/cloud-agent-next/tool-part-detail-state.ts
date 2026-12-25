@@ -54,21 +54,21 @@ export function toolDetailQueryKey(scope: ToolDetailScope, part: ToolPart, revis
   ] as const;
 }
 
-/** Every cached tool detail for a workspace session, across all user and account scopes. */
-export function toolDetailSessionQueryFilter(cloudAgentSessionId: string): QueryFilters {
+/** Every cached tool detail for a native session, across all user and account scopes. */
+export function toolDetailSessionQueryFilter(kiloSessionId: string): QueryFilters {
   return {
     queryKey: [TOOL_DETAIL_ROOT],
     predicate: query =>
-      query.queryKey[0] === TOOL_DETAIL_ROOT && query.queryKey[3] === cloudAgentSessionId,
+      query.queryKey[0] === TOOL_DETAIL_ROOT && query.queryKey[4] === kiloSessionId,
   };
 }
 
 /** Drops a deleted session's cached tool details across all scopes. */
 export function removeToolDetailSessionQueries(
   queryClient: QueryClient,
-  cloudAgentSessionId: string
+  kiloSessionId: string
 ): void {
-  queryClient.removeQueries(toolDetailSessionQueryFilter(cloudAgentSessionId));
+  queryClient.removeQueries(toolDetailSessionQueryFilter(kiloSessionId));
 }
 
 /**

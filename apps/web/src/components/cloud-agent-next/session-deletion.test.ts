@@ -278,12 +278,12 @@ function createFixture() {
     const part = {
       id: 'prt_1',
       messageID: 'msg_1',
-      sessionID: `native_${session.session_id}`,
+      sessionID: session.session_id,
       type: 'tool',
     } as ToolPart;
     const keys = toolScopes.map(({ userId, organizationId }) =>
       toolDetailQueryKey(
-        { userId, organizationId, cloudAgentSessionId: session.session_id },
+        { userId, organizationId, cloudAgentSessionId: `workspace_${session.session_id}` },
         part,
         5
       )

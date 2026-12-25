@@ -1,5 +1,6 @@
 export * from './schema';
 export * from './load';
+export * from './provider-limits';
 export * from './guard';
 export * from './diff';
 export * from './reconcile';

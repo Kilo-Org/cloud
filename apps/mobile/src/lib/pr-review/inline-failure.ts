@@ -47,6 +47,8 @@ export type PrInlineFailure =
 type PrInlineOptions = {
   readonly surface: PrInlineSurface;
   readonly platform?: ProviderPrPlatform;
+  /** Known account id, used to invalidate and repopulate the Terms cache for this account. */
+  readonly userId?: string;
   /** Channel for mutation-derived failures; the hook's own `onError` toasts them. */
   readonly announce: PrInlineAnnounce;
 };
@@ -129,7 +131,10 @@ export async function classifyPrInlineFailure(
   }
   const classification = classifyPrReviewMutationError(error);
   if (classification.kind === 'terms-required') {
-    const outcome = await ensureTermsAcceptedOutcome();
+    const outcome = await ensureTermsAcceptedOutcome({
+      userId: options.userId,
+      forceRefresh: true,
+    });
     if (outcome.kind === 'accepted') {
       return { kind: 'abandoned' };
     }

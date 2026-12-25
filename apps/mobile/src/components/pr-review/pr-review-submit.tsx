@@ -257,7 +257,7 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
       const classification = classifyPrReviewMutationError(submitReview.error);
       if (classification.kind === 'terms-required') {
         void (async () => {
-          const outcome = await ensureTermsAcceptedOutcome();
+          const outcome = await ensureTermsAcceptedOutcome({ userId, forceRefresh: true });
           if (outcome.kind === 'accepted') {
             setInlineError(null);
             setInlineErrorKind(null);
@@ -285,7 +285,7 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
       setInlineError(display.message);
       setInlineErrorKind(display.kind);
     }
-  }, [submitReview.error, providerPlatform]);
+  }, [submitReview.error, providerPlatform, userId]);
 
   useEffect(() => {
     const sub = Keyboard.addListener('keyboardDidShow', () => {
@@ -321,7 +321,7 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
     setInlineError(null);
     setInlineErrorKind(null);
     setPartialResult(null);
-    const outcome = await ensureTermsAcceptedOutcome();
+    const outcome = await ensureTermsAcceptedOutcome({ userId });
     if (outcome.kind === 'outdated') {
       setInlineError(i18n.t('prReview.discussion.termsOutdatedCopy'));
       setInlineErrorKind('bad-request');

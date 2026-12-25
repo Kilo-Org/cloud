@@ -27,6 +27,7 @@ const MAX_UPSTREAM_BYTES = 4 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const TIMEOUT_MS = 20_000;
 const DECODER = new TextDecoder();
+const BILLING_UPSTREAM_ROW_LIMIT = INTERNAL_READ_PROXY_BILLING_MAX_ROWS + 1;
 
 const cloudflareBillingCache = new BillingResultCache({
   ttlMs: BILLING_RESULT_CACHE_TTL_MS,
@@ -143,7 +144,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: workersInvocationsAdaptive(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { datetime_geq: $startIso, datetime_lt: $endIso }
                 orderBy: [sum_requests_DESC]
               ) {
@@ -162,7 +163,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: durableObjectsInvocationsAdaptiveGroups(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { datetime_geq: $startIso, datetime_lt: $endIso }
                 orderBy: [sum_requests_DESC]
               ) {
@@ -180,7 +181,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: kvOperationsAdaptiveGroups(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { date_geq: $startDate, date_leq: $endDate }
                 orderBy: [sum_requests_DESC]
               ) {
@@ -198,7 +199,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: r2OperationsAdaptiveGroups(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { date_geq: $startDate, date_leq: $endDate }
                 orderBy: [sum_requests_DESC]
               ) {
@@ -216,7 +217,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: d1AnalyticsAdaptiveGroups(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { date_geq: $startDate, date_leq: $endDate }
                 orderBy: [sum_rowsRead_DESC]
               ) {
@@ -234,7 +235,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: queueMessageOperationsAdaptiveGroups(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { date_geq: $startDate, date_leq: $endDate }
                 orderBy: [sum_billableOperations_DESC]
               ) {
@@ -252,7 +253,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: containersUsageAdaptiveGroups(
-                limit: 501
+                limit: ${BILLING_UPSTREAM_ROW_LIMIT}
                 filter: { datetime_geq: $startIso, datetime_lt: $endIso }
                 orderBy: [sum_cpuTimeSec_DESC]
               ) {

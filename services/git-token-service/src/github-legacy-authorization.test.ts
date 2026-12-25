@@ -178,6 +178,63 @@ describe('legacy attachment repository identity', () => {
     fetchMock.mockRejectedValue(new Error('unavailable'));
     expect(await verify()).toBe('source_unavailable');
   });
+  it('honors a configured GitHub API base URL override', async () => {
+    fetchMock.mockResolvedValue(Response.json({ id: 101, full_name: 'acme/repo' }));
+    expect(
+      await verifyLegacyGitHubRepositoryId(
+        'acme',
+        'repo',
+        101,
+        'synthetic-legacy-token',
+        null,
+        'https://api.github.example.test///'
+      )
+    ).toBeNull();
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.github.example.test/repos/acme/repo',
+      expect.objectContaining({ redirect: 'manual' })
+    );
+  });
+  it('redeems installation capabilities against a configured GitHub API base URL override', async () => {
+    fetchMock.mockResolvedValue(Response.json({ id: 101, full_name: 'acme/repo' }));
+    const result = await redeemLegacyGitHubCapability(
+      {
+        capability: 'unused',
+        outboundContainerId: 'container-1',
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repositories/101/pulls',
+      },
+      { ...legacyClaims, source: 'installation' as const },
+      {
+        resolveAuth: vi.fn(async () => ({
+          success: true as const,
+          githubToken: 'installation-token',
+          installationId: '123',
+          accountLogin: 'acme',
+          appType: 'standard' as const,
+          source: 'installation' as const,
+          gitAuthor: { name: 'octocat', email: '1+octocat@users.noreply.github.com' },
+        })),
+        resolveUserAuth: vi.fn(),
+        scopeUserToken: vi.fn(),
+        verifyRepositoryNodeIds: vi.fn(),
+        installationFetch: vi.fn(async () => null),
+        matchesIdentity: () => true,
+        formatAuthorization: (_url, token) => `Bearer ${token}`,
+      },
+      'https://api.github.example.test/'
+    );
+
+    expect(result).toMatchObject({
+      success: true,
+      authorization: 'Bearer installation-token',
+      source: 'installation',
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.github.example.test/repos/acme/repo',
+      expect.objectContaining({ redirect: 'manual' })
+    );
+  });
   it.each([
     () => new Response('not-json'),
     () => Response.json({ id: '101', full_name: 'acme/repo' }),

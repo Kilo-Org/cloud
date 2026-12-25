@@ -88,6 +88,78 @@ it('shows the repository picker before Security Agent is enabled', () => {
   expect(html).not.toContain('AI models');
 });
 
+it('resets to the shared default form state from the Reset defaults action', async () => {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { parseHTML } = requireFromNext('linkedom') as {
+    parseHTML: (html: string) => { window: Window & typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing settings form test root');
+
+  const globals = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    requestAnimationFrame: jest.fn(() => 1),
+    cancelAnimationFrame: jest.fn(),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = Object.fromEntries(
+    Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)])
+  );
+  Object.assign(globalThis, globals);
+  const root = createRoot(container);
+  const onSave = jest.fn();
+
+  try {
+    await act(() =>
+      root.render(
+        React.createElement(SecurityConfigForm, {
+          initialConfig: buildSecurityConfigFormState({
+            slaCriticalDays: 5,
+            autoRemediationRequireApproval: false,
+            selectedRepositoryIds: [1],
+          }),
+          repositories: [
+            { id: 1, fullName: 'o/r', name: 'r', private: true, dependabotAlerts: 'enabled' },
+          ],
+          viewState: { enabled: true, isSaving: false, isToggling: false },
+          onSave,
+          onToggleEnabled: jest.fn(),
+        })
+      )
+    );
+
+    const resetButton = [...container.querySelectorAll('button')].find(button =>
+      button.textContent?.includes('Reset defaults')
+    );
+    if (!resetButton) throw new Error('Missing Reset defaults button');
+    await act(() => {
+      resetButton.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+
+    const saveButton = [...container.querySelectorAll('button')].find(button =>
+      button.textContent?.includes('Save changes')
+    );
+    if (!saveButton) throw new Error('Missing Save changes button');
+    await act(() => {
+      saveButton.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+
+    expect(onSave).toHaveBeenCalledWith(
+      buildSecurityConfigSavePayload(buildSecurityConfigFormState(undefined)),
+      undefined
+    );
+  } finally {
+    await act(() => root.unmount());
+    Object.assign(globalThis, previous);
+  }
+});
+
 it('shows a saved form after enable persists the only draft change', async () => {
   const requireFromHere = createRequire(__filename);
   const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));

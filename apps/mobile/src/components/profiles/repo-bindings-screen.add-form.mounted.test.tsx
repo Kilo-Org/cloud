@@ -1,4 +1,4 @@
-import { createElement, type ReactNode } from 'react';
+import { createElement, Fragment, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -51,6 +51,24 @@ const permissionState = vi.hoisted(() => ({
   permission: 'allowed' as 'resolving' | 'allowed' | 'read-only',
 }));
 
+vi.mock('@shopify/flash-list', () => ({
+  FlashList: (props: {
+    data?: unknown[];
+    keyExtractor?: (item: unknown, index: number) => string;
+    renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+  }) =>
+    createElement(
+      'FlashList',
+      { ...props, ref: undefined },
+      (props.data ?? []).map((item, index) =>
+        createElement(
+          Fragment,
+          { key: props.keyExtractor?.(item, index) ?? index },
+          props.renderItem?.({ item, index }) ?? null
+        )
+      )
+    ),
+}));
 vi.mock('@/lib/hooks/use-repo-bindings', () => ({
   useRepoBindings: () => h.bindingsQuery,
   useRepoBindingMutations: () => h.mutations,

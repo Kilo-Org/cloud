@@ -45,7 +45,6 @@ export const DIFF_FILE_SLICE_CACHE_MAX_ENTRIES = PR_REVIEW_MAX_LISTED_FILES;
 type SliceFingerprint = {
   file: PrReviewFile;
   expanded: boolean;
-  viewed: boolean | null;
   viewMode: DiffViewMode | null;
   sourceKind: DiffFileSource['kind'] | null;
   owner: string | null;
@@ -66,7 +65,6 @@ type SliceCacheEntry = {
 export type DiffFileSliceRequest = {
   file: PrReviewFile;
   expanded: boolean;
-  viewed: boolean | null;
   viewMode: DiffViewMode;
   source: DiffFileSource;
   now: number;
@@ -81,12 +79,11 @@ let retainedCharacterCount = 0;
 let nextExpiryAt = Number.POSITIVE_INFINITY;
 
 function fingerprintFor(args: DiffFileSliceRequest): SliceFingerprint {
-  const { file, expanded, viewed, source } = args;
+  const { file, expanded, source } = args;
   if (!expanded) {
     return {
       file,
       expanded,
-      viewed,
       viewMode: null,
       sourceKind: null,
       owner: null,
@@ -100,7 +97,6 @@ function fingerprintFor(args: DiffFileSliceRequest): SliceFingerprint {
   return {
     file,
     expanded,
-    viewed,
     viewMode: args.viewMode,
     sourceKind: source.kind,
     owner: pr ? pr.owner : null,
@@ -115,7 +111,6 @@ function fingerprintsMatch(left: SliceFingerprint, right: SliceFingerprint): boo
   return (
     Object.is(left.file, right.file) &&
     left.expanded === right.expanded &&
-    left.viewed === right.viewed &&
     left.viewMode === right.viewMode &&
     left.sourceKind === right.sourceKind &&
     left.owner === right.owner &&

@@ -563,6 +563,15 @@
       }
     },
     {
+      // The floor poll keeps its payload comparison, refusal publishing, and
+      // self-scheduling backoff in one module so the cache and abort fences
+      // share a single owner.
+      "files": ["src/lib/active-sessions-floor-poll.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The logout record is one persisted contract: its schema, the migration from the previous
       // shape and the three writers share the same invariants, so the file stays one module.
       "files": ["src/lib/auth/logout-cleanup.ts"],
@@ -675,6 +684,14 @@
       // module so the preview and the import share the same validation and
       // ordering rules.
       "files": ["src/lib/ssh/config-import.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // One mounted suite pins the list states and the focus refresh together
+      // over the shared renderer harness.
+      "files": ["src/components/agent-briefing/briefing-list-screen.mounted.test.tsx"],
       "rules": {
         "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
       }

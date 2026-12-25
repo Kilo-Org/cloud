@@ -62,6 +62,13 @@ export type WaitingAsk = {
    * answer path falls back to resolving it from `kiloSessionId` when absent.
    */
   boundCloudAgentSessionId?: string | null;
+  /**
+   * The cloud-agent session id carried by the selected tray row, when the row
+   * already knew it. Ask binding reads pending permissions with it directly,
+   * avoiding a control-plane lookup; absent on unenriched rows and legacy
+   * mirrors, where binding falls back to resolving it from `kiloSessionId`.
+   */
+  cloudAgentSessionId?: string | null;
 };
 
 /**
@@ -82,7 +89,8 @@ function isSameWaitingAsk(a: WaitingAsk | null, b: WaitingAsk | null): boolean {
     a.organizationId === b.organizationId &&
     a.userId === b.userId &&
     (a.boundPermissionId ?? null) === (b.boundPermissionId ?? null) &&
-    (a.boundCloudAgentSessionId ?? null) === (b.boundCloudAgentSessionId ?? null)
+    (a.boundCloudAgentSessionId ?? null) === (b.boundCloudAgentSessionId ?? null) &&
+    (a.cloudAgentSessionId ?? null) === (b.cloudAgentSessionId ?? null)
   );
 }
 
@@ -94,6 +102,7 @@ function isSameWaitingAsk(a: WaitingAsk | null, b: WaitingAsk | null): boolean {
 export type WaitingAskRow = GlanceableSessionRow & {
   id?: string;
   connectionId?: string | null;
+  cloudAgentSessionId?: string | null;
 };
 
 export type WaitingAskContext = {
@@ -123,6 +132,9 @@ const waitingAskSchema = z.object({
   // A mirror written before the binding carried the cloud-agent session id
   // still parses; the answer path resolves it from `kiloSessionId` on use.
   boundCloudAgentSessionId: z.string().nullable().optional(),
+  // A mirror written before the row carried the cloud-agent session id still
+  // parses; ask binding resolves it from `kiloSessionId` when absent.
+  cloudAgentSessionId: z.string().nullable().optional(),
 });
 
 /**
@@ -140,6 +152,13 @@ function readStatusTime(statusUpdatedAt: string | null | undefined): number {
 
 function isAskingRow(row: WaitingAskRow): row is WaitingAskRow & { id: string } {
   return row.id !== undefined && ASKING_STATUSES.has(row.status);
+}
+
+function readKnownCloudAgentSessionId(value: string | null | undefined): string | undefined {
+  if (value === undefined || value === null || value.trim().length === 0) {
+    return undefined;
+  }
+  return value;
 }
 
 /**
@@ -182,6 +201,7 @@ export function selectWaitingAsk(
   if (chosen === null) {
     return null;
   }
+  const cloudAgentSessionId = readKnownCloudAgentSessionId(chosen.cloudAgentSessionId);
   return {
     kiloSessionId: chosen.id,
     status: chosen.status,
@@ -197,6 +217,7 @@ export function selectWaitingAsk(
     // read the recording step runs, never from the trace.
     boundPermissionId: null,
     boundCloudAgentSessionId: null,
+    ...(cloudAgentSessionId === undefined ? {} : { cloudAgentSessionId }),
   };
 }
 

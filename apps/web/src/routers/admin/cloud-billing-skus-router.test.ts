@@ -385,6 +385,24 @@ describe('admin.cloudBillingSkus usage records', () => {
       lastSeenAt: '2026-07-22T10:30:00.000Z',
     });
     await insertUsageInterval({
+      id: 'overlap-starts-before',
+      subjectId: 'bounded-subject',
+      startedAt: '2026-07-22T08:00:00.000Z',
+      lastSeenAt: '2026-07-22T10:30:00.000Z',
+    });
+    await insertUsageInterval({
+      id: 'overlap-ends-after',
+      subjectId: 'bounded-subject',
+      startedAt: '2026-07-22T10:30:00.000Z',
+      lastSeenAt: '2026-07-22T12:00:00.000Z',
+    });
+    await insertUsageInterval({
+      id: 'late-reconciled-in-window',
+      subjectId: 'bounded-subject',
+      startedAt: '2026-07-22T07:00:00.000Z',
+      lastSeenAt: '2026-07-22T08:00:00.000Z',
+    });
+    await insertUsageInterval({
       id: 'overlap-after-end',
       subjectId: 'bounded-subject',
       startedAt: '2026-07-22T12:00:00.000Z',
@@ -412,6 +430,30 @@ describe('admin.cloudBillingSkus usage records', () => {
         received_at: '2026-07-22T10:00:00.000Z',
       },
       {
+        interval_id: 'overlap-starts-before',
+        seq: 1,
+        idempotency_key: 'overlap-starts-before-segment',
+        reported_seconds: 1,
+        usage_seconds: 1,
+        received_at: '2026-07-22T10:00:00.000Z',
+      },
+      {
+        interval_id: 'overlap-ends-after',
+        seq: 1,
+        idempotency_key: 'overlap-ends-after-segment',
+        reported_seconds: 1,
+        usage_seconds: 1,
+        received_at: '2026-07-22T10:45:00.000Z',
+      },
+      {
+        interval_id: 'late-reconciled-in-window',
+        seq: 1,
+        idempotency_key: 'late-reconciled-in-window-segment',
+        reported_seconds: 1,
+        usage_seconds: 1,
+        received_at: '2026-07-22T10:00:00.000Z',
+      },
+      {
         interval_id: 'overlap-after-end',
         seq: 1,
         idempotency_key: 'overlap-after-end-segment',
@@ -425,7 +467,7 @@ describe('admin.cloudBillingSkus usage records', () => {
         idempotency_key: 'overlap-before-start-segment',
         reported_seconds: 1,
         usage_seconds: 1,
-        received_at: '2026-07-22T10:00:00.000Z',
+        received_at: '2026-07-22T08:30:00.000Z',
       },
       {
         interval_id: 'overlap-missing-segment',
@@ -448,7 +490,12 @@ describe('admin.cloudBillingSkus usage records', () => {
       },
       limit: 10,
     });
-    expect(result.items.map(item => item.id)).toEqual(['overlap-in-window']);
+    expect(result.items.map(item => item.id)).toEqual([
+      'overlap-ends-after',
+      'overlap-in-window',
+      'overlap-starts-before',
+      'late-reconciled-in-window',
+    ]);
   });
 
   it('summarizes only an exact subject and bounded activity window by SKU', async () => {

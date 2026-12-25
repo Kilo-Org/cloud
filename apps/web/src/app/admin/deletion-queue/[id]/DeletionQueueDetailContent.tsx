@@ -35,7 +35,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { UserDeletionRequestStatus, UserDeletionStepKey } from '@kilocode/db/schema-types';
-import { USER_DELETION_ID_ONLY_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import { isUserDeletionIdOnlyCatalogVersion } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
   deletionAttentionHint,
   deletionManualSearchHref,
@@ -114,7 +114,7 @@ export function DeletionQueueDetailContent({
 
   const detail = detailQuery.data;
   const request = detail.request;
-  const idOnly = request.catalogVersion === USER_DELETION_ID_ONLY_CATALOG_VERSION;
+  const idOnly = isUserDeletionIdOnlyCatalogVersion(request.catalogVersion);
   const notifyChannel = deletionNotifyChannel({
     pylonTicket: request.pylonTicket,
     tasks: detail.tasks,

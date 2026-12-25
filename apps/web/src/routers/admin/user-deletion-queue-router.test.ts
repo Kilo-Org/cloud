@@ -510,7 +510,7 @@ describe('adminUserDeletionQueueRouter', () => {
       expect(fetch).not.toHaveBeenCalled();
     });
 
-    it('submit attributes one V3 user-ID-only request to the authenticated admin without notifications', async () => {
+    it('submit attributes one user-ID-only request to the authenticated admin without notifications', async () => {
       const user = await historicalUser();
       const caller = await createSessionCallerForUser(admin.id);
       const result = await caller.admin.userDeletionQueue.submitHistoricalUsers({
@@ -542,7 +542,7 @@ describe('adminUserDeletionQueueRouter', () => {
         .select()
         .from(user_deletion_steps)
         .where(eq(user_deletion_steps.request_id, enqueued.requestId));
-      expect(steps).toHaveLength(6);
+      expect(steps).toHaveLength(8);
       expect(
         steps
           .filter(step => step.status === UserDeletionStepStatus.Pending)
@@ -554,6 +554,8 @@ describe('adminUserDeletionQueueRouter', () => {
           UserDeletionStepKey.CliV1Blobs,
           UserDeletionStepKey.CliV2Sessions,
           UserDeletionStepKey.UsagePromptPrefixes,
+          UserDeletionStepKey.ApiRequestLogs,
+          UserDeletionStepKey.FactoryData,
           UserDeletionStepKey.Posthog,
           UserDeletionStepKey.Anonymize,
         ].sort()

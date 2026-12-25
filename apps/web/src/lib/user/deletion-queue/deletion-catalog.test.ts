@@ -9,11 +9,13 @@ import {
   USER_DELETION_CATALOG_V3,
   USER_DELETION_CATALOG_V4,
   USER_DELETION_CATALOG_V5,
+  USER_DELETION_CATALOG_V6,
   validateMaterializedStepKeys,
 } from '@/lib/user/deletion-queue/deletion-catalog';
 import {
   USER_DELETION_CATALOG_VERSION,
   USER_DELETION_ID_ONLY_CATALOG_VERSION,
+  USER_DELETION_LEGACY_ID_ONLY_CATALOG_VERSION,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 
 describe('deletion catalog v1', () => {
@@ -107,7 +109,7 @@ describe('deletion catalog v2', () => {
   });
 
   it('rejects an unknown catalog version', () => {
-    expect(() => catalogForVersion(6)).toThrow(/Unsupported/);
+    expect(() => catalogForVersion(7)).toThrow(/Unsupported/);
   });
 
   it('rejects duplicate and unknown materialized task keys', () => {
@@ -124,9 +126,9 @@ describe('deletion catalog v2', () => {
 });
 
 describe('deletion catalog v3', () => {
-  it('contains only the six user-ID-only backfill tasks', () => {
-    expect(USER_DELETION_ID_ONLY_CATALOG_VERSION).toBe(3);
-    expect(catalogForVersion(USER_DELETION_ID_ONLY_CATALOG_VERSION)).toBe(USER_DELETION_CATALOG_V3);
+  it('stays frozen for in-flight historical user-ID-only requests', () => {
+    expect(USER_DELETION_LEGACY_ID_ONLY_CATALOG_VERSION).toBe(3);
+    expect(catalogForVersion(3)).toBe(USER_DELETION_CATALOG_V3);
     expect(USER_DELETION_CATALOG_V3.map(entry => entry.stepKey)).toEqual([
       UserDeletionStepKey.KiloclawDestroy,
       UserDeletionStepKey.CliV1Blobs,
@@ -256,8 +258,43 @@ describe('deletion catalog v5', () => {
   });
 });
 
+describe('deletion catalog v6', () => {
+  it('is the user-ID-only catalog for new historical requests', () => {
+    expect(USER_DELETION_ID_ONLY_CATALOG_VERSION).toBe(6);
+    expect(catalogForVersion(USER_DELETION_ID_ONLY_CATALOG_VERSION)).toBe(USER_DELETION_CATALOG_V6);
+    expect(USER_DELETION_CATALOG_V6.map(entry => entry.stepKey)).toEqual([
+      UserDeletionStepKey.KiloclawDestroy,
+      UserDeletionStepKey.CliV1Blobs,
+      UserDeletionStepKey.CliV2Sessions,
+      UserDeletionStepKey.UsagePromptPrefixes,
+      UserDeletionStepKey.ApiRequestLogs,
+      UserDeletionStepKey.FactoryData,
+      UserDeletionStepKey.Posthog,
+      UserDeletionStepKey.Anonymize,
+    ]);
+  });
+
+  it('requires every teardown task including API logs and Factory data before anonymize', () => {
+    const teardown = [
+      UserDeletionStepKey.KiloclawDestroy,
+      UserDeletionStepKey.CliV1Blobs,
+      UserDeletionStepKey.CliV2Sessions,
+      UserDeletionStepKey.UsagePromptPrefixes,
+      UserDeletionStepKey.ApiRequestLogs,
+      UserDeletionStepKey.FactoryData,
+      UserDeletionStepKey.Posthog,
+    ];
+    expect(teardownStepKeys(6)).toEqual(teardown);
+    expect(catalogEntryFor(6, UserDeletionStepKey.Anonymize)).toMatchObject({
+      phase: 'anonymize',
+      dependsOn: teardown,
+    });
+    expect(preReplyStepKeys(6)).toEqual([...teardown, UserDeletionStepKey.Anonymize]);
+  });
+});
+
 describe('materialized deletion catalog validation', () => {
-  it.each([1, 2, 3, 4, 5])('accepts complete catalog version %i requests', version => {
+  it.each([1, 2, 3, 4, 5, 6])('accepts complete catalog version %i requests', version => {
     const stepKeys = catalogForVersion(version).map(entry => entry.stepKey);
 
     expect(() => validateMaterializedStepKeys(version, stepKeys)).not.toThrow();

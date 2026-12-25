@@ -11,6 +11,10 @@ import {
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import {
+  StsSecretReadConfigError,
+  markStsTransportLoadFailure,
+} from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import type * as ApiRequestLogR2 from '@kilocode/web-shared/lib/r2/api-request-log';
 import { handleApiRequestLogs } from '@/lib/user/deletion-queue/handlers/api-request-logs';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
@@ -57,13 +61,13 @@ function stepFor(progress_json: UserDeletionTaskProgress = {}) {
   } as UserDeletionStep;
 }
 
-function context(): DeletionHandlerContext {
+function context(remaining = 60_000): DeletionHandlerContext {
   return {
     requestId: crypto.randomUUID(),
     stepKey: UserDeletionStepKey.ApiRequestLogs,
     claimToken: 'claim',
-    deadlineAt: Date.now() + 60_000,
-    remainingMs: () => 60_000,
+    deadlineAt: Date.now() + remaining,
+    remainingMs: () => remaining,
     signal: new AbortController().signal,
   };
 }
@@ -110,10 +114,10 @@ describe('handleApiRequestLogs', () => {
 
     expect(outcome).toEqual({ kind: 'succeeded', progress: { processed_count: 2 } });
     expect(deleteBlobsMock).toHaveBeenCalledTimes(1);
-    expect(deleteBlobsMock).toHaveBeenCalledWith([
-      apiRequestLogBlobKey(first),
-      apiRequestLogBlobKey(second),
-    ]);
+    expect(deleteBlobsMock).toHaveBeenCalledWith(
+      [apiRequestLogBlobKey(first), apiRequestLogBlobKey(second)],
+      { signal: expect.any(AbortSignal) }
+    );
     expect(rowsAtBlobDelete).toBe(2);
     expect(
       await db.select().from(api_request_log_2).where(eq(api_request_log_2.kilo_user_id, user.id))
@@ -214,6 +218,146 @@ describe('handleApiRequestLogs', () => {
       kind: 'succeeded',
       progress: { processed_count: USER_DELETION_RESOURCE_BATCH_SIZE + 1 },
     });
+  });
+
+  it('classifies STS configuration and load failures without deleting rows', async () => {
+    const user = await insertTestUser();
+    await db.insert(api_request_log_2).values(logRow(user.id));
+
+    deleteBlobsMock.mockRejectedValueOnce(
+      new StsSecretReadConfigError('STS_URL is not the STS issuer of this deployment environment')
+    );
+    await expect(
+      handleApiRequestLogs({
+        request: requestFor(user.id),
+        step: stepFor(),
+        context: context(),
+      })
+    ).resolves.toEqual({
+      kind: 'needs_attention',
+      errorCode: 'configuration_missing',
+      progress: {},
+    });
+
+    const loadFailure = new Error('STS transport module did not load');
+    markStsTransportLoadFailure(loadFailure);
+    deleteBlobsMock.mockRejectedValueOnce(loadFailure);
+    await expect(
+      handleApiRequestLogs({
+        request: requestFor(user.id),
+        step: stepFor(),
+        context: context(),
+      })
+    ).resolves.toEqual({
+      kind: 'retry',
+      errorCode: 'secret_read_failed',
+      httpStatusClass: 'error',
+      progress: {},
+    });
+
+    deleteBlobsMock.mockRejectedValueOnce(
+      Object.assign(new Error('Failed to delete object'), { name: 'AccessDenied' })
+    );
+    await expect(
+      handleApiRequestLogs({
+        request: requestFor(user.id),
+        step: stepFor(),
+        context: context(),
+      })
+    ).resolves.toEqual({
+      kind: 'needs_attention',
+      errorCode: 'configuration_missing',
+      progress: {},
+    });
+    expect(
+      await db.select().from(api_request_log_2).where(eq(api_request_log_2.kilo_user_id, user.id))
+    ).toHaveLength(1);
+  });
+
+  it('keeps transient and redirect blob statuses retryable while stopping on permanent auth failures', async () => {
+    const user = await insertTestUser();
+    await db.insert(api_request_log_2).values(logRow(user.id));
+
+    for (const status of [301, 302, 307, 308, 404, 409, 423, 425]) {
+      deleteBlobsMock.mockRejectedValueOnce(
+        Object.assign(new Error('Failed to delete object'), {
+          $metadata: { httpStatusCode: status },
+        })
+      );
+      await expect(
+        handleApiRequestLogs({
+          request: requestFor(user.id),
+          step: stepFor(),
+          context: context(),
+        })
+      ).resolves.toEqual({
+        kind: 'retry',
+        errorCode: 'api_request_log_blob_delete_failed',
+        httpStatusClass: 'error',
+        progress: {},
+      });
+    }
+
+    for (const status of [401, 403, 405, 411]) {
+      deleteBlobsMock.mockRejectedValueOnce(
+        Object.assign(new Error('Failed to delete object'), {
+          $metadata: { httpStatusCode: status },
+        })
+      );
+      await expect(
+        handleApiRequestLogs({
+          request: requestFor(user.id),
+          step: stepFor(),
+          context: context(),
+        })
+      ).resolves.toEqual({
+        kind: 'needs_attention',
+        errorCode: 'configuration_missing',
+        progress: {},
+      });
+    }
+
+    deleteBlobsMock.mockRejectedValueOnce(
+      Object.assign(new Error('Failed to delete object'), {
+        Code: 'NoSuchBucket',
+        $metadata: { httpStatusCode: 404 },
+      })
+    );
+    await expect(
+      handleApiRequestLogs({
+        request: requestFor(user.id),
+        step: stepFor(),
+        context: context(),
+      })
+    ).resolves.toEqual({
+      kind: 'needs_attention',
+      errorCode: 'configuration_missing',
+      progress: {},
+    });
+    expect(
+      await db.select().from(api_request_log_2).where(eq(api_request_log_2.kilo_user_id, user.id))
+    ).toHaveLength(1);
+  });
+
+  it('returns continue after blob deletion when little time remains before the database delete', async () => {
+    const user = await insertTestUser();
+    await db.insert(api_request_log_2).values(logRow(user.id));
+    let remaining = 20_000;
+    const handlerContext = { ...context(remaining), remainingMs: () => remaining };
+    deleteBlobsMock.mockImplementation(async () => {
+      remaining = 5_000;
+    });
+
+    await expect(
+      handleApiRequestLogs({
+        request: requestFor(user.id),
+        step: stepFor(),
+        context: handlerContext,
+      })
+    ).resolves.toEqual({ kind: 'continue', progress: {} });
+    expect(
+      await db.select().from(api_request_log_2).where(eq(api_request_log_2.kilo_user_id, user.id))
+    ).toHaveLength(1);
   });
 
   it('preserves prior progress when no rows remain and skips absent users', async () => {

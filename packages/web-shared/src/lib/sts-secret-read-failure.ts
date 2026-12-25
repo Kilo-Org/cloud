@@ -61,13 +61,15 @@ export function markStsSecretReadFailure(error: unknown, reason: StsSecretReadFa
 }
 
 /**
- * The emitted reason of a failed STS read. The reason the error carries answers first, so a
- * config error and a replacement error are classified the same way in every bundle layer; the
- * client's reason is matched by value, without importing the client, so the light reader keeps
- * its no-transport import graph; anything that is not one of those values is `transport`. Nothing
- * of the error is copied out.
+ * The reason an error carries when it is a failed STS read, or undefined when it is not marked
+ * as one. The carried reason answers first, so a config error and a replacement error are
+ * classified the same way in every bundle layer; the client's reason is matched by value,
+ * without importing the client, so the light reader keeps its no-transport import graph.
+ * Nothing of the error is copied out.
  */
-export function stsSecretReadFailureReason(error: unknown): StsSecretReadFailureReason {
+export function markedStsSecretReadFailureReason(
+  error: unknown
+): StsSecretReadFailureReason | undefined {
   if (typeof error === 'object' && error !== null) {
     const carried = failureMarks().get(error);
     if (carried !== undefined) return carried;
@@ -75,7 +77,15 @@ export function stsSecretReadFailureReason(error: unknown): StsSecretReadFailure
   if (error instanceof Error && 'reason' in error && isClientReason(error.reason)) {
     return error.reason;
   }
-  return 'transport';
+  return undefined;
+}
+
+/**
+ * The emitted reason of a failed STS read: the marked or client reason, or `transport` for
+ * anything else.
+ */
+export function stsSecretReadFailureReason(error: unknown): StsSecretReadFailureReason {
+  return markedStsSecretReadFailureReason(error) ?? 'transport';
 }
 
 /**

@@ -14,6 +14,7 @@ import * as kfactoryMessagesModule from './messages';
 import * as kfactoryTasks from './tasks';
 import { readKFactoryContent } from './content';
 import { openKFactoryDatabase, type KFactoryDatabase } from './database';
+import { KFactoryConfigurationError } from './errors';
 import {
   artifactAcknowledgments,
   artifactAcceptances,
@@ -69,28 +70,38 @@ type KFactoryDatabasePool = ReturnType<typeof openKFactoryDatabase> & {
 };
 
 let database: KFactoryDatabasePool | undefined;
+let eraseDatabase: KFactoryDatabasePool | undefined;
 
 function closeRetiredPool(retired: KFactoryDatabasePool) {
-  if (retired === database || retired.activeOperations > 0) return;
+  if (retired === database || retired === eraseDatabase || retired.activeOperations > 0) {
+    return;
+  }
   void retired.pool
     .end()
     .catch(() => console.warn('Could not close retired KFactory database pool'));
 }
 
-export async function withKFactoryDatabase<T>(
+async function withSharedKFactoryDatabase<T>(
+  secretName: 'FACTORY_DATABASE_URL' | 'FACTORY_ERASE_DATABASE_URL',
+  currentPool: () => KFactoryDatabasePool | undefined,
+  setPool: (pool: KFactoryDatabasePool) => void,
   operation: (db: KFactoryDatabase) => Promise<T>
 ): Promise<T> {
-  if (!kfactoryEnabled()) throw new Error('KFactory is disabled');
-  const connectionString = await readServerSecret('FACTORY_DATABASE_URL');
-  if (database?.connectionString !== connectionString) {
-    const previous = database;
+  if (!kfactoryEnabled()) throw new KFactoryConfigurationError('KFactory is disabled');
+  const connectionString = await readServerSecret(secretName);
+  const existing = currentPool();
+  let active: KFactoryDatabasePool;
+  if (existing && existing.connectionString === connectionString) {
+    active = existing;
+  } else {
     const { db, pool } = openKFactoryDatabase(connectionString);
     if (process.env.VERCEL === '1') attachDatabasePool(pool);
-    database = { db, pool, connectionString, activeOperations: 0 };
-    if (previous) closeRetiredPool(previous);
+    active = { db, pool, connectionString, activeOperations: 0 };
+    setPool(active);
+    if (existing) closeRetiredPool(existing);
   }
 
-  const current = database;
+  const current = active;
   current.activeOperations++;
   try {
     return await operation(current.db);
@@ -98,6 +109,32 @@ export async function withKFactoryDatabase<T>(
     current.activeOperations--;
     closeRetiredPool(current);
   }
+}
+
+export function withKFactoryDatabase<T>(
+  operation: (db: KFactoryDatabase) => Promise<T>
+): Promise<T> {
+  return withSharedKFactoryDatabase(
+    'FACTORY_DATABASE_URL',
+    () => database,
+    pool => {
+      database = pool;
+    },
+    operation
+  );
+}
+
+export function withKFactoryEraseDatabase<T>(
+  operation: (db: KFactoryDatabase) => Promise<T>
+): Promise<T> {
+  return withSharedKFactoryDatabase(
+    'FACTORY_ERASE_DATABASE_URL',
+    () => eraseDatabase,
+    pool => {
+      eraseDatabase = pool;
+    },
+    operation
+  );
 }
 
 export async function getKFactoryAccess(

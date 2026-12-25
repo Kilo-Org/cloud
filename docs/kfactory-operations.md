@@ -107,6 +107,26 @@ GRANT UPDATE (revision_id, status, confirmed_revision_id, confirmed_at, last_att
 REVOKE ALL PRIVILEGES ON factory.access_grants FROM factory_app;
 ```
 
+The account-erasure deletion step does not use `factory_app`. Create a dedicated login role
+`factory_eraser` with a generated password and no memberships, publish its **pooled TLS** connection
+URL as `FACTORY_ERASE_DATABASE_URL` in Infisical Cloud EU, project `kilo`, production
+`/workloads/web`, and apply these owner-scoped erasure privileges in `factory`. The erasure role can
+read the tables it verifies and delete only the owner-scoped rows the deletion step removes; it
+cannot insert or update, cannot read or delete `journal` audit rows, cannot delete
+`attempt_instructions` pins, and never reaches `factory_migrations`:
+
+```sql
+REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA factory FROM factory_eraser;
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA factory FROM factory_eraser;
+REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA factory FROM factory_eraser;
+GRANT CONNECT ON DATABASE factory TO factory_eraser;
+GRANT USAGE ON SCHEMA factory TO factory_eraser;
+GRANT SELECT ON factory.access_grants, factory.artifact_acknowledgments, factory.artifact_acceptances, factory.artifact_consumptions, factory.artifact_publications, factory.attempt_instructions, factory.configuration_profile_bindings, factory.configuration_profile_managed_items, factory.configuration_profile_publications, factory.configuration_revision_skills, factory.configuration_revisions, factory.configurations, factory.content_versions, factory.context_links, factory.document_revisions, factory.documents, factory.handoff_revision_outputs, factory.handoff_revisions, factory.handoffs, factory.idempotency_records, factory.instruction_versions, factory.messages, factory.task_revision_milestones, factory.task_revision_unit_checklist, factory.task_revision_unit_conditions, factory.task_revision_units, factory.task_revisions, factory.tasks TO factory_eraser;
+GRANT DELETE ON factory.access_grants, factory.artifact_acknowledgments, factory.artifact_acceptances, factory.artifact_consumptions, factory.artifact_publications, factory.configuration_profile_bindings, factory.configuration_profile_managed_items, factory.configuration_profile_publications, factory.configuration_revision_skills, factory.configuration_revisions, factory.configurations, factory.content_versions, factory.context_links, factory.document_revisions, factory.documents, factory.handoff_revision_outputs, factory.handoff_revisions, factory.handoffs, factory.idempotency_records, factory.instruction_versions, factory.messages, factory.task_revision_milestones, factory.task_revision_unit_checklist, factory.task_revision_unit_conditions, factory.task_revision_units, factory.task_revisions, factory.tasks TO factory_eraser;
+REVOKE INSERT, UPDATE, DELETE ON factory.attempt_instructions FROM factory_eraser;
+REVOKE ALL PRIVILEGES ON factory.journal FROM factory_eraser;
+```
+
 Check that `factory_app` can run the owner-scoped read/insert/state-update operations above and
 cannot read or modify historical enrollment data, update or delete journal rows, change idempotency
 request hashes or delete idempotency records, delete configurations or tasks, update or delete
@@ -117,8 +137,9 @@ or `name`), update configuration or task columns other than `version`, `current_
 `updated_at`
 (including `owner_id`), change a configuration or task owner, or change binding ownership, profile ID
 or publication owner/revision links outside their allowed state columns, including via inherited
-privileges. Never grant access to `factory_migrations`. Publish the **pooled TLS** runtime URL as `FACTORY_DATABASE_URL` in
-Infisical Cloud EU, project `kilo`, production `/workloads/web`. Check the deployed
+privileges. Never grant access to `factory_migrations`. Publish the **pooled TLS** runtime URL as `FACTORY_DATABASE_URL` and the dedicated erasure URL
+as `FACTORY_ERASE_DATABASE_URL` in Infisical Cloud EU, project `kilo`, production
+`/workloads/web`. Check the deployed
 [Web STS policy](../services/sts/policy/web.yaml) and
 [Web secret names](../apps/web/src/production-secret-names.ts). Never deploy the owner URL.
 
@@ -210,7 +231,8 @@ as part of rollback.
 ## Retention, legacy data and account cleanup
 
 - `factory.access_grants` is historical enrollment only and is never read for authorization. Do not
-  delete it as part of rollback and do not backfill ownership from it or from tester notes.
+  delete it as part of rollback and do not backfill ownership from it or from tester notes. Cloud
+  account erasure removes only the owner's enrollment row through `factory_eraser`.
 - Legacy `instruction_versions` and `journal` rows with `owner_id IS NULL` have no proven owner and
   are denied to every owner. Keep their ready rows, historical audit and pins (`attempt_instructions`);
   never guess an owner. Unpinned legacy `pending`/`abandoned` uploads remain eligible for the bounded
@@ -218,39 +240,38 @@ as part of rollback.
   referenced by revisions or attempt history. Idempotency records retain only a canonical request
   hash and the committed response; they contain no raw request payload and are never logged.
 - Cloud account deletion does not cascade into the isolated KFactory database because there are no
-  cross-database foreign keys or shared storage connections. For an account erasure request, an
-  operator with direct KFactory database access uses the opaque Kilo user ID to remove that owner's
-  unreferenced pending uploads, then in one transaction removes the owner's profile publication
-  state (`configuration_profile_publications`), managed profile identities
-  (`configuration_profile_managed_items`) and profile bindings (`configuration_profile_bindings`),
-  then the owner's message rows in dependency order—replies before their thread roots—then the
-  owner's document history in dependency order—`document_revisions` first, then
-  `documents`—in the same transaction as the task rows below so the deferred current-revision
-  constraints are checked at commit, then the owner's task rows in dependency order—
-  `task_revision_unit_checklist` and
+  cross-database foreign keys or shared storage connections. The `factory_data` deletion step uses
+  the dedicated `factory_eraser` connection (`FACTORY_ERASE_DATABASE_URL`) and the opaque Kilo user
+  ID. In bounded, resumable batches it removes the owner's profile publication state
+  (`configuration_profile_publications`), managed profile identities
+  (`configuration_profile_managed_items`), profile bindings (`configuration_profile_bindings`),
+  task-owned append-only artifact, handoff, context-link, message and document rows in dependency
+  order (replies before thread roots, `document_revisions` before `documents`,
+  `handoff_revision_outputs` and `handoff_revisions` before `handoffs`, artifact
+  acknowledgments/consumptions/acceptances before `artifact_publications`), then the owner's task
+  rows in dependency order — `task_revision_unit_checklist` and
   `task_revision_unit_conditions` first, then `task_revision_units`, then
-  `task_revision_milestones`, then `task_revisions`, then `tasks`—then the owner's configuration
-  rows in dependency order—`configuration_revision_skills` first, then `configuration_revisions`,
-  then `configurations`—so the deferred current-revision constraints are checked at commit and
-  neither task revisions, profile publications nor document revisions reference deleted
-  configuration revisions—before
-  deleting owner-scoped content, instruction rows and their Blob objects only after verifying they
-  are unreferenced, and finally owner-scoped idempotency records. Deleting KFactory bindings/identities
-  does not delete Cloud Agent profiles or their content; use the Cloud profile deletion path
-  separately for the bound personal profile IDs. Workflow definitions are JSONB metadata on their
-  `configuration_revisions` rows and have no separate Blob object; removing the owner's revision
-  rows removes them with the rest of the revision history. For `content_versions`, deleting an
-  owner's configuration revision/skill rows, task revision rows and document revision rows removes
-  their FK references; also
-  verify no retained `configuration_revisions.prompt_content_id`,
+  `task_revision_milestones`, then `task_revisions`, then `tasks` — then the owner's configuration
+  rows in dependency order — `configuration_revision_skills` first, then `configuration_revisions`,
+  then `configurations` — inside transactions that satisfy the deferred current-revision constraints
+  at commit. It deletes owner-scoped `content_versions`, `instruction_versions` and their Blob
+  objects only after verifying they are unreferenced across all referencing tables; `attempt_instructions`
+  pins and pinned `instruction_versions` with their Blob objects are preserved. It finally deletes the
+  owner's `idempotency_records` and `access_grants` row in bounded batches. Deleting KFactory
+  bindings/identities does not delete Cloud Agent profiles or their content; use the Cloud profile
+  deletion path separately for the bound personal profile IDs. Workflow definitions are JSONB
+  metadata on their `configuration_revisions` rows and have no separate Blob object; removing the
+  owner's revision rows removes them with the rest of the history. For `content_versions`, deleting
+  an owner's configuration revision/skill rows, task revision rows and document revision rows
+  removes their FK references; also verify no retained `configuration_revisions.prompt_content_id`,
   `configuration_revision_skills.content_id`, `task_revisions.prompt_content_id`,
   `task_revision_milestones.plan_content_id`,
   `task_revision_milestones.exit_criteria_content_id`,
   `task_revision_units.description_content_id`,
-  `task_revision_unit_checklist.label_content_id`,
-  `document_revisions.content_id`, `messages.body_content_id`, or `attempt_instructions` row
-  references the content or instruction version before deleting a ready row or Blob object. For
-  `instruction_versions`, "not pinned" means no `attempt_instructions` row references the version.
-  Preserve journal audit rows (metadata only, no payload text, workflow content or provider URLs)
-  and pinned instruction history. Re-run cleanup and verify remaining references. Never infer
-  ownership for legacy rows.
+  `task_revision_unit_checklist.label_content_id`, `document_revisions.content_id`,
+  `messages.body_content_id`, `handoff_revisions.summary_content_id`,
+  `handoff_revisions.notes_content_id`, or `attempt_instructions` row references the content or
+  instruction version before deleting a row or Blob object. For `instruction_versions`, "not pinned"
+  means no `attempt_instructions` row references the version. Preserve journal audit rows (metadata
+  only, no payload text, workflow content or provider URLs) and pinned instruction history. Re-run
+  the step and verify remaining references. Never infer ownership for legacy rows.

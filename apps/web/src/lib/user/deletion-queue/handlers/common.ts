@@ -7,6 +7,11 @@ import {
 import { UserDeletionStepStatus, type UserDeletionTaskProgress } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  isRetryableSecretUnavailableError,
+  isSecretUnavailableError,
+} from '@kilocode/web-shared/lib/server-secret';
+import { markedStsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
+import {
   USER_DELETION_PROVIDER_TIMEOUT_MS,
   USER_DELETION_RATE_LIMIT_FALLBACK_MS,
   USER_DELETION_STOP_STARTING_RESERVE_MS,
@@ -19,7 +24,9 @@ import {
 import { hmacResourceRef } from '@/lib/user/deletion-queue/deletion-hmac';
 import type {
   DeletionHandlerContext,
+  DeletionHandlerNeedsAttention,
   DeletionHandlerOutcome,
+  DeletionHandlerRetry,
 } from '@/lib/user/deletion-queue/deletion-types';
 
 export type DeletionHandler = (params: {
@@ -53,8 +60,44 @@ export function providerAbortSignal(
   return AbortSignal.any(signals);
 }
 
-export function configurationMissing(): DeletionHandlerOutcome {
+export function configurationMissing(): DeletionHandlerNeedsAttention {
   return { kind: 'needs_attention', errorCode: 'configuration_missing' };
+}
+
+const TRANSIENT_STS_SECRET_READ_REASONS: ReadonlySet<string> = new Set([
+  'unavailable',
+  'transport',
+  'load',
+]);
+
+/**
+ * Classifies a server-secret read failure: transient outages stay retryable, while a missing
+ * grant, denied policy, deployment selector mismatch, or missing secret is a configuration stop.
+ * Returns null when the error is not a secret-read failure.
+ */
+export function secretReadFailureOutcome(
+  error: unknown
+): DeletionHandlerRetry | DeletionHandlerNeedsAttention | null {
+  if (isRetryableSecretUnavailableError(error)) {
+    return {
+      kind: 'retry',
+      errorCode: 'secret_read_failed',
+      httpStatusClass: 'error',
+    };
+  }
+  const reason = markedStsSecretReadFailureReason(error);
+  if (reason !== undefined) {
+    if (TRANSIENT_STS_SECRET_READ_REASONS.has(reason)) {
+      return {
+        kind: 'retry',
+        errorCode: 'secret_read_failed',
+        httpStatusClass: 'error',
+      };
+    }
+    return configurationMissing();
+  }
+  if (isSecretUnavailableError(error)) return configurationMissing();
+  return null;
 }
 
 export function resourceHmac(id: string): Promise<string> {

@@ -2,40 +2,61 @@ import { and, asc, eq, inArray } from 'drizzle-orm';
 import { api_request_log_2 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
-  isRetryableSecretUnavailableError,
-  isSecretUnavailableError,
-} from '@kilocode/web-shared/lib/server-secret';
-import {
   apiRequestLogBlobKey,
   deleteApiRequestLogBlobs,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
+import { sanitizedErrorDiagnostics } from '@kilocode/web-shared/lib/r2/error-diagnostics';
 import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { userIdKeyedAbsenceOutcome } from '@/lib/user/deletion-queue/deletion-subject';
 import {
   continueIfLowTime,
   incrementProcessed,
+  providerAbortSignal,
+  secretReadFailureOutcome,
   type DeletionHandler,
 } from '@/lib/user/deletion-queue/handlers/common';
 import type { DeletionHandlerOutcome } from '@/lib/user/deletion-queue/deletion-types';
 import type { UserDeletionTaskProgress } from '@kilocode/db/schema-types';
 
+const PERMANENT_BLOB_CONFIG_ERROR_CODES: ReadonlySet<string> = new Set([
+  'AccessDenied',
+  'NoSuchBucket',
+  'InvalidAccessKeyId',
+  'SignatureDoesNotMatch',
+  'AuthorizationHeaderMalformed',
+  'InvalidBucketName',
+  'AccountProblem',
+  'AllAccessDisabled',
+  'UnauthorizedException',
+  'PermanentRedirect',
+]);
+
+const PERMANENT_BLOB_CONFIG_HTTP_STATUSES: ReadonlySet<number> = new Set([401, 403, 405, 411]);
+
 function isMissingEnvironmentError(error: unknown): boolean {
   return error instanceof Error && error.message.includes('environment variable is required');
+}
+
+function isPermanentBlobConfigurationError(error: unknown): boolean {
+  const diagnostics = sanitizedErrorDiagnostics(error);
+  if (
+    (diagnostics.errorCode !== undefined &&
+      PERMANENT_BLOB_CONFIG_ERROR_CODES.has(diagnostics.errorCode)) ||
+    PERMANENT_BLOB_CONFIG_ERROR_CODES.has(diagnostics.errorType)
+  ) {
+    return true;
+  }
+  const status = diagnostics.httpStatusCode;
+  return status !== undefined && PERMANENT_BLOB_CONFIG_HTTP_STATUSES.has(status);
 }
 
 function blobDeleteFailure(
   error: unknown,
   progress: UserDeletionTaskProgress
 ): DeletionHandlerOutcome {
-  if (isRetryableSecretUnavailableError(error)) {
-    return {
-      kind: 'retry',
-      errorCode: 'secret_read_failed',
-      httpStatusClass: 'error',
-      progress,
-    };
-  }
-  if (isSecretUnavailableError(error) || isMissingEnvironmentError(error)) {
+  const secretOutcome = secretReadFailureOutcome(error);
+  if (secretOutcome) return { ...secretOutcome, progress };
+  if (isMissingEnvironmentError(error) || isPermanentBlobConfigurationError(error)) {
     return { kind: 'needs_attention', errorCode: 'configuration_missing', progress };
   }
   return {
@@ -69,10 +90,15 @@ export const handleApiRequestLogs: DeletionHandler = async ({ request, step, con
   }
 
   try {
-    await deleteApiRequestLogBlobs(rows.map(apiRequestLogBlobKey));
+    await deleteApiRequestLogBlobs(rows.map(apiRequestLogBlobKey), {
+      signal: providerAbortSignal(context),
+    });
   } catch (error) {
     return blobDeleteFailure(error, prior);
   }
+
+  const afterBlobs = continueIfLowTime(context, prior);
+  if (afterBlobs) return afterBlobs;
 
   const ids = rows.map(row => row.id);
   let deletedCount = ids.length;

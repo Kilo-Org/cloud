@@ -1,5 +1,6 @@
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
+import { KFactoryConfigurationError } from './errors';
 
 export type KFactoryDatabase = NodePgDatabase;
 export type KFactoryTransaction = Parameters<Parameters<KFactoryDatabase['transaction']>[0]>[0];
@@ -33,7 +34,9 @@ export function kfactoryPgConfig(connectionString: string | undefined): pg.PoolC
       query_timeout: 4_000,
     };
   } catch {
-    throw new Error('KFactory requires a PostgreSQL connection to the dedicated factory database');
+    throw new KFactoryConfigurationError(
+      'KFactory requires a PostgreSQL connection to the dedicated factory database'
+    );
   }
 }
 

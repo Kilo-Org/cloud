@@ -2146,7 +2146,9 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
           return;
         }
 
-        await new Promise(resolve => setTimeout(resolve, 0));
+        const settled = Promise.withResolvers<void>();
+        setTimeout(settled.resolve, 0);
+        await settled.promise;
         focusIssuedWhileTargetPending = commands.some(
           command => command.method === 'Runtime.evaluate'
         );

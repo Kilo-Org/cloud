@@ -258,7 +258,17 @@ describe('cloudSessionMessagesPageSchema', () => {
       ],
       [
         { name: 'FutureQuotaError', data: { message: 'quota hit' } },
-        { name: 'FutureQuotaError', data: { message: 'quota hit' } },
+        {
+          name: 'UnknownError',
+          data: { message: 'quota hit', originalName: 'FutureQuotaError' },
+        },
+      ],
+      [
+        { name: 'FutureQuotaError', data: null },
+        {
+          name: 'UnknownError',
+          data: { message: 'FutureQuotaError', originalName: 'FutureQuotaError' },
+        },
       ],
       [
         JSON.stringify({ name: 'FutureQuotaError', data: { message: 'quota' } }),

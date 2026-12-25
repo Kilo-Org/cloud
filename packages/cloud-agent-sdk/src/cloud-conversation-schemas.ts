@@ -170,9 +170,13 @@ export function normalizeAssistantMessageError(value: unknown): unknown {
     !('role' in value) ||
     value.role !== 'assistant' ||
     !('error' in value) ||
-    typeof value.error !== 'string'
+    value.error === undefined
   ) {
     return value;
+  }
+  if (typeof value.error !== 'string') {
+    const parsed = kiloSdkAssistantMessageSchema.shape.error.safeParse(value.error);
+    return parsed.success && parsed.data !== undefined ? { ...value, error: parsed.data } : value;
   }
   let decoded: unknown;
   try {

@@ -233,7 +233,6 @@ function evictOldestIfNeeded(): void {
       }
     }
   }
-  void persistSharePayloadsNow();
 }
 
 /** Adds an entry and returns its id. Evicts oldest beyond SHARE_PAYLOAD_MAX_ENTRIES. */
@@ -299,6 +298,7 @@ export function restoreSharePayload(
   payloads.set(id, { payload, stagedUserId });
   insertionOrder.push(id);
   evictOldestIfNeeded();
+  void persistSharePayloadsNow();
 }
 
 /** Read-only, for the gate's own preview. */

@@ -81,6 +81,7 @@ const spectatorQueries = vi.hoisted(() => ({
     refetch: vi.fn(),
   },
   queryOptionsInputs: [] as { reviewId: string; cursor?: string }[],
+  queryFnContexts: [] as unknown[],
   cachedData: undefined as unknown,
   sessionMessagesResponse: undefined as unknown,
   sessionMessagesQuery: null as {
@@ -304,11 +305,13 @@ vi.mock('@/lib/trpc', () => ({
         queryOptions: (input: { reviewId: string; cursor?: string }) => {
           spectatorQueries.queryOptionsInputs.push(input);
           return {
-            queryKey: ['codeReviews.getSessionMessages'],
-            queryFn: () =>
-              Promise.resolve(
+            queryKey: ['codeReviews.getSessionMessages', input],
+            queryFn: (context?: unknown) => {
+              spectatorQueries.queryFnContexts.push(context);
+              return Promise.resolve(
                 spectatorQueries.sessionMessagesResponse ?? spectatorQueries.sessionMessages.data
-              ),
+              );
+            },
           };
         },
       },
@@ -481,6 +484,7 @@ beforeEach(() => {
   spectatorQueries.sessionMessages.data = { success: true, entries: [] };
   spectatorQueries.sessionMessages.refetch.mockClear();
   spectatorQueries.queryOptionsInputs = [];
+  spectatorQueries.queryFnContexts = [];
   spectatorQueries.cachedData = undefined;
   spectatorQueries.sessionMessagesResponse = undefined;
   spectatorQueries.sessionMessagesQuery = null;
@@ -1597,12 +1601,17 @@ describe('ReviewDetailScreen spectator transcript', () => {
     expect(queryFn).toBeDefined();
     let result: unknown = undefined;
     await act(async () => {
-      result = await queryFn?.();
+      result = await queryFn?.({
+        queryKey: ['codeReviews.getSessionMessages', { reviewId: 'rev-1' }],
+      });
     });
 
     expect(spectatorQueries.queryOptionsInputs).toContainEqual({
       reviewId: 'rev-1',
       cursor: 'v1:1:abc',
+    });
+    expect(spectatorQueries.queryFnContexts.at(-1)).toMatchObject({
+      queryKey: ['codeReviews.getSessionMessages', { reviewId: 'rev-1', cursor: 'v1:1:abc' }],
     });
     expect(result).toMatchObject({
       success: true,

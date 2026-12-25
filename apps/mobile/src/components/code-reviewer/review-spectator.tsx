@@ -109,7 +109,11 @@ export function ReviewSpectator({
       if (queryFn === undefined) {
         throw new Error('getSessionMessages query options are missing a query function');
       }
-      const response = await queryFn(context);
+      const requestContext: Parameters<typeof queryFn>[0] = {
+        ...context,
+        queryKey: requestOptions.queryKey,
+      };
+      const response = await queryFn(requestContext);
       return mergeSessionMessages(cached, response);
     },
   });

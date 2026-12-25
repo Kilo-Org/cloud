@@ -1,8 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { authorizeLegacyGitHubGraphql } from './github-legacy-graphql.js';
+import {
+  authorizeLegacyGitHubGraphql,
+  MAX_LEGACY_GRAPHQL_BODY_BYTES,
+} from './github-legacy-graphql.js';
 
 const repository = { owner: 'acme', repo: 'repo' };
 const encode = (body: unknown) => new TextEncoder().encode(JSON.stringify(body));
@@ -34,7 +38,75 @@ const cliFixtures = z
     )
   );
 
+function validBodyOfSize(targetBytes: number): Uint8Array {
+  const body = {
+    query: 'query($padding: String) { viewer { login } }',
+    variables: { padding: '' },
+  };
+  const baseBytes = encode(body).byteLength;
+  expect(targetBytes).toBeGreaterThan(baseBytes);
+  body.variables.padding = 'a'.repeat(targetBytes - baseBytes);
+  const bytes = encode(body);
+  expect(bytes.byteLength).toBe(targetBytes);
+  return bytes;
+}
+
 describe('legacy kgh2 repository-binding GraphQL filter', () => {
+  it('derives the body limit from the shared SCM capability contract', async () => {
+    expect(MAX_LEGACY_GRAPHQL_BODY_BYTES).toBe(MAX_GITHUB_LEGACY_GRAPHQL_BYTES);
+
+    const overriddenLimit = 256;
+    vi.resetModules();
+    vi.doMock('@kilocode/worker-utils/scm-capability-contract', () => ({
+      MAX_GITHUB_LEGACY_GRAPHQL_BYTES: overriddenLimit,
+    }));
+    try {
+      const mod = await import('./github-legacy-graphql.js');
+      expect(mod.MAX_LEGACY_GRAPHQL_BODY_BYTES).toBe(overriddenLimit);
+      expect(
+        mod.authorizeLegacyGitHubGraphql(
+          {
+            contentType: 'application/json',
+            body: validBodyOfSize(overriddenLimit),
+          },
+          repository
+        )
+      ).toEqual({ allowed: true, repositoryNodeIds: [] });
+      expect(
+        mod.authorizeLegacyGitHubGraphql(
+          {
+            contentType: 'application/json',
+            body: validBodyOfSize(overriddenLimit + 1),
+          },
+          repository
+        )
+      ).toEqual({ allowed: false, reason: 'invalid_upstream_request' });
+    } finally {
+      vi.doUnmock('@kilocode/worker-utils/scm-capability-contract');
+      vi.resetModules();
+    }
+  });
+
+  it('enforces the shared SCM GraphQL body limit at the exact boundary', () => {
+    expect(
+      authorizeLegacyGitHubGraphql(
+        {
+          contentType: 'application/json',
+          body: validBodyOfSize(MAX_GITHUB_LEGACY_GRAPHQL_BYTES),
+        },
+        repository
+      )
+    ).toEqual({ allowed: true, repositoryNodeIds: [] });
+    expect(
+      authorizeLegacyGitHubGraphql(
+        {
+          contentType: 'application/json',
+          body: validBodyOfSize(MAX_GITHUB_LEGACY_GRAPHQL_BYTES + 1),
+        },
+        repository
+      )
+    ).toEqual({ allowed: false, reason: 'invalid_upstream_request' });
+  });
   it('allows createCommitOnBranch against the session repository (case-insensitive)', () => {
     const decision = graphql({
       query: COMMIT_MUTATION,
@@ -268,7 +340,10 @@ describe('legacy kgh2 repository-binding GraphQL filter', () => {
     });
     expect(
       authorizeLegacyGitHubGraphql(
-        { contentType: 'application/json', body: new Uint8Array(6 * 1024 * 1024 + 1) },
+        {
+          contentType: 'application/json',
+          body: new Uint8Array(MAX_GITHUB_LEGACY_GRAPHQL_BYTES + 1),
+        },
         repository
       )
     ).toEqual({ allowed: false, reason: 'invalid_upstream_request' });

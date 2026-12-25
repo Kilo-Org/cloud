@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
 import { immutableGit } from './commit-objects.js';
 import {
   MAX_SIGNED_COMMIT_FILES,
+  MAX_SIGNED_COMMIT_GRAPHQL_BYTES,
   MAX_SIGNED_COMMIT_TOTAL_BYTES,
   collectFileChanges,
   createBatchedGitBlobReader,
@@ -40,6 +42,12 @@ function runGit(directory: string, args: string[]): string {
     throw new Error(`Fixture Git failed: ${args[0]}: ${result.stderr.toString()}`);
   return result.stdout.toString();
 }
+
+describe('MAX_SIGNED_COMMIT_GRAPHQL_BYTES', () => {
+  it('mirrors MAX_GITHUB_LEGACY_GRAPHQL_BYTES from the shared SCM capability contract', () => {
+    expect(MAX_SIGNED_COMMIT_GRAPHQL_BYTES).toBe(MAX_GITHUB_LEGACY_GRAPHQL_BYTES);
+  });
+});
 
 describe('parseGitHubRepository', () => {
   it('accepts https, ssh and scp-style github.com remotes', () => {

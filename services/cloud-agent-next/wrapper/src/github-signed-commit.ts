@@ -37,6 +37,12 @@ const GITHUB_NETWORK_TIMEOUT_MS = 60_000;
 export const MAX_SIGNED_COMMIT_FILES = 1_000;
 export const MAX_SIGNED_COMMIT_FILE_BYTES = 4 * 1024 * 1024;
 export const MAX_SIGNED_COMMIT_TOTAL_BYTES = 4 * 1024 * 1024;
+/**
+ * Mirrors MAX_GITHUB_LEGACY_GRAPHQL_BYTES from
+ * @kilocode/worker-utils/scm-capability-contract. The isolated wrapper bundle
+ * cannot import runtime values from workspace packages, so
+ * github-signed-commit.test.ts asserts parity with the shared contract.
+ */
 export const MAX_SIGNED_COMMIT_GRAPHQL_BYTES = 6 * 1024 * 1024;
 const MAX_SIGNED_COMMIT_MESSAGE_BYTES = 64 * 1024;
 const MAX_DIFF_BYTES = 8 * 1024 * 1024;

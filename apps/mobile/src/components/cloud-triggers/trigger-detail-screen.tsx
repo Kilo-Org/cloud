@@ -101,12 +101,21 @@ export function TriggerDetailScreen({
   const isOrgScope = organizationId !== undefined;
   const scopeResolved = !isOrgScope || (!boundary.isResolving && boundary.org != null);
   const query = useCloudTrigger(triggerId, organizationId, scopeResolved);
-  // The child reads depend only on the trigger id and resolved scope, not on
-  // the detail payload, so start them alongside the detail fetch. TanStack
-  // Query deduplicates the child components' calls by key.
+  // The deliveries and model catalogue depend only on the trigger id and
+  // resolved scope, not on the detail payload, so start them alongside the
+  // detail fetch. TanStack Query deduplicates the child components' calls by
+  // key. The profile scope does depend on the payload: only an editable Cloud
+  // Agent trigger opens the form, and a trigger that runs as its creator reads
+  // the caller's own profiles rather than the organization's.
   useTriggerDeliveries(triggerId, organizationId, scopeResolved);
   useAvailableModels(organizationId, 'shared_services', { enabled: scopeResolved });
-  useTriggerProfiles(organizationId, scopeResolved);
+  const editableCloudAgent =
+    query.data != null && query.data.canEdit && query.data.targetType === 'cloud_agent';
+  const profileOrganizationId = query.data?.executionUserId != null ? undefined : organizationId;
+  useTriggerProfiles(
+    editableCloudAgent ? profileOrganizationId : undefined,
+    scopeResolved && editableCloudAgent
+  );
 
   if (!scopeResolved) {
     return (

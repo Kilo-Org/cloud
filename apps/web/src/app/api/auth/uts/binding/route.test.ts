@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { createHash } from 'node:crypto';
+import { captureException } from '@sentry/nextjs';
 import {
   browserSessionSetup,
   startBrowserSignIn,
@@ -43,6 +44,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 jest.mock('@/lib/auth/firewall-rate-limit', () => ({
   checkFirewallRateLimit: jest.fn(async () => 'allowed'),
 }));
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
 const origin = 'https://app.example.test';
 const httpOrigin = 'http://app.example.test';
@@ -403,6 +405,145 @@ test('non-production runtime derives non-secure authority for an HTTP setup orig
   } finally {
     replaced.restore();
     jest.mocked(createBrowserBinding).mockClear();
+  }
+});
+
+function errorEvents(spy: jest.SpyInstance): Array<Record<string, unknown>> {
+  return spy.mock.calls.flatMap(call => {
+    try {
+      const parsed = JSON.parse(String(call[0]));
+      return parsed?.event === 'uts.binding.error' ? [parsed] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+test.each([
+  [
+    'read_authority',
+    () => jest.mocked(readBrowserAuthority).mockRejectedValue(new Error('read secret')),
+  ],
+  [
+    'recover_authority',
+    () => {
+      jest.mocked(browserSessionSetup).mockReturnValue(serving);
+      jest
+        .mocked(readBrowserAuthority)
+        .mockResolvedValue({ kind: 'recoverable', authority: live, retirement: 'expired' });
+      jest.mocked(recoverBrowserAuthority).mockRejectedValue(new Error('recovery secret'));
+    },
+  ],
+  [
+    'rate_limit',
+    () => {
+      jest.mocked(browserSessionSetup).mockReturnValue(serving);
+      jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+      jest.mocked(checkFirewallRateLimit).mockRejectedValueOnce(new Error('rate limit secret'));
+    },
+  ],
+])(
+  'unexpected %s failure returns 503 and reports bounded error attribution',
+  async (operation, arrange) => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      arrange();
+      const response = await bind({ origin, cookie: scoped });
+      expect(response.status).toBe(503);
+      const events = errorEvents(errorSpy);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toEqual({
+        event: 'uts.binding.error',
+        route: '/api/auth/uts/binding',
+        operation,
+        errorName: 'Error',
+      });
+      const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
+      expect(logged).not.toContain('secret');
+      expect(logged).not.toContain('b'.repeat(43));
+      expect(captureException).toHaveBeenCalledTimes(1);
+      expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+        tags: { route: '/api/auth/uts/binding', operation },
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  }
+);
+
+test('create_binding failure reports PostgreSQL SQLSTATE without leaking error message or cookies', async () => {
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const failure = Object.assign(new Error('database secret failure'), {
+    cause: { code: '23505' },
+  });
+  try {
+    jest.mocked(browserSessionSetup).mockReturnValue(serving);
+    jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
+    jest.mocked(createBrowserBinding).mockRejectedValueOnce(failure);
+    const response = await bind({ origin, cookie: scoped });
+    expect(response.status).toBe(503);
+    const events = errorEvents(errorSpy);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({
+      event: 'uts.binding.error',
+      route: '/api/auth/uts/binding',
+      operation: 'create_binding',
+      errorName: 'Error',
+      errorCode: '23505',
+    });
+    const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
+    expect(logged).not.toContain('database secret failure');
+    expect(logged).not.toContain('b'.repeat(43));
+    expect(captureException).toHaveBeenCalledWith(failure, {
+      tags: { route: '/api/auth/uts/binding', operation: 'create_binding' },
+    });
+  } finally {
+    errorSpy.mockRestore();
+    jest.mocked(createBrowserBinding).mockClear();
+  }
+});
+
+test.each([
+  ['a non-Error throw', 'sensitive string throw', 'NonError'],
+  [
+    'a malformed error name',
+    Object.assign(new Error('secret message'), { name: 'bad name secret=value' }),
+    'Error',
+  ],
+])('reports %s with a bounded error name', async (_label, thrown, expectedName) => {
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    jest.mocked(readBrowserAuthority).mockRejectedValue(thrown);
+    const response = await bind({ origin, cookie: scoped });
+    expect(response.status).toBe(503);
+    const events = errorEvents(errorSpy);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.errorName).toBe(expectedName);
+    expect(captureException).toHaveBeenCalledWith(thrown, {
+      tags: { route: '/api/auth/uts/binding', operation: 'read_authority' },
+    });
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+test('expected unavailable and lost-CAS 503 outcomes are not reported as unexpected errors', async () => {
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    jest.mocked(browserSessionSetup).mockReturnValue(serving);
+    jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'unavailable' });
+    expect((await bind({ origin, cookie: scoped })).status).toBe(503);
+
+    jest
+      .mocked(readBrowserAuthority)
+      .mockResolvedValueOnce({ kind: 'recoverable', authority: live, retirement: 'expired' });
+    jest.mocked(recoverBrowserAuthority).mockResolvedValueOnce(undefined);
+    expect((await bind({ origin, cookie: scoped })).status).toBe(503);
+
+    expect(errorEvents(errorSpy)).toEqual([]);
+    expect(captureException).not.toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
   }
 });
 

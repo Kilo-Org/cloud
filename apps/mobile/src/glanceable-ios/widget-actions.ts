@@ -309,6 +309,8 @@ function takeResweepRequest(): boolean {
   return requested;
 }
 
+type WidgetTimeline = Awaited<ReturnType<typeof ActiveAgentsWidget.getTimeline>>;
+
 /**
  * One pass: run every press the timeline still carries, plus every press held
  * from a read taken while a previous pass was in flight. The run set and the
@@ -324,8 +326,8 @@ function takeResweepRequest(): boolean {
  * extension stops carrying a press after `PENDING_ACTION_TTL_MS`, and a marker
  * that somehow outlived one must not be answered late.
  */
-async function sweepPendingActions(): Promise<void> {
-  const timeline = await ActiveAgentsWidget.getTimeline();
+async function sweepPendingActions(prefetchedTimeline?: WidgetTimeline): Promise<void> {
+  const timeline = prefetchedTimeline ?? (await ActiveAgentsWidget.getTimeline());
   const pending = new Set<number>();
   const pressed: PressedEntry[] = [];
   for (const [index, entry] of timeline.entries()) {
@@ -388,6 +390,9 @@ async function sweepPendingActions(): Promise<void> {
 export async function runPendingWidgetActions(
   event?: Pick<UserInteractionEvent, 'source'>
 ): Promise<void> {
+  if (event !== undefined && event.source !== WIDGET_NAME) {
+    return;
+  }
   if (sweeping) {
     resweepRequested = true;
     const carry = carryPendingPress(event);
@@ -397,15 +402,25 @@ export async function runPendingWidgetActions(
   }
   sweeping = true;
   try {
+    let initialTimeline: WidgetTimeline | undefined = undefined;
     if (event !== undefined) {
       const timeline = await ActiveAgentsWidget.getTimeline();
       if (pendingActionForEvent(event, timeline) === null) {
-        return;
+        // A press may have landed while this read was in flight. Settle its
+        // delivery read and run a fresh pass for it rather than dropping it.
+        await settleCarries();
+        if (!takeResweepRequest()) {
+          return;
+        }
+      } else {
+        initialTimeline = timeline;
       }
     }
     do {
+      const prefetchedTimeline = initialTimeline;
+      initialTimeline = undefined;
       // eslint-disable-next-line no-await-in-loop -- a pass republishes the surface, so passes must not overlap
-      await sweepPendingActions();
+      await sweepPendingActions(prefetchedTimeline);
       // The running pass may have finished while a press it has to answer was
       // still reading the timeline. Wait that read out before deciding to stop,
       // so the pass below answers the held press instead of the next launch.

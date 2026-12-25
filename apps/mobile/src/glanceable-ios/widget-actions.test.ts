@@ -30,6 +30,7 @@ import { buildGlanceableViewProps } from './view-props';
 // test. The layout has its own suite in active-agents-widget.test.ts.
 const widgetState = vi.hoisted(() => ({
   timeline: [] as { date: Date; props: Record<string, unknown> }[],
+  timelineReads: 0,
   snapshots: [] as unknown[],
   listeners: [] as ((event: { source: string; target: string; timestamp: number }) => void)[],
   removals: 0,
@@ -63,6 +64,7 @@ vi.mock('expo-widgets', () => ({
       widgetState.timeline = entries;
     },
     getTimeline: async () => {
+      widgetState.timelineReads += 1;
       // The read answers with the timeline as of the read, never with the
       // writes that land while a held read waits.
       const timeline = widgetState.timeline;
@@ -241,6 +243,7 @@ describe('pendingActionForEvent', () => {
 describe('runPendingWidgetActions', () => {
   beforeEach(() => {
     widgetState.timeline = [];
+    widgetState.timelineReads = 0;
     widgetState.snapshots = [];
     widgetState.listeners = [];
     widgetState.removals = 0;
@@ -460,6 +463,73 @@ describe('runPendingWidgetActions', () => {
     expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/new');
   });
 
+  it('reads the timeline once for a live widget press', async () => {
+    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
+    mocks.runWidgetApprove.mockResolvedValue({ kind: 'approved' });
+    widgetState.timelineReads = 0;
+
+    await runPendingWidgetActions({ source: WIDGET_NAME });
+
+    expect(widgetState.timelineReads).toBe(1);
+    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+    expect(widgetState.timeline[0]?.props).not.toHaveProperty('pendingAction');
+  });
+
+  it('re-reads the timeline on a resweep pass triggered mid-press', async () => {
+    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
+    const gate = Promise.withResolvers<{ kind: string }>();
+    mocks.runWidgetApprove.mockImplementation(async () => {
+      await gate.promise;
+      return { kind: 'approved' };
+    });
+    const sweep = runPendingWidgetActions({ source: WIDGET_NAME });
+    await vi.waitFor(() => {
+      expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+    });
+
+    // The racing press is read at delivery, then the follow-up pass reads the
+    // timeline fresh instead of reusing the first press's pre-read snapshot.
+    widgetState.timeline = [{ date: new Date(2), props: { pendingAction: 'new-agent' } }];
+    const live = runPendingWidgetActions({ source: WIDGET_NAME });
+    await live;
+    gate.resolve({ kind: 'approved' });
+    await sweep;
+
+    expect(widgetState.timelineReads).toBe(3);
+    expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/new');
+  });
+
+  it('ignores a foreign interaction source without reading the timeline', async () => {
+    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
+    widgetState.timelineReads = 0;
+
+    await runPendingWidgetActions({ source: 'ActiveAgentsLiveActivity' });
+
+    expect(widgetState.timelineReads).toBe(0);
+    expect(widgetState.timeline).toEqual([
+      { date: new Date(1), props: { pendingAction: 'approve' } },
+    ]);
+    expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
+  });
+
+  it('runs a racing press whose marker arrived during a live pre-read', async () => {
+    widgetState.timeline = [];
+    widgetState.timelineReads = 0;
+    const firstRead = Promise.withResolvers<null>();
+    widgetState.timelineReadGate = firstRead.promise;
+    const stale = runPendingWidgetActions({ source: WIDGET_NAME });
+
+    widgetState.timeline = [{ date: new Date(2), props: { pendingAction: 'new-agent' } }];
+    const racing = runPendingWidgetActions({ source: WIDGET_NAME });
+    await racing;
+    firstRead.resolve(null);
+    await stale;
+
+    expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/new');
+    expect(widgetState.timelineReads).toBe(3);
+    expect(widgetState.timeline[0]?.props).not.toHaveProperty('pendingAction');
+  });
+
   it('maps a live interaction event through the marker and runs it once', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
     mocks.runWidgetApprove.mockResolvedValue({ kind: 'approved' });
@@ -677,6 +747,7 @@ describe('registerWidgetActionHandling', () => {
   async function loadWidgetActions() {
     vi.resetModules();
     widgetState.timeline = [];
+    widgetState.timelineReads = 0;
     widgetState.snapshots = [];
     widgetState.listeners = [];
     widgetState.removals = 0;

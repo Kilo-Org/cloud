@@ -98,6 +98,37 @@ describe('OrgKiloPassDetailView', () => {
     expect(html).toContain('$19 monthly Credits per pass');
   });
 
+  test('renders copy and positive styling for every bonus state', () => {
+    const cases = [
+      { bonusState: 'locked', copy: '$0 of $114 spent', positive: false },
+      { bonusState: 'unlocked', copy: 'Bonus unlocked', positive: true },
+      { bonusState: 'upfront_granted', copy: 'Bonus already added', positive: true },
+      { bonusState: 'expired', copy: 'Bonus can no longer be earned', positive: false },
+      { bonusState: 'missed', copy: 'checking your bonus', positive: false },
+    ] as const;
+
+    for (const { bonusState, copy, positive } of cases) {
+      const html = render({
+        currentAllocations: [
+          {
+            organizationId: 'org-parent',
+            organizationName: 'Acme',
+            kind: 'parent',
+            passCount: 6,
+            baseCreditsUsd: 114,
+            qualifyingSpendUsd: 0,
+            unlockTargetUsd: 114,
+            bonusCreditsUsd: 24,
+            bonusState,
+          },
+        ],
+      });
+
+      expect(html).toContain(copy);
+      expect(html.includes('text-status-success')).toBe(positive);
+    }
+  });
+
   test('explains a prorated current Credit allocation with an accessible info trigger', () => {
     const html = render({
       currentAllocations: [

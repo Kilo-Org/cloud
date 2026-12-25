@@ -2,12 +2,17 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import {
   KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_BONUS_STATES,
   KILO_PASS_ORG_LIVE_AGREEMENT_STATES,
+  KILO_PASS_ORG_POSITIVE_BONUS_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
   KiloPassOrgAgreementState,
+  KiloPassOrgBonusState,
   KiloPassOrgProcessingCondition,
   isKiloPassOrgLiveAgreementState,
+  isKiloPassOrgPositiveBonusState,
   type KiloPassOrgAgreementState as KiloPassOrgAgreementStateValue,
+  type KiloPassOrgBonusState as KiloPassOrgBonusStateValue,
   type KiloPassOrgLiveAgreementState,
   type KiloPassOrgProcessingCondition as KiloPassOrgProcessingConditionValue,
 } from './kilo-pass-org';
@@ -60,5 +65,28 @@ describe('Organization Kilo Pass contract', () => {
     expectTypeOf<KiloPassOrgProcessingConditionValue>().toEqualTypeOf<
       (typeof KILO_PASS_ORG_PROCESSING_CONDITIONS)[number]
     >();
+  });
+
+  it('keeps canonical bonus states and derived tuples in sync', () => {
+    expect(KILO_PASS_ORG_BONUS_STATES).toEqual([
+      'locked',
+      'unlocked',
+      'upfront_granted',
+      'expired',
+      'missed',
+    ]);
+    expect(Object.values(KiloPassOrgBonusState)).toEqual([...KILO_PASS_ORG_BONUS_STATES]);
+    expect(KILO_PASS_ORG_POSITIVE_BONUS_STATES).toEqual(['unlocked', 'upfront_granted']);
+    expectTypeOf<KiloPassOrgBonusStateValue>().toEqualTypeOf<
+      (typeof KILO_PASS_ORG_BONUS_STATES)[number]
+    >();
+  });
+
+  it('classifies positive bonus states from the canonical contract', () => {
+    expect(isKiloPassOrgPositiveBonusState(KiloPassOrgBonusState.Unlocked)).toBe(true);
+    expect(isKiloPassOrgPositiveBonusState(KiloPassOrgBonusState.UpfrontGranted)).toBe(true);
+    expect(isKiloPassOrgPositiveBonusState(KiloPassOrgBonusState.Locked)).toBe(false);
+    expect(isKiloPassOrgPositiveBonusState(KiloPassOrgBonusState.Expired)).toBe(false);
+    expect(isKiloPassOrgPositiveBonusState(KiloPassOrgBonusState.Missed)).toBe(false);
   });
 });

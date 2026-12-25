@@ -54,3 +54,35 @@ export const KILO_PASS_ORG_PROCESSING_CONDITIONS = [
   KiloPassOrgProcessingCondition.Failed,
   KiloPassOrgProcessingCondition.SuspendedForReview,
 ] as const;
+
+/** Canonical Organization Kilo Pass bonus states. */
+export const KiloPassOrgBonusState = {
+  Locked: 'locked',
+  Unlocked: 'unlocked',
+  UpfrontGranted: 'upfront_granted',
+  Expired: 'expired',
+  Missed: 'missed',
+} as const;
+
+export type KiloPassOrgBonusState =
+  (typeof KiloPassOrgBonusState)[keyof typeof KiloPassOrgBonusState];
+
+export const KILO_PASS_ORG_BONUS_STATES = [
+  KiloPassOrgBonusState.Locked,
+  KiloPassOrgBonusState.Unlocked,
+  KiloPassOrgBonusState.UpfrontGranted,
+  KiloPassOrgBonusState.Expired,
+  KiloPassOrgBonusState.Missed,
+] as const;
+
+/** Bonus states that represent earned or already-granted bonus Credits. */
+export const KILO_PASS_ORG_POSITIVE_BONUS_STATES = [
+  KiloPassOrgBonusState.Unlocked,
+  KiloPassOrgBonusState.UpfrontGranted,
+] as const;
+
+export function isKiloPassOrgPositiveBonusState(
+  state: KiloPassOrgBonusState
+): state is (typeof KILO_PASS_ORG_POSITIVE_BONUS_STATES)[number] {
+  return (KILO_PASS_ORG_POSITIVE_BONUS_STATES as readonly KiloPassOrgBonusState[]).includes(state);
+}

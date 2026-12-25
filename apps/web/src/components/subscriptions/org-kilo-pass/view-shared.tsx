@@ -7,8 +7,12 @@ import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import {
+  KiloPassOrgBonusState,
+  isKiloPassOrgPositiveBonusState,
+} from '@kilocode/app-shared/commerce';
 import { formatOrgPassMoney } from './formatters';
-import type { OrgKiloPassAllocation, OrgKiloPassCondition } from './types';
+import type { OrgKiloPassAllocation, OrgKiloPassCondition, OrgKiloPassBonusState } from './types';
 
 export function getDirectChildTotal(allocations: OrgKiloPassAllocation[]): number {
   return allocations.reduce(
@@ -253,17 +257,18 @@ export function CurrentAllocationTable({
         const unlockTarget = allocation.unlockTargetUsd ?? 0;
         const progress =
           unlockTarget > 0 ? Math.min(100, Math.round((spend / unlockTarget) * 100)) : 0;
-        const state = allocation.bonusState ?? 'locked';
+        const state = allocation.bonusState ?? KiloPassOrgBonusState.Locked;
+        const bonusStateCopy: Record<OrgKiloPassBonusState, string> = {
+          locked: `${formatOrgPassMoney(spend)} of ${formatOrgPassMoney(unlockTarget)} spent`,
+          unlocked: 'Bonus unlocked',
+          upfront_granted: 'Bonus already added',
+          expired: 'Bonus can no longer be earned',
+          missed: "We're checking your bonus",
+        };
         const stateCopy = hasCurrentAllocation
-          ? {
-              locked: `${formatOrgPassMoney(spend)} of ${formatOrgPassMoney(unlockTarget)} spent`,
-              unlocked: 'Bonus unlocked',
-              upfront_granted: 'Bonus already added',
-              expired: 'Bonus can no longer be earned',
-              missed: "We're checking your bonus",
-            }[state]
+          ? bonusStateCopy[state]
           : 'No passes assigned for this period';
-        const isPositive = state === 'unlocked' || state === 'upfront_granted';
+        const isPositive = isKiloPassOrgPositiveBonusState(state);
 
         return (
           <div

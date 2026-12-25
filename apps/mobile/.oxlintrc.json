@@ -601,6 +601,14 @@
       }
     },
     {
+      // Review list and detail hooks share the review polling cadence and
+      // consecutive-failure budget, so keep both surfaces in one module.
+      "files": ["src/lib/hooks/use-code-reviews.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // Favorite mutations span every cached preference scope and share one
       // dirty-burst marker, so the optimistic, rollback, and settle fences stay
       // together.

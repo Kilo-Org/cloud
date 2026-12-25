@@ -364,18 +364,70 @@ export function useReviewList(scope: string) {
   return list;
 }
 
-export function useReviewDetail(reviewId: string) {
-  const trpc = useTRPC();
-  return useQuery({
+type ReviewDetailResult = Awaited<ReturnType<typeof trpcClient.codeReviews.get.query>>;
+
+type ReviewDetailPollBudget = number | { failedPolls?: number };
+
+/**
+ * Build the review-detail query options. Kept as a pure builder so the poll
+ * cadence and failure bound are testable without mounting the hook.
+ *
+ * @param poll Consecutive failed polls so far, counted by `useReviewDetail`;
+ *   the interval stops at `REVIEW_POLL_MAX_CONSECUTIVE_FAILURES` even while
+ *   cached data still holds an in-flight review.
+ */
+export function buildReviewDetailQueryOptions(
+  trpc: ReturnType<typeof useTRPC>,
+  reviewId: string,
+  poll: ReviewDetailPollBudget = 0
+) {
+  const failedPolls = Number.isInteger(poll)
+    ? Number(poll)
+    : ((poll as { failedPolls?: number }).failedPolls ?? 0);
+  return {
     ...trpc.codeReviews.get.queryOptions({ reviewId }),
-    refetchInterval: query => {
+    refetchInterval: (query: { state: { data?: ReviewDetailResult } }) => {
+      if (failedPolls >= REVIEW_POLL_MAX_CONSECUTIVE_FAILURES) {
+        return false;
+      }
       const data = query.state.data;
       if (!data?.success) {
         return false;
       }
       return isInFlightReviewStatus(data.review.status) ? REVIEW_POLL_INTERVAL_MS : false;
     },
-  });
+  };
+}
+
+export function useReviewDetail(reviewId: string) {
+  const trpc = useTRPC();
+
+  // Consecutive failed polls for this review. React Query keeps the last
+  // successful detail across a failed refetch, so without this bound the
+  // interval would keep re-arming while the review still looks in flight.
+  const [failedDetailPolls, setFailedDetailPolls] = useState(0);
+  const detail = useQuery(
+    buildReviewDetailQueryOptions(trpc, reviewId, { failedPolls: failedDetailPolls })
+  );
+
+  const detailBudgetKey = `${reviewId}|${detail.dataUpdatedAt}`;
+  const detailBudgetRef = useRef(detailBudgetKey);
+  const detailDataUpdatedAt = detail.dataUpdatedAt;
+  const detailErrorUpdatedAt = detail.errorUpdatedAt;
+  useEffect(() => {
+    const budgetChanged = detailBudgetRef.current !== detailBudgetKey;
+    detailBudgetRef.current = detailBudgetKey;
+    setFailedDetailPolls(previous =>
+      budgetChanged
+        ? 0
+        : nextReviewPollFailureStreak(previous, {
+            dataUpdatedAt: detailDataUpdatedAt,
+            errorUpdatedAt: detailErrorUpdatedAt,
+          })
+    );
+  }, [detailBudgetKey, detailDataUpdatedAt, detailErrorUpdatedAt]);
+
+  return detail;
 }
 
 function useInvalidateReviews(scope: string) {

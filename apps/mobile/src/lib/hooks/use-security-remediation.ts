@@ -35,7 +35,9 @@ async function invalidateRemediationQueries(
       queryClient.invalidateQueries({
         queryKey: trpc.securityAgent.getAnalysis.queryKey({ findingId }),
       }),
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getFinding.queryKey() }),
+      queryClient.invalidateQueries({
+        queryKey: trpc.securityAgent.getFinding.queryKey({ id: findingId }),
+      }),
       queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getDashboardStats.queryKey() }),
     ]);
     scheduleCacheMaintenance(() => {
@@ -52,7 +54,10 @@ async function invalidateRemediationQueries(
       }),
     }),
     queryClient.invalidateQueries({
-      queryKey: trpc.organizations.securityAgent.getFinding.queryKey(ownerInput),
+      queryKey: trpc.organizations.securityAgent.getFinding.queryKey({
+        ...ownerInput,
+        id: findingId,
+      }),
     }),
     queryClient.invalidateQueries({
       queryKey: trpc.organizations.securityAgent.getDashboardStats.queryKey(ownerInput),

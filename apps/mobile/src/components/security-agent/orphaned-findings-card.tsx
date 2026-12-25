@@ -7,7 +7,10 @@ import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
 import { formatNumber } from '@/lib/format';
 import { useKeyedSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
-import { useDeleteFindingsByRepository } from '@/lib/hooks/use-security-orphaned-findings';
+import {
+  type OrphanedRepository,
+  useDeleteFindingsByRepository,
+} from '@/lib/hooks/use-security-orphaned-findings';
 import { i18n } from '@/i18n';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
@@ -36,7 +39,7 @@ export function OrphanedFindingsCard({
 }: Readonly<{
   scope: string;
   canManage: boolean;
-  orphanedRepositories: readonly { repoFullName: string; findingCount: number }[] | undefined;
+  orphanedRepositories: readonly OrphanedRepository[] | undefined;
 }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();

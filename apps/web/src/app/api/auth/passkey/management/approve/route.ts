@@ -7,24 +7,21 @@ import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/li
 
 import { readBoundedRequestBytes } from '@/lib/auth/bounded-json';
 import { approvePasskeyManagementSsoRequest } from '@/lib/auth/passkey-management';
-import { evaluatePasskeyManagementApproval } from '@/lib/auth/passkey-management-approval';
+import {
+  buildPasskeyApprovalUrl,
+  evaluatePasskeyManagementApproval,
+  PASSKEY_APPROVAL_ACTION_PATH,
+  PASSKEY_APPROVAL_REQUEST_PARAM,
+} from '@/lib/auth/passkey-management-approval';
 
-const APPROVE_PATH = '/api/auth/passkey/management/approve';
 const MAX_APPROVE_BODY_BYTES = 16 * 1024;
 
 const formSchema = z.object({
-  request: z.string().uuid(),
+  [PASSKEY_APPROVAL_REQUEST_PARAM]: z.string().uuid(),
 });
 
 function approvalPageUrl(requestId: string, params: Record<string, string>): string {
-  const url = new URL('/passkey-approval', NEXTAUTH_URL);
-  if (requestId) {
-    url.searchParams.set('request', requestId);
-  }
-  for (const [key, value] of Object.entries(params)) {
-    url.searchParams.set(key, value);
-  }
-  return url.toString();
+  return buildPasskeyApprovalUrl(NEXTAUTH_URL, requestId, params);
 }
 
 /**
@@ -36,7 +33,7 @@ function approvalPageUrl(requestId: string, params: Record<string, string>): str
  * re-derived here, and the write itself re-checks the same conditions in SQL,
  * so a stale tab cannot approve a request that has since expired or moved.
  */
-export const POST = withRestTiming(APPROVE_PATH, async (request: Request) => {
+export const POST = withRestTiming(PASSKEY_APPROVAL_ACTION_PATH, async (request: Request) => {
   const origin = request.headers.get('origin');
   if (request.headers.has('authorization') || origin !== new URL(NEXTAUTH_URL).origin) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
@@ -55,7 +52,9 @@ export const POST = withRestTiming(APPROVE_PATH, async (request: Request) => {
         .formData()
         .catch(() => undefined)
     : undefined;
-  const parsed = formSchema.safeParse({ request: form?.get('request') });
+  const parsed = formSchema.safeParse({
+    [PASSKEY_APPROVAL_REQUEST_PARAM]: form?.get(PASSKEY_APPROVAL_REQUEST_PARAM),
+  });
   if (!parsed.success) {
     return NextResponse.redirect(approvalPageUrl('', { error: 'invalid_request' }), 303);
   }

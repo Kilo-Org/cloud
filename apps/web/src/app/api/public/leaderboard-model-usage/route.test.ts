@@ -18,10 +18,39 @@ jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
     },
 }));
 
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const globalState = globalThis as typeof globalThis & {
+    __modelUsageRouteRedisMock?: Map<string, string>;
+  };
+  const store = (globalState.__modelUsageRouteRedisMock ??= new Map<string, string>());
+  return {
+    getRedisClient: async () => ({
+      get: async (key: string) => store.get(key) ?? null,
+      set: async (key: string, value: string) => {
+        store.set(key, value);
+        return 'OK';
+      },
+      del: async (key: string) => {
+        store.delete(key);
+        return 1;
+      },
+    }),
+  };
+});
+
+function getMockRouteRedis(): Map<string, string> {
+  const store = (
+    globalThis as typeof globalThis & { __modelUsageRouteRedisMock?: Map<string, string> }
+  ).__modelUsageRouteRedisMock;
+  if (!store) throw new Error('Redis test double was not initialized');
+  return store;
+}
+
 const yesterday = utcDaysAgo(1);
 
 describe('GET /api/public/leaderboard-model-usage', () => {
   beforeEach(async () => {
+    getMockRouteRedis().clear();
     await cleanupDbForTest();
   });
 

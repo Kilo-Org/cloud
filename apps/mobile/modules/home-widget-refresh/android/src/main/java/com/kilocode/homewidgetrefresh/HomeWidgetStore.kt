@@ -13,6 +13,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
 import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -22,6 +24,7 @@ internal object HomeWidgetStore {
   private const val ALIAS_V2 = "kilo-home-widget-context-v2"
   private const val WORK = "kilo-home-widget-refresh"
   private const val REVOCATIONS = "kilo-home-widget-revocations"
+  private const val REVOCATION_CONCURRENCY = 4
   private const val DEFAULT_REFRESH_MS = 1_800_000L
   private const val MIN_REFRESH_DELAY_MS = 900_000L
   private const val REPLACEMENT_TTL_MS = 5 * 60 * 1000L
@@ -85,25 +88,34 @@ internal object HomeWidgetStore {
 
   fun revokeRetired(context: Context): Boolean {
     val queue = synchronized(this) { readProtected(context, "protectedRevocations") } ?: return true
-    var succeeded = true
-    for (id in queue.keys()) {
-      val grant = queue.getJSONObject(id)
-      if (!runCatching { HomeWidgetUts.revoke(grant) }.getOrDefault(false)) {
-        succeeded = false
-        continue
+    // Workers only see these snapshot pairs, never the shared queue object.
+    val grants = queue.keys().asSequence().map { id -> id to queue.getJSONObject(id) }.toList()
+    if (grants.isEmpty()) return true
+    val pool = Executors.newFixedThreadPool(minOf(grants.size, REVOCATION_CONCURRENCY))
+    val revokedIds = try {
+      val tasks: List<Callable<String?>> = grants.map { (id, grant) ->
+        Callable {
+          if (runCatching { HomeWidgetUts.revoke(grant) }.getOrDefault(false)) id else null
+        }
       }
-      synchronized(this) {
-        val remaining = readProtected(context, "protectedRevocations") ?: return@synchronized
-        remaining.remove(id)
+      pool.invokeAll(tasks).mapNotNull { it.get() }
+    } finally {
+      pool.shutdown()
+    }
+    if (revokedIds.isEmpty()) return false
+    val revoked = revokedIds.toSet()
+    return synchronized(this) {
+      // Re-read under the lock so entries enqueued during the drain survive.
+      val remaining = readProtected(context, "protectedRevocations")
+      if (remaining != null) {
+        for (id in revoked) remaining.remove(id)
         val edit = prefs(context).edit()
         if (remaining.length() == 0) edit.remove("protectedRevocations")
         else edit.putString("protectedRevocations", protect(remaining))
         check(edit.commit())
       }
+      revokedIds.size == grants.size && (remaining == null || remaining.length() == 0)
     }
-    // An entry enqueued while this drain ran must schedule another pass, not be stranded.
-    val remaining = synchronized(this) { readProtected(context, "protectedRevocations") }
-    return succeeded && (remaining == null || remaining.length() == 0)
   }
 
   @Synchronized fun prepareUtsGrant(context: Context, key: String, scope: String): String {

@@ -35,7 +35,10 @@ import {
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { codeIndexingAdminRouter } from './code-indexing-admin-router';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
-import { CodebaseIndexingManifestResponseSchema } from '@/lib/code-indexing/types';
+import {
+  CodebaseIndexingManifestResponseSchema,
+  CodebaseIndexingSearchResponseSchema,
+} from '@/lib/code-indexing/types';
 import { getUserUUID, requireStaffAuthorityForRequest } from '@kilocode/web-shared/lib/user/server';
 
 import {
@@ -95,18 +98,6 @@ const CodebaseIndexingStatsSchema = z.object({
   organizationId: z.uuid().nullable().optional(),
   overrideUser: z.string().optional(),
 });
-
-const CodebaseIndexingSearchResponseSchema = z.array(
-  z.object({
-    id: z.string(),
-    filePath: z.string(),
-    startLine: z.number().min(1),
-    endLine: z.number().min(1),
-    score: z.number(),
-    gitBranch: z.string(),
-    fromPreferredBranch: z.boolean(),
-  })
-);
 
 /** Largest per-file delete an organization member may request on one branch. */
 const MAX_MEMBER_DELETE_FILE_PATHS = 20;

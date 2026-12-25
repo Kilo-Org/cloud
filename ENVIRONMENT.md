@@ -840,6 +840,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `CLAWBYTE_SIGNING_PUBLIC_KEY` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `-----BEGIN PUBLIC KEY----- MCowBQYDK2VwAyEA5JV1IiTR2JhGt8bo6U…` | Production non-secret Vercel config for CLAWBYTE_SIGNING_PUBLIC_KEY. |
 | `CLI_TIMEOUT_SECONDS` | `worker:cloud-agent-next`, `worker:cloud-agent-next-dev` | — | `900` | Cloudflare Worker Wrangler non-secret variable `CLI_TIMEOUT_SECONDS`. |
 | `CLOUDFLARE_ACCOUNT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `e115e769bcdd4c3d66af59d3332cb394` | Production non-secret Vercel config for CLOUDFLARE_ACCOUNT_ID. |
+| `CLOUDFLARE_ACCOUNT_ID` | `worker:internal-read-proxy` | — | `e115e769bcdd4c3d66af59d3332cb394` | Cloudflare Worker Wrangler non-secret variable `CLOUDFLARE_ACCOUNT_ID`. |
 | `CLOUD_AGENT_NEXT_API_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://cloud-agent-next.kilosessions.ai` | Production non-secret Vercel config for CLOUD_AGENT_NEXT_API_URL. |
 | `CLOUD_AGENT_NEXT_URL` | `worker:code-review-infra` | — | `https://cloud-agent-next.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `CLOUD_AGENT_NEXT_URL`. |
 | `CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `cloud-agent-attachments` | Production non-secret Vercel config for CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME. |

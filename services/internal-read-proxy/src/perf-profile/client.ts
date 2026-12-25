@@ -17,8 +17,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { CF_ACCOUNT_ID } from '../billing/cloudflare';
-import type { Env } from '../env';
+import { readConfig, type Env } from '../env';
 import {
   compactRouteOutput,
   encodeRouteOutput,
@@ -110,9 +109,9 @@ type CaptureOutcome =
   | { ok: true; profile: InternalReadProxyPprofProfile }
   | { error: InternalReadProxyServiceError; ok: false; skippable: boolean };
 
-function pprofUrl(worker: string): URL {
+function pprofUrl(accountId: string, worker: string): URL {
   return new URL(
-    `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/workers/workers/${encodeURIComponent(worker)}/versions/latest-deployed/profile`
+    `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/workers/${encodeURIComponent(worker)}/versions/latest-deployed/profile`
   );
 }
 
@@ -124,6 +123,7 @@ function isSkippableWorkerError(error: InternalReadProxyServiceError): boolean {
 }
 
 async function capturePprofProfile(args: {
+  accountId: string;
   actorId?: string;
   deadlineMs: number;
   fetchImpl: typeof fetch;
@@ -141,7 +141,7 @@ async function capturePprofProfile(args: {
     async signal => {
       const fetchFn = args.fetchImpl;
       try {
-        const response = await fetchFn(pprofUrl(args.job.service), {
+        const response = await fetchFn(pprofUrl(args.accountId, args.job.service), {
           method: 'POST',
           redirect: 'manual',
           headers: {
@@ -246,6 +246,7 @@ export async function connectCloudflarePprof(
   if (!secret.ok) return secret.refusal;
   const token = secret.value;
   const fetchImpl = deps.fetch ?? fetch;
+  const accountId = readConfig(env).cloudflareAccountId;
   const jobs: CaptureJob[] = targets.flatMap(service =>
     PROFILE_KINDS.map(kind => ({ kind, service }))
   );
@@ -275,6 +276,7 @@ export async function connectCloudflarePprof(
           if (job === undefined) return;
           nextIndex += 1;
           const outcome = await capturePprofProfile({
+            accountId,
             actorId: body.actorId,
             deadlineMs,
             fetchImpl,

@@ -1661,6 +1661,7 @@ describe('internal-read-proxy HTTP handler', () => {
           stsIssuer: 'https://sts.kilo-sts.dev',
           webOrigin: 'https://app.kilo.ai',
           doJurisdiction: 'eu',
+          cloudflareAccountId: '0123456789abcdef0123456789abcdef',
         }
       );
       expect(verifier).not.toBeNull();

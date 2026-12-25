@@ -55,6 +55,14 @@ export default defineConfig({
           testTimeout: 20_000,
         },
       },
+      {
+        extends: true,
+        test: {
+          name: 'config',
+          environment: 'node',
+          include: ['test/wrangler-config.test.ts'],
+        },
+      },
     ],
   },
 });

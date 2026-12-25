@@ -16,6 +16,7 @@ const config: ProxyConfig = {
   doJurisdiction: 'eu',
   stsIssuer: 'http://localhost:8825',
   webOrigin: 'http://localhost:3000',
+  cloudflareAccountId: '0123456789abcdef0123456789abcdef',
 };
 const TOKEN_ID = crypto.randomUUID();
 const REQUEST_ATTRIBUTES = {

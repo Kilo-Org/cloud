@@ -6,6 +6,7 @@ import {
   InternalReadProxyBillingVercelChargesRequestSchema,
   type InternalReadProxyOperation,
 } from '@kilocode/sts-contracts';
+import { readConfig } from '../env';
 import type { ProxyRoute, ProxyRouteDefinition } from '../routes';
 import { sha256Hex } from '../token-ledger';
 import { readRequiredProxySecret, readRequiredProxySecrets, utf8ByteLength } from '../upstream';
@@ -49,8 +50,15 @@ export function billingRoutes(
           });
           if (!secret.ok) return secret.refusal;
           const fetchImpl = deps.fetch ?? fetch;
+          const accountId = readConfig(env).cloudflareAccountId;
           return ({ hardDeadlineMs }) =>
-            executeCloudflareBilling({ fetchImpl, token: secret.value, body, hardDeadlineMs });
+            executeCloudflareBilling({
+              accountId,
+              fetchImpl,
+              token: secret.value,
+              body,
+              hardDeadlineMs,
+            });
         },
       }),
     ],

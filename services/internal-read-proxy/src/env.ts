@@ -18,6 +18,8 @@ export interface Env {
   DO_JURISDICTION?: string;
   STS_ISSUER: string;
   WEB_ORIGIN: string;
+  /** Cloudflare account hosting the billing, Analytics Engine, R2, and profiled Workers. */
+  CLOUDFLARE_ACCOUNT_ID: string;
   /**
    * Direct Cloudflare Worker secrets for the DO RPC HMAC key (production source synced via
    * Infisical Secret Sync, and local/test override). When `IRP_DO_RPC_HMAC_KEY` is valid,
@@ -39,6 +41,9 @@ export interface Env {
 
 const EnvironmentSchema = z.enum(['production', 'development']);
 const JurisdictionSchema = z.enum(['eu', 'none']).default('eu');
+const CloudflareAccountIdSchema = z
+  .string()
+  .regex(/^[a-f0-9]{32}$/, 'CLOUDFLARE_ACCOUNT_ID must be a 32-character lowercase hex string');
 
 const OriginSchema = z
   .url()
@@ -59,6 +64,7 @@ export type ProxyConfig = {
   doJurisdiction: 'eu' | 'none';
   stsIssuer: string;
   webOrigin: string;
+  cloudflareAccountId: string;
 };
 
 type CachedConfig = {
@@ -66,6 +72,7 @@ type CachedConfig = {
   doJurisdiction: string | undefined;
   stsIssuer: string;
   webOrigin: string;
+  cloudflareAccountId: string;
   config: ProxyConfig;
 };
 let cachedConfig: CachedConfig | null = null;
@@ -76,7 +83,8 @@ export function readConfig(env: Env): ProxyConfig {
     cachedConfig.environment === env.ENVIRONMENT &&
     cachedConfig.doJurisdiction === env.DO_JURISDICTION &&
     cachedConfig.stsIssuer === env.STS_ISSUER &&
-    cachedConfig.webOrigin === env.WEB_ORIGIN
+    cachedConfig.webOrigin === env.WEB_ORIGIN &&
+    cachedConfig.cloudflareAccountId === env.CLOUDFLARE_ACCOUNT_ID
   ) {
     return cachedConfig.config;
   }
@@ -87,6 +95,7 @@ export function readConfig(env: Env): ProxyConfig {
   }
   const stsIssuer = OriginSchema.parse(env.STS_ISSUER);
   const webOrigin = OriginSchema.parse(env.WEB_ORIGIN);
+  const cloudflareAccountId = CloudflareAccountIdSchema.parse(env.CLOUDFLARE_ACCOUNT_ID);
   if (
     environment === 'production' &&
     (!stsIssuer.startsWith('https://') || !webOrigin.startsWith('https://'))
@@ -98,12 +107,14 @@ export function readConfig(env: Env): ProxyConfig {
     doJurisdiction,
     stsIssuer,
     webOrigin,
+    cloudflareAccountId,
   };
   cachedConfig = {
     environment: env.ENVIRONMENT,
     doJurisdiction: env.DO_JURISDICTION,
     stsIssuer: env.STS_ISSUER,
     webOrigin: env.WEB_ORIGIN,
+    cloudflareAccountId: env.CLOUDFLARE_ACCOUNT_ID,
     config,
   };
   return config;

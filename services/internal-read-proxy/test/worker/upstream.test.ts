@@ -871,6 +871,7 @@ describe('fetchWebEligibility', () => {
     doJurisdiction: 'eu',
     stsIssuer: 'https://sts.test',
     webOrigin: 'https://web.test',
+    cloudflareAccountId: '0123456789abcdef0123456789abcdef',
   };
   const waitUntil = (_promise: Promise<unknown>): void => undefined;
 

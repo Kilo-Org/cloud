@@ -12,6 +12,7 @@ import {
   type ProxyRouteDefinition,
   type RouteExecutionOutput,
 } from '../routes';
+import { readConfig } from '../env';
 import { isSensitiveOutputColumn } from '../sensitive-aliases';
 import { sha256Hex } from '../token-ledger';
 import {
@@ -27,8 +28,6 @@ import {
 } from '../upstream';
 import { applyAeLimit, guardAeSql, isAllowedAeDataset } from './sql-guard';
 
-const CF_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
-const AE_SQL_URL = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/analytics_engine/sql`;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const encoder = new TextEncoder();
@@ -151,13 +150,22 @@ async function executeQuery(
   body: GuardedRequest,
   token: string,
   fetchImpl: typeof fetch,
+  accountId: string,
   hardDeadlineMs: number
 ): Promise<RouteExecutionOutput> {
   const startedAt = Date.now();
   const timeoutMs = Math.min(body.timeoutMs ?? DEFAULT_TIMEOUT_MS, hardDeadlineMs - startedAt - 1);
   if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' });
   return await withTimeoutSignal(timeoutMs, signal =>
-    executeQueryWithSignal(body, token, fetchImpl, startedAt, startedAt + timeoutMs, signal)
+    executeQueryWithSignal(
+      body,
+      token,
+      fetchImpl,
+      accountId,
+      startedAt,
+      startedAt + timeoutMs,
+      signal
+    )
   );
 }
 
@@ -165,6 +173,7 @@ async function executeQueryWithSignal(
   body: GuardedRequest,
   token: string,
   fetchImpl: typeof fetch,
+  accountId: string,
   startedAt: number,
   deadlineMs: number,
   signal: AbortSignal
@@ -172,17 +181,20 @@ async function executeQueryWithSignal(
   const maxRows = body.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
   const redactMemo = new Map<string, string>();
   try {
-    const response = await fetchImpl(AE_SQL_URL, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'user-agent': 'kilo-internal-read-proxy/1.0',
-        'content-type': 'text/plain; charset=utf-8',
-      },
-      body: `${applyAeLimit(body.query, maxRows)} FORMAT JSON`,
-      signal,
-    });
+    const response = await fetchImpl(
+      `https://api.cloudflare.com/client/v4/accounts/${accountId}/analytics_engine/sql`,
+      {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'user-agent': 'kilo-internal-read-proxy/1.0',
+          'content-type': 'text/plain; charset=utf-8',
+        },
+        body: `${applyAeLimit(body.query, maxRows)} FORMAT JSON`,
+        signal,
+      }
+    );
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
       return encodeRouteOutput(
@@ -272,6 +284,8 @@ export const analyticsEngineRoute: ProxyRouteDefinition<'analytics-engine', Guar
     const secret = await readRequiredProxySecret(env, 'IRP_CF_AE_READ_TOKEN', { waitUntil });
     if (!secret.ok) return secret.refusal;
     const fetchImpl = deps.fetch ?? fetch;
-    return ({ hardDeadlineMs }) => executeQuery(body, secret.value, fetchImpl, hardDeadlineMs);
+    const accountId = readConfig(env).cloudflareAccountId;
+    return ({ hardDeadlineMs }) =>
+      executeQuery(body, secret.value, fetchImpl, accountId, hardDeadlineMs);
   },
 };

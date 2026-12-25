@@ -134,6 +134,47 @@ describe('deleteActivityTokens', () => {
     });
   });
 
+  it('deduplicates one row across case-variant spellings and retains every owner on failure', async () => {
+    const upper = 'ABCDEF0123456789ABCDEF0123456789';
+    const lower = upper.toLowerCase();
+    const recorded = new Set([upper, lower]);
+    lookup.mockResolvedValue({
+      activity: [{ id: 'row-shared', updatedAt: '1', token: lower, sessionId: 'ses_1' }],
+    });
+    unregister.mockResolvedValueOnce({
+      success: false,
+      pendingRegistrationIds: ['row-shared'],
+    });
+
+    await expect(
+      deleteActivityTokens([upper, lower], 'auth', [recorded], 'ses_1')
+    ).resolves.toEqual([upper, lower]);
+
+    expect(lookup).toHaveBeenCalledExactlyOnceWith({ activityTokens: [upper] });
+    expect(unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [{ id: 'row-shared', updatedAt: '1' }],
+    });
+    expect([...recorded]).toEqual([upper, lower]);
+  });
+
+  it('filters invalid tokens out of the lookup batch and keeps only them for retry', async () => {
+    const tooLong = 'a'.repeat(1025);
+    const recorded = new Set(['', tooLong, 'token-ok']);
+    lookup.mockResolvedValue({
+      activity: [{ id: 'row-ok', updatedAt: '1', token: 'token-ok', sessionId: 'ses_1' }],
+    });
+
+    await expect(
+      deleteActivityTokens(['', tooLong, 'token-ok'], 'auth', [recorded], 'ses_1')
+    ).resolves.toEqual(['', tooLong]);
+
+    expect(lookup).toHaveBeenCalledExactlyOnceWith({ activityTokens: ['token-ok'] });
+    expect(unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [{ id: 'row-ok', updatedAt: '1' }],
+    });
+    expect([...recorded]).toEqual(['', tooLong]);
+  });
+
   it('batches unregisters by 200 registrations', async () => {
     const tokens = Array.from({ length: 201 }, (_value, index) => `observed-${index}`);
     for (const token of tokens) {
@@ -169,6 +210,28 @@ describe('deleteActivityTokens', () => {
       ],
     });
     expect([...recorded]).toEqual(['token-b']);
+  });
+
+  it('keeps every token when a refusal names pending ids that match no registration', async () => {
+    noteObservedRegistration('token-a', 'ses_1', { id: 'row-a', updatedAt: '1' });
+    noteObservedRegistration('token-b', 'ses_1', { id: 'row-b', updatedAt: '1' });
+    const recorded = new Set(['token-a', 'token-b']);
+    unregister.mockResolvedValueOnce({
+      success: false,
+      pendingRegistrationIds: ['row-elsewhere'],
+    });
+
+    await expect(
+      deleteActivityTokens(['token-a', 'token-b'], 'auth', [recorded], 'ses_1')
+    ).resolves.toEqual(['token-a', 'token-b']);
+
+    expect(unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [
+        { id: 'row-a', updatedAt: '1' },
+        { id: 'row-b', updatedAt: '1' },
+      ],
+    });
+    expect([...recorded]).toEqual(['token-a', 'token-b']);
   });
 
   it('keeps every token in the batch when a refusal omits pending registrations', async () => {

@@ -75,20 +75,6 @@ export function observedRegistrationVersions(
   return versions;
 }
 
-/**
- * The observed version of one session's row. A cleanup of the whole token names no session, and the
- * observations of this process may cover only some of its rows, so it answers none.
- */
-function observationFor(
-  token: string,
-  sessionId: string | undefined
-): ObservedRegistration | undefined {
-  if (sessionId === undefined || observedRegistrations.size === 0) {
-    return undefined;
-  }
-  return observedRegistrations.get(observationKey(token, sessionId));
-}
-
 /** Forgets the versions a delete retired, or was refused for. */
 function forgetObservations(token: string, sessionId: string | undefined): void {
   if (observedRegistrations.size === 0) {
@@ -99,14 +85,10 @@ function forgetObservations(token: string, sessionId: string | undefined): void 
     return;
   }
   const prefix = `${token}\u0000`;
-  const retired: string[] = [];
   for (const key of observedRegistrations.keys()) {
     if (key.startsWith(prefix)) {
-      retired.push(key);
+      observedRegistrations.delete(key);
     }
-  }
-  for (const key of retired) {
-    observedRegistrations.delete(key);
   }
 }
 
@@ -148,27 +130,29 @@ export function unionTokens(records: readonly Set<string>[]): string[] {
 const ACTIVITY_LOOKUP_CHUNK_SIZE = 100;
 // The unregister procedure accepts at most MAX_ACTIVITY_TOKENS_PER_USER (200) registrations.
 const ACTIVITY_UNREGISTER_CHUNK_SIZE = 200;
+// The lookup procedure validates every token as a non-empty string of at most 1024 characters.
+const ACTIVITY_TOKEN_MAX_LENGTH = 1024;
 
 const APNS_DEVICE_TOKEN_PATTERN = /^[a-fA-F0-9]{32,512}$/;
 
 /** The row's token may be canonicalized by the server, so match it the same way. */
 function canonicalActivityToken(token: string): string {
-  return token.length >= 32 && token.length <= 512 && APNS_DEVICE_TOKEN_PATTERN.test(token)
-    ? token.toLowerCase()
-    : token;
+  const isApnsHex =
+    token.length >= 32 && token.length <= 512 && APNS_DEVICE_TOKEN_PATTERN.test(token);
+  return isApnsHex ? token.toLowerCase() : token;
 }
 
 type DeleteContext = {
   authToken: string;
   sessionId: string | undefined;
   observedByToken: Map<string, ObservedRegistration[]>;
+  tokensByCanonical: Map<string, string[]>;
   failedTokens: Set<string>;
 };
 
-type UnregisterChunk = {
-  registrations: ObservedRegistration[];
-  owners: string[];
-};
+type UnregisterChunk = { registrations: ObservedRegistration[]; owners: string[][] };
+
+const NO_REGISTRATIONS: readonly ObservedRegistration[] = [];
 
 function appendObservedRow(
   observedByToken: Map<string, ObservedRegistration[]>,
@@ -183,44 +167,26 @@ function appendObservedRow(
   }
 }
 
-type LookupActivityRow = {
-  id: string;
-  updatedAt: string;
-  token: string;
-  sessionId: string | null;
-};
+type LookupActivityRow = { id: string; updatedAt: string; token: string; sessionId: string | null };
 
-function recordLookedUpRows(
-  chunk: readonly string[],
-  activity: readonly LookupActivityRow[],
-  context: DeleteContext
-): void {
-  const ownersByToken = new Map<string, string>();
-  let extraOwners: Map<string, string[]> | undefined = undefined;
-  for (const token of chunk) {
-    const key = canonicalActivityToken(token);
-    if (!ownersByToken.has(key)) {
-      ownersByToken.set(key, token);
-    } else {
-      extraOwners ??= new Map();
-      const extras = extraOwners.get(key);
-      if (extras === undefined) {
-        extraOwners.set(key, [token]);
-      } else {
-        extras.push(token);
-      }
-    }
+/** Retain a token, and every spelling of the same canonical token, for a later retry. */
+function retainToken(context: DeleteContext, token: string): void {
+  context.failedTokens.add(token);
+  for (const owner of context.tokensByCanonical.get(canonicalActivityToken(token)) ?? []) {
+    context.failedTokens.add(owner);
   }
+}
+
+function recordLookedUpRows(activity: readonly LookupActivityRow[], context: DeleteContext): void {
   for (const row of activity) {
-    if (context.sessionId === undefined || row.sessionId === context.sessionId) {
-      const key = ownersByToken.has(row.token) ? row.token : canonicalActivityToken(row.token);
-      const owner = ownersByToken.get(key);
-      if (owner !== undefined) {
-        const registration: ObservedRegistration = { id: row.id, updatedAt: row.updatedAt };
+    const matchesSession = context.sessionId === undefined || row.sessionId === context.sessionId;
+    const owners = matchesSession
+      ? context.tokensByCanonical.get(canonicalActivityToken(row.token))
+      : undefined;
+    if (owners !== undefined) {
+      const registration: ObservedRegistration = { id: row.id, updatedAt: row.updatedAt };
+      for (const owner of owners) {
         appendObservedRow(context.observedByToken, owner, registration);
-        for (const token of extraOwners?.get(key) ?? []) {
-          appendObservedRow(context.observedByToken, token, registration);
-        }
       }
     }
   }
@@ -231,11 +197,19 @@ async function lookupActivityChunk(chunk: string[], context: DeleteContext): Pro
     const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
       activityTokens: chunk,
     });
-    recordLookedUpRows(chunk, activity, context);
+    recordLookedUpRows(activity, context);
   } catch (error) {
     noteUnregisterFailure(context.authToken, error);
     for (const token of chunk) {
-      context.failedTokens.add(token);
+      retainToken(context, token);
+    }
+  }
+}
+
+function retainChunkOwners(chunk: UnregisterChunk, failedTokens: Set<string>): void {
+  for (const owners of chunk.owners) {
+    for (const owner of owners) {
+      failedTokens.add(owner);
     }
   }
 }
@@ -245,18 +219,20 @@ function retainUnregisterFailures(
   chunk: UnregisterChunk,
   failedTokens: Set<string>
 ): void {
-  if (pending !== undefined && pending.length > 0) {
-    const pendingIds = new Set(pending);
+  const pendingIds = pending?.length ? new Set(pending) : undefined;
+  let matched = false;
+  if (pendingIds !== undefined) {
     for (const [index, registration] of chunk.registrations.entries()) {
-      const owner = chunk.owners[index];
-      if (owner !== undefined && pendingIds.has(registration.id)) {
-        failedTokens.add(owner);
+      if (pendingIds.has(registration.id)) {
+        matched = true;
+        for (const owner of chunk.owners[index] ?? []) {
+          failedTokens.add(owner);
+        }
       }
     }
-    return;
   }
-  for (const token of chunk.owners) {
-    failedTokens.add(token);
+  if (!matched) {
+    retainChunkOwners(chunk, failedTokens);
   }
 }
 
@@ -272,11 +248,9 @@ async function unregisterActivityChunk(
        was observed. The attempted tokens' observations are stale, so a retry
        reads the current versions instead of sending the refused ones again. */
     if (observedRegistrations.size > 0) {
-      let previous: string | null = null;
-      for (const token of chunk.owners) {
-        if (token !== previous) {
+      for (const group of chunk.owners) {
+        for (const token of group) {
           forgetObservations(token, context.sessionId);
-          previous = token;
         }
       }
     }
@@ -287,9 +261,7 @@ async function unregisterActivityChunk(
     }
   } catch (error) {
     noteUnregisterFailure(context.authToken, error);
-    for (const token of chunk.owners) {
-      context.failedTokens.add(token);
-    }
+    retainChunkOwners(chunk, context.failedTokens);
   }
 }
 
@@ -310,42 +282,68 @@ export async function deleteActivityTokens(
   }
   const uniqueTokens = tokens.length === 1 ? tokens : [...new Set(tokens)];
   const observedByToken = new Map<string, ObservedRegistration[]>();
-  const tokensToLookUp: string[] = [];
+  const tokensByCanonical = new Map<string, string[]>();
+  const failedTokens = new Set<string>();
+  const context: DeleteContext = {
+    authToken,
+    sessionId,
+    observedByToken,
+    tokensByCanonical,
+    failedTokens,
+  };
+  const lookupTokens: string[] = [];
+  const lookedUpCanonical = new Set<string>();
   for (const token of uniqueTokens) {
-    const observed = observationFor(token, sessionId);
+    const key = canonicalActivityToken(token);
+    const owners = tokensByCanonical.get(key);
+    if (owners === undefined) {
+      tokensByCanonical.set(key, [token]);
+    } else {
+      owners.push(token);
+    }
+    // A cleanup of the whole token names no session, so it has no exact row to send.
+    const observed =
+      sessionId !== undefined && observedRegistrations.size > 0
+        ? observedRegistrations.get(observationKey(token, sessionId))
+        : undefined;
     if (observed !== undefined) {
       observedByToken.set(token, [observed]);
-    } else {
-      tokensToLookUp.push(token);
+    } else if (token.length === 0 || token.length > ACTIVITY_TOKEN_MAX_LENGTH) {
+      retainToken(context, token);
+    } else if (!lookedUpCanonical.has(key)) {
+      lookedUpCanonical.add(key);
+      lookupTokens.push(token);
     }
   }
-  const failedTokens = new Set<string>();
-  const context: DeleteContext = { authToken, sessionId, observedByToken, failedTokens };
   // A UTS delivery grant retires only the registration version it names, and
   // this process may not have observed every row: a restart empties the map,
   // and one device token names a row per followed session. Read the current
   // versions in batches, so a token's cleanup retires every row the server
   // holds for it.
-  if (tokensToLookUp.length > 0) {
+  if (lookupTokens.length > 0) {
     const lookupPromises: Promise<void>[] = [];
-    for (let start = 0; start < tokensToLookUp.length; start += ACTIVITY_LOOKUP_CHUNK_SIZE) {
+    for (let start = 0; start < lookupTokens.length; start += ACTIVITY_LOOKUP_CHUNK_SIZE) {
       lookupPromises.push(
-        lookupActivityChunk(
-          tokensToLookUp.slice(start, start + ACTIVITY_LOOKUP_CHUNK_SIZE),
-          context
-        )
+        lookupActivityChunk(lookupTokens.slice(start, start + ACTIVITY_LOOKUP_CHUNK_SIZE), context)
       );
     }
     await Promise.all(lookupPromises);
   }
   const registrations: ObservedRegistration[] = [];
-  const registrationOwners: string[] = [];
+  const registrationOwners: string[][] = [];
+  const registrationIndexById = new Map<string, number>();
   for (const token of uniqueTokens) {
-    const rows = observedByToken.get(token);
-    if (rows !== undefined) {
-      for (const registration of rows) {
+    for (const registration of observedByToken.get(token) ?? NO_REGISTRATIONS) {
+      const existingIndex = registrationIndexById.get(registration.id);
+      if (existingIndex === undefined) {
+        registrationIndexById.set(registration.id, registrations.length);
         registrations.push(registration);
-        registrationOwners.push(token);
+        registrationOwners.push([token]);
+      } else {
+        const owners = registrationOwners[existingIndex];
+        if (owners !== undefined && !owners.includes(token)) {
+          owners.push(token);
+        }
       }
     }
   }

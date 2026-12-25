@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { ProtectedVarConflictError, type ReconcilePlan } from '../diff';
 import type { TargetDefinition } from '../schema';
-import { fetchWithRetry, readJsonBody, RemoteApiError, type HttpRetryOptions } from './http';
+import {
+  fetchWithRetry,
+  isRetryableResponse,
+  readJsonBody,
+  RemoteApiError,
+  type HttpRetryOptions,
+} from './http';
 
 const EXPO_GRAPHQL_URL = 'https://api.expo.dev/graphql';
 const EXPO_USER_AGENT = 'kilo-env-config';
@@ -199,7 +205,7 @@ async function callExpoGraphql(
     throw new RemoteApiError(
       `Expo EAS GraphQL ${operationLabel} failed (HTTP ${String(response.status)})`,
       response.status,
-      response.status === 429 || response.status === 503
+      isRetryableResponse(response, 'POST')
     );
   }
   return await readJsonBody(response);

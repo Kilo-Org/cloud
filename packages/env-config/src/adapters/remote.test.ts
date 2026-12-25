@@ -1645,6 +1645,79 @@ vars:
   });
 });
 
+describe('adapter RemoteApiError retryable flags follow the HTTP retry policy', () => {
+  const retry = (status: number, headers?: Record<string, string>) => ({
+    maxAttempts: 1,
+    sleep: async () => undefined,
+    fetch: async () => new Response('error', { status, headers }),
+  });
+
+  it('marks a POST create 500 as not retryable for GitHub and Vercel', async () => {
+    const githubScope = { kind: 'github-repo' as const, repository: 'Kilo-Org/cloud' };
+    const githubPlan = computeReconcilePlan({
+      targetId: 'github:repo',
+      desired: new Map([['NEW_VAR', 'v']]),
+      current: new Map(),
+    });
+    await expect(
+      applyGithubPlan(githubScope, githubPlan, { token: 'test-github-cred', retry: retry(500) })
+    ).rejects.toMatchObject({ status: 500, retryable: false });
+
+    const vercelScope = { projectId: 'prj_123', projectName: 'kilocode-app', teamId: 'team_abc' };
+    const vercelPlan = computeReconcilePlan({
+      targetId: 'vercel:app',
+      desired: new Map([['NEW_VAR', 'v']]),
+      current: new Map(),
+    });
+    await expect(
+      applyVercelPlan(vercelScope, vercelPlan, new Map(), {
+        token: 'test-vercel-cred',
+        retry: retry(500),
+      })
+    ).rejects.toMatchObject({ status: 500, retryable: false });
+  });
+
+  it('marks a rate-limited 403 as retryable for GitHub, Vercel and EAS', async () => {
+    const githubScope = { kind: 'github-repo' as const, repository: 'Kilo-Org/cloud' };
+    await expect(
+      readGithubVariables(githubScope, {
+        token: 'test-github-cred',
+        retry: retry(403, { 'retry-after': '0' }),
+      })
+    ).rejects.toMatchObject({ status: 403, retryable: true });
+
+    const vercelScope = { projectId: 'prj_123', projectName: 'kilocode-app', teamId: 'team_abc' };
+    await expect(
+      readVercelProductionPlainVars(vercelScope, {
+        token: 'test-vercel-cred',
+        retry: retry(403, { 'x-ratelimit-remaining': '0' }),
+      })
+    ).rejects.toMatchObject({ status: 403, retryable: true });
+
+    const easScope: EasTargetScope = {
+      projectId: '00000000-0000-4000-8000-000000000001',
+      scope: 'project',
+      environments: ['production'],
+    };
+    await expect(
+      readEasPlainVars(easScope, {
+        expoToken: 'test-eas-cred',
+        retry: retry(403, { 'retry-after': '0' }),
+      })
+    ).rejects.toMatchObject({ status: 403, retryable: true });
+  });
+
+  it('keeps a plain 403 non-retryable and a GET 408 retryable', async () => {
+    const githubScope = { kind: 'github-repo' as const, repository: 'Kilo-Org/cloud' };
+    await expect(
+      readGithubVariables(githubScope, { token: 'test-github-cred', retry: retry(403) })
+    ).rejects.toMatchObject({ status: 403, retryable: false });
+    await expect(
+      readGithubVariables(githubScope, { token: 'test-github-cred', retry: retry(408) })
+    ).rejects.toMatchObject({ status: 408, retryable: true });
+  });
+});
+
 describe('reconcileRemoteTargets bounded parallel remote reads', () => {
   function writeGithubManifest(dir: string, names: string[]): string {
     const targetLines = names

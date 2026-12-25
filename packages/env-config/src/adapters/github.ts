@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { ProtectedVarConflictError, type ReconcilePlan } from '../diff';
-import { fetchWithRetry, readJsonBody, RemoteApiError, type HttpRetryOptions } from './http';
+import {
+  fetchWithRetry,
+  isRetryableResponse,
+  readJsonBody,
+  RemoteApiError,
+  type HttpRetryOptions,
+} from './http';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_API_VERSION = '2022-11-28';
@@ -95,7 +101,7 @@ export async function readGithubVariables(
       throw new RemoteApiError(
         `GitHub list variables failed (${String(response.status)}) for ${scope.repository}`,
         response.status,
-        response.status === 429 || response.status >= 500
+        isRetryableResponse(response, 'GET')
       );
     }
     const body = await readJsonBody(response);
@@ -187,7 +193,7 @@ export async function applyGithubPlan(
       throw new RemoteApiError(
         `GitHub update variable '${op.key}' failed (${String(response.status)})`,
         response.status,
-        response.status === 429 || response.status >= 500
+        isRetryableResponse(response, 'PATCH')
       );
     }
   }
@@ -206,7 +212,7 @@ export async function applyGithubPlan(
       throw new RemoteApiError(
         `GitHub delete variable '${op.key}' failed (${String(response.status)})`,
         response.status,
-        response.status === 429 || response.status >= 500
+        isRetryableResponse(response, 'DELETE')
       );
     }
   }
@@ -226,7 +232,7 @@ export async function applyGithubPlan(
       throw new RemoteApiError(
         `GitHub create variable '${op.key}' failed (${String(response.status)})`,
         response.status,
-        response.status === 429 || response.status >= 500
+        isRetryableResponse(response, 'POST')
       );
     }
   }

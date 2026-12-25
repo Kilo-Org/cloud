@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { ProtectedVarConflictError, type ReconcilePlan } from '../diff';
-import { fetchWithRetry, readJsonBody, RemoteApiError, type HttpRetryOptions } from './http';
+import {
+  fetchWithRetry,
+  isRetryableResponse,
+  readJsonBody,
+  RemoteApiError,
+  type HttpRetryOptions,
+} from './http';
 
 const VERCEL_API_BASE = 'https://api.vercel.com';
 const VERCEL_USER_AGENT = 'kilo-env-config';
@@ -108,7 +114,7 @@ export async function readVercelProductionPlainVars(
     throw new RemoteApiError(
       `Vercel list env failed (${String(response.status)}) for ${scope.projectName}`,
       response.status,
-      response.status === 429 || response.status >= 500
+      isRetryableResponse(response, 'GET')
     );
   }
 
@@ -184,7 +190,7 @@ export async function applyVercelPlan(
       throw new RemoteApiError(
         `Vercel create env '${op.key}' failed (${String(response.status)}) on ${scope.projectName}`,
         response.status,
-        response.status === 429 || response.status >= 500
+        isRetryableResponse(response, 'POST')
       );
     }
     const rawBody = await readJsonBody(response);
@@ -261,7 +267,7 @@ export async function applyVercelPlan(
       throw new RemoteApiError(
         `Vercel update env '${op.key}' failed (${String(response.status)}) on ${scope.projectName}`,
         response.status,
-        response.status === 429 || response.status >= 500
+        isRetryableResponse(response, 'PATCH')
       );
     }
   }
@@ -279,7 +285,7 @@ export async function applyVercelPlan(
       throw new RemoteApiError(
         `Vercel delete env '${op.key}' failed (${String(response.status)}) on ${scope.projectName}`,
         response.status,
-        response.status === 429 || response.status >= 500
+        isRetryableResponse(response, 'DELETE')
       );
     }
   }

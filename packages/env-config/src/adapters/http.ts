@@ -61,7 +61,7 @@ function parseProviderRetryDelayMs(response: Response): number | undefined {
   return undefined;
 }
 
-function isRetryableResponse(response: Response, method: string): boolean {
+export function isRetryableResponse(response: Response, method: string): boolean {
   const { status } = response;
   const isPost = method.toUpperCase() === 'POST';
 

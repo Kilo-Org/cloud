@@ -17,13 +17,17 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { github_connection_attempts } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureMemberOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import {
   OrganizationSsoRequiredError,
   assertOAuthOrganizationSso,
   buildInteractiveOrganizationSsoContext,
+  signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 
 type CallbackStage =
@@ -100,6 +104,11 @@ export async function GET(request: NextRequest) {
     new Date(attempt.expires_at) <= new Date()
   )
     return redirect('/github-app', 'invalid_attempt');
+  const scopeMismatch = signedOrganizationScopeMismatchResponse(
+    auth,
+    attempt.owner_type === 'org' ? attempt.owner_id : undefined
+  );
+  if (scopeMismatch) return scopeMismatch;
   const path =
     attempt.owner_type === 'org'
       ? `/organizations/${attempt.owner_id}/integrations/github`
@@ -176,6 +185,7 @@ export async function GET(request: NextRequest) {
       candidate: proof.candidate,
       authorizeOwner: async owner => {
         if (owner.type === 'org') {
+          assertSignedOrganizationScope(auth, owner.id);
           await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
           await assertOAuthOrganizationSso(ssoContext, owner.id);
         } else if (owner.id !== user.id) {

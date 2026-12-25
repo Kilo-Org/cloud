@@ -24,13 +24,19 @@ import {
   buildInteractiveOrganizationSsoContext,
 } from '@/lib/integrations/oauth/common';
 
-jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@sentry/nextjs', () => ({
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+  setTag: jest.fn(),
+  trpcMiddleware: jest.fn(() => (opts: { next: () => unknown }) => opts.next()),
+}));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/integrations/github/connection-state');
 jest.mock('@/lib/integrations/github/connection-service');
 jest.mock('@/lib/integrations/platforms/github/adapter');
 jest.mock('@/lib/integrations/github/installation-authorization');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/integrations/oauth/common', () => ({
@@ -44,6 +50,7 @@ jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
 
 const attemptId = '00000000-0000-4000-8000-000000000001';
 const organizationId = '00000000-0000-4000-8000-000000000002';
+const otherOrganizationId = '00000000-0000-4000-8000-000000000004';
 const candidate = {
   installationId: '44',
   accountId: '99',
@@ -53,7 +60,7 @@ const candidate = {
 const attempt = {
   id: attemptId,
   kilo_user_id: 'oauth/user',
-  owner_type: 'org' as const,
+  owner_type: 'org' as 'org' | 'user',
   owner_id: organizationId,
   github_app_type: 'standard' as const,
   selected_installation_id: '44' as string | null,
@@ -96,6 +103,11 @@ beforeEach(() => {
   jest.resetAllMocks();
   consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
   attempt.selected_installation_id = '44';
+  attempt.owner_type = 'org';
+  attempt.owner_id = organizationId;
+  attempt.kilo_user_id = 'oauth/user';
+  attempt.consumed_at = null;
+  attempt.expires_at = '2099-01-01T00:00:00.000Z';
   mockedGetUser.mockResolvedValue({
     user: { id: 'oauth/user' },
     authFailedResponse: null,
@@ -138,6 +150,186 @@ test('records only server-authorized discovery candidates', async () => {
     'verifier',
     new URL('/api/integrations/github/connection/callback', APP_URL).toString()
   );
+});
+
+test('rejects a mismatched organization credential before exchanging the OAuth code', async () => {
+  mockedGetUser.mockResolvedValue({
+    user: { id: 'oauth/user' },
+    authFailedResponse: null,
+    signedOrganizationId: otherOrganizationId,
+  } as never);
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'discover',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+  });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest(`https://example.test/callback?state=state&code=code`) as never
+  );
+  expect(response.status).toBe(403);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+  expect(mockedExchange).not.toHaveBeenCalled();
+  expect(mockedRecordDiscovery).not.toHaveBeenCalled();
+  expect(mockedComplete).not.toHaveBeenCalled();
+});
+
+test('rejects a mismatched organization credential before OAuth query errors', async () => {
+  mockedGetUser.mockResolvedValue({
+    user: { id: 'oauth/user' },
+    authFailedResponse: null,
+    utsSignedOrganizationId: otherOrganizationId,
+  } as never);
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'discover',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+  });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest('https://example.test/callback?state=state&error=access_denied') as never
+  );
+  expect(response.status).toBe(403);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+  expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+});
+
+test('rejects a personal-scope-only credential targeting an organization attempt', async () => {
+  mockedGetUser.mockResolvedValue({
+    user: { id: 'oauth/user' },
+    authFailedResponse: null,
+    utsPersonalScopeOnly: true,
+  } as never);
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'confirm',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+  });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest('https://example.test/callback?state=state&code=code') as never
+  );
+  expect(response.status).toBe(403);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+  expect(mockedExchange).not.toHaveBeenCalled();
+  expect(mockedComplete).not.toHaveBeenCalled();
+});
+
+test('rejects an organization-scoped credential targeting a personal attempt', async () => {
+  attempt.owner_type = 'user';
+  attempt.owner_id = 'oauth/user';
+  mockedGetUser.mockResolvedValue({
+    user: { id: 'oauth/user' },
+    authFailedResponse: null,
+    signedOrganizationId: organizationId,
+  } as never);
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'discover',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+  });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest('https://example.test/callback?state=state&code=code') as never
+  );
+  expect(response.status).toBe(403);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+  expect(mockedExchange).not.toHaveBeenCalled();
+  expect(mockedRecordDiscovery).not.toHaveBeenCalled();
+});
+
+test('admits a personal-scope-only credential targeting a personal attempt', async () => {
+  attempt.owner_type = 'user';
+  attempt.owner_id = 'oauth/user';
+  mockedGetUser.mockResolvedValue({
+    user: { id: 'oauth/user' },
+    authFailedResponse: null,
+    utsPersonalScopeOnly: true,
+  } as never);
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'discover',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+  });
+  mockedDiscover.mockResolvedValue({
+    identity: { id: '12', login: 'owner' },
+    candidates: [candidate],
+  });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest('https://example.test/callback?state=state&code=code') as never
+  );
+  expect(mockedRecordDiscovery).toHaveBeenCalledTimes(1);
+  expect(response.headers.get('location')).toContain(`github_connection_attempt=${attemptId}`);
+});
+
+test.each([
+  ['signedOrganizationId', organizationId],
+  ['utsSignedOrganizationId', organizationId],
+  ['signedOrganizationId', organizationId.toUpperCase()],
+])('admits a matching %s organization credential', async (field, value) => {
+  mockedGetUser.mockResolvedValue({
+    user: { id: 'oauth/user' },
+    authFailedResponse: null,
+    [field]: value,
+  } as never);
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'confirm',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+  });
+  mockedVerify.mockResolvedValue({ identity: { id: '12', login: 'owner' }, candidate });
+  mockedComplete.mockImplementation(async input => {
+    await input.authorizeOwner({ type: 'org', id: organizationId });
+    return { ok: true, integrationId: '00000000-0000-4000-8000-000000000003' };
+  });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest('https://example.test/callback?state=state&code=code') as never
+  );
+  expect(response.headers.get('location')).toContain('github_connection=success');
+  expect(mockedComplete).toHaveBeenCalledTimes(1);
+});
+
+test('rechecks the signed organization scope when completing the connection', async () => {
+  mockedGetUser.mockResolvedValue({
+    user: { id: 'oauth/user' },
+    authFailedResponse: null,
+    signedOrganizationId: organizationId,
+  } as never);
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'confirm',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+  });
+  mockedVerify.mockResolvedValue({ identity: { id: '12', login: 'owner' }, candidate });
+  const authorizationErrors: unknown[] = [];
+  mockedComplete.mockImplementation(async input => {
+    try {
+      await input.authorizeOwner({ type: 'org', id: otherOrganizationId });
+    } catch (error) {
+      authorizationErrors.push(error);
+    }
+    return { ok: true, integrationId: '00000000-0000-4000-8000-000000000003' };
+  });
+  const { GET } = await import('./route');
+  await GET(new NextRequest('https://example.test/callback?state=state&code=code') as never);
+  expect(authorizationErrors).toHaveLength(1);
+  expect((authorizationErrors[0] as Error).message).toBe(
+    'Organization does not match the credential'
+  );
+  expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledTimes(1);
 });
 
 test('rechecks GitHub and Kilo authority before completing confirmation', async () => {

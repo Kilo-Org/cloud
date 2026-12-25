@@ -642,7 +642,14 @@ const EXCEPTIONS = {
     reason:
       'STS secret CRUD (Step 14): verifies the staff member UTS access token (audience sts, scope sts:secret-crud, kilo-web session) with @kilocode/verify against the UTS key set and the signed revocation feed, so approvals rest on UTS, not on the web BFF; a third-party issuer check inside STS, not a phase 4 verifier',
     signals: { 'verify-library': 1 },
-    pins: ["feed: 'refresh'", "client_id: z.literal('kilo-web')"],
+    pins: [
+      "feed: 'refresh'",
+      'claims.data.client_id !== KILO_WEB_CLIENT_ID',
+      {
+        file: 'packages/uts-contracts/src/client-ids.ts',
+        contains: "export const KILO_WEB_CLIENT_ID = 'kilo-web';",
+      },
+    ],
   },
   'services/uts/src/dos/rpc-auth.ts': {
     reason:

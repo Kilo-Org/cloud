@@ -2489,6 +2489,9 @@
       "sheetTitle": "ツール呼び出し",
       "condensedLabel": "{{itemCount}}件の項目; {{last}}",
       "condensedLabel_other": "{{itemCount}}件の項目; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "結果は切り捨てられました。"
     }
   },
   "bootstrap": {

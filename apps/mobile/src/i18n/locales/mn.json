@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} хэсэг; {{last}}",
       "condensedLabel_one": "{{itemCount}} хэсэг; {{last}}",
       "condensedLabel_other": "{{itemCount}} хэсэг; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Үр дүн таслагдсан."
     }
   },
   "bootstrap": {

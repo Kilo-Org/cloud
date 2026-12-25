@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} atriði; {{last}}",
       "condensedLabel_one": "{{itemCount}} atriði; {{last}}",
       "condensedLabel_other": "{{itemCount}} atriði; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Niðurstaðan var styfð."
     }
   },
   "bootstrap": {

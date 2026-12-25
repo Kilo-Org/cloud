@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} element; {{last}}",
       "condensedLabel_one": "{{itemCount}} element; {{last}}",
       "condensedLabel_other": "{{itemCount}} element; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Nəticə qısaldıldı."
     }
   },
   "bootstrap": {

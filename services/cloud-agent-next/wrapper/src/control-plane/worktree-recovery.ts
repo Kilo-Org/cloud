@@ -8,6 +8,30 @@ import { MAX_RECORDED_SKIPPED_DIFFS, type RestoreDiffSkip } from '../restore-out
 
 const exec = promisify(execFile);
 
+const ANCESTOR_CACHE_LIMIT = 4096;
+const ANCESTOR_CACHE_TTL_MS = 1_000;
+
+class SkipError extends Error {
+  constructor(readonly reason: RestoreDiffSkip['reason']) {
+    super(reason);
+  }
+}
+
+type RecoveryFile = WorktreeRecovery['files'][number];
+type PreparedPatch = { file: RecoveryFile; patch: string };
+
+/** True when two paths can affect one another because one contains the other. */
+function pathsDependent(left: string, right: string): boolean {
+  if (left === right) return true;
+  const leftParts = left.split('/');
+  const rightParts = right.split('/');
+  const shorter = Math.min(leftParts.length, rightParts.length);
+  for (let index = 0; index < shorter; index++) {
+    if (leftParts[index] !== rightParts[index]) return false;
+  }
+  return true;
+}
+
 export async function restoreWorktreeRecovery(
   directory: string,
   recovery: WorktreeRecovery,
@@ -19,6 +43,7 @@ export async function restoreWorktreeRecovery(
   let applied = 0;
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'kilo-worktree-recovery-'));
   const patchFile = path.join(temporary, 'change.patch');
+  const batchFile = path.join(temporary, 'batch.patch');
   const git = (args: string[]) =>
     exec('git', args, {
       cwd: root,
@@ -27,74 +52,167 @@ export async function restoreWorktreeRecovery(
       timeout: 5_000,
       maxBuffer: 1024 * 1024,
     });
+
+  // Ancestor lstat results are shared across this operation only. Leaf paths are
+  // always checked fresh, and every mutation attempt clears the cache.
+  const ancestorCache = new Map<string, { symlink: boolean; expiresAt: number }>();
+  const clearAncestors = () => ancestorCache.clear();
+  const isSymlinkAncestor = async (candidate: string) => {
+    const now = Date.now();
+    const cached = ancestorCache.get(candidate);
+    if (cached !== undefined && cached.expiresAt > now) return cached.symlink;
+    const stat = await fs.lstat(candidate).catch((error: unknown) => {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    const symlink = stat?.isSymbolicLink() ?? false;
+    ancestorCache.delete(candidate);
+    if (ancestorCache.size >= ANCESTOR_CACHE_LIMIT) {
+      const oldest = ancestorCache.keys().next().value;
+      if (oldest !== undefined) ancestorCache.delete(oldest);
+    }
+    ancestorCache.set(candidate, { symlink, expiresAt: now + ANCESTOR_CACHE_TTL_MS });
+    return symlink;
+  };
+
+  const recordSkip = (file: string, reason: RestoreDiffSkip['reason']) => {
+    if (skippedDiffs.length < MAX_RECORDED_SKIPPED_DIFFS) skippedDiffs.push({ file, reason });
+  };
+
+  const validatePath = async (filePath: string) => {
+    const parts = filePath.split('/');
+    if (
+      path.isAbsolute(filePath) ||
+      filePath.includes('\\') ||
+      filePath.includes('\0') ||
+      parts.some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git')
+    ) {
+      throw new SkipError('outside_workspace');
+    }
+    let parent = root;
+    for (let index = 0; index < parts.length; index++) {
+      parent = path.join(parent, parts[index]);
+      const isLeaf = index === parts.length - 1;
+      const symlink = isLeaf
+        ? await fs
+            .lstat(parent)
+            .catch((error: unknown) => {
+              if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
+                return undefined;
+              throw error;
+            })
+            .then(stat => stat?.isSymbolicLink() ?? false)
+        : await isSymlinkAncestor(parent);
+      if (symlink) throw new Error('Symlink recovery path');
+    }
+  };
+
+  const prepare = async (
+    file: RecoveryFile
+  ): Promise<PreparedPatch & { alreadyApplied: boolean }> => {
+    await validatePath(file.path);
+    if (!file.patch) throw new SkipError('missing_content');
+    if (
+      /^(?:old mode|new mode|new file mode|deleted file mode|index .*?) (?:120000|160000)$/m.test(
+        file.patch
+      )
+    ) {
+      throw new SkipError('outside_workspace');
+    }
+    await fs.writeFile(patchFile, file.patch, { mode: 0o600 });
+    const { stdout } = await git(['apply', '--numstat', '-z', patchFile]);
+    const entries = stdout.split('\0').filter(Boolean);
+    if (entries.length !== 1 || entries[0].split('\t').slice(2).join('\t') !== file.path) {
+      throw new SkipError('outside_workspace');
+    }
+    const alreadyApplied = await git([
+      'apply',
+      '--reverse',
+      '--check',
+      '--whitespace=nowarn',
+      patchFile,
+    ]).then(
+      () => true,
+      () => false
+    );
+    return { file, patch: file.patch, alreadyApplied };
+  };
+
+  const applyPrepared = async (prepared: PreparedPatch) => {
+    try {
+      await fs.writeFile(patchFile, prepared.patch, { mode: 0o600 });
+      await git(['apply', '--whitespace=nowarn', patchFile]);
+      applied++;
+    } catch {
+      clearAncestors();
+      signal.throwIfAborted();
+      recordSkip(prepared.file.path, 'patch_apply_failed');
+    } finally {
+      clearAncestors();
+    }
+  };
+
+  const replayIndividually = async (file: RecoveryFile) => {
+    try {
+      signal.throwIfAborted();
+      const prepared = await prepare(file);
+      if (prepared.alreadyApplied) {
+        applied++;
+        return;
+      }
+      await applyPrepared(prepared);
+    } catch (error) {
+      signal.throwIfAborted();
+      recordSkip(file.path, error instanceof SkipError ? error.reason : 'patch_apply_failed');
+    }
+  };
+
+  let pending: PreparedPatch[] = [];
+  const flushPending = async () => {
+    const batch = pending;
+    pending = [];
+    if (batch.length === 0) return;
+    if (batch.length === 1) {
+      await applyPrepared(batch[0]);
+      return;
+    }
+    try {
+      signal.throwIfAborted();
+      const combined = batch
+        .map(item => (item.patch.endsWith('\n') ? item.patch : `${item.patch}\n`))
+        .join('');
+      await fs.writeFile(batchFile, combined, { mode: 0o600 });
+      await git(['apply', '--whitespace=nowarn', batchFile]);
+      applied += batch.length;
+    } catch {
+      clearAncestors();
+      signal.throwIfAborted();
+      // A batch applies all-or-nothing; replay each patch independently so one
+      // conflict cannot block its independent siblings.
+      for (const item of batch) await replayIndividually(item.file);
+    } finally {
+      clearAncestors();
+    }
+  };
+
   try {
     for (const file of recovery.files) {
-      let reason: RestoreDiffSkip['reason'] = 'patch_apply_failed';
       try {
         signal.throwIfAborted();
-        const parts = file.path.split('/');
-        if (
-          path.isAbsolute(file.path) ||
-          file.path.includes('\\') ||
-          file.path.includes('\0') ||
-          parts.some(
-            part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git'
-          )
-        ) {
-          reason = 'outside_workspace';
-          throw new Error('Unsafe recovery path');
+        if (pending.some(item => pathsDependent(item.file.path, file.path))) await flushPending();
+        const prepared = await prepare(file);
+        if (prepared.alreadyApplied) {
+          applied++;
+          continue;
         }
-        let parent = root;
-        for (const part of parts) {
-          parent = path.join(parent, part);
-          const stat = await fs.lstat(parent).catch((error: unknown) => {
-            if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-              return undefined;
-            throw error;
-          });
-          if (stat?.isSymbolicLink()) throw new Error('Symlink recovery path');
-        }
-        if (!file.patch) {
-          reason = 'missing_content';
-          throw new Error('No recovery patch');
-        }
-        if (
-          /^(?:old mode|new mode|new file mode|deleted file mode|index .*?) (?:120000|160000)$/m.test(
-            file.patch
-          )
-        ) {
-          reason = 'outside_workspace';
-          throw new Error('Unsupported recovery file mode');
-        }
-        await fs.writeFile(patchFile, file.patch, { mode: 0o600 });
-        const { stdout } = await git(['apply', '--numstat', '-z', patchFile]);
-        const entries = stdout.split('\0').filter(Boolean);
-        if (entries.length !== 1 || entries[0].split('\t').slice(2).join('\t') !== file.path) {
-          reason = 'outside_workspace';
-          throw new Error('Recovery patch changes another path');
-        }
-        const alreadyApplied = await git([
-          'apply',
-          '--reverse',
-          '--check',
-          '--whitespace=nowarn',
-          patchFile,
-        ]).then(
-          () => true,
-          () => false
-        );
-        if (!alreadyApplied) {
-          await git(['apply', '--whitespace=nowarn', patchFile]);
-        }
-        applied++;
-        continue;
-      } catch {
+        pending.push({ file: prepared.file, patch: prepared.patch });
+      } catch (error) {
         signal.throwIfAborted();
-        if (skippedDiffs.length < MAX_RECORDED_SKIPPED_DIFFS) {
-          skippedDiffs.push({ file: file.path, reason });
-        }
+        await flushPending();
+        recordSkip(file.path, error instanceof SkipError ? error.reason : 'patch_apply_failed');
       }
     }
+    await flushPending();
     return {
       applied,
       skipped: recovery.files.length - applied,

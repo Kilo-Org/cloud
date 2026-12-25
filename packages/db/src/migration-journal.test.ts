@@ -43,18 +43,14 @@ describe('migration journal', () => {
   });
 
   it('keeps the owner-scoped security findings index migration retry-safe', () => {
+    const migrationTag = '0574_security_findings_owner_status_repo_indexes';
     const journalPath = path.join(__dirname, 'migrations', 'meta', '_journal.json');
     const journal = JSON.parse(fs.readFileSync(journalPath, 'utf-8')) as {
       entries: { tag: string }[];
     };
-    const last = journal.entries.at(-1);
-    expect(last?.tag).toBe('0573_security_findings_owner_status_repo_indexes');
+    expect(journal.entries.some(entry => entry.tag === migrationTag)).toBe(true);
 
-    const migrationPath = path.join(
-      __dirname,
-      'migrations',
-      '0573_security_findings_owner_status_repo_indexes.sql'
-    );
+    const migrationPath = path.join(__dirname, 'migrations', `${migrationTag}.sql`);
     const statements = fs
       .readFileSync(migrationPath, 'utf-8')
       .split('--> statement-breakpoint')

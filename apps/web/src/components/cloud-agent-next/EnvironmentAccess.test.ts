@@ -27,6 +27,7 @@ let mockEnvironment: EnvironmentResponse;
 let mockEnvironments: EnvironmentSummary[];
 let mockDetailError = false;
 let mockDetailEnabled: boolean | undefined;
+let mockUpdatePayload: Record<string, unknown> | undefined;
 
 jest.mock('@/components/ui/dialog', () => {
   const react = jest.requireActual<typeof React>('react');
@@ -83,7 +84,12 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => ({
   },
   useCloudAgentEnvironmentMutations: () => ({
     createEnvironment: { isPending: false, mutateAsync: async () => undefined },
-    updateEnvironment: { isPending: false, mutateAsync: async () => undefined },
+    updateEnvironment: {
+      isPending: false,
+      mutateAsync: async (input: Record<string, unknown>) => {
+        mockUpdatePayload = input;
+      },
+    },
     deleteEnvironment: { isPending: false, mutateAsync: async () => undefined },
   }),
   useCloudAgentEnvironmentsForOwner: () => ({
@@ -305,6 +311,7 @@ beforeEach(() => {
   mockEnvironments = [environment];
   mockDetailError = false;
   mockDetailEnabled = undefined;
+  mockUpdatePayload = undefined;
 });
 
 type LinkedomModule = {
@@ -657,6 +664,36 @@ test('a failed detail refetch preserves the edited form and its dirty state', ()
     expect(mounted.container.querySelector('[aria-label="Remove Kilo-Org/cli"]')).toBeNull();
     expect(findButton(mounted.container, 'Save environment')).toBeDefined();
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+test('a background detail refresh keeps the untouched name baseline and omits the name on save', async () => {
+  const onDirtyChange = jest.fn();
+  const element = React.createElement(EnvironmentDetailPane, {
+    environmentId: environment.id,
+    canManage: true,
+    onSaved: jest.fn(),
+    onDeleted: jest.fn(),
+    onDirtyChange,
+  });
+  const mounted = mount(element);
+  try {
+    mockEnvironment = { ...environmentDetail, name: 'Renamed Server Environment' };
+    mounted.rerender(React.cloneElement(element));
+
+    expect(mounted.container.querySelector<HTMLInputElement>('#environment-name')?.value).toBe(
+      'Kilo Environment'
+    );
+    expect(onDirtyChange).not.toHaveBeenCalledWith(true);
+
+    await act(async () => {
+      clickButton(mounted.container, 'Save environment');
+    });
+
+    expect(mockUpdatePayload).toBeDefined();
+    expect(mockUpdatePayload).not.toHaveProperty('name');
   } finally {
     mounted.cleanup();
   }

@@ -1,25 +1,30 @@
 import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
-import type { CustomerBillingFailure, SessionConfig } from '@kilocode/cloud-agent-sdk';
+import type { SessionConfig } from '@kilocode/cloud-agent-sdk';
+import { customerBillingFailureSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
+import * as z from 'zod';
 import type { StoredMessage, StoredSession } from '../types';
 import { getChatDisplayTitle } from '../utils/session-title';
 import type { LocalSessionAttempt, LocalSessionRequest } from './local-session-request';
 
 export type { LocalSessionAttempt } from './local-session-request';
 
-export type LocalSessionSync =
-  | { state: 'syncing' }
-  | { state: 'synced' }
-  | {
-      state: 'failed';
-      message: string;
-      /** The server's own reason, when it is one the user can act on and safe to show. */
-      reason?: string;
-      /** The outcome is unknown, so a retry must repeat the same attempt. */
-      retrySameAttempt: boolean;
-      canReleaseUploads?: boolean;
-      billingFailure: CustomerBillingFailure | null;
-    };
+export const localSessionSyncSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('syncing') }),
+  z.object({ state: z.literal('synced') }),
+  z.object({
+    state: z.literal('failed'),
+    message: z.string(),
+    /** The server's own reason, when it is one the user can act on and safe to show. */
+    reason: z.string().optional(),
+    /** The outcome is unknown, so a retry must repeat the same attempt. */
+    retrySameAttempt: z.boolean().default(false),
+    canReleaseUploads: z.boolean().optional(),
+    billingFailure: customerBillingFailureSchema.nullable().default(null),
+  }),
+]);
+
+export type LocalSessionSync = z.infer<typeof localSessionSyncSchema>;
 
 /**
  * The server's own reason for a refused create, when the refusal is one the

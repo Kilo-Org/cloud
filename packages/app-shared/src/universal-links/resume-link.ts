@@ -12,16 +12,39 @@
  * identical on iOS, Android and web.
  */
 
-import { parseKiloWebUrl, resolveIncomingUrlFromParsed } from './routes';
+import {
+  KILO_WEB_ORIGIN,
+  UNIVERSAL_LINK_ROUTES,
+  parseKiloWebUrl,
+  resolveIncomingUrlFromParsed,
+} from './routes';
 
 /** Query parameter that carries the anchor message id. */
 export const SESSION_RESUME_ANCHOR_PARAM = 'at';
 
-/** Web path prefix of the session-detail row in `UNIVERSAL_LINK_ROUTES`. */
-const SESSION_PATH_PREFIX = '/cloud/sessions/';
+/** App target of the session-detail row in `UNIVERSAL_LINK_ROUTES`. */
+const SESSION_DETAIL_APP_PATH = '/(app)/agent-chat/<1>';
+
+const sessionDetailWebPath = UNIVERSAL_LINK_ROUTES.find(
+  route => route.appPath === SESSION_DETAIL_APP_PATH
+)?.webPath;
+
+if (
+  sessionDetailWebPath === undefined ||
+  !sessionDetailWebPath.startsWith('/') ||
+  !sessionDetailWebPath.endsWith('/*') ||
+  sessionDetailWebPath.indexOf('*') !== sessionDetailWebPath.length - 1
+) {
+  throw new Error(
+    `UNIVERSAL_LINK_ROUTES must contain a single-wildcard session-detail row targeting ${SESSION_DETAIL_APP_PATH}`
+  );
+}
+
+/** Web path prefix derived from the session-detail row in `UNIVERSAL_LINK_ROUTES`. */
+const SESSION_PATH_PREFIX = sessionDetailWebPath.slice(0, -1);
 
 /** Host is the associated domain; see `apps/mobile/app.config.ts` applinks. */
-const WEB_ORIGIN = 'https://app.kilo.ai';
+const WEB_ORIGIN = KILO_WEB_ORIGIN;
 
 export type SessionResumeTarget = {
   readonly sessionId: string;

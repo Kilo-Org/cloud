@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}}টি আইটেম; {{last}}",
       "condensedLabel_one": "{{itemCount}}টি আইটেম; {{last}}",
       "condensedLabel_other": "{{itemCount}}টি আইটেম; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "ফলাফল সংক্ষিপ্ত করা হয়েছে।"
     }
   },
   "bootstrap": {

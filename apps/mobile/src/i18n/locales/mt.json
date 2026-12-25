@@ -3267,6 +3267,9 @@
       "condensedLabel_two": "{{itemCount}} elementi; {{last}}",
       "condensedLabel_few": "{{itemCount}} elementi; {{last}}",
       "condensedLabel_many": "{{itemCount}} elementi; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Ir-riżultat imqassar."
     }
   },
   "bootstrap": {

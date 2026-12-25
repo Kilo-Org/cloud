@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} tūemi; {{last}}",
       "condensedLabel_one": "{{itemCount}} tūemi; {{last}}",
       "condensedLabel_other": "{{itemCount}} tūemi; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Kua tapahia te hua."
     }
   },
   "bootstrap": {

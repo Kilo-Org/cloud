@@ -11,17 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import {
-  Search,
-  Cloud,
-  Terminal,
-  Puzzle,
-  Bot,
-  Monitor,
-  Workflow,
-  Loader2,
-  Trash2,
-} from 'lucide-react';
+import { Search, Cloud, Loader2, Trash2, type LucideIcon } from 'lucide-react';
 import { SetPageTitle } from '@/components/SetPageTitle';
 import type { SessionsListItem } from '@/components/cloud-agent/SessionsList';
 import { SessionsList } from '@/components/cloud-agent/SessionsList';
@@ -45,32 +35,31 @@ import { useConfirm } from '@/components/ui/confirm';
 import { useCloudSessionFork } from '@/components/cloud-agent-next/use-cloud-session-fork';
 import { ShareSessionDialog } from '@/components/cloud-agent-next/ShareSessionDialog';
 import { useSessionDeletion } from '@/components/cloud-agent-next/hooks/useSessionDeletion';
-import { expandPlatformFilter } from '@kilocode/app-shared/platforms';
+import {
+  expandPlatformFilter,
+  PLATFORM_FILTER_METADATA_BY_FILTER,
+  PLATFORM_FILTERS,
+  type PlatformFilter,
+} from '@kilocode/app-shared/platforms';
+import { PLATFORM_ICONS } from '@/components/shared/PlatformBadge';
 import type { SessionDeletionEvent } from '@/components/cloud-agent-next/session-deletion';
 
-/** Platform filter options matching the badge logic in SessionsList */
+type PlatformFilterValue = 'all' | PlatformFilter;
+
+/** Platform filter options derived from the shared platform catalog. */
 const PLATFORM_OPTIONS: readonly {
-  value: string;
+  value: PlatformFilterValue;
   label: string;
-  icon?: React.ComponentType<{ className?: string }>;
+  icon?: LucideIcon;
 }[] = [
   { value: 'all', label: 'All Platforms' },
-  { value: 'cloud-agent', label: 'Cloud', icon: Cloud },
-  { value: 'cli', label: 'CLI', icon: Terminal },
-  { value: 'agent-manager', label: 'Agent Manager', icon: Bot },
-  { value: 'desktop', label: 'Desktop', icon: Monitor },
-  { value: 'gastown', label: 'Gastown', icon: Workflow },
-  { value: 'other', label: 'Other', icon: Puzzle },
+  ...PLATFORM_FILTERS.map(filter => ({
+    value: filter,
+    label: PLATFORM_FILTER_METADATA_BY_FILTER[filter].label,
+    icon: PLATFORM_ICONS[PLATFORM_FILTER_METADATA_BY_FILTER[filter].icon],
+  })),
 ];
 
-type PlatformFilterValue =
-  | 'all'
-  | 'cloud-agent'
-  | 'cli'
-  | 'agent-manager'
-  | 'desktop'
-  | 'gastown'
-  | 'other';
 type SessionFilterValue = 'all' | 'shared';
 
 export function SessionsPageContent({

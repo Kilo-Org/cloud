@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} στοιχεία; {{last}}",
       "condensedLabel_one": "{{itemCount}} στοιχείο; {{last}}",
       "condensedLabel_other": "{{itemCount}} στοιχεία; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Το αποτέλεσμα περικόπηκε."
     }
   },
   "bootstrap": {

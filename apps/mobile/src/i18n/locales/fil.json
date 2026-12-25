@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} item; {{last}}",
       "condensedLabel_one": "{{itemCount}} item; {{last}}",
       "condensedLabel_other": "{{itemCount}} item; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Pinaikli ang resulta."
     }
   },
   "bootstrap": {

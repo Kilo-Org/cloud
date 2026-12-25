@@ -7295,6 +7295,40 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
+        },
+        "IDX_cli_sessions_v2_user_org_cloud_agent_repo_usage": {
+          "name": "IDX_cli_sessions_v2_user_org_cloud_agent_repo_usage",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "git_url",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cli_sessions_v2\".\"parent_session_id\" IS NULL AND \"cli_sessions_v2\".\"cloud_agent_session_id\" IS NOT NULL AND \"cli_sessions_v2\".\"git_url\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -40517,62 +40551,6 @@
           ],
           "isUnique": false,
           "where": "\"security_findings\".\"status\" = 'fixed' AND \"security_findings\".\"fixed_at\" IS NOT NULL AND \"security_findings\".\"owned_by_user_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_security_findings_org_status_repo": {
-          "name": "idx_security_findings_org_status_repo",
-          "columns": [
-            {
-              "expression": "owned_by_organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "repo_full_name",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"owned_by_organization_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_security_findings_user_status_repo": {
-          "name": "idx_security_findings_user_status_repo",
-          "columns": [
-            {
-              "expression": "owned_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "repo_full_name",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"owned_by_user_id\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} kohdetta; {{last}}",
       "condensedLabel_one": "{{itemCount}} kohde; {{last}}",
       "condensedLabel_other": "{{itemCount}} kohdetta; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Tulos katkaistu."
     }
   },
   "bootstrap": {

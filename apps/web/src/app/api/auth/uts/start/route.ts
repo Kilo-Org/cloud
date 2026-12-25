@@ -1,4 +1,5 @@
 import type { NextRequest } from 'next/server';
+import { captureException } from '@sentry/nextjs';
 import { UTS_SIGNIN_MODE_PARAM, UTS_SIGNIN_MODE_SIGNUP } from '@kilocode/uts-contracts';
 import {
   browserProblemResponse,
@@ -41,9 +42,39 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 
 const START_PATH = '/api/auth/uts/start';
 const FINISH_SIGN_OUT_PATH = '/users/finish-sign-out';
+const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+type StartOperation =
+  | 'read_authority'
+  | 'start_sign_in'
+  | 'rate_limit'
+  | 'recover_authority'
+  | 'create_binding'
+  | 'store_continuation';
+
+function sanitizedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+}
+
+/** One structured line per unexpected start exception: bounded operation and error metadata only. */
+function reportStartError(operation: StartOperation, error: unknown): void {
+  const errorCode = getPostgresErrorCode(error);
+  console.error(
+    JSON.stringify({
+      event: 'uts.start.error',
+      route: START_PATH,
+      operation,
+      errorName: sanitizedErrorName(error),
+      ...(errorCode === null ? {} : { errorCode }),
+    })
+  );
+  captureException(error, { tags: { route: START_PATH, operation } });
+}
 
 /** The one value of a query parameter; absent and repeated are both null. */
 function single(params: URLSearchParams, name: string): string | null {
@@ -245,6 +276,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   }
   let expiryCookies: readonly string[] = [];
   let started: { location: string; setCookie: string } | undefined;
+  let operation: StartOperation = 'read_authority';
   try {
     const selected = authorityRead ?? (await readBrowserAuthority(cookieHeader, secure));
     if (selected.kind === 'unavailable' && selected.competing) {
@@ -339,6 +371,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           ? isAppOriginSubmission(setup, request)
           : missingCredential || endedSession || !browserReservationIsLive(authority)))
     ) {
+      operation = 'start_sign_in';
       const returnTo = params.getAll('callbackPath');
       const pending =
         reauth.length === 0
@@ -374,11 +407,13 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           secondaryAction: { label: 'Return to Kilo', href: '/' },
           appOrigin: setup.appOrigin,
         });
+      operation = 'rate_limit';
       if (await isUtsBrowserStartRateLimited(request)) {
         return rateLimitedResponse();
       }
       const state = pending.state;
       if (recover) {
+        operation = 'recover_authority';
         const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure, state);
         if (recovered === undefined) {
           return browserProblemResponse({
@@ -396,9 +431,11 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
         }
         expiryCookies = recovered.setCookies;
       } else if (freshBinding) {
+        operation = 'create_binding';
         const created = await createBrowserBindingWithContinuation(secure, state, 600);
         expiryCookies = [...expiryCookies, created.cookie];
       } else {
+        operation = 'store_continuation';
         // Entered only on the established-authority condition above, so the row is present.
         if (authority === undefined) throw new Error('Browser authority is unavailable');
         const stored = await storeBrowserContinuation(
@@ -416,8 +453,8 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       }
       started = pending;
     }
-  } catch {
-    // A callback must not exchange a code without a saved original generation.
+  } catch (error) {
+    reportStartError(operation, error);
   }
   if (started === undefined) {
     return browserProblemResponse({

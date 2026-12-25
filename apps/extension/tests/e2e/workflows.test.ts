@@ -4,7 +4,12 @@ import { rm } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { z } from 'zod';
-import { agentWorkflowSettingsSchema } from '../../src/shared/agent-workflows';
+import {
+  agentWorkflowMetadataSchema,
+  agentWorkflowSchema,
+  agentWorkflowSettingsSchema,
+  storedWorkflowMetadataIndexSchema,
+} from '../../src/shared/agent-workflows';
 import { normalizeAgentMemories } from '../../src/shared/agent-memories-storage';
 import { normalizeAgentWorkflows } from '../../src/shared/agent-workflows-storage';
 import {
@@ -154,6 +159,52 @@ const readScopedStorageKey = async (sidePanel: Page, baseKey: string): Promise<s
     throw new Error('Signed-in account subject is unavailable.');
   }
   return `${baseKey}:${subject}`;
+};
+
+const readStoredWorkflows = async (sidePanel: Page) => {
+  const subject = await readAccountSubject(sidePanel);
+  if (subject === undefined) {
+    return [];
+  }
+  const indexRaw = await readExtensionLocalStorage(sidePanel, `kiloAgentWorkflowsIndex:${subject}`);
+  const revisionRaw = await readExtensionLocalStorage(
+    sidePanel,
+    `kiloAgentWorkflowsIndexRevision:${subject}`
+  );
+  const index = storedWorkflowMetadataIndexSchema.safeParse(indexRaw);
+  if (index.success && revisionRaw === index.data.revision) {
+    const metadata = agentWorkflowMetadataSchema.array().safeParse(index.data.metadata);
+    if (metadata.success) {
+      const itemPrefix = `kiloAgentWorkflowItem:${encodeURIComponent(subject)}::`;
+      const records: unknown[] = [];
+      let sawRecord = false;
+      for (const entry of metadata.data) {
+        // eslint-disable-next-line no-await-in-loop -- storage reads run against one page in index order.
+        const raw = await readExtensionLocalStorage(
+          sidePanel,
+          `${itemPrefix}${encodeURIComponent(entry.id)}`
+        );
+        if (raw !== undefined && raw !== null) {
+          sawRecord = true;
+        }
+        const parsed = agentWorkflowSchema.safeParse(raw);
+        if (parsed.success && parsed.data.id === entry.id) {
+          records.push(raw);
+        }
+      }
+      const workflows = normalizeAgentWorkflows(records);
+      if (workflows.length > 0 || metadata.data.length === 0 || sawRecord) {
+        return workflows;
+      }
+      const indexedIds = new Set(metadata.data.map(entry => entry.id));
+      return normalizeAgentWorkflows(
+        await readExtensionLocalStorage(sidePanel, `${AGENT_WORKFLOWS_KEY}:${subject}`)
+      ).filter(workflow => indexedIds.has(workflow.id));
+    }
+  }
+  return normalizeAgentWorkflows(
+    await readExtensionLocalStorage(sidePanel, `${AGENT_WORKFLOWS_KEY}:${subject}`)
+  );
 };
 
 /**
@@ -376,24 +427,14 @@ test('create workflow, approve card, and dry-run', async () => {
       await expect
         .poll(
           async () => {
-            const workflows = normalizeAgentWorkflows(
-              await readExtensionLocalStorage(
-                sidePanel,
-                await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-              )
-            );
+            const workflows = await readStoredWorkflows(sidePanel);
             return workflows[0]?.id;
           },
           { timeout: 10_000 }
         )
         .toBeTruthy();
 
-      const workflows = normalizeAgentWorkflows(
-        await readExtensionLocalStorage(
-          sidePanel,
-          await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-        )
-      );
+      const workflows = await readStoredWorkflows(sidePanel);
       const createdId = workflows[0]!.id;
 
       // Patch the dry-run tool call to reference the actual workflow ID.
@@ -1123,12 +1164,7 @@ test('auto-approved workflow save stores a result with autoApproved: true', asyn
     await expect
       .poll(
         async () => {
-          const workflows = normalizeAgentWorkflows(
-            await readExtensionLocalStorage(
-              sidePanel,
-              await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-            )
-          );
+          const workflows = await readStoredWorkflows(sidePanel);
           const hash = workflows[0]?.approvedScriptHash;
           return typeof hash === 'string' && hash.length > 0;
         },
@@ -1140,12 +1176,7 @@ test('auto-approved workflow save stores a result with autoApproved: true', asyn
     await expect(sidePanel.getByRole('dialog', { name: 'Save workflow' })).toHaveCount(0);
     await expect(sidePanel.getByText('Workflow saved.')).toBeVisible({ timeout: 15_000 });
 
-    const workflows = normalizeAgentWorkflows(
-      await readExtensionLocalStorage(
-        sidePanel,
-        await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-      )
-    );
+    const workflows = await readStoredWorkflows(sidePanel);
     const savedId = workflows[0]!.id;
 
     // Read the provenance from the stored conversation, not the DOM.
@@ -1264,12 +1295,7 @@ test('workflow delete with changes toggle on removes the row on first click', as
     await expect
       .poll(
         async () => {
-          const workflows = normalizeAgentWorkflows(
-            await readExtensionLocalStorage(
-              sidePanel,
-              await readScopedStorageKey(sidePanel, AGENT_WORKFLOWS_KEY)
-            )
-          );
+          const workflows = await readStoredWorkflows(sidePanel);
           return workflows.length === 0;
         },
         { timeout: 10_000 }

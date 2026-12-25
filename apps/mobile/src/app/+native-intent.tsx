@@ -323,6 +323,21 @@ export function redirectSystemPath({
       }
       return `/(auth)/compute-charges-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only subagent callback card states
+    // (`kiloapp:///dev/child-session-callback-fixture/<state>`): the fixture
+    // renders the completed, failed, or interrupted card without a backend.
+    const childSessionCallbackFixture =
+      /(?:^|\/)dev\/child-session-callback-fixture(?:\/(completed|failed|interrupted))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (childSessionCallbackFixture) {
+      const state = childSessionCallbackFixture[1];
+      const query = childSessionCallbackFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/child-session-callback-fixture?state=${state}`;
+      }
+      return `/(auth)/child-session-callback-fixture${query ? `?${query}` : ''}`;
+    }
     // Dev-only Coding Plans list states (`kiloapp:///dev/coding-plans-fixture?state=happy`
     // or `.../coding-plans-fixture/<state>`): the fixture renders each fixed answer state.
     const codingPlansFixture =

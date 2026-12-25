@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} مورد؛ {{last}}",
       "condensedLabel_one": "{{itemCount}} مورد؛ {{last}}",
       "condensedLabel_other": "{{itemCount}} مورد؛ {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "نتیجه کوتاه شد."
     }
   },
   "bootstrap": {

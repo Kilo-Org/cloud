@@ -75,6 +75,16 @@ describe('handlePylonReply', () => {
     expect(outcome).toEqual({ kind: 'not_applicable' });
   });
 
+  it('is not applicable when the ticket channel skips the completion email step', async () => {
+    const { request, step, context } = await setupReplyRequest();
+    const outcome = await handlePylonReply({
+      request,
+      step,
+      context: { ...context, stepKey: UserDeletionStepKey.CompletionEmail },
+    });
+    expect(outcome).toEqual({ kind: 'not_applicable' });
+  });
+
   it('posts the unwrapped confirmation HTML using the latest public customer message ID, not its thread ID, and always sends to_emails', async () => {
     const { request, step, context } = await setupReplyRequest();
     const fetchSpy = mockPylon({

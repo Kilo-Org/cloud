@@ -19,6 +19,7 @@ export * from './discord-stream';
 export * from './display-name';
 export * from './email-address';
 export * from './home-widget';
+export * from './isolated-repository-inference';
 export * from './jwks';
 export * from './key-revocation';
 export * from './latency-ingest';

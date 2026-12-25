@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} اندراجات; {{last}}",
       "condensedLabel_one": "{{itemCount}} اندراج; {{last}}",
       "condensedLabel_other": "{{itemCount}} اندراجات; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "نتیجہ کاٹ دیا گیا۔"
     }
   },
   "bootstrap": {

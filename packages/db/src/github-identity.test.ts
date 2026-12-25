@@ -6,6 +6,7 @@ import {
   GITHUB_OAUTH_BASE_URL,
   GitHubOAuthAccessTokenResponseSchema,
   GitHubUserTokenResponseSchema,
+  resolveGitHubApiBaseUrl,
 } from './github-identity';
 
 const validTokenResponse = {
@@ -38,6 +39,39 @@ describe('GitHub OAuth endpoint builders', () => {
     expect(
       buildGitHubAppGrantRevocationUrl('client/id with spaces', 'https://github.example.test///')
     ).toBe('https://github.example.test/applications/client%2Fid%20with%20spaces/grant');
+  });
+
+  it('trims whitespace and falls back to the public API for empty or slash-only bases', () => {
+    expect(
+      buildGitHubAppGrantRevocationUrl('synthetic-client', '  https://github.example.test///  ')
+    ).toBe('https://github.example.test/applications/synthetic-client/grant');
+    expect(
+      buildGitHubAppGrantRevocationUrl('synthetic-client', '  https://github.example.test/ ')
+    ).toBe('https://github.example.test/applications/synthetic-client/grant');
+    expect(buildGitHubAppGrantRevocationUrl('synthetic-client', '')).toBe(
+      'https://api.github.com/applications/synthetic-client/grant'
+    );
+    expect(buildGitHubAppGrantRevocationUrl('synthetic-client', '   ')).toBe(
+      'https://api.github.com/applications/synthetic-client/grant'
+    );
+    expect(buildGitHubAppGrantRevocationUrl('synthetic-client', '///')).toBe(
+      'https://api.github.com/applications/synthetic-client/grant'
+    );
+  });
+});
+
+describe('resolveGitHubApiBaseUrl', () => {
+  it('defaults to the public GitHub API for empty, whitespace, and slash-only overrides', () => {
+    expect(resolveGitHubApiBaseUrl()).toBe(GITHUB_API_BASE_URL);
+    expect(resolveGitHubApiBaseUrl('')).toBe(GITHUB_API_BASE_URL);
+    expect(resolveGitHubApiBaseUrl('   ')).toBe(GITHUB_API_BASE_URL);
+    expect(resolveGitHubApiBaseUrl('///')).toBe(GITHUB_API_BASE_URL);
+  });
+
+  it('trims whitespace and strips trailing slashes from a configured base URL', () => {
+    expect(resolveGitHubApiBaseUrl(' https://api.github.example.test/// ')).toBe(
+      'https://api.github.example.test'
+    );
   });
 });
 

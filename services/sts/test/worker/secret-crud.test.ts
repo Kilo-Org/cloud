@@ -36,7 +36,7 @@ import {
 } from '@kilocode/verify';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
-import { SignJWT, base64url, decodeJwt, exportJWK, generateKeyPair, type JWK } from 'jose';
+import { SignJWT, base64url, decodeJwt, exportJWK, generateKeyPair } from 'jose';
 import { sql } from 'drizzle-orm';
 import {
   getTableConfig,
@@ -128,6 +128,13 @@ import {
   type SecretChangeRow,
 } from '../../src/secret-crud/state';
 import { resetBundleObject, resetSecretCrudObject } from './reset';
+import {
+  createSecretCrudHarness,
+  ledgerWith,
+  makeSigner,
+  signToken,
+  type TestSigner,
+} from './secret-crud-support';
 import { config, env, fixtureBrokerEnv, fixtureBrokerProof } from './test-env';
 
 const policiesIndex = loadPolicies({
@@ -1421,7 +1428,6 @@ describe('axiom delete gate', () => {
 
 describe('UTS staff token verification', () => {
   const ISSUER = 'https://uts.test';
-  type TestSigner = { kid: string; privateKey: CryptoKey; jwk: JWK };
   type MutableRevocationList = {
     revokedBefore: Map<string, number>;
     revokedSids: Set<string>;
@@ -1438,18 +1444,6 @@ describe('UTS staff token verification', () => {
     };
     jwks: { source: JwksSource };
   };
-
-  async function makeSigner(kid: string): Promise<TestSigner> {
-    const { publicKey, privateKey } = await generateKeyPair('Ed25519', { extractable: true });
-    const jwk = { ...(await exportJWK(publicKey)), kid, alg: ACCESS_TOKEN_ALGORITHM, use: 'sig' };
-    return { kid, privateKey, jwk };
-  }
-
-  async function sign(signer: TestSigner, claims: Record<string, unknown>): Promise<string> {
-    return new SignJWT(claims)
-      .setProtectedHeader({ alg: ACCESS_TOKEN_ALGORITHM, typ: ACCESS_TOKEN_TYPE, kid: signer.kid })
-      .sign(signer.privateKey);
-  }
 
   /** A signed UTS key set (token key + feed key) and a signed revocation feed, both in memory. */
   async function staffSources(): Promise<Sources> {
@@ -1566,7 +1560,7 @@ describe('UTS staff token verification', () => {
   it('verifies signature and claims; approver needs allowlist + fresh passkey auth_time', async () => {
     const sources = await staffSources();
     const nowSeconds = Math.floor(Date.now() / 1000);
-    const token = await sign(sources.tokenSigner, staffClaims());
+    const token = await signToken(sources.tokenSigner, staffClaims());
 
     const verified = await verify(token, sources);
     if (!verified.ok) throw new Error('staff token refused');
@@ -1600,7 +1594,7 @@ describe('UTS staff token verification', () => {
       request_id: '00000000-0000-4000-8000-000000000000',
       nonce: 'x'.repeat(43),
     };
-    const baseWithBinding = await sign(
+    const baseWithBinding = await signToken(
       sources.tokenSigner,
       staffClaims({ decision_binding: binding })
     );
@@ -1609,7 +1603,7 @@ describe('UTS staff token verification', () => {
       kind: 'rejected',
     });
 
-    const approveWithoutBinding = await sign(
+    const approveWithoutBinding = await signToken(
       sources.tokenSigner,
       staffClaims({ scope: STS_SECRET_CRUD_APPROVE.scope })
     );
@@ -1617,7 +1611,7 @@ describe('UTS staff token verification', () => {
       verify(approveWithoutBinding, sources, STS_SECRET_CRUD_APPROVE.scope)
     ).resolves.toEqual({ ok: false, kind: 'rejected' });
 
-    const approveWithBinding = await sign(
+    const approveWithBinding = await signToken(
       sources.tokenSigner,
       staffClaims({ scope: STS_SECRET_CRUD_APPROVE.scope, decision_binding: binding })
     );
@@ -1630,7 +1624,7 @@ describe('UTS staff token verification', () => {
       request_id: '00000000-0000-4000-8000-000000000000',
       value_sha256: await sha256Hex('bound-secret-value'),
     };
-    const baseWithWriteBinding = await sign(
+    const baseWithWriteBinding = await signToken(
       sources.tokenSigner,
       staffClaims({ decision_binding: writeBinding })
     );
@@ -1638,7 +1632,7 @@ describe('UTS staff token verification', () => {
     expect(verifiedWrite.ok).toBe(true);
     if (verifiedWrite.ok) expect(verifiedWrite.staff.decisionBinding).toEqual(writeBinding);
 
-    const approveWithWriteBinding = await sign(
+    const approveWithWriteBinding = await signToken(
       sources.tokenSigner,
       staffClaims({ scope: STS_SECRET_CRUD_APPROVE.scope, decision_binding: writeBinding })
     );
@@ -1664,54 +1658,35 @@ describe('UTS staff token verification', () => {
     // `Date.now()` reads would issue the token after the time it is revoked from.
     const iat = Math.floor(Date.now() / 1000);
     mutate(sources, iat);
-    const token = await sign(sources.tokenSigner, staffClaims({ iat }));
+    const token = await signToken(sources.tokenSigner, staffClaims({ iat }));
     await expect(verify(token, sources)).resolves.toEqual({ ok: false, kind: 'rejected' });
   });
 
   it('answers unavailable when the feed is unreachable or its head is stale', async () => {
     const sources = await staffSources();
     sources.feed.mode = 'fail';
-    await expect(verify(await sign(sources.tokenSigner, staffClaims()), sources)).resolves.toEqual({
+    await expect(
+      verify(await signToken(sources.tokenSigner, staffClaims()), sources)
+    ).resolves.toEqual({
       ok: false,
       kind: 'unavailable',
     });
 
     const stale = await staffSources();
     stale.feed.headAgeMs = 60_000;
-    await expect(verify(await sign(stale.tokenSigner, staffClaims()), stale)).resolves.toEqual({
-      ok: false,
-      kind: 'unavailable',
-    });
+    await expect(verify(await signToken(stale.tokenSigner, staffClaims()), stale)).resolves.toEqual(
+      {
+        ok: false,
+        kind: 'unavailable',
+      }
+    );
   });
 });
 
 describe('secret-crud serve flow', () => {
   let NOW = Date.now();
-  let jtiCounter = 0;
-  const staff = (sub: string, scope = 'sts:secret-crud'): StaffIdentity => ({
-    sub,
-    jti: `jti-${++jtiCounter}`,
-    sid: `session-${jtiCounter}`,
-    scope,
-    authTimeSeconds: Math.floor(NOW / 1000) - 30,
-    amr: ['passkey'],
-  });
-
-  /** Staff identity whose decision binding authorizes one exact blind write. */
-  async function executeWriteStaff(
-    sub: string,
-    requestId: string,
-    value: string
-  ): Promise<StaffIdentity> {
-    return {
-      ...staff(sub),
-      decisionBinding: {
-        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
-        request_id: requestId,
-        value_sha256: await sha256Hex(value),
-      },
-    };
-  }
+  const { staff, executeWriteStaff, approveVia, approvedDelete, stubAxiomOk } =
+    createSecretCrudHarness({ jtiPrefix: '', now: () => NOW, ticketRef: 'PR#8' });
 
   // The ledger is shared across this file; clearing it per test keeps the DO's
   // per-requester active-request cap from counting another test's leftovers.
@@ -1821,88 +1796,6 @@ describe('secret-crud serve flow', () => {
       stsEnvironment: 'production',
       now: () => NOW,
     };
-  }
-
-  async function approveVia(
-    d: SecretCrudDeps,
-    sub: string,
-    requestId: string,
-    identity?: StaffIdentity
-  ) {
-    const who = identity ?? staff(sub, 'sts:secret-crud.approve');
-    // The challenge rides the base staff scope; only the decision carries the bound
-    // step-up approve scope.
-    const challenge = await serveSecretCrud(
-      STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
-      { requestId, decision: 'approve' },
-      { ...who, scope: 'sts:secret-crud', decisionBinding: undefined },
-      d
-    );
-    if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) return challenge;
-    return serveSecretCrud(
-      STS_SECRET_CRUD_APPROVE_PATH,
-      { requestId, approvalNonce: challenge.approvalNonce },
-      {
-        ...who,
-        scope: 'sts:secret-crud.approve',
-        decisionBinding: {
-          action: 'secret_crud_approve',
-          request_id: requestId,
-          nonce: challenge.approvalNonce,
-        },
-      },
-      d
-    );
-  }
-
-  /**
-   * The real ledger with selected methods replaced. A Durable Object stub's methods do not
-   * survive a spread, so every method is forwarded explicitly.
-   */
-  function ledgerWith(
-    real: SecretCrudDeps['ledger'],
-    overrides: {
-      markExecuted?: (
-        params: Parameters<SecretCrudDeps['ledger']['markExecuted']>[0]
-      ) => Promise<unknown>;
-      markFailed?: SecretCrudDO['markFailed'];
-      releaseDeleteClaim?: SecretCrudDO['releaseDeleteClaim'];
-      target?: SecretCrudDO['target'];
-      releaseExecution?: SecretCrudDO['releaseExecution'];
-      recordAudit?: SecretCrudDO['recordAudit'];
-      stillEntitled?: SecretCrudDO['stillEntitled'];
-    }
-  ): SecretCrudDeps['ledger'] {
-    return {
-      submit: (params: Parameters<SecretCrudDeps['ledger']['submit']>[0]) => real.submit(params),
-      list: (params: Parameters<SecretCrudDeps['ledger']['list']>[0]) => real.list(params),
-      issueChallenge: (params: Parameters<SecretCrudDeps['ledger']['issueChallenge']>[0]) =>
-        real.issueChallenge(params),
-      approve: (params: Parameters<SecretCrudDeps['ledger']['approve']>[0]) => real.approve(params),
-      reject: (params: Parameters<SecretCrudDeps['ledger']['reject']>[0]) => real.reject(params),
-      openSlot: (params: Parameters<SecretCrudDeps['ledger']['openSlot']>[0]) =>
-        real.openSlot(params),
-      consumeSlot: (params: Parameters<SecretCrudDeps['ledger']['consumeSlot']>[0]) =>
-        real.consumeSlot(params),
-      claimDelete: (params: Parameters<SecretCrudDeps['ledger']['claimDelete']>[0]) =>
-        real.claimDelete(params),
-      stillEntitled: (params: Parameters<SecretCrudDeps['ledger']['stillEntitled']>[0]) =>
-        real.stillEntitled(params),
-      releaseDeleteClaim: (params: Parameters<SecretCrudDeps['ledger']['releaseDeleteClaim']>[0]) =>
-        real.releaseDeleteClaim(params),
-      releaseExecution: (params: Parameters<SecretCrudDeps['ledger']['releaseExecution']>[0]) =>
-        real.releaseExecution(params),
-      target: (params: Parameters<SecretCrudDeps['ledger']['target']>[0]) => real.target(params),
-      markExecuted: (params: Parameters<SecretCrudDeps['ledger']['markExecuted']>[0]) =>
-        real.markExecuted(params),
-      markFailed: (params: Parameters<SecretCrudDeps['ledger']['markFailed']>[0]) =>
-        real.markFailed(params),
-      recordAudit: (...params: Parameters<SecretCrudDO['recordAudit']>) =>
-        real.recordAudit(...params),
-      authorizeDev: (params: Parameters<SecretCrudDeps['ledger']['authorizeDev']>[0]) =>
-        real.authorizeDev(params),
-      ...overrides,
-    } as unknown as SecretCrudDeps['ledger'];
   }
 
   const bindingContext = (caller: string): ExecutionContext => {
@@ -2755,74 +2648,6 @@ describe('secret-crud serve flow', () => {
       )
     ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
   });
-
-  /** Answers both Axiom queries of the delete gate with zero reads and a fresh watermark. */
-  function stubAxiomOk(maxSeqByWorkload: Record<string, number> = {}): void {
-    const tabular = (field: string, value: unknown) =>
-      JSON.stringify({
-        status: { isPartial: false },
-        tables: [{ name: '0', fields: [{ name: field }], columns: [[value]] }],
-      });
-    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
-      const parsedBody: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
-      const apl =
-        typeof parsedBody === 'object' && parsedBody !== null && 'apl' in parsedBody
-          ? String(parsedBody.apl)
-          : '';
-      if (apl.includes('axiom_max_seq')) {
-        const workloads = Object.keys(maxSeqByWorkload);
-        const rows = workloads.length > 0 ? workloads : [''];
-        return new Response(
-          JSON.stringify({
-            status: { isPartial: false },
-            tables: [
-              {
-                name: '0',
-                fields: [{ name: 'workload' }, { name: 'axiom_max_seq' }, { name: 'latest' }],
-                columns: [
-                  rows,
-                  rows.map(w => maxSeqByWorkload[w] ?? 0),
-                  rows.map(() => new Date(NOW - 60_000).toISOString()),
-                ],
-              },
-            ],
-          }),
-          { status: 200 }
-        );
-      }
-      return new Response(
-        apl.includes('fresh_clean_sweeps')
-          ? tabular('fresh_clean_sweeps', 1)
-          : apl.includes('summarize signals')
-            ? tabular('signals', 0)
-            : apl.includes('summarize reads')
-              ? tabular('reads', 0)
-              : tabular('latest', new Date(NOW - 60_000).toISOString()),
-        { status: 200 }
-      );
-    });
-  }
-
-  async function approvedDelete(d: SecretCrudDeps, folder: string, key: string): Promise<string> {
-    const submitted = await serveSecretCrud(
-      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
-      {
-        environment: 'production',
-        operation: 'delete',
-        folder,
-        key,
-        reasonCode: 'decommission',
-        ticketRef: 'PR#8',
-      },
-      staff('requester-delete'),
-      d
-    );
-    if (submitted.status !== 'ok' || submitted.request === undefined) {
-      throw new Error(`delete submit failed: ${JSON.stringify(submitted)}`);
-    }
-    await approveVia(d, 'admin-1', submitted.request.id);
-    return submitted.request.id;
-  }
 
   it('delete scans, proves the 24h local tail of the canonical owner, then executes', async () => {
     const d = deps([entry('/workloads/fly-app', 'TAIL_KEY', 'stale-value')]);
@@ -4400,21 +4225,6 @@ describe('secret-crud serve flow', () => {
     );
     if (rejected.status !== 'ok') throw new Error(`reject failed: ${JSON.stringify(rejected)}`);
 
-    type TestSigner = { kid: string; privateKey: CryptoKey; jwk: JWK };
-    async function makeSigner(kid: string): Promise<TestSigner> {
-      const { publicKey, privateKey } = await generateKeyPair('Ed25519', { extractable: true });
-      const jwk = { ...(await exportJWK(publicKey)), kid, alg: ACCESS_TOKEN_ALGORITHM, use: 'sig' };
-      return { kid, privateKey, jwk };
-    }
-    async function signToken(signer: TestSigner, claims: Record<string, unknown>): Promise<string> {
-      return new SignJWT(claims)
-        .setProtectedHeader({
-          alg: ACCESS_TOKEN_ALGORITHM,
-          typ: ACCESS_TOKEN_TYPE,
-          kid: signer.kid,
-        })
-        .sign(signer.privateKey);
-    }
     const workloadSigner = await makeSigner('sts-http-workload-1');
     const utsTokenSigner = await makeSigner(`${UTS_TOKEN_KID_PREFIX}http-1`);
     const utsFeedSigner = await makeSigner(`${UTS_FEED_KID_PREFIX}http-1`);

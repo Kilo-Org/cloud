@@ -3030,6 +3030,9 @@
       "sheetTitle": "ការហៅឧបករណ៍",
       "condensedLabel": "{{itemCount}} ធាតុ; {{last}}",
       "condensedLabel_other": "{{itemCount}} ធាតុ; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "លទ្ធផលត្រូវបានកាត់ខ្លី។"
     }
   },
   "bootstrap": {

@@ -3086,6 +3086,9 @@
       "condensedLabel": "{{itemCount}} అంశాలు; {{last}}",
       "condensedLabel_one": "{{itemCount}} అంశం; {{last}}",
       "condensedLabel_other": "{{itemCount}} అంశాలు; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "ఫలితం కత్తిరించబడింది."
     }
   },
   "bootstrap": {

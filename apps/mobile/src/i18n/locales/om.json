@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} wantoota; {{last}}",
       "condensedLabel_one": "{{itemCount}} wantoota; {{last}}",
       "condensedLabel_other": "{{itemCount}} wantoota; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Bu'aan gabaabfame."
     }
   },
   "bootstrap": {

@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 import type { HonoContext } from '../hono-context.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import { logger } from '../logger.js';
+import { readCloudAgentNextSecret, secretReadFailure } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import {
   controlLogIdentitySchema,
@@ -78,6 +79,22 @@ function matchesIdentity(grant: ControlLogIdentity, identity: ControlLogIdentity
   );
 }
 
+function reportSecretReadFailure(
+  scope: SandboxTransferScope,
+  reason: string,
+  retryable: boolean
+): void {
+  logger
+    .withFields({
+      logTag: 'sandbox_transfer_secret_read_failed',
+      scope,
+      stage: 'secret_read',
+      secretReason: reason,
+      retryable,
+    })
+    .error('Sandbox transfer authorization failed');
+}
+
 /**
  * Validates the transfer grant against the route identity and the scope the
  * route serves. Legacy log grants are accepted only where a caller opts in.
@@ -90,9 +107,15 @@ export async function authorizeTransfer(
   const identity = routeIdentity(c);
   if (!identity.success) return c.text('Invalid transfer identity', 400);
   const authorization = c.req.header('Authorization') ?? null;
-  const secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c)).catch(
-    () => null
-  );
+  let secret: string | null = null;
+  try {
+    secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c));
+    if (!secret) reportSecretReadFailure(scope, 'empty', false);
+  } catch (error) {
+    const failure = secretReadFailure(error);
+    reportSecretReadFailure(scope, failure?.reason ?? 'unclassified', failure?.retryable ?? false);
+    secret = null;
+  }
   const grant = validateSandboxTransferGrant(authorization, secret);
   if (grant) {
     if (!matchesIdentity(grant.identity, identity.data)) {

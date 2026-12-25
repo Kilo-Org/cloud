@@ -34,6 +34,7 @@ import type {
 import {
   ACCOUNT_SCOPED_STORE_KEYS,
   AGENT_CONVERSATION_ITEM_STORE_KEY,
+  AGENT_WORKFLOW_ITEM_STORE_KEY,
   setAccountScope,
 } from '@/src/shared/account-scope';
 import {
@@ -199,13 +200,18 @@ const signOutRevocationKey = (
 
 const isStoredValue = (value: unknown): boolean => value !== null && value !== undefined;
 
+const UNKEYED_ITEM_PREFIXES = [
+  AGENT_CONVERSATION_ITEM_STORE_KEY,
+  AGENT_WORKFLOW_ITEM_STORE_KEY,
+].map(key => `${key.slice('local:'.length)}::`);
+
 const hasUnkeyedAccountStores = async (): Promise<boolean> => {
   const snapshot = await storage.snapshot('local');
-  const itemPrefix = `${AGENT_CONVERSATION_ITEM_STORE_KEY.slice('local:'.length)}::`;
   return (
     ACCOUNT_SCOPED_STORE_KEYS.some(key => isStoredValue(snapshot[key.slice('local:'.length)])) ||
     Object.entries(snapshot).some(
-      ([name, value]) => name.startsWith(itemPrefix) && isStoredValue(value)
+      ([name, value]) =>
+        UNKEYED_ITEM_PREFIXES.some(prefix => name.startsWith(prefix)) && isStoredValue(value)
     )
   );
 };

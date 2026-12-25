@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} singa; {{last}}",
       "condensedLabel_one": "{{itemCount}} singa; {{last}}",
       "condensedLabel_other": "{{itemCount}} singa; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Voafetra ny valiny."
     }
   },
   "bootstrap": {

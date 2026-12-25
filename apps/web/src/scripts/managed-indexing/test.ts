@@ -7,15 +7,10 @@ import { decodeJwt } from 'jose';
 import { KILO_API_INDEXING_SCOPES, UtsAccessTokenClaimsSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { streamIndexedChunks } from '../../lib/managed-index-chunking';
-
-type ManifestResponse = {
-  organizationId: string | null;
-  projectId: string;
-  gitBranch: string;
-  files: Record<string, string>; // Map of fileHash to filePath
-  totalFiles: number;
-  lastUpdated: string;
-};
+import {
+  CodebaseIndexingManifestResponseSchema,
+  type ManifestResult,
+} from '../../lib/code-indexing/types';
 
 const SearchResultSchema = z.object({
   filePath: z.string(),
@@ -344,7 +339,7 @@ async function fetchManifest(
   gitBranch: string,
   baseUrl: string,
   authToken: string
-): Promise<ManifestResponse> {
+): Promise<ManifestResult> {
   const url = new URL(`${baseUrl}/api/code-indexing/manifest`);
   if (organizationId) url.searchParams.set('organizationId', organizationId);
   url.searchParams.set('projectId', projectId);
@@ -363,16 +358,7 @@ async function fetchManifest(
     throw new Error(errorData.error || errorData.message || `HTTP ${response.status}`);
   }
 
-  const parsed = z
-    .object({
-      organizationId: z.string().nullable(),
-      projectId: z.string(),
-      gitBranch: z.string(),
-      files: z.record(z.string(), z.string()),
-      totalFiles: z.number(),
-      lastUpdated: z.string(),
-    })
-    .safeParse(await response.json());
+  const parsed = CodebaseIndexingManifestResponseSchema.safeParse(await response.json());
   if (!parsed.success) throw new Error('Manifest returned an unexpected body');
   return parsed.data;
 }

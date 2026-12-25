@@ -387,11 +387,16 @@ describe('delivery registerTokens', () => {
 
     /* The other account's token cannot be deleted with this account's
        credentials, so it is not sent and its identity stays able to name it. */
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
-      registrations: [{ id: 'reg:ExponentPushToken[mine]:', updatedAt: '1' }],
+      registrations: expect.arrayContaining([
+        { id: 'reg:ExponentPushToken[mine]:', updatedAt: '1' },
+      ]),
     });
     expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalledWith({
-      registrations: [{ id: 'reg:ExponentPushToken[theirs]:', updatedAt: '1' }],
+      registrations: expect.arrayContaining([
+        { id: 'reg:ExponentPushToken[theirs]:', updatedAt: '1' },
+      ]),
     });
     expect(await readSessionTokenIdentities('session-mine', null)).toEqual([]);
     expect(await readSessionTokenIdentities('session-theirs', null)).toEqual([
@@ -399,7 +404,7 @@ describe('delivery registerTokens', () => {
     ]);
   });
 
-  it('deletes the rows a previous process recorded, and keeps an identity whose delete failed', async () => {
+  it('retains every identity in a previous-process batch whose delete failed', async () => {
     platformMock.OS = 'android';
     /* A previous process's identities: the token sets this process holds name
        neither of these rows, so only the record can. */
@@ -456,19 +461,93 @@ describe('delivery registerTokens', () => {
 
     const result = await getGlanceableDelivery().unregisterTokens('scope');
 
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
-      registrations: [{ id: 'reg:ExponentPushToken[kept-row]:', updatedAt: '1' }],
-    });
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
-      registrations: [{ id: 'reg:ExponentPushToken[failed-row]:', updatedAt: '1' }],
+      registrations: expect.arrayContaining([
+        { id: 'reg:ExponentPushToken[kept-row]:', updatedAt: '1' },
+        { id: 'reg:ExponentPushToken[failed-row]:', updatedAt: '1' },
+      ]),
     });
     expect(result.ok).toBe(false);
-    /* The deleted row's identity is retired; the one whose delete failed still
-       names a row the next cleanup has to remove. */
-    expect(await readSessionTokenIdentities('session-a', null)).toEqual([]);
+    /* A failed batch retains every identity it covered for the next cleanup. */
+    expect(await readSessionTokenIdentities('session-a', null)).toEqual([
+      'ExponentPushToken[kept-row]',
+    ]);
     expect(await readSessionTokenIdentities('session-b', null)).toEqual([
       'ExponentPushToken[failed-row]',
     ]);
+    expect(await readScopeTokenIdentitiesForAccount({ userId: 'u1' })).toEqual([
+      'android-token-now',
+    ]);
+  });
+
+  it('retires only identities whose rows the server no longer reports pending', async () => {
+    platformMock.OS = 'android';
+    const recordStore = new Map<string, string>([
+      ['widget-store-accessibility', 'after-first-unlock'],
+      [
+        SESSION_TOKEN_IDENTITY_KEY,
+        JSON.stringify({
+          version: 1,
+          sessions: {
+            'session-a': {
+              userId: 'u1',
+              organizationId: null,
+              version: 1,
+              tokens: ['ExponentPushToken[retired-row]'],
+            },
+            'session-b': {
+              userId: 'u1',
+              organizationId: null,
+              version: 2,
+              tokens: ['ExponentPushToken[pending-row]'],
+            },
+          },
+        }),
+      ],
+    ]);
+    _setSessionTokenIdentityStoreForTests({
+      getItemAsync: (key: string) => Promise.resolve(recordStore.get(key) ?? null),
+      setItemAsync: (key: string, value: string) => {
+        recordStore.set(key, value);
+        return Promise.resolve();
+      },
+    });
+    const secureStore = await import('expo-secure-store');
+    vi.mocked(secureStore.getItemAsync).mockImplementation((key: string) =>
+      Promise.resolve(key === 'active-user-id' ? 'u1' : null)
+    );
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setGetDevicePushTokenForTests(() => Promise.resolve('android-token-now'));
+    getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
+    await vi.waitFor(() => {
+      expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalled();
+    });
+    trpcMock.unregisterActivityToken.mutate.mockImplementation(
+      async (input: { token?: string; registrations?: { id: string }[] }) => {
+        await Promise.resolve();
+        if (unregisteredTokens(input).includes('ExponentPushToken[pending-row]')) {
+          return {
+            success: false,
+            pendingRegistrationIds: ['reg:ExponentPushToken[pending-row]:'],
+          };
+        }
+        return { success: true };
+      }
+    );
+
+    const result = await getGlanceableDelivery().unregisterTokens('scope');
+
+    expect(result).toEqual({
+      ok: false,
+      tokens: ['ExponentPushToken[pending-row]'],
+    });
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
+    expect(await readSessionTokenIdentities('session-a', null)).toEqual([]);
+    expect(await readSessionTokenIdentities('session-b', null)).toEqual([
+      'ExponentPushToken[pending-row]',
+    ]);
+    expect(await readScopeTokenIdentitiesForAccount({ userId: 'u1' })).toEqual([]);
   });
 
   it.each(['ios', 'android'])(
@@ -505,8 +584,9 @@ describe('delivery registerTokens', () => {
 
       expect(result.ok).toBe(true);
       expect(rows.has(token)).toBe(false);
+      expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
       expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
-        registrations: [{ id: `reg:${token}:`, updatedAt: '1' }],
+        registrations: expect.arrayContaining([{ id: `reg:${token}:`, updatedAt: '1' }]),
       });
       expect(values.get(SESSION_TOKEN_IDENTITY_KEY) ?? '').not.toContain(token);
     }
@@ -1556,7 +1636,7 @@ describe('delivery registerTokens', () => {
     expect(rows).toEqual(new Map([['scope-token', 'org-1']]));
   });
 
-  it('retains only failed retired activity tokens for cleanup without deleting the scope', async () => {
+  it('retains every retired activity token in a failed batch without deleting the scope', async () => {
     const rows = trackRemoteTokens();
     expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'scope-token' });
     getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
@@ -1567,11 +1647,12 @@ describe('delivery registerTokens', () => {
 
     const result = await getGlanceableDelivery().unregisterTokens('activity');
 
-    expect(result).toEqual({ ok: false, tokens: ['token-1'] });
+    expect(result).toEqual({ ok: false, tokens: ['token-1', 'rotated-activity'] });
     expect(rows).toEqual(
       new Map([
         ['scope-token', 'org-1'],
         ['token-1', 'org-1'],
+        ['rotated-activity', 'org-1'],
       ])
     );
     await getGlanceableDelivery().unregisterTokens();
@@ -1603,20 +1684,24 @@ describe('delivery registerTokens', () => {
     expect(rows).toEqual(new Map([['scope-token', 'org-1']]));
   });
 
-  it('returns only the failed iOS tokens on a partial unregister failure', async () => {
+  it('retains every iOS token in a failed unregister batch', async () => {
     expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'ptt-token' });
     activityMock.getPushToken.mockResolvedValue('activity-token-1');
-
-    // Tokens are unregistered in gather order (push-to-start first): the first
-    // unregister fails while the activity unregister succeeds.
-    trpcMock.unregisterActivityToken.mutate
-      .mockRejectedValueOnce(new Error('network'))
-      .mockResolvedValueOnce({ success: true });
+    trpcMock.unregisterActivityToken.mutate.mockRejectedValueOnce(new Error('network'));
 
     const result = await getGlanceableDelivery().unregisterTokens();
 
-    expect(result).toEqual({ ok: false, tokens: ['ptt-token'] });
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({
+      ok: false,
+      tokens: ['ptt-token', 'activity-token-1'],
+    });
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
+      registrations: [
+        { id: 'reg:ptt-token:', updatedAt: '1' },
+        { id: 'reg:activity-token-1:', updatedAt: '1' },
+      ],
+    });
   });
 });
 

@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} izinto; {{last}}",
       "condensedLabel_one": "{{itemCount}} into; {{last}}",
       "condensedLabel_other": "{{itemCount}} izinto; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Umphumela unqanyuliwe."
     }
   },
   "bootstrap": {

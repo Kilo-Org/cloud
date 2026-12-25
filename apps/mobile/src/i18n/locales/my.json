@@ -3034,6 +3034,9 @@
       "sheetTitle": "ကိရိယာခေါ်ဆိုမှုများ",
       "condensedLabel": "{{itemCount}} အကြောင်းအရာ; {{last}}",
       "condensedLabel_other": "{{itemCount}} အကြောင်းအရာ; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "ရလဒ်ကို ဖြတ်တောက်ထားပါသည်။"
     }
   },
   "bootstrap": {

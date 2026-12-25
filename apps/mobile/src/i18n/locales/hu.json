@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} elem; {{last}}",
       "condensedLabel_one": "{{itemCount}} elem; {{last}}",
       "condensedLabel_other": "{{itemCount}} elem; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Az eredmény csonkolva."
     }
   },
   "bootstrap": {

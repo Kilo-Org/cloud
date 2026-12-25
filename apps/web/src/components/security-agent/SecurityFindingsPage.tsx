@@ -17,6 +17,7 @@ import {
   SecurityFindingStatusSchema,
   SecuritySeveritySchema,
 } from '@/lib/security-agent/core/schemas';
+import { EMPTY_SECURITY_FINDINGS_SUMMARY } from '@/lib/security-agent/core/types';
 import { DismissFindingDialog, type DismissReason } from './DismissFindingDialog';
 import { FindingDetailDialog } from './FindingDetailDialog';
 import { SecurityFindingsCard } from './SecurityFindingsCard';
@@ -407,16 +408,7 @@ export function SecurityFindingsPage() {
     );
   }
 
-  const stats = statsData ?? {
-    total: 0,
-    critical: 0,
-    high: 0,
-    medium: 0,
-    low: 0,
-    open: 0,
-    fixed: 0,
-    ignored: 0,
-  };
+  const stats = statsData ?? EMPTY_SECURITY_FINDINGS_SUMMARY;
 
   return (
     <>

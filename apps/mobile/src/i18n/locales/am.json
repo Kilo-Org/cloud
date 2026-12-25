@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} ንጥሎች; {{last}}",
       "condensedLabel_one": "{{itemCount}} ንጥል; {{last}}",
       "condensedLabel_other": "{{itemCount}} ንጥሎች; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "ውጤቱ ተቆርጧል።"
     }
   },
   "bootstrap": {

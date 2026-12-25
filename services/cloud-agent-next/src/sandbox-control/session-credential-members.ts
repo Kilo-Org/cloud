@@ -6,7 +6,7 @@ import {
 import { isMultiRepositoryEnvironment } from '../environment-build/reference.js';
 import type { ControlPlaneCredentialRepository } from '../shared/control-plane-protocol.js';
 import { launchRepositoryIdentity, memberGitHubAccess } from '../session/environment-launch.js';
-import { diagnosticCause } from './diagnostics.js';
+import { sanitizeDiagnosticToken } from './diagnostics.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
 import type {
   AdditionalScmRepository,
@@ -106,7 +106,7 @@ export class EnvironmentMemberCredentialError extends Error {
 
 /** The diagnostic stage `failRoute` records for an {@link EnvironmentMemberCredentialError}. */
 export function memberCredentialFailureStage(error: EnvironmentMemberCredentialError): string {
-  return `member_credential_failed:${diagnosticCause(error.repoFullName).slice(0, 80)}`;
+  return `member_credential_failed:${sanitizeDiagnosticToken(error.repoFullName).slice(0, 80)}`;
 }
 
 /**

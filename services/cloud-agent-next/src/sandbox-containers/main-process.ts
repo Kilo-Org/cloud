@@ -2,7 +2,11 @@ import {
   CONTROL_SUPERVISOR_PATH,
   ENVIRONMENT_BUILDER_PATH,
 } from '../sandbox-control/container-paths.js';
-import { diagnosticCause, type ControlDiagnosticFields } from '../sandbox-control/diagnostics.js';
+import {
+  diagnosticCause,
+  sanitizeDiagnosticToken,
+  type ControlDiagnosticFields,
+} from '../sandbox-control/diagnostics.js';
 import type { ProviderStartupCommand } from '../sandbox-control/provider.js';
 import { RUNTIME_BUN_PATH } from '../shared/runtime-distribution.js';
 
@@ -108,7 +112,7 @@ export function mainProcessObservationFields(
             : 'redacted';
       return {
         ...fields,
-        lastCmdline: cmdline === '' ? 'empty' : diagnosticCause(cmdline),
+        lastCmdline: cmdline === '' ? 'empty' : sanitizeDiagnosticToken(cmdline),
         lastCmdlineBytes: observation.cmdline.byteLength,
       };
     }

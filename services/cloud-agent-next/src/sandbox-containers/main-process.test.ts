@@ -76,8 +76,8 @@ describe('mainProcessObservationFields', () => {
     ).toEqual({
       lastSeen: 'error',
       lastIdentity: 'ambiguous',
-      lastErrorName: 'TypeError',
-      lastCause: 'exec_failed:_no_such_container',
+      lastErrorName: 'other',
+      lastCause: 'other',
     });
   });
 });

@@ -26,7 +26,7 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { stsBrokerProof, readCloudAgentNextSecret } from '../secrets.js';
-import { diagnosticCause, logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { logControlDiagnostic, sanitizeDiagnosticToken } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
 import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
 import {
@@ -754,7 +754,7 @@ export async function authenticateV1(
   };
   if (factory !== undefined) {
     logControlDiagnostic('cloud_agent_sandbox_v1_workflow_admitted', {
-      route: diagnosticCause(routeId),
+      route: sanitizeDiagnosticToken(routeId),
       actor: 'factory',
     });
     return {

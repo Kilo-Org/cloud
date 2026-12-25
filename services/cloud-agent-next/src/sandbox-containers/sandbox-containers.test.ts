@@ -2633,8 +2633,8 @@ describe('SandboxContainers native start confirmation', () => {
         fields: {
           result: 'stopped',
           lastSeen: 'error',
-          lastErrorName: 'Error',
-          lastCause: 'native_image_unavailable',
+          lastErrorName: 'other',
+          lastCause: 'other',
         },
       },
     ]);
@@ -3577,8 +3577,8 @@ describe('SandboxContainers environment snapshot starts', () => {
         source: 'environment',
         failureStage: 'provider_snapshot',
         reason: 'transient',
-        errorName: 'Error',
-        cause: 'container_start_failed_after_taking_effect',
+        errorName: 'other',
+        cause: 'other',
         attempt: 2,
         elapsedMs: 1_000,
       }),

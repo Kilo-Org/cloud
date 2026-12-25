@@ -50,6 +50,10 @@ const state = vi.hoisted(() => ({
     refetch: vi.fn(),
   },
   queryErrorProps: [] as { variant?: string; onRetry?: () => void; isRetrying?: boolean }[],
+  readinessEnabled: [] as boolean[],
+  rowRenderCount: 0,
+  tickerNow: 0,
+  tickerListeners: new Set<() => void>(),
 }));
 
 vi.mock('expo-router', () => ({
@@ -107,7 +111,21 @@ vi.mock('@/components/empty-state', () => ({
     );
   },
 }));
-vi.mock('@/components/repo-toggle-row', () => ({ RepoToggleRow: 'RepoToggleRow' }));
+vi.mock('@/components/repo-toggle-row', async () => {
+  const { createElement: create } = await import('react');
+  return {
+    RepoToggleRow: (props: {
+      repo?: unknown;
+      selected?: boolean;
+      disabled?: boolean;
+      onPress?: () => void;
+      className?: string;
+    }) => {
+      state.rowRenderCount += 1;
+      return create('RepoToggleRow', props);
+    },
+  };
+});
 vi.mock('@/components/ui/button', () => ({
   Button: (props: {
     children?: ReactNode;
@@ -189,6 +207,21 @@ vi.mock('@/lib/utils', () => ({
   parseTimestamp: (value: string) => new Date(value),
   timeAgo: () => '2 days ago',
 }));
+vi.mock('@/lib/hooks/use-now-ticker', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    useNowTicker: () =>
+      useSyncExternalStore(
+        onStoreChange => {
+          state.tickerListeners.add(onStoreChange);
+          return () => {
+            state.tickerListeners.delete(onStoreChange);
+          };
+        },
+        () => state.tickerNow
+      ),
+  };
+});
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   useCommittedConnectivityStatus: () => 'online',
 }));
@@ -238,13 +271,16 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
       syncedAt: state.syncedAt,
     },
   }),
-  useBitbucketReadiness: () => ({
-    isLoading: false,
-    isError: false,
-    isFetching: state.readinessFetching,
-    refetch: state.readinessRefetch,
-    data: state.readiness,
-  }),
+  useBitbucketReadiness: (_scope: string, enabled = true) => {
+    state.readinessEnabled.push(enabled);
+    return {
+      isLoading: false,
+      isError: false,
+      isFetching: state.readinessFetching,
+      refetch: state.readinessRefetch,
+      data: state.readiness,
+    };
+  },
   useBitbucketIntegrationStatus: (_scope: string, enabled = true) => ({
     isLoading: false,
     isPending: !enabled,
@@ -375,6 +411,10 @@ beforeEach(() => {
   state.config.fetchStatus = 'idle';
   state.config.refetch.mockReset();
   state.queryErrorProps = [];
+  state.readinessEnabled = [];
+  state.rowRenderCount = 0;
+  state.tickerNow = 0;
+  state.tickerListeners.clear();
 });
 
 describe('repository picker resync affordance', () => {
@@ -527,6 +567,86 @@ describe('repository picker resync affordance', () => {
     button(renderer, 'Refresh')?.onPress?.();
     expect(state.readinessRefetch).toHaveBeenCalledTimes(1);
     expect(state.resync).not.toHaveBeenCalled();
+    unmount();
+  });
+});
+
+describe('bitbucket readiness platform gating', () => {
+  it('does not enable the Bitbucket readiness read on GitHub', async () => {
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => buttons(renderer).length > 0);
+
+    expect(state.readinessEnabled.length).toBeGreaterThan(0);
+    expect(state.readinessEnabled.every(enabled => !enabled)).toBe(true);
+    unmount();
+  });
+
+  it('enables the Bitbucket readiness read on Bitbucket', async () => {
+    state.platform = 'bitbucket';
+    state.readiness = {
+      repositoryCache: {
+        status: 'available',
+        repositories: [{ id: 'uuid-1', fullName: 'acme/api', private: true }],
+      },
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => buttons(renderer).length > 0);
+
+    expect(state.readinessEnabled.length).toBeGreaterThan(0);
+    expect(state.readinessEnabled.every(Boolean)).toBe(true);
+    unmount();
+  });
+});
+
+describe('repository selection projection', () => {
+  it('selects rows and override candidates without array membership scans', async () => {
+    const selectedId = REPOSITORIES[0]?.id ?? 0;
+    const includes = vi.fn((id: number) => id === selectedId);
+    const selectedIds = [selectedId];
+    Object.defineProperty(selectedIds, 'includes', { value: includes });
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: selectedIds,
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(
+      () => renderer.root.findAll(node => String(node.type) === 'RepoToggleRow').length === 2
+    );
+
+    const rows = renderer.root.findAll(node => String(node.type) === 'RepoToggleRow');
+    expect(rows.map(row => (row.props as { selected: boolean }).selected)).toEqual([true, false]);
+    expect(includes).not.toHaveBeenCalled();
+    unmount();
+  });
+});
+
+describe('repository sync ticker isolation', () => {
+  it('does not subscribe to the clock when there is no sync timestamp', async () => {
+    state.syncedAt = null;
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => buttons(renderer).length > 0);
+
+    expect(state.tickerListeners.size).toBe(0);
+    unmount();
+  });
+
+  it('keeps clock updates inside the sync label without re-rendering the rows', async () => {
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => buttons(renderer).length > 0);
+
+    expect(state.tickerListeners.size).toBe(1);
+    const rendersBefore = state.rowRenderCount;
+    act(() => {
+      state.tickerNow += 10_000;
+      for (const listener of state.tickerListeners) {
+        listener();
+      }
+    });
+
+    expect(state.rowRenderCount).toBe(rendersBefore);
+    expect(
+      renderer.root.findAll(node => String(node.type) === 'Text').map(node => node.props.children)
+    ).toContain('Last synced 2 days ago');
     unmount();
   });
 });

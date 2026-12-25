@@ -7,11 +7,7 @@
  * worker; the module never touches `document`.
  */
 
-/**
- * A region to mask, in CSS pixels relative to the captured image origin:
- * viewport-relative for viewport captures, clip-relative for element captures,
- * and scroll-translated for full-page captures.
- */
+/** A region to mask, in CSS pixels relative to the captured image origin (viewport, clip, or scroll-translated for full page). */
 export interface ScreenshotBox {
   height: number;
   left: number;
@@ -31,11 +27,7 @@ export interface ScreenshotMaskInput {
    * lossy re-encode would smear the mask edges.
    */
   mediaType: string;
-  /**
-   * The capture's pixels per CSS pixel, so CSS boxes map directly to image
-   * pixels. May be 1 for CSS-scale captures or a clip/device scale for
-   * pixel captures; must be finite and positive.
-   */
+  /** Capture pixels per CSS pixel: CSS boxes map to image pixels; 1 for CSS-scale or a clip/device scale; finite and positive. */
   scale: number;
 }
 

@@ -31,6 +31,32 @@ function canMint(binding: unknown): binding is MintBinding {
   );
 }
 
+type GitTokenRpcCredentialFailure =
+  | 'broker_proof_error'
+  | 'sts_binding_missing'
+  | 'token_denied'
+  | 'token_unavailable';
+
+function warnUnavailable(
+  route: GitTokenRpcRoute,
+  reason: GitTokenRpcCredentialFailure,
+  detail: Record<string, string | number> = {}
+): void {
+  const target = GIT_TOKEN_RPC_SCOPES[route];
+  // One line per failed credential, so a mint-failure monitor can count them by route and scope.
+  // The token, the broker key and the error message never appear.
+  console.warn(
+    JSON.stringify({
+      event: 'git_token_rpc_credential_unavailable',
+      route,
+      audience: target.audience,
+      scope: target.scope,
+      reason,
+      ...detail,
+    })
+  );
+}
+
 /**
  * The STS token for one `GIT_TOKEN_SERVICE` RPC route or method, or `undefined` when this
  * deployment cannot mint (no `STS` binding or no broker key, as in unit tests and local
@@ -45,12 +71,45 @@ export async function gitTokenRpcAuth(
   brokerProof: () => BrokerProofOptions
 ): Promise<string | undefined> {
   if (!canMint(env.STS) || !env.STS_BROKER_CALLER_HMAC_KEY) return undefined;
+  const route = routeFor(target);
+  let proof: BrokerProofOptions;
   try {
-    const read = await readStsToken(env.STS, GIT_TOKEN_RPC_SCOPES[routeFor(target)], ctx, {
-      brokerProof: brokerProof(),
+    proof = brokerProof();
+  } catch (error) {
+    warnUnavailable(route, 'broker_proof_error', {
+      error_name: error instanceof Error ? error.name : typeof error,
     });
-    return read.kind === 'token' ? read.token : undefined;
-  } catch {
+    return undefined;
+  }
+  try {
+    const read = await readStsToken(env.STS, GIT_TOKEN_RPC_SCOPES[route], ctx, {
+      brokerProof: proof,
+    });
+    if (read.kind === 'token') return read.token;
+    switch (read.reason) {
+      case 'sts_binding_missing':
+        warnUnavailable(route, 'sts_binding_missing');
+        break;
+      case 'token_denied':
+        warnUnavailable(route, 'token_denied', {
+          denied_reason: read.deniedReason ?? 'unknown',
+        });
+        break;
+      case 'token_unavailable':
+        warnUnavailable(
+          route,
+          'token_unavailable',
+          read.errorName === undefined
+            ? { retry_after_seconds: read.retryAfterSeconds ?? 0 }
+            : { error_name: read.errorName }
+        );
+        break;
+    }
+    return undefined;
+  } catch (error) {
+    warnUnavailable(route, 'token_unavailable', {
+      error_name: error instanceof Error ? error.name : typeof error,
+    });
     return undefined;
   }
 }

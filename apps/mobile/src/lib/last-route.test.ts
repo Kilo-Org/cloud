@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- coalescing, durability, and restart-read cases share one injected SecureStore harness */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -8,6 +9,7 @@ import {
   clearLastRoute,
   consumeLastRouteForRepair,
   consumeRestoredRouteOpen,
+  flushLastRouteMirror,
   getLastRoute,
   getLastRouteSnapshot,
   isLastRouteHydrated,
@@ -16,6 +18,7 @@ import {
   prepareLastRouteRepair,
   recordLastRoute,
   subscribeLastRoute,
+  waitForLastRouteClear,
 } from './last-route';
 
 const KEY = 'last-route';
@@ -43,12 +46,17 @@ function recordFor(href: string, userId: string): string {
   return JSON.stringify({ href, userId, storedAt: 1_700_000_000_000 });
 }
 
+function mirroredRecord(): LastRouteRecord {
+  return JSON.parse(store.get(KEY) ?? '{}') as LastRouteRecord;
+}
+
 /**
  * Let the serialized SecureStore mirror drain. The mock operations settle in
  * microtasks, and the mirror chain awaits its predecessor, so one macrotask
  * boundary runs the whole chain.
  */
 async function flushMirror(): Promise<void> {
+  flushLastRouteMirror();
   await new Promise<undefined>(resolve => {
     setTimeout(resolve, 0);
   });
@@ -65,6 +73,7 @@ beforeEach(() => {
 
 afterEach(() => {
   _resetLastRouteForTests();
+  vi.useRealTimers();
   _setSecureStoreForTests(null);
 });
 
@@ -352,6 +361,130 @@ describe('clearLastRoute', () => {
 
     expect(getLastRouteSnapshot()).toBeNull();
     expect(store.has(KEY)).toBe(false);
+  });
+});
+
+describe('mirror write coalescing', () => {
+  it('coalesces a synchronous navigation burst into one trailing write', async () => {
+    consumeLastRouteForRepair('u1');
+    vi.useFakeTimers();
+
+    recordLastRoute('/(app)/a', 'u1');
+    recordLastRoute('/(app)/b', 'u1');
+    recordLastRoute('/(app)/c', 'u1');
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
+    // In-memory state updates synchronously even while the write is deferred.
+    expect(getLastRoute('u1')).toBe('/(app)/c');
+
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    expect(mirroredRecord().href).toBe('/(app)/c');
+  });
+
+  it('coalesces routes arriving while a mirror write is in flight', async () => {
+    consumeLastRouteForRepair('u1');
+    vi.useFakeTimers();
+    const gate = Promise.withResolvers<undefined>();
+    secureStoreMock.setItemAsync.mockImplementationOnce(async (key, value) => {
+      await gate.promise;
+      store.set(key, value);
+    });
+
+    recordLastRoute('/(app)/a', 'u1');
+    flushLastRouteMirror();
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+
+    // Queue 'b' onto the mirror chain while 'a' is still in flight.
+    recordLastRoute('/(app)/b', 'u1');
+    flushLastRouteMirror();
+    await Promise.resolve();
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+
+    // 'c' supersedes the queued 'b' before the in-flight write settles, and
+    // its trailing timer expires while 'a' is still in flight.
+    recordLastRoute('/(app)/c', 'u1');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+
+    gate.resolve(undefined);
+    vi.useRealTimers();
+    await flushMirror();
+
+    const written = secureStoreMock.setItemAsync.mock.calls.map(call => {
+      const value = JSON.parse(call[1]) as LastRouteRecord;
+      return value.href;
+    });
+    expect(written).toEqual(['/(app)/a', '/(app)/c']);
+    expect(mirroredRecord().href).toBe('/(app)/c');
+  });
+
+  it('clearLastRoute cancels a pending trailing write', async () => {
+    consumeLastRouteForRepair('u1');
+    vi.useFakeTimers();
+
+    recordLastRoute('/(app)/a', 'u1');
+    clearLastRoute();
+    await vi.advanceTimersByTimeAsync(1000);
+    await waitForLastRouteClear();
+
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
+    expect(secureStoreMock.deleteItemAsync).toHaveBeenCalledTimes(1);
+    expect(store.has(KEY)).toBe(false);
+  });
+
+  it('a pre-clear queued write cannot land or consume a post-clear record', async () => {
+    consumeLastRouteForRepair('u1');
+    const gate = Promise.withResolvers<undefined>();
+    secureStoreMock.setItemAsync.mockImplementationOnce(async (key, value) => {
+      await gate.promise;
+      store.set(key, value);
+    });
+
+    recordLastRoute('/(app)/in-flight', 'u1');
+    flushLastRouteMirror();
+    recordLastRoute('/(app)/pre-clear', 'u1');
+    flushLastRouteMirror();
+    clearLastRoute();
+    recordLastRoute('/(app)/post-clear', 'u1');
+    flushLastRouteMirror();
+
+    gate.resolve(undefined);
+    await flushMirror();
+
+    const written = secureStoreMock.setItemAsync.mock.calls.map(call => {
+      const value = JSON.parse(call[1]) as LastRouteRecord;
+      return value.href;
+    });
+    expect(written).toEqual(['/(app)/in-flight', '/(app)/post-clear']);
+    expect(mirroredRecord().href).toBe('/(app)/post-clear');
+  });
+
+  it('flushes the pending route immediately on demand', async () => {
+    consumeLastRouteForRepair('u1');
+    vi.useFakeTimers();
+
+    recordLastRoute('/(app)/a', 'u1');
+    flushLastRouteMirror();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+    expect(mirroredRecord().href).toBe('/(app)/a');
+
+    // The cancelled trailing window must not produce a duplicate write.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('resetting for tests cancels a pending trailing write', async () => {
+    consumeLastRouteForRepair('u1');
+    vi.useFakeTimers();
+
+    recordLastRoute('/(app)/a', 'u1');
+    _resetLastRouteForTests();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
   });
 });
 

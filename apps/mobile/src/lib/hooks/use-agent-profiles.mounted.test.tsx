@@ -461,6 +461,71 @@ describe('useAgentProfileMutations', () => {
     unmount();
   });
 
+  it('scopes a create from a personal hook by its input organizationId', async () => {
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(MutationsProbe, { holder })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).create.mutateAsync({ name: 'Org profile', organizationId: 'org-1' });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 2);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'list', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+    ]);
+    unmount();
+  });
+
+  it('invalidates owner summaries when create also makes the profile default', async () => {
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(MutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).create.mutateAsync({ name: 'Org profile', setAsDefault: true });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 4);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'list', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ['agentProfiles', 'overview', { organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { organizationId: 'org-1' }],
+    ]);
+    unmount();
+  });
+
+  it('invalidates owner-scoped repo bindings when update renames a profile', async () => {
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(MutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).update.mutateAsync({ profileId: 'profile-1', name: 'Renamed' });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'list', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listRepoBindings', { organizationId: 'org-1' }],
+      ['agentProfiles', 'overview', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+    ]);
+    unmount();
+  });
+
   it.each([
     {
       name: 'setAsDefault',

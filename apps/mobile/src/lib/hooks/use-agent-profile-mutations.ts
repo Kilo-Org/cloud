@@ -97,11 +97,17 @@ export function useAgentProfileMutations(
     ? trpc.agentProfiles.listCombined.queryKey({ organizationId })
     : combinedFilter.queryKey;
 
-  const invalidateLists = () => {
-    invalidateAgentProfileLists(queryClient, trpc.agentProfiles, organizationId);
+  const invalidateLists = (scope: string | undefined = organizationId) => {
+    invalidateAgentProfileLists(queryClient, trpc.agentProfiles, scope);
   };
-  const invalidateSummary = (profileId: string) => {
-    invalidateAgentProfileSummary(queryClient, trpc.agentProfiles, { profileId, organizationId });
+  const invalidateListsAndBindings = (scope: string | undefined = organizationId) => {
+    invalidateAgentProfileListsAndBindings(queryClient, trpc.agentProfiles, scope);
+  };
+  const invalidateSummary = (profileId: string, scope: string | undefined = organizationId) => {
+    invalidateAgentProfileSummary(queryClient, trpc.agentProfiles, {
+      profileId,
+      organizationId: scope,
+    });
   };
   const invalidateSection = (section: 'vars' | 'commands' | 'skills', profileId: string) => {
     invalidateAgentProfileSection(queryClient, trpc.agentProfiles, {
@@ -123,13 +129,6 @@ export function useAgentProfileMutations(
       toastError(error);
     },
   };
-  // The quiet create keeps the same settling and the same invalidation, and
-  // drops only the toast: the caller states the refusal on its own surface, so
-  // the same failure must not appear twice.
-  const createCallbacks = options.quietCreateErrorToast
-    ? { networkMode: callbacks.networkMode, onSuccess: invalidateLists }
-    : { ...callbacks, onSuccess: invalidateLists };
-
   const applyDefault = (profileId: string, setDefault: boolean) => {
     queryClient.setQueriesData<AgentProfileListItem[]>({ queryKey: defaultListKey }, old =>
       old ? withDefaultFlag(old, profileId, setDefault) : old
@@ -194,16 +193,36 @@ export function useAgentProfileMutations(
     }
   };
 
+  // The quiet create keeps the same settling and the same invalidation, and
+  // drops only the toast: the caller states the refusal on its own surface, so
+  // the same failure must not appear twice.
   const create = useMutation(
-    withOrganization(trpc.agentProfiles.create.mutationOptions(createCallbacks), organizationId)
+    withOrganization(
+      trpc.agentProfiles.create.mutationOptions({
+        ...(options.quietCreateErrorToast ? { networkMode: callbacks.networkMode } : callbacks),
+        onSuccess: (_data, variables) => {
+          // New Profile creates with no hook-level organization and passes the
+          // owner in the mutation input, so invalidate from the effective one.
+          const scope = variables.organizationId ?? organizationId;
+          invalidateLists(scope);
+          if (variables.setAsDefault === true) {
+            // The server clears `isDefault` on the previous default sibling.
+            invalidateAgentProfileOwnerSummaries(queryClient, trpc.agentProfiles, scope);
+          }
+        },
+      }),
+      organizationId
+    )
   );
   const update = useMutation(
     withOrganization(
       trpc.agentProfiles.update.mutationOptions({
         ...callbacks,
-        onSuccess: (_data, { profileId }) => {
-          invalidateLists();
-          invalidateSummary(profileId);
+        onSuccess: (_data, { profileId, organizationId: inputOrganizationId }) => {
+          const scope = inputOrganizationId ?? organizationId;
+          // A rename changes the `profileName` embedded in every binding row.
+          invalidateListsAndBindings(scope);
+          invalidateSummary(profileId, scope);
         },
       }),
       organizationId
@@ -217,7 +236,7 @@ export function useAgentProfileMutations(
         // Refetching that profile's own reads can only fail with NOT_FOUND, so
         // only the scoped lists and repo bindings refetch.
         onSuccess: () => {
-          invalidateAgentProfileListsAndBindings(queryClient, trpc.agentProfiles, organizationId);
+          invalidateListsAndBindings();
         },
       }),
       organizationId

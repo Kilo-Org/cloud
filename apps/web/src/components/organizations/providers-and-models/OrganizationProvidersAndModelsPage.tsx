@@ -149,6 +149,9 @@ function EnterpriseModelAccess({
     )
   );
   const gatewaySettings = gateway?.available ? gateway : undefined;
+  // Single effective new-model policy: gateway settings win over organization settings.
+  const disableNewModels =
+    gatewaySettings?.disable_new_models ?? settings.disable_new_models ?? false;
   const {
     data: kiloByokOnlyProviderRules,
     isError: isByokRulesError,
@@ -231,11 +234,11 @@ function EnterpriseModelAccess({
     loadAllowLists(
       {
         ...settings,
-        disable_new_models: gatewaySettings?.disable_new_models ?? settings.disable_new_models,
+        disable_new_models: disableNewModels,
       },
       'REFRESH_FROM_SERVER'
     );
-  }, [gatewaySettings?.disable_new_models, loadAllowLists, settings, selectors.allModelIds.length]);
+  }, [disableNewModels, loadAllowLists, settings, selectors.allModelIds.length]);
 
   const enabledProviderSlugs = selectors.enabledProviderSlugs;
   const allowedModelIds = selectors.allowedModelIds;
@@ -622,7 +625,7 @@ function EnterpriseModelAccess({
               onToggleModelAllowed={handleToggleModelAllowed}
               onSetModelsAllowed={handleSetModelsAllowed}
               onOpenModelDetails={actions.setInfoModelId}
-              newModelsDisabledByDefault={gatewaySettings?.disable_new_models === true}
+              newModelsDisabledByDefault={disableNewModels}
             />
           )}
         </TabsContent>

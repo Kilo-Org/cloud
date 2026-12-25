@@ -11,8 +11,13 @@ import {
 } from '@/components/profile/account-query-retry';
 
 const mockUseOrganizationWithMembers = jest.fn();
-const mockGetGatewaySettingsQueryOptions = jest.fn((..._args: unknown[]) => ({}));
+const mockGatewayQueryOptionsToken = { __gatewaySettings: true };
+const mockGetGatewaySettingsQueryOptions = jest.fn(
+  (..._args: unknown[]) => mockGatewayQueryOptionsToken
+);
 const mockGetKiloByokOnlyProviderRulesQueryOptions = jest.fn((..._args: unknown[]) => ({}));
+const mockDispatch = jest.fn();
+let mockGatewayData: { available: boolean; disable_new_models?: boolean } | undefined;
 let mockIsKiloAdmin = false;
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 let mockActiveTab = 'models';
@@ -73,7 +78,7 @@ jest.mock('./useProvidersAndModelsAllowListsState', () => ({
       providerHeadquartersFilter: [],
       infoProviderSlug: mockInfoProviderSlug,
     },
-    dispatch: jest.fn(),
+    dispatch: mockDispatch,
     selectors: {
       allProviderSlugsWithEndpoints: [],
       enabledProviderSlugs: new Set<string>(),
@@ -102,7 +107,9 @@ jest.mock('./useProvidersAndModelsAllowListsState', () => ({
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: undefined }),
+  useQuery: (options: unknown) => ({
+    data: options === mockGatewayQueryOptionsToken ? mockGatewayData : undefined,
+  }),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -191,8 +198,18 @@ jest.mock('@/components/ui/tabs', () => {
 });
 jest.mock('../OrganizationPageHeader', () => ({ OrganizationPageHeader: () => null }));
 jest.mock('./ModelsTab', () => ({
-  ModelsTab: ({ canEdit }: { canEdit: boolean }) =>
-    createElement('output', { 'data-tab': 'models', 'data-canedit': String(canEdit) }),
+  ModelsTab: ({
+    canEdit,
+    newModelsDisabledByDefault,
+  }: {
+    canEdit: boolean;
+    newModelsDisabledByDefault: boolean;
+  }) =>
+    createElement('output', {
+      'data-tab': 'models',
+      'data-canedit': String(canEdit),
+      'data-newmodelsdisabled': String(newModelsDisabledByDefault),
+    }),
 }));
 jest.mock('./ProvidersTab', () => ({
   ProvidersTab: ({ canEdit }: { canEdit: boolean }) =>
@@ -302,6 +319,8 @@ beforeEach(() => {
   mockInfoModelIdOverride = undefined;
   mockInfoProviderSlug = null;
   mockProviders = [];
+  mockGatewayData = undefined;
+  mockDispatch.mockReset();
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
 });
 
@@ -608,6 +627,96 @@ describe('OrganizationProvidersAndModelsPage dialog footer handoff', () => {
     expect(html).toMatch(
       /<output data-dialog="model"[^>]*><output data-footer="dialog" data-unsaved="false"><\/output><\/output>/
     );
+  });
+});
+
+describe('OrganizationProvidersAndModelsPage new-model policy', () => {
+  async function renderInDom() {
+    const requireHere = createRequire(__filename);
+    const requireNext = createRequire(requireHere.resolve('next/package.json'));
+    const { parseHTML } = requireNext('linkedom') as {
+      parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+    };
+    const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+
+    const globals = {
+      window,
+      document,
+      React,
+      HTMLElement: window.HTMLElement,
+      Element: window.Element,
+      Node: window.Node,
+      Event: window.Event,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    };
+    const previous = new Map<string, PropertyDescriptor | undefined>();
+    for (const [name, value] of Object.entries(globals)) {
+      previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+      Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    }
+
+    try {
+      const { createRoot } = await import('react-dom/client');
+      const container = document.getElementById('root');
+      if (!container) throw new Error('Missing root container');
+
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(
+            createElement(OrganizationProvidersAndModelsPage, {
+              organizationId: 'org_123',
+              role: 'owner',
+            })
+          );
+        });
+      } finally {
+        await act(async () => root.unmount());
+      }
+    } finally {
+      for (const [name, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
+  }
+
+  it('falls back to organization settings when gateway settings are unavailable', async () => {
+    mockGatewayData = undefined;
+    const settings = { model_allow_list: ['other/model'], disable_new_models: true };
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: { ...mockOrganization, settings },
+    });
+
+    const html = renderPage('owner');
+    expect(html).toContain('data-newmodelsdisabled="true"');
+
+    await renderInDom();
+    const refresh = mockDispatch.mock.calls.find(
+      ([action]) => (action as { type?: string }).type === 'REFRESH_FROM_SERVER'
+    );
+    if (!refresh) throw new Error('Missing refresh action');
+    const models = (refresh[0] as { models?: { pendingAutoEnable?: string[] } }).models;
+    expect(models?.pendingAutoEnable ?? []).not.toContain('vendor/model');
+  });
+
+  it('prefers available gateway settings over organization settings', async () => {
+    mockGatewayData = { available: true, disable_new_models: false };
+    const settings = { model_allow_list: ['other/model'], disable_new_models: true };
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: { ...mockOrganization, settings },
+    });
+
+    const html = renderPage('owner');
+    expect(html).toContain('data-newmodelsdisabled="false"');
+
+    await renderInDom();
+    const refresh = mockDispatch.mock.calls.find(
+      ([action]) => (action as { type?: string }).type === 'REFRESH_FROM_SERVER'
+    );
+    if (!refresh) throw new Error('Missing refresh action');
+    const models = (refresh[0] as { models?: { pendingAutoEnable?: string[] } }).models;
+    expect(models?.pendingAutoEnable).toContain('vendor/model');
   });
 });
 

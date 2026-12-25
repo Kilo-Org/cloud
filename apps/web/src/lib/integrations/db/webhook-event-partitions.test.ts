@@ -39,6 +39,12 @@ function catalogScans(spy: { mock: { calls: unknown[][] } }): number {
   return spy.mock.calls.filter(([statement]) => sqlText(statement).includes('pg_inherits')).length;
 }
 
+function indexInspections(statements: readonly unknown[]): number {
+  return statements.filter(statement =>
+    sqlText(statement).includes('pg_stat_progress_create_index')
+  ).length;
+}
+
 function daysFrom(start: Date, count: number): string[] {
   return Array.from({ length: count }, (_, offset) =>
     webhookEventPartitionName(new Date(start.getTime() + offset * DAY_MS))
@@ -406,6 +412,39 @@ describe('Bitbucket observation partition indexes', () => {
     expect(rows).toEqual([
       { name: webhookEventPartitionIndexName(expected[0]!), valid: true, ready: true },
     ]);
+  });
+
+  test('inspects all candidate partitions with one catalog query per run', async () => {
+    const now = new Date('2020-05-01T10:00:00.000Z');
+    await provisionWebhookEventPartitions(db, now);
+    const expected = daysFrom(new Date('2020-05-01T00:00:00.000Z'), PARTITION_DAYS_AHEAD + 1);
+    const snapshot = (await listWebhookEventPartitions(db)).filter(partition =>
+      expected.includes(partition.name)
+    );
+    expect(snapshot.length).toBe(expected.length);
+
+    for (let pass = 0; pass < expected.length; pass++) {
+      const result = await reconcileWebhookEventPartitionIndexes(db, now, snapshot);
+      expect(result.created).toHaveLength(1);
+    }
+
+    const originalExecute = db.execute.bind(db);
+    const statements: unknown[] = [];
+    const execute = jest.spyOn(db, 'execute').mockImplementation((async (
+      statement: Parameters<typeof db.execute>[0]
+    ) => {
+      statements.push(statement);
+      return originalExecute(statement);
+    }) as typeof db.execute);
+    let result: Awaited<ReturnType<typeof reconcileWebhookEventPartitionIndexes>>;
+    try {
+      result = await reconcileWebhookEventPartitionIndexes(db, now, snapshot);
+    } finally {
+      execute.mockRestore();
+    }
+
+    expect(result).toEqual({ created: [], rebuilt: [], inProgress: [], errors: [] });
+    expect(indexInspections(statements)).toBe(1);
   });
 
   test('finds the maximum across days and ignores identity, status and payload distractors', async () => {

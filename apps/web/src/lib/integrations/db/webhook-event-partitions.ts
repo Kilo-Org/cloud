@@ -385,11 +385,11 @@ type PartitionIndexInspection = {
   is_building: boolean;
 };
 
-async function inspectPartitionIndex(
+async function inspectPartitionIndexes(
   fromDb: PartitionExecutor,
-  partitionName: string,
-  indexName: string
-): Promise<PartitionIndexInspection | null> {
+  partitionNames: string[],
+  indexNames: string[]
+): Promise<Map<string, PartitionIndexInspection>> {
   const { rows } = await fromDb.execute<PartitionIndexInspection>(sql`
     SELECT
       target_namespace.nspname AS target_schema,
@@ -409,24 +409,36 @@ async function inspectPartitionIndex(
           WHERE progress.index_relid = index_class.oid
         )
       END AS is_building
-    FROM pg_catalog.pg_class AS target_class
+    FROM unnest(
+      ${sql.param(partitionNames)}::text[],
+      ${sql.param(indexNames)}::text[]
+    ) AS candidate(partition_name, index_name)
     INNER JOIN pg_catalog.pg_namespace AS target_namespace
-      ON target_namespace.oid = target_class.relnamespace
+      ON target_namespace.nspname = 'public'
+    INNER JOIN pg_catalog.pg_class AS target_class
+      ON target_class.relnamespace = target_namespace.oid
+      AND target_class.relname = candidate.partition_name
+      AND target_class.relkind = 'r'
     LEFT JOIN pg_catalog.pg_class AS index_class
       ON index_class.relnamespace = target_namespace.oid
-      AND index_class.relname = ${indexName}
+      AND index_class.relname = candidate.index_name
     LEFT JOIN pg_catalog.pg_index AS index_catalog
       ON index_catalog.indexrelid = index_class.oid
     LEFT JOIN pg_catalog.pg_class AS index_table_class
       ON index_table_class.oid = index_catalog.indrelid
     LEFT JOIN pg_catalog.pg_namespace AS index_table_namespace
       ON index_table_namespace.oid = index_table_class.relnamespace
-    WHERE target_namespace.nspname = 'public'
-      AND target_class.relname = ${partitionName}
-      AND target_class.relkind = 'r'
-    LIMIT 1
   `);
-  return rows[0] ?? null;
+  return new Map(rows.map(row => [row.target_name, row]));
+}
+
+async function inspectPartitionIndex(
+  fromDb: PartitionExecutor,
+  partitionName: string,
+  indexName: string
+): Promise<PartitionIndexInspection | null> {
+  const inspections = await inspectPartitionIndexes(fromDb, [partitionName], [indexName]);
+  return inspections.get(partitionName) ?? null;
 }
 
 function assertManagedIndexTarget(
@@ -502,9 +514,18 @@ export async function reconcileWebhookEventPartitionIndexes(
         return left.partition.name.localeCompare(right.partition.name);
       });
 
+    const inspections =
+      candidates.length === 0
+        ? new Map<string, PartitionIndexInspection>()
+        : await inspectPartitionIndexes(
+            fromDb,
+            candidates.map(({ partition }) => partition.name),
+            candidates.map(({ partition }) => webhookEventPartitionIndexName(partition.name))
+          );
+
     for (const { partition } of candidates) {
       const indexName = webhookEventPartitionIndexName(partition.name);
-      const inspection = await inspectPartitionIndex(fromDb, partition.name, indexName);
+      const inspection = inspections.get(partition.name);
       if (!inspection) continue;
 
       let action: 'create' | 'rebuild' | null = null;

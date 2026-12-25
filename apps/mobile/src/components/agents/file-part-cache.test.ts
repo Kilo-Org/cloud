@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- cohesive unit suite for the file-part cache: capture, overwrite, resolve-failed, and hook-subscription paths share one mock harness */
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   __resetFilePartCacheForTests,
@@ -24,6 +24,7 @@ type FileInstance = {
   uri: string;
   written?: { content: string; encoding?: string };
   write: (content: string, options?: { encoding?: string }) => Promise<void>;
+  delete?: () => void;
   filename: string;
 };
 
@@ -36,6 +37,7 @@ const THIRD_PARTY_R2_URL = `https://${'0123'.repeat(8)}.r2.cloudflarestorage.com
 const fileInstances: FileInstance[] = [];
 
 const expoFileSystemMock = vi.hoisted(() => {
+  const deletedUris: string[] = [];
   const directoryCreate = vi.fn();
   const directoryDelete = vi.fn();
   const Directory = vi.fn(function DirectoryMock(_base: unknown, name: string) {
@@ -53,6 +55,9 @@ const expoFileSystemMock = vi.hoisted(() => {
         this.written = { content, encoding: options?.encoding };
         return Promise.resolve();
       },
+      delete() {
+        deletedUris.push(instance.uri);
+      },
       filename,
     };
     fileInstances.push(instance);
@@ -64,6 +69,7 @@ const expoFileSystemMock = vi.hoisted(() => {
     Paths: { cache: 'file:///cache' },
     directoryCreate,
     directoryDelete,
+    deletedUris,
   };
 });
 
@@ -81,7 +87,13 @@ vi.mock('@/lib/share-remote-file', () => ({
 beforeEach(() => {
   vi.clearAllMocks();
   fileInstances.length = 0;
+  expoFileSystemMock.deletedUris.length = 0;
   __resetFilePartCacheForTests();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 /** Settle the fire-and-forget `data:` write continuations, for "nothing further
@@ -276,6 +288,30 @@ describe('overwriteFilePartCacheEntry', () => {
       attachmentRef: { messageUuid: uuid, filename: `${uuid}.md` },
     });
     renderer.unmount();
+  });
+
+  it('keeps the persisted file when overwriting a data: entry with the same filename', async () => {
+    cacheFilePart('part-data-same-name', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const cacheUri = 'file:///cache/session-file-parts/part-data-same-name-report.pdf';
+    await vi.waitFor(() => {
+      expect(getFilePartCacheEntry('part-data-same-name')?.url).toBe(cacheUri);
+    });
+
+    overwriteFilePartCacheEntry('part-data-same-name', {
+      url: 'data:application/pdf;base64,REVG',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    await drainCacheWrites();
+
+    expect(fileInstances).toHaveLength(2);
+    expect(fileInstances[1]?.written).toEqual({ content: 'REVG', encoding: 'base64' });
+    expect(expoFileSystemMock.deletedUris).not.toContain(cacheUri);
+    expect(getFilePartCacheEntry('part-data-same-name')?.url).toBe(cacheUri);
   });
 
   it('keeps attachmentRef and clears resolveFailed after a failed resolve', () => {
@@ -788,5 +824,223 @@ describe('cacheFilePart write lifetime', () => {
     await drainCacheWrites();
 
     expect(getFilePartCacheEntry('part-late')).toBeUndefined();
+  });
+});
+
+describe('cache eviction bounds', () => {
+  const uuid = '00000000-0000-4000-8000-000000000001';
+
+  function cacheHttp(partId: string): void {
+    cacheFilePart(partId, {
+      url: `${R2_URL}/${partId}.png`,
+      mime: 'image/png',
+    });
+  }
+
+  function cacheRenewable(partId: string, expiresAt: number): void {
+    cacheFilePart(partId, {
+      url: `file:///tmp/attachments/agent-1/user-1/${uuid}/${partId}.png`,
+      mime: 'image/png',
+      filename: `${partId}.png`,
+    });
+    overwriteFilePartCacheEntry(partId, {
+      url: `${R2_URL}/${partId}.png`,
+      mime: 'image/png',
+      filename: `${partId}.png`,
+      urlExpiresAt: expiresAt,
+    });
+  }
+
+  it('caps settled entries at 300 by evicting the least recently used', () => {
+    for (let index = 0; index <= 300; index += 1) {
+      cacheHttp(`part-${index}`);
+    }
+
+    expect(getFilePartCacheEntry('part-0')).toBeUndefined();
+    expect(getFilePartCacheEntry('part-1')).toBeDefined();
+    expect(getFilePartCacheEntry('part-300')).toBeDefined();
+    expect(listFilePartCacheEntries()).toHaveLength(300);
+  });
+
+  it('refreshes recency on lookup so a read entry survives a later write', () => {
+    for (let index = 0; index < 300; index += 1) {
+      cacheHttp(`part-${index}`);
+    }
+    expect(getFilePartCacheEntry('part-0')).toBeDefined();
+
+    cacheHttp('part-new');
+
+    expect(getFilePartCacheEntry('part-0')).toBeDefined();
+    expect(getFilePartCacheEntry('part-1')).toBeUndefined();
+    expect(listFilePartCacheEntries()).toHaveLength(300);
+  });
+
+  it('refreshes recency when a component subscribes via useFilePartCache', async () => {
+    for (let index = 0; index < 300; index += 1) {
+      cacheHttp(`part-${index}`);
+    }
+    const renderer = await mountProbe('part-0');
+
+    cacheHttp('part-new');
+
+    expect(getFilePartCacheEntry('part-0')).toBeDefined();
+    expect(getFilePartCacheEntry('part-1')).toBeUndefined();
+    expect(textOf(renderer)).toBe(`${R2_URL}/part-0.png|ok`);
+    renderer.unmount();
+  });
+
+  it('evicts entries idle for the 30 minute TTL and removes renewal deadlines', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    cacheRenewable('part-renewable', 5_000_000);
+    cacheHttp('part-idle');
+    expect(getEarliestRenewableExpiresAt()).toBe(5_000_000);
+
+    now.mockReturnValue(1_000_000 + 30 * 60 * 1000 + 1);
+    expect(getEarliestRenewableExpiresAt()).toBeUndefined();
+    expect(getFilePartCacheEntry('part-idle')).toBeUndefined();
+    expect(listDueFilePartCacheEntries(6_000_000)).toEqual([]);
+    expect(listFilePartCacheEntries()).toEqual([]);
+  });
+
+  it('notifies subscribers for an entry evicted by TTL expiration', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    cacheHttp('part-expiring');
+    const renderer = await mountProbe('part-expiring');
+
+    now.mockReturnValue(1_000_000 + 30 * 60 * 1000 + 1);
+    await act(async () => {
+      await Promise.resolve();
+      expect(getFilePartCacheEntry('part-expiring')).toBeUndefined();
+    });
+
+    expect(textOf(renderer)).toBe('none|ok');
+    renderer.unmount();
+  });
+
+  it('best-effort deletes the persisted cache file when an entry expires', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(2_000_000);
+    cacheFilePart('part-disk', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const cacheUri = 'file:///cache/session-file-parts/part-disk-report.pdf';
+    await vi.waitFor(() => {
+      expect(getFilePartCacheEntry('part-disk')?.url).toBe(cacheUri);
+    });
+
+    now.mockReturnValue(2_000_000 + 30 * 60 * 1000 + 1);
+    expect(listFilePartCacheEntries()).toEqual([]);
+    expect(expoFileSystemMock.deletedUris).toContain(cacheUri);
+  });
+
+  it('keeps snapshots pure while rendering expired entries', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(4_000_000);
+    const cacheUri = 'file:///cache/session-file-parts/part-expired-render-report.pdf';
+    cacheFilePart('part-expired-render', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    await vi.waitFor(() => {
+      expect(getFilePartCacheEntry('part-expired-render')?.url).toBe(cacheUri);
+    });
+    cacheHttp('part-fresh-render');
+
+    now.mockReturnValue(4_000_000 + 30 * 60 * 1000 + 1);
+    let deletedOnFirstRender: number | undefined = undefined;
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    await act(async () => {
+      await Promise.resolve();
+      ref.current = TestRenderer.create(
+        createElement(CountingProbe, {
+          partId: 'part-fresh-render',
+          onRender: () => {
+            deletedOnFirstRender ??= expoFileSystemMock.deletedUris.length;
+          },
+        })
+      );
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+
+    expect(deletedOnFirstRender).toBe(0);
+    expect(expoFileSystemMock.deletedUris).toContain(cacheUri);
+    expect(textOf(renderer)).toBe('none');
+    expect(listFilePartCacheEntries()).toEqual([]);
+    renderer.unmount();
+  });
+
+  it('evicts and notifies multiple mounted subscribers without re-entering eviction', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(5_000_000);
+    for (let index = 0; index < 5; index += 1) {
+      cacheHttp(`part-subscriber-${index}`);
+    }
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    await act(async () => {
+      await Promise.resolve();
+      ref.current = TestRenderer.create(
+        createElement(
+          'View',
+          null,
+          ...Array.from({ length: 5 }, (_, index) =>
+            createElement(EntryProbe, { key: index, partId: `part-subscriber-${index}` })
+          )
+        )
+      );
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+
+    now.mockReturnValue(5_000_000 + 30 * 60 * 1000 + 1);
+    await act(async () => {
+      await Promise.resolve();
+      expect(listFilePartCacheEntries()).toEqual([]);
+    });
+
+    const texts = renderer.root
+      .findAll(node => typeof node.type === 'string' && (node.type as string) === 'Text')
+      .map(node => node.props.children as string);
+    expect(texts).toEqual(Array.from({ length: 5 }, () => 'none|ok'));
+    renderer.unmount();
+  });
+
+  it('does not evict an in-flight data: write while it is pending', async () => {
+    const write = Promise.withResolvers<undefined>();
+    expoFileSystemMock.File.mockImplementationOnce(function FilePending(
+      _directory: { name?: string },
+      filename: string
+    ) {
+      const instance = {
+        uri: `file:///cache/session-file-parts/${filename}`,
+        write: vi.fn(() => write.promise),
+        filename,
+      };
+      fileInstances.push(instance);
+      return instance;
+    });
+
+    const now = vi.spyOn(Date, 'now').mockReturnValue(3_000_000);
+    cacheFilePart('part-pending', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    for (let index = 0; index < 300; index += 1) {
+      cacheHttp(`part-${index}`);
+    }
+    expect(getFilePartCacheEntry('part-pending')).toHaveProperty('writePending', true);
+
+    write.resolve(undefined);
+    await drainCacheWrites();
+    now.mockReturnValue(3_000_000);
+    expect(getFilePartCacheEntry('part-pending')?.url).toBe(
+      'file:///cache/session-file-parts/part-pending-report.pdf'
+    );
+    expect(listFilePartCacheEntries()).toHaveLength(300);
   });
 });

@@ -47,6 +47,7 @@ import {
   type ModernKiloTokenClaims,
   type VerifiedKiloBearerContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
+import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import type { RuntimeAdmission } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
@@ -345,8 +346,13 @@ async function resolveResourceDelegationAuthority(
     const user = session.user;
     // Only a live UTS browser session carries verified WorkOS organization provenance:
     // legacy NextAuth cookies hold only the Kilo UUID, which survives an IdP replacement.
-    const browserSessionSsoOrganization =
-      session.browserSessionFamily === 'uts' ? session.browserSessionSsoOrganization : undefined;
+    const parsedBrowserSsoOrg =
+      session.browserSessionFamily === 'uts'
+        ? ssoOrganizationIdSchema.safeParse(session.browserSessionSsoOrganization)
+        : undefined;
+    const browserSessionSsoOrganization = parsedBrowserSsoOrg?.success
+      ? parsedBrowserSsoOrg.data
+      : undefined;
     if (options?.organizationId !== undefined) {
       if (policyResult.status === 'rejected') throw policyResult.reason;
       const policy = policyResult.value as EffectiveOrganizationSsoPolicy;
@@ -559,10 +565,9 @@ export async function createVerifiedBrowserReadControlToken(
   ) {
     return null;
   }
-  const ssoOrganizationId =
-    session.sso !== null && session.sso.organization !== null && session.sso.organization.length > 0
-      ? session.sso.organization
-      : undefined;
+  const parsedSessionSsoOrg =
+    session.sso !== null ? ssoOrganizationIdSchema.safeParse(session.sso.organization) : undefined;
+  const ssoOrganizationId = parsedSessionSsoOrg?.success ? parsedSessionSsoOrg.data : undefined;
   const { token } = await createModernControlToken(
     {
       user: ctx.user,

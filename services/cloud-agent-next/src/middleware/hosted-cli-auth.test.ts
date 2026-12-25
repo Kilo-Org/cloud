@@ -332,6 +332,21 @@ describe('hostedCliAuth', () => {
     });
   });
 
+  it('omits untrimmed sso_org on the internal compatibility control token instead of failing token exchange', async () => {
+    const secretGet = vi.fn(async () => 'synthetic-secret');
+    const { call, mintedToken } = await harness(secretGet);
+
+    const response = await call(
+      await mint({ org: organizationId, amr: ['sso'], sso_org: ' org_workos_hosted ' }),
+      organizationId
+    );
+
+    expect(response.status).toBe(200);
+    const token = mintedToken();
+    if (token === undefined) throw new Error('Expected hosted CLI compatibility token');
+    expect(decodeJwt(token)).not.toHaveProperty('ssoOrganizationId');
+  });
+
   it('enforces live organization access for non-stream non-interactive requests', async () => {
     hasEffectiveOrganizationAccess.mockResolvedValue(false);
     const secretGet = vi.fn(async () => 'synthetic-secret');

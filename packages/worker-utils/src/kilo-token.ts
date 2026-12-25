@@ -39,6 +39,15 @@ export const RelayGrantClaimSchema = z.strictObject({
 });
 
 /**
+ * Verified WorkOS organization identifier carried on non-exchangeable control tokens.
+ * Rejects empty, whitespace-only, and untrimmed values.
+ */
+export const ssoOrganizationIdSchema = z
+  .string()
+  .min(1)
+  .refine(value => value.trim() === value);
+
+/**
  * All known fields that can appear in a Kilo user JWT, sourced from
  * generateApiToken() in apps/web/src/lib/auth/kilo-token-signing.ts.
  * All optional fields beyond version+kiloUserId default to undefined when absent.
@@ -72,11 +81,7 @@ export const kiloTokenPayload = z.object({
    * Verified WorkOS organization attested by an interactive SSO sign-in (for example a live
    * UTS browser session). Minted only by the token policy path on non-exchangeable control tokens.
    */
-  ssoOrganizationId: z
-    .string()
-    .min(1)
-    .refine(value => value.trim() === value)
-    .optional(),
+  ssoOrganizationId: ssoOrganizationIdSchema.optional(),
   // Standard JWT claims
   iat: z.number().optional(),
   exp: z.number().optional(),

@@ -1394,6 +1394,14 @@ describe('signModernKiloToken', () => {
         extra: { ssoOrganizationId: ' org_workos_123 ' },
       },
     ],
+    [
+      'multi-audience array',
+      {
+        audience: ['cloud-agent-next', 'kilo-api'],
+        credentialExchange: false,
+        extra: { ssoOrganizationId: 'org_workos_123' },
+      },
+    ],
   ])('rejects ssoOrganizationId with %s', async (_name, overrides) => {
     await expect(signModernKiloToken({ ...baseParams, ...overrides } as never)).rejects.toThrow();
   });

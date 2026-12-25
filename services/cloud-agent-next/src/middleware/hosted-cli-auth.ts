@@ -7,6 +7,7 @@ import { extractBearerToken } from '@kilocode/worker-utils';
 import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
@@ -323,6 +324,10 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       logAuthFailure(route.label, 'signing_secret_unavailable');
       return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
     }
+    const parsedHostedSsoOrg =
+      interactive && decision.claims.amr?.includes('sso') === true
+        ? ssoOrganizationIdSchema.safeParse(decision.claims.sso_org)
+        : undefined;
     const control = await signModernKiloToken({
       userId,
       pepper: account.pepper,
@@ -335,11 +340,9 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       now,
       extra: {
         organizationId: org ?? undefined,
-        ...(interactive &&
-          decision.claims.amr?.includes('sso') === true &&
-          typeof decision.claims.sso_org === 'string' && {
-            ssoOrganizationId: decision.claims.sso_org,
-          }),
+        ...(parsedHostedSsoOrg?.success && {
+          ssoOrganizationId: parsedHostedSsoOrg.data,
+        }),
         tokenSource: 'cloud-agent',
         runtimeAdmission: {
           source: 'user',

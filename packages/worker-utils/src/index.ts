@@ -184,6 +184,7 @@ export {
   signKiloToken,
   verifyKiloToken,
   kiloTokenPayload,
+  ssoOrganizationIdSchema,
   KILO_TOKEN_VERSION,
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
 } from './kilo-token.js';

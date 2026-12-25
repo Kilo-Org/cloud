@@ -6,6 +6,7 @@ import {
   KILO_TOKEN_VERSION,
   assertKiloTokenLifetimeWithinCap,
   kiloTokenPayload,
+  ssoOrganizationIdSchema,
 } from './kilo-token';
 import type { KiloTokenPayload } from './kilo-token';
 import { validateCloudAgentAuthorityClaims } from './cloud-agent-authority';
@@ -98,12 +99,13 @@ const policyClaims = kiloTokenPayload
         claims.tokenPurpose !== 'human-api' ||
         claims.credentialExchange !== false ||
         claims.aud === undefined ||
+        (Array.isArray(claims.aud) && claims.aud.length !== 1) ||
         claims.deviceSessionId !== undefined
       ) {
         ctx.addIssue({
           code: 'custom',
           message:
-            'SSO organization provenance requires a non-exchangeable human-api control token',
+            'SSO organization provenance requires a sole-audience non-exchangeable human-api control token',
           path: ['ssoOrganizationId'],
         });
       }
@@ -316,10 +318,7 @@ const verifiedControlTokenSsoSchema = z
     tokenPurpose: z.literal('human-api'),
     credentialExchange: z.literal(false),
     deviceSessionId: z.unknown().optional(),
-    ssoOrganizationId: z
-      .string()
-      .min(1)
-      .refine(value => value.trim() === value),
+    ssoOrganizationId: ssoOrganizationIdSchema,
   })
   .refine(claims => claims.deviceSessionId === undefined);
 

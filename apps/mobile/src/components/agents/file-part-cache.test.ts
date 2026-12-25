@@ -9,8 +9,10 @@ import {
   clearFilePartCache,
   clearFilePartRenewing,
   clearFilePartResolveFailed,
+  getEarliestRenewableExpiresAt,
   getFilePartCacheEntry,
   isUsableFilePartUrl,
+  listDueFilePartCacheEntries,
   listFilePartCacheEntries,
   markFilePartRenewing,
   markFilePartResolveFailed,
@@ -463,6 +465,69 @@ describe('listFilePartCacheEntries', () => {
       .map(({ partId }) => partId)
       .toSorted();
     expect(ids).toEqual(['part-a', 'part-b']);
+  });
+});
+
+describe('renewable deadline index', () => {
+  const uuid = '00000000-0000-4000-8000-000000000001';
+
+  function cacheRenewable(partId: string, filename: string, expiresAt?: number): void {
+    cacheFilePart(partId, {
+      url: `file:///tmp/attachments/agent-1/user-1/${uuid}/${filename}`,
+      mime: 'image/png',
+      filename,
+    });
+    overwriteFilePartCacheEntry(partId, {
+      url: `${R2_URL}/${filename}`,
+      mime: 'image/png',
+      filename,
+      ...(expiresAt !== undefined ? { urlExpiresAt: expiresAt } : {}),
+    });
+  }
+
+  it('tracks the earliest renewable deadline incrementally across overwrites', () => {
+    cacheRenewable('part-a', 'a.png', 2_000);
+    cacheRenewable('part-b', 'b.png', 1_000);
+    expect(getEarliestRenewableExpiresAt()).toBe(1_000);
+
+    // Moving the earliest entry later exposes the next deadline.
+    overwriteFilePartCacheEntry('part-b', {
+      url: `${R2_URL}/b-fresh.png`,
+      mime: 'image/png',
+      filename: 'b.png',
+      urlExpiresAt: 3_000,
+    });
+    expect(getEarliestRenewableExpiresAt()).toBe(2_000);
+
+    // Missing or non-finite expiries are indexed as immediately due.
+    cacheRenewable('part-c', 'c.png', Number.NaN);
+    expect(getEarliestRenewableExpiresAt()).toBe(Number.NEGATIVE_INFINITY);
+
+    overwriteFilePartCacheEntry('part-c', {
+      url: `${R2_URL}/c-fresh.png`,
+      mime: 'image/png',
+      filename: 'c.png',
+      urlExpiresAt: 4_000,
+    });
+    expect(getEarliestRenewableExpiresAt()).toBe(2_000);
+
+    cacheRenewable('part-d', 'd.png');
+    expect(getEarliestRenewableExpiresAt()).toBe(Number.NEGATIVE_INFINITY);
+
+    clearFilePartCache();
+    expect(getEarliestRenewableExpiresAt()).toBeUndefined();
+  });
+
+  it('lists only due renewable entries at or before the cutoff', () => {
+    cacheRenewable('part-a', 'a.png', 1_000);
+    cacheRenewable('part-b', 'b.png', 2_000);
+    cacheRenewable('part-c', 'c.png', 3_000);
+    cacheRenewable('part-d', 'd.png', Number.NaN);
+    // A URL-only entry without an attachment ref is never renewable.
+    cacheFilePart('part-url-only', { url: `${R2_URL}/only.png`, mime: 'image/png' });
+
+    const due = listDueFilePartCacheEntries(2_000);
+    expect(due.map(({ partId }) => partId).toSorted()).toEqual(['part-a', 'part-b', 'part-d']);
   });
 });
 describe('isUsableFilePartUrl', () => {

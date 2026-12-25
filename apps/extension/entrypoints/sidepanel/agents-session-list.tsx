@@ -132,6 +132,9 @@ export const activeSessionsRefetchInterval = ({
   if (!isActive || isTerminalAuthError(error)) {
     return false;
   }
+  if (connected && error == null) {
+    return false;
+  }
   return connected ? ACTIVE_POLL_CONNECTED_MS : ACTIVE_POLL_DISCONNECTED_MS;
 };
 
@@ -376,12 +379,36 @@ const ActiveSessionsSection = ({
     if (!isActive) {
       return;
     }
-    setConnected(userWebConnection.isConnected());
+    const initiallyConnected = userWebConnection.isConnected();
+    setConnected(initiallyConnected);
+    let previousConnected = initiallyConnected;
+    let droppedAfterConnected = false;
     const unsubscribe = userWebConnection.onConnectionChange((connectedStatus: boolean) => {
       setConnected(connectedStatus);
+      if (!connectedStatus) {
+        if (previousConnected) {
+          droppedAfterConnected = true;
+        }
+      } else if (droppedAfterConnected) {
+        droppedAfterConnected = false;
+        if (!terminalAuthErrorRef.current) {
+          const queryKey = activeSessionsQueryKey({ organizationId, token });
+          if (!pendingTrailingRef.current && coalesceTimerRef.current === null) {
+            if (queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') {
+              pendingTrailingRef.current = true;
+            } else {
+              void queryClient.invalidateQueries(
+                { exact: true, queryKey },
+                { cancelRefetch: false }
+              );
+            }
+          }
+        }
+      }
+      previousConnected = connectedStatus;
     });
     return unsubscribe;
-  }, [isActive, userWebConnection]);
+  }, [isActive, organizationId, queryClient, token, userWebConnection]);
 
   // Show the pill only after the connection stays down past the grace period.
   useEffect(() => {

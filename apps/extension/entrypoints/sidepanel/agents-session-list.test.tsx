@@ -231,6 +231,43 @@ describe('AgentsSessionList polling and event handling', () => {
     expect(container.querySelector('[data-offline-grace-due-at]')).not.toBeNull();
   });
 
+  it('does not poll periodically while connected and healthy', async () => {
+    const queryClient = createQueryClient();
+    renderList(queryClient);
+    await flush();
+
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
+
+    await flush(120_000);
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
+  });
+
+  it('reconciles once when the websocket drops and reconnects', async () => {
+    const queryClient = createQueryClient();
+    renderList(queryClient);
+    await flush();
+
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
+
+    act(() => {
+      for (const listener of h.connectionListeners) {
+        listener(false);
+      }
+    });
+    await flush();
+    act(() => {
+      for (const listener of h.connectionListeners) {
+        listener(true);
+      }
+    });
+    await flush();
+
+    expect(h.state.activeSessions).toHaveBeenCalledTimes(2);
+
+    await flush(60_000);
+    expect(h.state.activeSessions).toHaveBeenCalledTimes(2);
+  });
+
   it('stops polling and websocket invalidations on terminal auth errors', async () => {
     h.state.organizationId = null;
     h.state.activeSessions.mockRejectedValue({

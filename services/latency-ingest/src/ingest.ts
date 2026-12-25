@@ -24,6 +24,7 @@ import {
   userBearerFamily,
   type UserBearerEnv,
 } from '@kilocode/worker-uts-auth';
+import { LatencyIngestSecretConfigError } from './secrets.js';
 export { MAX_BATCH_SAMPLES, MAX_PAYLOAD_BYTES } from '@kilocode/app-shared/observability';
 
 /**
@@ -175,6 +176,15 @@ function logSecretReadError(deps: LatencyIngestDeps, error: unknown): void {
       secretReason: error.reason,
       retryable: error.retryable,
       errorCode: error.code,
+    });
+    return;
+  }
+  if (error instanceof LatencyIngestSecretConfigError) {
+    deps.log({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: 'LatencyIngestSecretConfigError',
+      secretReason: error.reason,
     });
     return;
   }

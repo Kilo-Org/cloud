@@ -861,6 +861,43 @@ describe('worker entrypoint', () => {
     expect(response.status).toBe(503);
   });
 
+  it('attributes secret configuration failures with bounded reasons', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const cases: Array<{ overrides: Partial<LatencyIngestEnv>; reason: string }> = [
+      {
+        overrides: { WORKER_ENV: 'production', STS: undefined, NEXTAUTH_SECRET },
+        reason: 'binding_missing',
+      },
+      {
+        overrides: {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          STS: stsBinding(async () => okBundle({ NEXTAUTH_SECRET: '' })).binding,
+        },
+        reason: 'empty',
+      },
+      {
+        overrides: { WORKER_ENV: 'development', STS: undefined, NEXTAUTH_SECRET: undefined },
+        reason: 'not_configured',
+      },
+    ];
+
+    for (const { overrides, reason } of cases) {
+      log.mockClear();
+
+      const response = await worker.fetch(post({ samples: [sample()] }), env(overrides), TEST_CTX);
+
+      expect(response.status).toBe(503);
+      const lines = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(lines).toContainEqual({
+        type: 'secret_read_error',
+        secret: 'NEXTAUTH_SECRET',
+        errorClass: 'LatencyIngestSecretConfigError',
+        secretReason: reason,
+      });
+      expect(JSON.stringify(lines)).not.toContain(NEXTAUTH_SECRET);
+    }
+  });
+
   it('answers 503 when the STS bundle does not serve the secret', async () => {
     const sts = stsBinding(async () => okBundle({}, ['NEXTAUTH_SECRET']));
 

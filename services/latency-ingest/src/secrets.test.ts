@@ -72,7 +72,11 @@ describe('readLatencyIngestSecret', () => {
         },
         'NEXTAUTH_SECRET'
       )
-    ).rejects.toThrow(/is empty in the STS bundle/);
+    ).rejects.toMatchObject({
+      name: 'LatencyIngestSecretConfigError',
+      reason: 'empty',
+      message: expect.stringMatching(/is empty in the STS bundle/),
+    });
   });
 
   it('fails closed without the STS binding even when a plain value is present', async () => {
@@ -81,7 +85,11 @@ describe('readLatencyIngestSecret', () => {
         { WORKER_ENV: 'production', NEXTAUTH_SECRET: 'unused-plain-value' },
         'NEXTAUTH_SECRET'
       )
-    ).rejects.toThrow(/STS service binding is missing/);
+    ).rejects.toMatchObject({
+      name: 'LatencyIngestSecretConfigError',
+      reason: 'binding_missing',
+      message: expect.stringMatching(/STS service binding is missing/),
+    });
   });
 
   it('throws when STS denies the bundle request', async () => {
@@ -115,13 +123,21 @@ describe('readLatencyIngestSecret', () => {
   it('throws when the development value is missing', async () => {
     await expect(
       readLatencyIngestSecret({ WORKER_ENV: 'development' }, 'NEXTAUTH_SECRET')
-    ).rejects.toThrow(/NEXTAUTH_SECRET is not configured/);
+    ).rejects.toMatchObject({
+      name: 'LatencyIngestSecretConfigError',
+      reason: 'not_configured',
+      message: expect.stringMatching(/NEXTAUTH_SECRET is not configured/),
+    });
   });
 
   it('throws when the development value is empty', async () => {
     await expect(
       readLatencyIngestSecret({ WORKER_ENV: 'development', NEXTAUTH_SECRET: '' }, 'NEXTAUTH_SECRET')
-    ).rejects.toThrow(/NEXTAUTH_SECRET is not configured/);
+    ).rejects.toMatchObject({
+      name: 'LatencyIngestSecretConfigError',
+      reason: 'empty',
+      message: expect.stringMatching(/NEXTAUTH_SECRET is not configured/),
+    });
   });
 
   it('serves every read in an isolate from one bundle call', async () => {

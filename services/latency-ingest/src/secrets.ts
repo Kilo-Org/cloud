@@ -19,6 +19,24 @@ export const BINDINGS = {
 
 export type LatencyIngestSecretName = keyof typeof BINDINGS;
 
+/** Bounded reasons a secret read fails local configuration checks. */
+export type LatencyIngestSecretConfigReason = 'not_configured' | 'binding_missing' | 'empty';
+
+/**
+ * A local configuration failure, classified with a bounded reason so the caller's
+ * structured log can tell a missing binding from an empty value without echoing
+ * the raw error message or the secret.
+ */
+export class LatencyIngestSecretConfigError extends Error {
+  readonly reason: LatencyIngestSecretConfigReason;
+
+  constructor(reason: LatencyIngestSecretConfigReason, message: string) {
+    super(message);
+    this.name = 'LatencyIngestSecretConfigError';
+    this.reason = reason;
+  }
+}
+
 export type LatencyIngestSecretsEnv = BrokerProofEnv & {
   /** `production` on the deployment; `development` on `env.local`. */
   WORKER_ENV?: string;
@@ -40,15 +58,25 @@ export async function readLatencyIngestSecret(
   if (env.WORKER_ENV === 'development') {
     const value = env.NEXTAUTH_SECRET;
     if (typeof value !== 'string' || value.length === 0) {
-      throw new Error(`${name} is not configured`);
+      throw new LatencyIngestSecretConfigError(
+        typeof value === 'string' ? 'empty' : 'not_configured',
+        `${name} is not configured`
+      );
     }
     return value;
   }
   const binding = env.STS;
-  if (binding === undefined) throw new Error('the STS service binding is missing');
+  if (binding === undefined) {
+    throw new LatencyIngestSecretConfigError(
+      'binding_missing',
+      'the STS service binding is missing'
+    );
+  }
   const value = await workerSecretsFor(binding, {
     brokerProof: brokerProofFromEnv(env, LATENCY_INGEST_SERVICE_NAME, 'production'),
   }).get(name, ctx);
-  if (value.length === 0) throw new Error(`${name} is empty in the STS bundle`);
+  if (value.length === 0) {
+    throw new LatencyIngestSecretConfigError('empty', `${name} is empty in the STS bundle`);
+  }
   return value;
 }

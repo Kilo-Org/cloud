@@ -145,7 +145,8 @@ export async function notifyOrganizationBalanceAlert(
       } else if (!response.ok) {
         logFailure(organizationId, { reason: 'http_error', status, errorName });
       } else {
-        logFailure(organizationId, { reason: 'network', status, errorName });
+        // The endpoint accepted the alert; only local body cleanup failed.
+        logFailure(organizationId, { reason: 'unknown', status, errorName });
       }
       return;
     }

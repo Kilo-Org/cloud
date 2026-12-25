@@ -364,4 +364,26 @@ describe('balance alert failure logging', () => {
     ]);
     expect(JSON.stringify(error.mock.calls)).not.toContain('cancel detail');
   });
+
+  it('does not report a delivered alert as a network failure when body cancellation fails', async () => {
+    const f = fixture();
+    const response = new Response('cancel body', { status: 200 });
+    vi.spyOn(response.body!, 'cancel').mockRejectedValue(
+      new DOMException('cancel detail', 'AbortError')
+    );
+    stubFetch().mockResolvedValue(response);
+
+    await notify(f);
+
+    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
+      {
+        event: 'organization_compute_balance_alert_failed',
+        organizationId: 'org-1',
+        reason: 'unknown',
+        status: 200,
+        errorName: 'AbortError',
+      },
+    ]);
+    expect(JSON.stringify(error.mock.calls)).not.toContain('cancel detail');
+  });
 });

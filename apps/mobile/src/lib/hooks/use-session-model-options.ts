@@ -72,19 +72,26 @@ export function useSessionModelOptions({
   remoteModelOverride,
   remoteModelState,
 }: BuildSessionModelOptionsInput): SessionModelOptions {
+  const catalog = remoteModelState.catalog;
+  const catalogRows = useMemo(() => buildCliCatalogRows(catalog), [catalog]);
+
   return useMemo(
     () =>
-      buildSessionModelOptions({
-        activeSessionType,
-        gatewayModels,
-        gatewayModelsLoading,
-        observedModel,
-        organizationId,
-        remoteModelOverride,
-        remoteModelState,
-      }),
+      buildSessionModelOptions(
+        {
+          activeSessionType,
+          gatewayModels,
+          gatewayModelsLoading,
+          observedModel,
+          organizationId,
+          remoteModelOverride,
+          remoteModelState,
+        },
+        catalogRows
+      ),
     [
       activeSessionType,
+      catalogRows,
       gatewayModels,
       gatewayModelsLoading,
       observedModel,
@@ -96,7 +103,8 @@ export function useSessionModelOptions({
 }
 
 export function buildSessionModelOptions(
-  input: BuildSessionModelOptionsInput
+  input: BuildSessionModelOptionsInput,
+  catalogRows = buildCliCatalogRows(input.remoteModelState.catalog)
 ): SessionModelOptions {
   if (input.activeSessionType === 'remote') {
     if (input.remoteModelState.protocol === 'v1' && input.remoteModelState.catalog) {
@@ -108,13 +116,10 @@ export function buildSessionModelOptions(
       // zero options. Route either shape through the unavailable projection
       // instead, so the chip stays loading/disabled for the whole retry window.
       // A populated catalog is unchanged.
-      const hasModel = input.remoteModelState.catalog.providers.some(
-        provider => provider.models.length > 0
-      );
-      if (!hasModel) {
+      if (catalogRows.length === 0) {
         return buildUnavailableRemoteOptions(input);
       }
-      return buildCliCatalogOptions(input);
+      return buildCliCatalogOptions(input, catalogRows);
     }
     if (input.remoteModelState.protocol === 'legacy') {
       return buildLegacyGatewayOptions(input);
@@ -205,14 +210,13 @@ function buildLegacyGatewayOptions(input: BuildSessionModelOptionsInput): Sessio
   };
 }
 
-function buildCliCatalogOptions(input: BuildSessionModelOptionsInput): SessionModelOptions {
-  const catalog = input.remoteModelState.catalog;
+function buildCliCatalogRows(catalog: RemoteModelState['catalog']): SessionModelOption[] {
   if (!catalog) {
-    throw new Error('CLI catalog is required for v1 model options');
+    return [];
   }
 
   let opaqueIndex = 0;
-  const options = sortRemoteModelCatalogProviders(catalog.providers).flatMap(provider =>
+  return sortRemoteModelCatalogProviders(catalog.providers).flatMap(provider =>
     provider.models.map(model => {
       const option: SessionModelOption = {
         id: `remote-model-${opaqueIndex}`,
@@ -233,8 +237,14 @@ function buildCliCatalogOptions(input: BuildSessionModelOptionsInput): SessionMo
       return option;
     })
   );
+}
+
+function buildCliCatalogOptions(
+  input: BuildSessionModelOptionsInput,
+  catalogRows: SessionModelOption[]
+): SessionModelOptions {
   const projection = projectSelection(
-    options,
+    catalogRows,
     getCurrentRemoteSelection(input),
     input.gatewayModels
   );

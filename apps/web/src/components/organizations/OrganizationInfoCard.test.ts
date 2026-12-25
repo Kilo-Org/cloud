@@ -1,5 +1,16 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import React, { createElement } from 'react';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type * as OrganizationsModule from '@kilocode/app-shared/organizations';
 import type { OrganizationWithMembersResponse } from '@kilocode/web-shared/lib/organizations/organization-types';
@@ -12,6 +23,8 @@ const mockGetExpiringCreditsQueryOptions = jest.fn(
   (input: unknown, options?: { enabled?: boolean }) => ({ input, ...options })
 );
 const mockUseQuery = jest.fn();
+const mockUpdateOrganizationName = jest.fn();
+const mockUpdateCompanyDomain = jest.fn();
 
 let mockIsKiloAdmin = false;
 let mockRole: OrganizationsModule.OrganizationRole = 'member';
@@ -29,8 +42,14 @@ jest.mock('@/app/api/organizations/hooks', () => {
   const hook = () => ({ mutateAsync: jest.fn(), isPending: false });
   return {
     useOrganizationWithMembers: (...args: unknown[]) => mockUseOrganizationWithMembers(...args),
-    useUpdateOrganizationName: hook,
-    useUpdateCompanyDomain: hook,
+    useUpdateOrganizationName: () => ({
+      mutateAsync: mockUpdateOrganizationName,
+      isPending: false,
+    }),
+    useUpdateCompanyDomain: () => ({
+      mutateAsync: mockUpdateCompanyDomain,
+      isPending: false,
+    }),
     useUpdateSuppressTrialMessaging: hook,
     useUpdateKiloEncrypt: hook,
     useUpdateGitHubEgressEnabled: hook,
@@ -142,6 +161,100 @@ function renderInfoCard() {
   );
 }
 
+type LinkedomModule = {
+  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
+};
+
+type MountedDom = { root?: Root; cleanup: () => void };
+
+let mountedDom: MountedDom | undefined;
+
+function installDom(): { container: HTMLElement; cleanup: () => void } {
+  const requireFromHere = createRequire(__filename);
+  let linkedom: LinkedomModule;
+  try {
+    linkedom = requireFromHere('linkedom') as LinkedomModule;
+  } catch {
+    linkedom = requireFromHere(
+      '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
+    ) as LinkedomModule;
+  }
+
+  const { window, document } = linkedom.parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const installed = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Text: window.Text,
+    Comment: window.Comment,
+    DocumentFragment: window.DocumentFragment,
+    Document: window.Document,
+    SVGElement: window.SVGElement,
+    Event: window.Event,
+    CustomEvent: window.CustomEvent,
+    navigator: window.navigator,
+    requestAnimationFrame: (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(installed).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  Object.assign(globalThis, installed);
+
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}
+
+function mountInfoCard() {
+  const dom = installDom();
+  const entry: MountedDom = { cleanup: dom.cleanup };
+  mountedDom = entry;
+  const renderCard = () => {
+    entry.root?.render(
+      createElement(
+        OrganizationContextProvider,
+        { value: { userRole: mockRole, isKiloAdmin: mockIsKiloAdmin } },
+        createElement(OrganizationInfoCard, { organizationId: mockOrganization.id })
+      )
+    );
+  };
+  act(() => {
+    entry.root = createRoot(dom.container);
+    renderCard();
+  });
+  return {
+    container: dom.container,
+    rerender: () => act(() => renderCard()),
+  };
+}
+
+function clickButton(button: Element) {
+  act(() => {
+    button.dispatchEvent(new Event('click', { bubbles: true }));
+  });
+}
+
+afterEach(() => {
+  if (mountedDom?.root) act(() => mountedDom?.root?.unmount());
+  mountedDom?.cleanup();
+  mountedDom = undefined;
+});
+
 describe('useExpiringCredits', () => {
   function CreditsProbe() {
     const groups = useExpiringCredits('org_123');
@@ -203,5 +316,51 @@ describe('OrganizationInfoCard billing capability gating', () => {
     );
     expect(html).toContain('Balance');
     expect(html).toContain('expiring at');
+  });
+});
+
+describe('OrganizationInfoCard edit draft seeding', () => {
+  const refreshedOrganization = {
+    ...mockOrganization,
+    name: 'Refreshed Org',
+    company_domain: 'refreshed.example',
+  } as unknown as OrganizationWithMembersResponse;
+
+  it('seeds edit inputs from refreshed organization data and keeps saves as no-ops', () => {
+    mockRole = 'owner';
+    const { container, rerender } = mountInfoCard();
+
+    mockUseOrganizationWithMembers.mockReturnValue({ data: refreshedOrganization });
+    rerender();
+
+    const nameEditButton = container.querySelector(
+      'button[title="Edit organization name"]'
+    ) as HTMLButtonElement | null;
+    expect(nameEditButton).not.toBeNull();
+    clickButton(nameEditButton!);
+
+    const nameInput = container.querySelector('input') as HTMLInputElement;
+    expect(nameInput.value).toBe('Refreshed Org');
+
+    const nameContainer = nameInput.parentElement!;
+    const nameSaveButton = nameContainer.querySelectorAll('button')[0];
+    clickButton(nameSaveButton);
+
+    expect(mockUpdateOrganizationName).not.toHaveBeenCalled();
+
+    const domainEditButton = container.querySelector(
+      'button[title="Edit company domain"]'
+    ) as HTMLButtonElement | null;
+    expect(domainEditButton).not.toBeNull();
+    clickButton(domainEditButton!);
+
+    const domainInput = container.querySelector('input') as HTMLInputElement;
+    expect(domainInput.value).toBe('refreshed.example');
+
+    const domainContainer = domainInput.parentElement!;
+    const domainSaveButton = domainContainer.querySelectorAll('button')[0];
+    clickButton(domainSaveButton);
+
+    expect(mockUpdateCompanyDomain).not.toHaveBeenCalled();
   });
 });

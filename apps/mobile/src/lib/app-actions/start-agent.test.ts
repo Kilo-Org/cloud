@@ -534,7 +534,7 @@ describe('startAgent failure codes', () => {
   });
 
   it('reports a retryable start-failed when the user lookup returns no user', async () => {
-    getMeQuery.mockResolvedValueOnce(null);
+    getMeQuery.mockResolvedValueOnce({ id: null });
 
     const result = await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
 

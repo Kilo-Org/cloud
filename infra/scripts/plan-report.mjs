@@ -17,7 +17,13 @@ const CATEGORIES = ['import', 'create', 'update', 'delete', 'replace', 'forget',
 // Exit code 2 means "the plan has changes" and nothing else, so failures must never use it.
 const USAGE_EXIT = 64;
 // Only `tofu plan` and `tofu apply` call the provider APIs, so no other command receives a token.
-const PROVIDER_TOKENS = ['CLOUDFLARE_API_TOKEN', 'VERCEL_API_TOKEN'];
+const PROVIDER_TOKENS = [
+  'AXIOM_API_TOKEN',
+  'CLOUDFLARE_API_TOKEN',
+  'STRIPE_API_KEY',
+  'SUPABASE_ACCESS_TOKEN',
+  'VERCEL_API_TOKEN',
+];
 const PROVIDER_COMMANDS = ['plan', 'apply'];
 // Provider text can imitate any shape, so a permission also needs a known Google Cloud service.
 const PERMISSION =

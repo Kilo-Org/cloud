@@ -545,9 +545,12 @@ transition, a coalesced activity mark (at most once per 30 seconds), or delete; 
 never writes one per streamed part.
 
 The internal hosted routes admit only STS service tokens, on their own contracts:
-`session-sync:hosted-lifecycle.write` for the `cloud-agent-next` workload, and
-`session-sync:summaries.read` for `web` and `cloud-agent-next`. A mixed credential
-is refused, and there is no legacy arm.
+`session-sync:hosted-lifecycle.write` admits `cloud-agent-next` for precreate,
+advance-lease, metadata, and delete, and `session-ingest` for metadata (`PATCH`) and
+delete only; `session-ingest` is refused with `403 insufficient_scope` on precreate
+and advance-lease. `session-sync:summaries.read` admits `web` and `cloud-agent-next`
+for summaries, list, and lookup, and `session-ingest` for lookup only. A mixed
+credential is refused, and there is no legacy arm.
 
 ### Per-user summary index
 
@@ -1444,7 +1447,11 @@ column grants on only the account, device-session, membership, and service-accou
 exchange reads. It also reads `public.organization_local_session_sync_policy`, which exposes only
 `organization_id` and the effective `policy`, never `organizations.settings`. Migration 0474
 creates the view and grants `session_sync_reader` SELECT if the role already exists. Migration 0566
-grants the service-account columns the membership lookup reads.
+grants the service-account columns the membership lookup reads. Migration 0523 revokes all
+privileges on the view from `PUBLIC` and, where those roles exist, from `anon`, `authenticated`,
+and `service_role`. A migration that drops and recreates the view must re-apply these
+revocations and the conditional `session_sync_reader` SELECT grant, because dropping the view
+discards its privileges and the already-applied 0474 and 0523 do not run again.
 A missing grant must be fixed on the view, not by exposing `organizations.settings`.
 Without it, organization credential exchanges return `503 auth_unavailable`, and direct UTS
 organization writes return `503 organization_session_sync_policy_unavailable`.

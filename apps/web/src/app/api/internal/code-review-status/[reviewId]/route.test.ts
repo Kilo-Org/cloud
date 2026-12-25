@@ -884,6 +884,136 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
     });
   });
 
+  describe('STS callback reads', () => {
+    const STS_REVIEW_ID = '00000000-0000-4000-8000-000000000701';
+    const STS_ATTEMPT_ID = '00000000-0000-4000-8000-000000000702';
+
+    async function makeStsProof(reviewId: string, attemptId: string): Promise<string> {
+      return deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-attempt-proof',
+        resourceParts: [reviewId, attemptId],
+      });
+    }
+
+    it('starts the proof attempt, review and latest attempt reads concurrently', async () => {
+      const proofAttemptGate = Promise.withResolvers<CloudAgentCodeReviewAttempt | null>();
+      const proofAttemptStarted = Promise.withResolvers<void>();
+      const proofAttempt = makeAttempt({
+        id: STS_ATTEMPT_ID,
+        code_review_id: STS_REVIEW_ID,
+        status: 'running',
+      });
+      const review = makeReview({ id: STS_REVIEW_ID, status: 'running' });
+      const latestAttempt = makeAttempt({
+        id: STS_ATTEMPT_ID,
+        code_review_id: STS_REVIEW_ID,
+        status: 'running',
+        analytics_enabled_at_dispatch: true,
+      });
+      mockGetCodeReviewAttemptForReview.mockImplementation(() => {
+        proofAttemptStarted.resolve();
+        return proofAttemptGate.promise;
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(latestAttempt);
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+
+      const pendingResponse = POST(
+        makeRequest(
+          {
+            status: 'completed',
+            sessionId: 'agent-sts',
+            lastAssistantMessageText: 'Review complete.',
+          },
+          { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+        ),
+        makeParams(STS_REVIEW_ID)
+      );
+      await proofAttemptStarted.promise;
+
+      // The review reads must be in flight before the proof attempt row resolves;
+      // a serial second round trip would leave both uncalled here.
+      expect(mockGetCodeReviewAttemptForReview).toHaveBeenCalledWith(STS_REVIEW_ID, STS_ATTEMPT_ID);
+      expect(mockGetCodeReviewById).toHaveBeenCalledWith(STS_REVIEW_ID);
+      expect(mockGetLatestCodeReviewAttempt).toHaveBeenCalledWith(STS_REVIEW_ID);
+
+      proofAttemptGate.resolve(proofAttempt);
+      const response = await pendingResponse;
+
+      expect(response.status).toBe(200);
+      expect(mockGetCodeReviewAttemptForReview).toHaveBeenCalledTimes(1);
+      expect(mockGetCodeReviewById).toHaveBeenCalledTimes(1);
+      expect(mockGetLatestCodeReviewAttempt).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns 401 when the proof attempt row is missing before parsing an invalid body', async () => {
+      mockGetCodeReviewAttemptForReview.mockResolvedValue(null);
+      mockGetCodeReviewById.mockResolvedValue(null);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(null);
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+
+      const response = await POST(
+        makeRequest(
+          { status: 'unknown' },
+          { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+        ),
+        makeParams(STS_REVIEW_ID)
+      );
+
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+    });
+
+    it('fails closed before any database read when the proof is invalid', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ id: STS_REVIEW_ID, status: 'running', session_id: 'agent-sts' })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID, status: 'running' })
+      );
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await makeStsProof(STS_REVIEW_ID, '00000000-0000-4000-8000-000000000799');
+
+      const response = await POST(
+        makeRequest(
+          { status: 'running' },
+          { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+        ),
+        makeParams(STS_REVIEW_ID)
+      );
+
+      expect(response.status).toBe(401);
+      expect(mockGetCodeReviewAttemptForReview).not.toHaveBeenCalled();
+      expect(mockGetCodeReviewById).not.toHaveBeenCalled();
+      expect(mockGetLatestCodeReviewAttempt).not.toHaveBeenCalled();
+    });
+
+    it('returns 400 for an invalid payload before 404 when the preloaded review is missing', async () => {
+      mockGetCodeReviewAttemptForReview.mockResolvedValue(
+        makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID, status: 'running' })
+      );
+      mockGetCodeReviewById.mockResolvedValue(null);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(null);
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+
+      const response = await POST(
+        makeRequest(
+          { status: 'unknown' },
+          { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+        ),
+        makeParams(STS_REVIEW_ID)
+      );
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error: 'Invalid callback payload' });
+      expect(mockGetCodeReviewById).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('analytics completion callbacks', () => {
     it('rejects invalid callback payloads at runtime', async () => {
       const response = await POST(makeRequest({ status: 'unknown' }), makeParams(REVIEW_ID));

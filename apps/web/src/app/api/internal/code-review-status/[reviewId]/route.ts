@@ -1497,6 +1497,10 @@ export async function POST(
     );
     if (admission instanceof NextResponse) return admission;
     let proofAttempt: CloudAgentCodeReviewAttempt | null = null;
+    let stsPreloaded: {
+      review: CloudAgentCodeReview | null;
+      latestAttempt: CloudAgentCodeReviewAttempt | null;
+    } | null = null;
     if (admission.credential === 'sts') {
       const token = req.headers.get(CODE_REVIEW_ATTEMPT_PROOF_HEADER);
       if (
@@ -1519,10 +1523,20 @@ export async function POST(
       if (!validProof) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
-      proofAttempt = await getCodeReviewAttemptForReview(reviewId, callbackAttemptId);
-      if (!proofAttempt) {
+      // All three reads depend only on the verified resource ids and are
+      // independent, so overlap them in one round trip. The proof attempt still
+      // gates every later read result: a missing row fails closed before the
+      // body is parsed.
+      const [attemptRow, reviewRow, latestAttemptRow] = await Promise.all([
+        getCodeReviewAttemptForReview(reviewId, callbackAttemptId),
+        getCodeReviewById(reviewId),
+        getLatestCodeReviewAttempt(reviewId),
+      ]);
+      if (!attemptRow) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
+      proofAttempt = attemptRow;
+      stsPreloaded = { review: reviewRow, latestAttempt: latestAttemptRow };
     }
 
     const rawBody: unknown = await req.json();
@@ -1562,10 +1576,12 @@ export async function POST(
 
     // Get current review to check if update is needed. The latest attempt read
     // depends only on the review id, so run both reads in one round trip.
-    const [review, initialLatestAttempt] = await Promise.all([
-      getCodeReviewById(reviewId),
-      getLatestCodeReviewAttempt(reviewId),
-    ]);
+    const [review, initialLatestAttempt]: [
+      CloudAgentCodeReview | null,
+      CloudAgentCodeReviewAttempt | null,
+    ] = stsPreloaded
+      ? [stsPreloaded.review, stsPreloaded.latestAttempt]
+      : await Promise.all([getCodeReviewById(reviewId), getLatestCodeReviewAttempt(reviewId)]);
 
     if (!review) {
       logExceptInTest('[code-review-status] Review not found', { reviewId });

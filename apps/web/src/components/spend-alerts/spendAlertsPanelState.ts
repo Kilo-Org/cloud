@@ -16,6 +16,7 @@
  * is one of 24/168/720 hours, and the spike multiplier is a basis-point integer
  * in [100, 5000].
  */
+import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
 import {
   SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS,
   SPEND_ALERT_MAX_THRESHOLD_USD,
@@ -28,6 +29,7 @@ import {
   type SpendAlertRuleKind,
   type SpendAlertWindowHours,
 } from '@kilocode/app-shared/organizations';
+import type { RootRouter } from '@/routers/root-router';
 import { effectivePushFor } from '../../lib/spend-alerts/push';
 
 export { effectivePushFor };
@@ -95,7 +97,9 @@ export const SPEND_ALERTS_ORGANIZATION_SCOPE_LABEL = 'Organization';
  * `null` when the query carries no name to show, so a caller that has not
  * resolved a name renders no empty label.
  */
-export function scopeLine(data: Pick<SpendAlertsQueryData, 'scope' | 'scopeName'>): string | null {
+export function scopeLine(
+  data: Partial<Pick<SpendAlertsQueryData, 'scope' | 'scopeName'>>
+): string | null {
   const name = data.scopeName?.trim();
   if (name === undefined || name === '') return null;
   const label =
@@ -190,42 +194,14 @@ export const SPEND_ALERTS_PANEL_SLOT_CLASS =
 export const SPEND_ALERTS_CTA_SLOT_CLASS = 'min-h-[3.625rem]';
 
 /** One rule as the router returns it: USD threshold, basis-point multiplier. */
-export type SpendAlertRuleWire = {
-  kind: SpendAlertRuleKind;
-  enabled: boolean;
-  threshold: number | null;
-  windowHours: number | null;
-  multiplierBasisPoints: number | null;
-  emailEnabled: boolean;
-  pushEnabled: boolean;
-  firing: boolean;
-};
+export type SpendAlertRuleWire = NonNullable<SpendAlertsQueryData['rules']>[number];
 
 /**
- * What the settings query resolved to. Structural on purpose: the component
- * passes the tRPC result straight in, and a caller who may not manage the scope
+ * What the settings query resolved to, inferred from the router so the panel
+ * cannot drift from the wire contract. A caller who may not manage the scope
  * simply has no `enabled`/`rules`.
  */
-export type SpendAlertsQueryData = {
-  canManage: boolean;
-  /** The viewer's own mobile notification category, the push delivery gate. */
-  pushCategoryEnabled: boolean;
-  /**
-   * True when the viewer has no registered mobile device, so push cannot reach
-   * them whatever the category says (`isPushChannelBlocked` in
-   * `apps/web/src/routers/spend-alert-router.ts`).
-   */
-  pushChannelBlocked: boolean;
-  /**
-   * Which scope these settings belong to. The router returns it for every
-   * readable scope; {@link scopeLine} turns it into the title's owner line.
-   */
-  scope?: 'personal' | 'organization';
-  /** The owner's display name: the account name or the organization name. */
-  scopeName?: string;
-  enabled?: boolean;
-  rules?: SpendAlertRuleWire[];
-};
+export type SpendAlertsQueryData = inferRouterOutputs<RootRouter>['spendAlerts']['get'];
 
 /** One rule as the panel edits it. Numeric fields stay text while being typed. */
 export type SpendAlertRuleDraft = {
@@ -346,20 +322,12 @@ export function parseMultiplierInput(raw: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
-export type SpendAlertSaveRule = {
-  kind: SpendAlertRuleKind;
-  enabled: boolean;
-  threshold: number | null;
-  windowHours: SpendAlertWindowHours | null;
-  multiplierBasisPoints: number | null;
-  emailEnabled: boolean;
-  pushEnabled: boolean;
-};
+export type SpendAlertSaveRule = SpendAlertSaveInput['rules'][number];
 
-export type SpendAlertSaveInput = {
-  enabled: boolean;
-  rules: SpendAlertSaveRule[];
-};
+export type SpendAlertSaveInput = Omit<
+  inferRouterInputs<RootRouter>['spendAlerts']['save'],
+  'organizationId'
+>;
 
 /** Inline messages keyed by the field they belong to. */
 export type SpendAlertFieldErrors = {

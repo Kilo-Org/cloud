@@ -5,7 +5,6 @@ import { ChevronDown, ChevronRight, Layers } from 'lucide-react';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { SessionStatusIndicator } from '@/components/shared/SessionStatusIndicator';
 import type { WorkspaceFolder } from '@/lib/cloud-agent/workspace-folders';
-import type { StackUrgency } from './workspace-stacks';
 
 export type WorktreeFolderControls = {
   folders: WorkspaceFolder[];
@@ -30,8 +29,6 @@ export type StackLayerRow = {
   row: ReactNode;
 };
 
-const urgencyStatus = { attention: 'question', running: 'busy', failed: 'failed', idle: null };
-
 // A depth-1 layer label starts under the base label: row padding, chevron and stack icon.
 const FIRST_LAYER_INDENT_PX = 42;
 const LAYER_INDENT_STEP_PX = 16;
@@ -45,19 +42,18 @@ function layerIndent(depth: number): number {
 export function WorkspaceStackGroup({
   worktreeId,
   title,
-  urgency,
+  status,
   renderBase,
   layers,
 }: {
   worktreeId: string;
   title: string;
-  urgency: StackUrgency;
+  status: string | null;
   renderBase: (slots: StackBaseRowSlots) => ReactNode;
   layers: StackLayerRow[];
 }) {
   const [expanded, setExpanded] = useState(true);
   const count = layers.length + 1;
-  const status = urgencyStatus[urgency];
   const Chevron = expanded ? ChevronDown : ChevronRight;
 
   return (

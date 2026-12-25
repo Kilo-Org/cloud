@@ -70,6 +70,9 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  // A fake in the CommonJS cache would answer another file in this worker.
+  // oxlint-disable-next-line typescript-eslint/no-dynamic-delete -- the cache is keyed by the resolved module path, so the key is only known at run time
+  delete nodeRequire.cache[deviceLocalizationPath];
 });
 
 describe('Home wake and checked clock formatting', () => {

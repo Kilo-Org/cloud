@@ -17,3 +17,5 @@ export function validatedRootManifestEntries(
   }
   return entries;
 }
+
+export { readWorktreeSessionManifest } from '@/lib/cloud-agent/worktree-session-manifest';

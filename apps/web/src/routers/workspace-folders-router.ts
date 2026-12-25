@@ -8,7 +8,6 @@ import {
 import {
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLedgerLocationSchema,
-  worktreeSessionManifestEntrySchema,
   type CloudAgentWorktreeLocation,
   type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
@@ -42,9 +41,10 @@ import {
   workspaceSessionIdSchema,
   type SidebarScope,
 } from './cloud-agent-sidebar-scope';
-import { validatedRootManifestEntries } from './worktree-session-manifest';
-
-const storedWorktreeSessionManifestSchema = z.array(worktreeSessionManifestEntrySchema);
+import {
+  readWorktreeSessionManifest,
+  validatedRootManifestEntries,
+} from './worktree-session-manifest';
 
 const folderInputSchema = z.object({ folderId: uuidSchema });
 const folderOutputSchema = z.object({
@@ -859,19 +859,25 @@ export const workspaceFoldersRouter = createTRPCRouter({
             message: 'Session moved. Refresh and try again.',
           });
         }
-        const storedManifest = storedWorktreeSessionManifestSchema.safeParse(
-          worktree.sessionManifest
-        );
-        if (storedManifest.success) {
+        const storedManifestValue = worktree.sessionManifest;
+        const storedManifest = readWorktreeSessionManifest(storedManifestValue);
+        if (
+          Array.isArray(storedManifestValue) &&
+          storedManifest.length === storedManifestValue.length
+        ) {
           const entries = validatedRootManifestEntries(linked).filter(
-            entry => !storedManifest.data.some(existing => existing.sessionId === entry.sessionId)
+            entry => !storedManifest.some(existing => existing.sessionId === entry.sessionId)
           );
-          if (entries.length > 0) sessionManifest = [...storedManifest.data, ...entries];
+          if (entries.length > 0) sessionManifest = [...storedManifest, ...entries];
         } else {
           const roots = await ownedRootSessions(ctx.sidebarDb, ctx.sidebarScope, worktreeId).for(
             'share'
           );
-          sessionManifest = validatedRootManifestEntries(roots);
+          const storedSessionIds = new Set(storedManifest.map(entry => entry.sessionId));
+          const entries = validatedRootManifestEntries(roots).filter(
+            entry => !storedSessionIds.has(entry.sessionId)
+          );
+          sessionManifest = [...storedManifest, ...entries];
         }
         // A standalone root's descendants carry a null worktree id. Link them
         // in the same transaction so worktree deletion, which discovers

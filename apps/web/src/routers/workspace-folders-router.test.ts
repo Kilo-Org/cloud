@@ -1373,6 +1373,48 @@ describe('workspaceFolders session moves', () => {
     });
   });
 
+  it('keeps valid manifest entries when another stored entry is malformed', async () => {
+    const folder = await createFolder();
+    const workspaceId = newWorkspaceId();
+    const worktreeId: CloudAgentWorktreeId = `worktree_${workspaceId.slice('workspace_'.length)}`;
+    const existing: NonNullable<WorktreeInsert['session_manifest']>[number] = {
+      sessionId: SESSION_ID,
+      cloudAgentSessionId: WORKSPACE_ID,
+      createdAt: INITIAL_TIME,
+    };
+    await insertWorktree({ worktree_id: worktreeId, session_manifest: [existing] });
+    const existingRoot = await insertSession({ cloud_agent_worktree_id: worktreeId });
+    await db.execute(sql`
+      UPDATE ${cloud_agent_worktrees}
+      SET session_manifest = ${JSON.stringify([existing, { sessionId: 'broken' }])}::jsonb
+      WHERE worktree_id = ${worktreeId}
+    `);
+    const root = await insertSession({
+      cloud_agent_session_id: workspaceId,
+      cloud_agent_worktree_id: null,
+      created_at: LATER_TIME,
+    });
+
+    await callerFor().moveSession({
+      organizationId: null,
+      sessionId: workspaceId,
+      folderId: folder.id,
+    });
+
+    expect(await readWorktree(worktreeId)).toMatchObject({
+      folder_id: folder.id,
+      session_manifest: [
+        existing,
+        {
+          sessionId: existingRoot.session_id,
+          cloudAgentSessionId: existingRoot.cloud_agent_session_id,
+          createdAt: INITIAL_TIME,
+        },
+        { sessionId: root.session_id, cloudAgentSessionId: workspaceId, createdAt: LATER_TIME },
+      ],
+    });
+  });
+
   it('links descendants of a standalone root when materializing its worktree', async () => {
     const folder = await createFolder();
     const workspaceId = newWorkspaceId();

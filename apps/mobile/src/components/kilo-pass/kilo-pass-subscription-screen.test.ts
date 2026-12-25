@@ -3,9 +3,12 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { KiloPassTier } from '@kilocode/app-shared/commerce';
+
 import { KiloPassSubscriptionScreen } from './kilo-pass-subscription-screen';
 import { i18n } from '@/i18n';
 import { type KiloPassSubscription } from '@/lib/kilo-pass/state';
+import { type KiloPassScheduledChange } from '@/components/kilo-pass/kilo-pass-management';
 
 const mockRouter = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn(), back: vi.fn() }));
 const mockHandoff = vi.hoisted(() => ({ openAppShellHandoff: vi.fn() }));
@@ -16,15 +19,12 @@ const mocks = vi.hoisted(() => ({
     isPending: false,
     refetch: vi.fn(),
   },
-  scheduled: {
-    data: undefined as unknown,
-    isError: false,
-    isPending: false,
-    refetch: vi.fn(),
-  },
-  /** Every options object the screen hands the scheduled-change read. */
-  scheduledOptions: [] as Record<string, unknown>[],
+  /** Every options object the screen hands useQuery. */
+  queryOptions: [] as Record<string, unknown>[],
+  scheduledQueryOptions: vi.fn(() => ({ key: 'scheduled' })),
   ledgers: {
+    creditEnabled: [] as boolean[],
+    billingEnabled: [] as boolean[],
     credit: {
       query: {
         isPending: false,
@@ -56,10 +56,7 @@ vi.mock('expo-router', () => ({ useRouter: () => mockRouter }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, View: 'View' }));
 vi.mock('@tanstack/react-query', () => ({
   useQuery: (options?: { key?: string }) => {
-    if (options?.key === 'scheduled') {
-      mocks.scheduledOptions.push(options);
-      return mocks.scheduled;
-    }
+    mocks.queryOptions.push(options ?? {});
     return mocks.state;
   },
 }));
@@ -93,8 +90,14 @@ vi.mock('@/components/kilo-pass/kilo-pass-history-sections', () => ({
   KiloPassBillingHistorySection: 'KiloPassBillingHistorySection',
 }));
 vi.mock('@/lib/hooks/use-kilo-pass-history', () => ({
-  useKiloPassCreditHistory: () => mocks.ledgers.credit,
-  useKiloPassBillingHistory: () => mocks.ledgers.billing,
+  useKiloPassCreditHistory: (enabled: boolean) => {
+    mocks.ledgers.creditEnabled.push(enabled);
+    return mocks.ledgers.credit;
+  },
+  useKiloPassBillingHistory: (enabled: boolean) => {
+    mocks.ledgers.billingEnabled.push(enabled);
+    return mocks.ledgers.billing;
+  },
 }));
 vi.mock('@/lib/app-shell-handoff', () => ({
   openAppShellHandoff: mockHandoff.openAppShellHandoff,
@@ -106,7 +109,7 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     kiloPass: {
       getState: { queryOptions: () => ({ key: 'state' }) },
-      getScheduledChange: { queryOptions: () => ({ key: 'scheduled' }) },
+      getScheduledChange: { queryOptions: mocks.scheduledQueryOptions },
     },
   }),
 }));
@@ -181,9 +184,10 @@ describe('KiloPassSubscriptionScreen', () => {
     mocks.state.isError = false;
     mocks.state.data = { subscription: null, isEligibleForFirstMonthPromo: true };
     mocks.state.refetch.mockClear();
-    mocks.scheduled.isPending = false;
-    mocks.scheduled.data = { scheduledChange: null };
-    mocks.scheduledOptions.length = 0;
+    mocks.queryOptions.length = 0;
+    mocks.scheduledQueryOptions.mockClear();
+    mocks.ledgers.creditEnabled.length = 0;
+    mocks.ledgers.billingEnabled.length = 0;
     mocks.ledgers.credit.query.isPending = false;
     mocks.ledgers.billing.query.isPending = false;
     mockRouter.replace.mockClear();
@@ -254,7 +258,7 @@ describe('KiloPassSubscriptionScreen', () => {
     renderer.unmount();
   });
 
-  it('holds a lapsed page until its ledgers have their first page', async () => {
+  it('prints a lapsed page while its ledgers load', async () => {
     mocks.state.data = {
       subscription: stripeSubscription({
         status: 'canceled',
@@ -263,10 +267,19 @@ describe('KiloPassSubscriptionScreen', () => {
       isEligibleForFirstMonthPromo: false,
     };
     mocks.ledgers.credit.query.isPending = true;
+    mocks.ledgers.billing.query.isPending = true;
     const renderer = await renderScreen();
 
-    expect(nodesOfType(renderer, 'Skeleton').length).toBeGreaterThan(0);
-    expect(nodesOfType(renderer, 'KiloPassCreditHistorySection')).toHaveLength(0);
+    expect(allText(renderer)).toContain('Ended Nov 8, 2026');
+    expect(nodesOfType(renderer, 'Skeleton')).toHaveLength(0);
+    const creditSections = nodesOfType(renderer, 'KiloPassCreditHistorySection');
+    const billingSections = nodesOfType(renderer, 'KiloPassBillingHistorySection');
+    expect(creditSections).toHaveLength(1);
+    expect(billingSections).toHaveLength(1);
+    expect(creditSections[0]?.props.history).toBe(mocks.ledgers.credit);
+    expect(billingSections[0]?.props.history).toBe(mocks.ledgers.billing);
+    expect(mocks.ledgers.creditEnabled).toEqual([true]);
+    expect(mocks.ledgers.billingEnabled).toEqual([true]);
     renderer.unmount();
   });
 
@@ -320,36 +333,101 @@ describe('KiloPassSubscriptionScreen', () => {
     renderer.unmount();
   });
 
-  it('holds the page until a ledger has its first page', async () => {
-    mocks.state.data = { subscription: subscription(), isEligibleForFirstMonthPromo: false };
+  it('prints pass details while both ledgers load', async () => {
+    mocks.state.data = {
+      subscription: stripeSubscription(),
+      isEligibleForFirstMonthPromo: false,
+    };
     mocks.ledgers.credit.query.isPending = true;
+    mocks.ledgers.billing.query.isPending = true;
     const renderer = await renderScreen();
-    // Printing the details first would let the ledger grow under the reader
-    // and push everything below it.
-    expect(nodesOfType(renderer, 'Skeleton').length).toBeGreaterThan(0);
-    expect(nodesOfType(renderer, 'KvRow')).toHaveLength(0);
+
+    expect(allText(renderer)).toContain('Pro · Monthly');
+    expect(allText(renderer)).toContain('Active');
+    expect(nodesOfType(renderer, 'KvRow').length).toBeGreaterThan(0);
+    expect(nodesOfType(renderer, 'Skeleton')).toHaveLength(0);
+    const creditSections = nodesOfType(renderer, 'KiloPassCreditHistorySection');
+    const billingSections = nodesOfType(renderer, 'KiloPassBillingHistorySection');
+    expect(creditSections).toHaveLength(1);
+    expect(billingSections).toHaveLength(1);
+    expect(creditSections[0]?.props.history).toBe(mocks.ledgers.credit);
+    expect(billingSections[0]?.props.history).toBe(mocks.ledgers.billing);
+    expect(mocks.ledgers.creditEnabled).toEqual([true]);
+    expect(mocks.ledgers.billingEnabled).toEqual([true]);
     renderer.unmount();
   });
 
-  it('holds the page while the scheduled change is unresolved', async () => {
-    mocks.state.data = { subscription: stripeSubscription(), isEligibleForFirstMonthPromo: false };
-    mocks.scheduled.isPending = true;
+  it('reads a scheduled change from the pass state without a second query', async () => {
+    const scheduledChange: KiloPassScheduledChange = {
+      id: '00000000-0000-4000-8000-000000000001',
+      fromTier: KiloPassTier.Tier49,
+      fromCadence: 'monthly' as KiloPassScheduledChange['fromCadence'],
+      toTier: KiloPassTier.Tier199,
+      toCadence: 'monthly' as KiloPassScheduledChange['toCadence'],
+      effectiveAt: '2026-12-05T12:00:00.000Z',
+      status: 'active' as KiloPassScheduledChange['status'],
+    };
+    mocks.state.data = {
+      subscription: { ...stripeSubscription(), scheduledChange },
+      isEligibleForFirstMonthPromo: false,
+    };
     const renderer = await renderScreen();
-    expect(nodesOfType(renderer, 'Skeleton').length).toBeGreaterThan(0);
-    expect(nodesOfType(renderer, 'KvRow')).toHaveLength(0);
+
+    const management = nodesOfType(renderer, 'KiloPassManagementSections');
+    expect(management).toHaveLength(1);
+    expect(management[0]?.props.scheduledChange).toBe(scheduledChange);
+    expect(mocks.scheduledQueryOptions).not.toHaveBeenCalled();
     renderer.unmount();
   });
 
-  it('settles the scheduled change even while the device reports offline', async () => {
+  it('queries only the pass state', async () => {
     mocks.state.data = { subscription: stripeSubscription(), isEligibleForFirstMonthPromo: false };
     const renderer = await renderScreen();
-    // The page waits on this read, so it must not pause in `pending` on the
-    // default online mode: that neither errors nor answers, and the screen
-    // would hold its loading state with no retry.
-    expect(mocks.scheduledOptions.at(-1)).toMatchObject({
-      networkMode: 'always',
-      refetchOnReconnect: true,
-    });
+
+    expect(mocks.queryOptions).toEqual([{ key: 'state' }]);
+    expect(mocks.scheduledQueryOptions).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('keeps both ledgers disabled while the pass state is loading, failed, or empty', async () => {
+    mocks.state.isPending = true;
+    const loading = await renderScreen();
+    expect(mocks.ledgers.creditEnabled).toEqual([false]);
+    expect(mocks.ledgers.billingEnabled).toEqual([false]);
+    loading.unmount();
+
+    mocks.state.isPending = false;
+    mocks.state.isError = true;
+    const error = await renderScreen();
+    expect(mocks.ledgers.creditEnabled).toEqual([false, false]);
+    expect(mocks.ledgers.billingEnabled).toEqual([false, false]);
+    error.unmount();
+
+    mocks.state.isError = false;
+    mocks.state.data = { subscription: null, isEligibleForFirstMonthPromo: true };
+    const empty = await renderScreen();
+    expect(mocks.ledgers.creditEnabled).toEqual([false, false, false]);
+    expect(mocks.ledgers.billingEnabled).toEqual([false, false, false]);
+    empty.unmount();
+  });
+
+  it('keeps billing history disabled for a store-managed pass', async () => {
+    mocks.state.data = {
+      subscription: {
+        ...subscription(),
+        paymentProvider: 'google_play',
+      },
+      isEligibleForFirstMonthPromo: false,
+    };
+    mocks.ledgers.billing.query.isPending = true;
+    const renderer = await renderScreen();
+
+    expect(allText(renderer)).toContain('Pro · Monthly');
+    expect(nodesOfType(renderer, 'Skeleton')).toHaveLength(0);
+    expect(nodesOfType(renderer, 'KiloPassCreditHistorySection')).toHaveLength(1);
+    expect(nodesOfType(renderer, 'KiloPassBillingHistorySection')).toHaveLength(0);
+    expect(mocks.ledgers.creditEnabled).toEqual([true]);
+    expect(mocks.ledgers.billingEnabled).toEqual([false]);
     renderer.unmount();
   });
 

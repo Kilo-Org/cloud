@@ -129,7 +129,7 @@ export function ModelStatsTable() {
       await updateModel.mutateAsync({ id: modelId, ...patch });
       toast.success('Model updated successfully');
       if (field === 'aaSlug') {
-        setEditingAaSlug(null);
+        setEditingAaSlug(current => (current?.id === modelId ? null : current));
       }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to update model');
@@ -350,7 +350,7 @@ export function ModelStatsTable() {
                 </TableRow>
               ) : (
                 data?.models.map(model => {
-                  const isUpdating = updatingField?.id === model.id;
+                  const isUpdating = updatingField !== null;
                   return (
                     <TableRow key={model.id} className={isUpdating ? 'opacity-50' : ''}>
                       <TableCell className="font-medium">{model.name}</TableCell>

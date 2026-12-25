@@ -147,6 +147,8 @@ let ModelStatsTable: typeof ModelStatsTableComponent;
 
 beforeEach(async () => {
   jest.clearAllMocks();
+  mockUpdateModelMutateAsync.mockReset();
+  mockUpdateModelMutateAsync.mockResolvedValue(undefined);
   jest.useFakeTimers();
   mockSearchParams = new URLSearchParams();
   mounted = true;
@@ -376,6 +378,43 @@ it('shows Updating... only for the in-flight field and clears state when it reje
   expect(container.querySelector('.opacity-50')).toBeNull();
   expect(labels().map(label => label.textContent?.trim())).not.toContain('Updating...');
   expect(badge().textContent?.trim()).toBe('Active');
+});
+
+it('locks all row controls while any model update is in flight', async () => {
+  const firstModel = makeModel();
+  const secondModel = makeModel({
+    id: '00000000-0000-4000-8000-000000000002',
+    name: 'Second Model',
+    openrouterId: 'test/second',
+    aaSlug: 'other-slug',
+  });
+  let resolveUpdate: () => void = () => {};
+  mockUpdateModelMutateAsync.mockReturnValue(
+    new Promise<void>(resolve => {
+      resolveUpdate = resolve;
+    })
+  );
+  await renderModels([firstModel, secondModel]);
+
+  await act(async () => {
+    switches()[0].click();
+  });
+
+  expect(switches().every(button => button.disabled)).toBe(true);
+  const secondBadge = container.querySelectorAll<HTMLElement>('span[data-slot="badge"]')[1];
+  await act(async () => {
+    secondBadge.click();
+  });
+  expect(mockUpdateModelMutateAsync).toHaveBeenCalledTimes(1);
+  expect(mockUpdateModelMutateAsync).toHaveBeenCalledWith({
+    id: firstModel.id,
+    isFeatured: true,
+  });
+
+  await act(async () => {
+    resolveUpdate();
+  });
+  expect(switches().every(button => !button.disabled)).toBe(true);
 });
 
 it('debounces rapid typing into one navigation and one settled list query', async () => {

@@ -723,6 +723,9 @@ type NativeTokenRequest = z.infer<typeof requestSchema>;
  *   425 { error: 'CODE_IN_PROGRESS' }
  *   429 { error: 'TOO_MANY_ATTEMPTS' }
  *   429 { error: 'RATE_LIMITED' }
+ *   410 { error: 'LEGACY_CREDENTIAL_ISSUANCE_RETIRED' }
+ *   413 { error: 'PAYLOAD_TOO_LARGE' }
+ *   503 { error: 'RATE_LIMIT_UNAVAILABLE' }
  *   503 { error: 'NONCE_STORE_UNAVAILABLE' }
  *   403/503 { error: 'BLOCKED' | 'SSO_ERROR', ssoOrganizationId? }
  *   403 { error: AuthErrorType }

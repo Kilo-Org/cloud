@@ -1,4 +1,5 @@
 import { Suspense } from 'react';
+import { cookies } from 'next/headers';
 import AppSidebar from './components/AppSidebar';
 import { AppTopbar } from './components/AppTopbar';
 import { Sidebar, SidebarProvider, SidebarInset } from '@/components/ui/sidebar';
@@ -14,7 +15,11 @@ import { WorktreeReviewDraftPurge } from '@/components/WorktreeReviewDraftPurge'
 import { CustomerSourceSurvey } from '@/components/CustomerSourceSurvey';
 import { MaintenanceBanner } from './components/MaintenanceBanner';
 import { kfactoryEnabled } from '@/lib/kfactory/runtime';
-export default function AppLayout({ children }: { children: React.ReactNode }) {
+import { parseSidebarStateCookie, SIDEBAR_COOKIE_NAME } from '@/components/ui/sidebar-cookie';
+
+export default async function AppLayout({ children }: { children: React.ReactNode }) {
+  const defaultOpen = parseSidebarStateCookie((await cookies()).get(SIDEBAR_COOKIE_NAME)?.value);
+
   return (
     <RoleTestingProvider>
       <PageTitleProvider>
@@ -28,7 +33,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             agrees with the server markup. Both live inside this boundary.
           */}
           <PrefetchedOrganizations>
-            <SidebarProvider>
+            <SidebarProvider defaultOpen={defaultOpen}>
               <AppShellSkipLink />
               <div className="flex min-h-screen w-full">
                 {/* An empty sidebar holds its width so the page does not shift when it streams in. */}

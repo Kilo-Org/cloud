@@ -8,17 +8,25 @@ Raw `ctx.storage.sql.exec` is also permitted and is used by active services that
 
 ## Schema location
 
-Each worker defines its schema in `src/db/sqlite-schema.ts` using `sqliteTable` from `drizzle-orm/sqlite-core`.
+The `schema` field of each Drizzle config is authoritative for where a worker's schema lives. Each schema uses `sqliteTable` from `drizzle-orm/sqlite-core`.
 
-A worker that owns more than one Durable Object database keeps each schema beside
-its owner, for example `src/control-plane/sandbox/sqlite-schema.ts` and
-`src/control-plane/session/sqlite-schema.ts`. Each schema has its own
-worker-root `drizzle.<plane>.config.ts` and `drizzle/` directory, with its own
-`meta/_journal.json` and `migrations.js` barrel.
+`src/db/sqlite-schema.ts` is common for single-database workers, but it is not universal. Other real layouts include:
+
+- `src/db/<name>-schema.ts` (for example `kilo-chat` and `sts`)
+- `src/db/<name>-sqlite-schema.ts` (for example `session-sync`)
+- `src/<owner>/sqlite-schema.ts` (for example `cloud-agent-next`, `internal-read-proxy`, and `o11y` signals)
 
 ## Configuration
 
-Each worker root contains a `drizzle.config.ts` that configures `drizzle-kit` with `dialect: "sqlite"` and `driver: "durable-sqlite"`. This tells drizzle-kit to generate migration SQL compatible with DO-embedded SQLite.
+Drizzle config files sit at the worker root and configure `drizzle-kit` with `dialect: 'sqlite'` and `driver: 'durable-sqlite'`. This tells drizzle-kit to generate migration SQL compatible with DO-embedded SQLite.
+
+Config file names are not uniform: use `drizzle.config.ts`, `drizzle.<name>.config.ts`, or `drizzle-<name>.config.ts`. The output directory is whatever the config's `out` field sets, for example:
+
+- `drizzle/`
+- `drizzle-<name>/` (for example `session-sync`)
+- `drizzle.<name>/` (for example `sts` and `internal-read-proxy`)
+- `drizzle/<name>/` (for example `kilo-chat`)
+- a `drizzle/` directory beside the schema (for example `cloud-agent-next` and `o11y` signals)
 
 ## Adding a migration
 
@@ -27,12 +35,14 @@ Each worker root contains a `drizzle.config.ts` that configures `drizzle-kit` wi
    ```
    pnpm drizzle-kit generate
    ```
-   For a worker with several schema roots, pass that root's config, for example
-   `pnpm drizzle-kit generate --config drizzle.sandbox.config.ts`.
-3. Commit the three generated/updated artifacts:
-   - The new `.sql` file in the same `drizzle/` directory
-   - The updated `drizzle/migrations.js` (barrel file) for that root
-   - The updated snapshot in that root's `drizzle/meta/`
+   When the target config is not `drizzle.config.ts`, pass it explicitly, for example:
+   ```
+   pnpm drizzle-kit generate --config drizzle.sandbox.config.ts
+   ```
+3. Commit the three generated/updated artifacts from that config's `out` directory:
+   - The new `.sql` file
+   - The updated `migrations.js` (barrel file)
+   - The updated `meta/` files
 
 ## How migrations run
 
@@ -50,11 +60,17 @@ Each Durable Object instance has its own isolated SQLite database. Migrations ap
 
 ## Workers using this pattern
 
-| Worker | Description |
-|---|---|
-| `cloud-agent` | Agent orchestration |
-| `cloud-agent-next` | Next-gen agent orchestration |
-| `cloudflare-ai-attribution` | AI code attribution |
-| `cloudflare-o11y` | Observability |
-| `cloudflare-session-ingest` | Session ingestion |
-| `cloudflare-webhook-agent-ingest` | Webhook agent ingestion |
+| Worker | Description | Configs |
+|---|---|---|
+| `ai-attribution` | AI code attribution | `drizzle.config.ts` |
+| `cloud-agent-next` | Agent orchestration | `drizzle.{sandbox,session,stream-ticket-nonce,environment-build}.config.ts` |
+| `internal-read-proxy` | Internal read proxy | `drizzle.{audit,token-ledger}.config.ts` |
+| `kilo-chat` | Chat persistence | `drizzle-{conversation,membership,sandbox-status}.config.ts` |
+| `kilo-mcp` | MCP data | `drizzle.config.ts` |
+| `kiloclaw` | KiloClaw data | `drizzle.config.ts` |
+| `o11y` | Observability | `drizzle.config.ts` and `drizzle.signals.config.ts` |
+| `scim-sync` | SCIM sync | `drizzle.config.ts` |
+| `session-ingest` | Session ingestion | `drizzle.config.ts` |
+| `session-sync` | Session synchronization | `drizzle.config.ts` and `drizzle.{presence,relay,tenant}.config.ts` |
+| `sts` | Token service | `drizzle.{signer,token-signer,refresher,github-app-token,denial,deploy-token,db-migration-lease,bundle}.config.ts` |
+| `webhook-agent-ingest` | Webhook agent ingestion | `drizzle.config.ts` |
